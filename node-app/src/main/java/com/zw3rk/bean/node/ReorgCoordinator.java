@@ -99,56 +99,75 @@ public final class ReorgCoordinator {
           newBranch.size());
     }
     if (sink != null) {
-      // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
-      // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink chain.
-      // When the network builds on bean's block, this adoption's common ancestor sits AT (or
-      // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
-      // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
-      // admission). Heal the gap here — the one place every multi-peer adoption commits — by
-      // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
-      // ("the chain store must never lead the derived sinks") mechanically.
-      healUnappliedLocalBlocks(commonAncestorPoint);
-      if (commonAncestorPoint != null) {
-        sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks are at the snapshot)
-      }
-      for (int i = 0; i < newBranch.size(); i++) {
-        ReorgCoordinator.ForkBlock fb = newBranch.get(i);
-        try {
-          sink.applyBlock(fb.point(), fb.rawBlock());
-        } catch (RuntimeException applyFailed) {
-          // INVARIANT (matching NodeFollower#persistFollowedBlock): the chain store must never lead
-          // the derived sinks. The follow sink is a CompositeBlockSink applied in order
-          // (UTxO → LedgerDb → governance → … → LedgerStateTracker LAST); a sink that throws
-          // mid-branch leaves the chainDb advanced (switchToFork already ran) while the sinks after
-          // it — crucially the LedgerStateTracker — never apply this block. A LATER adoption then
-          // computes its common ancestor from the (advanced) chainDb and GAP-SKIPS the unapplied
-          // blocks via the per-sink idempotency guard, so e.g. a pool registration's putPool is
-          // dropped and the pool falls out of the leader distribution (σ-drift #35;
-          // MultiPeerFollower
-          // swallows the throw as a peer disconnect, so the gap is silent). Roll BOTH the sinks and
-          // the chain store back to the last fully-applied block so the failed block is re-fetched
-          // +
-          // re-applied next adoption instead of being skipped, then rethrow.
-          LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
-          if (backPoint != null) {
-            sink.rollbackTo(backPoint);
-          }
-          byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
-          chainDb.rollbackTo(backHash);
-          System.err.printf(
-              "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolled chain+sinks back to slot"
-                  + " %d to avoid a silent gap-skip (σ-drift #35): %s%n",
-              fb.point().slot(),
-              i + 1,
-              newBranch.size(),
-              backPoint != null ? backPoint.slot() : -1L,
-              applyFailed);
-          // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes a
-          // segment past a non-segregated body). Emit the full stack trace so a live apply failure
-          // pins the exact file:line without a rebuild (#184).
-          applyFailed.printStackTrace(System.err);
-          throw applyFailed;
+      // Fix A (lode/plan/leios-adopt-throughput-under-load.md): bracket the per-block apply loop so
+      // the mempool prune batches to ONE pass at chunk-end instead of once per adopted block —
+      // O(blocks × mempool) → O(chunks × mempool). beginReorgBatch opens the batch (only
+      // MempoolPruneBlockSink defers; every other sink no-ops); the finally's endReorgBatch flushes
+      // the single pruneConfirmed against the fully-folded live UTxO on the success path, and is a
+      // no-op on the failure path (the per-block catch below already rolled the sink back, clearing
+      // the accumulation — so a partially-applied chunk never flushes a stale drain).
+      sink.beginReorgBatch();
+      try {
+        // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
+        // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink
+        // chain.
+        // When the network builds on bean's block, this adoption's common ancestor sits AT (or
+        // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
+        // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
+        // admission). Heal the gap here — the one place every multi-peer adoption commits — by
+        // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
+        // ("the chain store must never lead the derived sinks") mechanically.
+        healUnappliedLocalBlocks(commonAncestorPoint);
+        if (commonAncestorPoint != null) {
+          sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
         }
+        for (int i = 0; i < newBranch.size(); i++) {
+          ReorgCoordinator.ForkBlock fb = newBranch.get(i);
+          try {
+            sink.applyBlock(fb.point(), fb.rawBlock());
+          } catch (RuntimeException applyFailed) {
+            // INVARIANT (matching NodeFollower#persistFollowedBlock): the chain store must never
+            // lead
+            // the derived sinks. The follow sink is a CompositeBlockSink applied in order
+            // (UTxO → LedgerDb → governance → … → LedgerStateTracker LAST); a sink that throws
+            // mid-branch leaves the chainDb advanced (switchToFork already ran) while the sinks
+            // after
+            // it — crucially the LedgerStateTracker — never apply this block. A LATER adoption then
+            // computes its common ancestor from the (advanced) chainDb and GAP-SKIPS the unapplied
+            // blocks via the per-sink idempotency guard, so e.g. a pool registration's putPool is
+            // dropped and the pool falls out of the leader distribution (σ-drift #35;
+            // MultiPeerFollower
+            // swallows the throw as a peer disconnect, so the gap is silent). Roll BOTH the sinks
+            // and
+            // the chain store back to the last fully-applied block so the failed block is
+            // re-fetched
+            // +
+            // re-applied next adoption instead of being skipped, then rethrow.
+            LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
+            if (backPoint != null) {
+              sink.rollbackTo(backPoint);
+            }
+            byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
+            chainDb.rollbackTo(backHash);
+            System.err.printf(
+                "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolled chain+sinks back to"
+                    + " slot %d to avoid a silent gap-skip (σ-drift #35): %s%n",
+                fb.point().slot(),
+                i + 1,
+                newBranch.size(),
+                backPoint != null ? backPoint.slot() : -1L,
+                applyFailed);
+            // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes a
+            // segment past a non-segregated body). Emit the full stack trace so a live apply
+            // failure
+            // pins the exact file:line without a rebuild (#184).
+            applyFailed.printStackTrace(System.err);
+            throw applyFailed;
+          }
+        }
+      } finally {
+        // Flush the batched mempool prune on success; a no-op after a rolled-back failed apply.
+        sink.endReorgBatch();
       }
     }
     return true;
@@ -164,12 +183,12 @@ public final class ReorgCoordinator {
   /**
    * WP11 — apply the local-chain blocks the sinks never saw, in order, up to (and including) the
    * common ancestor of the branch being adopted. These are blocks that reached the {@link ChainDb}
-   * without a sink apply — in practice bean's own forged blocks (the {@code ForgeLoop} appends;
-   * the forge path has no sink). Walks the current chain forward from the sink's {@code
-   * appliedPoint} via {@link ChainDb#next}; each applied block advances every stateful sink
-   * (idempotently — the per-sink slot guards make a re-delivery a no-op). A walk that cannot make
-   * progress (the applied point is not on this chain — e.g. a snapshot base point) banners the
-   * residual gap instead of wedging; the branch apply below still proceeds.
+   * without a sink apply — in practice bean's own forged blocks (the {@code ForgeLoop} appends; the
+   * forge path has no sink). Walks the current chain forward from the sink's {@code appliedPoint}
+   * via {@link ChainDb#next}; each applied block advances every stateful sink (idempotently — the
+   * per-sink slot guards make a re-delivery a no-op). A walk that cannot make progress (the applied
+   * point is not on this chain — e.g. a snapshot base point) banners the residual gap instead of
+   * wedging; the branch apply below still proceeds.
    */
   private void healUnappliedLocalBlocks(LedgerPoint commonAncestorPoint) {
     if (commonAncestorPoint == null) {

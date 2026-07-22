@@ -37,8 +37,8 @@ import java.util.function.Supplier;
  *
  * <p>Purely an observer: every {@link BlockSink} operation passes straight through to the delegate
  * (the observation happens before the apply, and an observation failure is swallowed — a malformed
- * header must never wedge the follow). The producer service is resolved lazily via a supplier
- * (it is built after the sink composition in {@link FullNodeMain}); a {@code null} resolution is a
+ * header must never wedge the follow). The producer service is resolved lazily via a supplier (it
+ * is built after the sink composition in {@link FullNodeMain}); a {@code null} resolution is a
  * no-op, so the decorator is inert on a non-producing follower.
  */
 public final class LeiosAnnouncementBlockSink implements BlockSink {
@@ -78,6 +78,18 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
     return delegate.realignTo(resumePoint);
   }
 
+  // Fix A: forward the reorg-batch bracket to the wrapped follow sink so the batched mempool prune
+  // reaches MempoolPruneBlockSink through this observer decorator.
+  @Override
+  public void beginReorgBatch() {
+    delegate.beginReorgBatch();
+  }
+
+  @Override
+  public void endReorgBatch() {
+    delegate.endReorgBatch();
+  }
+
   /**
    * Decode the adopted block's header and, when it is a Dijkstra header carrying a {@code
    * leios_announcement}, register {@code (rbHash = point.hash(), rbSlot = point.slot(),
@@ -95,13 +107,13 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
   /**
    * WP14 — observe a <b>self-forged</b> block's announcement AT FORGE TIME. A block bean forges
    * bypasses the follow sinks (the ForgeLoop appends to the ChainDb only — WP11) and reaches this
-   * decorator only via the reorg heal at the NEXT adoption, which routinely lands after the
-   * {@code [announce+3, announce+7]} vote window — so bean's own committee seats could never vote
-   * on bean's OWN announced EBs (live: rb {@code 66a45931…} / EB {@code 7d70cc05…}, zero
-   * self-votes despite bean's tip being the announcer the whole time). Upstream counts the forger
-   * as the tip-holder of its own block instantly, so the announcement observation must too.
-   * Idempotent with the heal's later re-delivery ({@code onRbAnnouncement} is
-   * {@code computeIfAbsent} per RB hash). Best-effort like the adoption path.
+   * decorator only via the reorg heal at the NEXT adoption, which routinely lands after the {@code
+   * [announce+3, announce+7]} vote window — so bean's own committee seats could never vote on
+   * bean's OWN announced EBs (live: rb {@code 66a45931…} / EB {@code 7d70cc05…}, zero self-votes
+   * despite bean's tip being the announcer the whole time). Upstream counts the forger as the
+   * tip-holder of its own block instantly, so the announcement observation must too. Idempotent
+   * with the heal's later re-delivery ({@code onRbAnnouncement} is {@code computeIfAbsent} per RB
+   * hash). Best-effort like the adoption path.
    */
   public static void observeForged(
       LeiosProducerService svc, long slot, byte[] headerHash, byte[] rawBlock) {

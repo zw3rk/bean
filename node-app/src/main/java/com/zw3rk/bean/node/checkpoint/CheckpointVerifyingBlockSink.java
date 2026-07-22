@@ -119,6 +119,17 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
     return delegate.realignTo(resumePoint);
   }
 
+  // Fix A: forward the reorg-batch bracket to the wrapped core sink (batched mempool prune).
+  @Override
+  public void beginReorgBatch() {
+    delegate.beginReorgBatch();
+  }
+
+  @Override
+  public void endReorgBatch() {
+    delegate.endReorgBatch();
+  }
+
   /**
    * When the live σ tracker's applied point first reaches the checkpoint's settled point exactly,
    * compare the fresh-fold σ + gov against the checkpoint byte-for-byte and log the verdict once.

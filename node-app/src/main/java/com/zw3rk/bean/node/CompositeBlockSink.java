@@ -66,11 +66,12 @@ public final class CompositeBlockSink implements BlockSink {
   }
 
   /**
-   * Fan a <b>precomputed</b> block out to every sink (fast-restart parallel replay, part 3) with the
-   * same all-or-nothing atomicity as {@link #applyBlock}: if a later sink throws after earlier ones
-   * committed, rewind the applied sinks to the parent so the composite leaves no partial state. Each
-   * child consumes the shared decode via its own {@link BlockSink#applyDecoded} (the heavy folds) or
-   * re-decodes via the default — either way the per-sink result is identical to {@link #applyBlock}.
+   * Fan a <b>precomputed</b> block out to every sink (fast-restart parallel replay, part 3) with
+   * the same all-or-nothing atomicity as {@link #applyBlock}: if a later sink throws after earlier
+   * ones committed, rewind the applied sinks to the parent so the composite leaves no partial
+   * state. Each child consumes the shared decode via its own {@link BlockSink#applyDecoded} (the
+   * heavy folds) or re-decodes via the default — either way the per-sink result is identical to
+   * {@link #applyBlock}.
    */
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
@@ -97,6 +98,20 @@ public final class CompositeBlockSink implements BlockSink {
   @Override
   public void rollbackTo(LedgerPoint point) {
     for (var s : sinks) s.rollbackTo(point);
+  }
+
+  /**
+   * Fix A: fan the batch-open out to every child so a deferring sink (MempoolPrune) can accumulate.
+   */
+  @Override
+  public void beginReorgBatch() {
+    for (var s : sinks) s.beginReorgBatch();
+  }
+
+  /** Fix A: fan the batch-close/flush out to every child, in fan-out order. */
+  @Override
+  public void endReorgBatch() {
+    for (var s : sinks) s.endReorgBatch();
   }
 
   /**

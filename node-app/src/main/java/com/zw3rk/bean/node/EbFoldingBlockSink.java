@@ -171,14 +171,14 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * The park → MONITOR auto-fallback guard (M9.2 enforce-safety): when a certified EB's closure
-   * PARKs under ENFORCE, this decides whether to keep parking (within the first window — the enforce
-   * benefit) or degrade to a body-only fold once the SAME CertRB has persistently blocked the follow
-   * beyond the window, so a genuinely-invalid certified EB can never wedge the node forever. {@code
-   * null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard behaviour (every
-   * ACCEPT_ALL / monitor / registry-only / test composition). A single instance is shared across the
-   * two fold sinks (UTxO + σ) AND reused across every reconnect, so its per-CertRB window state
-   * survives the park → reconnect → re-fetch loop (the correctness crux — see {@link
-   * LeiosParkFallbackTracker}).
+   * PARKs under ENFORCE, this decides whether to keep parking (within the first window — the
+   * enforce benefit) or degrade to a body-only fold once the SAME CertRB has persistently blocked
+   * the follow beyond the window, so a genuinely-invalid certified EB can never wedge the node
+   * forever. {@code null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard
+   * behaviour (every ACCEPT_ALL / monitor / registry-only / test composition). A single instance is
+   * shared across the two fold sinks (UTxO + σ) AND reused across every reconnect, so its
+   * per-CertRB window state survives the park → reconnect → re-fetch loop (the correctness crux —
+   * see {@link LeiosParkFallbackTracker}).
    */
   private final LeiosParkFallbackTracker parkFallback;
 
@@ -265,12 +265,12 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * As above, additionally wiring the <b>park → MONITOR auto-fallback guard</b> (M9.2 enforce
-   * safety): a certified EB that PARKs under ENFORCE stays parked only for the guard's first window,
-   * then — if the SAME CertRB keeps blocking the follow past it — degrades to a body-only fold + a
-   * loud banner, so an invalid certified EB can never wedge the node forever. {@code parkFallback ==
-   * null} is exactly the 7-arg behaviour (a PARK throws unconditionally). The <b>same</b> tracker
-   * instance must be passed to both fold sinks (UTxO + σ) and reused across reconnects for its
-   * per-CertRB window state to survive the park → reconnect → re-fetch loop.
+   * safety): a certified EB that PARKs under ENFORCE stays parked only for the guard's first
+   * window, then — if the SAME CertRB keeps blocking the follow past it — degrades to a body-only
+   * fold + a loud banner, so an invalid certified EB can never wedge the node forever. {@code
+   * parkFallback == null} is exactly the 7-arg behaviour (a PARK throws unconditionally). The
+   * <b>same</b> tracker instance must be passed to both fold sinks (UTxO + σ) and reused across
+   * reconnects for its per-CertRB window state to survive the park → reconnect → re-fetch loop.
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
@@ -403,6 +403,18 @@ public final class EbFoldingBlockSink implements BlockSink {
     return delegate.realignTo(resumePoint);
   }
 
+  // Fix A: forward the reorg-batch bracket to the wrapped sink (harmless — the mempool prune sits
+  // beside, not under, the EB fold; forwarding keeps the bracket intact if the wiring ever nests).
+  @Override
+  public void beginReorgBatch() {
+    delegate.beginReorgBatch();
+  }
+
+  @Override
+  public void endReorgBatch() {
+    delegate.endReorgBatch();
+  }
+
   /** The parent's announcement: the in-memory registry, else the ChainDb-header fallback. */
   private Announced resolveParentAnnouncement(byte[] prevHash) {
     if (prevHash == null) {
@@ -496,9 +508,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    * benefit; the follow loop reconnects and re-anchors). But once the SAME CertRB has persistently
    * blocked the follow past the window (tracked across reconnects by the long-lived {@link
    * LeiosParkFallbackTracker}), we <b>degrade to MONITOR</b>: a body-only fold + a loud banner, and
-   * CONTINUE — so a genuinely-invalid certified EB on a {@code trustNoVerify} net can never wedge the
-   * node forever via the park → reconnect → re-fetch loop. The banner fires exactly once, on the
-   * transition, so a later re-present or the sibling σ sink does not re-log it.
+   * CONTINUE — so a genuinely-invalid certified EB on a {@code trustNoVerify} net can never wedge
+   * the node forever via the park → reconnect → re-fetch loop. The banner fires exactly once, on
+   * the transition, so a later re-present or the sibling σ sink does not re-log it.
    */
   private void parkOrFallback(LedgerPoint point, byte[] rawBlock, Announced parent, String reason) {
     String parkMessage =

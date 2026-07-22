@@ -438,6 +438,18 @@ public final class Mempool {
   private long contentVersion;
 
   /**
+   * Observability / adopt-throughput instrumentation
+   * (lode/plan/leios-adopt-throughput-under-load.md): a monotone count of full held-set
+   * revalidation passes — each an {@code O(mempool)} overlay rebuild over the live base ({@link
+   * #revalidateIncremental}, {@link #rebuildWorkingOverlay}, and the full rebuild {@link
+   * #revalidate(Map)}). The adopt path re-scans the mempool on every adopted block, so this counter
+   * lets a deterministic perf test assert the batched prune is {@code O(chunks)} not {@code
+   * O(blocks)} (Fix A) and that Fix B collapsed the redundant double rebuild. Advanced only under
+   * the monitor; read via {@link #revalidationPasses()}.
+   */
+  private long revalidationPasses;
+
+  /**
    * T22 (lock-free forge snapshot): the published immutable snapshot the block forge reads
    * <em>without taking the monitor</em>, and the {@link #contentVersion} it reflects.
    *
@@ -1137,6 +1149,7 @@ public final class Mempool {
    * witness validation.
    */
   public synchronized void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+    revalidationPasses++; // instrumentation: the full O(mempool) rebuild pass
     // This is the full rebuild (clear + re-run full Conway phase-1 on every survivor). It re-checks
     // every rule against the current pparams, so it clears the PERF-8 fallback flag: subsequent
     // no-arg revalidate()s may take the incremental fast path again.
@@ -1301,6 +1314,7 @@ public final class Mempool {
    * that case.)
    */
   private void revalidateIncremental() {
+    revalidationPasses++; // instrumentation: one O(mempool) overlay rebuild + scan
     long now = effectiveSlot();
     // Fresh overlay over the live base (already carrying this block's spends/produces) and a
     // matching validator — exactly the reset setTip() performs, but WITHOUT clearing the held set.
@@ -1432,6 +1446,7 @@ public final class Mempool {
     if (!fullValidation || validationBase == null) {
       return; // relaxed mode: no UTxO overlay to maintain
     }
+    revalidationPasses++; // instrumentation: a second O(mempool) rebuild (Fix B collapses this)
     this.working = new OverlayUtxoMap(validationBase);
     this.validator =
         pparams == null
@@ -1676,6 +1691,16 @@ public final class Mempool {
 
   public synchronized int size() {
     return accepted.size();
+  }
+
+  /**
+   * Instrumentation (lode/plan/leios-adopt-throughput-under-load.md): the number of full held-set
+   * revalidation passes performed so far — each an {@code O(mempool)} overlay rebuild on the adopt
+   * path. Monotone; used by the adopt-throughput perf test to assert the batched prune is {@code
+   * O(chunks)} not {@code O(blocks)}. See {@link #revalidationPasses}.
+   */
+  public synchronized long revalidationPasses() {
+    return revalidationPasses;
   }
 
   public synchronized long byteSize() {
