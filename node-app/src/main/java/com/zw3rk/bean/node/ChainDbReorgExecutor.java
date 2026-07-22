@@ -530,8 +530,31 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBytes,
           true);
     }
+    // Deep-re-anchor UTxO self-heal (RCA lode/research/storage/utxo-reorg-view-corruption.md,
+    // option 3). Capture the settled UTxO overlay's flushed frontier BEFORE the switch: a trusted
+    // deep re-anchor can roll back to an ancestor below it (the overlay's fold frontier races ahead
+    // of the chain store's durable tip on an orphaned fork), and the reorg's rollback can only
+    // truncate the volatile layers — never value-undo the folded runs. The re-apply can only
+    // advance
+    // the frontier, so a pre-switch snapshot is the honest baseline for detecting a below-frontier
+    // target afterwards. Only the trusted deep executor carries a guard; every other path is inert.
+    long frontierBefore =
+        (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null)
+            ? deepReanchorGuard.settledFrontierSlot()
+            : Long.MIN_VALUE;
     boolean switched =
         coordinator.reorg(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
+    if (switched && allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {
+      // ChainDb.rollbackToLocked never rolls the durable ImmutableDb below its settled tip, so
+      // after
+      // a SWITCHED deep re-anchor the local chain store holds the canonical chain up to the new
+      // tip.
+      // If the rollback fell below the folded frontier, re-derive the live UTxO from that canonical
+      // local chain — the in-node equivalent of the genesis resync that recovers today. A no-op
+      // when
+      // the rollback stayed at or above the frontier (the volatile truncate already repaired it).
+      deepReanchorGuard.rederiveIfBelowFrontier(ancestorPoint, frontierBefore);
+    }
     return new ExecReport(
         switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP,
         tipBlockNo,

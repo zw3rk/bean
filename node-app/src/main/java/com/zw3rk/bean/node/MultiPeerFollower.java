@@ -781,6 +781,16 @@ public final class MultiPeerFollower {
 
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
+
+  /**
+   * The deep-re-anchor UTxO self-heal hook (RCA
+   * lode/research/storage/utxo-reorg-view-corruption.md, option 3), or {@code null}. Passed to the
+   * trusted deep-re-anchor executor in {@link #reAnchorToTrustedPeer} so a re-anchor below the
+   * settled UTxO overlay's flushed frontier re-derives the live UTxO from local storage instead of
+   * silently leaving the orphaned folded state baked into the runs.
+   */
+  private final ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard;
+
   private final MultiPeerSelection selection;
   private final Supplier<PeerHeaderValidator> validatorFactory;
   private final CandidateRegistry registry;
@@ -1246,6 +1256,7 @@ public final class MultiPeerFollower {
       MultiPeerConfig config) {
     this.chainDb = chainDb;
     this.coordinator = coordinator;
+    this.deepReanchorGuard = config.deepReanchorGuard().orElse(null);
     this.selection = selection;
     this.validatorFactory = validatorFactory;
     this.registry = new CandidateRegistry(maxPeers);
@@ -3801,9 +3812,17 @@ public final class MultiPeerFollower {
     // so
     // the reorg to the trusted seed actually completes in fetchable steps rather than dying on one
     // unfetchable all-or-nothing fetch. Reuses the exact same branch builder as the normal path.
+    // The deepReanchorGuard (RCA option 3) is passed so a rollback below the settled UTxO overlay's
+    // flushed frontier — the case the volatile truncate cannot value-undo — re-derives the live
+    // UTxO
+    // from local storage (the in-node equivalent of a genesis resync); null on a non-LSM follow.
     ChainDbReorgExecutor deepExecutor =
         new ChainDbReorgExecutor(
-            chainDb, coordinator, branchBuilderFor(session), /* allowDeepRollback= */ true);
+            chainDb,
+            coordinator,
+            branchBuilderFor(session),
+            /* allowDeepRollback= */ true,
+            deepReanchorGuard);
     // FOLLOW-3: atomic (anchorHash, headers) — never a torn pair (see selectAndMaybeSwitch).
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =

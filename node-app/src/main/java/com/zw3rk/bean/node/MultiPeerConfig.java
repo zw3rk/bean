@@ -97,6 +97,12 @@ import java.util.function.Supplier;
  * @param livenessShed #23: the shared, reversible tx-diffusion shed switch the liveness watchdog
  *     engages/releases (and the diffusion factory reads). Empty ⇒ the watchdog alarms + gauges but
  *     takes no shed action. The same instance must be wired into the diffusion factory.
+ * @param deepReanchorGuard the deep-re-anchor UTxO self-heal hook (RCA
+ *     lode/research/storage/utxo-reorg-view-corruption.md, option 3). When a trusted deep re-anchor
+ *     rolls the chain back below the settled UTxO overlay's flushed frontier — the case the
+ *     volatile truncate cannot value-undo — the guard re-derives the live UTxO from the local chain
+ *     store. Empty ⇒ no self-heal (a persist-only / non-LSM follow, where the corruption class
+ *     cannot arise). See {@link DeepReanchorRederive}.
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -115,7 +121,8 @@ public record MultiPeerConfig(
     double activeSlotsPerSecond,
     boolean adoptStuckReconnect,
     Optional<IntSupplier> mempoolDepth,
-    Optional<LivenessShedController> livenessShed) {
+    Optional<LivenessShedController> livenessShed,
+    Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -157,6 +164,8 @@ public record MultiPeerConfig(
     // defaults — () -> 0 depth and no shed controller).
     mempoolDepth = mempoolDepth == null ? Optional.empty() : mempoolDepth;
     livenessShed = livenessShed == null ? Optional.empty() : livenessShed;
+    // Option-3 deep-re-anchor UTxO self-heal: empty ⇒ no self-heal (persist-only / non-LSM follow).
+    deepReanchorGuard = deepReanchorGuard == null ? Optional.empty() : deepReanchorGuard;
   }
 
   /**
@@ -197,6 +206,7 @@ public record MultiPeerConfig(
     private boolean adoptStuckReconnect = false;
     private Optional<IntSupplier> mempoolDepth = Optional.empty();
     private Optional<LivenessShedController> livenessShed = Optional.empty();
+    private Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard = Optional.empty();
 
     private Builder() {}
 
@@ -303,6 +313,16 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * The deep-re-anchor UTxO self-heal hook (RCA option 3). A {@code null} guard means "no
+     * self-heal" — the conservative default for a persist-only / non-LSM follow where the settled
+     * overlay (and thus the corruption class) does not exist.
+     */
+    public Builder deepReanchorGuard(ChainDbReorgExecutor.DeepReanchorGuard guard) {
+      this.deepReanchorGuard = Optional.ofNullable(guard);
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -322,7 +342,8 @@ public record MultiPeerConfig(
           activeSlotsPerSecond,
           adoptStuckReconnect,
           mempoolDepth,
-          livenessShed);
+          livenessShed,
+          deepReanchorGuard);
     }
   }
 }

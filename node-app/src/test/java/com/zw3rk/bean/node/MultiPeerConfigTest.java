@@ -116,7 +116,7 @@ final class MultiPeerConfigTest {
     MultiPeerConfig c =
         new MultiPeerConfig(
             null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false, null,
-            null);
+            null, null);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertTrue(c.tipEvents().isEmpty());
     assertTrue(c.leiosHeaderDetector().isEmpty());
@@ -132,6 +132,8 @@ final class MultiPeerConfigTest {
     // #23: the two new liveness feeds normalise null → empty (inert watchdog, no shed).
     assertTrue(c.mempoolDepth().isEmpty());
     assertTrue(c.livenessShed().isEmpty());
+    // RCA option 3: the deep-re-anchor UTxO self-heal hook normalises null → empty (no self-heal).
+    assertTrue(c.deepReanchorGuard().isEmpty());
   }
 
   @Test

@@ -2884,6 +2884,24 @@ public final class FullNodeMain {
             dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
             // reads)
             snapshotUtxo);
+        // RCA option 3 (lode/research/storage/utxo-reorg-view-corruption.md): the deep-re-anchor
+        // UTxO self-heal, active ONLY on the off-heap LSM path (the sole live path whose settled
+        // runs can hold orphaned folded state a rollback cannot value-undo). When a trusted deep
+        // re-anchor rolls back below the settled overlay's flushed frontier, the guard re-derives
+        // the
+        // live UTxO from the (canonical) local ChainDb — reusing the same reset + SettledSinkReplay
+        // primitives the fast-restart boot uses (see DeepReanchorRederive). Null (no self-heal) on
+        // a
+        // persist-only / non-LSM follow, where the corruption class cannot arise.
+        ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard =
+            (snapshotUtxo instanceof SnapshotUtxoLsm lsmForHeal && multiForkSink != null)
+                ? new DeepReanchorRederive(
+                    lsmForHeal,
+                    multiForkSink,
+                    settledReplayCoreSink,
+                    chainDb,
+                    basePoint != null ? basePoint : GENESIS_POINT)
+                : null;
         followMultiPeer(
             peers,
             target,
@@ -2891,6 +2909,8 @@ public final class FullNodeMain {
             chainDb,
             dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (was hardcoded db/<network>)
             followSink,
+            deepReanchorGuard, // RCA option 3: deep-re-anchor UTxO self-heal (null off the LSM
+            // path)
             ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
             snapshotStateBytes,
             snapshotPoint,
@@ -3048,6 +3068,10 @@ public final class FullNodeMain {
       ChainDb chainDb,
       Path dbDir,
       BlockSink followSink,
+      // RCA option 3 (utxo-reorg-view-corruption): the deep-re-anchor UTxO self-heal hook, wired to
+      // the trusted deep-re-anchor executor so a rollback below the settled overlay's flushed
+      // frontier re-derives the live UTxO from local storage. Null off the off-heap LSM path.
+      ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard,
       PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
@@ -3346,6 +3370,9 @@ public final class FullNodeMain {
             // factory below) until the tip advances — so a full mempool can never wedge the node.
             .mempoolDepth(mempool == null ? null : mempool::size)
             .livenessShed(livenessShed)
+            // RCA option 3: the deep-re-anchor UTxO self-heal hook (null ⇒ no self-heal, off the
+            // off-heap LSM path). The follower passes it to the trusted deep-re-anchor executor.
+            .deepReanchorGuard(deepReanchorGuard)
             .build();
     MultiPeerFollower follower =
         new MultiPeerFollower(
