@@ -48,6 +48,7 @@ write_positive_manifest() {
   : >"$rows"
 
   add_row "$rows" classify kalxas-moved literal kalxas.txt kalxas.txt kalxas - - -
+  add_row "$rows" classify kalxas-moved tree kalxas-tree kalxas-tree kalxas - - -
   add_row "$rows" classify zw3rk-retained literal zw3rk.txt - zw3rk - - -
   add_row "$rows" classify bitgongjakso-moved literal bitgong.txt - bitgongjakso - - -
   add_row "$rows" classify generated/shared-contract literal \
@@ -61,6 +62,8 @@ write_positive_manifest() {
   add_row "$rows" classify zw3rk-retained literal 'space name.txt' - zw3rk - - -
   add_row "$rows" classify zw3rk-retained literal 'line%0Abreak.txt' - zw3rk - - -
   add_row "$rows" classify zw3rk-retained literal 'percent%25name.txt' - zw3rk - - -
+  add_row "$rows" classify zw3rk-retained literal 'tab%09name.txt' - zw3rk - - -
+  add_row "$rows" classify zw3rk-retained literal 'carriage%0Dreturn.txt' - zw3rk - - -
   add_row "$rows" deny kalxas-moved literal zw3rk.txt - split-coordinator - - -
   add_row "$rows" require kalxas-moved literal kalxas.txt - split-coordinator - - -
 
@@ -74,7 +77,7 @@ write_positive_manifest() {
 new_repository() {
   local name=$1
   local repository="$TMP/$name"
-  mkdir -p "$repository/config/architecture" "$repository/dir"
+  mkdir -p "$repository/config/architecture" "$repository/dir" "$repository/kalxas-tree"
   printf 'kalxas\n' >"$repository/kalxas.txt"
   printf 'zw3rk\n' >"$repository/zw3rk.txt"
   printf 'bitgong\n' >"$repository/bitgong.txt"
@@ -85,6 +88,9 @@ new_repository() {
   printf 'space\n' >"$repository/space name.txt"
   printf 'newline\n' >"$repository/"$'line\nbreak.txt'
   printf 'percent\n' >"$repository/percent%name.txt"
+  printf 'tab\n' >"$repository/"$'tab\tname.txt'
+  printf 'carriage-return\n' >"$repository/"$'carriage\rreturn.txt'
+  printf 'nested Kalxas\n' >"$repository/kalxas-tree/keep.txt"
   write_positive_manifest "$repository"
   git -C "$repository" init -q
   git -C "$repository" config user.name "PKG-06 fixture"
@@ -92,6 +98,13 @@ new_repository() {
   git -C "$repository" add -A
   git -C "$repository" commit -qm "fixture"
   printf '%s\n' "$repository"
+}
+
+commit_fixture_change() {
+  local repository=$1
+  local message=$2
+  git -C "$repository" add -f -A
+  git -C "$repository" commit -qm "$message"
 }
 
 copy_repository() {
@@ -124,10 +137,114 @@ assert_contains "positive result" "$positive_output" \
   $'PASS\tKalxas extraction manifest is deterministic and complete (provisional)'
 assert_contains "all seven dispositions" "$positive_output" \
   $'DISPOSITION\trepository-global-replacement\tcount=1'
-assert_contains "newline-safe inventory" "$positive_output" $'\ttracked=11\tconditionals=1'
+assert_contains "byte-safe inventory" "$positive_output" $'\ttracked=14\tconditionals=1'
 
 expect_failure "final mode" "$positive" \
   "--require-final rejects 1 unresolved conditional paths" --require-final
+
+final=$(copy_repository "$positive" final)
+perl -pi -e \
+  's/classify\tconditional\tliteral\tconditional[.]txt\t-\tsplit-coordinator\tPKG-99\towner-records-final-disposition\tbefore-PKG-20K/classify\tzw3rk-retained\tliteral\tconditional.txt\t-\tzw3rk\t-\t-\t-/' \
+  "$final/config/architecture/kalxas-extraction.paths"
+resort_manifest "$final"
+commit_fixture_change "$final" "resolve conditional"
+final_head=$(git -C "$final" rev-parse HEAD)
+final_output=$("$CHECKER" --require-final "$final" 2>&1) \
+  || fail "clean final fixture failed: $final_output"
+assert_contains "clean final result" "$final_output" \
+  $'PASS\tKalxas extraction manifest is deterministic and complete (final)'
+assert_contains "clean final base" "$final_output" $'BASE\t'"$final_head"
+
+real_git=$(command -v git)
+git_wrapper_bin="$TMP/git-wrapper-bin"
+git_log="$TMP/git-wrapper.log"
+mkdir -p "$git_wrapper_bin"
+cat >"$git_wrapper_bin/git" <<'EOF'
+#!/usr/bin/env bash
+printf '%q ' "$@" >>"${PKG06_GIT_LOG:?}"
+printf '\n' >>"${PKG06_GIT_LOG:?}"
+exec "${PKG06_REAL_GIT:?}" "$@"
+EOF
+chmod +x "$git_wrapper_bin/git"
+PKG06_REAL_GIT="$real_git" PKG06_GIT_LOG="$git_log" PATH="$git_wrapper_bin:$PATH" \
+  "$CHECKER" --require-final "$final" >/dev/null \
+  || fail "final fixture failed under Git invocation logger"
+[[ $(grep -o 'HEAD' "$git_log" | wc -l | tr -d ' ') == 1 ]] \
+  || fail "final mode must resolve symbolic HEAD exactly once; log: $(<"$git_log")"
+grep -F "ls-tree -rz --name-only $final_head" "$git_log" >/dev/null \
+  || fail "final inventory did not use the resolved literal SHA: $(<"$git_log")"
+
+dirty_final=$(copy_repository "$final" dirty-final)
+perl -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\trenamed\/kalxas.txt\tkalxas\t/' \
+  "$dirty_final/config/architecture/kalxas-extraction.paths"
+dirty_provisional_output=$("$CHECKER" "$dirty_final" 2>&1) \
+  || fail "dirty provisional manifest should remain checkable: $dirty_provisional_output"
+assert_contains "dirty provisional result" "$dirty_provisional_output" \
+  $'PASS\tKalxas extraction manifest is deterministic and complete (provisional)'
+expect_failure "dirty final manifest" "$dirty_final" \
+  "worktree manifest differs from committed manifest at HEAD" --require-final
+
+collision=$(copy_repository "$positive" destination-collision)
+perl -pi -e \
+  's/classify\tzw3rk-retained\tliteral\tspace name[.]txt\t-\tzw3rk\t-\t-\t-/classify\tkalxas-moved\tliteral\tspace name.txt\tkalxas.txt\tkalxas\t-\t-\t-/' \
+  "$collision/config/architecture/kalxas-extraction.paths"
+resort_manifest "$collision"
+expect_failure "duplicate destination" "$collision" \
+  "duplicate resolved Kalxas destination kalxas.txt"
+
+git_destination=$(copy_repository "$positive" git-destination)
+perl -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\t.GiT\/objects\/payload\tkalxas\t/' \
+  "$git_destination/config/architecture/kalxas-extraction.paths"
+expect_failure "case-insensitive .git destination" "$git_destination" \
+  "forbidden .git component in destination"
+
+nul_destination=$(copy_repository "$positive" nul-destination)
+perl -0777 -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\tbad\0name\tkalxas\t/' \
+  "$nul_destination/config/architecture/kalxas-extraction.paths"
+expect_failure "NUL destination" "$nul_destination" \
+  "NUL byte in destination"
+
+wrong_authority=$(copy_repository "$positive" wrong-authority)
+perl -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\tkalxas.txt\tzw3rk\t/' \
+  "$wrong_authority/config/architecture/kalxas-extraction.paths"
+expect_failure "disposition authority mismatch" "$wrong_authority" \
+  "authority 'zw3rk' does not match disposition 'kalxas-moved'"
+
+forbidden_paths=(
+  "build/generated.class"
+  "dist/application.zip"
+  ".gradle/cache.bin"
+  ".terraform/providers.lock"
+  "keys/operator.skey"
+  "wallets/main.wallet"
+  "raw/capture.bin"
+  "captures/packet.bin"
+  "snapshots/index.db"
+  "state/terraform.tfstate.backup"
+  "state/.env.production"
+  "state/credentials.json"
+  "state/secret.key"
+)
+forbidden_index=0
+for forbidden_path in "${forbidden_paths[@]}"; do
+  forbidden_index=$((forbidden_index + 1))
+  forbidden=$(copy_repository "$positive" "nested-forbidden-$forbidden_index")
+  mkdir -p "$(dirname "$forbidden/kalxas-tree/$forbidden_path")"
+  printf 'must not move\n' >"$forbidden/kalxas-tree/$forbidden_path"
+  commit_fixture_change "$forbidden" "add nested forbidden path"
+  expect_failure "nested forbidden path $forbidden_path" "$forbidden" \
+    "forbidden Kalxas-moved path: kalxas-tree/$forbidden_path"
+done
+
+control=$(copy_repository "$positive" control-diagnostic)
+printf 'control\n' >"$control/"$'escape\econtrol.txt'
+commit_fixture_change "$control" "add control-byte path"
+expect_failure "control-safe diagnostic" "$control" \
+  "unclassified tracked path: escape%1Bcontrol.txt"
 
 overlap=$(copy_repository "$positive" overlap)
 add_row "$overlap/extra.rows" classify excluded tree dir - split-coordinator - - -
