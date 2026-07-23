@@ -54,7 +54,8 @@ class LeaderboardCacheInvalidationTest {
     return new IngestBlock(
         Fixtures.point(n * 100L, n),
         n,
-        List.of(Fixtures.btx(Fixtures.tx(n, List.of(), List.of(Fixtures.adaOut(ADDR, 1_000_000L))))));
+        List.of(
+            Fixtures.btx(Fixtures.tx(n, List.of(), List.of(Fixtures.adaOut(ADDR, 1_000_000L))))));
   }
 
   private static void query(RocksDbIndex rocks, AssetAnalytics.Ranking ranking) {
@@ -77,22 +78,27 @@ class LeaderboardCacheInvalidationTest {
       query(rocks, AssetAnalytics.Ranking.TOP_SUPPLY);
       query(rocks, AssetAnalytics.Ranking.NEWEST);
       query(rocks, AssetAnalytics.Ranking.MOST_HOLDERS);
-      assertEquals(base, rocks.leaderboardRebuildCount(), "an ADA-only block must not rebuild any leaderboard");
+      assertEquals(
+          base,
+          rocks.leaderboardRebuildCount(),
+          "an ADA-only block must not rebuild any leaderboard");
 
-      // (b) Re-minting an existing asset to an existing holder changes supply only — no new asset
-      // (NEWEST) and no holder-count crossing (MOST_HOLDERS).
+      // (b) Re-minting an existing asset to an existing holder changes supply only. Even though
+      // NEWEST and MOST_HOLDERS keep the same ordering, their cached RankedToken rows carry supply.
       rocks.apply(mint(3, BEAN, 10));
       query(rocks, AssetAnalytics.Ranking.NEWEST);
       query(rocks, AssetAnalytics.Ranking.MOST_HOLDERS);
       assertEquals(
-          base,
+          base + 2,
           rocks.leaderboardRebuildCount(),
-          "a supply-only change must not rebuild NEWEST or MOST_HOLDERS");
+          "a supply-only change must rebuild NEWEST and MOST_HOLDERS rows");
 
-      // ...but TOP_SUPPLY's data did change, so it (and only it) rebuilds.
+      // TOP_SUPPLY also rebuilds because both its ordering key and row supply changed.
       query(rocks, AssetAnalytics.Ranking.TOP_SUPPLY);
       assertEquals(
-          base + 1, rocks.leaderboardRebuildCount(), "a supply change must rebuild exactly TOP_SUPPLY");
+          base + 3,
+          rocks.leaderboardRebuildCount(),
+          "a supply change must rebuild all three caches");
     }
   }
 }
