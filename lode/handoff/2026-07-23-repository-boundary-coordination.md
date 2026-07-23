@@ -134,8 +134,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-12B | BLOCKED | — | ClickHouse migrations/harness/checks/runbook | A+E+G+H | — | PKG-06B, schema owner/window | — |
 | PKG-12C | BLOCKED | — | public contracts/fixtures/tests; production separately leased | E | — | PKG-06B, API policy, PKG-03B | — |
 | PKG-13A | MERGED | `split/pkg-13a-n2c-facade-4488ebf75` / `bean-split-pkg13a-n2c` / `4488ebf758ab006aeaa6c6164b5a8c8c63b587d5` | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/n2c/NodeToClientSession.java`; `network-protocols/src/test/java/com/zw3rk/bean/network/protocols/n2c/NodeToClientSessionTest.java` | B | `split_frontier` / 2026-07-23T13:15:14Z | D-02A, PKG-07/07B-R1; fresh quiet window: exact base and master clean, only pristine package/coordinator worktrees, no other source-writing agent, no live/deploy/remote work; both literal paths absent at base; existing mux/handshake/LSQ/TxMonitor/TxSubmission/ChainSync sources and wallet/index consumers read-only; one facade owns UDS/mux/handshake/cleanup and exposes typed query, submission, monitor and chain-sync capabilities without application state, raw mux/channel/handshake/message signatures, or build/module changes; TDD must cover accepted/refused handshake and submission, LSQ success/failure, era bytes, monitor, chain-sync, cancellation, idempotent close, socket/thread cleanup, and negative exported-signature checks; discovery of another write path stops for amendment; return unmerged for independent audit and mandatory PKG-07R2 census/fan-out refresh | returned `cddaea5272d8074b95c7d8dd8d2ecd16e1e956aa`; exact two-file scope and three-commit test-first line; independent audit initially rejected whole-block naming, deep-path UDS behavior, monitor agency, accepted-handshake validation, LSQ acquire-failure and worker-join gaps, all closed by the final commit; two independent final audits accepted 11/11 forced facade tests, 24-task forced module checks, API-only `jdeps`/`javap`, no raw public signature leaks and exact 20-class closure; backed up as `backup/pkg13a-cddaea527`; rebased with identical patch IDs as `381d1907e7e4e7f2fc36495c9b60b5bf45d53215`; post-rebase module, dependency, manifest and diff gates green; supported-API checker rejects only the intended census-relevant facade drift; PKG-07R2 and refreshed fan-out accepted; ff-merged `89b73f91cde05926505b09ecab8aedfceef30fdc`; B released |
-| PKG-13B | BLOCKED | — | exact wallet N2C adapter files/build/tests | F | — | PKG-13A | — |
-| PKG-13C | BLOCKED | — | exact index N2C adapter files/build/tests | C | — | PKG-13A | — |
+| PKG-13B | LEASED | `split/pkg-13b-wallet-n2c-2f30683e6` / `bean-split-pkg13b-wallet-n2c` / `2f30683e6f1ea0e1318dfec44b20b557cd7844e2` | `bean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/cli/BeanNodeSession.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/engine/ChainFollower.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/engine/SyncEngine.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/node/BeanConnection.java` (delete); `bean-wallet/src/main/java/com/zw3rk/bean/wallet/node/LocalStateQueryClient.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/node/WalletSubmitter.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/reg/PoolRegMain.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/reject/RejectDifferentialMain.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/ui/SendPanel.java`; `bean-wallet/src/main/java/com/zw3rk/bean/wallet/ui/UtxoGraphView.java`; `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/BeanConnectionTest.java` (delete); new `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletNodeToClientSessionTest.java` | F only; B provider read-only | `pkg13b_wallet_n2c` / 2026-07-23T15:30:10Z | PKG-13A and refreshed R2 fan-out; three independent read-only reconstructions prove the merged facade covers all 43 B01 rows without a provider edit; remove raw UDS/mux/handshake/LSQ/submission/monitor/chain-sync lifecycle from wallet main classes while preserving query/result bytes, exact Conway GenTx/reject bytes, monitor ordering, whole-block chain forward/rollback semantics, reconnect/stop cancellation and cleanup; test-first loopback coverage; no build/provider/checker/table/report/manifest/index/ledger/live/deploy/remote edits; any facade gap stops for a new serialized B-lane lease; return unmerged for independent audit and mandatory combined PKG-07R3 census/fan-out refresh | — |
+| PKG-13C | LEASED | `split/pkg-13c-index-n2c-2f30683e6` / `bean-split-pkg13c-index-n2c` / `2f30683e6f1ea0e1318dfec44b20b557cd7844e2` | `bean-index/src/main/java/com/zw3rk/bean/index/node/N2cClient.java`; new `bean-index/src/test/java/com/zw3rk/bean/index/node/N2cClientTest.java` | C only; B provider read-only | `pkg13c_index_n2c` / 2026-07-23T15:30:10Z | PKG-13A, refreshed R2 fan-out and D-03 direction; three independent read-only reconstructions prove all API-1363..API-1377 raw lifecycle dependencies can delegate to the merged facade without a provider edit; preserve negotiated version, current LSQ failure messages, byte-exact accepted/rejected submission mapping, per-submit connection lifecycle, route/bind/auth/index-lock/checkpoint behavior and default-off `--n2c-socket` gate; test-first loopback coverage; no build/provider/checker/table/report/manifest/index/ledger/live/deploy/remote edits; any facade gap stops for a new serialized B-lane lease; return unmerged for independent audit and mandatory combined PKG-07R3 census/fan-out refresh | — |
 | PKG-14 | BLOCKED | — | neutral TxRef closure/build/tests/D-10 row | B+H | — | D-02A, quiet window | — |
 | PKG-15 | BLOCKED | — | approved sentry contract/domain module closure/build/tests | D+H (+A if needed) | — | contract owner, no D-wire writer | — |
 | PKG-16 | BLOCKED | — | publication convention/core builds/BOM/API metadata/tests | A+B | — | D-02B, D-06, D-08 | — |
@@ -168,10 +168,27 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| — | — | — | — |
+| F — Bitgongjakso consumer | PKG-13B | Exact 13-path wallet adapter/test set in the package row; every B/provider path read-only | 2026-07-23T15:30:10Z |
+| C — Kalxas consumer | PKG-13C | Exact two-path index adapter/test set in the package row; every B/provider path read-only | 2026-07-23T15:30:10Z |
 
 The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
+
+## PKG-13B/13C consumer lane refresh
+
+The immutable R2 fan-out conservatively assigns B01 `B+F` and K01 `B+C`, while the older execution
+dossier says the two adapters may follow PKG-13A in parallel. Three independent read-only
+reconstructions resolve that tension at clean master
+`2f30683e6f1ea0e1318dfec44b20b557cd7844e2`: all 43 wallet rows and all 15 index rows can migrate
+through the already-merged `NodeToClientSession` without changing that facade or any raw provider
+source. The actual write sets are disjoint.
+
+This ledger therefore narrows PKG-13B to F-only and PKG-13C to C-only. Every `network-mux`,
+`network-protocols`, provider test, build, census, fan-out, checker and manifest path is read-only
+for both workers. A discovered facade gap is not an implicit B lease: the discovering worker stops,
+both consumer packages remain unmerged, and the coordinator records a new serialized provider
+package. The expected fail-closed supported-API drift is accepted only as return evidence; a
+separate combined PKG-07R3 census and fan-out refresh must make the train green before integration.
 
 ## SWEEP-74 audit evidence
 
@@ -497,9 +514,8 @@ PKG-07B-R1 integration and frontier evidence:
 
 ## Next safe move
 
-Delete the clean PKG-13A, PKG-07R2, and SWEEP-74 worktrees and their integrated branches, prune
-worktree metadata, and verify that only clean `master` remains. Then lease the first literal
-consumer-migration child from the refreshed 86-card fan-out. B01/PKG-13B and K01/PKG-13C both
-require exclusive B-lane provider work, so the normative plan keeps them serial unless a later
-recorded lane-contract refresh proves their exact writes disjoint. These packages do not accept
-D-02B.
+Run PKG-13B and PKG-13C in parallel under the recorded F-only/C-only consumer leases, with the
+shared facade and all provider paths read-only. Return both unmerged for independent review, prove
+their supported-API failures contain only the intended 43-row and 15-row consumer drift, then lease
+one combined PKG-07R3 census/fan-out refresh. Integrate only the fully green combined train and
+delete every package/coordinator worktree and branch. These packages do not accept D-02B.
