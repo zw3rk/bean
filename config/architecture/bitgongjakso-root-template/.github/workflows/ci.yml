@@ -1,0 +1,28 @@
+name: provisional-boundary-static-policy
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check provisional scaffold policy
+        run: make policy-check
+      - name: Authority sentinel
+        run: test "NOT_D01B_NOT_CUT_AUTHORITY" = "NOT_D01B_NOT_CUT_AUTHORITY"
+
+# NOT_D01B_NOT_CUT_AUTHORITY. This manual provisional workflow deliberately has no secrets, write
+# permission, OIDC, packages, artifact publication, deployment, environment, schedule, push trigger,
+# product build, or live-system job. PKG-19B must replace it before either rehearsal or cut.
