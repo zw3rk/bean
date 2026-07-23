@@ -70,6 +70,7 @@ manifests by themselves.
 | D-01B | BLOCKED | Final repository-specific freeze SHA plus manifest, resolved-set, root-template, and contract-catalog hashes with zero conditionals | PKG-20/21 |
 | D-02A | ACCEPTED | Explicitly allowlisted lockstep `0.x` zw3rk surface; no support inferred from `public`; narrow stable N2C/follow/sync SPIs before `1.0` | PKG-07 |
 | D-02B | BLOCKED | Final exact supported package/type/dependency budget after boundary repairs | PKG-16 |
+| LP-DEC | BLOCKED | Owner-approved immutable ledger consumer projections, with era/CBOR vectors, rollback/replay semantics, malformed-input behavior, and signatures that expose no mutable ledger/application state | PKG-07B-R1 LEDGER cards |
 | D-03 | ACCEPTED DIRECTION | Transaction submission leaves the Kalxas public data plane for zw3rk N2C/Bitgongjakso control-plane use; RocksDB checkpoint admin stays Kalxas-owned, loopback/default-off and authenticated if remotely exposed | PKG-10C/cut |
 | D-04A | ACCEPTED | Kalxas owns index-specific Leios profiling; from-genesis options remain supported sync runtime, narrow plugin/wire stream, or retirement, to be chosen after characterization | PKG-09/10A |
 | D-04B | BLOCKED | Accepted from-genesis sync/stream seam or retirement after characterization | PKG-10B/cut |
@@ -128,7 +129,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-12 | BLOCKED | — | accepted sentry compatibility paths/tests/fixtures | D (+E if required) | — | PKG-04, D-08, protocol owner | — |
 | PKG-12B | BLOCKED | — | ClickHouse migrations/harness/checks/runbook | A+E+G+H | — | PKG-06B, schema owner/window | — |
 | PKG-12C | BLOCKED | — | public contracts/fixtures/tests; production separately leased | E | — | PKG-06B, API policy, PKG-03B | — |
-| PKG-13A | BLOCKED | — | narrow N2C facade/tests/build and optional approved module row | B (+A/H if needed) | — | D-02A, PKG-07, quiet window | — |
+| PKG-13A | LEASED | `split/pkg-13a-n2c-facade-4488ebf75` / `bean-split-pkg13a-n2c` / `4488ebf758ab006aeaa6c6164b5a8c8c63b587d5` | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/n2c/NodeToClientSession.java`; `network-protocols/src/test/java/com/zw3rk/bean/network/protocols/n2c/NodeToClientSessionTest.java` | B | `split_frontier` / 2026-07-23T13:15:14Z | D-02A, PKG-07/07B-R1; fresh quiet window: exact base and master clean, only pristine package/coordinator worktrees, no other source-writing agent, no live/deploy/remote work; both literal paths absent at base; existing mux/handshake/LSQ/TxMonitor/TxSubmission/ChainSync sources and wallet/index consumers read-only; one facade owns UDS/mux/handshake/cleanup and exposes typed query, submission, monitor and chain-sync capabilities without application state, raw mux/channel/handshake/message signatures, or build/module changes; TDD must cover accepted/refused handshake and submission, LSQ success/failure, era bytes, monitor, chain-sync, cancellation, idempotent close, socket/thread cleanup, and negative exported-signature checks; discovery of another write path stops for amendment; return unmerged for independent audit and mandatory PKG-07R2 census/fan-out refresh | — |
 | PKG-13B | BLOCKED | — | exact wallet N2C adapter files/build/tests | F | — | PKG-13A | — |
 | PKG-13C | BLOCKED | — | exact index N2C adapter files/build/tests | C | — | PKG-13A | — |
 | PKG-14 | BLOCKED | — | neutral TxRef closure/build/tests/D-10 row | B+H | — | D-02A, quiet window | — |
@@ -163,7 +164,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-No lanes are currently leased.
+| B — zw3rk core source/API | PKG-13A | The two literal new `NodeToClientSession` production/test paths in the package row | 2026-07-23T13:15:14Z |
 
 The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
@@ -378,9 +379,10 @@ PKG-07B-R1 integration and frontier evidence:
 
 ## Next safe move
 
-Record the fresh B-lane quiet window and lease atomic Train 0: PKG-13A on literal new facade and
-test paths only, followed—after its code tip and census delta are known—by an exact PKG-07R2
-census/fan-out refresh. Wallet/index sources remain read-only. Merge only the fully green combined
-tip. Then run B01/PKG-13B and K01/PKG-13C as separate owner migrations only if neither needs to
-modify the shared facade; a missing typed session capability returns to a separately leased
+Complete PKG-13A under its two-path lease and return it unmerged. Its focused core tests must be
+green; the pinned supported-API checker is expected to reject the production drift and is not
+waived. Independently audit the facade, then lease an exact PKG-07R2 census/fan-out refresh on the
+returned code tip and merge only the fully green combined train. Wallet/index sources remain
+read-only. Then run B01/PKG-13B and K01/PKG-13C as separate owner migrations only if neither needs
+to modify the shared facade; a missing typed session capability returns to a separately leased
 PKG-13A follow-up. These packages do not accept D-02B.
