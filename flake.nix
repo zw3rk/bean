@@ -107,8 +107,8 @@
               libsodiumVrfBundle = linuxPkgs.libsodium-vrf.overrideAttrs (_: { separateDebugInfo = false; });
             in
             # The architecture-specific runtime layer: the target linux JDK + the three
-            # native crypto libs (deref'd to canonical names) + the launcher. The
-            # arch-neutral jars are layered on top by `make dist-linux-<arch>`.
+              # native crypto libs (deref'd to canonical names) + the launcher. The
+              # arch-neutral jars are layered on top by `make dist-linux-<arch>`.
             linuxPkgs.runCommand "bean-runtime-linux-${linuxPkgs.stdenv.hostPlatform.parsed.cpu.name}" { } ''
               mkdir -p $out/jdk $out/lib-native $out/bin
               # Relocatable JDK: copy (not a /nix/store symlink) so it runs off this host.
