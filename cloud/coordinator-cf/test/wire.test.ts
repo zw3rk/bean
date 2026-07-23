@@ -10,10 +10,96 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BloomFilter } from "../src/bloom.ts";
 import { decodeClaimRequest, encodeClaimResponse, TX, UPLOAD } from "../src/claim.ts";
+import { CborWriter } from "../src/cbor.ts";
+import { txIdOf, blockIdOf } from "../src/verify.ts";
+import worker from "../src/worker.ts";
+import type { Env } from "../src/worker.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (s: string) => Uint8Array.from(s.match(/../g)!.map((h) => parseInt(h, 16)));
 const id = (b: number) => new Uint8Array(32).fill(b);
+const BASELINE_SHA = "dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f";
+
+function propertiesFixture(name: string): Record<string, string> {
+  const path = fileURLToPath(
+    new URL(`./fixtures/repository-boundary/${name}`, import.meta.url),
+  );
+  const values: Record<string, string> = {};
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    if (!line || line.startsWith("#")) continue;
+    const equals = line.indexOf("=");
+    if (equals < 1) throw new Error(`bad fixture property: ${line}`);
+    values[line.slice(0, equals)] = line.slice(equals + 1);
+  }
+  return values;
+}
+
+const SHARED_WIRE = propertiesFixture("shared-claim-bloom-bodykeys-v1.properties");
+const SHARED_BODY = propertiesFixture("shared-body-identity-v1.properties");
+
+function claimRequest(network: string, kind: number, bodyId: Uint8Array): Uint8Array {
+  return new CborWriter()
+    .writeArrayHeader(2)
+    .writeText(network)
+    .writeArrayHeader(1)
+    .writeArrayHeader(2)
+    .writeUInt(kind)
+    .writeBytes(bodyId)
+    .toBytes();
+}
+
+function boundaryRuntime() {
+  const gets: string[] = [];
+  const heads: string[] = [];
+  const env = {
+    ALLOW_INSECURE_DEV: "1",
+    BUCKET: {
+      async get(key: string) {
+        gets.push(key);
+        return null;
+      },
+      async head(key: string) {
+        heads.push(key);
+        return null;
+      },
+    },
+    BLOOM_KV: {
+      async get() {
+        return null;
+      },
+    },
+    BLOOM_DO: {
+      idFromName(name: string) {
+        return name;
+      },
+      get() {
+        return {
+          async fetch() {
+            return new Response(null, { status: 200 });
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const ctx = {
+    waitUntil(_promise: Promise<unknown>) {},
+  } as unknown as ExecutionContext;
+  return { env, ctx, gets, heads };
+}
+
+async function fetchBoundary(
+  runtime: ReturnType<typeof boundaryRuntime>,
+  path: string,
+  init?: RequestInit,
+) {
+  return worker.fetch(
+    new Request(`https://coordinator.test${path}`, init),
+    runtime.env,
+    runtime.ctx,
+  );
+}
 
 // Fixtures from bean (jshell over sentry-event): builder(256,3,7).add(0xAB).add(0xCD).
 const BLOOM_WIRE =
@@ -62,4 +148,127 @@ test("claim: response is byte-identical to bean", () => {
     { id: id(0xab), decision: UPLOAD, putUrl: "https://c/put", expires: 60 },
   ]);
   assert.equal(hex(out), CLAIM_RESP);
+});
+
+test("reviewed shared fixture labels its Java producer, baseline, and real version policy", () => {
+  assert.equal(SHARED_WIRE["compat.baseline.sha"], BASELINE_SHA);
+  assert.equal(
+    SHARED_WIRE["producer"],
+    "com.zw3rk.bean.sentry.event.RepositoryBoundaryWireContractTest",
+  );
+  assert.equal(SHARED_WIRE["source.bloom.version"], "1");
+  assert.equal(SHARED_WIRE["source.claim.version"], "unversioned-fixed-arity-cbor");
+  assert.equal(SHARED_WIRE["source.bodykeys.version"], "unversioned-path-convention");
+  assert.equal(SHARED_BODY["compat.baseline.sha"], BASELINE_SHA);
+  assert.equal(
+    SHARED_BODY["producer"],
+    "com.zw3rk.bean.sentry.protocol.RepositoryBoundaryCaptureContractTest",
+  );
+});
+
+test("reviewed Claim fixture is Java-to-TypeScript byte-identical", () => {
+  const reqBytes = unhex(SHARED_WIRE["claim.request.cbor.hex"]);
+  const request = decodeClaimRequest(reqBytes);
+  assert.equal(request.network, "preview");
+  assert.equal(request.items.length, 1);
+  assert.equal(request.items[0].kind, TX);
+  assert.equal(hex(request.items[0].id), "ab".repeat(32));
+
+  const response = encodeClaimResponse([
+    {
+      id: id(0xab),
+      decision: UPLOAD,
+      putUrl: "https://coordinator.test/v1/bodies/put",
+      expires: 60,
+    },
+  ]);
+  assert.equal(hex(response), SHARED_WIRE["claim.response.cbor.hex"]);
+});
+
+test("Claim is unversioned fixed-arity CBOR and rejects malformed or truncated shapes", () => {
+  assert.throws(() => decodeClaimRequest(new Uint8Array([0x81, 0x67, ...new TextEncoder().encode("preview")])));
+  assert.throws(() => decodeClaimRequest(new Uint8Array([0x82, 0x67])));
+  assert.throws(
+    () =>
+      decodeClaimRequest(
+        new CborWriter()
+          .writeArrayHeader(2)
+          .writeText("preview")
+          .writeArrayHeader(1)
+          .writeArrayHeader(1)
+          .writeUInt(TX)
+          .toBytes(),
+      ),
+  );
+});
+
+test("reviewed Bloom fixture is byte-identical and pins known/unknown version behavior", () => {
+  const bytes = unhex(SHARED_WIRE["bloom.bytes.hex"]);
+  const bloom = BloomFilter.fromBytes(bytes);
+  assert.equal(hex(bloom.toBytes()), SHARED_WIRE["bloom.bytes.hex"]);
+  assert.ok(bloom.mightContain(unhex(SHARED_WIRE["bloom.present.1.hex"])));
+  assert.ok(bloom.mightContain(unhex(SHARED_WIRE["bloom.present.2.hex"])));
+  assert.ok(!bloom.mightContain(unhex(SHARED_WIRE["bloom.absent.hex"])));
+
+  const unknown = bytes.slice();
+  unknown[4] = 2;
+  assert.throws(() => BloomFilter.fromBytes(unknown), /bad version/);
+  assert.throws(() => BloomFilter.fromBytes(bytes.slice(0, 17)), /short header/);
+  const badGeometry = bytes.slice(0, -1);
+  assert.throws(() => BloomFilter.fromBytes(badGeometry), /bad geometry/);
+});
+
+test("reviewed BodyKeys strings map through the Worker's production route and claim path", async () => {
+  const runtime = boundaryRuntime();
+  const publicSuffix = SHARED_WIRE["bodykey.tx.public"];
+  const get = await fetchBoundary(runtime, `/v1/bodies/${publicSuffix}`);
+  assert.equal(get.status, 404, "valid but absent fixture key reaches R2");
+  assert.deepEqual(runtime.gets, [SHARED_WIRE["bodykey.tx.store"]]);
+
+  const claim = await fetchBoundary(runtime, "/v1/bodies/claim", {
+    method: "POST",
+    body: unhex(SHARED_WIRE["claim.request.cbor.hex"]),
+  });
+  assert.equal(claim.status, 200);
+  assert.deepEqual(runtime.heads, [SHARED_WIRE["bodykey.tx.store"]]);
+});
+
+test("Worker rejects invalid BodyKeys network, kind, id, and path values", async () => {
+  const runtime = boundaryRuntime();
+  const badPaths = [
+    `/v1/bodies/pre-view/tx/${"ab".repeat(32)}`,
+    `/v1/bodies/preview/header/${"ab".repeat(32)}`,
+    `/v1/bodies/preview/tx/${"AB".repeat(32)}`,
+    `/v1/bodies/preview/tx/${"ab".repeat(31)}`,
+    `/v1/bodies/preview/tx/${"ab".repeat(32)}/extra`,
+  ];
+  for (const path of badPaths) {
+    assert.equal((await fetchBoundary(runtime, path)).status, 400, path);
+  }
+  for (const body of [
+    claimRequest("pre-view", TX, id(0xab)),
+    claimRequest("preview", 99, id(0xab)),
+    claimRequest("preview", TX, new Uint8Array(31)),
+  ]) {
+    assert.equal(
+      (
+        await fetchBoundary(runtime, "/v1/bodies/claim", {
+          method: "POST",
+          body,
+        })
+      ).status,
+      400,
+    );
+  }
+  assert.deepEqual(runtime.gets, []);
+});
+
+test("reviewed tx and block identity vectors match the Worker's independent production code", () => {
+  const tx = unhex(SHARED_BODY["body.tx.cbor.hex"]);
+  const block = unhex(SHARED_BODY["body.block.cbor.hex"]);
+  assert.equal(hex(txIdOf(tx)), SHARED_BODY["body.tx.id.hex"]);
+  assert.equal(hex(blockIdOf(block)), SHARED_BODY["body.block.id.hex"]);
+
+  assert.throws(() => txIdOf(new Uint8Array([0x01, 0x02])));
+  assert.throws(() => blockIdOf(new Uint8Array([0x01, 0x02])));
 });
