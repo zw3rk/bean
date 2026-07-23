@@ -147,7 +147,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
 | LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
 | LEAN-04 | BLOCKED | — | separately leased FullNodeMain/MultiPeerFollower stages | B | — | broad characterization, quiet window | — |
-| LEAN-05A | LEASED | `split/lean-05a-executable-inventory-f03933026` / `bean-split-lean05a-executable-inventory` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md` | G | `pkg03_wallet_index_contract` / 2026-07-23 | Read-only executable/tool ownership inventory; no code, build, generated-index, runtime, or live-system edits | — |
+| LEAN-05A | LEASED | `split/lean-05a-executable-inventory-f03933026` / `bean-split-lean05a-executable-inventory` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | agent: `lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md`; coordinator integration only: generated `lode/README.md`, generated `lode/reports/index.md`, and `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-05A report classification | G+H | `pkg03_wallet_index_contract` / 2026-07-23 | Read-only executable/tool ownership inventory; no code, build, runtime, or live-system edits; coordinator scope transfer 2026-07-23 keeps generated indexes and the fail-closed literal lode manifest current | — |
 | LEAN-05 | BLOCKED | — | tool inventory then separately leased distributions | B/C/F+A | — | quiet window and owner closure | — |
 | LEAN-06 | BLOCKED | — | capability suite then accepted backend contracts | C | — | index structural stability | — |
 | LEAN-07 | BLOCKED | — | bean-commons/ledger-api decisions then bounded child | owner/lead | — | fresh consumers/closure | — |
@@ -160,8 +160,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
 | G — documentation/evidence | LEAN-05A | Exact executable-root inventory report path in the package row | 2026-07-23 |
+| H — architecture/build metadata | LEAN-05A coordinator integration | Exact manifest limitation and generated indexes in the package row | 2026-07-23 |
 
-Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -308,4 +309,5 @@ PKG-06F1 returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Complete the LEAN-05A executable-root inventory before issuing provisional PKG-06C.
+Integrate the completed LEAN-05A executable-root inventory, literal manifest row, and generated
+indexes before issuing provisional PKG-06C.
