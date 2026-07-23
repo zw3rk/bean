@@ -122,6 +122,7 @@ MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tre
 PKG07R1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md\t-\tsplit-coordinator\t-\t-\t-'
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
@@ -133,13 +134,40 @@ PKG07R2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
   } | LC_ALL=C sort
 } >"$TMP/universal-base.paths"
-{
-  printf '%s\n' "$MANIFEST_HEADER"
+
+write_manifest_from_base() {
+  local output=$1
+  shift
   {
-    tail -n +2 "$TMP/universal-base.paths"
-    printf '%s\n' "$PKG07R2_MANIFEST_ROW"
-  } | LC_ALL=C sort
-} >"$TMP/universal-current.paths"
+    printf '%s\n' "$MANIFEST_HEADER"
+    {
+      tail -n +2 "$TMP/universal-base.paths"
+      for row in "$@"; do
+        printf '%s\n' "$row"
+      done
+    } | LC_ALL=C sort
+  } >"$output"
+}
+
+expect_manifest_failure() {
+  local label=$1
+  local current=$2
+  local output
+  if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+    BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+    BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$current" \
+    "$CHECKER" 2>&1); then
+    fail "$label passed"
+  fi
+  assert_contains "$label" "$output" \
+    "delta is not the exact two generated/shared rows"
+}
+
+write_manifest_from_base "$TMP/universal-current.paths" \
+  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
@@ -148,100 +176,70 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
   "$CHECKER" >/dev/null
 
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-base.paths" \
-  "$CHECKER" 2>&1); then
-  fail "missing universal-manifest addition passed"
-fi
-assert_contains "missing universal-manifest addition" "$output" \
-  "delta is not the exact one generated/shared row"
+expect_manifest_failure "missing both universal-manifest additions" \
+  "$TMP/universal-base.paths"
 
-{
-  printf '%s\n' "$MANIFEST_HEADER"
-  {
-    tail -n +2 "$TMP/universal-current.paths"
-    printf 'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-\n'
-  } | LC_ALL=C sort
-} >"$TMP/universal-unexpected.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-unexpected.paths" \
-  "$CHECKER" 2>&1); then
-  fail "unexpected universal-manifest delta passed"
-fi
-assert_contains "unexpected universal-manifest delta" "$output" \
-  "delta is not the exact one generated/shared row"
+write_manifest_from_base "$TMP/universal-missing-census.paths" \
+  "$PKG07BR2_MANIFEST_ROW"
+expect_manifest_failure "missing census universal-manifest addition" \
+  "$TMP/universal-missing-census.paths"
 
-cp "$TMP/universal-current.paths" "$TMP/universal-mutated.paths"
+write_manifest_from_base "$TMP/universal-missing-fanout.paths" \
+  "$PKG07R2_MANIFEST_ROW"
+expect_manifest_failure "missing fanout universal-manifest addition" \
+  "$TMP/universal-missing-fanout.paths"
+
+UNEXPECTED_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-'
+write_manifest_from_base "$TMP/universal-unexpected.paths" \
+  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW" "$UNEXPECTED_MANIFEST_ROW"
+expect_manifest_failure "unexpected universal-manifest delta" \
+  "$TMP/universal-unexpected.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-census.paths"
 perl -0pi -e \
   's/pkg-07r2-supported-zw3rk-api-census-381d1907e[.]md/pkg-07r2-supported-zw3rk-api-census-WRONG.md/' \
-  "$TMP/universal-mutated.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-mutated.paths" \
-  "$CHECKER" 2>&1); then
-  fail "mutated universal-manifest addition passed"
-fi
-assert_contains "mutated universal-manifest addition" "$output" \
-  "delta is not the exact one generated/shared row"
+  "$TMP/universal-mutated-census.paths"
+expect_manifest_failure "mutated census universal-manifest addition" \
+  "$TMP/universal-mutated-census.paths"
 
-{
-  printf '%s\n' "$MANIFEST_HEADER"
-  {
-    tail -n +2 "$TMP/universal-current.paths"
-    printf '%s\n' "$PKG07R2_MANIFEST_ROW"
-  } | LC_ALL=C sort
-} >"$TMP/universal-duplicate.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-duplicate.paths" \
-  "$CHECKER" 2>&1); then
-  fail "duplicate universal-manifest addition passed"
-fi
-assert_contains "duplicate universal-manifest addition" "$output" \
-  "delta is not the exact one generated/shared row"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-fanout.paths"
+perl -0pi -e \
+  's/pkg-07b-api-remediation-fanout-8858195cc[.]md/pkg-07b-api-remediation-fanout-WRONG.md/' \
+  "$TMP/universal-mutated-fanout.paths"
+expect_manifest_failure "mutated fanout universal-manifest addition" \
+  "$TMP/universal-mutated-fanout.paths"
+
+write_manifest_from_base "$TMP/universal-duplicate-census.paths" \
+  "$PKG07R2_MANIFEST_ROW" "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
+expect_manifest_failure "duplicate census universal-manifest addition" \
+  "$TMP/universal-duplicate-census.paths"
+
+write_manifest_from_base "$TMP/universal-duplicate-fanout.paths" \
+  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
+expect_manifest_failure "duplicate fanout universal-manifest addition" \
+  "$TMP/universal-duplicate-fanout.paths"
+
+write_manifest_from_base "$TMP/universal-duplicate-both.paths" \
+  "$PKG07R2_MANIFEST_ROW" "$PKG07R2_MANIFEST_ROW" \
+  "$PKG07BR2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
+expect_manifest_failure "duplicate both universal-manifest additions" \
+  "$TMP/universal-duplicate-both.paths"
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated-historical.paths"
 perl -0pi -e \
   's/pkg-07r1-supported-zw3rk-api-census-b753d2761[.]md/pkg-07r1-supported-zw3rk-api-census-WRONG.md/' \
   "$TMP/universal-mutated-historical.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-mutated-historical.paths" \
-  "$CHECKER" 2>&1); then
-  fail "mutated historical universal-manifest row passed"
-fi
-assert_contains "mutated historical universal-manifest row" "$output" \
-  "delta is not the exact one generated/shared row"
+expect_manifest_failure "mutated historical universal-manifest row" \
+  "$TMP/universal-mutated-historical.paths"
+
+perl -0pe 's/\n/\r\n/g' "$TMP/universal-current.paths" \
+  >"$TMP/universal-crlf.paths"
+expect_manifest_failure "universal manifest with CR bytes" \
+  "$TMP/universal-crlf.paths"
 
 perl -0pe 's/\n\z//' "$TMP/universal-current.paths" >"$TMP/universal-missing-lf.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-missing-lf.paths" \
-  "$CHECKER" 2>&1); then
-  fail "universal manifest without final LF passed"
-fi
-assert_contains "universal manifest without final LF" "$output" \
-  "delta is not the exact one generated/shared row"
+expect_manifest_failure "universal manifest without final LF" \
+  "$TMP/universal-missing-lf.paths"
 
 if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
