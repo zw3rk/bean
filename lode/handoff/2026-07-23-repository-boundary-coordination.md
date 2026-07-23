@@ -147,7 +147,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
 | LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
 | LEAN-04 | BLOCKED | — | separately leased FullNodeMain/MultiPeerFollower stages | B | — | broad characterization, quiet window | — |
-| LEAN-05A | LEASED | `split/lean-05a-executable-inventory-f03933026` / `bean-split-lean05a-executable-inventory` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | agent: `lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md`; coordinator integration only: generated `lode/README.md`, generated `lode/reports/index.md`, and `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-05A report classification | G+H | `pkg03_wallet_index_contract` / 2026-07-23 | Read-only executable/tool ownership inventory; no code, build, runtime, or live-system edits; coordinator scope transfer 2026-07-23 keeps generated indexes and the fail-closed literal lode manifest current | — |
+| LEAN-05A | MERGED | `split/lean-05a-executable-inventory-f03933026` / `bean-split-lean05a-executable-inventory` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | agent: `lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md`; coordinator integration only: generated `lode/README.md`, generated `lode/reports/index.md`, and `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-05A report classification | G+H | `pkg03_wallet_index_contract` / 2026-07-23 | Read-only executable/tool ownership inventory; no code, build, runtime, or live-system edits; coordinator scope transfer 2026-07-23 keeps generated indexes and the fail-closed literal lode manifest current | returned `e4d49e40c`; backed up `backup/lean-05a-executable-inventory-e4d49e4`; rebased and reviewed `d0dbacc4e`; exact 14-column table, 71-main source diff, 64 JavaExec mappings, 11 defaults, role enum, D-11 closure, docs and diff gates green; ff-merged `d0dbacc4ead6977f736dc8bc0215e60ec68ea9ee`; coordinator added only the leased literal manifest row and generated indexes; lanes released |
 | LEAN-05 | BLOCKED | — | tool inventory then separately leased distributions | B/C/F+A | — | quiet window and owner closure | — |
 | LEAN-06 | BLOCKED | — | capability suite then accepted backend contracts | C | — | index structural stability | — |
 | LEAN-07 | BLOCKED | — | bean-commons/ledger-api decisions then bounded child | owner/lead | — | fresh consumers/closure | — |
@@ -159,10 +159,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| G — documentation/evidence | LEAN-05A | Exact executable-root inventory report path in the package row | 2026-07-23 |
-| H — architecture/build metadata | LEAN-05A coordinator integration | Exact manifest limitation and generated indexes in the package row | 2026-07-23 |
 
-Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
+All lanes are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -299,15 +297,27 @@ PKG-06F1 returned and coordinator-reproduced evidence:
 - the real provisional tree passes with 8,294 tracked paths, 1,159 Kalxas paths, and 2,839 explicit
   conditionals; the committed final gate rejects all 2,839 as intended.
 
+LEAN-05A returned and coordinator-reproduced evidence:
+
+- all 71 production mains are present exactly once: 16 `bean-index`, 38 `node-app`, four
+  `benchmark`, and 13 others; all 64 JavaExec mappings and 11 application defaults are reconciled;
+- the six-role enum and 14-column executable table are mechanically valid, the ten-file passive
+  fork-oracle closure is exact, and root/script/Make/distribution surfaces are literal rather than
+  broad directory claims;
+- `FullNodeMain -> PoolToolReporter -> ForgeAdoptionOracle` is a recorded mandatory zw3rk event/sink
+  seam before external adoption/reporting can move to Bitgongjakso.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
 - D-08 defines the required matrix, but publication claims remain blocked until all cells execute.
 - D-04B, D-06, D-07, D-12, and final D-01B/D-02B require later evidence or named owner decisions.
+- LEAN-01/05 implementation must remove the retained-node runtime edges recorded by their inventory
+  reports before product sources move.
 - Core structural work remains blocked until characterization is current and a quiet window is
   recorded.
 
 ## Next safe move
 
-Integrate the completed LEAN-05A executable-root inventory, literal manifest row, and generated
-indexes before issuing provisional PKG-06C.
+Issue provisional PKG-06C from the fresh clean base. It must keep unresolved seams conditional and
+must state `NOT_D01B_NOT_CUT_AUTHORITY`.

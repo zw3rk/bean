@@ -433,6 +433,7 @@ classify	conditional	literal	lode/reports/2026-07-18-197-wedge-birth-rca.md	-	sp
 classify	conditional	literal	lode/reports/2026-07-18-leios-ep17-eta-divergence-rca.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-18-upstream-leios-closure-error-kill.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-lean-01-relay-closure-c0b873f5f.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
+classify	conditional	literal	lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-repository-boundaries-current-state-refresh.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-tech-debt-sweep-73.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
