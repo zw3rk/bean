@@ -6,6 +6,10 @@ date: 2026-07-16
 
 # Remediation landing handoff — `remediation/priority-2`
 
+> **Historical landing record.** The branch described below was subsequently integrated. Paths,
+> branch state, and “next move” language are preserved as landing evidence, not as current operating
+> instructions.
+
 Pickup + landing note for the integrated remediation of the 2026-07-15 code+security reviews. Artifact-led;
 no capability claims beyond what the cited checks prove.
 

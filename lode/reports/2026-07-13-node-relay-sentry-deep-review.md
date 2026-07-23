@@ -617,7 +617,7 @@ guard — RELAY-2 is a direct consequence of that fork.
 ### RELAY-11 — Raw NUL byte committed inside a TipWavefront string literal → file is "binary" to grep/rg
 **P2 · tooling hazard · `TipWavefront.java` (~0x14d7, introduced `f6e7cb27d`)**
 `net() + "␀" + hash8()` contains a literal 0x00, so ripgrep silently skips the file — searches
-over the relay package miss it (this review's tooling hit it). Replace with `" "` or a
+over the relay package miss it (this review's tooling hit it). Replace with `"[NUL]"` or a
 printable separator.
 
 ### RELAY-12 / PERF-7 — Window body I/O under the instance monitor serializes follow, announce, and all fan-out

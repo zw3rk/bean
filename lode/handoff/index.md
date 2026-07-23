@@ -28,6 +28,8 @@ title: "handoff/ index"
 - [Projection foundation remaining work handoff](2026-07-06-projection-foundation-remaining.md)
 - [Sentry API performance deployment handoff](2026-07-09-sentry-api-performance-handoff.md)
 - [Preview adoption RCA — diffusion-reach, not a code/nonce defect](2026-07-13-preview-adoption-diffusion-reach.md)
+- [Code and security review handoff](2026-07-15-code-security-review.md)
+- [Remediation implementation handoff — for opus-4.8](2026-07-15-remediation-implementation-handoff.md)
 - [Deferred remediation workstreams (post-landing)](2026-07-16-deferred-workstreams.md)
 - [Remediation landing handoff — `remediation/priority-2`](2026-07-16-remediation-landing.md)
 - [Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)](2026-07-17-relay-freshness-diffusion.md)

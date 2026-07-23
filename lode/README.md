@@ -118,6 +118,8 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-06-projection-foundation-remaining.md](handoff/2026-07-06-projection-foundation-remaining.md) — Projection foundation remaining work handoff
 - [handoff/2026-07-09-sentry-api-performance-handoff.md](handoff/2026-07-09-sentry-api-performance-handoff.md) — Sentry API performance deployment handoff
 - [handoff/2026-07-13-preview-adoption-diffusion-reach.md](handoff/2026-07-13-preview-adoption-diffusion-reach.md) — Preview adoption RCA — diffusion-reach, not a code/nonce defect
+- [handoff/2026-07-15-code-security-review.md](handoff/2026-07-15-code-security-review.md) — Code and security review handoff
+- [handoff/2026-07-15-remediation-implementation-handoff.md](handoff/2026-07-15-remediation-implementation-handoff.md) — Remediation implementation handoff — for opus-4.8
 - [handoff/2026-07-16-deferred-workstreams.md](handoff/2026-07-16-deferred-workstreams.md) — Deferred remediation workstreams (post-landing)
 - [handoff/2026-07-16-remediation-landing.md](handoff/2026-07-16-remediation-landing.md) — Remediation landing handoff — `remediation/priority-2`
 - [handoff/2026-07-17-relay-freshness-diffusion.md](handoff/2026-07-17-relay-freshness-diffusion.md) — Handoff to the relay agent — swarm freshness / diffusion (preview :3001 first)
@@ -374,6 +376,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-09-observatory-dev-harness.md](reports/2026-07-09-observatory-dev-harness.md) — Observatory SPA fast-iteration harness session report
 - [reports/2026-07-09-sentry-api-performance-session.md](reports/2026-07-09-sentry-api-performance-session.md) — Sentry API performance optimization session report
 - [reports/2026-07-13-node-relay-sentry-deep-review.md](reports/2026-07-13-node-relay-sentry-deep-review.md) — Deep code review — node, relay, sentry
+- [reports/2026-07-15-code-security-review.md](reports/2026-07-15-code-security-review.md) — cardano-bean code, security, and functional-state review
 - [reports/2026-07-15-deep-code-security-review.md](reports/2026-07-15-deep-code-security-review.md) — Deep code + security review
 - [reports/2026-07-15-unified-relay-intra-fleet-churn.md](reports/2026-07-15-unified-relay-intra-fleet-churn.md) — #101 unified relay (v39): intra-fleet BlockFetch churn → preview fan-out starvation
 - [reports/2026-07-16-b1b6-strict-decode-preprod-soak.md](reports/2026-07-16-b1b6-strict-decode-preprod-soak.md) — B1–B6 strict-decode soak vs a real preprod ImmutableDb

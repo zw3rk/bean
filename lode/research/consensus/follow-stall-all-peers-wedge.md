@@ -1,3 +1,9 @@
+---
+type: Research
+title: "Cause B RCA — the all-peers ChainSync follow wedge"
+date: 2026-07-17
+---
+
 # Cause B RCA — the all-peers ChainSync follow wedge (1–6.5 min stalls → stale-tip orphans)
 
 - type: Research
