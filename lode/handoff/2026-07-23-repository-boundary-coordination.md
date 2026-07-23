@@ -89,7 +89,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
-| PKG-00 | LEASED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | — |
+| PKG-00 | REVIEWED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; docs/index/diff/table review green; merge pending |
 | PKG-00B | BLOCKED | — | unique baseline dossier | G | — | PKG-00 merge | — |
 | PKG-01 | BLOCKED | — | dependency checker, one checker test/fixture, deterministic inventory only | H | — | PKG-00B, D-10 | — |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
