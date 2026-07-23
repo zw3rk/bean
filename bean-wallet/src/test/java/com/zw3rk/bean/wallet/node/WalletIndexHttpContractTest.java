@@ -193,14 +193,33 @@ final class WalletIndexHttpContractTest {
     }
 
     HttpTimeoutException timeout = new HttpTimeoutException("fixture timeout");
+    ThrowingHttpClient failingHttp = new ThrowingHttpClient(timeout);
     HttpTimeoutException observed =
         assertThrows(
             HttpTimeoutException.class,
             () ->
-                new IndexBackfillClient("http://contract.invalid", new ThrowingHttpClient(timeout))
+                new IndexBackfillClient("http://contract.invalid", failingHttp)
                     .matchesAt(MATCH_ADDRESS));
     assertEquals(
         "fixture timeout", observed.getMessage(), "transport timeout propagates unchanged");
+    assertTrue(
+        failingHttp.lastRequest().timeout().isEmpty(),
+        "current client sets no per-request response deadline");
+  }
+
+  @Test
+  @DisplayName("consumer compatibility: response Content-Type is requested but not validated")
+  void responseContentTypeIsNotValidated() throws Exception {
+    HttpServer matches = stub(200, "text/plain", fixture("matches-positive.json"), exchange -> {});
+    HttpServer handle = stub(200, "text/plain", fixture("handle-positive.json"), exchange -> {});
+    try {
+      assertEquals(2, new IndexBackfillClient(base(matches)).matchesAt(MATCH_ADDRESS).size());
+      assertEquals(
+          HANDLE_ADDRESS, new HandleClient(base(handle)).resolve("$cardano name").orElseThrow());
+    } finally {
+      matches.stop(0);
+      handle.stop(0);
+    }
   }
 
   @Test
@@ -379,6 +398,7 @@ final class WalletIndexHttpContractTest {
   /** Deterministic transport failure without a live service or timing race. */
   private static final class ThrowingHttpClient extends HttpClient {
     private final IOException failure;
+    private HttpRequest lastRequest;
 
     private ThrowingHttpClient(IOException failure) {
       this.failure = failure;
@@ -432,6 +452,7 @@ final class WalletIndexHttpContractTest {
     @Override
     public <T> HttpResponse<T> send(
         HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException {
+      lastRequest = request;
       throw failure;
     }
 
@@ -447,6 +468,13 @@ final class WalletIndexHttpContractTest {
         HttpResponse.BodyHandler<T> responseBodyHandler,
         HttpResponse.PushPromiseHandler<T> pushPromiseHandler) {
       return CompletableFuture.failedFuture(failure);
+    }
+
+    private HttpRequest lastRequest() {
+      if (lastRequest == null) {
+        throw new AssertionError("no request was sent");
+      }
+      return lastRequest;
     }
   }
 }
