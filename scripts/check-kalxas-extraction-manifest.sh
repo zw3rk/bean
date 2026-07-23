@@ -391,6 +391,7 @@ my $resolved_bytes = "";
 my $kalxas_bytes = "";
 my @conditional_paths;
 my %kalxas_destination_source;
+my %kalxas_casefold_destination;
 for my $path (@paths) {
   my $row = $classification{$path};
   my $destination = resolved_destination($row, $path);
@@ -408,12 +409,25 @@ for my $path (@paths) {
       fail("forbidden .git component in resolved destination for " . encode_path($path))
         if lc($component) eq ".git";
     }
+    my $destination_reason = forbidden_kalxas_path($destination);
+    fail("forbidden resolved Kalxas destination " . encode_path($destination)
+        . " for " . encode_path($path) . " ($destination_reason)")
+      if defined $destination_reason;
     if (exists $kalxas_destination_source{$destination}) {
       fail("duplicate resolved Kalxas destination " . encode_path($destination)
           . " for " . encode_path($kalxas_destination_source{$destination})
           . " and " . encode_path($path));
     }
+    my $casefold_destination = lc($destination);
+    if (exists $kalxas_casefold_destination{$casefold_destination}) {
+      my ($previous_destination, $previous_source) =
+        @{$kalxas_casefold_destination{$casefold_destination}};
+      fail("case-fold-equivalent resolved Kalxas destinations "
+          . encode_path($previous_destination) . " and " . encode_path($destination)
+          . " for " . encode_path($previous_source) . " and " . encode_path($path));
+    }
     $kalxas_destination_source{$destination} = $path;
+    $kalxas_casefold_destination{$casefold_destination} = [$destination, $path];
     $kalxas_bytes .= encode_path($path) . "\t" . encode_path($destination) . "\n";
   } elsif ($row->{disposition} eq "conditional") {
     push @conditional_paths, encode_path($path);
