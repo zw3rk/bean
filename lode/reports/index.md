@@ -130,5 +130,6 @@ title: "reports/ index"
 - [RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)](2026-07-18-leios-ep17-eta-divergence-rca.md)
 - [DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`](2026-07-18-upstream-leios-closure-error-kill.md)
 - [Repository-boundary split plan — current-state refresh](2026-07-23-repository-boundaries-current-state-refresh.md)
+- [Repository-boundary reproducible baseline at `3a522d9ac`](2026-07-23-repository-boundary-baseline-3a522d9ac.md)
 - [Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas](2026-07-23-three-owner-repository-boundary.md)
 - [Three-owner repository split — scoped boundary and execution dossier](2026-07-23-three-owner-split-scope-and-execution.md)

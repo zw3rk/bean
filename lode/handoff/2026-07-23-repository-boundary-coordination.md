@@ -90,7 +90,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
 | PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
-| PKG-00B | LEASED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | — |
+| PKG-00B | REVIEWED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report tip `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; counts/Worker/docs review green; merge pending |
 | PKG-01 | BLOCKED | — | dependency checker, one checker test/fixture, deterministic inventory only | H | — | PKG-00B, D-10 | — |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
 | PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
@@ -180,6 +180,16 @@ PKG-00 preparation verification:
 Observed: nine TSV columns on every row; exactly 29 unique projects; zero settings/classification
 difference; generated index fresh; diff clean; links, anchors, ADR numbering, OKF frontmatter, and
 documentation gate green.
+
+PKG-00B returned and coordinator-reproduced evidence:
+
+- 29 settings projects, 71 JVM production mains, 38 node mains, 15 index mains;
+- relay package 53 production Java files/13,557 lines;
+- the existing dependency checker exits green while omitting ten projects;
+- coordinator Worker 30/30;
+- API Worker 371 total, 347 passed and 24 explicit skips after `npm ci`, with zero failures;
+- documentation content green; the expected stale-index result on the agent branch was resolved by
+  the coordinator-owned generated-index refresh after return.
 
 ## Blockers and pickup points
 
