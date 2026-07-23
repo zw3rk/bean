@@ -119,15 +119,20 @@ for relevant_path in \
 done
 
 MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tresolver\tpredicate\tdeadline'
-printf '%s\nclassify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n' \
-  "$MANIFEST_HEADER" >"$TMP/universal-base.paths"
+{
+  printf '%s\n' "$MANIFEST_HEADER"
+  {
+    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
+  } | LC_ALL=C sort
+} >"$TMP/universal-base.paths"
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
     tail -n +2 "$TMP/universal-base.paths"
-    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md\t-\tsplit-coordinator\t-\t-\t-\n'
-    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
-    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md\t-\tsplit-coordinator\t-\t-\t-\n'
   } | LC_ALL=C sort
 } >"$TMP/universal-current.paths"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
@@ -151,7 +156,7 @@ if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   fail "unexpected universal-manifest delta passed"
 fi
 assert_contains "unexpected universal-manifest delta" "$output" \
-  "delta is not the exact three generated/shared rows"
+  "delta is not the exact one generated/shared row"
 
 if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -276,8 +281,24 @@ expect_failure "Bitgongjakso configuration owner package" \
   "$TMP/bitgong-config-owner/api.tsv" \
   "$TMP/bitgong-config-owner/observations.tsv"
 
+write_fixture "$TMP/tx-fuzzer-config"
+printf 'CONFIG-TX.FUZZER-TEST.FAMILY\tconfiguration\t%s\tbitgongjakso\ttx-fuzzer\ttx-fuzzer/build.gradle.kts\tgradle\ttest-family\ttx-fuzzer/build.gradle.kts\toverapproximation\ttest+propertyTest+integrationTest\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tintegrationTestImplementation:node-app\tPKG-07C2,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/tx-fuzzer-config/api.tsv"
+resort_table "$TMP/tx-fuzzer-config/api.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/tx-fuzzer-config/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/tx-fuzzer-config/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+cp -R "$TMP/tx-fuzzer-config" "$TMP/stale-pkg07c-config"
+perl -0pi -e 's/PKG-07C2,PKG-16D/PKG-07C,PKG-16D/' \
+  "$TMP/stale-pkg07c-config/api.tsv"
+expect_failure "stale PKG-07C configuration remediation" \
+  "Bitgongjakso configuration must remediate through PKG-16D" \
+  "$TMP/stale-pkg07c-config/api.tsv" \
+  "$TMP/stale-pkg07c-config/observations.tsv"
+
 write_fixture "$TMP/global-closure-owner"
-printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-07C,PKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-07C2,PKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
   "$BASE" >>"$TMP/global-closure-owner/api.tsv"
 resort_table "$TMP/global-closure-owner/api.tsv"
 expect_failure "global closure owner packages" \

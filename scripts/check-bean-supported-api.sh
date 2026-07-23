@@ -96,13 +96,7 @@ sub git_bytes {
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "scripts/check-bean-supported-api.sh",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "scripts/test/bean-supported-api-test.sh",
+    "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
     "-", "split-coordinator", "-", "-", "-"),
 );
 
@@ -123,13 +117,13 @@ sub census_relevant_path {
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
   return if $current_bytes eq $base_bytes;
-  fail("$universal_manifest delta is not the exact three generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact three generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $current_bytes eq $expected;
 }
 
@@ -286,11 +280,11 @@ while (my $line = <$table_fh>) {
         /\A(?:compileClasspath|runtimeClasspath|annotationProcessor|test-family)\z/;
     fail("$table_path:$line_number: Kalxas configuration must remediate through PKG-16C")
       if $consumer_owner eq "kalxas"
-        && $remediation !~ /\A(?:(?:PKG-07C|PKG-10B),)?PKG-16C\z/;
+        && $remediation !~ /\A(?:PKG-10B,)?PKG-16C\z/;
     fail("$table_path:$line_number: Bitgongjakso configuration must remediate through PKG-16D")
       if $consumer_owner eq "bitgongjakso"
         && $remediation !~
-          /\A(?:(?:PKG-07C|LEAN-01,LEAN-05),)?PKG-16D\z/;
+          /\A(?:(?:PKG-07C2|LEAN-01,LEAN-05),)?PKG-16D\z/;
   }
   if ($kind eq "artifact") {
     fail("$table_path:$line_number: node-app artifact must be prohibited and coordinate-free")
@@ -311,7 +305,7 @@ while (my $line = <$table_fh>) {
   }
   fail("$table_path:$line_number: global closure must name both PKG-16C and PKG-16D")
     if $row_id eq "CLOSURE-CURRENT"
-      && $remediation ne "PKG-07C,PKG-16C,PKG-16D";
+      && $remediation ne "PKG-07C2,PKG-16C,PKG-16D";
   if ($kind eq "closure" && $purpose =~ /\Aapi-nested-/) {
     fail("$table_path:$line_number: exact nested API closure lacks a class identity")
       unless $provider_project ne "-"
@@ -405,7 +399,7 @@ if ($fixture_base ne "") {
     "config/architecture/bean-supported-api.tsv",
     "scripts/check-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
-    "lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md",
+    "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
   );
   my $universal_changed = 0;
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
@@ -473,7 +467,7 @@ if ($fixture_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /29 projects; 82 direct main edges; 13 declared test\/integration edges/;
+      /29 projects; 82 direct main edges; 9 declared test\/integration edges/;
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -766,7 +760,7 @@ sub generate_observations {
     $observation_header . "\n" . join("\n", sort @observation) . "\n",
     "generated base observations");
 
-  if ($base_sha eq "6ed2bc236da11e011dbfedf4f6b228a4eee613ec") {
+  if ($base_sha eq "b753d276184d8b1c1438937b23df866d52e87238") {
     my (@kalxas_definite, @from_genesis, @bitgong_explicit, @bitgong_same);
     for my $item (@parsed) {
       push @kalxas_definite, $item
