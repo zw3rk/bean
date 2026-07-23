@@ -2116,6 +2116,7 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-06c-bitgo
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
