@@ -108,6 +108,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
 | PKG-06 | MERGED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | returned `95f258082`; backed up `backup/pkg-06-kalxas-manifest-95f2580`; rebased and reviewed `cc2fcfb20`; fixture suite, real-tree exactly-once check, expected final-mode rejection, ShellCheck and diff gates green; ff-merged `cc2fcfb2097816a7d3ce2197f95d48ca9ba6cc88`; lane released |
+| PKG-06F1 | LEASED | `fix/pkg-06-manifest-safety-f03933026` / `bean-fix-pkg06-manifest-safety` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `tech_debt_sweep_73` / 2026-07-23 | Independent PKG-06 audit: bind final mode to one committed snapshot; reject destination collisions/unsafe destinations/nested forbidden artifacts; enforce disposition authority | — |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
 | PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
 | PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
@@ -146,6 +147,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
 | LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
 | LEAN-04 | BLOCKED | — | separately leased FullNodeMain/MultiPeerFollower stages | B | — | broad characterization, quiet window | — |
+| LEAN-05A | LEASED | `split/lean-05a-executable-inventory-f03933026` / `bean-split-lean05a-executable-inventory` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `lode/reports/2026-07-23-lean-05-executable-root-inventory-f03933026.md` | G | `pkg03_wallet_index_contract` / 2026-07-23 | Read-only executable/tool ownership inventory; no code, build, generated-index, runtime, or live-system edits | — |
 | LEAN-05 | BLOCKED | — | tool inventory then separately leased distributions | B/C/F+A | — | quiet window and owner closure | — |
 | LEAN-06 | BLOCKED | — | capability suite then accepted backend contracts | C | — | index structural stability | — |
 | LEAN-07 | BLOCKED | — | bean-commons/ledger-api decisions then bounded child | owner/lead | — | fresh consumers/closure | — |
@@ -157,8 +159,10 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
+| G — documentation/evidence | LEAN-05A | Exact executable-root inventory report path in the package row | 2026-07-23 |
+| H — architecture/build metadata | PKG-06F1 | Exact manifest checker/test paths in the package row | 2026-07-23 |
 
-All lanes are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -295,4 +299,5 @@ LEAN-01A returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Run the separately scoped LEAN-05A executable-root inventory before attempting PKG-06C.
+Complete the LEAN-05A executable-root inventory and PKG-06F1 manifest-safety repair before
+attempting PKG-06C.
