@@ -333,6 +333,50 @@ final class WalletNodeToClientSessionTest {
   }
 
   @Test
+  @Timeout(20)
+  void syncEngineDoesNotPublishSnapshotCollectedBeforeCancellation() throws Exception {
+    HdWallet wallet = HdWallet.fromPrivateKey(filled(32, 0x51));
+    CountDownLatch snapshotCollected = new CountDownLatch(1);
+    CountDownLatch allowPublicationCheck = new CountDownLatch(1);
+    List<WalletAction> actions = new CopyOnWriteArrayList<>();
+    List<MempoolView> mempool = new CopyOnWriteArrayList<>();
+
+    try (SyncNode node = new SyncNode(tempDir.resolve("sync-cbp.socket"), SyncMode.SUCCESS)) {
+      SyncEngine engine =
+          newSyncEngine(
+              actions::add,
+              mempool::add,
+              () -> {
+                snapshotCollected.countDown();
+                awaitUninterruptibly(allowPublicationCheck);
+              },
+              wallet,
+              node.socketPath().toString(),
+              AddressBuilder.NETWORK_TESTNET);
+      engine.triggerSync(true);
+
+      assertTrue(
+          snapshotCollected.await(5, TimeUnit.SECONDS),
+          "sync did not collect the complete monitor snapshot");
+      engine.stop();
+      allowPublicationCheck.countDown();
+
+      assertTrue(
+          node.awaitConnectionClosed(Duration.ofSeconds(3)),
+          "cancellation must close the owning session before publication resumes");
+      Thread.sleep(200);
+      assertFalse(
+          actions.stream().anyMatch(WalletAction.SyncFinished.class::isInstance),
+          "cancelled sync must not finish after the publication barrier");
+      assertTrue(
+          mempool.isEmpty(),
+          "a snapshot collected before cancellation must not be published after cancellation");
+    } finally {
+      allowPublicationCheck.countDown();
+    }
+  }
+
+  @Test
   void walletProductionBytecodeHasNoRawN2cLifecycleDependency() throws Exception {
     ClassLoader loader = WalletNodeToClientSessionTest.class.getClassLoader();
     for (String resource : WALLET_N2C_CLASSES) {
@@ -383,11 +427,28 @@ final class WalletNodeToClientSessionTest {
       String socketPath,
       int network)
       throws Exception {
+    return newSyncEngine(actionSink, mempoolSink, () -> {}, wallet, socketPath, network);
+  }
+
+  private static SyncEngine newSyncEngine(
+      Consumer<WalletAction> actionSink,
+      Consumer<MempoolView> mempoolSink,
+      Runnable beforeMempoolPublish,
+      HdWallet wallet,
+      String socketPath,
+      int network)
+      throws Exception {
     Constructor<SyncEngine> constructor =
         SyncEngine.class.getDeclaredConstructor(
-            Consumer.class, Consumer.class, HdWallet.class, String.class, int.class);
+            Consumer.class,
+            Consumer.class,
+            Runnable.class,
+            HdWallet.class,
+            String.class,
+            int.class);
     constructor.setAccessible(true);
-    return constructor.newInstance(actionSink, mempoolSink, wallet, socketPath, network);
+    return constructor.newInstance(
+        actionSink, mempoolSink, beforeMempoolPublish, wallet, socketPath, network);
   }
 
   private static byte[] walletBlock(byte[] walletAddress) {
@@ -467,6 +528,21 @@ final class WalletNodeToClientSessionTest {
       Thread.sleep(5);
     }
     return condition.get();
+  }
+
+  private static void awaitUninterruptibly(CountDownLatch latch) {
+    boolean interrupted = false;
+    while (true) {
+      try {
+        latch.await();
+        break;
+      } catch (InterruptedException ignored) {
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static Mux newServerMux(SocketChannel socket) throws IOException {

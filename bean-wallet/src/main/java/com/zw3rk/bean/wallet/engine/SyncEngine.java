@@ -61,6 +61,7 @@ public final class SyncEngine {
   private final int network;
   private final Consumer<WalletAction> actionSink;
   private final Consumer<MempoolView> mempoolSink;
+  private final Runnable beforeMempoolPublish;
   private final HdWallet wallet;
   private final String socketPath;
   private volatile boolean running;
@@ -75,21 +76,23 @@ public final class SyncEngine {
   private java.util.concurrent.ScheduledExecutorService scheduler;
 
   public SyncEngine(WalletStore store, HdWallet wallet, String socketPath, int network) {
-    this(store::dispatch, null, wallet, socketPath, network);
+    this(store::dispatch, null, () -> {}, wallet, socketPath, network);
   }
 
   public SyncEngine(WalletFxStore store, HdWallet wallet, String socketPath, int network) {
-    this(store::dispatch, store::setMempool, wallet, socketPath, network);
+    this(store::dispatch, store::setMempool, () -> {}, wallet, socketPath, network);
   }
 
   SyncEngine(
       Consumer<WalletAction> actionSink,
       Consumer<MempoolView> mempoolSink,
+      Runnable beforeMempoolPublish,
       HdWallet wallet,
       String socketPath,
       int network) {
     this.actionSink = actionSink;
     this.mempoolSink = mempoolSink;
+    this.beforeMempoolPublish = beforeMempoolPublish;
     this.wallet = wallet;
     this.socketPath = socketPath;
     this.network = network;
@@ -241,6 +244,7 @@ public final class SyncEngine {
           entries.add(entry);
         }
       }
+      beforeMempoolPublish.run();
       if (!cancelled) {
         mempoolSink.accept(new MempoolView(sizes.capacityBytes(), sizes.sizeBytes(), entries));
       }
