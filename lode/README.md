@@ -392,6 +392,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md](reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md) — PKG-06C — explicit Bitgongjakso and zw3rk source views
 - [reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md](reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md) — PKG-07 proposed zw3rk API census at `6ed2bc236`
 - [reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md](reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md) — PKG-07B-R1 exact API-remediation fan-out at `2b7b5ca21`
+- [reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md](reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md) — PKG-07B-R2 exact API-remediation fan-out at `8858195cc`
 - [reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md](reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md) — PKG-07R1 proposed zw3rk API census at `b753d2761`
 - [reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md](reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md) — PKG-07R2 proposed zw3rk API census at `381d1907e`
 - [reports/2026-07-23-repository-boundaries-current-state-refresh.md](reports/2026-07-23-repository-boundaries-current-state-refresh.md) — Repository-boundary split plan — current-state refresh
