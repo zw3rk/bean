@@ -629,8 +629,9 @@ determinism check.
 ```sh
 set -eu
 export LC_ALL=C
-report=lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md
+report=${report:-lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md}
 table=config/architecture/bean-supported-api.tsv
+test "$(tail -c 1 "$report" | od -An -tuC | tr -d ' ')" = 10
 spec_file=$(mktemp)
 map_file=$(mktemp)
 order_file=$(mktemp)
