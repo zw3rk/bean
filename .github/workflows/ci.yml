@@ -13,6 +13,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-test:
     name: build + test (${{ matrix.os }})
@@ -32,6 +35,46 @@ jobs:
             extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
       - name: Governance gates + full test suite
         run: nix develop --accept-flake-config -c make verify-rules test
+
+  coordinator-worker-contracts:
+    name: coordinator Worker contracts
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v27
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.iog.io
+            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+      - name: Test dependency-free coordinator Worker
+        run: |
+          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
+            'cd cloud/coordinator-cf && node --test --experimental-transform-types test/*.test.ts'
+
+  sentry-api-worker-contracts:
+    name: sentry API Worker contracts
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v27
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.iog.io
+            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+      - name: Install sentry API dependencies from lockfile
+        run: |
+          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
+            'cd cloud/sentry-api-cf && npm ci --ignore-scripts --no-audit --no-fund'
+      - name: Test sentry API Worker
+        run: |
+          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
+            'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/*.test.ts'
 
   integration-preview:
     name: live Preview integration
