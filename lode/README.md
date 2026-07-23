@@ -393,6 +393,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md](reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md) — PKG-07 proposed zw3rk API census at `6ed2bc236`
 - [reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md](reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md) — PKG-07B-R1 exact API-remediation fan-out at `2b7b5ca21`
 - [reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md](reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md) — PKG-07B-R2 exact API-remediation fan-out at `8858195cc`
+- [reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md](reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md) — PKG-07B-R3 exact API-remediation fan-out at `b3acb8fae`
 - [reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md](reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md) — PKG-07R1 proposed zw3rk API census at `b753d2761`
 - [reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md](reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md) — PKG-07R2 proposed zw3rk API census at `381d1907e`
 - [reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md](reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md) — PKG-07R3 proposed zw3rk API census at `c3a432a6d`
