@@ -98,6 +98,9 @@ my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
     "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
     "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md",
+    "-", "split-coordinator", "-", "-", "-"),
 );
 
 sub census_relevant_path {
@@ -116,13 +119,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact one generated/shared row")
+  fail("$universal_manifest delta is not the exact two generated/shared rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact one generated/shared row")
+  fail("$universal_manifest delta is not the exact two generated/shared rows")
     unless $current_bytes eq $expected;
 }
 
