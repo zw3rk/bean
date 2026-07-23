@@ -89,10 +89,11 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
-| SWEEP-73 | MERGED | `maintenance/tech-debt-sweep-73-8ef0b4db7` / `bean-maint-tech-debt-73` / `8ef0b4db79f8f826f53135971aee86961cd178ff` | `lode/reports/2026-07-23-tech-debt-sweep-73.md`; `lode/runbooks/tech-debt-ritual.md` only for corrections proven necessary by this sweep; `.tech-debt-baseline` only after every required audit is complete; no product/build/source changes without a recorded scope transfer | G maintenance | `tech_debt_sweep_73` / 2026-07-23 | clean-baseline requirement; pre-existing 995-commit due gate reproduced on untouched master | returned `60254a896f96c4bb22644d215eb6f06503fe134e` without resetting the baseline; backed up `backup/tech-debt-sweep-73-60254a8`; rebased and reviewed `ddebc2ec7`; audit evidence accepted; ff-merged `cad0182b4790cf26a511a97ebf02db24b6ea927f`; lane released; SWEEP73-F1/F2 remain required before a new baseline |
+| SWEEP-73 | MERGED | `maintenance/tech-debt-sweep-73-8ef0b4db7` / `bean-maint-tech-debt-73` / `8ef0b4db79f8f826f53135971aee86961cd178ff` | `lode/reports/2026-07-23-tech-debt-sweep-73.md`; `lode/runbooks/tech-debt-ritual.md` only for corrections proven necessary by this sweep; `.tech-debt-baseline` only after every required audit is complete; no product/build/source changes without a recorded scope transfer | G maintenance | `tech_debt_sweep_73` / 2026-07-23 | clean-baseline requirement; pre-existing 995-commit due gate reproduced on untouched master | returned `60254a896f96c4bb22644d215eb6f06503fe134e` without resetting the baseline; backed up `backup/tech-debt-sweep-73-60254a8`; rebased and reviewed `ddebc2ec7`; audit evidence accepted; ff-merged `cad0182b4790cf26a511a97ebf02db24b6ea927f`; lane released; F1/F2/F3 are merged and SWEEP73-CLOSE now owns the audited baseline reset |
 | SWEEP73-F1 | MERGED | `maintenance/sweep73-f1-flake-format-2cec308cd` / `bean-maint-sweep73-f1` / `2cec308cd9bfebd8db72b2038654dd2dba017eaa` | `flake.nix` only | A maintenance | `pkg02_worker_ci` / 2026-07-23 | SWEEP-73 pinned-format blocker | returned `3c6fa5771`; backed up `backup/sweep73-f1-flake-3c6fa57`; rebased and reviewed `e83bca907`; pinned `nixpkgs-fmt 1.3.0` check and no-build flake evaluation green; ff-merged `e83bca907000448984fae83cd6b95d42b67b1050`; lane released |
 | SWEEP73-F2 | MERGED | `maintenance/sweep73-f2-clickhouse-regression-9247686fa` / `bean-maint-sweep73-f2` / `9247686fa78c9faf00b240e6a1c1c7336a24fca3` | `bean-index/src/test/java/com/zw3rk/bean/index/anchor/ClickHouseFailedAnchorSourceTest.java` only | C tests-only | `tech_debt_sweep_73` / 2026-07-23 | SWEEP-73 finding; production fix `bad3db639` | returned `613a047c3`; backed up `backup/sweep73-f2-clickhouse-613a047`; rebased and reviewed `5e868dc19`; historical red, focused current and anchor-package tests green; one full-check timing failure reproduced as unrelated/flaky and its forced current-master rerun passed; ff-merged `ff00c8c621e902ac02b41ef9b01c53b72202488a`; lane released |
-| SWEEP73-F3 | LEASED | `maintenance/sweep73-f3-launcher-test-41cac2797` / `bean-maint-sweep73-f3` / `41cac2797d20814157d9c735b83844785f78a795` | `scripts/test/darwin-bean-node-launcher-test.sh`; `scripts/test/leios-relay-topology-test.sh`; `ops/darwin-2/README.md`; `cloud/relay-fly/README.md` | A+F maintenance tests/docs | `pkg03_wallet_index_contract` / 2026-07-23 | SWEEP73-F1 exposed stale assertion; production default intentionally changed by `c44e4062e`; first exact scope transfer covered stale Leios suicide-gate assertions/docs missed by intentional removal `32614d02e`; second test-only transfer covered the next lint failure, whose topology test still executed `entrypoint-leios-relay.sh` after intentional unification/removal `a5173397b` | — |
+| SWEEP73-F3 | MERGED | `maintenance/sweep73-f3-launcher-test-41cac2797` / `bean-maint-sweep73-f3` / `41cac2797d20814157d9c735b83844785f78a795` | `scripts/test/darwin-bean-node-launcher-test.sh`; `scripts/test/leios-relay-topology-test.sh`; `ops/darwin-2/README.md`; `cloud/relay-fly/README.md` | A+F maintenance tests/docs | `pkg03_wallet_index_contract` / 2026-07-23 | SWEEP73-F1 exposed stale assertion; production default intentionally changed by `c44e4062e`; first exact scope transfer covered stale Leios suicide-gate assertions/docs missed by intentional removal `32614d02e`; second test-only transfer covered the next lint failure, whose topology test still executed `entrypoint-leios-relay.sh` after intentional unification/removal `a5173397b` | returned `8374d57c7`; backed up `backup/sweep73-f3-launcher-topology-8374d57`; rebased and reviewed `4f42f0f1e`; isolated launcher/topology tests, ShellCheck, docs gate, and full lint green; ff-merged `4f42f0f1e85d299b9235cae50e9d6e992ed119a5`; lanes released |
+| SWEEP73-CLOSE | LEASED | `maintenance/sweep73-close-4f42f0f1e` / `bean-maint-sweep73-close` / `4f42f0f1e85d299b9235cae50e9d6e992ed119a5` | `.tech-debt-baseline`; `lode/reports/2026-07-23-tech-debt-sweep-73.md`; `lode/runbooks/tech-debt-ritual.md`; generated `lode/README.md`; generated `lode/reports/index.md` | G maintenance | `tech_debt_sweep_73` / 2026-07-23 | SWEEP-73 and F1/F2/F3 merged; closing audit must be green before baseline write | — |
 | PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
 | PKG-00B | MERGED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; integrated/indexed and ff-merged `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f`; released 2026-07-23T06:08:13Z |
 | PKG-01 | MERGED | `split/pkg-01-dependency-truth-dc1bfe7fc` / `bean-split-pkg01-dependency` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `scripts/check-dependency-direction.sh`; `scripts/test/check-dependency-direction-test.sh`; `scripts/test/fixtures/dependency-direction/**`; `config/architecture/module-layers.tsv` limited to normalizing the `bean-commons` and `ledger-api` exception owner/package/predicate cells to `-` because both declare no exceptional edge | H | `pkg01_dependency_truth` / 2026-07-23T06:08:13Z | PKG-00B, D-10; exact scope transfer 2026-07-23 after pre-edit stop | returned `980f525b2d1f4edad9ac03100eef9258a3549311`; backed up `backup/pkg-01-dependency-truth-980f525`; rebased and reviewed `fb079c7c9`; independent fixture/checker/make/shellcheck/governance reproduction green except the tech-debt ritual already due identically on untouched `master`; ff-merged `d2c8f486e7677d354121e56b133e89ffd152b539`; lane released |
@@ -154,10 +155,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| A — root control plane | SWEEP73-F3 tests/docs | `scripts/test/darwin-bean-node-launcher-test.sh`; `scripts/test/leios-relay-topology-test.sh`; `ops/darwin-2/README.md` | 2026-07-23 |
-| F — relay/wallet/Bitgongjakso | SWEEP73-F3 docs | `cloud/relay-fly/README.md` | 2026-07-23 |
+| G — documentation/evidence | SWEEP73-CLOSE | `.tech-debt-baseline`; sweep report/runbook; generated report indices listed in the package row | 2026-07-23 |
 
-Lanes B, C, D, E, G, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -239,9 +239,9 @@ SWEEP-73 returned and coordinator-reviewed evidence:
   offline comparison/performance-harness tests are green;
 - actual footprint is honestly `NOT MEASURED` because the repository lacks a committed matching
   replay corpus/snapshot pair;
-- `.tech-debt-baseline` remains `3320`: `flake.nix` fails pinned formatting and ClickHouse fix
-  `bad3db639` lacks a discriminating regression assertion. SWEEP73-F1 and SWEEP73-F2 must land,
-  followed by a short closing audit, before resetting the counter.
+- `.tech-debt-baseline` remains `3320` only until SWEEP73-CLOSE records the audited parent count:
+  F1 fixed pinned formatting, F2 added the historical-red SQL regression, and F3 aligned the stale
+  launcher/topology tests and matching operational documentation; their combined lint gate is green.
 
 PKG-02 returned and coordinator-reproduced evidence:
 
@@ -272,6 +272,6 @@ SWEEP73-F2 returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Run and review PKG-02 and PKG-03B independently while SWEEP-73 audits the program baseline.
-Reproduce each red/green pair in its worktree, then integrate serially with a fresh rebase and
-combined gate after every fast-forward. Lease PKG-09 only after SWEEP-73 releases G.
+Complete the SWEEP73-CLOSE audit, record the audited-parent commit count, rebase/recompute it if
+needed, and require `make verify-rules` plus a clean tree before release. Then issue the already
+characterized PKG-09 Leios index-profiler move under C+G+H.
