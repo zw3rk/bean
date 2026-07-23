@@ -107,7 +107,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
-| PKG-06 | BLOCKED | — | Kalxas path manifest, checker and tests | H or A+H | — | D-01A, PKG-01 | — |
+| PKG-06 | LEASED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | — |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
 | PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
 | PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
@@ -157,8 +157,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
 | C — index/Kalxas structural | FIX-LB1 | Exact two tests and `RocksDbIndex.java` in the package row | 2026-07-23 |
+| H — architecture/build metadata | PKG-06 | Exact manifest/checker/test paths in the package row | 2026-07-23 |
 
-Lanes A, B, D, E, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, D, E, F, and G are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -274,6 +275,6 @@ SWEEP73-F2 returned and coordinator-reproduced evidence:
 ## Next safe move
 
 Close FIX-LB1 with its deterministic same-holder remint regression and full bean-index property gate;
-no schema/backfill work is expected. Then issue the characterized H-only PKG-06 manifest package,
-followed by the separately scoped LEAN-01A relay closure and LEAN-05A executable-root inventories
-before attempting PKG-06C.
+no schema/backfill work is expected. In parallel, complete the H-only PKG-06 Kalxas manifest. Then
+run the separately scoped LEAN-01A relay closure and LEAN-05A executable-root inventories before
+attempting PKG-06C.
