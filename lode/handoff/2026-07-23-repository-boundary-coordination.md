@@ -141,7 +141,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-20B | BLOCKED | — | fresh disposable Bitgongjakso repository only | G rehearsal | — | final Bitgongjakso D-01B tuple | — |
 | PKG-21K | BLOCKED | — | exact owner-authorized Kalxas cut sets in two repositories | owner freeze | — | all Kalxas cut gates and explicit authority | — |
 | PKG-21B | BLOCKED | — | exact owner-authorized Bitgongjakso cut sets in two repositories | owner freeze | — | PKG-21K, all Bitgongjakso gates, explicit authority | — |
-| LEAN-01A | LEASED | `split/lean-01a-relay-inventory-c0b873f5f` / `bean-split-lean01a-relay-inventory` / `c0b873f5fa84c0a41439450850dd9cde5d6a28c3` | `lode/reports/2026-07-23-lean-01-relay-closure-c0b873f5f.md` | G | `pkg04_sentry_wire` / 2026-07-23 | Read-only relay/follow closure inventory; no code, build, generated-index, runtime, or live-system edits | — |
+| LEAN-01A | MERGED | `split/lean-01a-relay-inventory-c0b873f5f` / `bean-split-lean01a-relay-inventory` / `c0b873f5fa84c0a41439450850dd9cde5d6a28c3` | `lode/reports/2026-07-23-lean-01-relay-closure-c0b873f5f.md` | G | `pkg04_sentry_wire` / 2026-07-23 | Read-only relay/follow closure inventory; no code, build, generated-index, runtime, or live-system edits | returned `c41cd541e`; backed up `backup/lean-01a-relay-inventory-c41cd54`; rebased and reviewed `11ca0d749`; focused relay/follow regressions, installDist, five fixture-backed scripts, docs/content/count/dedup/column/disposition and diff gates green; ff-merged `11ca0d74963dd0a76e5afa3fecfdaaae7c67a96b`; lane released |
 | LEAN-01 | BLOCKED | — | relay closure report, then separately leased stages | B+F+A | — | quiet window, supported zw3rk follow seam | — |
 | LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
 | LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
@@ -157,9 +157,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| G — documentation/evidence | LEAN-01A | Exact relay closure report path in the package row | 2026-07-23 |
 
-Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
+All lanes are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -275,6 +274,17 @@ PKG-06 returned and coordinator-reproduced evidence:
 - the real-tree provisional check and ShellCheck pass; `--require-final` rejects all 2,838
   conditionals as intended, so this is preparation evidence rather than D-01B or cut authority.
 
+LEAN-01A returned and coordinator-reproduced evidence:
+
+- the report accounts for 53 relay and five follow production files plus all 18 imported
+  node/follow/fork-oracle surfaces, with no duplicate within an inventory kind and exactly 12 table
+  fields per row;
+- active node state, fork choice, adoption, `ChainDb`, Mempool, `ForgeLoop`, `FullNodeMain`, and
+  running adapters remain zw3rk; relay/swarm/auth/health/fleet and passive analysis move to
+  Bitgongjakso only after a complete supported zw3rk follow/producer seam;
+- the agent's focused relay/follow regressions, `installDist`, and five fixture-backed relay scripts
+  are green; the coordinator independently reproduced counts and documentation/content gates.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
@@ -285,5 +295,4 @@ PKG-06 returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Complete the LEAN-01A relay closure inventory. Then run the separately scoped LEAN-05A
-executable-root inventory before attempting PKG-06C.
+Run the separately scoped LEAN-05A executable-root inventory before attempting PKG-06C.
