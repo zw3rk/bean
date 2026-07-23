@@ -30,18 +30,30 @@ n=2
 git checkout -b tech-debt/$n
 ```
 
-**Dead code / TODOs** — triage every `TODO`/`FIXME` (including any `FIXME CLAUDE:`
-review notes — fix and delete them):
+**Dead code / TODOs** — triage every tracked Java `TODO`/`FIXME`/`XXX`/`HACK`
+(including any `FIXME CLAUDE:` review notes — fix and delete them). Do not use a
+hand-maintained module list: it becomes incomplete as projects are added.
 
 ```sh
-grep -rnE "TODO|FIXME|XXX|HACK" --include="*.java" \
-  cbor crypto network-mux network-protocols storage ledger-conway consensus config node-app
+git grep -nE "TODO|FIXME|XXX|HACK" -- "*.java"
 ```
 
-**File size** — split any source file over ~1000 lines (keep files small):
+Triage every textual hit; examples embedded in Javadoc or upstream quotations can
+be false positives, but must be recorded as such rather than silently excluded.
+
+**File size** — inventory every tracked production Java source over ~1000 lines.
+Splitting a large file is normally a follow-up package, not an opportunistic ritual
+edit:
 
 ```sh
-find . -name "*.java" -path "*/src/main/*" | grep -v build | xargs wc -l | awk '$1 > 1000'
+git ls-files "*src/main/**/*.java" |
+  while IFS= read -r file; do
+    lines=$(wc -l < "$file")
+    if [ "$lines" -gt 1000 ]; then
+      printf "%s\t%s\n" "$lines" "$file"
+    fi
+  done |
+  sort -nr
 ```
 
 **Tests** — coverage gaps (test-pairing) and a regression test for every bug fixed
@@ -51,11 +63,17 @@ since the last sweep (rule 9):
 nix develop -c make lint
 ```
 
-**Dependencies** — confirm runtime deps are still crypto-only (rule 10):
+**Dependencies** — inventory non-project production declarations, then run the
+complete project-graph direction checker. `buildSrc` injects test dependencies and
+`testkit` deliberately exports JUnit/jqwik to test source sets, so classify those
+separately rather than reporting them as product runtime dependencies:
 
 ```sh
-grep -rhnE "^[[:space:]]*(implementation|api|runtimeOnly)\(" --include="*.gradle.kts" . \
-  | grep -avE "test|jqwik|junit|project\("
+rg -n "^[[:space:]]*(implementation|api|compileOnly|runtimeOnly)\(" \
+  --glob "build.gradle.kts" . |
+  rg -v "project\("
+
+nix develop --accept-flake-config -c make dep-direction-check
 ```
 
 **Docs** — reconcile `lode/` with reality; close resolved `OPEN:` items; review ADRs
@@ -65,7 +83,33 @@ for anything now superseded:
 nix develop -c make docs-check
 ```
 
-**Performance** — re-check the footprint harness (RSS/heap) hasn't regressed.
+**Performance** — distinguish harness correctness from a measured regression.
+These deterministic, offline commands verify the comparison/JFR-analysis harnesses;
+they do **not** measure the current code's throughput, RSS, or heap:
+
+```sh
+nix develop --accept-flake-config -c bash scripts/test/bench-compare-test.sh
+nix develop --accept-flake-config -c bash scripts/test/perf-diff-test.sh
+nix develop --accept-flake-config -c gradle :benchmark:test --max-workers=1 --console=plain
+```
+
+An actual offline replay regression requires a same-host committed baseline plus
+the exact corpus and snapshot that produced it:
+
+```sh
+nix develop --accept-flake-config -c make bench-replay \
+  CORPUS="$CORPUS" SNAPSHOT_DIR="$SNAPSHOT_DIR" \
+  BENCH_VALIDATE="$BENCH_VALIDATE" BENCH_RUNS=6 OUT="$CANDIDATE_JSON"
+nix develop --accept-flake-config -c make bench-compare \
+  BASE="$BASELINE_JSON" CAND="$CANDIDATE_JSON"
+```
+
+The repository does not currently carry a default replay corpus/snapshot pair, so
+there is no zero-argument offline footprint regression command. If those inputs are
+unavailable, record **NOT MEASURED** and the missing paths; never promote the
+harness-only tests into an RSS/heap or throughput claim. `scripts/rss-sample.sh`
+samples an already-running JVM and is therefore an operator/runtime measurement,
+not an offline fallback.
 
 Record the new baseline and merge the branch into `master`:
 
