@@ -1,0 +1,30 @@
+project	layer	target_owner	role	disposition	exceptional_outgoing_edges	exception_owner	removal_package	removal_predicate
+bean-commons	0	bitgongjakso	leaf-library	move-or-delete	-	bitgongjakso	LEAN-07	no zw3rk or Kalxas production consumer remains
+cbor	0	zw3rk	core-library	retain	-	-	-	-
+crypto	0	zw3rk	core-library	retain	-	-	-	-
+ledger-api	0	zw3rk	placeholder-library	complete-or-remove	-	zw3rk	LEAN-07	BootstrapMode has a supported consumer or the project is removed
+sentry-spool	0	kalxas	sentry-library	move	-	-	-	-
+storage	0	zw3rk	core-library	retain	-	-	-	-
+crypto-ffi-sodium	1	zw3rk	core-native-library	retain	-	-	-	-
+network-mux	1	zw3rk	core-library	retain	-	-	-	-
+sentry-event	1	kalxas	sentry-contract	move	-	-	-	-
+testkit	1	zw3rk	test-fixture-library	retain	-	-	-	-
+network-protocols	2	zw3rk	core-library	retain	-	-	-	-
+plutus-uplc	2	zw3rk	core-library	retain	-	-	-	-
+sentry-coordinator	2	kalxas	sentry-application	move	-	-	-	-
+ledger-byron	3	zw3rk	core-library	retain	-	-	-	-
+ledger-conway	3	zw3rk	core-library	retain	network-protocols	zw3rk	PKG-14	ledger transaction references no longer depend on Leios wire types
+sentry-forktracker	3	kalxas	sentry-application	move	-	-	-	-
+sentry-protocol	3	kalxas	sentry-library	move	-	-	-	-
+bean-wallet	4	bitgongjakso	wallet-application	move	-	-	-	-
+consensus	4	zw3rk	core-library	retain	-	-	-	-
+ledger-dijkstra	4	zw3rk	core-library	retain	-	-	-	-
+sentry-agent	4	kalxas	sentry-application	move	-	-	-	-
+sentry-enricher	4	kalxas	sentry-application	move	-	-	-	-
+tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
+bean-index	5	kalxas	index-application	move	-	-	-	-
+node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-01,LEAN-05	passive fork tooling, relay application, and operator tools are absent from the retained node project
+sentry-validator	5	kalxas	sentry-application	move	sentry-enricher,sentry-forktracker	kalxas	PKG-15	validator depends only on neutral sentry domain or contract libraries
+benchmark	6	zw3rk	mixed-benchmark	split-before-cut	bean-index	zw3rk	PKG-09,LEAN-05	index profile and operational cluster performance no longer compile in the zw3rk benchmark project
+from-genesis-indexer	6	kalxas	index-composition	move-after-bridge	bean-index,node-app	kalxas	PKG-10B	accepted D-04B design removes the node-app project edge and resolves the composition boundary
+sentry-ingest	6	kalxas	sentry-application	move	bean-index	kalxas	PKG-08B	ingest consumes a narrow pending-order contract without the bean-index application

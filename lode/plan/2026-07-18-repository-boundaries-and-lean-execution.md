@@ -2,7 +2,7 @@
 type: Plan
 title: "Repository boundaries and lean architecture — multi-agent execution plan"
 date: 2026-07-23
-status: proposed
+status: in_progress
 ---
 
 # Repository boundaries and lean architecture — multi-agent execution plan
@@ -19,6 +19,14 @@ The governing target is the later
 Bean node, Bitgongjakso owns node operations/wallet/relay/control-plane/integration products, and
 Kalxas owns observation/index/data products.
 
+The execution program was instantiated on 2026-07-23 at
+`1e24d1e5c903b655edc556e50e39206e7f14a6be`. Read
+[ADR-0040](../decisions/0040-three-owner-repository-boundary.md), the
+[scoped execution dossier](../reports/2026-07-23-three-owner-split-scope-and-execution.md), and the
+[canonical coordination ledger](../handoff/2026-07-23-repository-boundary-coordination.md) for the
+accepted preparation decisions, exact current package state, and lane leases. This document remains
+the package-card and acceptance authority.
+
 This is an implementation plan, not permission to perform either downstream source cut, publish
 artifacts, create a remote repository, deploy services, rotate credentials, or modify live
 infrastructure. Those actions require an explicit owner decision at the gates named below.
@@ -28,6 +36,9 @@ The original plan was reconciled against local master
 local master `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`, then checked again after recovered profiling and
 relay work at `2a62baab511fde52b3e46726b2703bdbd52fbc4d`; the evidence and changed conclusions are recorded in
 the [current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md).
+Three owner-specific read-only inventories rechecked the physical boundary at the instantiated base
+`1e24d1e5c903b655edc556e50e39206e7f14a6be`; their reconciled measurements and dispositions are in
+the scoped execution dossier.
 Before starting a package, the coordinator must replace `BASE_SHA` in the assignment with the
 then-current accepted local-master SHA. None of these historical SHAs is an execution default, and an
 agent must never silently substitute a different base.
@@ -78,13 +89,13 @@ accepted end state.
 
 ### 0.3 Current readiness verdict
 
-This document is current enough to govern preparation, but it is not a queue to dispatch blindly.
-The dependency checker still sees only 19 of 29 projects; CLAUDE's hand-written current-module list is
-still incomplete; D-01A/B, D-02A/B, D-03..D-08, D-10, and D-12 remain owner decisions; D-09 and D-11
-are directionally resolved but still require exact manifests/contracts; and the core hot lane is active.
-Start with baseline, architecture-control, and characterization packages. Do not issue PKG-10,
-PKG-13A, PKG-14, LEAN-01, or LEAN-04 until a coordinator records a fresh base, a quiet window, and the
-expanded current regression set.
+This document governs preparation, but it is not a queue to dispatch blindly. ADR-0040 accepts D-01A,
+D-02A, D-03's ownership direction, D-04A, D-05, D-08's required local-preparation matrix, and D-10.
+D-09 and D-11 retain their accepted directions. D-01B, D-02B, D-04B, D-06, D-07, and D-12 remain
+blocked on later evidence or named owners. The dependency checker still sees only 19 of 29 projects
+and CLAUDE's hand-written module inventory is incomplete. Start with PKG-00B, then architecture
+control and characterization. Do not issue PKG-10B, PKG-13A, PKG-14, LEAN-01 implementation stages,
+or LEAN-04 until their evidence exists and the coordinator records a quiet window.
 
 ## 1. Decision boundary: what agents may not decide
 
@@ -334,9 +345,10 @@ compatibility is a hard source-cut gate.
   commands; current docs-check failures; and current clean master SHA. Include the rank-table omissions,
   runtime HTTP consumers, root scripts/workflows/infrastructure, and every tool/application root. The
   2026-07-23 audit measured 19 classified projects, 142 distinct Kalxas-to-core production imports,
-  38 node-app mains, 15 bean-index mains, 53 relay classes/13,557 lines, and the three known docs
-  failures; reproduce or explain every difference rather than copying those numbers. Do not normalize
-  or interpret mismatches.
+  38 node-app mains, 15 bean-index mains, and 53 relay classes/13,557 lines. The prior three
+  documentation failures have since been repaired and `make docs-check` is green; reproduce the
+  current result and explain every other difference rather than copying historical numbers. Do not
+  normalize or interpret mismatches.
 - **Required commands:** `make`; Gradle project/dependency inspection under the Nix shell; the existing
   dependency checker; `git ls-files`; Java/source-size inventories; `git diff --check`.
 - **Done evidence:** commands are copy-pasteable, counts reconcile to the report, and all baseline

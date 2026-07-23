@@ -1,0 +1,197 @@
+---
+type: Report
+title: "Three-owner repository split — coordination ledger"
+date: 2026-07-23
+---
+
+# Three-owner repository split — coordination ledger
+
+## Landing state
+
+- Program base: `1e24d1e5c903b655edc556e50e39206e7f14a6be`.
+- Coordinator branch: `split/scope-coordination-20260723`.
+- Coordinator worktree: `/Users/angerman/Projects/iohk/bean-split-coordination`.
+- Program opened: `2026-07-23T05:37:05Z`.
+- Source-of-truth plan:
+  [repository boundaries and lean execution](../plan/2026-07-18-repository-boundaries-and-lean-execution.md).
+- State at opening: local `master` was clean and was the only branch and registered worktree; the
+  stash list was empty and the documentation gate was green.
+- Nothing has been pushed, published, released, deployed, removed from `master`, or written to an
+  external repository. No live service, secret, DNS record, database, or infrastructure was accessed
+  or changed.
+
+This file is the canonical package and lane lease ledger. A package may move from `READY` to `LEASED`
+only when its exact branch, worktree, base, write paths, lanes, agent, start time, and satisfied
+decisions/dependencies are written here in the same coordinator action that issues its assignment.
+Allowed states are `BLOCKED`, `READY`, `LEASED`, `RETURNED`, `REVIEWED`, `MERGED`, and `REJECTED`.
+
+## Read first
+
+1. [Three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md)
+2. [Execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
+3. [Current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md)
+4. [Clean-slate audit](2026-07-23-pre-split-worktree-audit.md)
+5. [Prior execution handoff](2026-07-23-three-owner-repository-boundary.md)
+
+## Program authority and non-authority
+
+The owner direction accepted for planning is:
+
+- zw3rk owns the Bean node correctness product.
+- Bitgongjakso owns wallet, relay swarm, node operations/control plane, operational forge/fork
+  analysis, and cross-repository integration.
+- Kalxas owns sentries, indexer, ClickHouse, public data APIs, and Kalxas operations.
+
+This program is authorized to scope, characterize, repair internal boundaries, build local
+publication fixtures, create checked manifests, and rehearse disposable local repository trees.
+It is not authorized to create or push remote repositories, publish durable artifacts, perform the
+real source cuts, deploy, transfer credentials, or change live infrastructure. PKG-16B, PKG-21K,
+PKG-21B, DEP-01..05, and BDEP-01..03 remain owner-gated.
+
+## Preparatory read-only probes
+
+The following probes inspect the frozen base and do not edit files, create package worktrees, or hold
+lanes. Their results are inputs to PKG-00/PKG-00B and the exact manifest packages, not accepted
+manifests by themselves.
+
+| Probe | Agent | Base | Scope | Started | State |
+|---|---|---|---|---|---|
+| zw3rk retained boundary | `zw3rk_boundary_inventory` | `1e24d1e5c903b655edc556e50e39206e7f14a6be` | Core modules, mixed `node-app`, correctness tests/benchmarks, supported seams | 2026-07-23 | RETURNED |
+| Bitgongjakso moved boundary | `bitgong_boundary_inventory` | `1e24d1e5c903b655edc556e50e39206e7f14a6be` | Wallet, relay, tools, integration, control plane, node operations | 2026-07-23 | RETURNED |
+| Kalxas moved boundary | `kalxas_boundary_inventory` | `1e24d1e5c903b655edc556e50e39206e7f14a6be` | Index, sentry, ClickHouse, Workers, analytics and operations | 2026-07-23 | RETURNED |
+
+## Decision ledger
+
+`BLOCKED` means the plan must preserve the gate; it does not mean safe earlier work must stop.
+
+| ID | State | Accepted or required evidence | Gates |
+|---|---|---|---|
+| D-01A | ACCEPTED FOR PREPARATION | Mutually exclusive zw3rk, Bitgongjakso, Kalxas, generated/replaced, and conditional path rules are recorded in ADR-0040 and the split-scope dossier; machine-resolved tuples remain D-01B | PKG-06/06C |
+| D-01B | BLOCKED | Final repository-specific freeze SHA plus manifest, resolved-set, root-template, and contract-catalog hashes with zero conditionals | PKG-20/21 |
+| D-02A | ACCEPTED | Explicitly allowlisted lockstep `0.x` zw3rk surface; no support inferred from `public`; narrow stable N2C/follow/sync SPIs before `1.0` | PKG-07 |
+| D-02B | BLOCKED | Final exact supported package/type/dependency budget after boundary repairs | PKG-16 |
+| D-03 | ACCEPTED DIRECTION | Transaction submission leaves the Kalxas public data plane for zw3rk N2C/Bitgongjakso control-plane use; RocksDB checkpoint admin stays Kalxas-owned, loopback/default-off and authenticated if remotely exposed | PKG-10C/cut |
+| D-04A | ACCEPTED | Kalxas owns index-specific Leios profiling; from-genesis options remain supported sync runtime, narrow plugin/wire stream, or retirement, to be chosen after characterization | PKG-09/10A |
+| D-04B | BLOCKED | Accepted from-genesis sync/stream seam or retirement after characterization | PKG-10B/cut |
+| D-05 | ACCEPTED | The Java sentry coordinator is a supported Kalxas application; its exact release artifact/application matrix is produced by PKG-05A | PKG-05/18 |
+| D-06 | BLOCKED | Durable artifact repository, coordinates, signing/checksum/SBOM and retention owner | PKG-16B onward |
+| D-07 | BLOCKED | Kalxas remote, repository/release/security/operations owners and escalation path | remote/cut |
+| D-08 | ACCEPTED FOR LOCAL PREPARATION | First-release baseline is the frozen program SHA; required artifact/runtime cells are macOS/aarch64, Linux/x86_64, and Linux/aarch64; compatibility is current plus previous released `0.x` line after one exists. Publication remains blocked until every runner is green | PKG-03/04 now; PKG-16 onward blocked by evidence/D-06 |
+| D-09 | ACCEPTED DIRECTION | Wallet and `flood` move to Bitgongjakso; exact checked closure remains to be produced | PKG-06C/cut |
+| D-10 | ACCEPTED | All 29 projects, target owners, roles, dispositions, and temporary exceptional edges are classified in `config/architecture/module-layers.tsv` | PKG-01 |
+| D-11 | ACCEPTED DIRECTION | Kalxas provides `/v1/chain`; Bitgongjakso owns passive clients/analysis; zw3rk owns active node fork choice/adoption correctness | PKG-03B/06C |
+| D-12 | BLOCKED | Bitgongjakso remote, release/security/integration/operations owners, protected checks and escalation path | remote/cut |
+
+## Package ledger
+
+An em dash in lease fields means the package is not issued. Split cards such as PKG-05A/B/C and
+PKG-20K/B receive separate leases even where the source plan describes them under one heading.
+
+| Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
+|---|---|---|---|---|---|---|---|
+| PKG-00 | LEASED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | — |
+| PKG-00B | BLOCKED | — | unique baseline dossier | G | — | PKG-00 merge | — |
+| PKG-01 | BLOCKED | — | dependency checker, one checker test/fixture, deterministic inventory only | H | — | PKG-00B, D-10 | — |
+| PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
+| PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
+| PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
+| PKG-03 | BLOCKED | — | focused wallet/index test sources and fixtures only | F+C tests-only | — | PKG-00B, accepted D-08 bootstrap | — |
+| PKG-03B | BLOCKED | — | focused `/v1/chain` provider/consumer tests and fixtures only | B+E tests-only | — | D-08, exact D-11 closure | — |
+| PKG-04 | BLOCKED | — | sentry/coordinator Worker tests and fixtures only | D | — | PKG-00B, accepted D-08 bootstrap | — |
+| PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
+| PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
+| PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
+| PKG-06 | BLOCKED | — | Kalxas path manifest, checker and tests | H or A+H | — | D-01A, PKG-01 | — |
+| PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
+| PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
+| PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
+| PKG-07B | BLOCKED | — | remediation ledger; child paths separately leased | G coordination | — | PKG-07 | — |
+| PKG-07C | BLOCKED | — | exact named build/test paths for accidental retained edges | C+D+H (+A if approved) | — | PKG-01, PKG-07, D-01A | — |
+| PKG-08A | BLOCKED | — | exact pending-order capability types/tests | C | — | Kalxas DEX owner | — |
+| PKG-08B | BLOCKED | — | approved narrow module closure/build/tests/D-10 row | A+C+D+H | — | PKG-08A, module owner | — |
+| PKG-09 | BLOCKED | — | Leios index profile source/script/docs/destination/build | C+G+H (+A if needed) | — | D-04A | — |
+| PKG-10A | BLOCKED | — | from-genesis characterization tests/fixtures and unique report | B+C+G | — | D-04A, core quiet window | — |
+| PKG-10B | BLOCKED | — | exact D-04B accepted closure/build/tests | A+B+C+H as required | — | PKG-10A, D-04B | — |
+| PKG-10C | BLOCKED | — | exact submit/admin security boundary paths/tests | C (+A/B if required) | — | D-03 | — |
+| PKG-11 | BLOCKED | — | two wallet clients/DTOs, two index routes/DTOs, fixtures/tests | F+C | — | PKG-03, D-08, PKG-13B/C | — |
+| PKG-12 | BLOCKED | — | accepted sentry compatibility paths/tests/fixtures | D (+E if required) | — | PKG-04, D-08, protocol owner | — |
+| PKG-12B | BLOCKED | — | ClickHouse migrations/harness/checks/runbook | A+E+G+H | — | PKG-06B, schema owner/window | — |
+| PKG-12C | BLOCKED | — | public contracts/fixtures/tests; production separately leased | E | — | PKG-06B, API policy, PKG-03B | — |
+| PKG-13A | BLOCKED | — | narrow N2C facade/tests/build and optional approved module row | B (+A/H if needed) | — | D-02A, PKG-07, quiet window | — |
+| PKG-13B | BLOCKED | — | exact wallet N2C adapter files/build/tests | F | — | PKG-13A | — |
+| PKG-13C | BLOCKED | — | exact index N2C adapter files/build/tests | C | — | PKG-13A | — |
+| PKG-14 | BLOCKED | — | neutral TxRef closure/build/tests/D-10 row | B+H | — | D-02A, quiet window | — |
+| PKG-15 | BLOCKED | — | approved sentry contract/domain module closure/build/tests | D+H (+A if needed) | — | contract owner, no D-wire writer | — |
+| PKG-16 | BLOCKED | — | publication convention/core builds/BOM/API metadata/tests | A+B | — | D-02B, D-06, D-08 | — |
+| PKG-16B | BLOCKED | — | authorized durable publication workflow/evidence only | A+B+G | — | PKG-16/17A, explicit owner authority | — |
+| PKG-16C | BLOCKED | — | Kalxas moved-module coordinate conversions and verification files | A+C+D | — | PKG-16B, D-01A | — |
+| PKG-16D | BLOCKED | — | Bitgongjakso moved-module coordinate conversions and verification files | A+B+F | — | PKG-16B, separations, D-12 | — |
+| PKG-17A | BLOCKED | — | standalone local-consumer fixtures/runners and unique report | G+H | — | PKG-16 | — |
+| PKG-17B | BLOCKED | — | unique durable-coordinate verification report | G+H | — | PKG-16B/C/D | — |
+| PKG-18 | BLOCKED | — | local materializers/root templates/tests/report plus disposable trees | G+H | — | manifests/contracts/artifacts/separations | — |
+| PKG-19 | BLOCKED | — | disposable-tree CI and unique report | G | — | PKG-11/03B/04/18/17B | — |
+| PKG-19B | BLOCKED | — | three workflow definitions/selectors/tests/runbook | A+G+H | — | PKG-19, D-07/D-12 | — |
+| PKG-20K | BLOCKED | — | fresh disposable Kalxas repository only | G rehearsal | — | final Kalxas D-01B tuple | — |
+| PKG-20B | BLOCKED | — | fresh disposable Bitgongjakso repository only | G rehearsal | — | final Bitgongjakso D-01B tuple | — |
+| PKG-21K | BLOCKED | — | exact owner-authorized Kalxas cut sets in two repositories | owner freeze | — | all Kalxas cut gates and explicit authority | — |
+| PKG-21B | BLOCKED | — | exact owner-authorized Bitgongjakso cut sets in two repositories | owner freeze | — | PKG-21K, all Bitgongjakso gates, explicit authority | — |
+| LEAN-01 | BLOCKED | — | relay closure report, then separately leased stages | B+F+A | — | quiet window, supported zw3rk follow seam | — |
+| LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
+| LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
+| LEAN-04 | BLOCKED | — | separately leased FullNodeMain/MultiPeerFollower stages | B | — | broad characterization, quiet window | — |
+| LEAN-05 | BLOCKED | — | tool inventory then separately leased distributions | B/C/F+A | — | quiet window and owner closure | — |
+| LEAN-06 | BLOCKED | — | capability suite then accepted backend contracts | C | — | index structural stability | — |
+| LEAN-07 | BLOCKED | — | bean-commons/ledger-api decisions then bounded child | owner/lead | — | fresh consumers/closure | — |
+| LEAN-08 | BLOCKED | — | separately leased test/script/evidence cleanup | A or product lane | — | source-cut lanes stable | — |
+| DEP-01..05 | BLOCKED | — | exact owner-authorized Kalxas deployment package only | owner deploy | — | PKG-21K plus component gates | — |
+| BDEP-01..03 | BLOCKED | — | exact owner-authorized Bitgongjakso deployment package only | owner deploy | — | PKG-21B plus component gates | — |
+
+## Active lane leases
+
+| Lane | Holder | Exact write paths | Since |
+|---|---|---|---|
+| G — docs/index | PKG-00 coordinator | ADR-0040, split scope report, this ledger, execution-plan status/index links | 2026-07-23T05:37:05Z |
+| H — architecture/tooling | PKG-00 coordinator | `config/architecture/module-layers.tsv`; no checker/script implementation yet | 2026-07-23T05:37:05Z |
+
+Lanes A, B, C, D, E, and F are unleased. They remain unavailable for implementation until PKG-00 is
+reviewed and the ledger records the next exact assignments.
+
+## Verification already run
+
+At program opening:
+
+    git status --short --branch
+    git rev-parse HEAD
+    git worktree list --porcelain
+    git branch --format='%(refname:short)'
+    make
+
+Observed base: `1e24d1e5c903b655edc556e50e39206e7f14a6be`; clean `master`; one registered
+worktree and branch before this coordinator worktree was created.
+
+PKG-00 preparation verification:
+
+    awk -F '\t' ... config/architecture/module-layers.tsv
+    comm -3 <settings project set> <classified project set>
+    bash scripts/lode-index.sh
+    bash scripts/lode-index.sh --check
+    git diff --check
+    nix develop --accept-flake-config -c make docs-check
+
+Observed: nine TSV columns on every row; exactly 29 unique projects; zero settings/classification
+difference; generated index fresh; diff clean; links, anchors, ADR numbering, OKF frontmatter, and
+documentation gate green.
+
+## Blockers and pickup points
+
+- D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
+- D-08 defines the required matrix, but publication claims remain blocked until all cells execute.
+- D-04B, D-06, D-07, D-12, and final D-01B/D-02B require later evidence or named owner decisions.
+- Core structural work remains blocked until characterization is current and a quiet window is
+  recorded.
+
+## Next safe move
+
+Reconcile the three probes into ADR-0040 and an exact scope/execution dossier. Verify and integrate
+PKG-00. Then issue PKG-00B from the new accepted master SHA. Only after its merge and the required
+D-10/D-08 rows are accepted should the coordinator lease the first implementation train.

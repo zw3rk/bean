@@ -10,7 +10,10 @@ date: 2026-07-23
 > current, but the former two-repository ownership target is superseded by the
 > [three-owner boundary](2026-07-23-three-owner-repository-boundary.md): zw3rk owns the Bean
 > node, Bitgongjakso owns wallet/relay/control-plane/integration/node-operations products, and Kalxas
-> owns sentry/index/data products. Read the updated execution plan before issuing work.
+> owns sentry/index/data products. Preparation was subsequently instantiated at
+> `1e24d1e5c903b655edc556e50e39206e7f14a6be`; read the
+> [scoped execution dossier](2026-07-23-three-owner-split-scope-and-execution.md) and updated execution
+> plan before issuing work.
 
 ## 1. Outcome
 
@@ -165,15 +168,10 @@ historical plan is now on master.
 
 ## 7. Verification baseline
 
-The current documentation gate still has exactly the historical unrelated baseline failures:
-
-- missing `lode/handoff/2026-07-15-remediation-implementation-handoff.md`;
-- missing `lode/reports/2026-07-15-code-security-review.md`;
-- missing OKF frontmatter in `lode/research/consensus/follow-stall-all-peers-wedge.md`.
-
-The refresh must not hide or reclassify these failures. `bash scripts/lode-index.sh --check` is the
-required green generated-index predicate; the full docs gate remains explicitly baseline-red until a
-separate repair package lands.
+At the time of this refresh the documentation gate had three unrelated historical failures. They were
+repaired separately in `1e4620010`; the clean-slate audit records a green
+`nix develop --accept-flake-config -c make docs-check` at the later execution base. Package baselines
+must reproduce that green current state rather than preserve the obsolete failure list.
 
 ## 8. Recommendation
 

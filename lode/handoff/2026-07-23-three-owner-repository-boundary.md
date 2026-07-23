@@ -6,6 +6,12 @@ date: 2026-07-23
 
 # Three-owner repository boundary — execution handoff
 
+> **Execution update:** preparation was instantiated later on 2026-07-23 at
+> `1e24d1e5c903b655edc556e50e39206e7f14a6be`. Read the
+> [scoped execution dossier](../reports/2026-07-23-three-owner-split-scope-and-execution.md) and
+> [coordination ledger](2026-07-23-repository-boundary-coordination.md) first. The three historical
+> documentation failures recorded below were repaired in `1e4620010`; `make docs-check` is green.
+
 ## Landing state
 
 - The owner-directed three-way boundary report and execution-plan rewrite were committed as
@@ -93,14 +99,10 @@ Verified for the three-owner documentation change:
     bash scripts/lode-index.sh --check
     nix develop --accept-flake-config -c make docs-check
 
-The diff and generated-index predicates are green. The full documentation gate remains red with exactly
-the same unrelated baseline:
-
-- missing `lode/handoff/2026-07-15-remediation-implementation-handoff.md`;
-- missing `lode/reports/2026-07-15-code-security-review.md`;
-- missing OKF frontmatter in `lode/research/consensus/follow-stall-all-peers-wedge.md`.
-
-Do not advance `.tech-debt-baseline` or mix those repairs into boundary work.
+The diff and generated-index predicates were green for this historical documentation change. Its
+three then-existing documentation failures were repaired separately in `1e4620010`; the clean-slate
+audit records the green current gate. Do not advance `.tech-debt-baseline` merely because that
+documentation repair landed.
 
 ## Next safe move
 

@@ -42,4 +42,5 @@ title: "handoff/ index"
 - [Mempool scalability profiling handoff](2026-07-23-mempool-scalability-profile.md)
 - [Pre-split worktree and branch audit](2026-07-23-pre-split-worktree-audit.md)
 - [Repository-boundary execution plan refresh — handoff](2026-07-23-repository-boundaries-execution-refresh.md)
+- [Three-owner repository split — coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - [Three-owner repository boundary — execution handoff](2026-07-23-three-owner-repository-boundary.md)

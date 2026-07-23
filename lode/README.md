@@ -97,6 +97,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [decisions/0037-bean-index-zero-downtime-restart.md](decisions/0037-bean-index-zero-downtime-restart.md) — ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap
 - [decisions/0038-relay-swarm-bidirectional-network-window.md](decisions/0038-relay-swarm-bidirectional-network-window.md) — ADR-0038: Relay swarm is a bidirectional network window, not a one-way fan-out
 - [decisions/0039-rocksdb-primary-index-backend.md](decisions/0039-rocksdb-primary-index-backend.md) — ADR-0039: RocksDB is the primary index backend everywhere feasible; the LSM is the fallback
+- [decisions/0040-three-owner-repository-boundary.md](decisions/0040-three-owner-repository-boundary.md) — ADR-0040: Split Cardano Bean into zw3rk, Bitgongjakso, and Kalxas products
 - [glossary.md](glossary.md) — Glossary
 - [handoff/2026-07-02-cardanoscan-surface-infra-followups.md](handoff/2026-07-02-cardanoscan-surface-infra-followups.md) — Handoff — cardanoscan-surface infra follow-ups
 - [handoff/2026-07-02-cnt-dex.md](handoff/2026-07-02-cnt-dex.md) — CNT/DEX review-fix handoff
@@ -132,6 +133,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-23-mempool-scalability-profile.md](handoff/2026-07-23-mempool-scalability-profile.md) — Mempool scalability profiling handoff
 - [handoff/2026-07-23-pre-split-worktree-audit.md](handoff/2026-07-23-pre-split-worktree-audit.md) — Pre-split worktree and branch audit
 - [handoff/2026-07-23-repository-boundaries-execution-refresh.md](handoff/2026-07-23-repository-boundaries-execution-refresh.md) — Repository-boundary execution plan refresh — handoff
+- [handoff/2026-07-23-repository-boundary-coordination.md](handoff/2026-07-23-repository-boundary-coordination.md) — Three-owner repository split — coordination ledger
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
@@ -387,6 +389,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-18-upstream-leios-closure-error-kill.md](reports/2026-07-18-upstream-leios-closure-error-kill.md) — DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`
 - [reports/2026-07-23-repository-boundaries-current-state-refresh.md](reports/2026-07-23-repository-boundaries-current-state-refresh.md) — Repository-boundary split plan — current-state refresh
 - [reports/2026-07-23-three-owner-repository-boundary.md](reports/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas
+- [reports/2026-07-23-three-owner-split-scope-and-execution.md](reports/2026-07-23-three-owner-split-scope-and-execution.md) — Three-owner repository split — scoped boundary and execution dossier
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

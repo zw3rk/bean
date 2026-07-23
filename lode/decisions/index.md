@@ -48,3 +48,4 @@ title: "decisions/ index"
 - [ADR-0037: Zero-downtime bean-index restart — serve-during-bootstrap](0037-bean-index-zero-downtime-restart.md)
 - [ADR-0038: Relay swarm is a bidirectional network window, not a one-way fan-out](0038-relay-swarm-bidirectional-network-window.md)
 - [ADR-0039: RocksDB is the primary index backend everywhere feasible; the LSM is the fallback](0039-rocksdb-primary-index-backend.md)
+- [ADR-0040: Split Cardano Bean into zw3rk, Bitgongjakso, and Kalxas products](0040-three-owner-repository-boundary.md)
