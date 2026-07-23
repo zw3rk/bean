@@ -96,10 +96,7 @@ sub git_bytes {
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md",
+    "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
     "-", "split-coordinator", "-", "-", "-"),
 );
 
@@ -119,13 +116,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact two generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact two generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $current_bytes eq $expected;
 }
 
@@ -417,19 +414,6 @@ if ($fixture_base ne "") {
   system("git", "-C", $root, "merge-base", "--is-ancestor", $base, $head) == 0
     or fail("pinned base $base is not an ancestor of HEAD $head");
 
-  my %census_package_path = map { $_ => 1 } (
-    "config/architecture/bean-supported-api.tsv",
-    "scripts/check-bean-supported-api.sh",
-    "scripts/test/bean-supported-api-test.sh",
-    "lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md",
-  );
-  my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
-  for my $path (split(/\0/, $changed, -1)) {
-    next if $path eq "" || $census_package_path{$path};
-    next if $path eq $universal_manifest;
-    fail("census-relevant drift from pinned base: $path")
-      if census_relevant_path($path);
-  }
   my %meta_evidence;
   for my $item (split(/;/, $meta[0]->{evidence})) {
     my ($name, $value) = split(/:/, $item, 2);
@@ -445,6 +429,19 @@ if ($fixture_base ne "") {
     my $actual = sha256_hex(git_bytes("show", "$base:$pinned_input{$name}"));
     fail("missing or stale pinned hash $name")
       unless defined($meta_evidence{$name}) && $meta_evidence{$name} eq $actual;
+  }
+  my %census_package_path = map { $_ => 1 } (
+    "config/architecture/bean-supported-api.tsv",
+    "scripts/check-bean-supported-api.sh",
+    "scripts/test/bean-supported-api-test.sh",
+    "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
+  );
+  my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
+  for my $path (split(/\0/, $changed, -1)) {
+    next if $path eq "" || $census_package_path{$path};
+    next if $path eq $universal_manifest;
+    fail("census-relevant drift from pinned base: $path")
+      if census_relevant_path($path);
   }
   validate_universal_manifest_delta(
     git_bytes("show", "$base:$universal_manifest"),
