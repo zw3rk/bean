@@ -89,8 +89,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
-| PKG-00 | REVIEWED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; docs/index/diff/table review green; merge pending |
-| PKG-00B | BLOCKED | — | unique baseline dossier | G | — | PKG-00 merge | — |
+| PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
+| PKG-00B | LEASED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | — |
 | PKG-01 | BLOCKED | — | dependency checker, one checker test/fixture, deterministic inventory only | H | — | PKG-00B, D-10 | — |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
 | PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
@@ -150,11 +150,10 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| G — docs/index | PKG-00 coordinator | ADR-0040, split scope report, this ledger, execution-plan status/index links | 2026-07-23T05:37:05Z |
-| H — architecture/tooling | PKG-00 coordinator | `config/architecture/module-layers.tsv`; no checker/script implementation yet | 2026-07-23T05:37:05Z |
+| G — docs/index | PKG-00B | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` only; coordinator retains the ledger/index paths | 2026-07-23T05:47:43Z |
 
-Lanes A, B, C, D, E, and F are unleased. They remain unavailable for implementation until PKG-00 is
-reviewed and the ledger records the next exact assignments.
+Lanes A, B, C, D, E, F, and H are unleased. No package other than PKG-00B may write G until its
+return is reviewed and merged or rejected.
 
 ## Verification already run
 
@@ -192,6 +191,5 @@ documentation gate green.
 
 ## Next safe move
 
-Reconcile the three probes into ADR-0040 and an exact scope/execution dossier. Verify and integrate
-PKG-00. Then issue PKG-00B from the new accepted master SHA. Only after its merge and the required
-D-10/D-08 rows are accepted should the coordinator lease the first implementation train.
+Run and review PKG-00B from its literal base. After it merges, lease the first implementation train:
+PKG-01, PKG-03, and PKG-04 on exact non-overlapping H, F+C-tests-only, and D paths.
