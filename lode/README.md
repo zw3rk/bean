@@ -128,6 +128,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-21-leios-private-fork-rca.md](handoff/2026-07-21-leios-private-fork-rca.md) — Handoff: leios producer private fork (owner pickup note)
 - [handoff/2026-07-22-leios-producer-fork-lock-operator.md](handoff/2026-07-22-leios-producer-fork-lock-operator.md) — Leios producer is fork-locked — operator recovery handoff
 - [handoff/2026-07-23-mempool-scalability-profile.md](handoff/2026-07-23-mempool-scalability-profile.md) — Mempool scalability profiling handoff
+- [handoff/2026-07-23-pre-split-worktree-audit.md](handoff/2026-07-23-pre-split-worktree-audit.md) — Pre-split worktree and branch audit
 - [handoff/2026-07-23-repository-boundaries-execution-refresh.md](handoff/2026-07-23-repository-boundaries-execution-refresh.md) — Repository-boundary execution plan refresh — handoff
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
