@@ -23,11 +23,14 @@ sweep), do a deliberate sweep before adding more features.
 
 ## Checklist
 
-Branch for the sweep (`n` = the sweep number):
+Create a dedicated worktree for the sweep (`n` = the sweep number):
 
 ```sh
 n=2
-git checkout -b tech-debt/$n
+repo_root=$(git rev-parse --show-toplevel)
+sweep_root=$(dirname "$repo_root")/bean-tech-debt-$n
+git -C "$repo_root" worktree add -b "tech-debt/$n" "$sweep_root" master
+cd "$sweep_root"
 ```
 
 **Dead code / TODOs** — triage every tracked Java `TODO`/`FIXME`/`XXX`/`HACK`
@@ -111,12 +114,12 @@ harness-only tests into an RSS/heap or throughput claim. `scripts/rss-sample.sh`
 samples an already-running JVM and is therefore an operator/runtime measurement,
 not an offline fallback.
 
-Record the new baseline and merge the branch into `master`:
+Record the new baseline, then return the clean branch to the coordinator for
+rebase, verification, fast-forward integration, and worktree/branch cleanup:
 
 ```sh
 git rev-list --count HEAD > .tech-debt-baseline
 git commit -am "chore: record tech-debt baseline at $(git rev-list --count HEAD) (sweep #$n)"
-git checkout master && git merge --ff-only tech-debt/$n && git branch -d tech-debt/$n
 ```
 
 Keep the sweep focused and time-boxed; large refactors get their own ADR.
