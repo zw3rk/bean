@@ -34,6 +34,8 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -57,10 +59,12 @@ public final class ChainFollower {
   private static final HexFormat HEX = HexFormat.of();
   private static final Logger LOG = Logger.getLogger(ChainFollower.class.getName());
 
-  private final WalletFxStore store;
+  private final Supplier<WalletState> currentState;
+  private final Consumer<TxHistory> historySink;
   private final HdWallet wallet;
   private final String socketPath;
   private final int network;
+  private final long reconnectMillis;
 
   private final Map<String, Integer> ourAddrToAccount = new HashMap<>();
   // Owned across reconnects: a connection drop must not wipe the accumulated history. Touched only
@@ -75,16 +79,39 @@ public final class ChainFollower {
   private final Path indexPath;
 
   public ChainFollower(WalletFxStore store, HdWallet wallet, String socketPath, int network) {
-    this.store = store;
+    this(
+        store::current,
+        store::setTxHistory,
+        wallet,
+        socketPath,
+        network,
+        defaultIndexPath(wallet, network),
+        RECONNECT_MS);
+  }
+
+  ChainFollower(
+      Supplier<WalletState> currentState,
+      Consumer<TxHistory> historySink,
+      HdWallet wallet,
+      String socketPath,
+      int network,
+      Path indexPath,
+      long reconnectMillis) {
+    this.currentState = currentState;
+    this.historySink = historySink;
     this.wallet = wallet;
     this.socketPath = socketPath;
     this.network = network;
-    this.indexPath =
-        Path.of(
-            System.getProperty("user.home"),
-            ".cardano-bean",
-            "wallet-index",
-            network + "-" + HEX.formatHex(wallet.paymentKeyHash(0, 0, 0)) + ".cbor");
+    this.indexPath = indexPath;
+    this.reconnectMillis = reconnectMillis;
+  }
+
+  private static Path defaultIndexPath(HdWallet wallet, int network) {
+    return Path.of(
+        System.getProperty("user.home"),
+        ".cardano-bean",
+        "wallet-index",
+        network + "-" + HEX.formatHex(wallet.paymentKeyHash(0, 0, 0)) + ".cbor");
   }
 
   /** Derive our addresses and start following on a daemon thread. Idempotent. */
@@ -157,7 +184,7 @@ public final class ChainFollower {
           history = new ChainHistory(ourAddrToAccount, seedUtxoValues(), MAX_BLOCKS, preloaded);
           lastSavedTxCount = preloaded.txs().size();
           if (!preloaded.txs().isEmpty()) {
-            store.setTxHistory(history.snapshot()); // show the persisted history immediately
+            historySink.accept(history.snapshot()); // show the persisted history immediately
           }
         }
         NodeToClientSession.ChainSync chainSync = session.chainSync();
@@ -174,7 +201,7 @@ public final class ChainFollower {
               if (positioned) {
                 history.rollbackTo(backward.point().slotNo());
                 TxHistory snap = history.snapshot();
-                store.setTxHistory(snap);
+                historySink.accept(snap);
                 persistIfChanged(snap);
               } else {
                 positioned = true; // initial cursor rollback to the intersection — not a reorg
@@ -206,7 +233,7 @@ public final class ChainFollower {
         ConwayBlockBody.decode(view.bodySegments()),
         forward.tip().blockNo());
     TxHistory snap = history.snapshot();
-    store.setTxHistory(snap);
+    historySink.accept(snap);
     persistIfChanged(snap);
   }
 
@@ -241,7 +268,7 @@ public final class ChainFollower {
   /** Seed the history's known-UTxO set from the wallet's current UTxOs across all accounts. */
   private Map<String, Long> seedUtxoValues() {
     Map<String, Long> seed = new HashMap<>();
-    WalletState s = store.current();
+    WalletState s = currentState.get();
     for (int account = 0; account < WalletState.ACCOUNTS_PER_WALLET; account++) {
       for (WalletState.UtxoEntry u : s.account(account).utxos()) {
         seed.put(u.txIdHex() + "#" + u.index(), u.lovelace());
@@ -261,7 +288,7 @@ public final class ChainFollower {
 
   private void sleep() {
     try {
-      Thread.sleep(RECONNECT_MS);
+      Thread.sleep(reconnectMillis);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }

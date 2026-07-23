@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -58,8 +59,8 @@ public final class SyncEngine {
   public static final java.time.Duration AUTO_SYNC_INTERVAL = java.time.Duration.ofSeconds(15);
 
   private final int network;
-  private final WalletStore headlessStore;
-  private final WalletFxStore fxStore;
+  private final Consumer<WalletAction> actionSink;
+  private final Consumer<MempoolView> mempoolSink;
   private final HdWallet wallet;
   private final String socketPath;
   private volatile boolean running;
@@ -74,16 +75,21 @@ public final class SyncEngine {
   private java.util.concurrent.ScheduledExecutorService scheduler;
 
   public SyncEngine(WalletStore store, HdWallet wallet, String socketPath, int network) {
-    this.headlessStore = store;
-    this.fxStore = null;
-    this.wallet = wallet;
-    this.socketPath = socketPath;
-    this.network = network;
+    this(store::dispatch, null, wallet, socketPath, network);
   }
 
   public SyncEngine(WalletFxStore store, HdWallet wallet, String socketPath, int network) {
-    this.headlessStore = null;
-    this.fxStore = store;
+    this(store::dispatch, store::setMempool, wallet, socketPath, network);
+  }
+
+  SyncEngine(
+      Consumer<WalletAction> actionSink,
+      Consumer<MempoolView> mempoolSink,
+      HdWallet wallet,
+      String socketPath,
+      int network) {
+    this.actionSink = actionSink;
+    this.mempoolSink = mempoolSink;
     this.wallet = wallet;
     this.socketPath = socketPath;
     this.network = network;
@@ -172,8 +178,7 @@ public final class SyncEngine {
   }
 
   private void dispatch(WalletAction action) {
-    if (fxStore != null) fxStore.dispatch(action);
-    else if (headlessStore != null) headlessStore.dispatch(action);
+    actionSink.accept(action);
   }
 
   private void doSync() {
@@ -208,7 +213,7 @@ public final class SyncEngine {
     // one combined query turns a multi-second sync (a scan per account/chain) into a single scan.
     WalletScan scan = syncAllAccounts(session);
     long tipSlot = queryTipSlot(session);
-    if (fxStore != null && !cancelled) {
+    if (mempoolSink != null && !cancelled) {
       syncMempool(session, scan); // read the node's mempool (Pending view); FX-store only
     }
     if (!cancelled) {
@@ -236,7 +241,9 @@ public final class SyncEngine {
           entries.add(entry);
         }
       }
-      fxStore.setMempool(new MempoolView(sizes.capacityBytes(), sizes.sizeBytes(), entries));
+      if (!cancelled) {
+        mempoolSink.accept(new MempoolView(sizes.capacityBytes(), sizes.sizeBytes(), entries));
+      }
     } catch (RuntimeException e) {
       LOG.warning("mempool query failed: " + e.getMessage());
     } finally {
