@@ -10,7 +10,8 @@ date: 2026-07-18
 > `master` as `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`; the merged worktree, feature branch, and transient
 > prerebase backup were deleted. The plan was then re-audited at that integrated tip. Read the
 > [current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md) and
-> the newer refresh handoff before issuing packages. Nothing was pushed.
+> [the newer refresh handoff](2026-07-23-repository-boundaries-execution-refresh.md) before issuing
+> packages. Nothing was pushed.
 
 ## Landing state
 
