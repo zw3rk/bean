@@ -1,0 +1,6 @@
+project	layer	target_owner	role	disposition	exceptional_outgoing_edges	exception_owner	removal_package	removal_predicate
+leaf	0	zw3rk	core-library	retain	-	-	-	-
+exception-source	0	kalxas	bridge-library	move	app	kalxas	PKG-99	app contract is replaced
+mid	1	zw3rk	core-library	retain	-	-	-	-
+app	2	bitgongjakso	application	move	-	-	-	-
+compose	3	kalxas	composition-root	move	-	-	-	-

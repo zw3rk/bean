@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+CHECKER="$ROOT/scripts/check-dependency-direction.sh"
+FIXTURE="$ROOT/scripts/test/fixtures/dependency-direction/valid"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-dependency-direction-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local label=$1
+  local haystack=$2
+  local needle=$3
+  if [[ "$haystack" != *"$needle"* ]]; then
+    printf 'FAIL: %s\nexpected output containing: %s\nactual output:\n%s\n' \
+      "$label" "$needle" "$haystack" >&2
+    exit 1
+  fi
+}
+
+fresh_fixture() {
+  local name=$1
+  local destination="$TMP/$name"
+  cp -R "$FIXTURE" "$destination"
+  printf '%s\n' "$destination"
+}
+
+expect_failure() {
+  local label=$1
+  local fixture_root=$2
+  local expected=$3
+  local output
+  if output=$("$CHECKER" "$fixture_root" 2>&1); then
+    printf 'FAIL: %s unexpectedly passed\noutput:\n%s\n' "$label" "$output" >&2
+    exit 1
+  fi
+  assert_contains "$label" "$output" "$expected"
+}
+
+# Regression: the former hand-written RANK loop returned success without ever naming or
+# inspecting from-genesis-indexer (or any sentry project).
+actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
+assert_contains "current project count" "$actual_output" \
+  "29 projects; 83 direct main edges; 13 declared test/integration edges"
+assert_contains "formerly omitted current project" "$actual_output" \
+  $'PROJECT\tfrom-genesis-indexer\tlayer=6'
+
+positive=$(fresh_fixture positive)
+positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"
+assert_contains "positive counts" "$positive_output" \
+  "5 projects; 6 direct main edges; 1 declared test/integration edges"
+assert_contains "strictly downward composition" "$positive_output" \
+  $'MAIN\tcompose\timplementation\tapp'
+assert_contains "live declared exception" "$positive_output" \
+  $'EXCEPTION\texception-source\tapp\towner=kalxas\tremoval=PKG-99'
+
+unknown=$(fresh_fixture unknown)
+printf '\ninclude("from-genesis-indexer")\n' >>"$unknown/settings.gradle.kts"
+mkdir -p "$unknown/from-genesis-indexer"
+printf 'plugins { java }\n' >"$unknown/from-genesis-indexer/build.gradle.kts"
+expect_failure "unknown project" "$unknown" \
+  "unclassified settings project: from-genesis-indexer"
+
+forbidden=$(fresh_fixture forbidden)
+printf '\ndependencies { implementation(project(":app")) }\n' \
+  >>"$forbidden/mid/build.gradle.kts"
+expect_failure "same-or-up layer edge" "$forbidden" \
+  "upward/same-layer dependency: mid (layer 1) -> app (layer 2)"
+
+stale=$(fresh_fixture stale)
+printf 'plugins { java }\n' >"$stale/exception-source/build.gradle.kts"
+expect_failure "stale exception" "$stale" \
+  "unused exceptional edge: exception-source -> app"
+
+missing_metadata=$(fresh_fixture missing-metadata)
+perl -0pi -e 's/\tapp\tkalxas\tPKG-99\tapp contract is replaced/\tapp\t-\tPKG-99\tapp contract is replaced/' \
+  "$missing_metadata/config/architecture/module-layers.tsv"
+expect_failure "incomplete exception metadata" "$missing_metadata" \
+  "exception metadata incomplete for project 'exception-source'"
+
+undeclared_metadata=$(fresh_fixture undeclared-metadata)
+perl -0pi -e 's/leaf\t0\tzw3rk\tcore-library\tretain\t-\t-\t-\t-/leaf\t0\tzw3rk\tcore-library\tretain\t-\tzw3rk\tPKG-98\tunexpected metadata/' \
+  "$undeclared_metadata/config/architecture/module-layers.tsv"
+expect_failure "metadata without exception" "$undeclared_metadata" \
+  "exception metadata without exceptional edges for project 'leaf'"
+
+invalid_layer=$(fresh_fixture invalid-layer)
+perl -0pi -e 's/leaf\t0\tzw3rk/leaf\tx\tzw3rk/' \
+  "$invalid_layer/config/architecture/module-layers.tsv"
+expect_failure "invalid numeric layer" "$invalid_layer" \
+  "invalid layer 'x' for project 'leaf'"
+
+duplicate=$(fresh_fixture duplicate)
+printf 'leaf\t0\tzw3rk\tcore-library\tretain\t-\t-\t-\t-\n' \
+  >>"$duplicate/config/architecture/module-layers.tsv"
+expect_failure "duplicate table row" "$duplicate" \
+  "duplicate classification for project 'leaf'"
+
+malformed=$(fresh_fixture malformed)
+printf 'broken\t0\tzw3rk\tapplication\tmove\t-\t-\t-\n' \
+  >>"$malformed/config/architecture/module-layers.tsv"
+expect_failure "malformed table row" "$malformed" \
+  "expected 9 TSV fields"
+
+extra=$(fresh_fixture extra)
+printf 'ghost\t0\tzw3rk\tcore-library\tretain\t-\t-\t-\t-\n' \
+  >>"$extra/config/architecture/module-layers.tsv"
+expect_failure "extra table project" "$extra" \
+  "classification for non-settings project: ghost"
+
+native=$(fresh_fixture native)
+printf '\ninclude("ledger-conway", "crypto-ffi-sodium")\n' \
+  >>"$native/settings.gradle.kts"
+mkdir -p "$native/ledger-conway" "$native/crypto-ffi-sodium"
+printf 'plugins { java }\ndependencies { implementation(project(":crypto-ffi-sodium")) }\n' \
+  >"$native/ledger-conway/build.gradle.kts"
+printf 'plugins { java }\n' >"$native/crypto-ffi-sodium/build.gradle.kts"
+printf 'crypto-ffi-sodium\t0\tzw3rk\tcore-native-library\tretain\t-\t-\t-\t-\n' \
+  >>"$native/config/architecture/module-layers.tsv"
+printf 'ledger-conway\t1\tzw3rk\tcore-library\tretain\t-\t-\t-\t-\n' \
+  >>"$native/config/architecture/module-layers.tsv"
+expect_failure "ledger native confinement" "$native" \
+  "ledger-conway depends on crypto-ffi-sodium"
+
+echo "PASS: dependency-direction checker fixtures"
