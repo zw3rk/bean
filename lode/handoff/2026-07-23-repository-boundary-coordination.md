@@ -98,7 +98,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
 | PKG-03 | MERGED | `split/pkg-03-wallet-index-contract-dc1bfe7fc` / `bean-split-pkg03-wallet-index` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**`; `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | F+C tests-only | `pkg03_wallet_index_contract` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | returned `2ab2432e038b7a4c7255e15cd0ec21c66e78c697`; backed up `backup/pkg-03-wallet-index-contract-2ab2432`; rebased and reviewed `61b8551d8`; 16 focused contract tests, existing wallet/index HTTP tests, both module checks, fixture identity and diff checks green; ff-merged `eebb7d11ff906cc1c8d8806b30951db41bfd9f23`; lanes released |
 | PKG-03B | BLOCKED | — | focused `/v1/chain` provider/consumer tests and fixtures only | B+E tests-only | — | D-08, exact D-11 closure | — |
-| PKG-04 | LEASED | `split/pkg-04-sentry-wire-dc1bfe7fc` / `bean-split-pkg04-sentry-wire` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `sentry-event/src/test/java/com/zw3rk/bean/sentry/event/RepositoryBoundaryWireContractTest.java`; `sentry-event/src/test/resources/contracts/repository-boundary/**`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundarySpoolContractTest.java`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundaryCaptureContractTest.java`; `cloud/coordinator-cf/test/wire.test.ts`; `cloud/coordinator-cf/test/fixtures/repository-boundary/**` | D | `pkg04_sentry_wire` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | — |
+| PKG-04 | REVIEWED | `split/pkg-04-sentry-wire-dc1bfe7fc` / `bean-split-pkg04-sentry-wire` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `sentry-event/src/test/java/com/zw3rk/bean/sentry/event/RepositoryBoundaryWireContractTest.java`; `sentry-event/src/test/resources/contracts/repository-boundary/**`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundarySpoolContractTest.java`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundaryCaptureContractTest.java`; `cloud/coordinator-cf/test/wire.test.ts`; `cloud/coordinator-cf/test/fixtures/repository-boundary/**` | D | `pkg04_sentry_wire` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | returned `4845383b8abb0295d477e1d1f614c430bea73af2`; backed up `backup/pkg-04-sentry-wire-4845383`; rebased and reviewed `85aff9b36`; forced sentry module checks, full 37-test Worker suite, byte-identity and diff checks green |
 | PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
@@ -151,10 +151,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| D — sentry contract | PKG-04 | Exact sentry-event/sentry-protocol/coordinator Worker contract-test and fixture paths in the package row | 2026-07-23T06:08:13Z |
 | G — evidence/docs | SWEEP-73 | Exact sweep report, proven runbook corrections, and final baseline file only | 2026-07-23 |
 
-Lanes A, B, C, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -216,6 +215,18 @@ PKG-03 returned and coordinator-reproduced evidence:
 - focused forced-rerun tests and `:bean-wallet:check :bean-index:check --max-workers=1` are green
   before and after rebase. The permissive consumer behavior is characterized current state, not a
   decision to retain it in PKG-11.
+
+PKG-04 returned and coordinator-reproduced evidence:
+
+- deterministic JVM-only event v2, batch v1, and spool fixtures are separated from the actual
+  Java/TypeScript shared Claim, Bloom v1, BodyKeys, transaction-ID, and block-ID vectors;
+- current unknown event/batch schema values are accepted only with the current layout, Bloom v2 is
+  rejected, and unversioned Claim/BodyKeys malformed inputs fail closed;
+- forced `:sentry-event:check :sentry-spool:check :sentry-protocol:check` completed 34/34 tasks, and
+  the dependency-free coordinator Worker suite passed 37/37 after rebase;
+- shared fixture copies are byte-identical; the capture contract exercises the advertised
+  best-seen ChainSync tip, empty-Leios serving, timeout, and disconnect-slot release without a live
+  service.
 
 ## Blockers and pickup points
 
