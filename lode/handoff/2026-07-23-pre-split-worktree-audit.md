@@ -49,6 +49,7 @@ No remote was pushed and no live service was changed.
 | `review/relay-forge-adoption` | The catalogue exists on master and its later fix report/handoff records the implementations. | Superseded review branch; no merge. |
 | `sw-1l-b-reanchor-guard` | Current master contains the later, broader `479d946ee relay: guard + bound the swarm recovery follow (RELAY-2)` plus subsequent relay recovery fixes. | Superseded; no merge. |
 | `mithril-live-wiring` | Branch tip is already an ancestor of master. Its sole dirty edit is a comma at the old `NodeConfig` pooltool/Mithril constructor boundary; master fixed that merge in `f29c3f259` and has since extended the constructor. | No unique work; do not apply the stale dirty line. |
+| `review/architecture-extraction-2026-07-17` / `bean-architecture-extraction-review` | Clean tip `f5f93b980` is an ancestor of master. Its execution plan landed in `f1c8a654e` and was subsequently refreshed by `c7a147038`, `896203048`, and `77fd485df`. | Already integrated; the clean worktree and merged branch were removed after the post-recovery refresh. |
 
 ### Historical reports, not current merge candidates
 
