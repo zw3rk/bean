@@ -90,14 +90,14 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
 | PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
-| PKG-00B | REVIEWED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report tip `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; counts/Worker/docs review green; merge pending |
-| PKG-01 | BLOCKED | — | dependency checker, one checker test/fixture, deterministic inventory only | H | — | PKG-00B, D-10 | — |
+| PKG-00B | MERGED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; integrated/indexed and ff-merged `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f`; released 2026-07-23T06:08:13Z |
+| PKG-01 | LEASED | `split/pkg-01-dependency-truth-dc1bfe7fc` / `bean-split-pkg01-dependency` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `scripts/check-dependency-direction.sh`; `scripts/test/check-dependency-direction-test.sh`; `scripts/test/fixtures/dependency-direction/**` | H | `pkg01_dependency_truth` / 2026-07-23T06:08:13Z | PKG-00B, D-10 | — |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
 | PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
 | PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
-| PKG-03 | BLOCKED | — | focused wallet/index test sources and fixtures only | F+C tests-only | — | PKG-00B, accepted D-08 bootstrap | — |
+| PKG-03 | LEASED | `split/pkg-03-wallet-index-contract-dc1bfe7fc` / `bean-split-pkg03-wallet-index` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**`; `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | F+C tests-only | `pkg03_wallet_index_contract` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | — |
 | PKG-03B | BLOCKED | — | focused `/v1/chain` provider/consumer tests and fixtures only | B+E tests-only | — | D-08, exact D-11 closure | — |
-| PKG-04 | BLOCKED | — | sentry/coordinator Worker tests and fixtures only | D | — | PKG-00B, accepted D-08 bootstrap | — |
+| PKG-04 | LEASED | `split/pkg-04-sentry-wire-dc1bfe7fc` / `bean-split-pkg04-sentry-wire` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `sentry-event/src/test/java/com/zw3rk/bean/sentry/event/RepositoryBoundaryWireContractTest.java`; `sentry-event/src/test/resources/contracts/repository-boundary/**`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundarySpoolContractTest.java`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundaryCaptureContractTest.java`; `cloud/coordinator-cf/test/wire.test.ts`; `cloud/coordinator-cf/test/fixtures/repository-boundary/**` | D | `pkg04_sentry_wire` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | — |
 | PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
@@ -150,10 +150,13 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| G — docs/index | PKG-00B | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` only; coordinator retains the ledger/index paths | 2026-07-23T05:47:43Z |
+| C — index structural | PKG-03 tests-only | `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | 2026-07-23T06:08:13Z |
+| D — sentry contract | PKG-04 | Exact sentry-event/sentry-protocol/coordinator Worker contract-test and fixture paths in the package row | 2026-07-23T06:08:13Z |
+| F — Bitgongjakso operational | PKG-03 tests-only | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**` | 2026-07-23T06:08:13Z |
+| H — architecture/tooling | PKG-01 | Dependency checker, its exact test, and its fixture directory only | 2026-07-23T06:08:13Z |
 
-Lanes A, B, C, D, E, F, and H are unleased. No package other than PKG-00B may write G until its
-return is reviewed and merged or rejected.
+Lanes A, B, E, and G are unleased. The coordinator alone may write this ledger; no implementation
+agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
 
@@ -201,5 +204,5 @@ PKG-00B returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Run and review PKG-00B from its literal base. After it merges, lease the first implementation train:
-PKG-01, PKG-03, and PKG-04 on exact non-overlapping H, F+C-tests-only, and D paths.
+Run and review PKG-01, PKG-03, and PKG-04 independently. Reproduce each red/green pair in its
+worktree, then integrate serially with a fresh rebase and combined gate after every fast-forward.
