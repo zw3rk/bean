@@ -18,8 +18,7 @@ package com.zw3rk.bean.wallet.node;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import java.io.IOException;
 import java.nio.file.Path;
 
@@ -40,18 +39,19 @@ public final class WalletSubmitter {
 
   /**
    * Wrap {@code signedTx} (a full signed Conway transaction) as an N2C {@code GenTx} and submit it
-   * over {@code socket}, returning the node's {@link LocalTxSubmissionMessage} (an {@code AcceptTx}
-   * or a {@code RejectTx} carrying the era error). Blocking network I/O — call off the UI thread.
+   * over {@code socket}, returning the facade's typed submission result. Blocking network I/O —
+   * call off the UI thread.
    */
-  public static LocalTxSubmissionMessage submit(byte[] signedTx, Path socket) throws IOException {
+  public static NodeToClientSession.SubmissionResult submit(byte[] signedTx, Path socket)
+      throws IOException {
     byte[] genTx =
         new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(Era.CONWAY.telescopeIndex())
             .writeEncoded(signedTx)
             .toByteArray();
-    try (BeanConnection conn = BeanConnection.connect(socket, 2)) {
-      return LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
+    try (NodeToClientSession session = NodeToClientSession.connect(socket, 2)) {
+      return session.submit(genTx);
     }
   }
 }

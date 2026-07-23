@@ -18,14 +18,11 @@ package com.zw3rk.bean.wallet.engine;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.HdWallet;
-import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.TxHistory;
 import com.zw3rk.bean.wallet.state.WalletFxStore;
@@ -42,9 +39,8 @@ import java.util.logging.Logger;
 /**
  * Follows the node's chain over N2C LocalChainSync (mux 5) to build the wallet's confirmed
  * transaction history ({@link ChainHistory}) — so the Transactions view can show live confirmation
- * depth and the flow graph can show multi-hop chains. Reuses the chain-sync {@link
- * ChainSyncClient}; LocalChainSync's RollForward carries the whole block (tag-24 wrapped) rather
- * than a header.
+ * depth and the flow graph can show multi-hop chains. The shared {@link NodeToClientSession}
+ * exposes LocalChainSync whole-block updates without leaking its raw channel or protocol messages.
  *
  * <p>Runs its own long-lived connection on a daemon thread (the protocol holds the connection open,
  * following the tip), independent of {@link SyncEngine}'s short per-sync connections. It intersects
@@ -72,7 +68,7 @@ public final class ChainFollower {
   private ChainHistory history;
   private int lastSavedTxCount = -1; // persist only when the transaction set actually changes
   private volatile boolean running;
-  private volatile BeanConnection connection;
+  private volatile NodeToClientSession connection;
   private Thread thread;
   // Per-wallet, per-network on-disk index, so history survives a restart (see WalletTxIndex). Keyed
   // by the first payment key hash — stable for a given wallet seed, independent of the network.
@@ -106,7 +102,7 @@ public final class ChainFollower {
   /** Stop following and close the connection. Safe to call when not started. */
   public synchronized void stop() {
     running = false;
-    BeanConnection c = connection;
+    NodeToClientSession c = connection;
     if (c != null) {
       try {
         c.close();
@@ -134,9 +130,9 @@ public final class ChainFollower {
 
   private void followLoop() {
     while (running) {
-      try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), 2)) {
-        connection = conn;
-        Point tip = queryChainPoint(conn);
+      try (NodeToClientSession session = NodeToClientSession.connect(Path.of(socketPath), 2)) {
+        connection = session;
+        NodeToClientSession.ChainPoint tip = queryChainPoint(session);
         if (tip == null) {
           sleep();
           continue;
@@ -164,27 +160,26 @@ public final class ChainFollower {
             store.setTxHistory(history.snapshot()); // show the persisted history immediately
           }
         }
-        ChainSyncClient cs = new ChainSyncClient(conn.chainSyncChannel());
-        if (!(cs.findIntersect(List.of(tip)) instanceof ChainSyncMessage.IntersectFound)) {
+        NodeToClientSession.ChainSync chainSync = session.chainSync();
+        if (!(chainSync.findIntersect(List.of(tip))
+            instanceof NodeToClientSession.Intersection.Found)) {
           sleep(); // the node doesn't have our tip point (rare); retry
           continue;
         }
         boolean positioned = false;
         while (running) {
-          ChainSyncMessage msg = cs.requestNext();
-          if (msg instanceof ChainSyncMessage.RollForward rf) {
-            onRollForward(rf);
-          } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
-            if (positioned) {
-              history.rollbackTo(rb.point().slotNo());
-              TxHistory snap = history.snapshot();
-              store.setTxHistory(snap);
-              persistIfChanged(snap);
-            } else {
-              positioned = true; // initial cursor rollback to the intersection — not a reorg
+          switch (chainSync.requestNext()) {
+            case NodeToClientSession.ChainUpdate.RollForward forward -> onRollForward(forward);
+            case NodeToClientSession.ChainUpdate.RollBackward backward -> {
+              if (positioned) {
+                history.rollbackTo(backward.point().slotNo());
+                TxHistory snap = history.snapshot();
+                store.setTxHistory(snap);
+                persistIfChanged(snap);
+              } else {
+                positioned = true; // initial cursor rollback to the intersection — not a reorg
+              }
             }
-          } else if (msg instanceof ChainSyncMessage.Done) {
-            break;
           }
         }
       } catch (Exception e) {
@@ -199,8 +194,8 @@ public final class ChainFollower {
     }
   }
 
-  private void onRollForward(ChainSyncMessage.RollForward rf) {
-    byte[] block = unwrapBlock(rf.header());
+  private void onRollForward(NodeToClientSession.ChainUpdate.RollForward forward) {
+    byte[] block = unwrapBlock(forward.blockCbor());
     BlockView view = BlockView.decode(block);
     if (!view.isConway()) {
       return; // only the Conway tip is followed
@@ -209,7 +204,7 @@ public final class ChainFollower {
         view.header().blockNo(),
         view.header().slot(),
         ConwayBlockBody.decode(view.bodySegments()),
-        rf.tip().blockNo());
+        forward.tip().blockNo());
     TxHistory snap = history.snapshot();
     store.setTxHistory(snap);
     persistIfChanged(snap);
@@ -228,14 +223,14 @@ public final class ChainFollower {
   }
 
   /** The node's current chain point, to intersect at, or {@code null} if unavailable/at origin. */
-  private static Point queryChainPoint(BeanConnection conn) {
-    try (LocalStateQueryClient q = new LocalStateQueryClient(conn.queryChannel())) {
-      byte[] res = q.query(LocalStateQueryClient.getChainPointQuery());
+  private static NodeToClientSession.ChainPoint queryChainPoint(NodeToClientSession session) {
+    try {
+      byte[] res = LocalStateQueryClient.query(session, LocalStateQueryClient.getChainPointQuery());
       CborReader r = new CborReader(MemorySegment.ofArray(res));
       if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {
         long slot = r.readUInt();
         byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        return Point.at(slot, hash);
+        return NodeToClientSession.ChainPoint.at(slot, hash);
       }
     } catch (Exception e) {
       LOG.warning("chain-point query failed: " + e.getMessage());

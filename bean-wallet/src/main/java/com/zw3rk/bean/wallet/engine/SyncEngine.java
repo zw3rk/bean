@@ -20,13 +20,12 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorClient;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.HdWallet;
 import com.zw3rk.bean.wallet.core.UtxoParser;
-import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.WalletAction;
@@ -69,7 +68,7 @@ public final class SyncEngine {
   // sync finishes (the trailing edge), so an account switch never gets dropped under the run guard.
   private volatile boolean rerunRequested;
   private long lastAttempt;
-  private BeanConnection currentConnection;
+  private NodeToClientSession currentConnection;
   // Background auto-refresh scheduler. Confined to this instance; daemon-threaded so it never holds
   // the JVM open. Null until startAutoSync() is called.
   private java.util.concurrent.ScheduledExecutorService scheduler;
@@ -183,16 +182,16 @@ public final class SyncEngine {
     synchronized (this) {
       if (cancelled) return;
       try {
-        currentConnection = BeanConnection.connect(Path.of(socketPath), 2);
+        currentConnection = NodeToClientSession.connect(Path.of(socketPath), 2);
       } catch (IOException e) {
         LOG.log(Level.SEVERE, "connection failed — " + e.getMessage(), e);
         dispatch(new WalletAction.SyncFailed(e.getMessage()));
         return;
       }
     }
-    try (BeanConnection conn = currentConnection) {
+    try (NodeToClientSession session = currentConnection) {
       LOG.info("sync: connected, querying addresses...");
-      doSyncWith(conn);
+      doSyncWith(session);
     } catch (IOException e) {
       LOG.log(Level.SEVERE, "connection failed — " + e.getMessage(), e);
       dispatch(new WalletAction.SyncFailed(e.getMessage()));
@@ -203,19 +202,17 @@ public final class SyncEngine {
     }
   }
 
-  private void doSyncWith(BeanConnection conn) throws IOException {
-    try (LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
-      // Discover every account in ONE by-address query (not ~2 per account). The node's by-address
-      // lookup is a full table scan whose cost is independent of how many addresses are queried, so
-      // one combined query turns a multi-second sync (a scan per account/chain) into a single scan.
-      WalletScan scan = syncAllAccounts(qClient);
-      long tipSlot = queryTipSlot(qClient);
-      if (fxStore != null && !cancelled) {
-        syncMempool(conn, scan); // read the node's mempool (Pending view); FX-store only
-      }
-      if (!cancelled) {
-        dispatch(new WalletAction.SyncFinished(tipSlot));
-      }
+  private void doSyncWith(NodeToClientSession session) throws IOException {
+    // Discover every account in ONE by-address query (not ~2 per account). The node's by-address
+    // lookup is a full table scan whose cost is independent of how many addresses are queried, so
+    // one combined query turns a multi-second sync (a scan per account/chain) into a single scan.
+    WalletScan scan = syncAllAccounts(session);
+    long tipSlot = queryTipSlot(session);
+    if (fxStore != null && !cancelled) {
+      syncMempool(session, scan); // read the node's mempool (Pending view); FX-store only
+    }
+    if (!cancelled) {
+      dispatch(new WalletAction.SyncFinished(tipSlot));
     }
   }
 
@@ -224,23 +221,32 @@ public final class SyncEngine {
    * snapshot, read its sizes, stream every held transaction, and decode each for display. Best
    * effort — a failure here must not fail the whole sync.
    */
-  private void syncMempool(BeanConnection conn, WalletScan scan) {
+  private void syncMempool(NodeToClientSession session, WalletScan scan) {
+    NodeToClientSession.Monitor monitor = session.monitor();
+    boolean acquired = false;
     try {
-      LocalTxMonitorClient monitor = new LocalTxMonitorClient(conn.monitorChannel());
       monitor.acquire();
-      LocalTxMonitorClient.Sizes sizes = monitor.getSizes();
+      acquired = true;
+      NodeToClientSession.MempoolSize sizes = monitor.size();
       List<MempoolView.Entry> entries = new ArrayList<>();
       Optional<byte[]> next;
-      while ((next = monitor.nextTx()).isPresent() && !cancelled) {
+      while ((next = monitor.nextTransaction()).isPresent() && !cancelled) {
         MempoolView.Entry entry = decodeMempoolEntry(next.get(), scan);
         if (entry != null) {
           entries.add(entry);
         }
       }
-      monitor.release();
       fxStore.setMempool(new MempoolView(sizes.capacityBytes(), sizes.sizeBytes(), entries));
     } catch (RuntimeException e) {
       LOG.warning("mempool query failed: " + e.getMessage());
+    } finally {
+      if (acquired) {
+        try {
+          monitor.release();
+        } catch (RuntimeException ignored) {
+          // Cancellation closes the owning session and unblocks an in-flight monitor receive.
+        }
+      }
     }
   }
 
@@ -329,7 +335,7 @@ public final class SyncEngine {
    * receive indices stay low and change is always internal index 0, so this suffices for a wallet
    * that does not leave a 20-address gap of unused addresses.
    */
-  private WalletScan syncAllAccounts(LocalStateQueryClient qClient) {
+  private WalletScan syncAllAccounts(NodeToClientSession session) {
     // Derive every candidate address, remembering which account owns it.
     Map<String, Integer> addrToAccount = new HashMap<>();
     List<byte[]> payloads = new ArrayList<>();
@@ -356,7 +362,8 @@ public final class SyncEngine {
         batch.writeBytes(p);
       }
       byte[] result =
-          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(batch.toByteArray()));
+          LocalStateQueryClient.query(
+              session, LocalStateQueryClient.getUtxoByAddressQuery(batch.toByteArray()));
       utxos = UtxoParser.parseUtxos(result);
     } catch (Exception e) {
       LOG.warning("address query failed: " + e.getMessage());
@@ -419,9 +426,10 @@ public final class SyncEngine {
   private record Owned(int account, long value) {}
 
   /** Query the node's current chain tip slot (0 if unavailable). */
-  private long queryTipSlot(LocalStateQueryClient qClient) {
+  private long queryTipSlot(NodeToClientSession session) {
     try {
-      byte[] tipResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
+      byte[] tipResult =
+          LocalStateQueryClient.query(session, LocalStateQueryClient.getChainPointQuery());
       if (tipResult.length > 0) {
         CborReader r = new CborReader(MemorySegment.ofArray(tipResult));
         if (r.peekMajorType() == 4 && r.readArrayHeader() == 2) {

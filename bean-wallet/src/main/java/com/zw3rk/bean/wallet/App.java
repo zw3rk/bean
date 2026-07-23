@@ -19,8 +19,7 @@ package com.zw3rk.bean.wallet;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.Bip39;
@@ -32,7 +31,6 @@ import com.zw3rk.bean.wallet.core.Signer;
 import com.zw3rk.bean.wallet.core.TransactionBuilder;
 import com.zw3rk.bean.wallet.core.UtxoParser;
 import com.zw3rk.bean.wallet.engine.SyncEngine;
-import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.state.WalletState;
 import com.zw3rk.bean.wallet.state.WalletStore;
@@ -201,10 +199,11 @@ public final class App {
     }
     String socketPath = argValue(args, "--socket");
     if (socketPath == null) socketPath = "db/node.socket";
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
-        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+    try (NodeToClientSession session =
+        NodeToClientSession.connect(Path.of(socketPath), argMagic(args))) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
-      byte[] pointResult = qClient.query(LocalStateQueryClient.getChainPointQuery());
+      byte[] pointResult =
+          LocalStateQueryClient.query(session, LocalStateQueryClient.getChainPointQuery());
       System.out.println("Tip: " + HEX.formatHex(pointResult));
       HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
       CborWriter addrSet = new CborWriter();
@@ -216,7 +215,8 @@ public final class App {
         if (decoded != null) addrSet.writeBytes(decoded.data());
       }
       byte[] utxoResult =
-          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+          LocalStateQueryClient.query(
+              session, LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
       System.out.println("UTxO result bytes: " + utxoResult.length);
       System.out.println("  (full UTxO parsing in M3)");
     } catch (Exception e) {
@@ -240,14 +240,15 @@ public final class App {
       System.err.println("invalid bech32 address: " + address);
       return;
     }
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
-        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+    try (NodeToClientSession session =
+        NodeToClientSession.connect(Path.of(socketPath), argMagic(args))) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       CborWriter addrSet = new CborWriter();
       addrSet.writeArrayHeader(1);
       addrSet.writeBytes(decoded.data());
       byte[] utxoResult =
-          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+          LocalStateQueryClient.query(
+              session, LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
       List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(utxoResult);
       long total = 0;
       for (CoinSelector.Utxo u : utxos) {
@@ -291,8 +292,8 @@ public final class App {
       return;
     }
 
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socketPath), argMagic(args));
-        LocalStateQueryClient qClient = new LocalStateQueryClient(conn.queryChannel())) {
+    try (NodeToClientSession session =
+        NodeToClientSession.connect(Path.of(socketPath), argMagic(args))) {
       System.out.printf("Connected to bean node at %s%n", socketPath);
       HdWallet wallet = HdWallet.fromMnemonic(mnemonic);
 
@@ -300,7 +301,10 @@ public final class App {
       // passed System.currentTimeMillis()/1000 here — epoch-seconds ~1.78e9 — so the TTL sat ~1.7
       // billion slots ahead of the tip and the 2h expiry was a no-op.
       long ttlSlot =
-          ttlForTip(parseTipSlot(qClient.query(LocalStateQueryClient.getChainPointQuery())));
+          ttlForTip(
+              parseTipSlot(
+                  LocalStateQueryClient.query(
+                      session, LocalStateQueryClient.getChainPointQuery())));
 
       CborWriter addrSet = new CborWriter();
       addrSet.writeArrayHeader(20);
@@ -312,7 +316,8 @@ public final class App {
         if (decoded != null) addrSet.writeBytes(decoded.data());
       }
       byte[] utxoResult =
-          qClient.query(LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
+          LocalStateQueryClient.query(
+              session, LocalStateQueryClient.getUtxoByAddressQuery(addrSet.toByteArray()));
 
       List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(utxoResult);
       System.out.printf("Found %d UTxOs%n", utxos.size());
@@ -362,11 +367,11 @@ public final class App {
               .writeEncoded(signedTx)
               .toByteArray();
 
-      LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-      if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+      NodeToClientSession.SubmissionResult submission = session.submit(genTx);
+      if (submission instanceof NodeToClientSession.SubmissionResult.Accepted) {
         System.out.printf("Transaction submitted: %s%n", HEX.formatHex(txId));
       } else {
-        System.err.println("Transaction rejected: " + msg);
+        System.err.println("Transaction rejected: " + submission);
       }
     } catch (Exception e) {
       System.err.println("Error: " + e.getMessage());

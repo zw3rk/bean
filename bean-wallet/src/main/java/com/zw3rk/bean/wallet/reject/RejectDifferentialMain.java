@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.wallet.reject;
 
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
-import com.zw3rk.bean.wallet.node.BeanConnection;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import java.nio.file.Path;
 import java.util.HexFormat;
 
@@ -26,8 +24,8 @@ import java.util.HexFormat;
  * The reject-side <b>differential</b> (HE-D6). Submits each {@link RejectVectors} manufactured-
  * invalid transaction to a stock {@code cardano-node}'s N2C {@code LocalTxSubmission} socket and
  * confirms the node <b>rejects</b> it — pinning bean's reject set to the reference node's, not
- * bean's opinion. A monitor soak only proves the accept side (bean accepts what the chain accepted);
- * this proves the reject side against the canonical implementation.
+ * bean's opinion. A monitor soak only proves the accept side (bean accepts what the chain
+ * accepted); this proves the reject side against the canonical implementation.
  *
  * <p>An {@code AcceptTx} for a manufactured-invalid tx is a fail-open differential gap and exits
  * non-zero. The node's {@code RejectTx} reason (the era {@code ApplyTxErr} CBOR) is printed so the
@@ -68,10 +66,10 @@ public final class RejectDifferentialMain {
     int accepted = 0; // node accepted a manufactured-invalid tx (fail-open gap)
     System.out.printf("🚫 reject-differential vs stock node %s (magic %d)%n%n", socket, magic);
     for (RejectVectors.Vector v : RejectVectors.all()) {
-      try (BeanConnection conn = BeanConnection.connect(socket, magic)) {
-        LocalTxSubmissionMessage msg;
+      try (NodeToClientSession session = NodeToClientSession.connect(socket, magic)) {
+        NodeToClientSession.SubmissionResult result;
         try {
-          msg = LocalTxSubmissionClient.submit(conn.submitChannel(), v.genTx());
+          result = session.submit(v.genTx());
         } catch (RuntimeException teardown) {
           // The node closed the LocalTxSubmission channel instead of returning a verdict: it
           // refused the tx at the wire/decode layer (a DecoderFailure on a malformed tx, e.g. an
@@ -84,12 +82,11 @@ public final class RejectDifferentialMain {
               v.name(), teardown.getMessage());
           continue;
         }
-        LocalTxSubmissionClient.done(conn.submitChannel());
-        if (msg instanceof LocalTxSubmissionMessage.RejectTx r) {
+        if (result instanceof NodeToClientSession.SubmissionResult.Rejected rejected) {
           ruleRejected++;
           System.out.printf(
               "  ✓ %-28s rejected (expected %s); node verdict=%s%n",
-              v.name(), v.expectedNodeVerdict(), hex.formatHex(r.reason()));
+              v.name(), v.expectedNodeVerdict(), hex.formatHex(rejected.reasonCbor()));
         } else {
           accepted++;
           System.out.printf(

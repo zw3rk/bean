@@ -18,13 +18,11 @@ package com.zw3rk.bean.wallet.reg;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.TxCborEncoder;
 import com.zw3rk.bean.wallet.core.UtxoParser;
-import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import com.zw3rk.bean.wallet.reg.PoolRegistration.Metadata;
 import com.zw3rk.bean.wallet.reg.PoolRegistration.Relay;
@@ -141,12 +139,11 @@ public final class PoolRegMain {
       return;
     }
 
-    try (BeanConnection conn = BeanConnection.connect(Path.of(socket), magic);
-        LocalStateQueryClient q = new LocalStateQueryClient(conn.queryChannel())) {
+    try (NodeToClientSession session = NodeToClientSession.connect(Path.of(socket), magic)) {
       System.out.printf("connected to %s (magic %d)%n", socket, magic);
 
-      long ttl = resolveTtl(a, q);
-      SubmittedTx tx = buildAndReport(a, fee, changeAddr, cert, secretKeys, ttl, dryRun, q);
+      long ttl = resolveTtl(a, session);
+      SubmittedTx tx = buildAndReport(a, fee, changeAddr, cert, secretKeys, ttl, dryRun, session);
 
       if (dryRun) {
         System.out.println("dry-run: not submitting");
@@ -158,21 +155,21 @@ public final class PoolRegMain {
               .writeUInt(Era.CONWAY.telescopeIndex())
               .writeEncoded(tx.fullTx())
               .toByteArray();
-      LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-      if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+      NodeToClientSession.SubmissionResult result = session.submit(genTx);
+      if (result instanceof NodeToClientSession.SubmissionResult.Accepted) {
         System.out.println("SUBMITTED (accepted): txid " + HEX.formatHex(tx.txId()));
-      } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
-        System.out.println("REJECTED: reason " + HEX.formatHex(rej.reason()));
+      } else if (result instanceof NodeToClientSession.SubmissionResult.Rejected rejected) {
+        System.out.println("REJECTED: reason " + HEX.formatHex(rejected.reasonCbor()));
         System.exit(2);
       } else {
-        System.out.println("unexpected submit response: " + msg);
+        System.out.println("unexpected submit response: " + result);
         System.exit(2);
       }
     }
   }
 
   /** The largest UTxO at the funding address, or the caller's explicit {@code --input}. */
-  private static TxInputRef resolveInput(Args a, LocalStateQueryClient q) {
+  private static TxInputRef resolveInput(Args a, NodeToClientSession session) {
     if (a.has("--input")) {
       String in = a.require("--input");
       int h = in.indexOf('#');
@@ -186,7 +183,9 @@ public final class PoolRegMain {
     Bech32.Bech32Data decoded = Bech32.decode(addr);
     CborWriter set = new CborWriter().writeArrayHeader(1);
     set.writeBytes(decoded.data());
-    byte[] res = q.query(LocalStateQueryClient.getUtxoByAddressQuery(set.toByteArray()));
+    byte[] res =
+        LocalStateQueryClient.query(
+            session, LocalStateQueryClient.getUtxoByAddressQuery(set.toByteArray()));
     List<CoinSelector.Utxo> utxos = UtxoParser.parseUtxos(res);
     CoinSelector.Utxo largest =
         utxos.stream()
@@ -198,13 +197,15 @@ public final class PoolRegMain {
     return new TxInputRef(largest.txId(), largest.index(), largest.lovelace());
   }
 
-  private static long resolveTtl(Args a, LocalStateQueryClient q) {
+  private static long resolveTtl(Args a, NodeToClientSession session) {
     if (a.has("--ttl")) {
       return Long.parseLong(a.require("--ttl"));
     }
-    if (a.has("--ttl-from-tip") && q != null) {
+    if (a.has("--ttl-from-tip") && session != null) {
       long window = Long.parseLong(a.require("--ttl-from-tip"));
-      long tip = parseTipSlot(q.query(LocalStateQueryClient.getChainPointQuery()));
+      long tip =
+          parseTipSlot(
+              LocalStateQueryClient.query(session, LocalStateQueryClient.getChainPointQuery()));
       return tip + window;
     }
     return 0; // omit ttl (matches the proven JAVA6 re-registration, which had none)
@@ -218,8 +219,9 @@ public final class PoolRegMain {
       List<byte[]> secretKeys,
       long ttl,
       boolean dryRun,
-      LocalStateQueryClient q) {
-    TxInputRef input = (q != null || a.has("--input")) ? resolveInput(a, q) : failNoInput();
+      NodeToClientSession session) {
+    TxInputRef input =
+        (session != null || a.has("--input")) ? resolveInput(a, session) : failNoInput();
     long change = input.value() - fee;
     if (change <= 0) {
       throw new IllegalStateException("input " + input.value() + " does not cover fee " + fee);

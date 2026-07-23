@@ -17,17 +17,14 @@
 package com.zw3rk.bean.wallet.cli;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.CoinSelector;
 import com.zw3rk.bean.wallet.core.ProtocolParams;
 import com.zw3rk.bean.wallet.core.ProtocolParamsParser;
 import com.zw3rk.bean.wallet.core.StakeInfo;
 import com.zw3rk.bean.wallet.core.StakeInfoParser;
 import com.zw3rk.bean.wallet.core.UtxoParser;
-import com.zw3rk.bean.wallet.node.BeanConnection;
 import com.zw3rk.bean.wallet.node.LocalStateQueryClient;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -40,27 +37,25 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * The production {@link NodeSession}: a {@link BeanConnection} over the node's N2C Unix socket,
- * querying UTxOs via LocalStateQuery and submitting via LocalTxSubmission — exactly the flow the
- * proven {@code PoolRegMain} uses (Conway-shaped genTx; a Dijkstra tip reshapes at admission).
+ * The production {@link NodeSession}: a shared {@link NodeToClientSession} over the node's N2C Unix
+ * socket, querying UTxOs via LocalStateQuery and submitting via LocalTxSubmission — exactly the
+ * flow the proven {@code PoolRegMain} uses (Conway-shaped genTx; a Dijkstra tip reshapes at
+ * admission).
  */
 public final class BeanNodeSession implements NodeSession {
 
   private static final Logger LOG = Logger.getLogger(BeanNodeSession.class.getName());
   private static final HexFormat HEX = HexFormat.of();
 
-  private final BeanConnection conn;
-  private final LocalStateQueryClient query;
+  private final NodeToClientSession session;
 
-  private BeanNodeSession(BeanConnection conn, LocalStateQueryClient query) {
-    this.conn = conn;
-    this.query = query;
+  private BeanNodeSession(NodeToClientSession session) {
+    this.session = session;
   }
 
   /** Connect and complete the N2C handshake; the magic must match the node's network. */
   public static BeanNodeSession connect(Path socket, long magic) throws IOException {
-    BeanConnection conn = BeanConnection.connect(socket, magic);
-    return new BeanNodeSession(conn, new LocalStateQueryClient(conn.queryChannel()));
+    return new BeanNodeSession(NodeToClientSession.connect(socket, magic));
   }
 
   @Override
@@ -68,7 +63,8 @@ public final class BeanNodeSession implements NodeSession {
     CborWriter set = new CborWriter().writeArrayHeader(1);
     set.writeBytes(addressBytes);
     return UtxoParser.parseUtxos(
-        query.query(LocalStateQueryClient.getUtxoByAddressQuery(set.toByteArray())));
+        LocalStateQueryClient.query(
+            session, LocalStateQueryClient.getUtxoByAddressQuery(set.toByteArray())));
   }
 
   @Override
@@ -78,7 +74,8 @@ public final class BeanNodeSession implements NodeSession {
     // exception, so the CLI's auto-fee path can give one clear message ("pass --fee explicitly")
     // instead of a confusing stack trace for what is, from the wallet's perspective, one condition.
     try {
-      byte[] result = query.query(LocalStateQueryClient.getCurrentPParamsQuery());
+      byte[] result =
+          LocalStateQueryClient.query(session, LocalStateQueryClient.getCurrentPParamsQuery());
       return Optional.of(ProtocolParamsParser.parse(result));
     } catch (RuntimeException e) {
       LOG.log(Level.FINE, "protocol-parameters query unavailable", e);
@@ -89,7 +86,8 @@ public final class BeanNodeSession implements NodeSession {
   @Override
   public List<StakeInfo> stakeInfo(List<byte[]> stakeKeyHashes) {
     byte[] result =
-        query.query(
+        LocalStateQueryClient.query(
+            session,
             LocalStateQueryClient.getDelegationsAndRewardsQuery(credentialSetCbor(stakeKeyHashes)));
     Map<String, StakeInfo> byHash = StakeInfoParser.parse(result);
     List<StakeInfo> out = new ArrayList<>(stakeKeyHashes.size());
@@ -124,17 +122,16 @@ public final class BeanNodeSession implements NodeSession {
             .writeUInt(Era.CONWAY.telescopeIndex())
             .writeEncoded(fullTx)
             .toByteArray();
-    LocalTxSubmissionMessage msg = LocalTxSubmissionClient.submit(conn.submitChannel(), genTx);
-    return switch (msg) {
-      case LocalTxSubmissionMessage.AcceptTx a -> new SubmitResult(true, new byte[0]);
-      case LocalTxSubmissionMessage.RejectTx r -> new SubmitResult(false, r.reason());
-      default -> throw new ProtocolException("unexpected submit response: " + msg);
+    return switch (session.submit(genTx)) {
+      case NodeToClientSession.SubmissionResult.Accepted accepted ->
+          new SubmitResult(true, new byte[0]);
+      case NodeToClientSession.SubmissionResult.Rejected rejected ->
+          new SubmitResult(false, rejected.reasonCbor());
     };
   }
 
   @Override
   public void close() {
-    query.close();
-    conn.close();
+    session.close();
   }
 }

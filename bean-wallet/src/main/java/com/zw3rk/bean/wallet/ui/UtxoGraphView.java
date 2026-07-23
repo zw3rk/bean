@@ -17,7 +17,7 @@
 package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.BuildResult;
@@ -839,12 +839,12 @@ final class UtxoGraphView {
             // transaction view`): the full signed tx CBOR and the txid.
             System.out.println("[coin-control] signed tx (hex): " + HEX.formatHex(signed));
             System.out.println("[coin-control] tx id: " + HEX.formatHex(txId));
-            LocalTxSubmissionMessage msg =
+            NodeToClientSession.SubmissionResult result =
                 WalletSubmitter.submit(signed, java.nio.file.Path.of(socketPath));
             String txIdHex = HEX.formatHex(txId);
             Platform.runLater(
                 () -> {
-                  if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                  if (result instanceof NodeToClientSession.SubmissionResult.Accepted) {
                     System.out.println("[coin-control] accepted: " + txIdHex);
                     reflectPending(built, txId, recipient, changeAddr, accounts, sent);
                     selectedKeys.clear();
@@ -853,16 +853,17 @@ final class UtxoGraphView {
                         Alert.AlertType.INFORMATION,
                         "Transaction submitted",
                         "Sent " + WalletState.formatAda(sent) + "\n\nTx id:\n" + txIdHex);
-                  } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
+                  } else if (result
+                      instanceof NodeToClientSession.SubmissionResult.Rejected rejected) {
                     // Decode the era error so the rejection is diagnosable (shared with SendPanel).
-                    String detail = SendPanel.describeReject(rej.reason());
+                    String detail = SendPanel.describeReject(rejected.reasonCbor());
                     System.out.println("[coin-control] rejected: " + detail);
                     alert(
                         Alert.AlertType.ERROR,
                         "Transaction rejected",
                         "The node rejected this transaction:\n\n" + detail);
                   } else {
-                    alert(Alert.AlertType.ERROR, "Not accepted", String.valueOf(msg));
+                    alert(Alert.AlertType.ERROR, "Not accepted", String.valueOf(result));
                   }
                 });
           } catch (Exception ex) {

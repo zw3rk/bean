@@ -18,7 +18,7 @@ package com.zw3rk.bean.wallet.ui;
 
 import com.zw3rk.bean.cbor.CborDiagnostic;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
 import com.zw3rk.bean.wallet.core.BuildResult;
@@ -390,26 +390,28 @@ final class SendPanel {
             // a submitted tx is or isn't accepted by the network.
             System.out.println("[send] signed tx (hex): " + HEX.formatHex(signedTx));
             byte[] txId = Blake2b.hash256(built.bodyCbor());
-            LocalTxSubmissionMessage msg = WalletSubmitter.submit(signedTx, Path.of(socketPath));
+            NodeToClientSession.SubmissionResult result =
+                WalletSubmitter.submit(signedTx, Path.of(socketPath));
             String txIdHex = HEX.formatHex(txId);
             Platform.runLater(
                 () -> {
                   sendBtn.setDisable(false);
-                  if (msg instanceof LocalTxSubmissionMessage.AcceptTx) {
+                  if (result instanceof NodeToClientSession.SubmissionResult.Accepted) {
                     log("Submitted " + ada(lovelace) + " → " + toAddr);
                     log("Tx id: " + txIdHex);
                     reflectPending(built, txId, toAddr, wallet, account, lovelace);
                     showResult(
                         "Transaction submitted",
                         "Sent " + ada(lovelace) + " to:\n" + toAddr + "\n\nTx id:\n" + txIdHex);
-                  } else if (msg instanceof LocalTxSubmissionMessage.RejectTx rej) {
-                    String detail = describeReject(rej.reason());
+                  } else if (result
+                      instanceof NodeToClientSession.SubmissionResult.Rejected rejected) {
+                    String detail = describeReject(rejected.reasonCbor());
                     log("Rejected by node.");
                     showResult(
                         "Transaction rejected", "The node rejected this transaction:\n\n" + detail);
                   } else {
-                    log("Unexpected response: " + msg);
-                    showResult("Transaction not accepted", String.valueOf(msg));
+                    log("Unexpected response: " + result);
+                    showResult("Transaction not accepted", String.valueOf(result));
                   }
                 });
           } catch (Exception e) {

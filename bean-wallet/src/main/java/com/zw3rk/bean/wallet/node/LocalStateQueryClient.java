@@ -17,72 +17,27 @@
 package com.zw3rk.bean.wallet.node;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
-import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryMessage;
-import java.util.logging.Logger;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 
 /**
- * Stateful client for the LocalStateQuery mini-protocol (N2C protocol 7). Supports multiple queries
- * per Acquire cycle without sending Done prematurely.
+ * Wallet-specific LocalStateQuery CBOR builders and result mapping.
  *
- * <p>Flow: acquire → (query → result → release → re-acquire)* → done
+ * <p>The shared {@link NodeToClientSession} owns the mini-protocol lifecycle. This class retains
+ * the wallet's query shapes and maps a typed facade failure to the historical wallet exception.
  */
-public final class LocalStateQueryClient implements AutoCloseable {
+public final class LocalStateQueryClient {
 
-  private static final Logger LOG = Logger.getLogger(LocalStateQueryClient.class.getName());
+  private LocalStateQueryClient() {}
 
-  private final MuxChannel channel;
-
-  public LocalStateQueryClient(MuxChannel channel) {
-    this.channel = channel;
-    acquire();
-  }
-
-  private void acquire() {
-    channel.send(LocalStateQuery.acquireVolatileTip());
-    LOG.fine("sent Acquire, waiting for Acquired...");
-    LocalStateQueryMessage msg = channel.receive(LocalStateQuery::decode);
-    if (!(msg instanceof LocalStateQueryMessage.Acquired)) {
-      throw new ProtocolException("expected Acquired, got " + msg);
-    }
-    LOG.fine("got Acquired");
-  }
-
-  /**
-   * Send a query and return the raw result bytes. Re-acquires automatically if we were released.
-   */
-  public byte[] query(byte[] queryCbor) {
-    LOG.fine(() -> String.format("sending query (%d bytes)...", queryCbor.length));
-    channel.send(LocalStateQuery.query(queryCbor));
-    LOG.fine("waiting for result...");
-    LocalStateQueryMessage msg = channel.receive(LocalStateQuery::decode);
-    LOG.fine(() -> "got " + msg.getClass().getSimpleName());
-    if (msg instanceof LocalStateQueryMessage.Failure f) {
-      throw new ProtocolException("query failed: " + f.code());
-    }
-    if (!(msg instanceof LocalStateQueryMessage.Result r)) {
-      throw new ProtocolException("expected Result, got " + msg);
-    }
-    byte[] resultCbor = r.resultCbor();
-    LOG.fine(() -> String.format("result %d bytes, releasing...", resultCbor.length));
-
-    channel.send(LocalStateQuery.release());
-    // Server does NOT reply to Release (goes back to Idle silently)
-    LOG.fine("released, re-acquiring...");
-    acquire();
-    return resultCbor;
-  }
-
-  @Override
-  public void close() {
-    try {
-      channel.send(LocalStateQuery.done());
-    } catch (RuntimeException e) {
-      // channel may already be closed — ignore
-    }
+  /** Run one wallet query through the owning session and preserve its opaque result bytes. */
+  public static byte[] query(NodeToClientSession session, byte[] queryCbor) {
+    return switch (session.query(queryCbor)) {
+      case NodeToClientSession.QueryResult.Success success -> success.resultCbor();
+      case NodeToClientSession.QueryResult.Failure failure ->
+          throw new ProtocolException("query failed: " + failure.code());
+    };
   }
 
   // --- Query builders ---
