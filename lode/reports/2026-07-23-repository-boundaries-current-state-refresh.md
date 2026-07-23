@@ -13,7 +13,10 @@ date: 2026-07-23
 > owns sentry/index/data products. Preparation was subsequently instantiated at
 > `1e24d1e5c903b655edc556e50e39206e7f14a6be`; read the
 > [scoped execution dossier](2026-07-23-three-owner-split-scope-and-execution.md) and updated execution
-> plan before issuing work.
+> plan before issuing work. The later
+> [post-consumer R3 checkpoint](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
+> supersedes this report's measurements, defect list, and next-action advice at merged implementation
+> base `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`.
 
 ## 1. Outcome
 
@@ -34,7 +37,9 @@ several package test/allowlist assumptions.
 
 ## 2. Review basis and method
 
-- Accepted post-recovery local-master basis: `2a62baab511fde52b3e46726b2703bdbd52fbc4d`.
+- Current accepted implementation basis:
+  `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`.
+- Original post-recovery review basis: `2a62baab511fde52b3e46726b2703bdbd52fbc4d`.
 - Historical execution-plan basis: `5125dc37b1b1904009671eeb511501b117078354`.
 - Delta: 251 commits, 400 files, +66,900/-1,894 lines.
 - Scope: tracked source/build/workflow/config/docs state only. No live service, remote repository,
@@ -59,19 +64,19 @@ Reproducible commands used for the refresh include:
 | Measure | 2026-07-23 master basis |
 |---|---:|
 | Gradle subprojects | 29 |
-| Projects classified by `check-dependency-direction.sh` | 19 |
-| Unclassified projects | 10: `from-genesis-indexer` plus all nine sentry projects |
-| Main Java files / lines | 1,238 / 271,758 |
-| `src/test` Java files / lines | 1,466 / 289,177 |
-| Main Java lines in node-app + bean-index | 151,983 (55.9%) |
+| Projects classified by `check-dependency-direction.sh` | 29 / 29 |
+| Unclassified projects | 0 |
+| Main Java files / lines | 1,238 / 272,189 |
+| `src/test` Java files / lines | 1,477 / 293,326 |
+| Main Java lines in node-app + bean-index | 152,289 (55.9%) |
 | Production Java files at least 1,000 lines | 25 |
-| node-app / bean-index production main classes | 38 / 15 |
+| node-app / bean-index / bean-wallet production main classes | 38 / 16 / 4 |
 | Makefile | 722 lines, 140 documented targets |
-| Shell scripts under `scripts/` | 143 files, 33,521 lines |
-| `lode/` / `presentation_expose/` working-tree size | 50,072 KiB / 4,176 KiB |
+| Tracked shell scripts under `scripts/` | 150 files, 37,775 lines |
+| Tracked `lode` Markdown | 642 files, 127,117 lines, 8,119,142 bytes |
 
 The largest mixed-responsibility production classes are now `MultiPeerFollower` (4,706 lines),
-`FullNodeMain` (4,044), `BeanIndexMain` (3,538), `RocksDbIndex` (2,367), `Mempool` (2,297),
+`FullNodeMain` (4,044), `BeanIndexMain` (3,538), `RocksDbIndex` (2,364), `Mempool` (2,297),
 `LedgerState` (1,966), `ProducerWiring` (1,692), and `NodeFollower` (1,631). This strengthens the lean
 composition-root recommendations, but also means structural work in the core lane must wait for a
 declared freeze and broad characterization.
@@ -82,19 +87,19 @@ declared freeze and broad characterization.
 
 - The authoritative settings set is still 29 projects.
 - The candidate Kalxas path family did not gain or lose a Gradle project.
-- `sentry-ingest -> bean-index`, `from-genesis-indexer -> node-app + bean-index + storage`,
-  `benchmark -> bean-index`, `sentry-validator -> sentry-enricher + sentry-forktracker`, and
-  `ledger-conway -> network-protocols` remain.
+- `sentry-ingest -> bean-index`, `from-genesis-indexer -> node-app + bean-index`,
+  `sentry-validator -> sentry-enricher + sentry-forktracker`, `ledger-conway ->
+  network-protocols`, and `node-app -> bean-commons` remain as the seven declared exceptions.
+  `from-genesis-indexer -> storage` remains in the bridge closure as a permitted downward edge.
 - Cardano Bean still publishes no supported aligned core artifacts/BOM; root version remains
   `0.0.1-SNAPSHOT`.
-- `bean-index`, `sentry-protocol`, and conditional `from-genesis-indexer` still declare retained
-  `testkit` test dependencies requiring proof/removal or an explicit fixture decision.
 - `ledger-api` still has no production consumer.
 - Wallet remains a retained runtime consumer of bean-index `/matches/{address}` and `/handle/{name}`.
 
-The current Kalxas JVM production surface imports 142 distinct retained core types: 69 ledger, 56
-network, 10 storage, 3 consensus, 2 crypto, and 2 CBOR; bean-index alone imports 120. These are
-reproducible current counts, not an API allowlist.
+PKG-09 removed the historical `benchmark -> bean-index` edge, and PKG-07C removed the accidental
+Kalxas-side `testkit` edges. The exact R3 production-type census now has 1,107 Kalxas consumer rows
+across 343 distinct provider symbols and 495 Bitgongjakso rows across 203 symbols. These are
+reproducible proposal-census counts, not an accepted API allowlist.
 
 ### 4.2 New retained core-to-Kalxas runtime contract
 
@@ -140,12 +145,13 @@ cross-repository wire/runtime matrix executable before removing monorepo atomici
 | Core hot lane | 177 reviewed-delta commits touched retained core; fast restart, volatile-window resume, turbo residue, ledger checkpoints, Mithril signer, deep reanchor, fork veto, follow watchdogs, Mempool and egress changed | PKG-10, PKG-13A, PKG-14, LEAN-01, and LEAN-04 remain blocked until an explicit quiet window and fresh base |
 | Mainnet/producer | Bean is now the ZW3RK mainnet block producer; deployment and recovery paths expanded | Producer/relay/ops remain Cardano Bean; no structural split work may piggyback on operator fixes |
 | Wallet | Balance, rewards, exact auto-fee, and sustained-load `flood` modes landed | Wallet and `flood` move to Bitgongjakso; its exact release/security ownership remains a hard cut gate |
+| N2C consumers | PKG-13A/B/C landed the shared `NodeToClientSession` facade and migrated wallet and Bean Index | Raw consumer lifecycle duplication is closed; the 58 remediated rows are absent from R3, while D-02B remains unaccepted |
 | Sentry | Best-seen ChainSync tip and Leios empty-layer serving landed | PKG-04 fixtures must include tip and Leios serving semantics; cross-language/source contracts remain in Kalxas |
 | Fork/adoption | Active N2N fork tools plus passive `/v1/chain` client landed | Keep running-node fork choice in zw3rk; move passive analysis/oracle clients to Bitgongjakso behind the Kalxas contract |
 | Core performance | Exact-N Mempool fixtures, 10k–250k scaling evidence, GC/JFR profiling, and a staged scalability fix plan were recovered | Keep the reusable Mempool benchmark harness with zw3rk; its result reinforces the Mempool quiet-window gate rather than authorizing an opportunistic refactor |
 | Relay operations | Heartbeat-derived wavefront convergence, all-region Panel B reporting, and ideal-frontier plotting were recovered | Move the heartbeat/wavefront model, scraper, plots, fixtures, and operator tests with the Bitgongjakso relay/monitoring product |
 | Tool sprawl | node-app production mains grew 31 -> 38 | LEAN-05 becomes a source-ownership prerequisite: operational mains move to Bitgongjakso while node correctness entrypoints remain zw3rk |
-| Architecture controls | `bean-commons` was added to the rank table, but 10 projects remain invisible; CLAUDE still lists 14 as current | PKG-01/01B remain the first architecture-control work; no success claim may say all 29 are checked |
+| Architecture controls | PKG-01 derives and classifies all 29 projects; CLAUDE's inventory remains hand-written | PKG-01 is complete; PKG-01B is the next architecture-control package |
 | Text integrity | The root NUL was removed and the RELAY-11 guard was extended to build/workflow text | Remove the stale “repair NUL” task; preserve and test the completed guard |
 
 ## 6. Updated safe execution order
@@ -153,32 +159,30 @@ cross-repository wire/runtime matrix executable before removing monorepo atomici
 The plan remains proposed and decision-gated. Do not dispatch the full package list merely because the
 historical plan is now on master.
 
-1. Appoint the coordinator, create the lease/decision ledger, and record a fresh literal `BASE_SHA`.
-2. Run PKG-00B at that base; the measurements above are audit evidence, not a substitute for the
-   execution-time dossier.
-3. Accept D-10 before PKG-01 and D-08 before compatibility characterization; record D-09/D-11 as
-   directionally resolved by the three-owner boundary and name the remaining release/security owners.
-4. The first bounded train remains PKG-01, PKG-03, and PKG-04 when their decisions and lanes are
-   available. PKG-03B (`/v1/chain`) follows in a free slot; PKG-02 may run beside it if root/API lanes
-   do not conflict.
-5. Do not issue correctness-lane structural packages from the old base. Recompute their closure after
-   the live replay/resume/follow/Mempool lane is declared quiet.
-6. Before source removal, final PKG-06/06B/07 and compatibility matrices must include the D-11
-   disposition and exact `/v1/chain` provider/consumer contract if retained.
+PKG-00/00B, PKG-01, PKG-02, PKG-03/03B, PKG-04, PKG-06/06C, PKG-07/07C, PKG-09, and
+PKG-13A/B/C plus their mandatory census/fan-out closures are complete.
+
+1. Run PKG-01B from a fresh literal base.
+2. Lease B02-FUZZER-N2C's exact ten R3 rows under B+F and first prove whether the landed facade is
+   sufficient.
+3. Perform the mandatory supported-API census/fan-out/manifest refresh after B02.
+4. Run PKG-11 separately because it also holds F; refresh the census again on production drift.
+5. Keep B03-WALLET-LEDGER blocked on LP-DEC, and retain all D-04B/D-06/D-12/owner gates.
+6. Before source removal, final PKG-06/06B/06C/07 and compatibility matrices must have zero
+   unresolved conditionals and accepted D-01B/D-02B evidence.
 
 ## 7. Verification baseline
 
-At the time of this refresh the documentation gate had three unrelated historical failures. They were
-repaired separately in `1e4620010`; the clean-slate audit records a green
-`nix develop --accept-flake-config -c make docs-check` at the later execution base. Package baselines
-must reproduce that green current state rather than preserve the obsolete failure list.
+The three historical documentation failures are fixed. The later consumer/R3 train also corrected a
+frontmatter-tooling abort on valid documents with no H1. `make docs`, `make docs-check`, and the full
+governance gate are green at the implementation base; package baselines must reproduce that state.
 
 ## 8. Recommendation
 
-Adopt the three-owner target and use two rehearsed downstream source cuts after a common contract-
-preparation wave: Kalxas first because its boundary is more module-aligned, then Bitgongjakso after
-relay/tools have clean supported seams. Start with truthful architecture controls and characterization,
-not a structural core refactor. Treat `/v1/chain` as a Kalxas-to-Bitgongjakso compatibility contract;
-move `bean-commons` with its passive-tool consumers unless zw3rk gains a real consumer; keep
-`ledger-api` under a complete-or-remove decision; and freeze core structural work until the current
-correctness and operator lane is genuinely quiet.
+Continue with the three-owner target and two rehearsed downstream source cuts after common contract
+preparation: Kalxas first because its boundary is more module-aligned, then Bitgongjakso after
+relay/tools have clean supported seams. Generate the remaining architecture inventory, then work the
+exact 1,189-row R3 fan-out rather than historical coarse defect lists. Treat `/v1/chain` as a
+Kalxas-to-Bitgongjakso compatibility contract; move `bean-commons` with its passive-tool consumers
+unless zw3rk gains a real consumer; keep `ledger-api` under a complete-or-remove decision; and retain
+the correctness-lane quiet-window rule.

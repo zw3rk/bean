@@ -125,6 +125,7 @@ PKG07R2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R3_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR3_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md\t-\tsplit-coordinator\t-\t-\t-'
+CHECKPOINT_MANIFEST_ROW=$'classify\tconditional\tliteral\tlode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md\t-\tsplit-coordinator\tPKG-06C\tsubject-owner-and-single-authoritative-source-recorded\tbefore-PKG-20K'
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
@@ -167,11 +168,11 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact two generated/shared rows"
+    "delta is not the exact three approved rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
@@ -180,22 +181,28 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
   "$CHECKER" >/dev/null
 
-expect_manifest_failure "missing both R3 universal-manifest additions" \
+expect_manifest_failure "missing all approved universal-manifest additions" \
   "$TMP/universal-base.paths"
 
 write_manifest_from_base "$TMP/universal-missing-census.paths" \
-  "$PKG07BR3_MANIFEST_ROW"
+  "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
 expect_manifest_failure "missing R3 census universal-manifest addition" \
   "$TMP/universal-missing-census.paths"
 
 write_manifest_from_base "$TMP/universal-missing-fanout.paths" \
-  "$PKG07R3_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
 expect_manifest_failure "missing R3 fanout universal-manifest addition" \
   "$TMP/universal-missing-fanout.paths"
 
+write_manifest_from_base "$TMP/universal-missing-checkpoint.paths" \
+  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
+expect_manifest_failure "missing checkpoint universal-manifest addition" \
+  "$TMP/universal-missing-checkpoint.paths"
+
 UNEXPECTED_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-'
 write_manifest_from_base "$TMP/universal-unexpected.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$UNEXPECTED_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW" \
+  "$UNEXPECTED_MANIFEST_ROW"
 expect_manifest_failure "unexpected universal-manifest delta" \
   "$TMP/universal-unexpected.paths"
 
@@ -213,21 +220,36 @@ perl -0pi -e \
 expect_manifest_failure "mutated fanout universal-manifest addition" \
   "$TMP/universal-mutated-fanout.paths"
 
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-checkpoint.paths"
+perl -0pi -e \
+  's/repository-boundary-post-consumer-r3-checkpoint[.]md/repository-boundary-post-consumer-r3-WRONG.md/' \
+  "$TMP/universal-mutated-checkpoint.paths"
+expect_manifest_failure "mutated checkpoint universal-manifest addition" \
+  "$TMP/universal-mutated-checkpoint.paths"
+
 write_manifest_from_base "$TMP/universal-duplicate-census.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
+  "$CHECKPOINT_MANIFEST_ROW"
 expect_manifest_failure "duplicate census universal-manifest addition" \
   "$TMP/universal-duplicate-census.paths"
 
 write_manifest_from_base "$TMP/universal-duplicate-fanout.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
+  "$CHECKPOINT_MANIFEST_ROW"
 expect_manifest_failure "duplicate fanout universal-manifest addition" \
   "$TMP/universal-duplicate-fanout.paths"
 
 write_manifest_from_base "$TMP/universal-duplicate-both.paths" \
   "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW" \
-  "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
+  "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
 expect_manifest_failure "duplicate both R3 universal-manifest additions" \
   "$TMP/universal-duplicate-both.paths"
+
+write_manifest_from_base "$TMP/universal-duplicate-checkpoint.paths" \
+  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
+  "$CHECKPOINT_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
+expect_manifest_failure "duplicate checkpoint universal-manifest addition" \
+  "$TMP/universal-duplicate-checkpoint.paths"
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated-r2-census.paths"
 perl -0pi -e \

@@ -7,8 +7,10 @@ title: "ADR-0040: Split Cardano Bean into zw3rk, Bitgongjakso, and Kalxas produc
 
 - **Status:** Accepted for boundary preparation; source cuts remain gated
 - **Date:** 2026-07-23
-- **Execution base:** `1e24d1e5c903b655edc556e50e39206e7f14a6be`
+- **Decision base:** `1e24d1e5c903b655edc556e50e39206e7f14a6be`
+- **Latest implementation checkpoint:** `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`
 - **Related:** [three-owner scope and execution dossier](../reports/2026-07-23-three-owner-split-scope-and-execution.md),
+  [post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md),
   [execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md), and
   [coordination ledger](../handoff/2026-07-23-repository-boundary-coordination.md)
 
@@ -26,9 +28,9 @@ identity. A directory-only split would preserve those couplings through copied s
 checkouts, or unpublished jars. The split therefore has to establish supported provider/consumer
 contracts before source ownership moves.
 
-Three independent read-only inventories at the execution base confirmed:
+Three independent read-only inventories at the decision base confirmed:
 
-- 29 Gradle projects, of which the current dependency checker classifies only 19;
+- 29 Gradle projects, of which the then-current dependency checker classified only 19;
 - 354 production Java files and 89,240 lines in `node-app`, including 38 mains;
 - 53 relay classes/13,557 lines inside `node-app`;
 - 11 Kalxas-bound JVM projects with 411 production Java files/78,599 lines;
@@ -38,6 +40,11 @@ Three independent read-only inventories at the execution base confirmed:
   `from-genesis-indexer -> node-app`; and
 - no aligned, immutable zw3rk artifact family or BOM. The root still uses
   `0.0.1-SNAPSHOT`.
+
+The implementation checkpoint closes the 19-project checker defect: all 29 projects and
+82 direct main edges are now classified, with nine declared test/integration edges and seven explicit
+temporary exceptions. PKG-09 removed `benchmark -> bean-index`; PKG-07C removed the accidental
+Kalxas-side `testkit` edges. The artifact/BOM absence and the seven declared exception edges remain.
 
 ## Decision
 
@@ -95,8 +102,8 @@ Kalxas receives:
 published project by itself.
 
 The authoritative 29-project classification and temporary exceptional edges are recorded in
-`config/architecture/module-layers.tsv`. PKG-01 must derive the project set from Gradle/settings and
-fail on any unclassified project; it must not introduce another hand-maintained project list.
+`config/architecture/module-layers.tsv`. PKG-01 now derives the project set from Gradle/settings and
+fails on any unclassified project; it does not introduce another hand-maintained project list.
 
 ### 4. Mixed `node-app` disposition
 
@@ -179,6 +186,10 @@ SPIs before `1.0`, especially:
 
 `node-app` is not published as a general Kalxas or Bitgongjakso API.
 
+PKG-13A implemented that N2C facade as `NodeToClientSession`, and PKG-13B/C migrated wallet and Bean
+Index to it. This implementation evidence narrows the proposal census but does not itself accept
+D-02B or publication coordinates.
+
 The first compatibility baseline is the frozen execution SHA. Required runtime/artifact cells are
 macOS/aarch64, Linux/x86_64, and Linux/aarch64. After the first release, the contract window is the
 current and previous released `0.x` line. No platform or compatibility claim is accepted until its
@@ -231,16 +242,33 @@ Source ownership does not transfer deployment authority. Kalxas DEP-01..05 and B
 BDEP-01..03 remain separate owner-gated programs with immutable artifacts, credential ownership,
 canaries, observation windows, and rollback.
 
+## Implementation status
+
+The ownership decision is unchanged after the first preparation and repair waves. Merged packages
+include PKG-01, PKG-02, PKG-03/03B, PKG-04, PKG-06/06C, PKG-07/07C, PKG-09,
+PKG-13A/B/C, and their mandatory supported-API census/fan-out/manifest refreshes.
+
+The R3 proposal has 1,706 rows, including 1,602 production type rows. It leaves 1,189 non-`PROPOSED`
+rows assigned exactly once across 84 bounded cards. The checker continues to emit
+`PROPOSES_D02B_NOT_ACCEPTED`, and the provisional extraction manifests continue to emit
+`NOT_D01B_NOT_CUT_AUTHORITY`.
+
+The next safe packages are PKG-01B and B02-FUZZER-N2C, followed by a mandatory supported-API
+refresh. B03-WALLET-LEDGER remains blocked on LP-DEC. This status is execution evidence under the
+decision, not a new ownership or cut decision.
+
 ## Remaining gates
 
 This ADR deliberately does not decide:
 
 - D-01B final extraction tuples;
 - D-02B exact supported package/type allowlist;
+- LP-DEC owner-approved immutable ledger consumer projections;
 - D-04B final from-genesis design;
 - D-06 durable artifact repository, coordinates, signing/checksum/SBOM and retention owner;
 - D-07 Kalxas repository/remote and named duty roster;
-- D-12 Bitgongjakso repository/remote and named duty roster; or
+- D-12 Bitgongjakso repository/remote and named duty roster;
+- the PKG-08 pending-order and PKG-15 sentry-contract design/owner gates; or
 - permission to push, publish, create remotes, remove source, deploy, access credentials, or change
   live infrastructure.
 

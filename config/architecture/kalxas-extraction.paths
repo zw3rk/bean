@@ -499,6 +499,7 @@ classify	conditional	literal	lode/reports/2026-07-23-repository-boundaries-curre
 classify	conditional	literal	lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-tech-debt-sweep-73.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/2026-07-23-three-owner-repository-boundary.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
+classify	conditional	literal	lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K
 classify	conditional	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/disk-footprint.tsv	-	split-coordinator	PKG-06C	subject-owner-and-single-authoritative-source-recorded	before-PKG-20K

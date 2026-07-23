@@ -38,7 +38,11 @@ relay work at `2a62baab511fde52b3e46726b2703bdbd52fbc4d`; the evidence and chang
 the [current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md).
 Three owner-specific read-only inventories rechecked the physical boundary at the instantiated base
 `1e24d1e5c903b655edc556e50e39206e7f14a6be`; their reconciled measurements and dispositions are in
-the scoped execution dossier.
+the scoped execution dossier. The
+[post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
+records the later merged implementation base
+`a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`, current counts, completed packages, and exact next
+frontier.
 Before starting a package, the coordinator must replace `BASE_SHA` in the assignment with the
 then-current accepted local-master SHA. None of these historical SHAs is an execution default, and an
 agent must never silently substitute a different base.
@@ -92,10 +96,21 @@ accepted end state.
 This document governs preparation, but it is not a queue to dispatch blindly. ADR-0040 accepts D-01A,
 D-02A, D-03's ownership direction, D-04A, D-05, D-08's required local-preparation matrix, and D-10.
 D-09 and D-11 retain their accepted directions. D-01B, D-02B, D-04B, D-06, D-07, and D-12 remain
-blocked on later evidence or named owners. The dependency checker still sees only 19 of 29 projects
-and CLAUDE's hand-written module inventory is incomplete. Start with PKG-00B, then architecture
-control and characterization. Do not issue PKG-10B, PKG-13A, PKG-14, LEAN-01 implementation stages,
-or LEAN-04 until their evidence exists and the coordinator records a quiet window.
+blocked on later evidence or named owners.
+
+PKG-00/00B, PKG-01, PKG-02, PKG-03/03B, PKG-04, PKG-06/06C, PKG-07/07C,
+PKG-09, and PKG-13A/B/C plus the mandatory R1/R2/R3 supported-API refreshes are merged. The
+dependency checker now covers all 29 projects; PKG-09 removed `benchmark -> bean-index`; PKG-07C
+removed the accidental retained `testkit` edges; and wallet/index now use
+`NodeToClientSession`. PKG-01B remains the architecture-control frontier because the human-facing
+module/application inventory is not yet generated from the checked graph.
+
+The exact R3 proposal has 1,706 rows, 1,602 production type rows, and 1,189 non-`PROPOSED` rows
+assigned once across 84 cards. Start with PKG-01B, then B02-FUZZER-N2C's exact ten rows and the
+mandatory census/fan-out/manifest refresh. PKG-11 is serial with B02 because both require F.
+B03-WALLET-LEDGER remains blocked on LP-DEC. Do not issue PKG-10B, PKG-14, LEAN-01 implementation
+stages, LEAN-04, publication, or cut packages until their evidence, decisions, and quiet windows
+exist.
 
 ## 1. Decision boundary: what agents may not decide
 
@@ -336,6 +351,7 @@ compatibility is a hard source-cut gate.
 ### PKG-00B — reproducible baseline dossier
 
 - **Class:** SPARK, read-only plus unique evidence document.
+- **Status:** completed and merged; retain this card for later full-baseline refreshes.
 - **Lane:** G.
 - **Write allowlist:** one coordinator-supplied unique path matching
   `lode/reports/YYYY-MM-DD-repository-boundary-baseline-<SHORT_BASE_SHA>.md`, with required OKF
@@ -344,8 +360,10 @@ compatibility is a hard source-cut gate.
   Bitgongjakso imports of zw3rk core types; current distributions/mains; package sizes; Worker test
   commands; current docs-check failures; and current clean master SHA. Include the rank-table omissions,
   runtime HTTP consumers, root scripts/workflows/infrastructure, and every tool/application root. The
-  2026-07-23 audit measured 19 classified projects, 142 distinct Kalxas-to-core production imports,
-  38 node-app mains, 15 bean-index mains, and 53 relay classes/13,557 lines. The prior three
+  The decision-base audit measured 19 classified projects, 142 distinct Kalxas-to-core production
+  imports, 38 node-app mains, 15 bean-index mains, and 53 relay classes/13,557 lines. The
+  post-consumer R3 checkpoint instead measures 29 classified projects, 16 bean-index mains, and an
+  exact owner-aware API proposal census. The prior three
   documentation failures have since been repaired and `make docs-check` is green; reproduce the
   current result and explain every other difference rather than copying historical numbers. Do not
   normalize or interpret mismatches.
@@ -358,21 +376,23 @@ compatibility is a hard source-cut gate.
 
 ## 7. Wave 1 — bounded Spark train
 
-The coordinator should prefer PKG-01, PKG-03, and PKG-04 as the first three concurrent agents. PKG-02
-is independent but waits until one of those three implementation slots is free.
+This historical first train is complete: the coordinator ran PKG-01, PKG-03, and PKG-04 as the
+first concurrent agents, then integrated PKG-02 in a later free slot. The cards remain as acceptance
+and rerun references, not current dispatch advice.
 
 ### PKG-01 — make dependency-direction enforcement truthful
 
 - **Class:** SPARK implementation against a lead-approved classification table.
+- **Status:** completed and merged; all 29 current projects are derived and classified.
 - **Lane:** H.
 - **Depends on:** PKG-00B baseline and D-10. If D-10 is not ready, the Spark agent may implement
   discovery and negative tests, but the branch must remain `RETURNED/BLOCKED` on its deterministic
   unclassified-project report rather than inventing classifications.
 - **Read first:** `settings.gradle.kts`, every `build.gradle.kts`,
   `scripts/check-dependency-direction.sh`, CI call sites, the report section 6.1.
-- **Current defect to reproduce:** the rank table now includes load-bearing `bean-commons`, but still
-  iterates over only 19 projects and silently omits `from-genesis-indexer` plus all nine sentry
-  projects while printing an all-runtime-edges success message.
+- **Historical defect reproduced and closed:** the rank table included load-bearing `bean-commons`,
+  but the old checker iterated over only 19 projects and silently omitted `from-genesis-indexer` plus
+  all nine sentry projects while printing an all-runtime-edges success message.
 - **Write allowlist:** `scripts/check-dependency-direction.sh`; one new checker test/fixture script under
   `scripts/test/`; one generated dependency inventory artifact if the current documentation mechanism
   requires it. `settings.gradle.kts` is read-only in this package.
@@ -392,9 +412,10 @@ is independent but waits until one of those three implementation slots is free.
 - **Acceptance:** the checker discovers exactly the authoritative current project set; zero projects
   are silently skipped; success output states what was inspected; negative tests fail for the intended
   reason rather than shell syntax/environment. Initial temporary exceptions name PKG-08B for
-  sentry-ingest->bean-index, PKG-09 for benchmark->bean-index, the accepted PKG-10B outcome for
-  from-genesis->node/index, PKG-14 for ledger-conway->network-protocols, and PKG-15 for validator->
-  sentry applications.
+  sentry-ingest->bean-index, the accepted PKG-10B outcome for the from-genesis->node/index
+  exceptions and its permitted storage closure,
+  PKG-14 for ledger-conway->network-protocols, LEAN-01/05 for node-app->bean-commons, and PKG-15 for
+  validator->sentry applications. PKG-09 has already removed `benchmark->bean-index`.
 - **Parallel with:** PKG-03 and PKG-04. Not PKG-06, PKG-05, or another H-lane writer.
 - **Stop:** authoritative Gradle graph cannot be obtained without writing settings/build logic, D-10
   does not classify a current project/edge, or a real edge contradicts D-10. Return evidence and the
@@ -692,6 +713,8 @@ parallelism.
 ### PKG-07 — census and policy for the supported core surface
 
 - **Class:** LEAD analysis/API design; implementation of the accepted allowlist may be split later.
+- **Status:** initial census and R1/R2/R3 refreshes are merged; R3 has 1,706 rows and leaves 1,189
+  non-`PROPOSED` rows. D-02B remains blocked.
 - **Lane:** G+H; product source remains read-only.
 - **Depends on:** D-02A, PKG-01, current path manifest draft. The package proposes the exact allowlist;
   owner acceptance is D-02B and occurs after review of its output.
@@ -723,6 +746,8 @@ parallelism.
 ### PKG-07B — close every API census remediation item
 
 - **Class:** LEAD fan-out gate; not one broad implementation branch.
+- **Status:** the current R3 fan-out assigns all 1,189 rows once across 84 cards; individual cards
+  remain future work.
 - **Lane:** read-only coordination in G; each remediation child receives its own exact product lanes.
 - **Depends on:** PKG-07 inventory.
 - **Write allowlist:** one coordinator-supplied remediation ledger/report under `lode/reports/`; each
@@ -740,11 +765,13 @@ parallelism.
 ### PKG-07C — eliminate accidental/test-fixture retained project dependencies
 
 - **Class:** SPARK for demonstrably unused edges; LEAD if fixtures must be published or relocated.
+- **Status:** completed and merged; all four non-zw3rk retained `testkit` edges are absent. The
+  separate `tx-fuzzer` integration-test edge to `node-app` remains under PKG-07C2.
 - **Lane:** C+D+H, plus A only if `settings.gradle.kts` changes; exact affected paths remain mandatory.
 - **Depends on:** PKG-01, PKG-07's all-configuration inventory, and D-01A.
-- **Known edges to prove:** `bean-index`, `sentry-protocol`, and conditional `from-genesis-indexer`
-  declare retained `:testkit` dependencies. Current source search suggests they may be unused, but the
-  agent must prove this with compile/tests rather than assume it.
+- **Historical edges proved and removed:** `bean-index`, `sentry-protocol`,
+  `from-genesis-indexer`, and `tx-fuzzer` declared retained `:testkit` dependencies. Tests proved
+  them unused before removal.
 - **Write allowlist:** the three named module build files and their directly affected tests/fixtures;
   `settings.gradle.kts` and a pre-approved D-10 row only if D-01A deliberately relocates a fixture
   module; one all-configuration dependency assertion under `scripts/test/`.
@@ -995,6 +1022,7 @@ parallelism.
 ### PKG-13A — shared N2C session facade in core
 
 - **Class:** LEAD because this defines a supported cross-repository surface.
+- **Status:** completed and merged as `NodeToClientSession`.
 - **Lane:** B, plus A+H only if an approved `n2c-client` module and D-10 row are registered; core hot
   lane frozen.
 - **Depends on:** D-02A and PKG-07 census.
@@ -1015,6 +1043,7 @@ parallelism.
 ### PKG-13B — migrate wallet to the shared N2C facade
 
 - **Class:** bounded SPARK after PKG-13A.
+- **Status:** completed and merged; B01's 43 remediation rows are absent from R3.
 - **Lane:** F.
 - **Depends on:** green PKG-13A.
 - **Write allowlist:** wallet `BeanConnection`, `LocalStateQueryClient`, `WalletSubmitter`,
@@ -1025,7 +1054,8 @@ parallelism.
 - **Instructions:** adapt wallet UTxO/query/submission and CLI lifecycle to PKG-13A; keep wallet query/
   transaction domain mapping local; preserve wrappers temporarily only when they no longer duplicate
   socket/mux/handshake lifecycle.
-- **Required tests:** `BeanConnectionTest`; wallet CLI/session lifecycle and cleanup; UTxO query;
+- **Required tests:** the replacement `WalletNodeToClientSessionTest`; wallet CLI/session lifecycle
+  and cleanup; UTxO query;
   protocol-parameter and stake-info queries; accepted/rejected submit; era wrapping; balance/rewards,
   exact auto-fee, and flood session regressions; source assertion against duplicate raw setup.
 - **Acceptance:** wallet uses the released zw3rk facade with unchanged CLI/GUI semantics and no
@@ -1035,6 +1065,7 @@ parallelism.
 ### PKG-13C — migrate bean-index to the shared N2C facade
 
 - **Class:** bounded implementation with lead review after PKG-13A.
+- **Status:** completed and merged; K01's 15 remediation rows are absent from R3.
 - **Lane:** C.
 - **Depends on:** green PKG-13A.
 - **Write allowlist:** index N2C client/LSQ/submit adapters, directly affected build file, and focused
@@ -1044,7 +1075,8 @@ parallelism.
 - **Required tests:** new index N2C lifecycle/cleanup tests; existing Ogmios submission/conformance
   tests; accepted/rejected submit; LSQ failure; source assertion against duplicate raw setup.
 - **Acceptance:** index consumes PKG-13A without node-app or wallet dependency and preserves D-03
-  behavior. After PKG-13B/C, rerun PKG-07 before D-02B.
+  behavior. The required post-consumer rerun landed as R3; every later production drift still
+  requires another refresh before D-02B.
 - **Stop:** D-03 behavior would change, index lifecycle needs application internals, or facade is
   insufficient; return to PKG-13A lead rather than broadening locally.
 
@@ -1624,6 +1656,18 @@ Stop the affected package or stage immediately when any condition below holds:
 ## 15. Suggested coordinator schedule
 
 With one coordinator plus three implementation slots:
+
+Rows 0A through 2G below preserve the original dependency sequence and are complete; do not reissue
+them. The immediate post-consumer R3 schedule is:
+
+| Current step | Slot 1 | Slot 2 | Slot 3 | Coordinator / gate |
+|---|---|---|---|---|
+| R3-NEXT-1 | PKG-01B | read-only reviewer | IDLE — G/H conflict | merge only after stale-inventory negative proof |
+| R3-NEXT-2 | B02-FUZZER-N2C | read-only reviewer | IDLE — B/F conflict | lease exact ten rows and literal paths; prove facade sufficiency first |
+| R3-NEXT-3 | mandatory census refresh | fan-out reviewer | manifest-closure reviewer | serialize G/H integration; preserve closed authority |
+| R3-NEXT-4 | PKG-11 | public-contract reviewer | IDLE — F conflict | refresh the census again only if production paths drift |
+
+B03 remains blocked on LP-DEC. PKG-11 and B02 never run concurrently because both hold F.
 
 | Step | Slot 1 | Slot 2 | Slot 3 | Coordinator / gate |
 |---|---|---|---|---|

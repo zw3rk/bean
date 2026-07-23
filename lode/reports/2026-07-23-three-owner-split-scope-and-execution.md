@@ -9,7 +9,7 @@ date: 2026-07-23
 ## 1. Outcome
 
 The split is feasible, but it is a contract-and-extraction program rather than a three-way file copy.
-The frozen execution base is:
+The original boundary-decision base is:
 
     1e24d1e5c903b655edc556e50e39206e7f14a6be
 
@@ -32,6 +32,12 @@ is the source of truth for package state, exact path leases, agents, bases, revi
 release. The existing [full execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
 remains the package authority.
 
+The later
+[post-consumer R3 checkpoint](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
+re-audits the merged implementation base
+`a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2` and supersedes current-state measurements and
+next-action advice below. It does not change the owner boundary.
+
 No remote, publication, source deletion, deployment, secret, database, DNS record, or live
 infrastructure is in scope without a later explicit gate.
 
@@ -40,24 +46,24 @@ infrastructure is in scope without a later explicit gate.
 | Surface | Current measurement |
 |---|---:|
 | Gradle projects | 29 |
-| Projects classified by the current dependency checker | 19 |
+| Projects classified by the current dependency checker | 29 / 29 |
+| Direct main / test-integration / declared exception edges | 82 / 9 / 7 |
+| All production Java | 1,238 files / 272,189 lines |
+| All `src/test` Java | 1,477 files / 293,326 lines |
 | `node-app` production Java | 354 files / 89,240 lines |
 | `node-app` production mains | 38 |
 | `node-app/.../relay` | 53 files / 13,557 lines |
 | `node-app/.../forge` | 24 files / 5,946 lines |
 | `node-app/.../forkoracle` | 10 files / 984 lines |
-| Kalxas JVM production set | 411 files / 78,599 lines |
-| Kalxas JVM test/integration set | 395 files / 86,838 lines |
-| Kalxas tracked files in its 11 project roots | 947 |
-| Kalxas-to-zw3rk production imports before from-genesis | 142 distinct types |
-| `bean-wallet` production Java | 70 files / 14,923 lines |
+| `bean-index` production Java / mains | 305 files / 63,049 lines / 16 |
+| R3 Kalxas type rows / distinct provider symbols | 1,107 / 343 |
+| R3 Bitgongjakso type rows / distinct provider symbols | 495 / 203 |
+| `bean-wallet` production Java / mains | 69 files / 14,745 lines / 4 |
 | `tx-fuzzer` production Java | 5 files / 1,313 lines |
 | `bean-commons` production Java | 5 files / 1,215 lines |
 
 Current load-bearing boundary defects:
 
-- the dependency checker omits `from-genesis-indexer` and all nine sentry projects;
-- `benchmark -> bean-index` exists only for the Kalxas Leios index profile;
 - `node-app -> bean-commons` exists only for passive fork-analysis JSON;
 - `from-genesis-indexer -> node-app` imports six unpublished node implementation types;
 - `sentry-ingest -> bean-index` pulls an application closure for pending-order detection;
@@ -65,6 +71,10 @@ Current load-bearing boundary defects:
 - `ledger-conway -> network-protocols` exposes a Leios wire-oriented reference;
 - no supported zw3rk BOM/artifact release exists; and
 - root Make/Nix/CI/scripts/docs mix all three products.
+
+The historical dependency-checker omissions, `benchmark -> bean-index`, and accidental Kalxas
+`testkit` edges are closed. The checker now derives all 29 projects and reports the seven remaining
+exceptions explicitly.
 
 The full project classification, topological layers, target owner, disposition, and temporary
 exception removal package are now explicit in
@@ -80,9 +90,9 @@ exception removal package are now explicit in
 | Mixed before split | `node-app`, `benchmark` |
 | zw3rk conditional | `ledger-api`: complete a supported consumer or move `BootstrapMode` and remove the project |
 
-`testkit` remains zw3rk because core tests use its two classes. The Kalxas-side declared `testkit`
-edges currently import no `testkit` Java type and should be removed rather than turning the whole
-test module into a public artifact.
+`testkit` remains zw3rk because core tests use its two classes. PKG-07C removed all four non-zw3rk
+declared `testkit` edges after proving them unused; this did not turn the module into a public
+artifact. The separate `tx-fuzzer` integration-test edge to `node-app` remains under PKG-07C2.
 
 ## 4. Exact mixed-source boundary
 
@@ -254,8 +264,10 @@ Executable bits and intentional symlinks are verified during materialization.
 - node distribution CLI/options/env/config/native/runtime contract;
 - metrics, health, forge event, log and JFR schemas.
 
-Wallet currently imports raw mux, N2C handshake, ChainSync, LSQ, TxMonitor, TxSubmission, ledger,
-crypto, and CBOR types. Its migration to the supported N2C facade is a hard cut prerequisite.
+PKG-13A/B landed the shared `NodeToClientSession` facade and migrated wallet's raw socket, mux,
+handshake, ChainSync, LSQ, TxMonitor, and TxSubmission lifecycle to it. Wallet still consumes
+supported ledger, crypto, CBOR, and facade/domain types. D-02B acceptance and immutable artifact
+resolution remain hard cut prerequisites.
 
 ### 6.3 zw3rk to Kalxas
 
@@ -330,6 +342,11 @@ Every package gets one literal base, isolated branch/worktree, exact allowlist, 
 red/green evidence, clean return, coordinator review, rebase/retest, ff-only integration, and
 delete-on-integrate cleanup. At most the coordinator plus three implementation subagents run.
 
+At the post-consumer R3 checkpoint, PKG-00/00B, PKG-01, PKG-02, PKG-03/03B, PKG-04,
+PKG-06/06C, PKG-07/07C, PKG-09, PKG-13A/B/C, and the mandatory supported-API refresh/closure trains
+are merged. The stage tables below retain the complete dependency model; they are not a claim that
+those completed rows should be reissued.
+
 ### Stage 0 — establish authority
 
 | Step | Work | Concurrency |
@@ -339,7 +356,7 @@ delete-on-integrate cleanup. At most the coordinator plus three implementation s
 
 ### Stage 1 — truthful controls and contract characterization
 
-First parallel train:
+Completed first parallel train:
 
 | Agent slot | Package | Exact purpose |
 |---|---|---|
@@ -347,7 +364,7 @@ First parallel train:
 | 2 | PKG-03 | Freeze wallet `/matches` and `/handle` provider/consumer contracts |
 | 3 | PKG-04 | Freeze sentry JVM and Java/TypeScript shared wire contracts |
 
-Second parallel train, after exact non-overlapping leases:
+Completed second parallel train, after exact non-overlapping leases:
 
 | Agent slot | Package | Exact purpose |
 |---|---|---|
@@ -369,7 +386,7 @@ Serial architecture/tooling packages:
 5. PKG-07 supported zw3rk API census; and
 6. PKG-07C removal of unused/unpublishable test edges.
 
-Boundary repair train:
+Boundary repair train; the PKG-13A/B/C item is complete:
 
 1. PKG-08A/B pending-order contract extraction;
 2. PKG-15 sentry application contract extraction;
@@ -430,6 +447,7 @@ A source-cut recommendation requires all of the following:
 
 ## 10. Immediate next move
 
-Verify and integrate PKG-00. Then dispatch PKG-00B in its own isolated worktree. Once its reproduced
-baseline agrees and the coordinator merges it, issue the first three-agent implementation train:
-PKG-01, PKG-03, and PKG-04.
+Run PKG-01B from a fresh literal base. Then lease B02-FUZZER-N2C's exact ten R3 rows under B+F,
+confirm whether the landed facade is sufficient, and perform the mandatory census/fan-out/manifest
+refresh. PKG-11 runs separately because it also requires F. B03-WALLET-LEDGER stays blocked on
+LP-DEC; D-04B, D-06, D-12, and the PKG-08/PKG-15 owner decisions remain unresolved.
