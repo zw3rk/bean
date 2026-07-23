@@ -2113,11 +2113,13 @@ classify	generated/shared-contract	literal	lode/decisions/0040-three-owner-repos
 classify	generated/shared-contract	literal	lode/handoff/2026-07-23-repository-boundary-coordination.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/linear.json	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/check-bean-supported-api.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-commit-trailers.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-dependency-direction.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-kalxas-extraction-manifest.sh	-	split-coordinator	-	-	-
@@ -2133,6 +2135,7 @@ classify	generated/shared-contract	literal	scripts/prune-branches.sh	-	split-coo
 classify	generated/shared-contract	literal	scripts/prune-worktrees.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/repo-init.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/sync-master.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/bean-supported-api-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/check-dependency-direction-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	-	split-coordinator	-	-	-

@@ -111,9 +111,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-06F1 | MERGED | `fix/pkg-06-manifest-safety-f03933026` / `bean-fix-pkg06-manifest-safety` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh`; `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-01A report classification required by the real-tree gate | H | `tech_debt_sweep_73` / 2026-07-23 | Independent PKG-06 audit: bind final mode to one committed snapshot; reject destination collisions/unsafe destinations/nested forbidden artifacts; enforce disposition authority; scope transfer 2026-07-23 after the checker correctly rejected the post-PKG-06 LEAN-01A report as unclassified | returned `f8358065b`; backed up `backup/pkg-06f1-manifest-safety-f835806`; rebased and reviewed `3959531d8`; red fixtures and implementation cover committed-snapshot binding, exact/case-fold destination collision, source/destination nested state/secret paths, `.git`/NUL/control bytes and authority mismatch; fixture, real-tree, expected final-mode, Bash, ShellCheck and diff gates green; ff-merged `3959531d860a706223d17567b46722a6ba64a637`; lane released |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
 | PKG-06C | MERGED | `split/pkg-06c-three-owner-manifests-3039ecfce` / `bean-split-pkg06c-three-owner-manifests` / `3039ecfce7ddad5468e5a39068316e8cb2010c1f` | `config/architecture/kalxas-extraction.paths`; `config/architecture/bitgongjakso-extraction.paths`; `config/architecture/zw3rk-bean-retained.paths`; `scripts/check-three-owner-extraction-manifests.sh`; `scripts/test/three-owner-extraction-manifests-test.sh`; `config/architecture/bitgongjakso-root-template/.gitignore`; `config/architecture/bitgongjakso-root-template/.github/workflows/ci.yml`; `config/architecture/bitgongjakso-root-template/AGENTS.md`; `config/architecture/bitgongjakso-root-template/CLAUDE.md`; `config/architecture/bitgongjakso-root-template/Makefile`; `config/architecture/bitgongjakso-root-template/README.md`; `config/architecture/bitgongjakso-root-template/build.gradle.kts`; `config/architecture/bitgongjakso-root-template/settings.gradle.kts`; `config/architecture/bitgongjakso-root-template/gradle.properties`; `config/architecture/bitgongjakso-root-template/buildSrc/build.gradle.kts`; `config/architecture/bitgongjakso-root-template/buildSrc/settings.gradle.kts`; `config/architecture/bitgongjakso-root-template/buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts`; `config/architecture/bitgongjakso-root-template/flake.nix`; `config/architecture/bitgongjakso-root-template/flake.lock`; `lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md` | A+F+G+H | `pkg04_sentry_wire` / 2026-07-23 | D-01A, PKG-01, PKG-06/F1, LEAN-01A/05A; provisional package only, must emit `NOT_D01B_NOT_CUT_AUTHORITY`; no product/current-root/generated-index/live/remote edits | returned `bf146a58b`; backed up `backup/pkg-06c-three-owner-bf146a5`; independent audit caught and closed nine blank-EOF defects, then verified the exact 20-path diff; rebased and reverified `15ff579ae`; both manifest suites, real checks, Bash/ShellCheck, template policy/fail-closed targets, lode content, diff and expected 1,974-conditional final rejection green; ff-merged `15ff579ae94d682ad01fc2a453ff209ebafd3228`; lanes released |
-| PKG-07 | LEASED | `split/pkg-07-supported-api-6ed2bc236` / `bean-split-pkg07-supported-api` / `6ed2bc236da11e011dbfedf4f6b228a4eee613ec` | `config/architecture/bean-supported-api.tsv`; `scripts/check-bean-supported-api.sh`; `scripts/test/bean-supported-api-test.sh`; `lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md` | G+H | `pkg07_checker_design` / 2026-07-23 | D-02A, PKG-01, PKG-06C and three independent read-only design/consumer inventories; metadata/checker/report only; must emit `PROPOSES_D02B_NOT_ACCEPTED`; no product/build/generated-index/manifest/live/remote edits | — |
-| PKG-07B | BLOCKED | — | remediation ledger; child paths separately leased | G coordination | — | PKG-07 | — |
-| PKG-07C | BLOCKED | — | exact named build/test paths for accidental retained edges | C+D+H (+A if approved) | — | PKG-01, PKG-07, D-01A | — |
+| PKG-07 | MERGED | `split/pkg-07-supported-api-6ed2bc236` / `bean-split-pkg07-supported-api` / `6ed2bc236da11e011dbfedf4f6b228a4eee613ec` | `config/architecture/bean-supported-api.tsv`; `scripts/check-bean-supported-api.sh`; `scripts/test/bean-supported-api-test.sh`; `lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md` | G+H | `pkg07_checker_design` / 2026-07-23 | D-02A, PKG-01, PKG-06C and three independent read-only design/consumer inventories; metadata/checker/report only; must emit `PROPOSES_D02B_NOT_ACCEPTED`; no product/build/generated-index/manifest/live/remote edits | returned `a5d280245739121c4fc05169486c4d248499f11a` after two independent audits closed nested-signature, raw-N2C, Leios, native-closure, and owner-package defects; backed up `backup/pkg-07-supported-api-a5d2802`; rebased patch-identically and reviewed `59f3ed85c`; exact census, fixtures, build, ShellCheck, docs, deterministic output, expected remediation failure, and both owner re-audits green; ff-merged `59f3ed85c3f84969b5c97156f5ddbf7ac203a6eb`; coordinator added the exact three generated/shared manifest rows and refreshed indexes; lanes released |
+| PKG-07B | READY | — | remediation ledger; child paths separately leased | G coordination | — | PKG-07 | — |
+| PKG-07C | READY | — | exact named build/test paths for accidental retained edges | C+D+H (+A if approved) | — | PKG-01, PKG-07, D-01A | — |
 | PKG-08A | BLOCKED | — | exact pending-order capability types/tests | C | — | Kalxas DEX owner | — |
 | PKG-08B | BLOCKED | — | approved narrow module closure/build/tests/D-10 row | A+C+D+H | — | PKG-08A, module owner | — |
 | PKG-09 | MERGED | `split/pkg-09-leios-index-profile-e57d74b77` / `bean-split-pkg09-leios-profile` / `e57d74b77c5e2f517a8d7ccfdcaa2d9a7b564c49` | `benchmark/src/main/java/com/zw3rk/bean/benchmark/LeiosIndexProfileMain.java`; `bean-index/src/main/java/com/zw3rk/bean/index/leios/LeiosIndexProfileMain.java`; `bean-index/src/test/java/com/zw3rk/bean/index/leios/LeiosIndexProfileMainTest.java`; `benchmark/build.gradle.kts`; `bean-index/build.gradle.kts`; `scripts/bean-index-leios-profile.sh`; `scripts/test/bean-index-leios-profile-test.sh`; `config/architecture/module-layers.tsv`; `lode/plan/bean-index-leios-ready.md` | C+G+H | `pkg04_sentry_wire` / 2026-07-23 | D-04A; read-only characterization at `50e8b6041`; SWEEP73-CLOSE released G | returned `971d61c45`; backed up `backup/pkg-09-leios-profile-971d61c`; rebased and reviewed through clean-tree amendment `45a451cd7`; focused Java/shell tests, real bounded profile, benchmark check, dependency direction, docs and diff gates green; one full bean-index property defect proved pre-existing and transferred to FIX-LB1; ff-merged `45a451cd7ad44f8312f9c11586c3868326dd610c`; lanes released |
@@ -159,10 +159,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| G — documentation/evidence | PKG-07 | Exact unique API census report in the package row | 2026-07-23 |
-| H — architecture/build metadata | PKG-07 | Supported-API TSV, checker, and fixture test in the package row | 2026-07-23 |
+| — | — | No active implementation lease | — |
 
-Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
+All lanes are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -325,11 +324,31 @@ PKG-06C returned and coordinator-reproduced evidence:
   `--require-final` reaches and rejects the intended 1,974 unresolved paths. Every successful
   provisional run still emits `NOT_D01B_NOT_CUT_AUTHORITY`.
 
+PKG-07 returned and coordinator-reproduced evidence:
+
+- the pinned production census has 1,625 exact consumer/type rows, 433 distinct provider symbols,
+  and 538 owner/symbol pairs; test sources remain explicitly excluded rather than promoted into the
+  supported surface;
+- the D-02A proposal contains 61 exact API symbols, including 18 nested symbols, with 61 exact
+  class files and 70 API edges; all 62 generated top/nested classes under proposed provider sources
+  are classified, and no adapter, prohibited, hard-denied, or unclassified signature leaks remain;
+- all raw N2C mux/handshake rows and all 22 non-demo Leios wire/client rows are adapter work;
+  `node-app`, Mempool, ChainDb, ForgeLoop, and Leios demo/producer dependencies remain prohibited;
+- native closure explicitly includes libsodium, blst, ed25519batch, and libsecp256k1; all 64
+  configuration rows and both distribution rows point to the correct owner conversion package;
+- 1,247 remediation/blocked/overapproximation rows remain, so `--require-remediated` fails with
+  `NOT_D02B_NOT_PUBLICATION_AUTHORITY` exactly as intended; D-02B and publication remain blocked; and
+- after the patch-identical rebase, Gradle classes, Bash, ShellCheck, fixtures, lode content, diff,
+  the real checker, and its expected remediation failure are green. Both independent owner audits
+  approved the final four-path package.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
 - D-08 defines the required matrix, but publication claims remain blocked until all cells execute.
 - D-04B, D-06, D-07, D-12, and final D-01B/D-02B require later evidence or named owner decisions.
+- D-02A now has an exact proposed API census; its 1,247 remediation rows must be decomposed by
+  PKG-07B and closed before D-02B can be accepted.
 - LEAN-01/05 implementation must remove the retained-node runtime edges recorded by their inventory
   reports before product sources move.
 - Core structural work remains blocked until characterization is current and a quiet window is
@@ -337,7 +356,7 @@ PKG-06C returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Run PKG-07 from a fresh clean base to census the exact supported zw3rk package/type/dependency
-surface under accepted D-02A. The result proposes, but does not approve, D-02B; it must turn every
-downstream import into an explicit supported/prohibited/adapter-needed row and a bounded remediation
-input for PKG-07B/07C.
+Run PKG-07B as a documentation-only fan-out gate to group every census remediation row into bounded,
+owner-specific child packages with exact lanes, tests, and dependency order. In parallel, lease
+PKG-07C's three named module build files and one all-configuration assertion to prove and remove
+accidental retained test dependencies one edge at a time. Neither package accepts D-02B.

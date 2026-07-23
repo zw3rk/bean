@@ -132,6 +132,7 @@ title: "reports/ index"
 - [LEAN-01A relay/follow closure and ownership inventory at c0b873f5f](2026-07-23-lean-01-relay-closure-c0b873f5f.md)
 - [LEAN-05A executable-root and distribution inventory at f03933026](2026-07-23-lean-05-executable-root-inventory-f03933026.md)
 - [PKG-06C — explicit Bitgongjakso and zw3rk source views](2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md)
+- [PKG-07 proposed zw3rk API census at `6ed2bc236`](2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md)
 - [Repository-boundary split plan — current-state refresh](2026-07-23-repository-boundaries-current-state-refresh.md)
 - [Repository-boundary reproducible baseline at `3a522d9ac`](2026-07-23-repository-boundary-baseline-3a522d9ac.md)
 - [Rule 7 tech-debt sweep 73 - evidence and recorded baseline](2026-07-23-tech-debt-sweep-73.md)
