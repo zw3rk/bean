@@ -481,7 +481,7 @@ PKG-06C returned and coordinator-reproduced evidence:
   `--require-final` reaches and rejects the intended 1,974 unresolved paths. Every successful
   provisional run still emits `NOT_D01B_NOT_CUT_AUTHORITY`.
 
-PKG-07 returned and coordinator-reproduced evidence:
+Historical PKG-07 decision-base evidence:
 
 - the pinned production census has 1,625 exact consumer/type rows, 433 distinct provider symbols,
   and 538 owner/symbol pairs; test sources remain explicitly excluded rather than promoted into the
@@ -517,13 +517,38 @@ PKG-07B-R1 integration and frontier evidence:
   train and fast-forwarded together at `89b73f91cde05926505b09ecab8aedfceef30fdc`. The checker was
   not weakened and no known governance failure was called success.
 
+PKG-13B/PKG-13C and PKG-07 R3 train acceptance:
+
+- the wallet and index consumers now use the shared `NodeToClientSession` facade introduced by
+  PKG-13A; the exact supported-API census no longer contains B01's 43 or K01's 15 remediation rows;
+- the R3 census contains 1,706 total rows, 1,602 consumer/type rows, 517 proposed rows, and 1,189
+  remediation rows. Its table SHA-256 is
+  `771a9db80f1b3ca7f88d07853c6bc4f395b6b4ef3152f3c213e2640d8755505f`, and its sorted
+  remediation-ID SHA-256 is
+  `2b51c2c162791a7c66f44d9b4ec9fbb20e605a39c805535c28c3f181855357cd`;
+- the R3 fan-out assigns all 1,189 rows exactly once across 84 cards: 17 Bitgongjakso, 52 Kalxas,
+  and 15 metadata cards. Its map SHA-256 is
+  `59f76de2d52121c622bbf1ff01ad7c3b0a33cf9e91b020ab47319799e9c132fd`, and its Appendix B
+  SHA-256 is `653eeed34ff0bf95b5e31fdd28e7c7aaeb5a1f99e6bad2b500e755d761a072f1`;
+- the only R2-to-R3 DAG changes are B02 and B03 becoming roots, M05 dropping B01, and M08A
+  dropping K01. No remaining row changed owner;
+- the exact-two manifest fixture now binds both the R3 census and fan-out, including missing,
+  extra, duplicate, mutated, historical, and line-ending adversarial cases. The real checker is
+  green and still reports `PROPOSES_D02B_NOT_ACCEPTED`; this train does not accept D-02B or grant
+  publication authority;
+- the forced wallet/network checks are green. The broad index check retained the known
+  `ConcurrentReadBenchmark` timing failure and once reached an unrelated SSH service through an
+  ephemeral test port; the affected HTTP test class passed two isolated forced reruns. The exact
+  consumer tests, full governance rules, manifests, supported-API checks, documentation gates, and
+  diff checks are green.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
 - D-08 defines the required matrix, but publication claims remain blocked until all cells execute.
 - D-04B, D-06, D-07, D-12, and final D-01B/D-02B require later evidence or named owner decisions.
-- D-02A now has an exact proposed API census and the refreshed PKG-07B-R1 report decomposes its
-  1,247 remediation rows; every bounded child must still close before D-02B can be accepted.
+- D-02A now has an exact proposed API census and the R3 PKG-07B report decomposes its 1,189
+  remediation rows; every bounded child must still close before D-02B can be accepted.
 - LEAN-01/05 implementation must remove the retained-node runtime edges recorded by their inventory
   reports before product sources move.
 - Core structural work remains blocked until characterization is current and a quiet window is
@@ -531,8 +556,8 @@ PKG-07B-R1 integration and frontier evidence:
 
 ## Next safe move
 
-Complete PKG-07R3 at immutable code base `c3a432a6d`, independently audit its exact one-row
-manifest closure, and integrate that census into the coordinator branch. Freeze the resulting SHA
-before naming and leasing PKG-07B-R3; then close the exact-two R3 manifest contract in
-PKG-07B-R3F1. Integrate only the fully green combined consumer/census/fan-out train and delete every
-package/coordinator worktree, branch, and backup. These packages do not accept D-02B.
+Fast-forward the accepted consumer/R3 train, delete every absorbed package/coordinator worktree,
+branch, backup, and disposable audit worktree, and refresh the current-state split plan from the
+merged tree. The next implementation frontier is PKG-01B, followed by B02-FUZZER-N2C and the
+mandatory census/fan-out refresh; PKG-11 remains serial with B02 because both touch the F lane, and
+B03 remains blocked by LP-DEC despite becoming a DAG root. These packages do not accept D-02B.
