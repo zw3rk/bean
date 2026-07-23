@@ -173,6 +173,119 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
+## SWEEP-74 audit evidence
+
+SWEEP-74 audits the combined PKG-13A/R2/fan-out train in the dedicated
+`bean-maint-tech-debt-74` worktree. The recorded baseline is reachable count `4348`, whose exact
+ancestor is `4666e31a119687153cec8e7c5d40310094736ccd`. At the last read-only history audit,
+`a9688e8136e35611d70cdc394c4f5392e5ed003d` had reachable count `4412`: all 64 commits after the
+baseline were classified, with no merge commits. The ordered hash/subject ledger SHA-256 was
+`be48c319e1fd3222315923a961bfd104147236a6d65824cdaec086bfece91ce3`.
+
+### Markers, large sources, and regression pairing
+
+All five tracked Java marker hits were reviewed:
+
+| Location | Disposition |
+|---|---|
+| `bean-index/.../BeanIndexMain.java:661` | Genuine deferred `TODO(#164)` for the live demo-wire follower path; retain as SWEEP73-F8 under Kalxas/Leios ownership after the split. |
+| `cbor/.../CborDiagnostic.java:91` | False positive: Javadoc describes the `\uXXXX` escape spelling. |
+| `consensus/.../LeiosCommittee.java:105` | Quoted upstream protocol TODO for `sigma_c < 1`; no local action until upstream semantics exist. |
+| `crypto-ffi-sodium/.../BlsVote.java:214` | Quoted upstream `FIXME: REMOVE THIS` prototype warning; retain as provenance/security evidence. |
+| `crypto-ffi-sodium/.../BlsVote.java:228` | The same upstream demo-hack warning in Javadoc; not local cleanup work. |
+
+The marker output SHA-256 is
+`4770af3d44bb4e946adfddf7ed0e3de1d2932abaad3d82492e3f48be80126ce0`. No
+`FIXME CLAUDE:` marker exists.
+
+Exactly 25 production Java files exceed 1,000 lines, with inventory SHA-256
+`07fb72f8bdf1312d6538743d7ba5ea2eb25330b7f73f710dee9ab2007b7e6724`:
+
+```text
+4706 node-app/.../MultiPeerFollower.java
+4044 node-app/.../FullNodeMain.java
+3538 bean-index/.../BeanIndexMain.java
+2364 bean-index/.../RocksDbIndex.java
+2297 ledger-conway/.../Mempool.java
+1966 ledger-conway/.../LedgerState.java
+1692 node-app/.../ProducerWiring.java
+1631 node-app/.../NodeFollower.java
+1609 node-app/.../forge/ProducerService.java
+1483 ledger-conway/.../LedgerValidator.java
+1418 storage/.../ChainDb.java
+1405 plutus-uplc/.../UplcParser.java
+1388 ledger-conway/.../SnapshotLoader.java
+1365 bean-index/.../LedgerAccountingProjection.java
+1346 ledger-conway/.../ConwayTx.java
+1310 consensus/.../ForgeLoop.java
+1307 ledger-conway/.../HardForkApplyTxErrCodec.java
+1290 node-app/.../leios/LeiosProducerService.java
+1254 ledger-conway/.../ScriptContextBuilder.java
+1243 node-app/.../sync/FromGenesisSync.java
+1227 bean-index/.../http/OgmiosRpc.java
+1128 node-app/.../localclient/SnapshotUtxoLsm.java
+1113 bean-wallet/.../ui/UtxoGraphView.java
+1072 node-app/.../replay/Phase2GenesisSoak.java
+1055 plutus-uplc/.../BuiltinCbor.java
+```
+
+Membership is identical to the baseline; only `RocksDbIndex.java` changed, from 2,367 to 2,364
+lines. These remain separately leased, owner-aligned follow-ups; none is safe opportunistic sweep
+work.
+
+Every bug-fix or hardening commit in the 64-commit range has a discriminating regression:
+
+- `6df66d479` has preceding RED `71cc16049` for leaderboard supply-cache invalidation;
+- `4683c369a` and `3959531d8` have preceding manifest-safety RED commits `79c001fa3` and
+  `7dc64c6d2`;
+- `b753d2761` carries the aliased-project parser fixture in the same commit;
+- `381d1907e` carries the handshake, acquire-failure, socket-path, timeout, agency, and full-block
+  N2C cases in the same hardening commit; and
+- `005e94dbe` has preceding manifest-closure RED `6c0e639a3`.
+
+Same-commit pairing for `b753d2761` and `381d1907e` is test-first process debt, but not a Rule 9
+coverage gap. No bug fix lacks a regression.
+
+### Dependencies and documentation
+
+The external declaration inventory contains six product/runtime dependencies (Bouncy Castle;
+RocksDB JNI; Helidon HTTP/1 and HTTP/2; Commons Compress; Zstd JNI), one benchmark-only JMH
+dependency, three `testkit` JUnit/jqwik exports, and one separate `buildSrc` jqwik test injection.
+The raw declaration SHA-256 is
+`aac6ba30b096de2af46169a2e5c15cbe6d97559d8bbac3a0a16ed240517d0666`.
+Dependency direction is green at 29 projects, 82 main edges, nine test/integration edges, and seven
+live D-10 exceptions; `ledger-conway` remains native-free.
+
+The structural documentation gate is green: links and anchors resolve, ADR numbering and OKF
+frontmatter conform, and the global plus 70 per-directory indexes are fresh. No ADR changed after
+the baseline; the seven `superseded|deprecated` mentions remain correctly contextualized. The
+split ledger and reports match Git reality.
+
+Content review found the previously recorded SWEEP73-F7 blocker: the chain-sync performance
+research still asked whether synchronized mempool revalidation was material after the profiling
+work had answered it. A recorded one-file scope transfer updated that item to **ANSWERED**, links
+the measured profile and fix plan, and records the 100k incremental/full-revalidation allocation
+and monitor-contention results. No other stale current `OPEN:` item was found.
+
+### Lint, harnesses, and measurement boundary
+
+The required `make lint` run passed; its 1,077 basename-based test-pairing findings remain
+warning-only under SWEEP73-F4 and are not a coverage claim. The deterministic comparison harnesses
+passed all six `bench-compare` and all four `perf-diff` synthetic cases. Forced
+`:benchmark:test --max-workers=1` completed 41 actionable tasks.
+
+Current throughput, RSS, and heap are **NOT MEASURED**. The repository still has no committed
+matching replay pair: `CORPUS` and `SNAPSHOT_DIR` default empty; the missing corpus must contain
+`blocks.dat`, `blocks.idx`, and `manifest.json`; the matching snapshot must contain `state` and
+`tables`, with its chain-point hash matching the corpus index. Existing unit fixtures are not that
+pair. Replay JSON would measure throughput and heap, while RSS additionally requires sampling the
+running replay process. No live/runtime measurement substitutes for those absent offline inputs.
+
+No audit agent changed a tracked file. The backend-profile self-test's temporary output was gone
+when the lint process completed. The only content correction is the recorded SWEEP73-F7 document
+update; no product, build, checker, manifest, generated-index, live, deployment, remote, or
+performance-measurement action occurred.
+
 ## Verification already run
 
 At program opening:
