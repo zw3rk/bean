@@ -1,0 +1,924 @@
+#!/usr/bin/env bash
+# ADR-0040 / PKG-07 — census the proposed, explicitly non-final zw3rk Java surface.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: check-bean-supported-api.sh [--require-remediated] [--emit-observations] [REPOSITORY]
+
+The default mode validates the exact proposal census and permits explicitly recorded remediation.
+--require-remediated rejects every adapter/prohibited/overapproximation row, but still grants no
+D-02B, publication, source-cut, remote, or deployment authority.
+EOF
+}
+
+REQUIRE_REMEDIATED=0
+EMIT_OBSERVATIONS=0
+ROOT_ARG=
+while (($#)); do
+  case "$1" in
+    --require-remediated) REQUIRE_REMEDIATED=1 ;;
+    --emit-observations) EMIT_OBSERVATIONS=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) printf '✗ unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    *)
+      [[ -z "$ROOT_ARG" ]] || {
+        printf '✗ only one repository argument is allowed\n' >&2
+        exit 2
+      }
+      ROOT_ARG=$1
+      ;;
+  esac
+  shift
+done
+
+if [[ -z "$ROOT_ARG" ]]; then
+  ROOT_ARG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+fi
+ROOT=$(cd "$ROOT_ARG" && pwd -P)
+
+TABLE=${BEAN_SUPPORTED_API_TABLE:-"$ROOT/config/architecture/bean-supported-api.tsv"}
+OBSERVATIONS=${BEAN_SUPPORTED_API_OBSERVATIONS:-}
+FIXTURE_BASE=${BEAN_SUPPORTED_API_FIXTURE_BASE:-}
+FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
+FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
+FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
+
+exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
+  "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
+  "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" <<'PERL'
+use strict;
+use warnings;
+use bytes;
+use Digest::SHA qw(sha256_hex);
+
+$| = 1;
+
+my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
+    $emit_observations, $fixture_changed_paths, $fixture_universal_base,
+    $fixture_universal_current) = @ARGV;
+my $header =
+  "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
+  . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
+  . "\tpurpose\tartifact\tcompatibility\tclosure\tevidence\tremediation"
+  . "\tdecision\tstatus";
+my $observation_header =
+  "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
+  . "\tprovider_symbol\tprovider_source\tevidence";
+my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
+
+sub fail {
+  print STDERR "✗ $_[0]\n";
+  print STDERR "$authority\n";
+  exit 1;
+}
+
+sub slurp {
+  my ($path) = @_;
+  open my $fh, "<:raw", $path or fail("cannot read $path: $!");
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or fail("cannot close $path: $!");
+  return defined($bytes) ? $bytes : "";
+}
+
+sub git_bytes {
+  my (@arguments) = @_;
+  open my $fh, "-|", "git", "-C", $root, @arguments
+    or fail("cannot run git @arguments: $!");
+  binmode $fh, ":raw";
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or fail("git @arguments failed");
+  return defined($bytes) ? $bytes : "";
+}
+
+my $universal_manifest = "config/architecture/kalxas-extraction.paths";
+my @allowed_universal_additions = (
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "scripts/check-bean-supported-api.sh",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "scripts/test/bean-supported-api-test.sh",
+    "-", "split-coordinator", "-", "-", "-"),
+);
+
+sub census_relevant_path {
+  my ($path) = @_;
+  return 1 if $path =~ m{(?:\A|/)src/main/};
+  return 1 if $path =~ m{(?:\A|/)(?:settings|build)[.]gradle(?:[.]kts)?\z};
+  return 1 if $path =~ m{\AbuildSrc/};
+  return 1 if $path =~ m{\Agradle/}
+    || $path eq "gradle.properties"
+    || $path eq "gradlew"
+    || $path eq "gradlew.bat";
+  return 1 if $path eq "config/architecture/module-layers.tsv";
+  return 1 if $path =~ m{\Aconfig/architecture/.*[.]paths\z};
+  return 0;
+}
+
+sub validate_universal_manifest_delta {
+  my ($base_bytes, $current_bytes) = @_;
+  return if $current_bytes eq $base_bytes;
+  fail("$universal_manifest delta is not the exact three generated/shared rows")
+    unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
+  my @base_lines = split(/\n/, $base_bytes);
+  my $header = shift @base_lines;
+  my @expected_lines = sort(@base_lines, @allowed_universal_additions);
+  my $expected = join("\n", $header, @expected_lines) . "\n";
+  fail("$universal_manifest delta is not the exact three generated/shared rows")
+    unless $current_bytes eq $expected;
+}
+
+sub validate_atom {
+  my ($value, $description) = @_;
+  fail("$description contains a control byte")
+    if $value =~ /[\x00-\x1f\x7f]/;
+}
+
+sub hard_denied {
+  my ($project, $symbol) = @_;
+  return 1 if $project eq "node-app";
+  return 1 if $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]ledger[.].*[.]Mempool(?:[.]|\z)/;
+  return 1 if $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]storage[.]ChainDb(?:[.]|\z)/;
+  return 1 if $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]consensus[.]ForgeLoop(?:[.]|\z)/;
+  return 1 if $symbol =~ /\Acom[.]zw3rk[.]bean[.]node[.](?:
+      MultiPeerFollower|NodeFollower|ForgeAdoptionLedger|ForgeAdoptionTracker
+    )\z/x;
+  return 1 if $symbol =~ /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]demo[.]/;
+  return 1 if $symbol =~ /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.].*Producer/;
+  return 0;
+}
+
+my $table_bytes = slurp($table_path);
+fail("empty API table: $table_path") if $table_bytes eq "";
+fail("$table_path contains CR bytes") if index($table_bytes, "\r") >= 0;
+open my $table_fh, "<", \$table_bytes or fail("cannot parse $table_path");
+my $actual_header = <$table_fh>;
+chomp $actual_header if defined $actual_header;
+fail("malformed header in $table_path")
+  unless defined($actual_header) && $actual_header eq $header;
+
+my @rows;
+my %id;
+my $previous;
+my $line_number = 1;
+my %valid_kind = map { $_ => 1 } qw(
+  meta type artifact configuration closure native service distribution
+);
+my %valid_classification = map { $_ => 1 } qw(
+  proposal-only proposed-supported adapter-needed prohibited overapproximation
+  current-closure required
+);
+my %valid_status = map { $_ => 1 } qw(
+  PROPOSED REMEDIATION-REQUIRED BLOCKED-D04B BLOCKED-D06 OVERAPPROXIMATION
+);
+while (my $line = <$table_fh>) {
+  ++$line_number;
+  chomp $line;
+  fail("$table_path:$line_number: blank rows are forbidden") if $line eq "";
+  fail("$table_path:$line_number: rows are not in deterministic byte order")
+    if defined($previous) && $line lt $previous;
+  $previous = $line;
+  my @field = split(/\t/, $line, -1);
+  fail("$table_path:$line_number: expected 18 fields, found " . scalar(@field))
+    unless @field == 18;
+  for my $index (0 .. $#field) {
+    fail("$table_path:$line_number: empty field " . ($index + 1))
+      if $field[$index] eq "";
+    validate_atom($field[$index], "$table_path:$line_number field " . ($index + 1));
+  }
+  my ($row_id, $kind, $base, $consumer_owner, $consumer_project, $consumer_path,
+      $provider_project, $provider_symbol, $provider_source, $classification,
+      $purpose, $artifact, $compatibility, $closure, $evidence, $remediation,
+      $decision, $status) = @field;
+  fail("$table_path:$line_number: invalid id '$row_id'")
+    unless $row_id =~
+      /\A(?:API|ARTIFACT|CONFIG|CLOSURE|DIST|META|NATIVE|SERVICE)-[A-Z0-9][A-Z0-9.-]*\z/;
+  fail("$table_path:$line_number: duplicate id '$row_id'") if $id{$row_id}++;
+  fail("$table_path:$line_number: invalid kind '$kind'") unless $valid_kind{$kind};
+  fail("$table_path:$line_number: invalid base SHA '$base'")
+    unless $base =~ /\A[0-9a-f]{40}\z/;
+  fail("$table_path:$line_number: invalid classification '$classification'")
+    unless $valid_classification{$classification};
+  fail("$table_path:$line_number: invalid status '$status'") unless $valid_status{$status};
+  fail("$table_path:$line_number: decision must be D-02A")
+    unless $decision eq "D-02A";
+  fail("$table_path:$line_number: accepted/final vocabulary is forbidden")
+    if $line =~ /(?:^|[-\t])(ACCEPTED|FINAL|READY)(?:$|[-\t])/i;
+  if ($kind eq "type") {
+    fail("$table_path:$line_number: invalid consumer owner '$consumer_owner'")
+      unless $consumer_owner eq "kalxas" || $consumer_owner eq "bitgongjakso";
+    fail("$table_path:$line_number: type row lacks an exact production source")
+      if $consumer_project eq "-" || $consumer_path eq "-" || $provider_project eq "-"
+        || $provider_symbol eq "-" || $provider_source eq "-";
+    if ($classification eq "proposed-supported") {
+      fail("$table_path:$line_number: hard-denied type is proposed-supported: $provider_symbol")
+        if hard_denied($provider_project, $provider_symbol);
+      fail("$table_path:$line_number: proposed-supported row carries remediation")
+        unless $remediation eq "-";
+      fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
+        unless $status eq "PROPOSED";
+    } else {
+      fail("$table_path:$line_number: remediation classification lacks package")
+        if $remediation eq "-";
+      fail("$table_path:$line_number: remediation row has proposal-only status")
+        if $status eq "PROPOSED";
+    }
+    fail("$table_path:$line_number: node-app cannot be an artifact")
+      if $artifact =~ /(?:^|:)node-app(?:@|$)/;
+  }
+  if ($kind eq "configuration") {
+    fail("$table_path:$line_number: configuration closure must be explicit overapproximation")
+      unless $classification eq "overapproximation"
+        && $closure eq "declared-current;resolved-not-machine-verified"
+        && ($status eq "OVERAPPROXIMATION" || $status eq "BLOCKED-D04B");
+    fail("$table_path:$line_number: invalid named configuration '$provider_symbol'")
+      unless $provider_symbol =~
+        /\A(?:compileClasspath|runtimeClasspath|annotationProcessor|test-family)\z/;
+  }
+  if ($kind eq "artifact") {
+    fail("$table_path:$line_number: node-app artifact must be prohibited and coordinate-free")
+      if $provider_project eq "node-app"
+        && !($classification eq "prohibited" && $artifact eq "-");
+    fail("$table_path:$line_number: artifact metadata must remain blocked by D-06")
+      if $provider_project ne "node-app" && $status ne "BLOCKED-D06";
+  }
+  push @rows, {
+    id => $row_id, kind => $kind, base => $base,
+    consumer_owner => $consumer_owner, consumer_project => $consumer_project,
+    consumer_path => $consumer_path, provider_project => $provider_project,
+    provider_symbol => $provider_symbol, provider_source => $provider_source,
+    classification => $classification, purpose => $purpose, artifact => $artifact,
+    compatibility => $compatibility, closure => $closure, evidence => $evidence,
+    remediation => $remediation, decision => $decision, status => $status,
+    line => $line_number,
+  };
+}
+close $table_fh or fail("cannot close parsed table");
+fail("$table_path has no rows") unless @rows;
+
+my @meta = grep { $_->{kind} eq "meta" } @rows;
+fail("$table_path must contain exactly one meta row") unless @meta == 1;
+my $base = $meta[0]->{base};
+for my $row (@rows) {
+  fail("$table_path:$row->{line}: mixed base SHA")
+    unless $row->{base} eq $base;
+}
+if ($fixture_base ne "") {
+  fail("fixture base mismatch") unless $base eq $fixture_base;
+  for my $path (split(/\n/, $fixture_changed_paths, -1)) {
+    next if $path eq "" || $path eq $universal_manifest;
+    fail("census-relevant drift from pinned base: $path")
+      if census_relevant_path($path);
+  }
+  if ($fixture_changed_paths =~
+      /(?:\A|\n)\Q$universal_manifest\E(?:\n|\z)/) {
+    fail("manifest-drift fixture requires base and current manifests")
+      if $fixture_universal_base eq "" || $fixture_universal_current eq "";
+    validate_universal_manifest_delta(
+      slurp($fixture_universal_base), slurp($fixture_universal_current));
+  }
+} else {
+  my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
+  $object =~ s/\n\z//;
+  fail("base SHA is not a commit: $base") unless lc($object) eq $base;
+  my $head = git_bytes("rev-parse", "--verify", "HEAD^{commit}");
+  $head =~ s/\n\z//;
+  system("git", "-C", $root, "merge-base", "--is-ancestor", $base, $head) == 0
+    or fail("pinned base $base is not an ancestor of HEAD $head");
+
+  my %census_package_path = map { $_ => 1 } (
+    "config/architecture/bean-supported-api.tsv",
+    "scripts/check-bean-supported-api.sh",
+    "scripts/test/bean-supported-api-test.sh",
+    "lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md",
+  );
+  my $universal_changed = 0;
+  my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
+  for my $path (split(/\0/, $changed, -1)) {
+    next if $path eq "" || $census_package_path{$path};
+    if ($path eq $universal_manifest) {
+      $universal_changed = 1;
+      next;
+    }
+    fail("census-relevant drift from pinned base: $path")
+      if census_relevant_path($path);
+  }
+  if ($universal_changed) {
+    validate_universal_manifest_delta(
+      git_bytes("show", "$base:$universal_manifest"),
+      slurp("$root/$universal_manifest"));
+  }
+
+  my %meta_evidence;
+  for my $item (split(/;/, $meta[0]->{evidence})) {
+    my ($name, $value) = split(/:/, $item, 2);
+    $meta_evidence{$name} = $value if defined $value;
+  }
+  my %pinned_input = (
+    "kalxas-sha256" => "config/architecture/kalxas-extraction.paths",
+    "bitgong-sha256" => "config/architecture/bitgongjakso-extraction.paths",
+    "zw3rk-sha256" => "config/architecture/zw3rk-bean-retained.paths",
+    "layers-sha256" => "config/architecture/module-layers.tsv",
+  );
+  for my $name (sort keys %pinned_input) {
+    my $actual = sha256_hex(git_bytes("show", "$base:$pinned_input{$name}"));
+    fail("missing or stale pinned hash $name")
+      unless defined($meta_evidence{$name}) && $meta_evidence{$name} eq $actual;
+  }
+
+  my @closure = grep { $_->{id} eq "CLOSURE-CURRENT" } @rows;
+  fail("missing CLOSURE-CURRENT row") unless @closure == 1;
+  fail("resolved Gradle closure must remain explicitly unmeasured/overapproximate")
+    unless $closure[0]->{classification} eq "overapproximation"
+      && $closure[0]->{purpose} eq "declared-only-resolved-not-measured"
+      && $closure[0]->{status} eq "OVERAPPROXIMATION";
+  my %closure_evidence;
+  for my $item (split(/;/, $closure[0]->{evidence})) {
+    my ($name, $value) = split(/:/, $item, 2);
+    $closure_evidence{$name} = $value if defined $value;
+  }
+  my $settings_hash = sha256_hex(git_bytes("show", "$base:settings.gradle.kts"));
+  fail("settings closure hash drift")
+    unless ($closure_evidence{"settings-sha256"} // "") eq $settings_hash;
+  my $ls_tree = git_bytes("ls-tree", "-r", $base);
+  my @build_rows = grep {
+    my (undef, $path) = split(/\t/, $_, 2);
+    defined($path) && $path =~ m{(?:\A|/)build[.]gradle[.]kts\z}
+  } split(/\n/, $ls_tree);
+  my $build_tree_hash = sha256_hex(join("\n", @build_rows) . "\n");
+  fail("build-script closure hash drift")
+    unless ($closure_evidence{"build-tree-sha256"} // "") eq $build_tree_hash;
+
+  open my $dep, "-|", "bash", "$root/scripts/check-dependency-direction.sh", $root
+    or fail("cannot run complete declared dependency checker: $!");
+  my $dep_output = do {
+    local $/;
+    <$dep>;
+  };
+  close $dep or fail("declared dependency checker failed");
+  fail("declared dependency baseline drift")
+    unless $dep_output =~
+      /29 projects; 82 direct main edges; 13 declared test\/integration edges/;
+
+  my %consumed_provider = map {
+    $_->{provider_project} => 1
+  } grep { $_->{kind} eq "type" } @rows;
+  my %artifact_row;
+  for my $row (grep { $_->{kind} eq "artifact" } @rows) {
+    fail("duplicate artifact metadata for $row->{provider_project}")
+      if $artifact_row{$row->{provider_project}}++;
+  }
+  for my $project (sort keys %consumed_provider) {
+    fail("consumed provider lacks artifact metadata: $project")
+      unless $artifact_row{$project};
+  }
+  for my $project (sort keys %artifact_row) {
+    fail("stale artifact metadata for unconsumed provider: $project")
+      unless $consumed_provider{$project};
+  }
+
+  my $layer_bytes = git_bytes("show",
+    "$base:config/architecture/module-layers.tsv");
+  open my $layers, "<", \$layer_bytes or fail("cannot parse module-layers.tsv");
+  <$layers>;
+  my %downstream_project;
+  while (my $line = <$layers>) {
+    chomp $line;
+    my @field = split(/\t/, $line, -1);
+    next unless @field == 9;
+    $downstream_project{$field[0]} = $field[2]
+      if $field[2] eq "kalxas" || $field[2] eq "bitgongjakso";
+  }
+  close $layers;
+  $downstream_project{"node-app"} = "bitgongjakso";
+  $downstream_project{"benchmark"} = "bitgongjakso";
+  my @configuration_name =
+    qw(annotationProcessor compileClasspath runtimeClasspath test-family);
+  my %configuration_row;
+  for my $row (grep { $_->{kind} eq "configuration" } @rows) {
+    my $key = "$row->{consumer_project}\t$row->{provider_symbol}";
+    fail("duplicate configuration metadata: $key") if $configuration_row{$key}++;
+    fail("configuration owner mismatch for $row->{consumer_project}: expected "
+      . ($downstream_project{$row->{consumer_project}} // "<missing>")
+      . ", found $row->{consumer_owner}")
+      unless ($downstream_project{$row->{consumer_project}} // "")
+        eq $row->{consumer_owner};
+  }
+  for my $project (sort keys %downstream_project) {
+    for my $configuration (@configuration_name) {
+      fail("missing configuration metadata: $project/$configuration")
+        unless $configuration_row{"$project\t$configuration"};
+    }
+  }
+  my $expected_configuration_count =
+    scalar(keys %downstream_project) * scalar(@configuration_name);
+  fail("stale or unknown configuration metadata")
+    unless keys(%configuration_row) == $expected_configuration_count;
+}
+
+sub parse_observations {
+  my ($bytes, $description) = @_;
+  fail("empty observations: $description") if $bytes eq "";
+  fail("$description contains CR bytes") if index($bytes, "\r") >= 0;
+  open my $fh, "<", \$bytes or fail("cannot parse $description");
+  my $head = <$fh>;
+  chomp $head if defined $head;
+  fail("malformed observation header in $description")
+    unless defined($head) && $head eq $observation_header;
+  my @observation;
+  my %seen;
+  while (my $line = <$fh>) {
+    chomp $line;
+    next if $line eq "";
+    my @field = split(/\t/, $line, -1);
+    fail("$description: expected 8 fields") unless @field == 8;
+    fail("$description: duplicate observation") if $seen{$line}++;
+    push @observation, {
+      consumer_owner => $field[0], consumer_project => $field[1],
+      consumer_path => $field[2], scope => $field[3],
+      provider_project => $field[4], provider_symbol => $field[5],
+      provider_source => $field[6], evidence => $field[7],
+    };
+  }
+  close $fh;
+  return sort {
+    join("\t", map { $a->{$_} } qw(consumer_owner consumer_project consumer_path
+      scope provider_project provider_symbol provider_source evidence))
+      cmp
+    join("\t", map { $b->{$_} } qw(consumer_owner consumer_project consumer_path
+      scope provider_project provider_symbol provider_source evidence))
+  } @observation;
+}
+
+sub generate_observations {
+  my ($base_sha) = @_;
+  my $manifest_path = "config/architecture/kalxas-extraction.paths";
+  my $manifest = git_bytes("show", "$base_sha:$manifest_path");
+  open my $mf, "<", \$manifest or fail("cannot parse $manifest_path at $base_sha");
+  my $manifest_header = <$mf>;
+  my (%literal, @tree);
+  while (my $line = <$mf>) {
+    chomp $line;
+    my @field = split(/\t/, $line, -1);
+    next unless @field == 9 && $field[0] eq "classify";
+    my $row = {
+      disposition => $field[1], match => $field[2], source => $field[3],
+      resolver => $field[6],
+    };
+    if ($row->{match} eq "literal") {
+      push @{$literal{$row->{source}}}, $row;
+    } else {
+      push @tree, $row;
+    }
+  }
+  close $mf;
+
+  my $tree_bytes = git_bytes("ls-tree", "-rz", "-r", "--name-only", $base_sha);
+  my @paths = grep { $_ ne "" } split(/\0/, $tree_bytes, -1);
+  my (%classification, %manifest_row);
+  for my $path (@paths) {
+    my @matches = @{$literal{$path} // []};
+    push @matches, grep {
+      $path eq $_->{source} || index($path, "$_->{source}/") == 0
+    } @tree;
+    fail("base manifest does not classify $path exactly once") unless @matches == 1;
+    $classification{$path} = $matches[0]->{disposition};
+    $manifest_row{$path} = $matches[0];
+  }
+
+  my %consumer;
+  for my $path (@paths) {
+    next unless $path =~ m{\A[^/]+/src/main/java/.+[.]java\z};
+    my $disposition = $classification{$path};
+    if ($disposition eq "kalxas-moved") {
+      $consumer{$path} = "kalxas";
+    } elsif ($path =~ m{\Afrom-genesis-indexer/src/main/java/}
+        && $disposition eq "conditional") {
+      $consumer{$path} = "kalxas";
+    } elsif ($disposition eq "bitgongjakso-moved") {
+      $consumer{$path} = "bitgongjakso";
+    } elsif ($disposition eq "conditional"
+        && $path =~ m{\A(?:node-app|benchmark)/src/main/java/}) {
+      $consumer{$path} = "bitgongjakso";
+    } elsif ($disposition eq "conditional"
+        && $path =~ m{\Abean-commons/src/main/java/}) {
+      $consumer{$path} = "bitgongjakso";
+    }
+  }
+
+  my (%top_source, %top_project, %top_package, %top_disposition);
+  my %source_bytes;
+  for my $path (@paths) {
+    next unless $path =~ m{\A([^/]+)/src/main/java/.+[.]java\z};
+    my $project = $1;
+    my $bytes = git_bytes("show", "$base_sha:$path");
+    $source_bytes{$path} = $bytes;
+    my ($package) = $bytes =~ /^package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m;
+    next unless defined $package;
+    (my $simple = $path) =~ s{.*/}{};
+    $simple =~ s/[.]java\z//;
+    my $fqcn = "$package.$simple";
+    $top_source{$fqcn} = $path;
+    $top_project{$fqcn} = $project;
+    $top_package{$fqcn} = $package;
+    $top_disposition{$fqcn} = $classification{$path};
+  }
+
+  if ($fixture_base eq "") {
+    my @service_resources = grep { m{/src/main/resources/META-INF/services/} } @paths;
+    my @service_loaders = grep {
+      index($source_bytes{$_} // "", "ServiceLoader") >= 0
+    } keys %source_bytes;
+    my @service_rows = grep { $_->{kind} eq "service" } @rows;
+    if (@service_resources || @service_loaders) {
+      fail("service-loader/resource closure changed but has no exact service rows")
+        if @service_rows == 1 && $service_rows[0]->{provider_symbol} eq "none-at-base";
+    } else {
+      fail("zero service closure is not recorded exactly")
+        unless @service_rows == 1
+          && $service_rows[0]->{provider_symbol} eq "none-at-base";
+    }
+
+    my %native_project;
+    for my $path (keys %source_bytes) {
+      next unless $classification{$path} eq "zw3rk-retained";
+      next unless $source_bytes{$path} =~
+        /(?:System[.]load(?:Library)?|Linker[.]nativeLinker|SymbolLookup[.]libraryLookup)/;
+      my ($project) = split(m{/}, $path, 2);
+      $native_project{$project} = 1;
+    }
+    my %native_row = map {
+      $_->{provider_project} => 1
+    } grep { $_->{kind} eq "native" } @rows;
+    my %nonprohibited_project = map {
+      $_->{provider_project} => 1
+    } grep {
+      $_->{kind} eq "type" && $_->{classification} ne "prohibited"
+    } @rows;
+    for my $project (sort keys %native_project) {
+      next unless $nonprohibited_project{$project};
+      fail("native project lacks explicit native closure row: $project")
+        unless $native_row{$project};
+    }
+  }
+
+  my $resolve_provider = sub {
+    my ($candidate) = @_;
+    my $probe = $candidate;
+    while (1) {
+      return $probe if exists $top_source{$probe};
+      last unless $probe =~ s/[.][^.]+\z//;
+    }
+    return;
+  };
+
+  my @observation;
+  my %observed;
+  for my $path (sort keys %consumer) {
+    my $owner = $consumer{$path};
+    my ($project) = split(m{/}, $path, 2);
+    my $bytes = $source_bytes{$path};
+    my %explicit_declaring;
+    while ($bytes =~ /^import\s+(static\s+)?(com[.]zw3rk[.]bean[.][A-Za-z0-9_.*]+)\s*;/mg) {
+      my ($static, $imported) = ($1, $2);
+      if ($imported =~ /[.][*]\z/) {
+        my $line = join("\t", $owner, $project, $path, "wildcard", "-",
+          $imported, "-", "explicit-import");
+        push @observation, $line unless $observed{$line}++;
+        next;
+      }
+      my $declaring = $resolve_provider->($imported);
+      next unless defined $declaring;
+      next if exists($consumer{$top_source{$declaring}})
+        && $consumer{$top_source{$declaring}} eq $owner;
+      next unless $top_disposition{$declaring} eq "zw3rk-retained";
+      my $symbol = $static ? $declaring : $imported;
+      $explicit_declaring{$declaring} = 1;
+      my $evidence = $static ? "static-import-declaring-type" : "explicit-import";
+      my $line = join("\t", $owner, $project, $path, "production",
+        $top_project{$declaring}, $symbol, $top_source{$declaring}, $evidence);
+      push @observation, $line unless $observed{$line}++;
+    }
+
+    my $lexed = $bytes;
+    $lexed =~ s{/\*.*?\*/}{ }sg;
+    $lexed =~ s{//[^\n]*}{ }g;
+    $lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg;
+    $lexed =~ s{'(?:\\.|[^'\\])*'}{'x'}sg;
+    $lexed =~ s/^import\s+.*?;//mg;
+
+    while ($lexed =~ /\b(com[.]zw3rk[.]bean(?:[.][A-Za-z_][A-Za-z0-9_]*)+)/g) {
+      my $candidate = $1;
+      my $declaring = $resolve_provider->($candidate);
+      next unless defined $declaring;
+      next if $explicit_declaring{$declaring};
+      next if exists($consumer{$top_source{$declaring}})
+        && $consumer{$top_source{$declaring}} eq $owner;
+      next unless $top_disposition{$declaring} eq "zw3rk-retained";
+      my $line = join("\t", $owner, $project, $path, "production",
+        $top_project{$declaring}, $declaring, $top_source{$declaring},
+        "fully-qualified");
+      push @observation, $line unless $observed{$line}++;
+    }
+
+    my ($package) = $bytes =~ /^package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m;
+    if (defined $package) {
+      for my $declaring (sort keys %top_source) {
+        next unless $top_package{$declaring} eq $package;
+        next unless $top_disposition{$declaring} eq "zw3rk-retained";
+        next if $top_source{$declaring} eq $path;
+        (my $simple = $declaring) =~ s/.*[.]//;
+        next unless $lexed =~ /\b\Q$simple\E\b/;
+        my $line = join("\t", $owner, $project, $path, "production",
+          $top_project{$declaring}, $declaring, $top_source{$declaring},
+        "same-package-lexical");
+      push @observation, $line unless $observed{$line}++;
+      }
+    }
+  }
+
+  my @parsed = parse_observations(
+    $observation_header . "\n" . join("\n", sort @observation) . "\n",
+    "generated base observations");
+
+  if ($base_sha eq "6ed2bc236da11e011dbfedf4f6b228a4eee613ec") {
+    my (@kalxas_definite, @from_genesis, @bitgong_explicit, @bitgong_same);
+    for my $item (@parsed) {
+      push @kalxas_definite, $item
+        if $item->{consumer_owner} eq "kalxas"
+          && $item->{consumer_project} ne "from-genesis-indexer"
+          && $item->{evidence} eq "explicit-import";
+      push @from_genesis, $item
+        if $item->{consumer_project} eq "from-genesis-indexer"
+          && $item->{evidence} eq "explicit-import";
+      push @bitgong_explicit, $item
+        if $item->{consumer_owner} eq "bitgongjakso"
+          && $item->{evidence} eq "explicit-import";
+      push @bitgong_same, $item
+        if $item->{consumer_owner} eq "bitgongjakso"
+          && $item->{evidence} eq "same-package-lexical";
+    }
+    my %kalxas_type = map { $_->{provider_symbol} => 1 } @kalxas_definite;
+    my %kalxas_file = map { $_->{consumer_path} => 1 } @kalxas_definite;
+    my %from_type = map { $_->{provider_symbol} => 1 } @from_genesis;
+    my %combined_type = (%kalxas_type, %from_type);
+    my %combined_provider_source = map { $_->{provider_source} => 1 }
+      (@kalxas_definite, @from_genesis);
+    my %bitgong_explicit_source = map { $_->{provider_source} => 1 } @bitgong_explicit;
+    my %bitgong_same_source = map { $_->{provider_source} => 1 } @bitgong_same;
+    my %bitgong_combined_source =
+      (%bitgong_explicit_source, %bitgong_same_source);
+    my $bitgong_sources =
+      scalar grep { $consumer{$_} eq "bitgongjakso" } keys %consumer;
+
+    fail("Kalxas definite census drift: expected 596 clauses/142 symbols/192 files")
+      unless @kalxas_definite == 596 && keys(%kalxas_type) == 142
+        && keys(%kalxas_file) == 192;
+    fail("from-genesis census drift: expected 10 clauses/10 symbols")
+      unless @from_genesis == 10 && keys(%from_type) == 10;
+    fail("Kalxas combined census drift: expected 151 symbols/131 provider source types")
+      unless keys(%combined_type) == 151 && keys(%combined_provider_source) == 131;
+    fail("Bitgong source census drift: expected 177 production Java sources, found "
+      . $bitgong_sources)
+      unless $bitgong_sources == 177;
+    fail("Bitgong explicit census drift: expected 310 clauses/107 provider source types")
+      unless @bitgong_explicit == 310 && keys(%bitgong_explicit_source) == 107;
+    fail("Bitgong same-package census drift: expected 26 refs/23 provider source types")
+      unless @bitgong_same == 26 && keys(%bitgong_same_source) == 23;
+    fail("Bitgong combined census drift: expected 126 provider source types")
+      unless keys(%bitgong_combined_source) == 126;
+  }
+
+  # Compiled bytecode is authoritative for fully-qualified and same-package references. Source
+  # observations remain separately labelled so their historic counts are reproducible.
+  if ($fixture_base eq "") {
+    my %consumer_project = map {
+      my ($project) = split(m{/}, $_, 2);
+      $project => 1
+    } keys %consumer;
+    for my $project (sort keys %consumer_project) {
+      my $classes = "$root/$project/build/classes/java/main";
+      fail("missing compiled classes for bytecode census: $classes "
+        . "(run nix develop -c gradle classes first)") unless -d $classes;
+      open my $jdeps, "-|", "jdeps", "-verbose:class", "-filter:none", $classes
+        or fail("cannot run jdeps for $project: $!");
+      while (my $line = <$jdeps>) {
+        next unless $line =~ /^\s+(\S+)\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
+        my ($origin, $dependency) = ($1, $2);
+        (my $origin_top = $origin) =~ s/\$.*\z//;
+        my $origin_path = $top_source{$origin_top};
+        next unless defined($origin_path) && exists($consumer{$origin_path});
+        (my $dependency_dotted = $dependency) =~ s/\$/./g;
+        my $declaring = $resolve_provider->($dependency_dotted);
+        next unless defined $declaring;
+        next if exists($consumer{$top_source{$declaring}})
+          && $consumer{$top_source{$declaring}} eq $consumer{$origin_path};
+        next unless $top_disposition{$declaring} eq "zw3rk-retained";
+        my ($consumer_project_name) = split(m{/}, $origin_path, 2);
+        my $record = {
+          consumer_owner => $consumer{$origin_path},
+          consumer_project => $consumer_project_name,
+          consumer_path => $origin_path,
+          scope => "production",
+          provider_project => $top_project{$declaring},
+          provider_symbol => $dependency_dotted,
+          provider_source => $top_source{$declaring},
+          evidence => "jdeps-bytecode",
+        };
+        my $key = join("\t", map { $record->{$_} } qw(
+          consumer_owner consumer_project consumer_path scope provider_project
+          provider_symbol provider_source evidence));
+        push @parsed, $record unless $observed{$key}++;
+      }
+      close $jdeps or fail("jdeps failed for $project");
+    }
+  }
+  return sort {
+    join("\t", map { $a->{$_} } qw(consumer_owner consumer_project consumer_path
+      scope provider_project provider_symbol provider_source evidence))
+      cmp
+    join("\t", map { $b->{$_} } qw(consumer_owner consumer_project consumer_path
+      scope provider_project provider_symbol provider_source evidence))
+  } @parsed;
+}
+
+my @observations;
+if ($observation_path ne "") {
+  @observations = parse_observations(slurp($observation_path), $observation_path);
+} else {
+  @observations = generate_observations($base);
+}
+
+if ($emit_observations) {
+  print "$observation_header\n";
+  for my $observation (@observations) {
+    print join("\t", map { $observation->{$_} } qw(
+      consumer_owner consumer_project consumer_path scope provider_project
+      provider_symbol provider_source evidence)), "\n";
+  }
+  exit 0;
+}
+
+my %row_by_key;
+for my $row (grep { $_->{kind} eq "type" } @rows) {
+  my $key = join("\t", map { $row->{$_} } qw(
+    consumer_owner consumer_project consumer_path provider_project provider_symbol
+    provider_source));
+  fail("$table_path:$row->{line}: duplicate type key") if exists $row_by_key{$key};
+  $row_by_key{$key} = $row;
+}
+
+my %seen_row;
+my $test_observations = 0;
+for my $observation (@observations) {
+  if ($observation->{scope} eq "test") {
+    ++$test_observations;
+    next;
+  }
+  if ($observation->{scope} eq "wildcard") {
+    fail("cross-owner wildcard import: $observation->{consumer_path} -> "
+      . "$observation->{provider_symbol}");
+  }
+  if ($observation->{scope} =~ /\A(?:closure|native|service|distribution)\z/) {
+    fail("unclassified $observation->{scope} observation: "
+      . "$observation->{consumer_path} -> "
+      . "$observation->{provider_symbol}");
+  }
+  if ($observation->{scope} eq "api-signature") {
+    my $exporting = $observation->{consumer_path};
+    my @export_rows = grep {
+      $_->{kind} eq "type"
+        && $_->{provider_symbol} eq $exporting
+        && $_->{classification} eq "proposed-supported"
+    } @rows;
+    if (@export_rows && hard_denied(
+        $observation->{provider_project}, $observation->{provider_symbol})) {
+      fail("proposed-supported signature leaks hard-denied type: $exporting -> "
+        . "$observation->{provider_symbol}");
+    }
+    next;
+  }
+  next unless $observation->{scope} eq "production";
+  if (hard_denied($observation->{provider_project}, $observation->{provider_symbol})) {
+    my $key = join("\t", map { $observation->{$_} } qw(
+      consumer_owner consumer_project consumer_path provider_project provider_symbol
+      provider_source));
+    my $row = $row_by_key{$key};
+    fail("hard-denied production dependency lacks exact prohibited row: "
+      . "$observation->{consumer_path} -> $observation->{provider_symbol}")
+      unless defined($row) && $row->{classification} eq "prohibited";
+  }
+  my $key = join("\t", map { $observation->{$_} } qw(
+    consumer_owner consumer_project consumer_path provider_project provider_symbol
+    provider_source));
+  my $row = $row_by_key{$key};
+  fail("unclassified production dependency: $observation->{consumer_path} -> "
+    . "$observation->{provider_symbol}") unless defined $row;
+  $seen_row{$row->{id}} = 1;
+}
+
+for my $row (grep { $_->{kind} eq "type" } @rows) {
+  fail("stale type row $row->{id}: $row->{consumer_path} -> $row->{provider_symbol}")
+    unless $seen_row{$row->{id}};
+}
+
+my ($api_types_checked, $api_edges_checked) = (0, 0);
+if ($fixture_base eq "") {
+  my %proposed_symbol = map {
+    $_->{provider_symbol} => 1
+  } grep {
+    $_->{kind} eq "type" && $_->{classification} eq "proposed-supported"
+  } @rows;
+  my %proposed_source;
+  for my $row (grep {
+      $_->{kind} eq "type" && $_->{classification} eq "proposed-supported"
+    } @rows) {
+    $proposed_source{$row->{provider_source}} = $row->{provider_project};
+  }
+  for my $source (sort keys %proposed_source) {
+    (my $class_file = $source) =~ s{/src/main/java/}{/build/classes/java/main/};
+    $class_file =~ s/[.]java\z/.class/;
+    $class_file = "$root/$class_file";
+    fail("missing class for API-only closure: $class_file") unless -f $class_file;
+
+    my $source_bytes = git_bytes("show", "$base:$source");
+    my ($package) = $source_bytes =~
+      /^package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m;
+    fail("cannot find package for proposed source $source") unless defined $package;
+    (my $simple = $source) =~ s{.*/}{};
+    $simple =~ s/[.]java\z//;
+    my $top_symbol = "$package.$simple";
+
+    ++$api_types_checked;
+    open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
+      "-filter:none", $class_file
+      or fail("cannot run jdeps --api-only for $source: $!");
+    while (my $line = <$jdeps>) {
+      next unless $line =~
+        /^\s+\S+\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
+      (my $dependency = $1) =~ s/\$/./g;
+      ++$api_edges_checked;
+      next if $dependency eq $top_symbol
+        || index($dependency, "$top_symbol.") == 0;
+      fail("proposed-supported signature leaks hard-denied type: "
+        . "$top_symbol -> $dependency")
+        if hard_denied("-", $dependency);
+      fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
+        . "$top_symbol -> $dependency")
+        unless $proposed_symbol{$dependency};
+    }
+    close $jdeps or fail("jdeps --api-only failed for $source");
+  }
+}
+
+my @remediation = grep {
+  $_->{classification} eq "adapter-needed"
+    || $_->{classification} eq "prohibited"
+    || $_->{classification} eq "overapproximation"
+    || $_->{status} eq "REMEDIATION-REQUIRED"
+    || $_->{status} eq "BLOCKED-D04B"
+    || $_->{status} eq "BLOCKED-D06"
+    || $_->{status} eq "OVERAPPROXIMATION"
+} @rows;
+
+my @type_rows = grep { $_->{kind} eq "type" } @rows;
+my %symbol;
+my %owner_symbol;
+my %classification_count;
+for my $row (@type_rows) {
+  $symbol{$row->{provider_symbol}} = 1;
+  $owner_symbol{"$row->{consumer_owner}\t$row->{provider_symbol}"} = 1;
+  ++$classification_count{$row->{classification}};
+}
+
+print "BASE $base\n";
+print "STATUS PROPOSAL_ONLY\n";
+print "types=" . scalar(@type_rows)
+  . " distinct_symbols=" . scalar(keys %symbol)
+  . " owner_symbols=" . scalar(keys %owner_symbol);
+if ($fixture_base eq "") {
+  print " test_sources=EXCLUDED_NOT_SCANNED\n";
+} else {
+  print " fixture_test_observations_excluded=$test_observations\n";
+}
+print "bytecode_api_types=$api_types_checked bytecode_api_edges=$api_edges_checked\n";
+for my $classification (sort keys %classification_count) {
+  print "$classification=$classification_count{$classification}\n";
+}
+print "remediation_rows=" . scalar(@remediation) . "\n";
+print "$authority\n";
+if ($require_remediated) {
+  print STDERR "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";
+  fail("--require-remediated: " . scalar(@remediation)
+    . " remediation/blocked/overapproximation rows remain") if @remediation;
+  print "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";
+}
+PERL

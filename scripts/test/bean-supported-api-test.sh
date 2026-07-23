@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+HEADER=$'id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path\tprovider_project\tprovider_symbol\tprovider_source\tclassification\tpurpose\tartifact\tcompatibility\tclosure\tevidence\tremediation\tdecision\tstatus'
+BASE=1111111111111111111111111111111111111111
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local label=$1
+  local output=$2
+  local expected=$3
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected' in: $output"
+}
+
+write_fixture() {
+  local directory=$1
+  mkdir -p "$directory"
+  {
+    printf '%s\n' "$HEADER"
+    printf 'API-0001\ttype\t%s\tkalxas\tanalytics\tanalytics/src/main/java/k/Use.java\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tproposed-supported\tcbor-codec\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\texplicit-import\t-\tD-02A\tPROPOSED\n' "$BASE"
+    printf 'API-0002\ttype\t%s\tbitgongjakso\twallet\twallet/src/main/java/b/Use.java\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmissionClient.java\tadapter-needed\tn2c-lifecycle-facade\tproject::network-protocols@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\texplicit-import\tPKG-13A\tD-02A\tREMEDIATION-REQUIRED\n' "$BASE"
+    printf 'META-BASE\tmeta\t%s\t-\t-\t-\t-\t-\t-\tproposal-only\tpinned-census\t-\tlockstep-0.x\t-\tfixture\tPKG-07B\tD-02A\tPROPOSED\n' "$BASE"
+  } >"$directory/api.tsv"
+  {
+    printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+    printf 'bitgongjakso\twallet\twallet/src/main/java/b/Use.java\tproduction\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmissionClient.java\texplicit-import\n'
+    printf 'kalxas\tanalytics\tanalytics/src/main/java/k/Use.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\texplicit-import\n'
+  } >"$directory/observations.tsv"
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  local table=$3
+  local observations=$4
+  local output
+  if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$observations" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    "$CHECKER" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+  assert_contains "$label authority" "$output" "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
+}
+
+resort_table() {
+  local table=$1
+  {
+    head -n 1 "$table"
+    tail -n +2 "$table" | LC_ALL=C sort
+  } >"$table.sorted"
+  mv "$table.sorted" "$table"
+}
+
+write_fixture "$TMP/positive"
+positive=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER")
+positive_again=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER")
+[[ "$positive" == "$positive_again" ]] || fail "fixture output is nondeterministic"
+assert_contains "positive" "$positive" "types=2"
+assert_contains "fixture test accounting" "$positive" \
+  "fixture_test_observations_excluded=0"
+assert_contains "positive authority" "$positive" "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
+
+BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="lode/handoff/unrelated-coordination.md" \
+  "$CHECKER" >/dev/null
+
+for relevant_path in \
+  "wallet/src/main/java/b/New.java" \
+  "wallet/build.gradle.kts" \
+  "buildSrc/src/main/kotlin/Dependencies.kt" \
+  "config/architecture/module-layers.tsv" \
+  "config/architecture/bitgongjakso-extraction.paths"; do
+  if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$relevant_path" \
+    "$CHECKER" 2>&1); then
+    fail "census-relevant drift unexpectedly passed: $relevant_path"
+  fi
+  assert_contains "census-relevant drift" "$output" \
+    "census-relevant drift from pinned base: $relevant_path"
+done
+
+MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tresolver\tpredicate\tdeadline'
+printf '%s\nclassify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n' \
+  "$MANIFEST_HEADER" >"$TMP/universal-base.paths"
+{
+  printf '%s\n' "$MANIFEST_HEADER"
+  {
+    tail -n +2 "$TMP/universal-base.paths"
+    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+  } | LC_ALL=C sort
+} >"$TMP/universal-current.paths"
+BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
+  "$CHECKER" >/dev/null
+
+cp "$TMP/universal-current.paths" "$TMP/universal-unexpected.paths"
+printf 'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-\n' \
+  >>"$TMP/universal-unexpected.paths"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-unexpected.paths" \
+  "$CHECKER" 2>&1); then
+  fail "unexpected universal-manifest delta passed"
+fi
+assert_contains "unexpected universal-manifest delta" "$output" \
+  "delta is not the exact three generated/shared rows"
+
+if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  "$CHECKER" --require-remediated >"$TMP/remediated.out" 2>&1; then
+  fail "--require-remediated unexpectedly accepted adapter work"
+fi
+assert_contains "remediated authority" "$(<"$TMP/remediated.out")" \
+  "NOT_D02B_NOT_PUBLICATION_AUTHORITY"
+
+write_fixture "$TMP/new"
+printf 'kalxas\tanalytics\tanalytics/src/main/java/k/New.java\tproduction\tcrypto\tcom.zw3rk.bean.crypto.Blake2b\tcrypto/src/main/java/com/zw3rk/bean/crypto/Blake2b.java\tfully-qualified\n' \
+  >>"$TMP/new/observations.tsv"
+expect_failure "new fully-qualified dependency" "unclassified production dependency" \
+  "$TMP/new/api.tsv" "$TMP/new/observations.tsv"
+
+write_fixture "$TMP/test-only"
+printf 'kalxas\tanalytics\tanalytics/src/test/java/k/TestOnly.java\ttest\tcrypto\tcom.zw3rk.bean.crypto.Blake2b\tcrypto/src/main/java/com/zw3rk/bean/crypto/Blake2b.java\texplicit-import\n' \
+  >>"$TMP/test-only/observations.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/test-only/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/test-only/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+write_fixture "$TMP/same-package"
+printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/relay/R.java\tproduction\tnode-app\tcom.zw3rk.bean.node.MultiPeerFollower\tnode-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java\tsame-package-bytecode\n' \
+  >>"$TMP/same-package/observations.tsv"
+expect_failure "same-package internal dependency" "hard-denied production dependency" \
+  "$TMP/same-package/api.tsv" "$TMP/same-package/observations.tsv"
+
+write_fixture "$TMP/wildcard"
+printf 'kalxas\tanalytics\tanalytics/src/main/java/k/Use.java\twildcard\tcbor\tcom.zw3rk.bean.cbor.*\t-\texplicit-import\n' \
+  >>"$TMP/wildcard/observations.tsv"
+expect_failure "wildcard" "cross-owner wildcard import" \
+  "$TMP/wildcard/api.tsv" "$TMP/wildcard/observations.tsv"
+
+write_fixture "$TMP/signature"
+printf 'zw3rk\tcbor\tcom.zw3rk.bean.cbor.CborReader\tapi-signature\tnode-app\tcom.zw3rk.bean.node.ChainDb\tnode-app/src/main/java/com/zw3rk/bean/node/ChainDb.java\tjdeps-api-only\n' \
+  >>"$TMP/signature/observations.tsv"
+expect_failure "signature leak" "proposed-supported signature leaks" \
+  "$TMP/signature/api.tsv" "$TMP/signature/observations.tsv"
+
+write_fixture "$TMP/static"
+perl -0pi -e 's/explicit-import/static-import-declaring-type/' "$TMP/static/observations.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/static/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/static/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+write_fixture "$TMP/stale"
+sed -i.bak '/localtxsubmission/d' "$TMP/stale/observations.tsv"
+rm "$TMP/stale/observations.tsv.bak"
+expect_failure "stale row" "stale type row" \
+  "$TMP/stale/api.tsv" "$TMP/stale/observations.tsv"
+
+write_fixture "$TMP/closure"
+printf 'kalxas\tanalytics\tanalytics/build.gradle.kts\tclosure\tgradle\tcompileClasspath=changed\t-\tresolved-model\n' \
+  >>"$TMP/closure/observations.tsv"
+expect_failure "closure drift" "unclassified closure observation" \
+  "$TMP/closure/api.tsv" "$TMP/closure/observations.tsv"
+
+for scope in native service distribution; do
+  write_fixture "$TMP/$scope"
+  printf 'kalxas\tanalytics\tanalytics/build.gradle.kts\t%s\tgradle\tchanged\t-\tmodel\n' \
+    "$scope" >>"$TMP/$scope/observations.tsv"
+  expect_failure "$scope drift" "unclassified $scope observation" \
+    "$TMP/$scope/api.tsv" "$TMP/$scope/observations.tsv"
+done
+
+write_fixture "$TMP/node-app-artifact"
+printf 'ARTIFACT-NODE.APP\tartifact\t%s\tkalxas\tanalytics\t-\tnode-app\tcandidate-artifact\tnode-app/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::node-app@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
+  "$BASE" >>"$TMP/node-app-artifact/api.tsv"
+resort_table "$TMP/node-app-artifact/api.tsv"
+expect_failure "node-app artifact" "node-app artifact must be prohibited" \
+  "$TMP/node-app-artifact/api.tsv" "$TMP/node-app-artifact/observations.tsv"
+
+write_fixture "$TMP/config-claim"
+printf 'CONFIG-APP-COMPILECLASSPATH\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tcompileClasspath\tanalytics/build.gradle.kts\tcurrent-closure\tproduction-compile\t-\tlockstep-0.x\tresolved\tfixture\t-\tD-02A\tPROPOSED\n' \
+  "$BASE" >>"$TMP/config-claim/api.tsv"
+resort_table "$TMP/config-claim/api.tsv"
+expect_failure "configuration overclaim" "configuration closure must be explicit overapproximation" \
+  "$TMP/config-claim/api.tsv" "$TMP/config-claim/observations.tsv"
+
+write_fixture "$TMP/config-unknown"
+printf 'CONFIG-APP-MYSTERY\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tmysteryClasspath\tanalytics/build.gradle.kts\toverapproximation\tunknown\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/config-unknown/api.tsv"
+resort_table "$TMP/config-unknown/api.tsv"
+expect_failure "unknown configuration" "invalid named configuration" \
+  "$TMP/config-unknown/api.tsv" "$TMP/config-unknown/observations.tsv"
+
+write_fixture "$TMP/deny"
+perl -0pi -e 's/proposed-supported\tcbor-codec/proposed-supported\tleios-producer/' \
+  "$TMP/deny/api.tsv"
+perl -0pi -e 's#cbor.CborReader#network.protocols.leios.demo.LeiosEbProducer#g; s#cbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java#network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/demo/LeiosEbProducer.java#g; s/\tcbor\t/\tnetwork-protocols\t/g' \
+  "$TMP/deny/api.tsv" "$TMP/deny/observations.tsv"
+expect_failure "hard deny cannot be supported" "hard-denied type is proposed-supported" \
+  "$TMP/deny/api.tsv" "$TMP/deny/observations.tsv"
+
+write_fixture "$TMP/nested"
+printf 'API-0003\ttype\t%s\tkalxas\tanalytics\tanalytics/src/main/java/k/Nested.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tnested-api-type\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tjdeps-bytecode\t-\tD-02A\tPROPOSED\n' \
+  "$BASE" >>"$TMP/nested/api.tsv"
+resort_table "$TMP/nested/api.tsv"
+printf 'kalxas\tanalytics\tanalytics/src/main/java/k/Nested.java\tproduction\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tjdeps-bytecode\n' \
+  >>"$TMP/nested/observations.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/nested/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/nested/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+for form in generic record-component checked-exception annotation array superclass; do
+  write_fixture "$TMP/signature-$form"
+  printf 'zw3rk\tcbor\tcom.zw3rk.bean.cbor.CborReader\tapi-signature\tnode-app\tcom.zw3rk.bean.node.ChainDb\tnode-app/src/main/java/com/zw3rk/bean/node/ChainDb.java\tjdeps-api-only-%s\n' \
+    "$form" >>"$TMP/signature-$form/observations.tsv"
+  expect_failure "signature $form" "proposed-supported signature leaks" \
+    "$TMP/signature-$form/api.tsv" "$TMP/signature-$form/observations.tsv"
+done
+
+write_fixture "$TMP/duplicate-id"
+duplicate_id_line=$(tail -n 1 "$TMP/duplicate-id/api.tsv")
+printf '%s\n' "$duplicate_id_line" >>"$TMP/duplicate-id/api.tsv"
+expect_failure "duplicate id" "duplicate id" \
+  "$TMP/duplicate-id/api.tsv" "$TMP/duplicate-id/observations.tsv"
+
+write_fixture "$TMP/duplicate-key"
+duplicate_key_line=$(sed 's/API-0002/API-0003/' "$TMP/duplicate-key/api.tsv" | sed -n '3p')
+printf '%s\n' "$duplicate_key_line" >>"$TMP/duplicate-key/api.tsv"
+resort_table "$TMP/duplicate-key/api.tsv"
+expect_failure "duplicate type key" "duplicate type key" \
+  "$TMP/duplicate-key/api.tsv" "$TMP/duplicate-key/observations.tsv"
+
+write_fixture "$TMP/unsorted"
+{
+  head -n 1 "$TMP/unsorted/api.tsv"
+  sed -n '3p' "$TMP/unsorted/api.tsv"
+  sed -n '2p' "$TMP/unsorted/api.tsv"
+  tail -n 1 "$TMP/unsorted/api.tsv"
+} >"$TMP/unsorted/reordered.tsv"
+expect_failure "unsorted rows" "not in deterministic byte order" \
+  "$TMP/unsorted/reordered.tsv" "$TMP/unsorted/observations.tsv"
+
+write_fixture "$TMP/malformed"
+perl -0pi -e 's/\tPROPOSED\n/\n/' "$TMP/malformed/api.tsv"
+expect_failure "malformed row" "expected 18 fields" \
+  "$TMP/malformed/api.tsv" "$TMP/malformed/observations.tsv"
+
+write_fixture "$TMP/wrong-base"
+perl -0pi -e 's/1111111111111111111111111111111111111111/2222222222222222222222222222222222222222/g' \
+  "$TMP/wrong-base/api.tsv"
+expect_failure "wrong base" "fixture base mismatch" \
+  "$TMP/wrong-base/api.tsv" "$TMP/wrong-base/observations.tsv"
+
+write_fixture "$TMP/missing-remediation"
+perl -0pi -e 's/\tPKG-13A\tD-02A\tREMEDIATION-REQUIRED/\t-\tD-02A\tREMEDIATION-REQUIRED/' \
+  "$TMP/missing-remediation/api.tsv"
+expect_failure "missing remediation" "remediation classification lacks package" \
+  "$TMP/missing-remediation/api.tsv" "$TMP/missing-remediation/observations.tsv"
+
+write_fixture "$TMP/proposal-vocabulary"
+perl -0pi -e 's/\tPROPOSED\n/\tACCEPTED\n/' "$TMP/proposal-vocabulary/api.tsv"
+expect_failure "authority vocabulary" "invalid status 'ACCEPTED'" \
+  "$TMP/proposal-vocabulary/api.tsv" "$TMP/proposal-vocabulary/observations.tsv"
+
+# The real scanner strips comments and string/character literals before its supplemental lexical
+# pass; compiled jdeps remains authoritative for executable references.
+assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
+  'lexed =~ s{/\*.*?\*/}{ }sg'
+assert_contains "string stripping implementation" "$(<"$CHECKER")" \
+  'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
+
+cp "$ROOT/config/architecture/bean-supported-api.tsv" "$TMP/bad-hash.tsv"
+perl -0pi -e \
+  's/kalxas-sha256:[0-9a-f]{64}/kalxas-sha256:0000000000000000000000000000000000000000000000000000000000000000/' \
+  "$TMP/bad-hash.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/bad-hash.tsv" "$CHECKER" "$ROOT" 2>&1); then
+  fail "stale manifest hash unexpectedly passed"
+fi
+assert_contains "stale manifest hash" "$output" "missing or stale pinned hash kalxas-sha256"
+
+echo "PASS: bean supported API checker fixtures"
