@@ -91,7 +91,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 |---|---|---|---|---|---|---|---|
 | PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
 | PKG-00B | MERGED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; integrated/indexed and ff-merged `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f`; released 2026-07-23T06:08:13Z |
-| PKG-01 | LEASED | `split/pkg-01-dependency-truth-dc1bfe7fc` / `bean-split-pkg01-dependency` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `scripts/check-dependency-direction.sh`; `scripts/test/check-dependency-direction-test.sh`; `scripts/test/fixtures/dependency-direction/**`; `config/architecture/module-layers.tsv` limited to normalizing the `bean-commons` and `ledger-api` exception owner/package/predicate cells to `-` because both declare no exceptional edge | H | `pkg01_dependency_truth` / 2026-07-23T06:08:13Z | PKG-00B, D-10; exact scope transfer 2026-07-23 after pre-edit stop | — |
+| PKG-01 | REVIEWED | `split/pkg-01-dependency-truth-dc1bfe7fc` / `bean-split-pkg01-dependency` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `scripts/check-dependency-direction.sh`; `scripts/test/check-dependency-direction-test.sh`; `scripts/test/fixtures/dependency-direction/**`; `config/architecture/module-layers.tsv` limited to normalizing the `bean-commons` and `ledger-api` exception owner/package/predicate cells to `-` because both declare no exceptional edge | H | `pkg01_dependency_truth` / 2026-07-23T06:08:13Z | PKG-00B, D-10; exact scope transfer 2026-07-23 after pre-edit stop | returned `980f525b2d1f4edad9ac03100eef9258a3549311`; backed up `backup/pkg-01-dependency-truth-980f525`; rebased and reviewed `fb079c7c9`; independent fixture/checker/make/shellcheck/governance reproduction green except the tech-debt ritual already due identically on untouched `master` |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
 | PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
 | PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
@@ -153,9 +153,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | C — index structural | PKG-03 tests-only | `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | 2026-07-23T06:08:13Z |
 | D — sentry contract | PKG-04 | Exact sentry-event/sentry-protocol/coordinator Worker contract-test and fixture paths in the package row | 2026-07-23T06:08:13Z |
 | F — Bitgongjakso operational | PKG-03 tests-only | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**` | 2026-07-23T06:08:13Z |
-| H — architecture/tooling | PKG-01 | Dependency checker, exact test/fixture directory, and only the two explicitly transferred D-10 row normalizations in the package row | 2026-07-23T06:08:13Z |
 
-Lanes A, B, E, and G are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, E, G, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -193,6 +192,18 @@ PKG-00B returned and coordinator-reproduced evidence:
 - API Worker 371 total, 347 passed and 24 explicit skips after `npm ci`, with zero failures;
 - documentation content green; the expected stale-index result on the agent branch was resolved by
   the coordinator-owned generated-index refresh after return.
+
+PKG-01 returned and coordinator-reproduced evidence:
+
+- 29 settings projects, 83 direct production edges, 13 test/integration edges, and eight live
+  declared exceptions are reported deterministically;
+- malformed, missing, extra, duplicate, stale-exception, same/up-layer, and native-confinement
+  fixture cases fail closed;
+- the focused fixture suite, checker, `make dep-direction-check`, changed-script shellcheck, all
+  governance gates after `tech-debt-check`, and `git diff --check` are green after rebase;
+- `make verify-rules` reaches the repository-wide tech-debt ritual and stops because the sweep is
+  995 commits overdue. Running that same ritual on untouched `master` produces the identical result,
+  so it is recorded as a pre-existing program-level gate rather than a PKG-01 regression.
 
 ## Blockers and pickup points
 
