@@ -1,7 +1,7 @@
 ---
 type: Plan
 title: "Repository boundaries and lean architecture — multi-agent execution plan"
-date: 2026-07-18
+date: 2026-07-23
 status: proposed
 ---
 
@@ -18,9 +18,12 @@ This is an implementation plan, not permission to perform the Kalxas source cut,
 create a remote repository, deploy services, rotate credentials, or modify live infrastructure. Those
 actions require an explicit owner decision at the gates named below.
 
-The plan was reconciled against local master
-`5125dc37b1b1904009671eeb511501b117078354` on 2026-07-18. Before starting a package, the coordinator
-must replace `BASE_SHA` in the assignment with the then-current accepted local-master SHA. An agent
+The original plan was reconciled against local master
+`5125dc37b1b1904009671eeb511501b117078354` on 2026-07-18. It was re-audited on 2026-07-23 at accepted
+local master `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`; the evidence and changed conclusions are recorded in
+the [current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md).
+Before starting a package, the coordinator must replace `BASE_SHA` in the assignment with the
+then-current accepted local-master SHA. Neither historical SHA is an execution default, and an agent
 must never silently substitute a different base.
 
 ### 0.1 Intended end state
@@ -33,24 +36,39 @@ must never silently substitute a different base.
 - Cardano Bean never requires a Kalxas source checkout to compile or package.
 - Both repositories test their declared compatibility window using immutable artifacts and executable
   Java, CBOR, object-key, SQL, HTTP, and deployment contracts.
+- Any retained Cardano Bean consumption of Kalxas `/v1/chain` is an explicit, versioned diagnostic
+  contract under D-11; active N2N fork/adoption correctness never depends on the Kalxas service.
 - Source ownership moves once, after rehearsal. Deployment authority moves separately and gradually.
 
 ### 0.2 What current master changed
 
-The 37 commits after the report's prior review point added a unified headless wallet CLI, deployed
-relay network-follow, rollback-correct epoch-nonce folding and diagnostics, Leios closure/vote
-accounting, and the deployed #199 Conway-forge drain/per-pool bookkeeping fix. They changed no proposed
-Kalxas path or Gradle project edge. Therefore:
+The 2026-07-23 refresh covers 243 commits after the original execution-plan basis (367 files,
++63,338/-1,811). The proposed Kalxas project/path family and the principal reverse project edges are
+unchanged, but four execution assumptions changed materially:
 
-- the Kalxas path candidate and source-cut gates remain valid;
-- wallet is more plausibly a later product, but still lacks a separate release/security lifecycle;
-- relay must remain with core, and its future lean distribution must preserve `NETWORK_FOLLOW` and
-  shared-window/reanchor/rollback semantics;
-- the shared N2C facade and node-tools distribution have higher value;
-- the #199 drain/bookkeeping fix remains producer/core plus darwin-2 operations work, adding no Kalxas
-  dependency and reinforcing the retained-core and frozen-hot-lane decisions;
-- the core lane is actively changing and must not receive Spark-driven structural refactors until the
-  coordinator declares it quiescent.
+- `node-app` now depends on `bean-commons`; `SentryChainClient` is its first production adopter, so
+  `bean-commons` is load-bearing rather than an unused placeholder;
+- Cardano Bean now has a retained runtime consumer of Kalxas `GET /v1/chain` through the passive
+  `diverge`/sentry-adoption tools. D-11 decides whether that client remains in Cardano Bean behind a
+  hard provider/consumer compatibility contract or moves with the sentry-specific tooling;
+- core follow/replay/resume/Mithril/fork/Mempool/relay paths are substantially hotter than at the old
+  base, so every B-lane structural package requires a new closure and explicit quiet-window decision;
+- wallet gained balance, rewards, exact auto-fee, and sustained-load flood modes, while node-app grew
+  from 31 to 38 production mains. Wallet remains retained, but client/tool separation and the tools
+  distribution are more urgent.
+
+Other accepted conclusions remain: relay source stays with core; the candidate broad Kalxas boundary
+stays intact; immutable core publication and dual-repository compatibility are still hard gates; and
+no source move, remote creation, publication, or deployment is authorized by this plan.
+
+### 0.3 Current readiness verdict
+
+This document is current enough to govern preparation, but it is not a queue to dispatch blindly.
+The dependency checker still sees only 19 of 29 projects; CLAUDE's hand-written current-module list is
+still incomplete; D-01A/B, D-02A/B, D-03..D-11 remain owner decisions; and the core hot lane is active.
+Start with baseline, architecture-control, and characterization packages. Do not issue PKG-10,
+PKG-13A, PKG-14, LEAN-01, or LEAN-04 until a coordinator records a fresh base, a quiet window, and the
+expanded current regression set.
 
 ## 1. Decision boundary: what agents may not decide
 
@@ -74,6 +92,7 @@ file, publishing a package, or changing a default.
 | D-08 | Supported OS/architecture matrix, compatibility baseline, and window | PKG-03, PKG-04, PKG-16 through cut | Exact runners/architectures; exact `BASE_COMPAT_SHA`/locally built immutable coordinates and fixtures, or an explicit first-release bootstrap rule; retention-derived window |
 | D-09 | Whether wallet is a supported separately shipped product | any later wallet-repo plan | Release/update/security owner; otherwise wallet remains in Cardano Bean |
 | D-10 | Approved `config/architecture/module-layers.tsv` and documented exceptional edges | PKG-01 green acceptance and every new-module package | All 29 baseline projects plus each approved future module classified by an architecture lead; each exception has owner/reason/removal package |
+| D-11 | Ownership of the passive Kalxas `/v1/chain` client, DAG, `diverge`, and sentry-adoption tools | PKG-03B, final manifest/catalog, source cut | Retain in Cardano Bean behind a hard provider/consumer compatibility contract, or move the sentry-specific passive client/tools with Kalxas while retaining active N2N fork/adoption tools in core; exact paths and owner |
 
 PKG-00 is a rolling decision ledger: D-01B and D-02B deliberately cannot be accepted until later
 packages produce their evidence. If an assignment reaches a required decision without a recorded
@@ -87,7 +106,7 @@ implementation agents. Reducing the number is safe; exceeding it increases merge
 
 | Role | Authority | Prohibited |
 |---|---|---|
-| Owner | Accepts D-01A/B, D-02A/B, and D-03..D-10; authorizes remote publication/source cut/deploy cut | Delegating irreversible decisions to an implementation agent |
+| Owner | Accepts D-01A/B, D-02A/B, and D-03..D-11; authorizes remote publication/source cut/deploy cut | Delegating irreversible decisions to an implementation agent |
 | Coordinator/integrator | Assigns bases and leases, resolves DAG readiness, reviews evidence, performs ff-only merges, refreshes shared docs | Concurrent implementation in a path leased to an agent; live deploy without owner authorization |
 | Architecture lead | Handles cross-module API/publication/history packages marked LEAD | Treating a structural design choice as a mechanical Spark task |
 | Spark agent | Implements exactly one bounded SPARK package with an allowlist and executable acceptance tests | Editing outside allowlist; deciding ownership/API policy; publishing/deploying; opportunistic cleanup |
@@ -170,11 +189,11 @@ to edit an unlisted path.
 | Lane | Exclusive paths | Concurrency rule |
 |---|---|---|
 | A — root control plane | `settings.gradle.kts`, root `build.gradle.kts`, `buildSrc/**`, `gradle.properties`, root `Makefile`, `flake.nix`, `flake.lock`, `.github/**` | One writer at a time. Workflow-only PKG-02 still owns the whole `.github` write lease. |
-| B — correctness/core hot lane | `node-app/**`, `network-protocols/**`, ledger/consensus/storage modules, `cloud/relay-fly/**`, `ops/darwin-2/**` | One writer. Initially frozen for Spark packages because relay/nonce/Leios work is active. |
+| B — correctness/core hot lane | `node-app/**`, `network-protocols/**`, ledger/consensus/storage modules, `cloud/relay-fly/**`, `ops/darwin-2/**` | One writer. Frozen for structural packages while replay/resume/checkpoint/Mithril/fork/follow/Mempool/relay/Leios work is active. Tests-only characterization still requires an exact non-overlap check. |
 | C — index structural lane | `bean-index/**`, `from-genesis-indexer/**`, index-specific benchmark/Leios profile, new index modules, and sentry-ingest DEX adapters/build files | Exactly one structural writer; tests-only characterization may run only when no structural writer is active. |
 | D — sentry contract lane | all sentry module wire/domain/transport/spool paths, including sentry-ingest compatibility paths, coordinator contract fixtures, and `cloud/sentry-fly/**` | One writer whenever a wire/domain/deployment contract or shared fixture is touched. A sentry-ingest path ambiguous between C and D requires both leases. |
-| E — public data/API lane | ClickHouse migrations/schema, API Worker, API contract scripts/fixtures | May run beside lane D only if neither assignment changes a shared fixture/script/schema. |
-| F — wallet lane | `bean-wallet/**` | One writer; HTTP characterization may run beside unrelated lanes. |
+| E — public data/API lane | ClickHouse migrations/schema, API Worker, API contract scripts/fixtures, including `/v1/chain` provider fixtures | May run beside lane D only if neither assignment changes a shared fixture/script/schema. |
+| F — wallet lane | `bean-wallet/**` | One writer; HTTP characterization may run beside unrelated lanes. Treat sustained-load `flood` as retained core/operator tooling even though its implementation currently lives in wallet. |
 | G — docs/index lane | `lode/**`, generated lode indexes, shared architecture docs | Package docs use unique filenames; coordinator alone refreshes indexes and consolidated reports. |
 | H — architecture/tooling scripts | `scripts/**`, `config/architecture/**`, and `architecture-tests/**` | One writer. A package also editing Make/CI/flake holds A+H. Product deploy scripts additionally require their product lane. |
 
@@ -186,16 +205,18 @@ verification. An idle agent does not release a lease automatically.
 
 ### 5.1 Required dependency order
 
-D-01A/B, D-02A/B, and D-03..D-10 do not all need answers on day one, but each dependent edge below is
+D-01A/B, D-02A/B, and D-03..D-11 do not all need answers on day one, but each dependent edge below is
 absolute:
 
 1. D-10 gates PKG-01. D-08 gates PKG-03 and PKG-04. Once those inputs are accepted, the three packages
-   may start in parallel as the three implementation agents. PKG-02 Worker CI waits for one
-   implementation slot to become free.
+   may start in parallel as the three implementation agents. D-11 gates PKG-03B; run it in the next
+   free implementation slot. PKG-02 Worker CI may share that row only when its A/E paths and PKG-03B's
+   tests/fixtures are exact and disjoint.
 2. Owner acceptance of D-01A precedes PKG-06. PKG-06 generates/tests the canonical exact manifest;
    its early outputs are provisional. After all path-writing work through PKG-19B, rerun PKG-06/06B
    and accept D-01B's final hash tuple before PKG-20/PKG-21.
-3. Characterization precedes compatibility implementation: PKG-03 -> PKG-11 and PKG-04 -> PKG-12.
+3. Characterization precedes compatibility implementation: PKG-03 -> PKG-11, PKG-03B -> the accepted
+   D-11 disposition and `/v1/chain` compatibility policy, and PKG-04 -> PKG-12.
 4. PKG-08A precedes PKG-08B, which precedes broad index structural work. PKG-09 and the accepted
    PKG-10A/10B outcome remove/assign reverse consumers before final extraction.
 5. D-02A precedes PKG-07 API census. Re-run PKG-07's checker after accepted PKG-13A/B/C, PKG-14, or other API-
@@ -230,6 +251,8 @@ Do not conflate these gates.
 - external consumer compiles, packages, resolves native/runtime dependencies, and launch-smokes without
   sibling checkout or composite substitution;
 - wallet matches/handle old/new compatibility and required cross-repository CI pass;
+- D-11 is resolved; if Cardano Bean retains the passive sentry client/tools, `/v1/chain` provider and
+  consumer fixtures plus the required old/new compatibility cells pass without a live service;
 - durable workflow definitions exist in both future trees, and PKG-21 must run protected new-repository
   checks green before removing old source;
 - both trees build repository-locally, the dry extraction is complete/clean, and the source cut itself
@@ -263,7 +286,8 @@ compatibility is a hard source-cut gate.
   package rather than guessing them;
   name accountable people/teams rather than roles such as “platform”; state the stable-SPI versus
   lockstep policy; decide the Java coordinator, submit/checkpoint-admin, from-genesis, and Leios
-  ownership; define supported platforms/window and artifact/repository ownership.
+  ownership; decide D-11's passive `/v1/chain` client/tool ownership separately from the active N2N
+  fork/adoption tools; define supported platforms/window and artifact/repository ownership.
 - **Forbidden:** moving source, creating a remote, changing Gradle, declaring an API based only on
   current `public` modifiers.
 - **Verification:** every decision required by the next issued package has one unambiguous answer,
@@ -282,7 +306,11 @@ compatibility is a hard source-cut gate.
   frontmatter (`type: Report`, title, date). The coordinator regenerates lode indices before merge.
 - **Instructions:** record all 29 settings projects; current project edges; Kalxas imported core types;
   current distributions/mains; package sizes; Worker test commands; current docs-check failures; and
-  current clean master SHA. Do not normalize or interpret mismatches.
+  current clean master SHA. Include the current rank-table omissions, retained runtime HTTP consumers,
+  and tool/application roots. The 2026-07-23 audit measured 19 classified projects, 142 distinct
+  Kalxas-to-core production imports, 38 node-app mains, 15 bean-index mains, and the three known docs
+  failures; reproduce or explain every difference rather than copying those numbers. Do not normalize
+  or interpret mismatches.
 - **Required commands:** `make`; Gradle project/dependency inspection under the Nix shell; the existing
   dependency checker; `git ls-files`; Java/source-size inventories; `git diff --check`.
 - **Done evidence:** commands are copy-pasteable, counts reconcile to the report, and all baseline
@@ -304,6 +332,9 @@ is independent but waits until one of those three implementation slots is free.
   unclassified-project report rather than inventing classifications.
 - **Read first:** `settings.gradle.kts`, every `build.gradle.kts`,
   `scripts/check-dependency-direction.sh`, CI call sites, the report section 6.1.
+- **Current defect to reproduce:** the rank table now includes load-bearing `bean-commons`, but still
+  iterates over only 19 projects and silently omits `from-genesis-indexer` plus all nine sentry
+  projects while printing an all-runtime-edges success message.
 - **Write allowlist:** `scripts/check-dependency-direction.sh`; one new checker test/fixture script under
   `scripts/test/`; one generated dependency inventory artifact if the current documentation mechanism
   requires it. `settings.gradle.kts` is read-only in this package.
@@ -370,6 +401,9 @@ is independent but waits until one of those three implementation slots is free.
 - **Instructions:** generate the authoritative project list, classifications, direct production project
   edges, application/distribution roots, and diagram data from the same graph PKG-01 checks; include an
   explicit generated-file marker and deterministic ordering; make a stale hand-written inventory fail.
+  The current regression target is CLAUDE's 14-module list claiming to match the 29-project settings
+  set; the generated replacement must also distinguish application modules, libraries, and conditional
+  bridge/tool roots.
 - **Required tests:** the baseline run has exactly 29 projects and every later run equals the then-
   current settings set including approved new modules; classifications equal D-10; adding/removing a
   fixture project changes output and makes stale verification fail; direct versus test/transitive edges
@@ -407,6 +441,9 @@ is independent but waits until one of those three implementation slots is free.
   first-release bootstrap rule.
 - **Read first:** wallet `IndexBackfillClient` and `HandleClient`; index handlers for
   `/matches/{address}` and `/handle/{name}`; existing HTTP/JSON tests and fixtures.
+- **Current context:** balance, rewards, protocol-parameter parsing, exact auto-fee, and `flood` have
+  landed since the old base, but they use N2C and do not widen this Kalxas HTTP characterization.
+  Keep the package on the two actual retained wallet/index routes.
 - **Write allowlist:** test source and fixtures under `bean-wallet/**` and `bean-index/**`. Production
   Java, Gradle, server routes, and other endpoints are read-only.
 - **Implementation steps:** pin exact status codes, content type, JSON field names/types, optional/null
@@ -427,6 +464,35 @@ is independent but waits until one of those three implementation slots is free.
   or tests cannot run without live state. Commit only focused failing characterization/evidence and
   return the discrepancy; do not change production behavior.
 
+### PKG-03B — characterize the retained `/v1/chain` provider/consumer contract
+
+- **Class:** LEAD-scoped characterization; bounded fixture/test work may be Spark.
+- **Lane:** B+E tests-only, with exact path leases and no production behavior changes.
+- **Depends on:** D-08's compatibility baseline/bootstrap rule and accepted D-11 ownership. If D-11
+  moves the passive client/tools with Kalxas, replace this card with a move-closure characterization;
+  do not build a retained contract that will not exist.
+- **Read first:** `SentryChainClient`, `ChainSnapshot`/`ChainBlock`/`ChainDag`, `NetworkForkMain`,
+  `SentryAdoptionOracle`, API Worker `/v1/chain` route and SQL, and their existing tests.
+- **Write allowlist:** focused tests/fixtures under `node-app/**/forkoracle`,
+  `node-app/**/forge/SentryAdoption*`, and API Worker contract tests/fixtures. Production Java,
+  TypeScript handlers/SQL, Gradle, scripts, and live credentials are read-only.
+- **Instructions:** pin the exact route/query range, status/content type, top-level fields, block field
+  names and JSON types (including the current string-encoded slot/block/time values), optional versus
+  required fields, ordering/duplicate behavior, empty/forked windows, malformed/oversized/deep JSON,
+  auth-header selection, provider errors, and fail-soft consumer mapping. Use an offline provider
+  fixture and consumer parser; never call the live beta endpoint as acceptance evidence.
+- **Required tests:** current valid linear and forked windows; empty window; minimum/maximum/clamped
+  minutes; unknown additive field; missing/wrong-typed required field; duplicate/conflicting block;
+  malformed/oversized/deep JSON; non-200/timeout; absent-from-window -> `UNKNOWN` rather than false
+  orphaned; deterministic provider/consumer fixture drift check; D-08 old/new cells.
+- **Acceptance:** when D-11 retains the client, `/v1/chain` is an executable hard source-cut contract
+  with one owner and provider/consumer baselines. When D-11 moves it, the exact passive closure and
+  retained active-N2N boundary are characterized for a later move package instead.
+- **Parallel with:** PKG-02 only when A/E paths are disjoint; not a B-lane implementation package or
+  PKG-12C provider behavior change.
+- **Stop:** D-11 is unresolved, live API behavior disagrees with tracked provider code/fixtures,
+  provider and consumer schemas disagree, or a production change is needed. Return the mismatch.
+
 ### PKG-04 — characterize sentry Java/TypeScript wire contracts
 
 - **Class:** SPARK characterization only.
@@ -434,7 +500,9 @@ is independent but waits until one of those three implementation slots is free.
 - **Depends on:** existing Java-generated Bloom/Claim fixture baseline and D-08's exact compatibility
   baseline/bootstrap rule.
 - **Read first:** sentry event/batch/body-key/claim/bloom codecs; coordinator Worker `wire.test.ts` and
-  fixture generation sources; spool replay tests; the CNT/DEX sentry handoff/runbook named in AGENTS.
+  fixture generation sources; spool replay tests; `BestSeenTipReader`, `CaptureState`,
+  `CaptureFollow`, `SentryInbound` and their Leios-serving tests; the CNT/DEX sentry handoff/runbook
+  named in AGENTS.
 - **Write allowlist:** sentry test sources/fixtures and coordinator Worker contract tests/fixtures.
   Production Java/TypeScript codecs and protocol versions are read-only.
 - **Implementation steps:** produce JVM-only deterministic fixtures for `SentryEvent`, `IngestBatch`,
@@ -444,7 +512,8 @@ is independent but waits until one of those three implementation slots is free.
   duplicate/idempotency behavior; label producer version and generation command.
 - **Required tests:** JVM event/batch round-trip, known and unknown event/batch versions, malformed
   envelope, spool replay, and duplicate batch; Java-to-TypeScript stable Claim/Bloom/body-key/body-hash
-  vectors; known and unknown Bloom versions; fixture-regeneration drift check. Claim is fixed-arity CBOR
+  vectors; known and unknown Bloom versions; best-seen-tip selection and advertised ChainSync tip;
+  empty Leios layer serving/teardown semantics; fixture-regeneration drift check. Claim is fixed-arity CBOR
   without a version byte and BodyKeys is an unversioned path convention: test malformed/invalid values,
   but do not invent unknown-version cases for them.
 - **Acceptance:** one command regenerates fixtures deterministically and another fails on unreviewed
@@ -499,10 +568,12 @@ is independent but waits until one of those three implementation slots is free.
   explicitly selected A+H variant. No moved candidate source path may be edited.
 - **Implementation steps:** classify every tracked path as moved, retained, generated/shared-contract,
   conditional, or repository-global replacement; make patterns explicit enough that new unclassified
-  paths fail; require critical root/build/convention/config/script/doc inputs; explicitly retain new
-  wallet CLI, `cloud/relay-fly/**`, node/nonce/Leios paths, `consensus/GenesisVrfReplay.java`, and
-  `ops/darwin-2/**`; keep `from-genesis-indexer` and index Leios profile visible according to D-01A;
-  reject credentials, raw evidence, build output, `.git`, and unrelated core paths.
+  paths fail; require critical root/build/convention/config/script/doc inputs; explicitly retain the
+  wallet CLI and load generator, `cloud/relay-fly/**`, node/nonce/replay/resume/checkpoint/Mithril/
+  fork/Leios paths, `consensus/GenesisVrfReplay.java`, and `ops/darwin-2/**`; classify the passive
+  `node-app/.../forkoracle` and sentry-adoption paths exactly according to D-11; keep
+  `from-genesis-indexer` and the index Leios profile visible according to D-01A; reject credentials,
+  raw evidence, build output, `.git`, and unrelated core paths.
 - **Required tests:** current tree classifies cleanly; an unclassified future path fails; a missing
   required approved path fails; unintended `node-app`, wallet, relay-Fly, or core Leios inclusion fails;
   manifest order/output is deterministic; paths with spaces/special characters are handled safely.
@@ -521,7 +592,8 @@ is independent but waits until one of those three implementation slots is free.
 
 - **Class:** LEAD inventory with bounded Spark collection tasks.
 - **Lane:** G+H; all product paths are read-only.
-- **Depends on:** D-01A, D-03 through D-08, PKG-03/PKG-04 characterization where available.
+- **Depends on:** D-01A, D-03 through D-08, D-11, and PKG-03/PKG-03B/PKG-04
+  characterization where available.
 - **Write allowlist:** `config/architecture/kalxas-boundary-contracts.tsv`; one checker/test under
   `scripts/`; one coordinator-supplied report under `lode/reports/`.
 - **Required columns:** stable contract ID; category; provider owner/path; consumer owner/path; current
@@ -530,7 +602,8 @@ is independent but waits until one of those three implementation slots is free.
 - **Inventory scope:** supported Java packages/types and native/resource closure; N2N/N2C and ledger
   wire; SentryEvent/IngestBatch; Claim/Bloom/BodyKeys and R2 keys; ClickHouse tables/views/writers/
   readers; wallet `/matches` and `/handle`; public REST/SSE/MCP; environment variables and config
-  examples; artifact names/coordinates; Nix/tar/image identity; deploy and external-infra pins.
+  examples; retained `/v1/chain` provider/consumer or the D-11 move disposition; artifact
+  names/coordinates; Nix/tar/image identity; deploy and external-infra pins.
 - **Required tests:** duplicate/missing ID fails; missing provider/consumer/owner/window/test fails;
   every hard-source or `READY` row's tracked fixture/script path must exist; an unresolved hard source-
   cut row fails source readiness; a deployment-only row may be `BLOCKED` only when it names its
@@ -564,12 +637,13 @@ parallelism.
   annotation-processor, reflective/service-loader, native, and distribution
   use; classify every imported type as supported, adapter-needed, or prohibited internal; record the
   transitive dependency and native closure; explicitly prevent Leios demo/producer implementation
-  classes from becoming supported only because they share `network-protocols`; state the dependency
-  and binary/source compatibility budget under D-02A.
+  classes from becoming supported only because they share `network-protocols`; treat `bean-commons`
+  as load-bearing in retained core but do not export it merely because node-app consumes it; state the
+  dependency and binary/source compatibility budget under D-02A.
 - **Required tests/checks:** inventory is deterministic; every current imported type is classified;
   an unclassified new external import fails; prohibited package import fails; test-only imports do not
-  inflate production API; current estimate of roughly 145 types is replaced by an exact reproducible
-  count.
+  inflate production API; the 2026-07-23 audit's 142-type count (120 from bean-index) is replaced by
+  an exact reproducible count at the package base.
 - **Acceptance:** the package produces the exact input for PKG-07B and eventual D-02B review; PKG-16 can
   select artifacts/metadata without reading application source to infer public API; the proposed
   allowlist is smaller than “all public classes” or records an explicit reviewed reason when it cannot
@@ -652,9 +726,10 @@ parallelism.
   `config/architecture/module-layers.tsv`, including retirement of the PKG-08B temporary exception;
   one dependency-edge test.
 - **Instructions:** move only the accepted closure; replace the `bean-index/http/JsonParser` leak with
-  a Kalxas-local bounded adapter. A later owner-approved package may adopt `bean-commons/BoundedJson`
-  only after D-02B, but PKG-08B must not create that decision cycle. Make sentry-ingest depend only on
-  the narrow artifact;
+  a Kalxas-local bounded adapter. `bean-commons/BoundedJson` now has a retained node-app consumer, but
+  that does not make it an exported Kalxas API: adopt it here only if D-02B explicitly includes it and
+  PKG-16 publishes it; otherwise keep the Kalxas-local adapter. PKG-08B must not create that decision
+  cycle. Make sentry-ingest depend only on the narrow artifact;
   remove the whole bean-index edge and manual Helidon exclusion.
 - **Required tests:** new artifact checks and all PKG-08A vectors; sentry-ingest and bean-index checks;
   runtime dependency assertion excluding bean-index, Helidon, RocksDB, and index server; negative edge
@@ -694,7 +769,10 @@ parallelism.
   implementation.
 - **Current closure to account for:** `NativeCrypto`, replay batch verification and multi-era replay,
   `ChainStore`, `FromGenesisSync`, peer discovery, bean-index backfill/decoder/off-heap types, storage,
-  and the main's lifecycle/configuration.
+  and the main's lifecycle/configuration. Recompute the closure against the now-landed parallel
+  settled replay, turbo residue/span/store/checkpoint paths, persisted volatile-window resume,
+  ledger-checkpoint resume/verify, deep-reanchor recovery, and Mithril bootstrap/signer additions;
+  their presence does not imply they belong in the bridge.
 - **Allowed designs:** (a) publish a supported core `sync-runtime` closure and move the bridge with
   Kalxas; (b) retain core composition behind a narrow plugin or wire index seam; (c) explicitly retire
   the bridge. The owner chooses; the agent supplies evidence.
@@ -708,8 +786,9 @@ parallelism.
   files or a shared dependency.
 - **Acceptance:** the closure, option tradeoffs, lifecycle/rollback responsibilities, and tests are
   complete enough for the owner to accept D-04B. No production seam is claimed implemented here.
-- **Stop:** active changes in replay/MultiPeer/follow paths, any unclear rollback authority, native
-  resolution failure, or an owner choice outside the three accepted designs. Eta/#198 activity blocks
+- **Stop:** active changes in replay/resume/checkpoint/Mithril/MultiPeer/follow paths, any unclear
+  rollback authority, native resolution failure, or an owner choice outside the three accepted designs.
+  Eta/#198 activity blocks
   only if PKG-10A/10B actually touches a shared dependency or eta path.
 
 ### PKG-10B — implement the accepted from-genesis disposition
@@ -826,17 +905,21 @@ parallelism.
 
 - **Class:** LEAD/API owner with bounded Spark fixture/test work; deployment-readiness.
 - **Lane:** E.
-- **Depends on:** PKG-06B catalog and accepted public compatibility/versioning policy.
+- **Depends on:** PKG-06B catalog and accepted public compatibility/versioning policy; PKG-03B when
+  D-11 retains Cardano Bean's `/v1/chain` consumer.
 - **Write allowlist:** executable contracts/fixtures under `cloud/sentry-api-cf/contracts/**`; existing
   API Worker route/limit/error tests; production handlers only in a separately reviewed behavior commit.
 - **Instructions:** inventory every REST, chain-stream/SSE, and MCP route/tool; define request/response/
   event shapes, status/error taxonomy, pagination/cursors, bounds/rate behavior, content types, additive/
   breaking change rules and compatibility version; bind executable fixtures to current handler tests.
   Wallet `/matches` and `/handle` remain bean-index contracts under PKG-03/11, not API Worker routes.
+  `/v1/chain` is special: when D-11 retains its Cardano Bean consumer, preserve PKG-03B's hard
+  provider/consumer fixture and source-cut window while treating other route hardening as deployment
+  readiness.
 - **Required tests:** existing `mcp.test.ts`, `chain-stream.test.ts`,
   `worker-body-routes.test.ts`, route limit/error tests; valid/invalid executable contract fixtures;
   unknown fields/version; malformed/boundary sizes; stream reconnect/cursor behavior; deterministic
-  contract drift check.
+  contract drift check; PKG-03B `/v1/chain` provider fixtures and old/new cells when applicable.
 - **Acceptance:** R1.10's public edge is executable and DEP-01 can verify old/new behavior without live
   Cloudflare state; all routes/tools have owner and compatibility rule.
 - **Stop:** undocumented route exists, current handlers disagree, contract requires guessing, or test
@@ -868,12 +951,16 @@ parallelism.
 - **Lane:** F.
 - **Depends on:** green PKG-13A.
 - **Write allowlist:** wallet `BeanConnection`, `LocalStateQueryClient`, `WalletSubmitter`,
-  `BeanNodeSession`, directly affected wallet build file, and focused wallet tests.
+  `BeanNodeSession`, `NodeSession`, directly affected wallet build file, and focused wallet tests.
+  `ProtocolParamsParser`, `StakeInfoParser`, `PaymentTxBuilder`, `WalletCliMain`, and `FloodRunner`
+  remain read-only unless the coordinator first demonstrates that the facade migration cannot preserve
+  their current session contract without an exact expanded lease.
 - **Instructions:** adapt wallet UTxO/query/submission and CLI lifecycle to PKG-13A; keep wallet query/
   transaction domain mapping local; preserve wrappers temporarily only when they no longer duplicate
   socket/mux/handshake lifecycle.
 - **Required tests:** `BeanConnectionTest`; wallet CLI/session lifecycle and cleanup; UTxO query;
-  accepted/rejected submit; era wrapping; source assertion against duplicate raw setup.
+  protocol-parameter and stake-info queries; accepted/rejected submit; era wrapping; balance/rewards,
+  exact auto-fee, and flood session regressions; source assertion against duplicate raw setup.
 - **Acceptance:** wallet uses the shared facade with unchanged CLI/GUI semantics and no index/code move.
 - **Stop:** wallet behavior changes, key/security code enters scope, or facade lacks a needed raw seam.
 
@@ -899,6 +986,10 @@ parallelism.
   Leios paths are active.
 - **Lane:** B+H; serial after current Leios work settles.
 - **Depends on:** D-02A boundary policy.
+- **Current context:** Mempool recently gained lock-free snapshots, batched `pruneConfirmed`, N2N
+  snapshot serving, byte/count caps, and sustained-load fixes; its production file is now 2,297 lines.
+  These changes strengthen the neutral-reference goal but make the package explicitly unsafe until
+  that behavior is stable and included in characterization.
 - **Write allowlist:** `ledger-conway` Mempool reference return path/test; one approved neutral value
   type; node Leios adapter/notifier and focused tests; affected module build files; and retirement of
   the PKG-14 temporary exception in `config/architecture/module-layers.tsv`. The dependency removal and
@@ -912,7 +1003,7 @@ parallelism.
   into `LeiosProducerService` unless the accepted adapter actually changes that path.
 - **Acceptance:** the backwards project edge disappears without a wire or mempool behavior change.
 - **Stop:** no accepted neutral owner, public signature change escapes beyond known adapters, active
-  Leios changes overlap, or wire bytes change.
+  Mempool/adoption/load/Leios changes overlap, or wire bytes change.
 
 ### PKG-15 — remove sentry application-to-application dependencies
 
@@ -1069,14 +1160,16 @@ parallelism.
 
 - **Class:** SPARK for matrix mechanics with lead review.
 - **Lane:** G plus disposable trees; production source/build files are read-only.
-- **Depends on:** PKG-11, PKG-04 deterministic current-format fixtures, PKG-18 disposable tree, and
-  PKG-17B commands. PKG-12 mixed-version/retention behavior is deliberately not a source-cut dependency;
-  it gates DEP-02, DEP-03, and DEP-04.
+- **Depends on:** PKG-11, PKG-03B when D-11 retains `/v1/chain`, PKG-04 deterministic
+  current-format fixtures, PKG-18 disposable tree, and PKG-17B commands. PKG-12 mixed-version/
+  retention behavior is deliberately not a source-cut dependency; it gates DEP-02, DEP-03, and
+  DEP-04.
 - **Write allowlist:** disposable-tree CI files and one coordinator-supplied unique matrix report under
   `lode/reports/`. Any durable CI/workflow change is a later exact A-lane package after the simulation.
 - **Instructions:** run Cardano Bean candidate artifacts against the supported Kalxas current/previous
   window; run Kalxas against the supported Cardano Bean current/previous window; include wallet matches/
-  handle compatibility; include Java/TS fixtures; use the exact PKG-16B D-06 coordinates with isolated
+  handle compatibility; include retained Cardano Bean `/v1/chain` provider/consumer cells when D-11
+  requires them; include Java/TS fixtures; use the exact PKG-16B D-06 coordinates with isolated
   clean caches for every positive matrix cell; allow a disposable local repository only for intentional
   negative/unit fixtures; prove dependency-closure path selection runs downstream on core contract
   changes.
@@ -1098,8 +1191,9 @@ parallelism.
   exact closure-selection/tests under `scripts/`; one workflow policy/runbook under `lode/runbooks/`.
 - **Instructions:** convert the proven PKG-19 commands into durable workflows; make core boundary changes
   select the declared Kalxas window; make Kalxas select immutable Cardano Bean coordinates; include
-  Worker, JVM, wallet HTTP, and current-format fixture gates applicable to source ownership; use least
-  permissions and explicit artifact inputs; name the checks D-07 will protect after remote creation.
+  Worker, JVM, wallet HTTP, D-11 `/v1/chain` when retained, and current-format fixture gates applicable
+  to source ownership; use least permissions and explicit artifact inputs; name the checks D-07 will
+  protect after remote creation.
 - **Required tests:** workflow syntax; negative path selection; missing/mutable artifact failure;
   dependency-closure selection; local workflow-command reproduction; permissions/secret review; clean
   regenerated Kalxas tree contains the exact workflow files.
@@ -1185,7 +1279,7 @@ card to one agent.
 
 ### LEAN-01 — lean relay runtime and distribution, in serial stages
 
-- **Class/lane:** LEAD, B + A packaging lease; wait for relay/follow hot-lane freeze.
+- **Class/lane:** LEAD, B + A packaging lease; wait for relay/follow/fork/adoption hot-lane freeze.
 - **Stage 1:** read-only closure/ownership map and characterization. Include
   `FollowPolicy.networkFollow`, `FollowDial`, `FollowSession`, `N2nFollowEngine`, shared window,
   reanchor/rollback, producer block-push coexistence, Fly `NETWORK_FOLLOW`, current bundle dependencies
@@ -1237,11 +1331,14 @@ card to one agent.
 
 - **Class/lane:** separate LEAD packages, B; strictly serial with relay/follow/from-genesis work.
 - **FullNodeMain first:** extract bootstrap/storage, validation, diffusion, follow/governor, and
-  producer/Leios lifecycle assemblies behind current typed configuration. Preserve startup/shutdown,
-  option/env precedence, failure ownership, and metrics.
+  producer/Leios/Mithril/checkpoint lifecycle assemblies behind current typed configuration. Preserve
+  startup/shutdown, option/env precedence, failure ownership, and metrics. Recompute seams from the
+  current 4,044-line class rather than the historical 3,453-line snapshot.
 - **MultiPeerFollower later:** only after direct tests cover session cancellation, fork choice,
-  reconciliation, deep rollback/reanchor, watchdog and all-peers-stalled behavior. Extract session/
-  factory, governor/stall state, reconciliation, and adoption/reanchor in small commits.
+  reconciliation, deep rollback/reanchor, stale-own-fork recovery, delivery/adopt-stuck/partition
+  watchdogs, liveness shedding, and all-peers-stalled behavior. Extract session/factory,
+  governor/stall state, reconciliation, and adoption/reanchor in small commits from the current
+  4,706-line implementation.
 - **Acceptance:** composition roots become declarative; concurrency/fork behavior unchanged; relevant
   regressions and integration smokes pass after each commit.
 - **Stop:** active follow/watchdog/Leios RCA, flaky/missing characterization, changed thread/cancellation
@@ -1250,11 +1347,13 @@ card to one agent.
 ### LEAN-05 — supported tools distributions and execution contracts
 
 - **Class/lane:** LEAD/integrator; B or C depending on one side at a time, plus A packaging lease.
-- **Instructions:** inventory all 31 node and 15 index production mains as runtime root, supported
+- **Instructions:** inventory all 38 node and 15 index production mains as runtime root, supported
   operator tool, diagnostic/RCA, benchmark, or obsolete; assign a documented execution contract;
   create a small number of `node-tools`/`index-tools` source sets or distributions; include current
-  `EtaRefoldMain`, `VoteMissReport`, and `RelayFreshnessSpikeMain`; move microbenchmarks to the existing
-  JMH project; preserve public task/script aliases.
+  `EtaRefoldMain`, `VoteMissReport`, `RelayFreshnessSpikeMain`, `LedgerCheckpointRealDbSoak`,
+  `BlockCaptureMain`, `NetworkForkMain`, `SentryAdoptionMain`, and `N2NAdoptionMain`; classify the
+  D-11 passive sentry tools separately from retained active N2N tools; move microbenchmarks to the
+  existing JMH project; preserve public task/script aliases.
 - **Tests:** every supported tool help/local-fixture smoke; distribution contents/dependencies;
   production images exclude tool entrypoints; runbook commands stay valid.
 - **Stop:** overlapping relay/FullNode/Leios/from-genesis/profile work, operator tool would become
@@ -1276,9 +1375,10 @@ card to one agent.
 
 - **Class:** OWNER/LEAD decision first; only the accepted single-consumer implementation may become a
   bounded Spark package.
-- **bean-commons:** characterize and adopt bounded JSON/HTTP/atomic-file/artifact utilities at one trust
-  boundary per package. Never centralize unrelated helpers. If no owner schedules real consumers,
-  propose removal from the default graph instead of preserving an unused promise.
+- **bean-commons:** it is now load-bearing: `SentryChainClient` uses `BoundedJson` for untrusted
+  `/v1/chain` responses. Keep it a pure-JDK downward leaf, characterize that consumer, and adopt other
+  bounded JSON/HTTP/atomic-file/artifact utilities at one trust boundary per package. Never centralize
+  unrelated helpers. Its retained use does not automatically put it in the exported Kalxas core API.
 - **ledger-api:** either obtain real consumers for a supported era/ledger seam or move `BootstrapMode`
   to node configuration and remove the one-enum module. This is an owner/API decision, not a module-
   count exercise.
@@ -1294,9 +1394,10 @@ card to one agent.
   diagnostics, soak, and JMH are explicitly invoked and visible.
 - **Scripts:** consolidate substantive ClickHouse transport/evidence, Fly enumeration, and DEX loader
   engines behind regressions; do not make a generic shell helper library for trivial `usage`/`die`.
-- **Make/artifacts:** retain Make as a thin discoverable dispatcher; repair its NUL/text-integrity and
-  duplicate-lint issues; use content-addressed external storage plus hashes/manifests for future large
-  raw captures/generated presentations while retaining small authoritative fixtures in Git.
+- **Make/artifacts:** retain Make as a thin discoverable dispatcher; preserve the completed NUL removal
+  and expanded build/workflow text-integrity guard; remove only separately reproduced duplicate lint
+  work; use content-addressed external storage plus hashes/manifests for future large raw captures/
+  generated presentations while retaining small authoritative fixtures in Git.
 - **Stop:** cleanup mixes with source-cut critical paths, deletes authoritative evidence without
   reproducible provenance, or hides a previously visible long-running test.
 
@@ -1371,7 +1472,7 @@ Stop the affected package or stage immediately when any condition below holds:
 - baseline target fails unexpectedly; preserve and report the exact baseline instead of fixing outside
   scope;
 - master changed a leased path; rebase/retest only with coordinator approval, otherwise stop;
-- a required D-01A/D-01B, D-02A/D-02B, or D-03..D-10 decision is unresolved;
+- a required D-01A/D-01B, D-02A/D-02B, or D-03..D-11 decision is unresolved;
 - an exported artifact exposes types outside the accepted allowlist;
 - at or after PKG-16C/the source-cut gate, any moved/retained source-project edge survives in compile/
   runtime/test/processor/service/native/distribution closure; at any stage a sibling checkout, Gradle
@@ -1398,7 +1499,7 @@ With one coordinator plus three implementation slots:
 | 0A | IDLE — coordinator setup | IDLE — coordinator setup | IDLE — coordinator setup | create ledger and land currently decidable PKG-00/D rows; release G/H |
 | 0B | PKG-00B baseline | IDLE — G conflict | REVIEWER | starts only after 0A releases G |
 | 1A | PKG-01 dependency truth | PKG-03 wallet HTTP | PKG-04 sentry wire | requires D-10 and D-08; reproduce/merge |
-| 1B | PKG-01B generated inventory | PKG-02 Worker CI | REVIEWER | G/H and A/E disjoint; coordinator integrates CLAUDE/index |
+| 1B | PKG-01B generated inventory | PKG-02 Worker CI | PKG-03B `/v1/chain` characterization or IDLE | Only run all three when PKG-02 and PKG-03B have exact disjoint E paths; coordinator reviews/merges serially |
 | 1C | PKG-06 manifest | IDLE — A/H conflict | REVIEWER | requires D-01A; result remains provisional |
 | 1D | PKG-06B contract catalog | IDLE — G/H conflict | REVIEWER | deploy rows may name future producing packages |
 | 1E | PKG-02B component CI | IDLE — A/H conflict | REVIEWER | consumes PKG-06B; closure lanes become authoritative |
@@ -1437,7 +1538,7 @@ intentional safety state, not unused capacity to fill with overlapping work.
 Before recommending the owner authorize PKG-21, the coordinator must answer **yes** and link evidence
 for every item:
 
-- [ ] D-01A/B, D-02A/B, and D-03..D-10 are accepted with named owners and no relevant TBD.
+- [ ] D-01A/B, D-02A/B, and D-03..D-11 are accepted with named owners and no relevant TBD.
 - [ ] Every current Gradle project (29 at the review baseline plus any approved new module) and every
       direct/resolved compile/runtime/test/processor/service/native/distribution project edge is
       discovered and classified.
@@ -1455,6 +1556,9 @@ for every item:
 - [ ] Standalone consumers compile, package, resolve native/runtime dependencies, and launch on every
       supported platform without source substitution.
 - [ ] Wallet matches/handle mixed-version matrix is green.
+- [ ] D-11 is resolved; when the passive client remains in Cardano Bean, `/v1/chain` provider/
+      consumer fixtures and the declared mixed-version matrix are green, including fail-soft
+      absent-window and malformed/oversized response behavior.
 - [ ] PKG-04 JVM-only event/batch/spool fixtures and actually shared Java/TypeScript
       Claim/Bloom/BodyKeys/body-identity fixtures are deterministic and green. PKG-12 mixed-version/
       retention evidence is tracked separately as mandatory before DEP-02/03/04.

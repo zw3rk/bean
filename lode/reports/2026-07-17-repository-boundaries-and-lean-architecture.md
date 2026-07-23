@@ -6,9 +6,15 @@ date: 2026-07-17
 
 # Repository boundaries and lean architecture
 
+> **Current-state refresh (2026-07-23):** the topology verdict remains valid, but measurements,
+> hot-lane state, `bean-commons`, wallet/tooling, and the retained `/v1/chain` runtime contract have
+> changed. Read
+> [the 2026-07-23 refresh](2026-07-23-repository-boundaries-current-state-refresh.md) and the updated
+> [execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md) before issuing work.
+
 **Review basis:** the full review began at local master c2c1b1ce2d024e026e8a33db5b5b84955aa1c376,
 was first reconciled through 27453aa06d557356c23259c5d205e54ca6e27a6d, and was updated on
-2026-07-18 through current local master 5125dc37b1b1904009671eeb511501b117078354. The 37-commit
+2026-07-18 through then-current local master 5125dc37b1b1904009671eeb511501b117078354. The 37-commit
 27453aa06..5125dc37b delta changes 54 files (+7,188/-210), but changes no proposed Kalxas path,
 Gradle project edge, root Gradle/settings file, dependency-direction checker, or main CI workflow.
 It adds the unified headless wallet CLI, deployed relay network-follow, reorg-correct epoch-nonce
@@ -33,7 +39,7 @@ The execution-grade, multi-agent implementation sequence for this report is
    producer and relay swarm remain Cardano Bean.
 
    **It is not safe to perform a direct directory move today.** Cardano Bean publishes no supported
-   core artifacts, all modules share version 0.0.1-SNAPSHOT, the candidate surface imports roughly 145
+   core artifacts, all modules share version 0.0.1-SNAPSHOT, the refreshed candidate surface imports 142
    distinct core classes, several application modules are used as libraries, and
    Java/TypeScript/SQL/HTTP compatibility depends on monorepo colocation. First make
    the cross-repository core/wallet contracts real. Then make one history-preserving source-ownership
@@ -89,7 +95,7 @@ co-change alone.
 
 ### 2.1 Current scale and drift
 
-| Measure | Current master |
+| Measure | 2026-07-18 reviewed master |
 |---|---:|
 | Gradle subprojects | 29 |
 | Main Java files / lines | 1,159 / 249,473 |
@@ -110,8 +116,9 @@ The architecture controls have fallen behind the tree:
 
 - settings.gradle.kts:5-64 includes 29 projects.
 - CLAUDE.md:419-428 claims its 14-module list matches settings.
-- scripts/check-dependency-direction.sh:14-25 ranks only 18 projects. It omits bean-commons,
-  from-genesis-indexer, and all nine sentry modules, then iterates only over that incomplete table and
+- scripts/check-dependency-direction.sh now ranks only 19 projects. It gained load-bearing
+  bean-commons, but still omits from-genesis-indexer and all nine sentry modules, then iterates only
+  over that incomplete table and
   prints that all runtime edges are valid (lines 27-58). The most extraction-relevant edges are thus
   currently outside the architecture gate.
 - CI runs the whole Gradle governance and test suite on Ubuntu and macOS for every change
@@ -212,6 +219,7 @@ ledger/index correctness. A repository split must replace monorepo atomicity wit
 | Cardano Bean | aligned core BOM and supported Java artifacts | Kalxas JVM modules |
 | Cardano Bean | N2N/N2C and ledger-wire compatibility suites | Kalxas sentry/index builds |
 | Kalxas bean-index | GET /matches/{address} and GET /handle/{name} compatibility | Cardano Bean wallet |
+| Kalxas public API | GET /v1/chain provider/consumer contract when retained under D-11 | Cardano Bean passive fork/adoption tools |
 | Sentry JVM shared contracts | generated Claim/Bloom/BodyKeys/body-identity goldens | TypeScript coordinator/API Workers |
 | Kalxas writers | versioned ClickHouse migrations and writer contract | API Worker/readers |
 | Kalxas public edge | executable HTTP/API schema | clients and downstream integrations |
@@ -250,9 +258,9 @@ The root build assigns every project group com.zw3rk.bean and version 0.0.1-SNAP
 policy, or binary/source compatibility check exists.
 
 bean-index directly depends on eight core modules plus RocksDB and Helidon
-(bean-index/build.gradle.kts:11-38). Across the proposed Kalxas JVM surface there are roughly 145
+(bean-index/build.gradle.kts:11-38). Across the proposed Kalxas JVM surface there are currently 142
 distinct imported core classes; bean-index alone imports about 120, while the union includes about 69
-ledger, 56 network, and 13 storage types. sentry-protocol needs the N2N stack; sentry-validator
+ledger, 56 network, and 10 storage types. sentry-protocol needs the N2N stack; sentry-validator
 deliberately needs ledger and storage. This is not yet a deliberately small API. A separate repository
 cannot be reproducible until it can consume immutable, pinned, provenance-bearing artifacts.
 
@@ -375,11 +383,12 @@ The following stay in Cardano Bean:
 - testkit, tx-fuzzer, general protocol/ledger benchmarks, and authoritative conformance fixtures;
 - cloud/relay-fly and node deployment sources.
 
-bean-commons and ledger-api remain in Cardano Bean during preparation. Neither placeholder moves to
-Kalxas merely because it is small, and neither may be exported or consumed across the new repository
-boundary unless it first becomes load-bearing and supported. They do not block the source cut while
-they remain retained and unexported; independently, each should gain real consumers or leave the
-default graph.
+bean-commons and ledger-api remain in Cardano Bean during preparation. bean-commons is now
+load-bearing through node-app's bounded `/v1/chain` parser; ledger-api remains an unconsumed
+placeholder. Neither moves to Kalxas merely because it is small, and neither may be exported or
+consumed across the new repository boundary unless the supported-core decision accepts it. They do
+not block the source cut while retained and unexported; ledger-api should gain real consumers or leave
+the default graph.
 
 R0.1 must turn this candidate list into a machine-checked manifest. Broad labels such as “relevant
 scripts” are not sufficient: enumerate config/sentry*.properties.example, release workflows, deploy and
@@ -559,18 +568,18 @@ share a narrow DEX event/domain contract rather than a server module.
 
 ### 6.3 P1: decompose orchestration and state mixtures
 
-The file-size rule in CLAUDE.md:421 says files should stay below roughly 1,000 lines; current master has
-24 production files above that threshold. The important targets are not every large file, but classes
+The file-size rule in CLAUDE.md says files should stay below roughly 1,000 lines; the 2026-07-23
+refresh has 25 production files above that threshold. The important targets are not every large file, but classes
 that combine orchestration, lifecycle, state transitions, persistence, queries, and telemetry:
 
 | File | Lines | Recommended seam |
 |---|---:|---|
 | BeanIndexMain | 3,538 | Typed config; IndexRuntime; projection, server and operational-job assemblies |
-| FullNodeMain | 3,453 | Bootstrap/storage, validation, diffusion, follow/governor, producer/Leios lifecycle assemblies; a small declarative main |
-| MultiPeerFollower | 3,442 | Peer session/factory, governor/stall state, reconciliation, candidate adoption/reanchor; characterize concurrency first |
+| FullNodeMain | 4,044 | Bootstrap/storage, validation, diffusion, follow/governor, producer/Leios/Mithril/checkpoint lifecycle assemblies; a small declarative main |
+| MultiPeerFollower | 4,706 | Peer session/factory, governor/stall state, reconciliation, candidate adoption/reanchor; characterize concurrency first |
 | RocksDbIndex | 2,367 | Schema/metadata, read DAO, write/undo journal, analytics/cache, checkpoint/lifecycle |
 | LedgerState | 1,966 | Bootstrap/seeding, live state/undo, epoch/reward/governance transitions, snapshot/checkpoint codec |
-| Mempool | 1,899 | Admission, capacity/eviction, overlay/revalidation, drain/rollback journal, snapshot/wait facade |
+| Mempool | 2,297 | Admission, capacity/eviction, overlay/revalidation, drain/rollback journal, snapshot/wait facade |
 
 MultiPeerConfig is already a good completed first step; do not repeat the retired setter TODO. The next
 MultiPeerFollower change should be protected by direct tests for session cancellation, fork choice,
@@ -582,7 +591,7 @@ seams are clearer.
 
 ### 6.4 P1: remove production/tooling and test-contract sprawl
 
-node-app contains 31 production main classes and bean-index 15. Excluding the actual application roots,
+node-app contains 38 production main classes and bean-index 15. Excluding the actual application roots,
 many are probes, replays, soaks, audits, repair jobs, exports, and benchmarks. Put them in a small number
 of tools source sets/distributions and move microbenchmarks to JMH. Operators should still get supported
 tools, but production images and application APIs should not carry every diagnostic.
@@ -598,12 +607,11 @@ should be deterministic; live and long-running gates should be explicit and visi
 
 ### 6.5 P1/P2: complete or remove placeholder seams
 
-bean-commons is a well-scoped phase-one security library (BoundedHttp, BoundedJson, AtomicFiles,
-VerifiedArtifact), but it has no production consumers. The handoff explicitly says consumers are not yet
-retrofitted (2026-07-16-remediation-landing.md:47-49,88-92). Adopt it one trust boundary at a time behind
-characterization tests, starting with the JsonParser/AtomicFiles edges that currently cause duplication
-or broad dependencies. Keep strict admission criteria so commons does not become a junk drawer. If the
-retrofit is not going to happen, remove it from the default graph until there is a consumer.
+As of the 2026-07-23 refresh, bean-commons is a well-scoped, load-bearing phase-one security library:
+`SentryChainClient` uses `BoundedJson` for the retained `/v1/chain` HTTP boundary. Adopt its remaining
+BoundedHttp/AtomicFiles/VerifiedArtifact utilities one trust boundary at a time behind characterization
+tests. Keep strict admission criteria so commons does not become a junk drawer, and do not export it to
+Kalxas merely because retained node-app consumes it.
 
 ledger-api contains one production enum, BootstrapMode, and has no production consumer. It is also a
 node bootstrap choice rather than a meaningful ledger API. Either turn it into a load-bearing, supported
@@ -613,8 +621,9 @@ not publish an empty architectural promise as the cross-repository API.
 ### 6.6 P2: lean build, scripts, CI, and artifacts
 
 - Replace the current relay copy of node-app with a dependency- and size-gated relay distribution.
-- Make the Makefile a thin discoverable dispatcher after reducing targets and extracting tools. Fix its
-  literal NUL byte and duplicate lint invocations; extend the text-integrity gate beyond Java files.
+- Make the Makefile a thin discoverable dispatcher after reducing targets and extracting tools. The
+  literal NUL byte is fixed and the text-integrity gate now covers build/workflow text; preserve that
+  guard and remove only separately reproduced duplicate lint invocations.
 - Consolidate substantive repeated shell engines, especially ClickHouse transport/evidence handling,
   Fly machine enumeration, and the Sundae/WingRiders backfill loaders. Do not create a generic shell
   helper library merely to deduplicate usage/die functions.
@@ -683,7 +692,7 @@ not make source ownership wait for an indefinite internal rewrite.
 | L5 | Harden QueryIndex backend capabilities | Every real backend passes a complete contract; empty defaults are removed or capability interfaces make future unsupported operations explicit |
 | L6 | Separate tools from production applications | Node/index probes, repairs, audits, soaks and profiles are in supported tools distributions/source sets, not default runtime APIs |
 | L7 | Make test execution contracts explicit | Unit tests never silently depend on operator state; integration, diagnostic, soak and JMH lanes are separately invocable and visible |
-| L8 | Complete or retire bean-commons | Each hardened utility has characterized production adopters, or the unused module leaves the default graph |
+| L8 | Keep bean-commons narrow and complete bounded adoption | The `/v1/chain` `BoundedJson` consumer is characterized; each additional hardened utility has a named trust-boundary adopter; no generic helper dumping ground or automatic exported-API status |
 | L9 | Complete or remove ledger-api | It either becomes a real consumed era/ledger API or the one enum returns to node config and the module disappears |
 | L10 | Reduce build/script duplication | NUL/duplicate gates are fixed; substantive ClickHouse/Fly/DEX engines are shared behind regressions; Make remains a thin dispatcher |
 | L11 | Adopt forward evidence retention | New large captures/generated presentations use content-addressed external artifacts with hashes/manifests; authoritative small fixtures remain in Git |
