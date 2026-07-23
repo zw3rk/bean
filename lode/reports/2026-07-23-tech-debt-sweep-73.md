@@ -1,30 +1,32 @@
 ---
 type: Report
-title: "Rule 7 tech-debt sweep 73 - evidence and blocked baseline"
+title: "Rule 7 tech-debt sweep 73 - evidence and recorded baseline"
 date: 2026-07-23
 ---
 
-# Rule 7 tech-debt sweep 73 - evidence and blocked baseline
+# Rule 7 tech-debt sweep 73 - evidence and recorded baseline
 
 ## Verdict
 
-The audit is complete, but resetting `.tech-debt-baseline` is **not justified**.
-The baseline remains `3320`. Two unresolved governance gates would make a reset
-dishonest:
+The closing audit is complete, and resetting `.tech-debt-baseline` from `3320`
+to the final audited-parent count `4348` is justified. The two original governance
+blockers and the stale tests exposed when the first blocker was removed are
+closed:
 
-1. `nix develop --accept-flake-config -c make lint` stops at
-   `nixpkgs-fmt --check flake.nix`. The failure predates this sweep: the byte-identical
-   `flake.nix` at frozen parent `8ef0b4db79f8f826f53135971aee86961cd178ff`
-   also reports `1 / 1 would have been reformatted`.
-2. Commit `bad3db639b377065c3a58a5eb7688626ad50b145`
-   (`bean-index: fix AnchorRetryJob failed-set query (HAVING, not outer WHERE on argMax)`)
-   fixed a production ClickHouse 24.3 failure without a regression assertion that
-   distinguishes the rejected outer-`WHERE` form from the accepted `HAVING` form.
-   `ClickHouseFailedAnchorSourceTest` only checks that `argMax` and the two verdict
-   strings occur, so it passes both SQL shapes.
+1. SWEEP73-F1 commit `e83bca907000448984fae83cd6b95d42b67b1050`
+   formatted `flake.nix` with the pinned formatter. The closing `make lint`
+   reports `0 / 1 would have been reformatted`.
+2. SWEEP73-F2 commit `5e868dc19bab39f75a0bef4fac408ce4187816da`
+   adds a discriminating regression for production fix `bad3db639`: the old
+   outer-`WHERE` shape fails, while the current grouped `HAVING` shape passes.
+3. SWEEP73-F3 commit `4f42f0f1e85d299b9235cae50e9d6e992ed119a5`
+   aligns the Darwin launcher and relay-topology tests and their operator
+   documentation with the intentionally changed production defaults/topology.
+   The complete closing `make lint` is green.
 
-This sweep changes documentation only. It does not modify product, build, source,
-test, configuration, generated indices, or the baseline.
+The original SWEEP-73 audit package changed documentation only. Its focused
+closure follow-ups changed pinned formatting, tests, and operator documentation,
+but no production Java or runtime behavior.
 
 ## Frozen scope
 
@@ -42,6 +44,23 @@ test, configuration, generated indices, or the baseline.
 
 No remote, deploy, live node, live service, or network performance action was
 performed.
+
+## Closing scope
+
+- Branch: `maintenance/sweep73-close-4f42f0f1e`
+- Immutable audited parent: `4f42f0f1e85d299b9235cae50e9d6e992ed119a5`
+- Final integration parent after the coordinator-only ledger update:
+  `4666e31a119687153cec8e7c5d40310094736ccd`
+- Final audited-parent reachable count: `4348`
+- Previous baseline file: `3320`
+- Pre-reset `bash scripts/tech-debt-check.sh 50` at the final parent: exit `2`,
+  **DUE 1028/50**
+- New baseline value: `4348`
+- Expected closure-commit count: `4349`
+- Expected post-commit result: **1/50**
+
+The closing audit used only repository-local/offline inputs. It performed no
+remote, deploy, live-node, live-service, or live-performance action.
 
 ## Marker triage
 
@@ -183,11 +202,19 @@ bash scripts/test/cnt-dex-gate-preflight-test.sh
 bash scripts/test/cnt-label-audit-test.sh
 ```
 
-All exited `0`. `check-test-pairing.sh` itself exits `0` but emits `997`
+All exited `0`. At the frozen audit SHA, `check-test-pairing.sh` emitted `997`
 advisory “no test found” lines because it requires a matching production-class
 basename; behavior/regression tests with different names do not satisfy it.
-That count is neither proof of 997 missing tests nor a meaningful green coverage
-gate.
+
+At the immutable closing parent, the complete `make lint` passed shellcheck,
+the pinned flake formatter, and every offline recipe test. Its pairing-checker
+terminal count was `1080`; the coordinator had observed `1020`, and an immediate
+isolated rerun in the same closing worktree observed `918`. This variability is
+itself a defect in the basename heuristic: under `set -o pipefail`, its
+`git ls-files | grep -q` pipeline can treat `git` receiving `SIGPIPE` after an
+early match as a missing test. The checker remains deliberately warn-only.
+None of these counts proves that many missing tests, and none is a meaningful
+green coverage gate.
 
 ## Bug-fix pairing review since baseline
 
@@ -216,9 +243,13 @@ Manual review of those six:
 - `f4059500e` is part of the drain/rollback defect series with the RED
   `armed-mempool-stays-armed` and rollback tests already landed in the adjacent
   commits.
-- `bad3db639` has **no discriminating regression**. The existing source test
-  asserts only broad SQL tokens and would not fail on the invalid query shape.
-  This is the unresolved rule-9 blocker.
+- At the frozen audit SHA, `bad3db639` had **no discriminating regression**:
+  the existing source test asserted only broad SQL tokens and would not fail on
+  the invalid query shape. SWEEP73-F2 closes that rule-9 blocker. Applying its
+  new SQL-shape guard to `bad3db639^` fails exactly the regression method; the
+  current test passes while requiring the network filter, grouping, aggregate
+  `HAVING`, and `JSONEachRow` suffix and forbidding the rejected outer
+  `WHERE hash_verified` shape.
 
 This is evidence about explicit bug-labelled production commits, not a claim that
 subject heuristics prove every semantic change is correctly categorized.
@@ -249,9 +280,11 @@ superseded sub-decisions; ADR-0024 describes an implementation evolution; the
 remaining occurrence is the ADR template. No stale ADR status requiring an
 in-lease edit was found.
 
-After adding this report, `lode-check.sh` must remain green. An
-`lode-index.sh --check` failure naming only this new unindexed report is expected:
-the coordinator owns generated shared indices for this leased package.
+The report is now indexed. At the closing parent, `make docs-check` passed:
+links and anchors resolve, ADRs are numbered, OKF frontmatter conforms, and the
+README plus `70` per-directory indices are fresh. The retitled report regenerates
+only the leased global README entry and `lode/reports/index.md` entry before the
+post-edit documentation gate.
 
 ## Offline performance and footprint evidence
 
@@ -268,6 +301,9 @@ All passed. These prove deterministic comparator rejection/acceptance behavior
 and benchmark/JFR analysis harness correctness. They do **not** measure the
 current code's throughput, RSS, heap, or allocation footprint.
 
+The closing audit reran all three commands at immutable parent `4f42f0f1e`;
+all remained green.
+
 The repository has committed 2026-06-14 replay metric JSON files but does not
 carry their `preview-baseline` corpus or the matching snapshot. `make
 bench-replay` requires explicit `CORPUS=` and `SNAPSHOT_DIR=`; `scripts/rss-sample.sh`
@@ -282,41 +318,48 @@ claim.
 
 ## Follow-up packages
 
-1. **SWEEP73-F1 - restore lint.** Lease `flake.nix` only; run the pinned
-   `nixpkgs-fmt`, prove the semantic diff is formatting-only, then run `make
-   lint`, relevant Nix evaluations/builds, and `git diff --check`.
-2. **SWEEP73-F2 - pin ClickHouse failed-anchor SQL.** Tests-first lease for
-   `bean-index/.../anchor/ClickHouseFailedAnchorSourceTest.java`; add a regression
-   that rejects an outer `WHERE` over the `argMax` alias and requires aggregate
-   filtering in `HAVING`, then run focused and `:bean-index:check` gates. Do not
-   re-query a live ClickHouse service for this unit predicate.
-3. **SWEEP73-F3 - make test-pairing truthful.** Redesign
+1. **SWEEP73-F1 - restore pinned flake formatting: complete.** Commit
+   `e83bca907` is formatting-only; the pinned formatter and no-build flake
+   evaluation passed, and the closing lint reports no formatting drift.
+2. **SWEEP73-F2 - pin ClickHouse failed-anchor SQL: complete.** Commit
+   `5e868dc19` carries the historical-red/current-green SQL-shape regression.
+   No live ClickHouse query was needed for this unit predicate.
+3. **SWEEP73-F3 - align launcher/topology tests and documentation: complete.**
+   Commit `4f42f0f1e` updates the stale Preview ranking and removed Leios
+   relay-health/legacy-entrypoint assertions that full lint exposed after F1.
+4. **SWEEP73-F4 - make test-pairing truthful.** Redesign
    `scripts/check-test-pairing.sh` around touched production paths or an explicit
-   source-to-test/waiver manifest. Preserve advisory mode until its 997 current
-   warnings are classified; do not call the present basename heuristic a
-   coverage gate.
-4. **SWEEP73-F4 - owner-aligned large-class extraction.** After the split
+   source-to-test/waiver manifest. Preserve advisory mode until its current
+   nondeterministic warnings are classified; do not call the present basename
+   heuristic a coverage gate.
+5. **SWEEP73-F5 - owner-aligned large-class extraction.** After the split
    characterization gates, separately lease: zw3rk node/follow/forge composition;
    zw3rk mempool affected-set/scalability work; Kalxas index composition/RocksDB;
    and focused `ChainDb`/`ForgeLoop` extractions. Preserve behavior with
    characterization tests; do not combine these into one refactor.
-5. **SWEEP73-F5 - reproducible offline footprint gate.** Choose and license a
+6. **SWEEP73-F6 - reproducible offline footprint gate.** Choose and license a
    small committed/safely fetched immutable corpus plus matching snapshot/UTxO
    fixture, pin host-class metadata, and add an explicit candidate replay command
    that produces like-for-like JSON for `bench-compare`. Until then the ritual
    must report NOT MEASURED.
-6. **SWEEP73-F6 - close stale performance OPEN.** Update
+7. **SWEEP73-F7 - close stale performance OPEN.** Update
    `chain-sync-and-block-adoption.md` with the measured mempool scalability
    result and link the profiling report/fix plan.
-7. **SWEEP73-F7 - BeanIndex demo-wire runtime assembly.** Resolve
+8. **SWEEP73-F8 - BeanIndex demo-wire runtime assembly.** Resolve
    `TODO(#164)` in an owner-scoped Kalxas/Leios package after the repository split
    seam is accepted.
 
 ## Baseline decision and next safe move
 
-Do not change `.tech-debt-baseline`. Land this evidence report and the proven
-runbook corrections, then execute SWEEP73-F1 and SWEEP73-F2 under separate exact
-leases. Re-run the full ritual from their combined clean tip. Only then, if
-`make lint`, dependency direction, docs content, regression pairing, and the
-chosen honest performance-evidence disposition are all accepted, record the
-new commit count in `.tech-debt-baseline`.
+All blocking closure gates are accepted at immutable audit parent `4f42f0f1e`:
+`make lint`, dependency direction, documentation, the offline comparison and
+benchmark harnesses, and the required bug-regression pairing are green. The
+performance disposition remains honestly **NOT MEASURED** because the repository
+still lacks a matching committed replay corpus/snapshot pair.
+
+The final rebase added only the coordinator ledger commit `4666e31a1`; the
+post-rebase governance rerun covers that documentation change. Record `4348`,
+the reachable count of the final parent, in `.tech-debt-baseline`. The single
+bookkeeping commit is then reachable commit `4349`, so `tech-debt-check` must
+report **1/50** after commit. SWEEP73-F4 through F8 remain explicit follow-ups,
+not blockers on closing this completed sweep.

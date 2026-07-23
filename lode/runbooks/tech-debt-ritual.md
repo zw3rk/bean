@@ -114,12 +114,25 @@ harness-only tests into an RSS/heap or throughput claim. `scripts/rss-sample.sh`
 samples an already-running JVM and is therefore an operator/runtime measurement,
 not an offline fallback.
 
-Record the new baseline, then return the clean branch to the coordinator for
-rebase, verification, fast-forward integration, and worktree/branch cleanup:
+The baseline is the reachable commit count of the clean, fully audited parent,
+not the count of the bookkeeping commit itself. Record that count, create one
+bookkeeping commit, and verify that the bookkeeping commit is the first commit
+after the baseline:
 
 ```sh
-git rev-list --count HEAD > .tech-debt-baseline
-git commit -am "chore: record tech-debt baseline at $(git rev-list --count HEAD) (sweep #$n)"
+audited_count=$(git rev-list --count HEAD)
+printf '%s\n' "$audited_count" > .tech-debt-baseline
+git commit -am "chore: record tech-debt baseline at $audited_count (sweep #$n)"
+test "$(git rev-list --count HEAD)" -eq "$((audited_count + 1))"
+bash scripts/tech-debt-check.sh 50
 ```
+
+The expected post-commit output is `1/50`: the audit parent is the baseline,
+and its bookkeeping commit is the first subsequent commit. Because the baseline
+stores a reachable-history count rather than a SHA, a rebase can invalidate it.
+After any final rebase, set it to `git rev-list --count HEAD^`, amend the
+bookkeeping commit, and rerun the `1/50` check before fast-forward integration.
+Then return the clean branch to the coordinator for verification, integration,
+and worktree/branch cleanup.
 
 Keep the sweep focused and time-boxed; large refactors get their own ADR.

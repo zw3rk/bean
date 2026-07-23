@@ -131,6 +131,6 @@ title: "reports/ index"
 - [DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`](2026-07-18-upstream-leios-closure-error-kill.md)
 - [Repository-boundary split plan — current-state refresh](2026-07-23-repository-boundaries-current-state-refresh.md)
 - [Repository-boundary reproducible baseline at `3a522d9ac`](2026-07-23-repository-boundary-baseline-3a522d9ac.md)
-- [Rule 7 tech-debt sweep 73 - evidence and blocked baseline](2026-07-23-tech-debt-sweep-73.md)
+- [Rule 7 tech-debt sweep 73 - evidence and recorded baseline](2026-07-23-tech-debt-sweep-73.md)
 - [Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas](2026-07-23-three-owner-repository-boundary.md)
 - [Three-owner repository split — scoped boundary and execution dossier](2026-07-23-three-owner-split-scope-and-execution.md)
