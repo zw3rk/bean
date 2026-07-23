@@ -36,9 +36,11 @@ These scripts are the **single source of truth** for how they launch and stay up
 |---|---|---|---|---|---|
 | preview | `c3c35289e` | `~/bean` → `~/bean/db/preview` | `keys/` | listen 3001, relay :4001 | `JAVA_TOOL_OPTIONS=-Dcardano.bean.peer.leadership.off=true` (#158) |
 | preprod | `c3c35289e` | `/Users/angerman` → `/Users/angerman/db/preprod` | `keys-preprod/` | listen 3002, relay :4002 | — |
-| leios | `47979af07` (leios-m8) | `~/bean/leios` → `~/bean/leios/db/leios` | `keys-leios/` | listen 3003, relay :4003, relay-health :3003 | `BEAN_LEIOS_RELAY_HEALTH_TIMEOUT_SECONDS` |
+| leios | `47979af07` (leios-m8) | `~/bean/leios` → `~/bean/leios/db/leios` | `keys-leios/` | listen 3003, relay :4003 | — |
 
 Bundles legitimately differ (leios needs leios-m8 for Dijkstra). leios has 2 fully-staked pools.
+Leios still dials the relay upstream on `:4003`; the former producer-side relay-health gate is
+intentionally absent because the known relay-carry limitation made it a daily restart trigger.
 
 ## Deploy
 ```bash

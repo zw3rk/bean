@@ -59,9 +59,11 @@ services — **all in the one `relays` process group** (#101):
 
 > All three networks run in the ONE `relays` process group's JVM (#101). Each producer dials its
 > upstream-listen port (`:4001`/`:4002`/`:4003`); peers pull from the matching fan-out (`:3001`/`:3002`/
-> `:3003`). The producer launch path also passes `--relay-health <public-ip>:<fan-out>`, so forging stays
-> gated until the public fan-out proves it carries the producer tip. Same anycast IP + ports as before,
-> so **neither the darwin-2 producers nor external peers need any config change** for the unification.
+> `:3003`). The former Leios producer-side `--relay-health` gate was deliberately removed: the known
+> relay-carry limitation made the gate unable to pass and turned it into a daily restart trigger.
+> Upstream dial-out remains — the Leios producer still dials `:4003` for egress diffusion. Same anycast
+> IP + ports as before, so **neither the darwin-2 producers nor external peers need any config change**
+> for the unification.
 
 > Canonical, cross-app port map (relay + sentry, incl. mainnet 3000) lives in the repo `CLAUDE.md`
 > ("Deployment topology & fly port map"). mainnet is sentry-only on 3000; there is no mainnet relay yet.
