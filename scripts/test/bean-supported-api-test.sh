@@ -121,10 +121,13 @@ done
 MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tresolver\tpredicate\tdeadline'
 PKG07R1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md\t-\tsplit-coordinator\t-\t-\t-'
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
     printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf '%s\n' "$PKG07R1_MANIFEST_ROW"
+    printf '%s\n' "$PKG07BR1_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -134,8 +137,7 @@ PKG07BR1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/repor
   printf '%s\n' "$MANIFEST_HEADER"
   {
     tail -n +2 "$TMP/universal-base.paths"
-    printf '%s\n' "$PKG07R1_MANIFEST_ROW"
-    printf '%s\n' "$PKG07BR1_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R2_MANIFEST_ROW"
   } | LC_ALL=C sort
 } >"$TMP/universal-current.paths"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
@@ -153,38 +155,10 @@ if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-base.paths" \
   "$CHECKER" 2>&1); then
-  fail "missing both universal-manifest additions passed"
-fi
-assert_contains "missing both universal-manifest additions" "$output" \
-  "delta is not the exact two generated/shared rows"
-
-sed '/pkg-07b-api-remediation-fanout-2b7b5ca21[.]md/d' \
-  "$TMP/universal-current.paths" >"$TMP/universal-missing.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-missing.paths" \
-  "$CHECKER" 2>&1); then
   fail "missing universal-manifest addition passed"
 fi
 assert_contains "missing universal-manifest addition" "$output" \
-  "delta is not the exact two generated/shared rows"
-
-sed '/pkg-07r1-supported-zw3rk-api-census-b753d2761[.]md/d' \
-  "$TMP/universal-current.paths" >"$TMP/universal-missing-r1.paths"
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-missing-r1.paths" \
-  "$CHECKER" 2>&1); then
-  fail "missing R1 universal-manifest addition passed"
-fi
-assert_contains "missing R1 universal-manifest addition" "$output" \
-  "delta is not the exact two generated/shared rows"
+  "delta is not the exact one generated/shared row"
 
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -203,11 +177,11 @@ if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   fail "unexpected universal-manifest delta passed"
 fi
 assert_contains "unexpected universal-manifest delta" "$output" \
-  "delta is not the exact two generated/shared rows"
+  "delta is not the exact one generated/shared row"
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated.paths"
 perl -0pi -e \
-  's/pkg-07b-api-remediation-fanout-2b7b5ca21[.]md/pkg-07b-api-remediation-fanout-WRONG.md/' \
+  's/pkg-07r2-supported-zw3rk-api-census-381d1907e[.]md/pkg-07r2-supported-zw3rk-api-census-WRONG.md/' \
   "$TMP/universal-mutated.paths"
 if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -219,7 +193,55 @@ if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   fail "mutated universal-manifest addition passed"
 fi
 assert_contains "mutated universal-manifest addition" "$output" \
-  "delta is not the exact two generated/shared rows"
+  "delta is not the exact one generated/shared row"
+
+{
+  printf '%s\n' "$MANIFEST_HEADER"
+  {
+    tail -n +2 "$TMP/universal-current.paths"
+    printf '%s\n' "$PKG07R2_MANIFEST_ROW"
+  } | LC_ALL=C sort
+} >"$TMP/universal-duplicate.paths"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-duplicate.paths" \
+  "$CHECKER" 2>&1); then
+  fail "duplicate universal-manifest addition passed"
+fi
+assert_contains "duplicate universal-manifest addition" "$output" \
+  "delta is not the exact one generated/shared row"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-historical.paths"
+perl -0pi -e \
+  's/pkg-07r1-supported-zw3rk-api-census-b753d2761[.]md/pkg-07r1-supported-zw3rk-api-census-WRONG.md/' \
+  "$TMP/universal-mutated-historical.paths"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-mutated-historical.paths" \
+  "$CHECKER" 2>&1); then
+  fail "mutated historical universal-manifest row passed"
+fi
+assert_contains "mutated historical universal-manifest row" "$output" \
+  "delta is not the exact one generated/shared row"
+
+perl -0pe 'chomp if eof' "$TMP/universal-current.paths" >"$TMP/universal-missing-lf.paths"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-missing-lf.paths" \
+  "$CHECKER" 2>&1); then
+  fail "universal manifest without final LF passed"
+fi
+assert_contains "universal manifest without final LF" "$output" \
+  "delta is not the exact one generated/shared row"
 
 if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -429,6 +451,33 @@ add_proposed_type "$TMP/leios-unfrozen-deny" API-0003 kalxas analytics \
 expect_failure "unfrozen Leios policy" \
   "unfrozen Leios wire/client type must remain adapter-needed" \
   "$TMP/leios-unfrozen-deny/api.tsv" "$TMP/leios-unfrozen-deny/observations.tsv"
+
+write_fixture "$TMP/provider-signature"
+printf 'CLOSURE-API-ED25519\tclosure\t%s\tzw3rk\tcrypto\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tapi-provider-signature\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class+generated-class-enumeration\t-\tD-02A\tPROPOSED\n' \
+  "$BASE" >>"$TMP/provider-signature/api.tsv"
+resort_table "$TMP/provider-signature/api.tsv"
+provider_output=$(BEAN_SUPPORTED_API_TABLE="$TMP/provider-signature/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/provider-signature/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER")
+assert_contains "top-level provider-signature closure" "$provider_output" \
+  "proposed_api_symbols=2 nested_api_symbols=0"
+
+cp -R "$TMP/provider-signature" "$TMP/provider-signature-nested"
+perl -0pi -e \
+  's/com[.]zw3rk[.]bean[.]crypto[.]Ed25519\tcrypto\\/src/com.zw3rk.bean.crypto.Ed25519.Backend\tcrypto\\/src/' \
+  "$TMP/provider-signature-nested/api.tsv"
+expect_failure "provider-signature must identify a top-level class" \
+  "provider-signature closure must identify a top-level class" \
+  "$TMP/provider-signature-nested/api.tsv" \
+  "$TMP/provider-signature-nested/observations.tsv"
+
+cp -R "$TMP/provider-signature" "$TMP/nested-purpose-top"
+perl -0pi -e 's/api-provider-signature/api-nested-signature/' \
+  "$TMP/nested-purpose-top/api.tsv"
+expect_failure "nested signature must identify a nested class" \
+  "nested API closure must identify a nested class" \
+  "$TMP/nested-purpose-top/api.tsv" \
+  "$TMP/nested-purpose-top/observations.tsv"
 
 write_fixture "$TMP/nested"
 printf 'API-0003\ttype\t%s\tkalxas\tanalytics\tanalytics/src/main/java/k/Nested.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tnested-api-type\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tjdeps-bytecode\t-\tD-02A\tPROPOSED\n' \
