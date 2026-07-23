@@ -95,7 +95,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
 | PKG-02 | BLOCKED | — | exact CI workflow and only required API Worker package metadata | A (+E if approved) | — | baseline Worker commands | — |
 | PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
-| PKG-03 | LEASED | `split/pkg-03-wallet-index-contract-dc1bfe7fc` / `bean-split-pkg03-wallet-index` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**`; `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | F+C tests-only | `pkg03_wallet_index_contract` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | — |
+| PKG-03 | REVIEWED | `split/pkg-03-wallet-index-contract-dc1bfe7fc` / `bean-split-pkg03-wallet-index` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**`; `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | F+C tests-only | `pkg03_wallet_index_contract` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | returned `2ab2432e038b7a4c7255e15cd0ec21c66e78c697`; backed up `backup/pkg-03-wallet-index-contract-2ab2432`; rebased and reviewed `61b8551d8`; 16 focused contract tests, existing wallet/index HTTP tests, both module checks, fixture identity and diff checks green |
 | PKG-03B | BLOCKED | — | focused `/v1/chain` provider/consumer tests and fixtures only | B+E tests-only | — | D-08, exact D-11 closure | — |
 | PKG-04 | LEASED | `split/pkg-04-sentry-wire-dc1bfe7fc` / `bean-split-pkg04-sentry-wire` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `sentry-event/src/test/java/com/zw3rk/bean/sentry/event/RepositoryBoundaryWireContractTest.java`; `sentry-event/src/test/resources/contracts/repository-boundary/**`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundarySpoolContractTest.java`; `sentry-protocol/src/test/java/com/zw3rk/bean/sentry/protocol/RepositoryBoundaryCaptureContractTest.java`; `cloud/coordinator-cf/test/wire.test.ts`; `cloud/coordinator-cf/test/fixtures/repository-boundary/**` | D | `pkg04_sentry_wire` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | — |
 | PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
@@ -150,11 +150,9 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| C — index structural | PKG-03 tests-only | `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | 2026-07-23T06:08:13Z |
 | D — sentry contract | PKG-04 | Exact sentry-event/sentry-protocol/coordinator Worker contract-test and fixture paths in the package row | 2026-07-23T06:08:13Z |
-| F — Bitgongjakso operational | PKG-03 tests-only | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**` | 2026-07-23T06:08:13Z |
 
-Lanes A, B, E, G, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, E, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -204,6 +202,18 @@ PKG-01 returned and coordinator-reproduced evidence:
 - `make verify-rules` reaches the repository-wide tech-debt ritual and stops because the sweep is
   995 commits overdue. Running that same ritual on untouched `master` produces the identical result,
   so it is recorded as a pre-existing program-level gate rather than a PKG-01 regression.
+
+PKG-03 returned and coordinator-reproduced evidence:
+
+- six provider and ten consumer tests freeze the first-release `/matches/{address}` and
+  `/handle/{name}` contracts with byte-identical owner-local fixtures;
+- current valid, empty, malformed, additive, missing/wrong-typed, duplicate, large/deep, non-200,
+  timeout, URL-encoding, media-type, and fail-mapping behavior is executable without live services;
+- fixture manifests share reviewed SHA-256
+  `7a65e3bab08c0f15343b163673df8079e3a2ddd1ef927149196d90942dfa11b5`;
+- focused forced-rerun tests and `:bean-wallet:check :bean-index:check --max-workers=1` are green
+  before and after rebase. The permissive consumer behavior is characterized current state, not a
+  decision to retain it in PKG-11.
 
 ## Blockers and pickup points
 
