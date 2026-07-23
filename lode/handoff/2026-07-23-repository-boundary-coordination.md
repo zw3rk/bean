@@ -141,6 +141,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-20B | BLOCKED | — | fresh disposable Bitgongjakso repository only | G rehearsal | — | final Bitgongjakso D-01B tuple | — |
 | PKG-21K | BLOCKED | — | exact owner-authorized Kalxas cut sets in two repositories | owner freeze | — | all Kalxas cut gates and explicit authority | — |
 | PKG-21B | BLOCKED | — | exact owner-authorized Bitgongjakso cut sets in two repositories | owner freeze | — | PKG-21K, all Bitgongjakso gates, explicit authority | — |
+| LEAN-01A | LEASED | `split/lean-01a-relay-inventory-c0b873f5f` / `bean-split-lean01a-relay-inventory` / `c0b873f5fa84c0a41439450850dd9cde5d6a28c3` | `lode/reports/2026-07-23-lean-01-relay-closure-c0b873f5f.md` | G | `pkg04_sentry_wire` / 2026-07-23 | Read-only relay/follow closure inventory; no code, build, generated-index, runtime, or live-system edits | — |
 | LEAN-01 | BLOCKED | — | relay closure report, then separately leased stages | B+F+A | — | quiet window, supported zw3rk follow seam | — |
 | LEAN-02 | BLOCKED | — | separately leased index responsibility stages | C | — | PKG-08B | — |
 | LEAN-03 | BLOCKED | — | separately leased BeanIndexMain/RocksDbIndex stages | C | — | LEAN-02 | — |
@@ -157,9 +158,10 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
 | C — index/Kalxas structural | FIX-LB1 | Exact two tests and `RocksDbIndex.java` in the package row | 2026-07-23 |
+| G — documentation/evidence | LEAN-01A | Exact relay closure report path in the package row | 2026-07-23 |
 | H — architecture/build metadata | PKG-06 | Exact manifest/checker/test paths in the package row | 2026-07-23 |
 
-Lanes A, B, D, E, F, and G are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -276,5 +278,5 @@ SWEEP73-F2 returned and coordinator-reproduced evidence:
 
 Close FIX-LB1 with its deterministic same-holder remint regression and full bean-index property gate;
 no schema/backfill work is expected. In parallel, complete the H-only PKG-06 Kalxas manifest. Then
-run the separately scoped LEAN-01A relay closure and LEAN-05A executable-root inventories before
-attempting PKG-06C.
+complete the LEAN-01A relay closure inventory, followed by the separately scoped LEAN-05A
+executable-root inventory, before attempting PKG-06C.
