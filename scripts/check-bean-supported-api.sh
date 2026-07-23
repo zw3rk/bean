@@ -96,10 +96,7 @@ sub git_bytes {
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md",
+    "lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md",
     "-", "split-coordinator", "-", "-", "-"),
 );
 
@@ -119,13 +116,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact two generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact two generated/shared rows")
+  fail("$universal_manifest delta is not the exact one generated/shared row")
     unless $current_bytes eq $expected;
 }
 
@@ -308,16 +305,32 @@ while (my $line = <$table_fh>) {
   fail("$table_path:$line_number: global closure must name both PKG-16C and PKG-16D")
     if $row_id eq "CLOSURE-CURRENT"
       && $remediation ne "PKG-07C2,PKG-16C,PKG-16D";
-  if ($kind eq "closure" && $purpose =~ /\Aapi-nested-/) {
-    fail("$table_path:$line_number: exact nested API closure lacks a class identity")
+  if ($kind eq "closure"
+      && ($purpose eq "api-provider-signature" || $purpose =~ /\Aapi-nested-/)) {
+    fail("$table_path:$line_number: exact API closure lacks a class identity")
       unless $provider_project ne "-"
         && $provider_symbol ne "-"
         && $provider_source ne "-"
         && $status eq "PROPOSED";
-    if ($purpose eq "api-nested-signature") {
+    my (undef, $is_nested) =
+      exact_class_for_symbol($provider_source, $provider_symbol);
+    if ($purpose eq "api-provider-signature") {
+      fail("$table_path:$line_number: supported provider API closure is malformed")
+        unless $classification eq "proposed-supported"
+          && $artifact eq "project::$provider_project\@0.0.1-SNAPSHOT"
+          && $closure eq "api-only-jdeps-enforced"
+          && $evidence eq "jdeps-api-only-exact-class"
+          && $remediation eq "-";
+    } elsif ($purpose eq "api-nested-signature") {
+      fail("$table_path:$line_number: nested API closure must identify a nested class")
+        unless $is_nested;
       fail("$table_path:$line_number: supported nested API closure is malformed")
-        unless $classification eq "proposed-supported" && $remediation eq "-";
+        unless $classification eq "proposed-supported"
+          && $closure eq "api-only-jdeps-enforced"
+          && $remediation eq "-";
     } elsif ($purpose eq "api-nested-internal") {
+      fail("$table_path:$line_number: nested API closure must identify a nested class")
+        unless $is_nested;
       fail("$table_path:$line_number: internal nested API closure is malformed")
         unless $classification eq "current-closure"
           && $artifact eq "-"
@@ -352,7 +365,9 @@ my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
     %proposed_top_class, %proposed_top_symbol);
 for my $row (grep {
     $_->{kind} eq "type"
-      || ($_->{kind} eq "closure" && $_->{purpose} =~ /\Aapi-nested-/)
+      || ($_->{kind} eq "closure"
+        && ($_->{purpose} eq "api-provider-signature"
+          || $_->{purpose} =~ /\Aapi-nested-/))
   } @rows) {
   exact_class_for_symbol($row->{provider_source}, $row->{provider_symbol});
   $classified_exact_symbol{$row->{provider_symbol}} = 1;
@@ -360,7 +375,9 @@ for my $row (grep {
 for my $row (grep {
     $_->{classification} eq "proposed-supported"
       && ($_->{kind} eq "type"
-        || ($_->{kind} eq "closure" && $_->{purpose} eq "api-nested-signature"))
+        || ($_->{kind} eq "closure"
+          && ($_->{purpose} eq "api-provider-signature"
+            || $_->{purpose} eq "api-nested-signature")))
   } @rows) {
   my ($class_file, $is_nested, $top_class, $top_symbol) =
     exact_class_for_symbol($row->{provider_source}, $row->{provider_symbol});
@@ -401,7 +418,7 @@ if ($fixture_base ne "") {
     "config/architecture/bean-supported-api.tsv",
     "scripts/check-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
-    "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
+    "lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -410,10 +427,6 @@ if ($fixture_base ne "") {
     fail("census-relevant drift from pinned base: $path")
       if census_relevant_path($path);
   }
-  validate_universal_manifest_delta(
-    git_bytes("show", "$base:$universal_manifest"),
-    slurp("$root/$universal_manifest"));
-
   my %meta_evidence;
   for my $item (split(/;/, $meta[0]->{evidence})) {
     my ($name, $value) = split(/:/, $item, 2);
@@ -430,6 +443,9 @@ if ($fixture_base ne "") {
     fail("missing or stale pinned hash $name")
       unless defined($meta_evidence{$name}) && $meta_evidence{$name} eq $actual;
   }
+  validate_universal_manifest_delta(
+    git_bytes("show", "$base:$universal_manifest"),
+    slurp("$root/$universal_manifest"));
 
   my @closure = grep { $_->{id} eq "CLOSURE-CURRENT" } @rows;
   fail("missing CLOSURE-CURRENT row") unless @closure == 1;
@@ -756,7 +772,7 @@ sub generate_observations {
     $observation_header . "\n" . join("\n", sort @observation) . "\n",
     "generated base observations");
 
-  if ($base_sha eq "b753d276184d8b1c1438937b23df866d52e87238") {
+  if ($base_sha eq "381d1907e7e4e7f2fc36495c9b60b5bf45d53215") {
     my (@kalxas_definite, @from_genesis, @bitgong_explicit, @bitgong_same);
     for my $item (@parsed) {
       push @kalxas_definite, $item

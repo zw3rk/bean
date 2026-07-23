@@ -230,7 +230,7 @@ fi
 assert_contains "mutated historical universal-manifest row" "$output" \
   "delta is not the exact one generated/shared row"
 
-perl -0pe 'chomp if eof' "$TMP/universal-current.paths" >"$TMP/universal-missing-lf.paths"
+perl -0pe 's/\n\z//' "$TMP/universal-current.paths" >"$TMP/universal-missing-lf.paths"
 if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
@@ -453,7 +453,7 @@ expect_failure "unfrozen Leios policy" \
   "$TMP/leios-unfrozen-deny/api.tsv" "$TMP/leios-unfrozen-deny/observations.tsv"
 
 write_fixture "$TMP/provider-signature"
-printf 'CLOSURE-API-ED25519\tclosure\t%s\tzw3rk\tcrypto\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tapi-provider-signature\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class+generated-class-enumeration\t-\tD-02A\tPROPOSED\n' \
+printf 'CLOSURE-API-ED25519\tclosure\t%s\tzw3rk\tcrypto\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tapi-provider-signature\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' \
   "$BASE" >>"$TMP/provider-signature/api.tsv"
 resort_table "$TMP/provider-signature/api.tsv"
 provider_output=$(BEAN_SUPPORTED_API_TABLE="$TMP/provider-signature/api.tsv" \
@@ -464,12 +464,13 @@ assert_contains "top-level provider-signature closure" "$provider_output" \
 
 cp -R "$TMP/provider-signature" "$TMP/provider-signature-nested"
 perl -0pi -e \
-  's/com[.]zw3rk[.]bean[.]crypto[.]Ed25519\tcrypto\\/src/com.zw3rk.bean.crypto.Ed25519.Backend\tcrypto\\/src/' \
+  's#com[.]zw3rk[.]bean[.]crypto[.]Ed25519\tcrypto/src#com.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src#' \
   "$TMP/provider-signature-nested/api.tsv"
-expect_failure "provider-signature must identify a top-level class" \
-  "provider-signature closure must identify a top-level class" \
-  "$TMP/provider-signature-nested/api.tsv" \
-  "$TMP/provider-signature-nested/observations.tsv"
+nested_provider_output=$(BEAN_SUPPORTED_API_TABLE="$TMP/provider-signature-nested/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/provider-signature-nested/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER")
+assert_contains "nested provider-signature closure" "$nested_provider_output" \
+  "proposed_api_symbols=2 nested_api_symbols=1"
 
 cp -R "$TMP/provider-signature" "$TMP/nested-purpose-top"
 perl -0pi -e 's/api-provider-signature/api-nested-signature/' \
