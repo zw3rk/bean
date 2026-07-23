@@ -37,7 +37,7 @@ mkdir -p "$OUT_DIR"
 git status --short >"$OUT_DIR/git-status.txt" 2>/dev/null || true
 
 log "writing Leios profile report to $OUT_DIR"
-"$GRADLE_BIN" :benchmark:leiosIndexProfile \
+"$GRADLE_BIN" :bean-index:leiosIndexProfile \
   "-PleiosProfileOutDir=$OUT_DIR" \
   "-PleiosProfileEbs=$EBS" \
   "-PleiosProfileVotesPerEb=$VOTES_PER_EB" \

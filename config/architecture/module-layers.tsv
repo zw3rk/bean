@@ -25,6 +25,6 @@ tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
 node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-01,LEAN-05	passive fork tooling, relay application, and operator tools are absent from the retained node project
 sentry-validator	5	kalxas	sentry-application	move	sentry-enricher,sentry-forktracker	kalxas	PKG-15	validator depends only on neutral sentry domain or contract libraries
-benchmark	6	zw3rk	mixed-benchmark	split-before-cut	bean-index	zw3rk	PKG-09,LEAN-05	index profile and operational cluster performance no longer compile in the zw3rk benchmark project
+benchmark	6	zw3rk	mixed-benchmark	split-before-cut	-	-	-	-
 from-genesis-indexer	6	kalxas	index-composition	move-after-bridge	bean-index,node-app	kalxas	PKG-10B	accepted D-04B design removes the node-app project edge and resolves the composition boundary
 sentry-ingest	6	kalxas	sentry-application	move	bean-index	kalxas	PKG-08B	ingest consumes a narrow pending-order contract without the bean-index application

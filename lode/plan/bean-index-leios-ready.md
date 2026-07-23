@@ -536,7 +536,7 @@ Evidence:
 - `RocksDbLeiosIndex.open(Path)` opens the standalone Leios RocksDB directory and reads schema/counter
   metadata; it has no chain or EB-history replay input. `RocksDbLeiosIndexTest` covers reopen,
   duplicate delivery, and persisted counters.
-- `benchmark:leiosIndexProfile` plus `scripts/bean-index-leios-profile.sh` generate synthetic
+- `bean-index:leiosIndexProfile` plus `scripts/bean-index-leios-profile.sh` generate synthetic
   duplicate-delivery Leios RocksDB insert/query/reopen samples and p50/p95 summaries. Local evidence:
   [2026-07-01-bean-index-leios-profile.md](../reports/2026-07-01-bean-index-leios-profile.md)
   with 500 EBs, 4,000 votes, duplicate factor 3, 8,502 operation samples, and `errors=0`.

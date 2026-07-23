@@ -14,18 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.benchmark;
+package com.zw3rk.bean.index.leios;
 
-import com.zw3rk.bean.index.leios.LeiosDecodeRate;
-import com.zw3rk.bean.index.leios.LeiosEb;
-import com.zw3rk.bean.index.leios.LeiosEbTxRefs;
-import com.zw3rk.bean.index.leios.LeiosStats;
-import com.zw3rk.bean.index.leios.LeiosVote;
-import com.zw3rk.bean.index.leios.RocksDbLeiosIndex;
-import com.zw3rk.bean.index.leios.VoterParticipation;
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -129,7 +121,8 @@ public final class LeiosIndexProfileMain {
 
   private static void writeReports(Config config, LeiosStats stats, Samples samples)
       throws IOException {
-    try (BufferedWriter out = Files.newBufferedWriter(config.outDir.resolve("operation-samples.tsv"))) {
+    try (BufferedWriter out =
+        Files.newBufferedWriter(config.outDir.resolve("operation-samples.tsv"))) {
       out.write("operation\tphase\tsample_index\tduration_nanos\n");
       for (Sample sample : samples.orderedSamples) {
         out.write(sample.operation);
@@ -143,7 +136,8 @@ public final class LeiosIndexProfileMain {
       }
     }
 
-    try (BufferedWriter out = Files.newBufferedWriter(config.outDir.resolve("operation-summary.tsv"))) {
+    try (BufferedWriter out =
+        Files.newBufferedWriter(config.outDir.resolve("operation-summary.tsv"))) {
       out.write("operation\tsamples\tp50_nanos\tp95_nanos\tmin_nanos\tmax_nanos\n");
       for (Map.Entry<String, List<Long>> entry : samples.byOperation.entrySet()) {
         List<Long> values = new ArrayList<>(entry.getValue());
@@ -165,26 +159,47 @@ public final class LeiosIndexProfileMain {
 
     Files.writeString(
         config.outDir.resolve("summary.properties"),
-        "created_utc=" + Instant.now() + "\n"
-            + "ebs=" + config.ebs + "\n"
-            + "votes_per_eb=" + config.votesPerEb + "\n"
-            + "tx_refs_per_eb=" + config.txRefsPerEb + "\n"
-            + "duplicate_factor=" + config.duplicates + "\n"
-            + "query_samples=" + config.querySamples + "\n"
-            + "actual_eb_count=" + stats.ebCount() + "\n"
-            + "actual_vote_count=" + stats.voteCount() + "\n"
-            + "actual_tx_ref_count=" + stats.ebTxRefCount() + "\n"
-            + "actual_decode_rate_count=" + stats.decodeRateCount() + "\n"
+        "created_utc="
+            + Instant.now()
+            + "\n"
+            + "ebs="
+            + config.ebs
+            + "\n"
+            + "votes_per_eb="
+            + config.votesPerEb
+            + "\n"
+            + "tx_refs_per_eb="
+            + config.txRefsPerEb
+            + "\n"
+            + "duplicate_factor="
+            + config.duplicates
+            + "\n"
+            + "query_samples="
+            + config.querySamples
+            + "\n"
+            + "actual_eb_count="
+            + stats.ebCount()
+            + "\n"
+            + "actual_vote_count="
+            + stats.voteCount()
+            + "\n"
+            + "actual_tx_ref_count="
+            + stats.ebTxRefCount()
+            + "\n"
+            + "actual_decode_rate_count="
+            + stats.decodeRateCount()
+            + "\n"
             + "errors=0\n",
         StandardCharsets.UTF_8);
 
     Files.writeString(
         config.outDir.resolve("README.md"),
         "# Leios Index Profile\n\n"
-            + "Synthetic RocksDB-backed Leios object-store profile. The harness writes raw samples "
-            + "and p50/p95 summaries for duplicate-delivery insert, query, and reopen operations.\n\n"
-            + "This report is evidence only; latency thresholds are compared by review or by the "
-            + "canonical query-profile comparison script, not by flaky unit-test assertions.\n",
+            + "Synthetic RocksDB-backed Leios object-store profile. The harness writes raw samples"
+            + " and p50/p95 summaries for duplicate-delivery insert, query, and reopen"
+            + " operations.\n\n"
+            + "This report is evidence only; latency thresholds are compared by review or by the"
+            + " canonical query-profile comparison script, not by flaky unit-test assertions.\n",
         StandardCharsets.UTF_8);
   }
 
@@ -242,7 +257,8 @@ public final class LeiosIndexProfileMain {
     }
 
     <T> T measure(String operation, String phase, TimedSupplier<T> supplier) {
-      int sampleIndex = byOperation.computeIfAbsent(operation, ignored -> new ArrayList<>()).size() + 1;
+      int sampleIndex =
+          byOperation.computeIfAbsent(operation, ignored -> new ArrayList<>()).size() + 1;
       long started = System.nanoTime();
       try {
         return supplier.get();
@@ -257,12 +273,7 @@ public final class LeiosIndexProfileMain {
   }
 
   private record Config(
-      Path outDir,
-      int ebs,
-      int votesPerEb,
-      int txRefsPerEb,
-      int duplicates,
-      int querySamples) {
+      Path outDir, int ebs, int votesPerEb, int txRefsPerEb, int duplicates, int querySamples) {
 
     static Config parse(String[] args) {
       Map<String, String> values = new HashMap<>();
@@ -282,7 +293,8 @@ public final class LeiosIndexProfileMain {
               positiveInt(values, "tx-refs-per-eb", 2),
               positiveInt(values, "duplicates", 3),
               positiveInt(values, "query-samples", 500));
-      require(config.querySamples >= config.ebs / 2, "query-samples must cover a representative range");
+      require(
+          config.querySamples >= config.ebs / 2, "query-samples must cover a representative range");
       return config;
     }
 
@@ -309,7 +321,8 @@ public final class LeiosIndexProfileMain {
       for (int i = 0; i < config.ebs; i++) {
         long slot = 1_000L + i;
         byte[] ebHash = hash("eb", i);
-        ebs.add(new LeiosEb(ebHash, slot, slot, config.txRefsPerEb, config.txRefsPerEb * 128L, raw(i)));
+        ebs.add(
+            new LeiosEb(ebHash, slot, slot, config.txRefsPerEb, config.txRefsPerEb * 128L, raw(i)));
         ArrayList<byte[]> refs = new ArrayList<>(config.txRefsPerEb);
         for (int tx = 0; tx < config.txRefsPerEb; tx++) {
           refs.add(hash("tx", i * 1_000 + tx));
@@ -329,7 +342,8 @@ public final class LeiosIndexProfileMain {
         }
         votes.add(List.copyOf(ebVotes));
       }
-      return new Workload(List.copyOf(ebs), List.copyOf(txRefs), List.copyOf(decodeRates), List.copyOf(votes));
+      return new Workload(
+          List.copyOf(ebs), List.copyOf(txRefs), List.copyOf(decodeRates), List.copyOf(votes));
     }
   }
 

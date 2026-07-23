@@ -219,3 +219,16 @@ tasks.register<JavaExec>("rollbackFixture") {
         args((project.property("rollbackFixtureArgs") as String).split(" "))
     }
 }
+
+tasks.register<JavaExec>("leiosIndexProfile") {
+    group = "benchmark"
+    description = "Profile synthetic Leios RocksDB insert/query/reopen workload and emit TSV evidence."
+    mainClass.set("com.zw3rk.bean.index.leios.LeiosIndexProfileMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    project.findProperty("leiosProfileOutDir")?.toString()?.let { args("--out-dir=$it") }
+    project.findProperty("leiosProfileEbs")?.toString()?.let { args("--ebs=$it") }
+    project.findProperty("leiosProfileVotesPerEb")?.toString()?.let { args("--votes-per-eb=$it") }
+    project.findProperty("leiosProfileTxRefsPerEb")?.toString()?.let { args("--tx-refs-per-eb=$it") }
+    project.findProperty("leiosProfileDuplicates")?.toString()?.let { args("--duplicates=$it") }
+    project.findProperty("leiosProfileQuerySamples")?.toString()?.let { args("--query-samples=$it") }
+}
