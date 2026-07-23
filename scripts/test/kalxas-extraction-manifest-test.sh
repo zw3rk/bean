@@ -193,6 +193,22 @@ resort_manifest "$collision"
 expect_failure "duplicate destination" "$collision" \
   "duplicate resolved Kalxas destination kalxas.txt"
 
+casefold_collision=$(copy_repository "$positive" casefold-destination-collision)
+perl -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\tDest\/File\tkalxas\t/;
+   s/classify\tzw3rk-retained\tliteral\tspace name[.]txt\t-\tzw3rk\t-\t-\t-/classify\tkalxas-moved\tliteral\tspace name.txt\tdest\/file\tkalxas\t-\t-\t-/' \
+  "$casefold_collision/config/architecture/kalxas-extraction.paths"
+resort_manifest "$casefold_collision"
+expect_failure "case-fold destination collision" "$casefold_collision" \
+  "case-fold-equivalent resolved Kalxas destinations Dest/File and dest/file"
+
+unsafe_destination=$(copy_repository "$positive" unsafe-destination)
+perl -pi -e \
+  's/\tkalxas[.]txt\tkalxas\t/\tdist\/application.zip\tkalxas\t/' \
+  "$unsafe_destination/config/architecture/kalxas-extraction.paths"
+expect_failure "unsafe resolved destination" "$unsafe_destination" \
+  "forbidden resolved Kalxas destination dist/application.zip"
+
 git_destination=$(copy_repository "$positive" git-destination)
 perl -pi -e \
   's/\tkalxas[.]txt\tkalxas\t/\t.GiT\/objects\/payload\tkalxas\t/' \
