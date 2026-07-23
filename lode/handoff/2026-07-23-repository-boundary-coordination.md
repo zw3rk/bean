@@ -90,6 +90,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Package | State | Branch / worktree / base | Exact write paths | Lanes | Agent / start | Satisfied inputs | Return / review / merge / release |
 |---|---|---|---|---|---|---|---|
 | SWEEP-73 | MERGED | `maintenance/tech-debt-sweep-73-8ef0b4db7` / `bean-maint-tech-debt-73` / `8ef0b4db79f8f826f53135971aee86961cd178ff` | `lode/reports/2026-07-23-tech-debt-sweep-73.md`; `lode/runbooks/tech-debt-ritual.md` only for corrections proven necessary by this sweep; `.tech-debt-baseline` only after every required audit is complete; no product/build/source changes without a recorded scope transfer | G maintenance | `tech_debt_sweep_73` / 2026-07-23 | clean-baseline requirement; pre-existing 995-commit due gate reproduced on untouched master | returned `60254a896f96c4bb22644d215eb6f06503fe134e` without resetting the baseline; backed up `backup/tech-debt-sweep-73-60254a8`; rebased and reviewed `ddebc2ec7`; audit evidence accepted; ff-merged `cad0182b4790cf26a511a97ebf02db24b6ea927f`; lane released; SWEEP73-F1/F2 remain required before a new baseline |
+| SWEEP73-F1 | LEASED | `maintenance/sweep73-f1-flake-format-2cec308cd` / `bean-maint-sweep73-f1` / `2cec308cd9bfebd8db72b2038654dd2dba017eaa` | `flake.nix` only | A maintenance | `pkg02_worker_ci` / 2026-07-23 | SWEEP-73 pinned-format blocker | — |
 | SWEEP73-F2 | LEASED | `maintenance/sweep73-f2-clickhouse-regression-9247686fa` / `bean-maint-sweep73-f2` / `9247686fa78c9faf00b240e6a1c1c7336a24fca3` | `bean-index/src/test/java/com/zw3rk/bean/index/anchor/ClickHouseFailedAnchorSourceTest.java` only | C tests-only | `tech_debt_sweep_73` / 2026-07-23 | SWEEP-73 finding; production fix `bad3db639` | — |
 | PKG-00 | MERGED | `split/scope-coordination-20260723` / `bean-split-coordination` / `1e24d1e5c…` | `lode/decisions/0040-three-owner-repository-boundary.md`; `lode/reports/2026-07-23-three-owner-split-scope-and-execution.md`; this ledger; `config/architecture/module-layers.tsv`; execution-plan status/index links | G+H (coordinator) | coordinator / 2026-07-23T05:37:05Z | owner direction, clean base, three probes returned | returned `b3f26f7384b4d5ef91f4f44a84bbf4cdb7847271`; reviewed green; ff merge `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d`; released 2026-07-23T05:47:43Z |
 | PKG-00B | MERGED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; integrated/indexed and ff-merged `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f`; released 2026-07-23T06:08:13Z |
@@ -152,11 +153,12 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
+| A — root control plane | SWEEP73-F1 | `flake.nix` only | 2026-07-23 |
 | B — node/core structural | PKG-03B tests-only | Exact two `node-app` contract-test files and `contracts/kalxas-chain/**` fixture root in the package row | 2026-07-23T06:47:37Z |
 | C — index structural | SWEEP73-F2 tests-only | `bean-index/src/test/java/com/zw3rk/bean/index/anchor/ClickHouseFailedAnchorSourceTest.java` only | 2026-07-23 |
 | E — public API/data plane | PKG-03B tests-only | Exact API Worker chain contract-test file and `test/fixtures/chain-boundary/**` root in the package row | 2026-07-23T06:47:37Z |
 
-Lanes A, D, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes D, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
