@@ -108,7 +108,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
 | PKG-06 | MERGED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | returned `95f258082`; backed up `backup/pkg-06-kalxas-manifest-95f2580`; rebased and reviewed `cc2fcfb20`; fixture suite, real-tree exactly-once check, expected final-mode rejection, ShellCheck and diff gates green; ff-merged `cc2fcfb2097816a7d3ce2197f95d48ca9ba6cc88`; lane released |
-| PKG-06F1 | LEASED | `fix/pkg-06-manifest-safety-f03933026` / `bean-fix-pkg06-manifest-safety` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh`; `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-01A report classification required by the real-tree gate | H | `tech_debt_sweep_73` / 2026-07-23 | Independent PKG-06 audit: bind final mode to one committed snapshot; reject destination collisions/unsafe destinations/nested forbidden artifacts; enforce disposition authority; scope transfer 2026-07-23 after the checker correctly rejected the post-PKG-06 LEAN-01A report as unclassified | — |
+| PKG-06F1 | MERGED | `fix/pkg-06-manifest-safety-f03933026` / `bean-fix-pkg06-manifest-safety` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh`; `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-01A report classification required by the real-tree gate | H | `tech_debt_sweep_73` / 2026-07-23 | Independent PKG-06 audit: bind final mode to one committed snapshot; reject destination collisions/unsafe destinations/nested forbidden artifacts; enforce disposition authority; scope transfer 2026-07-23 after the checker correctly rejected the post-PKG-06 LEAN-01A report as unclassified | returned `f8358065b`; backed up `backup/pkg-06f1-manifest-safety-f835806`; rebased and reviewed `3959531d8`; red fixtures and implementation cover committed-snapshot binding, exact/case-fold destination collision, source/destination nested state/secret paths, `.git`/NUL/control bytes and authority mismatch; fixture, real-tree, expected final-mode, Bash, ShellCheck and diff gates green; ff-merged `3959531d860a706223d17567b46722a6ba64a637`; lane released |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
 | PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
 | PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
@@ -160,9 +160,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
 | G — documentation/evidence | LEAN-05A | Exact executable-root inventory report path in the package row | 2026-07-23 |
-| H — architecture/build metadata | PKG-06F1 | Exact manifest/checker/test paths and manifest limitation in the package row | 2026-07-23 |
 
-Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -289,6 +288,16 @@ LEAN-01A returned and coordinator-reproduced evidence:
 - the agent's focused relay/follow regressions, `installDist`, and five fixture-backed relay scripts
   are green; the coordinator independently reproduced counts and documentation/content gates.
 
+PKG-06F1 returned and coordinator-reproduced evidence:
+
+- final mode resolves `HEAD` once, inventories that literal commit, parses and hashes one manifest
+  byte buffer, and rejects a worktree manifest that differs from the committed blob;
+- extraction rejects exact and ASCII case-fold destination aliases, `.git` and NUL destinations,
+  nested generated/state/secret material in either source or resolved destination, unsafe control
+  diagnostics, and disposition/authority mismatches;
+- the real provisional tree passes with 8,294 tracked paths, 1,159 Kalxas paths, and 2,839 explicit
+  conditionals; the committed final gate rejects all 2,839 as intended.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
@@ -299,5 +308,4 @@ LEAN-01A returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Complete the LEAN-05A executable-root inventory and PKG-06F1 manifest-safety repair before
-attempting PKG-06C.
+Complete the LEAN-05A executable-root inventory before issuing provisional PKG-06C.
