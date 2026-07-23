@@ -95,7 +95,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-00B | MERGED | `split/pkg-00b-baseline-3a522d9ac` / `bean-split-pkg00b-baseline` / `3a522d9ac3bd48fb4f219fa4cbabf1800b32746d` | `lode/reports/2026-07-23-repository-boundary-baseline-3a522d9ac.md` | G | `pkg00b_baseline` / 2026-07-23T05:47:43Z | PKG-00, D-01A, D-10 | returned `b3c39417815db672d6b58b12d244bb340936a47f`; rebased report `3ec3434bace29bbe5e8c1879ae49fdaaa9b76e9a`; integrated/indexed and ff-merged `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f`; released 2026-07-23T06:08:13Z |
 | PKG-01 | MERGED | `split/pkg-01-dependency-truth-dc1bfe7fc` / `bean-split-pkg01-dependency` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `scripts/check-dependency-direction.sh`; `scripts/test/check-dependency-direction-test.sh`; `scripts/test/fixtures/dependency-direction/**`; `config/architecture/module-layers.tsv` limited to normalizing the `bean-commons` and `ledger-api` exception owner/package/predicate cells to `-` because both declare no exceptional edge | H | `pkg01_dependency_truth` / 2026-07-23T06:08:13Z | PKG-00B, D-10; exact scope transfer 2026-07-23 after pre-edit stop | returned `980f525b2d1f4edad9ac03100eef9258a3549311`; backed up `backup/pkg-01-dependency-truth-980f525`; rebased and reviewed `fb079c7c9`; independent fixture/checker/make/shellcheck/governance reproduction green except the tech-debt ritual already due identically on untouched `master`; ff-merged `d2c8f486e7677d354121e56b133e89ffd152b539`; lane released |
 | PKG-01B | BLOCKED | — | generator/checker, tests, unique generated report | G+H | — | PKG-01, D-10 | — |
-| PKG-02 | LEASED | `split/pkg-02-worker-ci-285d236f9` / `bean-split-pkg02-worker-ci` / `285d236f9baac7efa1a4053c5ac3e7c54438790f` | `.github/workflows/ci.yml` only; both Worker package manifests and locks remain read-only because deterministic commands already exist | A | `pkg02_worker_ci` / 2026-07-23T06:47:37Z | baseline Worker commands; PKG-04 shared fixtures; no E-lane metadata change approved | — |
+| PKG-02 | REVIEWED | `split/pkg-02-worker-ci-285d236f9` / `bean-split-pkg02-worker-ci` / `285d236f9baac7efa1a4053c5ac3e7c54438790f` | `.github/workflows/ci.yml` only; both Worker package manifests and locks remain read-only because deterministic commands already exist | A | `pkg02_worker_ci` / 2026-07-23T06:47:37Z | baseline Worker commands; PKG-04 shared fixtures; no E-lane metadata change approved | returned `44e779bebfa9ba6b5cf67cd06ef6a105523cda2e`; backed up `backup/pkg-02-worker-ci-44e779b`; rebased and reviewed `fe59dc8bc`; YAML/static-policy checks and full coordinator/API Worker suites green |
 | PKG-02B | BLOCKED | — | CI workflow, dependency-closure selector/tests, exact test metadata | A+H | — | PKG-01, PKG-02, provisional PKG-06B | — |
 | PKG-03 | MERGED | `split/pkg-03-wallet-index-contract-dc1bfe7fc` / `bean-split-pkg03-wallet-index` / `dc1bfe7fce4d3b0f243eb7406f7234302fd83a2f` | `bean-wallet/src/test/java/com/zw3rk/bean/wallet/node/WalletIndexHttpContractTest.java`; `bean-wallet/src/test/resources/contracts/kalxas-index/**`; `bean-index/src/test/java/com/zw3rk/bean/index/http/WalletHttpContractTest.java`; `bean-index/src/test/resources/contracts/wallet/**` | F+C tests-only | `pkg03_wallet_index_contract` / 2026-07-23T06:08:13Z | PKG-00B, D-08 first-release baseline | returned `2ab2432e038b7a4c7255e15cd0ec21c66e78c697`; backed up `backup/pkg-03-wallet-index-contract-2ab2432`; rebased and reviewed `61b8551d8`; 16 focused contract tests, existing wallet/index HTTP tests, both module checks, fixture identity and diff checks green; ff-merged `eebb7d11ff906cc1c8d8806b30951db41bfd9f23`; lanes released |
 | PKG-03B | LEASED | `split/pkg-03b-chain-contract-285d236f9` / `bean-split-pkg03b-chain-contract` / `285d236f9baac7efa1a4053c5ac3e7c54438790f` | `node-app/src/test/java/com/zw3rk/bean/node/forkoracle/SentryChainHttpContractTest.java`; `node-app/src/test/java/com/zw3rk/bean/node/forge/SentryAdoptionContractTest.java`; `node-app/src/test/resources/contracts/kalxas-chain/**`; `cloud/sentry-api-cf/test/chain-contract.test.ts`; `cloud/sentry-api-cf/test/fixtures/chain-boundary/**` | B+E tests-only | `pkg03b_chain_contract` / 2026-07-23T06:47:37Z | D-08 first-release baseline; D-11 Kalxas-provider/Bitgongjakso-passive-consumer closure | — |
@@ -152,12 +152,11 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
-| A — root control plane | PKG-02 | `.github/workflows/ci.yml` only | 2026-07-23T06:47:37Z |
 | B — node/core structural | PKG-03B tests-only | Exact two `node-app` contract-test files and `contracts/kalxas-chain/**` fixture root in the package row | 2026-07-23T06:47:37Z |
 | C — index structural | SWEEP73-F2 tests-only | `bean-index/src/test/java/com/zw3rk/bean/index/anchor/ClickHouseFailedAnchorSourceTest.java` only | 2026-07-23 |
 | E — public API/data plane | PKG-03B tests-only | Exact API Worker chain contract-test file and `test/fixtures/chain-boundary/**` root in the package row | 2026-07-23T06:47:37Z |
 
-Lanes D, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, D, F, G, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -242,6 +241,15 @@ SWEEP-73 returned and coordinator-reviewed evidence:
 - `.tech-debt-baseline` remains `3320`: `flake.nix` fails pinned formatting and ClickHouse fix
   `bad3db639` lacks a discriminating regression assertion. SWEEP73-F1 and SWEEP73-F2 must land,
   followed by a short closing audit, before resetting the counter.
+
+PKG-02 returned and coordinator-reproduced evidence:
+
+- workflow permissions are read-only, both Worker jobs run for every existing non-schedule push/PR
+  event, and the existing Java matrix and scheduled Preview integration job are preserved;
+- the coordinator job performs no installation; the API job uses `npm ci` with the committed
+  lockfile; neither job contains deploy commands, secrets, production environments, or live data;
+- YAML parsing and static policy checks are green; the coordinator suite passes 37/37 and the API
+  suite passes 347 with 24 explicit skips and zero failures after rebase.
 
 ## Blockers and pickup points
 
