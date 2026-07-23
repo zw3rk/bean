@@ -123,12 +123,15 @@ PKG07R1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R3_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md\t-\tsplit-coordinator\t-\t-\t-'
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
     printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md\t-\tsplit-coordinator\t-\t-\t-\n'
     printf '%s\n' "$PKG07R1_MANIFEST_ROW"
     printf '%s\n' "$PKG07BR1_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R2_MANIFEST_ROW"
+    printf '%s\n' "$PKG07BR2_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -163,11 +166,11 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact two generated/shared rows"
+    "delta is not the exact one generated/shared row"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" \
-  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
@@ -176,54 +179,40 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
   "$CHECKER" >/dev/null
 
-expect_manifest_failure "missing both universal-manifest additions" \
+expect_manifest_failure "missing R3 universal-manifest addition" \
   "$TMP/universal-base.paths"
-
-write_manifest_from_base "$TMP/universal-missing-census.paths" \
-  "$PKG07BR2_MANIFEST_ROW"
-expect_manifest_failure "missing census universal-manifest addition" \
-  "$TMP/universal-missing-census.paths"
-
-write_manifest_from_base "$TMP/universal-missing-fanout.paths" \
-  "$PKG07R2_MANIFEST_ROW"
-expect_manifest_failure "missing fanout universal-manifest addition" \
-  "$TMP/universal-missing-fanout.paths"
 
 UNEXPECTED_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-'
 write_manifest_from_base "$TMP/universal-unexpected.paths" \
-  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW" "$UNEXPECTED_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$UNEXPECTED_MANIFEST_ROW"
 expect_manifest_failure "unexpected universal-manifest delta" \
   "$TMP/universal-unexpected.paths"
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated-census.paths"
 perl -0pi -e \
-  's/pkg-07r2-supported-zw3rk-api-census-381d1907e[.]md/pkg-07r2-supported-zw3rk-api-census-WRONG.md/' \
+  's/pkg-07r3-supported-zw3rk-api-census-c3a432a6d[.]md/pkg-07r3-supported-zw3rk-api-census-WRONG.md/' \
   "$TMP/universal-mutated-census.paths"
 expect_manifest_failure "mutated census universal-manifest addition" \
   "$TMP/universal-mutated-census.paths"
 
-cp "$TMP/universal-current.paths" "$TMP/universal-mutated-fanout.paths"
-perl -0pi -e \
-  's/pkg-07b-api-remediation-fanout-8858195cc[.]md/pkg-07b-api-remediation-fanout-WRONG.md/' \
-  "$TMP/universal-mutated-fanout.paths"
-expect_manifest_failure "mutated fanout universal-manifest addition" \
-  "$TMP/universal-mutated-fanout.paths"
-
 write_manifest_from_base "$TMP/universal-duplicate-census.paths" \
-  "$PKG07R2_MANIFEST_ROW" "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
+  "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW"
 expect_manifest_failure "duplicate census universal-manifest addition" \
   "$TMP/universal-duplicate-census.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-fanout.paths" \
-  "$PKG07R2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
-expect_manifest_failure "duplicate fanout universal-manifest addition" \
-  "$TMP/universal-duplicate-fanout.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-r2-census.paths"
+perl -0pi -e \
+  's/pkg-07r2-supported-zw3rk-api-census-381d1907e[.]md/pkg-07r2-supported-zw3rk-api-census-WRONG.md/' \
+  "$TMP/universal-mutated-r2-census.paths"
+expect_manifest_failure "mutated historical R2 census universal-manifest row" \
+  "$TMP/universal-mutated-r2-census.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-both.paths" \
-  "$PKG07R2_MANIFEST_ROW" "$PKG07R2_MANIFEST_ROW" \
-  "$PKG07BR2_MANIFEST_ROW" "$PKG07BR2_MANIFEST_ROW"
-expect_manifest_failure "duplicate both universal-manifest additions" \
-  "$TMP/universal-duplicate-both.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-r2-fanout.paths"
+perl -0pi -e \
+  's/pkg-07b-api-remediation-fanout-8858195cc[.]md/pkg-07b-api-remediation-fanout-WRONG.md/' \
+  "$TMP/universal-mutated-r2-fanout.paths"
+expect_manifest_failure "mutated historical R2 fanout universal-manifest row" \
+  "$TMP/universal-mutated-r2-fanout.paths"
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated-historical.paths"
 perl -0pi -e \
@@ -231,6 +220,11 @@ perl -0pi -e \
   "$TMP/universal-mutated-historical.paths"
 expect_manifest_failure "mutated historical universal-manifest row" \
   "$TMP/universal-mutated-historical.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-cr.paths"
+perl -0pi -e 's/\n/\r/' "$TMP/universal-cr.paths"
+expect_manifest_failure "universal manifest with bare CR bytes" \
+  "$TMP/universal-cr.paths"
 
 perl -0pe 's/\n/\r\n/g' "$TMP/universal-current.paths" \
   >"$TMP/universal-crlf.paths"
