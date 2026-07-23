@@ -110,7 +110,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-06 | MERGED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | returned `95f258082`; backed up `backup/pkg-06-kalxas-manifest-95f2580`; rebased and reviewed `cc2fcfb20`; fixture suite, real-tree exactly-once check, expected final-mode rejection, ShellCheck and diff gates green; ff-merged `cc2fcfb2097816a7d3ce2197f95d48ca9ba6cc88`; lane released |
 | PKG-06F1 | MERGED | `fix/pkg-06-manifest-safety-f03933026` / `bean-fix-pkg06-manifest-safety` / `f039330267d11fa6d075b8a6aa92ffa49ee4db15` | `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh`; `config/architecture/kalxas-extraction.paths` limited to the literal LEAN-01A report classification required by the real-tree gate | H | `tech_debt_sweep_73` / 2026-07-23 | Independent PKG-06 audit: bind final mode to one committed snapshot; reject destination collisions/unsafe destinations/nested forbidden artifacts; enforce disposition authority; scope transfer 2026-07-23 after the checker correctly rejected the post-PKG-06 LEAN-01A report as unclassified | returned `f8358065b`; backed up `backup/pkg-06f1-manifest-safety-f835806`; rebased and reviewed `3959531d8`; red fixtures and implementation cover committed-snapshot binding, exact/case-fold destination collision, source/destination nested state/secret paths, `.git`/NUL/control bytes and authority mismatch; fixture, real-tree, expected final-mode, Bash, ShellCheck and diff gates green; ff-merged `3959531d860a706223d17567b46722a6ba64a637`; lane released |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
-| PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
+| PKG-06C | LEASED | `split/pkg-06c-three-owner-manifests-3039ecfce` / `bean-split-pkg06c-three-owner-manifests` / `3039ecfce7ddad5468e5a39068316e8cb2010c1f` | `config/architecture/kalxas-extraction.paths`; `config/architecture/bitgongjakso-extraction.paths`; `config/architecture/zw3rk-bean-retained.paths`; `scripts/check-three-owner-extraction-manifests.sh`; `scripts/test/three-owner-extraction-manifests-test.sh`; `config/architecture/bitgongjakso-root-template/.gitignore`; `config/architecture/bitgongjakso-root-template/.github/workflows/ci.yml`; `config/architecture/bitgongjakso-root-template/AGENTS.md`; `config/architecture/bitgongjakso-root-template/CLAUDE.md`; `config/architecture/bitgongjakso-root-template/Makefile`; `config/architecture/bitgongjakso-root-template/README.md`; `config/architecture/bitgongjakso-root-template/build.gradle.kts`; `config/architecture/bitgongjakso-root-template/settings.gradle.kts`; `config/architecture/bitgongjakso-root-template/gradle.properties`; `config/architecture/bitgongjakso-root-template/buildSrc/build.gradle.kts`; `config/architecture/bitgongjakso-root-template/buildSrc/settings.gradle.kts`; `config/architecture/bitgongjakso-root-template/buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts`; `config/architecture/bitgongjakso-root-template/flake.nix`; `config/architecture/bitgongjakso-root-template/flake.lock`; `lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md` | A+F+G+H | `pkg04_sentry_wire` / 2026-07-23 | D-01A, PKG-01, PKG-06/F1, LEAN-01A/05A; provisional package only, must emit `NOT_D01B_NOT_CUT_AUTHORITY`; no product/current-root/generated-index/live/remote edits | — |
 | PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
 | PKG-07B | BLOCKED | — | remediation ledger; child paths separately leased | G coordination | — | PKG-07 | — |
 | PKG-07C | BLOCKED | — | exact named build/test paths for accidental retained edges | C+D+H (+A if approved) | — | PKG-01, PKG-07, D-01A | — |
@@ -159,8 +159,12 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
+| A — root/build/integration | PKG-06C | Exact Bitgongjakso root-template workflow/build/Make/Nix paths in the package row | 2026-07-23 |
+| F — wallet/Bitgongjakso | PKG-06C | Bitgongjakso manifest and root-template policy/document paths in the package row | 2026-07-23 |
+| G — documentation/evidence | PKG-06C | Exact unique report path in the package row | 2026-07-23 |
+| H — architecture/build metadata | PKG-06C | Kalxas refresh, zw3rk manifest, three-owner checker and fixture test in the package row | 2026-07-23 |
 
-All lanes are unleased. The coordinator alone may write this ledger; no implementation
+Lanes B, C, D, and E are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -319,5 +323,5 @@ LEAN-05A returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Issue provisional PKG-06C from the fresh clean base. It must keep unresolved seams conditional and
-must state `NOT_D01B_NOT_CUT_AUTHORITY`.
+Complete provisional PKG-06C from the fresh clean base. It must keep unresolved seams conditional,
+fail closed on unsafe or ambiguous paths, and state `NOT_D01B_NOT_CUT_AUTHORITY`.
