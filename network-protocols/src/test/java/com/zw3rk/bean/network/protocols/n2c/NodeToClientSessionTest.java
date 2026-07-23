@@ -29,9 +29,9 @@ import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorServer;
@@ -40,10 +40,14 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmitHandler;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
@@ -55,6 +59,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -92,18 +97,33 @@ final class NodeToClientSessionTest {
           assertInstanceOf(NodeToClientSession.QueryResult.Success.class, session.query(query));
       assertArrayEquals(query, queryResult.resultCbor());
       query[0] = 0;
-      assertFalse(Arrays.equals(query, queryResult.resultCbor()), "query result is defensively held");
+      assertFalse(
+          Arrays.equals(query, queryResult.resultCbor()), "query result is defensively held");
+      byte[] returnedQueryResult = queryResult.resultCbor();
+      returnedQueryResult[0] = 0;
+      assertFalse(
+          Arrays.equals(returnedQueryResult, queryResult.resultCbor()),
+          "query result accessor returns a defensive copy");
 
+      byte[] acceptedInput = ACCEPTED_GEN_TX.clone();
       NodeToClientSession.SubmissionResult.Accepted accepted =
           assertInstanceOf(
-              NodeToClientSession.SubmissionResult.Accepted.class,
-              session.submit(ACCEPTED_GEN_TX));
+              NodeToClientSession.SubmissionResult.Accepted.class, session.submit(acceptedInput));
+      assertArrayEquals(ACCEPTED_GEN_TX, accepted.genTxCbor());
+      acceptedInput[0] = 0;
+      byte[] acceptedOutput = accepted.genTxCbor();
+      acceptedOutput[0] = 0;
       assertArrayEquals(ACCEPTED_GEN_TX, accepted.genTxCbor());
 
+      byte[] rejectedInput = REJECTED_GEN_TX.clone();
       NodeToClientSession.SubmissionResult.Rejected rejected =
           assertInstanceOf(
-              NodeToClientSession.SubmissionResult.Rejected.class,
-              session.submit(REJECTED_GEN_TX));
+              NodeToClientSession.SubmissionResult.Rejected.class, session.submit(rejectedInput));
+      assertArrayEquals(REJECTED_GEN_TX, rejected.genTxCbor());
+      assertArrayEquals(REJECT_REASON, rejected.reasonCbor());
+      rejectedInput[0] = 0;
+      byte[] rejectedReasonOutput = rejected.reasonCbor();
+      rejectedReasonOutput[0] = 0;
       assertArrayEquals(REJECTED_GEN_TX, rejected.genTxCbor());
       assertArrayEquals(REJECT_REASON, rejected.reasonCbor());
 
@@ -114,15 +134,28 @@ final class NodeToClientSessionTest {
       assertTrue(monitor.nextTransaction().isEmpty());
       monitor.release();
 
-      ChainSyncMessage.IntersectFound intersection =
+      NodeToClientSession.Intersection.Found intersection =
           assertInstanceOf(
-              ChainSyncMessage.IntersectFound.class,
-              session.chainSync().findIntersect(List.of(Point.ORIGIN)));
-      assertEquals(Point.ORIGIN, intersection.point());
-      assertInstanceOf(ChainSyncMessage.RollBackward.class, session.chainSync().requestNext());
-      ChainSyncMessage.RollForward forward =
-          assertInstanceOf(ChainSyncMessage.RollForward.class, session.chainSync().requestNext());
-      assertArrayEquals(new CborWriter().writeCborInCbor(BLOCK).toByteArray(), forward.header());
+              NodeToClientSession.Intersection.Found.class,
+              session.chainSync().findIntersect(List.of(NodeToClientSession.ChainPoint.ORIGIN)));
+      assertEquals(NodeToClientSession.ChainPoint.ORIGIN, intersection.point());
+      assertInstanceOf(
+          NodeToClientSession.ChainUpdate.RollBackward.class, session.chainSync().requestNext());
+      NodeToClientSession.ChainUpdate.RollForward forward =
+          assertInstanceOf(
+              NodeToClientSession.ChainUpdate.RollForward.class, session.chainSync().requestNext());
+      byte[] expectedHeader = new CborWriter().writeCborInCbor(BLOCK).toByteArray();
+      assertArrayEquals(expectedHeader, forward.headerCbor());
+      byte[] returnedHeader = forward.headerCbor();
+      returnedHeader[0] = 0;
+      assertArrayEquals(expectedHeader, forward.headerCbor());
+
+      byte[] pointHash = new byte[] {4, 5, 6};
+      NodeToClientSession.ChainPoint point = NodeToClientSession.ChainPoint.at(11, pointHash);
+      pointHash[0] = 0;
+      byte[] returnedHash = point.hash();
+      returnedHash[0] = 0;
+      assertArrayEquals(new byte[] {4, 5, 6}, point.hash());
     }
   }
 
@@ -153,6 +186,27 @@ final class NodeToClientSessionTest {
           assertThrows(
               IOException.class, () -> NodeToClientSession.connect(node.socketPath(), MAGIC));
       assertTrue(refused.getMessage().contains("handshake refused"), refused::getMessage);
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void malformedAndTimedOutHandshakesFailAndCloseTheUnixSocket() throws Exception {
+    try (TestNode node = TestNode.malformed(tempDir.resolve("malformed.socket"))) {
+      IOException malformed =
+          assertThrows(
+              IOException.class, () -> NodeToClientSession.connect(node.socketPath(), MAGIC));
+      assertTrue(malformed.getMessage().contains("handshake failed"), malformed::getMessage);
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+
+    try (TestNode node = TestNode.stalling(tempDir.resolve("timeout.socket"))) {
+      IOException timedOut =
+          assertThrows(
+              IOException.class,
+              () -> NodeToClientSession.connect(node.socketPath(), MAGIC, Duration.ofMillis(100)));
+      assertTrue(timedOut.getMessage().contains("handshake timed out"), timedOut::getMessage);
       assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
     }
   }
@@ -209,6 +263,61 @@ final class NodeToClientSessionTest {
   }
 
   @Test
+  @Timeout(20)
+  void concurrentCloseUnblocksAProtocolReceiveAndWaitsForEveryCloser() throws Exception {
+    AtomicReference<Throwable> queryOutcome = new AtomicReference<>();
+    try (TestNode node = TestNode.blockingQuery(tempDir.resolve("blocked-query.socket"));
+        NodeToClientSession session = NodeToClientSession.connect(node.socketPath(), MAGIC)) {
+      Thread query =
+          Thread.ofVirtual()
+              .name("test-blocked-query")
+              .start(
+                  () -> {
+                    try {
+                      session.query(new CborWriter().writeUInt(1).toByteArray());
+                      queryOutcome.set(
+                          new AssertionError("query unexpectedly completed without a response"));
+                    } catch (Throwable failure) {
+                      queryOutcome.set(failure);
+                    }
+                  });
+      assertTrue(node.awaitQueryReceived(Duration.ofSeconds(3)));
+
+      CountDownLatch closeTogether = new CountDownLatch(1);
+      List<Thread> closers = new ArrayList<>();
+      for (int i = 0; i < 8; i++) {
+        Thread closer =
+            Thread.ofVirtual()
+                .name("test-n2c-close-" + i)
+                .start(
+                    () -> {
+                      try {
+                        closeTogether.await();
+                        session.close();
+                      } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                      }
+                    });
+        closers.add(closer);
+      }
+      closeTogether.countDown();
+      for (Thread closer : closers) {
+        closer.join(3_000);
+        assertFalse(closer.isAlive(), "every concurrent close must return");
+      }
+      query.join(3_000);
+
+      assertFalse(query.isAlive(), "close must unblock the waiting protocol receive");
+      assertInstanceOf(RuntimeException.class, queryOutcome.get());
+      assertTrue(session.isClosed());
+      assertThrows(
+          IllegalStateException.class,
+          () -> session.chainSync().findIntersect(List.of(NodeToClientSession.ChainPoint.ORIGIN)));
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+  }
+
+  @Test
   void exportedSignaturesDoNotLeakRawTransportHandshakeOrProtocolMessages() {
     assertTrue(Modifier.isPublic(NodeToClientSession.class.getModifiers()));
     assertTrue(Modifier.isFinal(NodeToClientSession.class.getModifiers()));
@@ -217,21 +326,33 @@ final class NodeToClientSessionTest {
         Set.of(
             "com.zw3rk.bean.network.mux.",
             "com.zw3rk.bean.network.protocols.handshake.",
+            "com.zw3rk.bean.network.protocols.chainsync.",
             "com.zw3rk.bean.network.protocols.localstatequery.",
             "com.zw3rk.bean.network.protocols.localtxmonitor.",
             "com.zw3rk.bean.network.protocols.localtxsubmission.");
     Predicate<Class<?>> forbidden =
         type -> forbiddenPrefixes.stream().anyMatch(type.getName()::startsWith);
 
-    List<Class<?>> surface = new ArrayList<>();
-    surface.add(NodeToClientSession.class);
-    surface.addAll(List.of(NodeToClientSession.class.getClasses()));
+    Set<Class<?>> surface = new LinkedHashSet<>();
+    collectPublicSurface(NodeToClientSession.class, surface);
     for (Class<?> type : surface) {
+      assertTypeBoundary(type.getGenericSuperclass(), forbidden, type.toString());
+      for (Type implemented : type.getGenericInterfaces()) {
+        assertTypeBoundary(implemented, forbidden, type.toString());
+      }
+      for (Field field : type.getDeclaredFields()) {
+        if (Modifier.isPublic(field.getModifiers())) {
+          assertTypeBoundary(field.getGenericType(), forbidden, field.toString());
+        }
+      }
       for (Method method : type.getDeclaredMethods()) {
         if (Modifier.isPublic(method.getModifiers())) {
           assertTypeBoundary(method.getGenericReturnType(), forbidden, method.toString());
           for (Type parameter : method.getGenericParameterTypes()) {
             assertTypeBoundary(parameter, forbidden, method.toString());
+          }
+          for (Type exception : method.getGenericExceptionTypes()) {
+            assertTypeBoundary(exception, forbidden, method.toString());
           }
         }
       }
@@ -245,17 +366,49 @@ final class NodeToClientSessionTest {
     }
   }
 
+  private static void collectPublicSurface(Class<?> type, Set<Class<?>> surface) {
+    if (!surface.add(type)) {
+      return;
+    }
+    for (Class<?> nested : type.getDeclaredClasses()) {
+      if (Modifier.isPublic(nested.getModifiers())) {
+        collectPublicSurface(nested, surface);
+      }
+    }
+  }
+
   private static void assertTypeBoundary(
       Type type, Predicate<Class<?>> forbidden, String declaration) {
+    assertTypeBoundary(type, forbidden, declaration, new LinkedHashSet<>());
+  }
+
+  private static void assertTypeBoundary(
+      Type type, Predicate<Class<?>> forbidden, String declaration, Set<Type> visited) {
+    if (type == null || !visited.add(type)) {
+      return;
+    }
     if (type instanceof Class<?> klass) {
       assertFalse(forbidden.test(klass), () -> declaration + " leaks " + klass.getName());
       if (klass.isArray()) {
-        assertTypeBoundary(klass.getComponentType(), forbidden, declaration);
+        assertTypeBoundary(klass.getComponentType(), forbidden, declaration, visited);
       }
     } else if (type instanceof ParameterizedType parameterized) {
-      assertTypeBoundary(parameterized.getRawType(), forbidden, declaration);
+      assertTypeBoundary(parameterized.getRawType(), forbidden, declaration, visited);
       for (Type argument : parameterized.getActualTypeArguments()) {
-        assertTypeBoundary(argument, forbidden, declaration);
+        assertTypeBoundary(argument, forbidden, declaration, visited);
+      }
+    } else if (type instanceof GenericArrayType array) {
+      assertTypeBoundary(array.getGenericComponentType(), forbidden, declaration, visited);
+    } else if (type instanceof WildcardType wildcard) {
+      for (Type lower : wildcard.getLowerBounds()) {
+        assertTypeBoundary(lower, forbidden, declaration, visited);
+      }
+      for (Type upper : wildcard.getUpperBounds()) {
+        assertTypeBoundary(upper, forbidden, declaration, visited);
+      }
+    } else if (type instanceof TypeVariable<?> variable) {
+      for (Type bound : variable.getBounds()) {
+        assertTypeBoundary(bound, forbidden, declaration, visited);
       }
     }
   }
@@ -279,30 +432,38 @@ final class NodeToClientSessionTest {
     private final Path socketPath;
     private final ServerSocketChannel listener;
     private final long networkMagic;
-    private final boolean stall;
+    private final Mode mode;
     private final CountDownLatch accepted = new CountDownLatch(1);
+    private final CountDownLatch queryReceived = new CountDownLatch(1);
     private final CountDownLatch connectionClosed = new CountDownLatch(1);
     private final AtomicReference<Throwable> serverFailure = new AtomicReference<>();
     private final Thread acceptThread;
     private volatile Mux serverMux;
 
     static TestNode serving(Path socketPath, long networkMagic) throws IOException {
-      return new TestNode(socketPath, networkMagic, false);
+      return new TestNode(socketPath, networkMagic, Mode.SERVING);
     }
 
     static TestNode stalling(Path socketPath) throws IOException {
-      return new TestNode(socketPath, MAGIC, true);
+      return new TestNode(socketPath, MAGIC, Mode.STALL_HANDSHAKE);
     }
 
-    private TestNode(Path socketPath, long networkMagic, boolean stall) throws IOException {
+    static TestNode malformed(Path socketPath) throws IOException {
+      return new TestNode(socketPath, MAGIC, Mode.MALFORMED_HANDSHAKE);
+    }
+
+    static TestNode blockingQuery(Path socketPath) throws IOException {
+      return new TestNode(socketPath, MAGIC, Mode.BLOCK_QUERY);
+    }
+
+    private TestNode(Path socketPath, long networkMagic, Mode mode) throws IOException {
       this.socketPath = socketPath;
       this.networkMagic = networkMagic;
-      this.stall = stall;
+      this.mode = mode;
       Files.deleteIfExists(socketPath);
       listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
       listener.bind(UnixDomainSocketAddress.of(socketPath));
-      acceptThread =
-          Thread.ofVirtual().name("test-n2c-server").start(this::acceptAndServe);
+      acceptThread = Thread.ofVirtual().name("test-n2c-server").start(this::acceptAndServe);
     }
 
     Path socketPath() {
@@ -322,10 +483,14 @@ final class NodeToClientSessionTest {
       return closed;
     }
 
+    boolean awaitQueryReceived(Duration timeout) throws InterruptedException {
+      return queryReceived.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
     private void acceptAndServe() {
       try (SocketChannel socket = listener.accept()) {
         accepted.countDown();
-        if (stall) {
+        if (mode == Mode.STALL_HANDSHAKE) {
           ByteBuffer sink = ByteBuffer.allocate(256);
           while (socket.read(sink) >= 0) {
             sink.clear();
@@ -335,14 +500,28 @@ final class NodeToClientSessionTest {
 
         serverMux =
             new Mux(
-                new StreamBearer(
-                    Channels.newInputStream(socket), Channels.newOutputStream(socket)),
+                new StreamBearer(Channels.newInputStream(socket), Channels.newOutputStream(socket)),
                 Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
                 Mux.N2C_PROTOCOLS);
         serverMux.start();
+        if (mode == Mode.MALFORMED_HANDSHAKE) {
+          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeProposal);
+          serverMux
+              .responderChannel(HANDSHAKE)
+              .send(new CborWriter().writeArrayHeader(1).writeUInt(99).toByteArray());
+          awaitMuxClose();
+          return;
+        }
         NodeToClientHandshake.Result handshake =
             NodeToClientHandshake.respond(serverMux.responderChannel(HANDSHAKE), networkMagic);
         if (!handshake.accepted()) {
+          awaitMuxClose();
+          return;
+        }
+        if (mode == Mode.BLOCK_QUERY) {
+          serverMux.responderChannel(LOCAL_STATE_QUERY).receive(LocalStateQuery::decode);
+          queryReceived.countDown();
+          awaitMuxClose();
           return;
         }
 
@@ -369,20 +548,14 @@ final class NodeToClientSessionTest {
                     serverMux.responderChannel(LOCAL_TX_MONITOR),
                     () ->
                         new LocalTxMonitorHandler.Snapshot(
-                            99,
-                            List.of(MONITORED_GEN_TX),
-                            List.of(new byte[] {1}),
-                            1_000,
-                            123))
+                            99, List.of(MONITORED_GEN_TX), List.of(new byte[] {1}), 1_000, 123))
                 ::run);
         startResponder(
             new LocalChainSyncServer(
                     serverMux.responderChannel(LOCAL_CHAIN_SYNC), new SingleBlockReader())
                 ::run);
 
-        while (!serverMux.isClosed()) {
-          Thread.sleep(5);
-        }
+        awaitMuxClose();
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
       } catch (IOException expectedOnClose) {
@@ -400,6 +573,12 @@ final class NodeToClientSessionTest {
       Thread.ofVirtual().start(responder);
     }
 
+    private void awaitMuxClose() throws InterruptedException {
+      while (!serverMux.isClosed()) {
+        Thread.sleep(5);
+      }
+    }
+
     @Override
     public void close() throws Exception {
       if (serverMux != null) {
@@ -413,6 +592,13 @@ final class NodeToClientSessionTest {
       if (failure != null) {
         throw new AssertionError("test N2C server failed", failure);
       }
+    }
+
+    private enum Mode {
+      SERVING,
+      STALL_HANDSHAKE,
+      MALFORMED_HANDSHAKE,
+      BLOCK_QUERY
     }
   }
 
