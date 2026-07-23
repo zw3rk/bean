@@ -137,6 +137,7 @@ title: "reports/ index"
 - [PKG-07B-R2 exact API-remediation fan-out at `8858195cc`](2026-07-23-pkg-07b-api-remediation-fanout-8858195cc.md)
 - [PKG-07R1 proposed zw3rk API census at `b753d2761`](2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md)
 - [PKG-07R2 proposed zw3rk API census at `381d1907e`](2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md)
+- [PKG-07R3 proposed zw3rk API census at `c3a432a6d`](2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md)
 - [Repository-boundary split plan — current-state refresh](2026-07-23-repository-boundaries-current-state-refresh.md)
 - [Repository-boundary reproducible baseline at `3a522d9ac`](2026-07-23-repository-boundary-baseline-3a522d9ac.md)
 - [Rule 7 tech-debt sweep 73 - evidence and recorded baseline](2026-07-23-tech-debt-sweep-73.md)

@@ -52,7 +52,7 @@ while IFS= read -r md; do
   case "$(basename "$md")" in index.md|log.md) continue ;; esac
 
   type="$(okf_type "$md")"
-  title="$(grep -m1 '^# ' "$md" | sed 's/^# //')"
+  title="$(grep -m1 '^# ' "$md" | sed 's/^# //' || true)"
   title="${title:-$(basename "$md")}"
   qtitle="$(yaml_escape "$title")"
   tmp="$(mktemp)"
