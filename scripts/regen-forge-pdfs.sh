@@ -310,8 +310,11 @@ for NET in preview preprod leios; do
     # N2N_ADOPTION_TAIL / N2N_ADOPTION_TIMEOUT.
     Mn2n="$STG/forge-metrics-$NET.n2n-tail.csv"
     { head -1 "$M"; tail -n "${N2N_ADOPTION_TAIL:-80}" "$M"; } >"$Mn2n"
-    timeout -k 10 "${N2N_ADOPTION_TIMEOUT:-300}" \
-      nix develop --accept-flake-config -c \
+    # `timeout` runs INSIDE the nix shell — coreutils is guaranteed there, whereas the launchd PATH
+    # (this script's line-56 PATH) has no `timeout`, so wrapping it OUTSIDE nix fails command-not-found
+    # and silently skips the whole step (the fly-overlay fix above uses the same inside-nix pattern).
+    nix develop --accept-flake-config -c \
+      timeout -k 10 "${N2N_ADOPTION_TIMEOUT:-300}" \
         gradle -q :node-app:forgeAdoptionN2n \
           -Pn2nArgs="--network $NET --metrics $Mn2n --out $N --timeout-ms 3000" \
           >/dev/null 2>&1 \
