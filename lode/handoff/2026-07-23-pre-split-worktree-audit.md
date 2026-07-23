@@ -76,6 +76,11 @@ and its detached commit was an ancestor of `master`; their roughly 15 GiB of gen
 artifacts were deleted. The protected `leios-m8` tip had zero commits not already in `master`
 (`master` was 961 commits ahead), so its clean worktree and branch were also removed.
 
+A filesystem-level scan then found five older unregistered build/deploy residues whose `.git`
+pointers targeted already-removed worktree metadata, plus one empty orphaned Claude-agent cache
+directory. The five trees contained old `dist/` bundles and Gradle caches, not live branches; their
+roughly 2.1 GiB of generated artifacts and the empty agent residue were deleted by exact path.
+
 Two remaining stashes were inspected before deletion. Their Bean-index Datalog/R PRDs were already on
 `master` with later additions, their OKF frontmatter repairs had landed, and their forge-metrics
 changes had landed as dedicated commits before a later plotting-library refactor. Both stash refs
