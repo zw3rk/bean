@@ -565,20 +565,17 @@ public final class RocksDbIndex
       tip = block.point();
       matchCount = newMatchCount;
       setRollbackOrder(newOrder);
-      // Step 2: invalidate only the leaderboard cache(s) whose source data this block actually
-      // changed, instead of all three on every block. Most blocks mint no brand-new asset, so the
-      // NEWEST full-CF rescan in particular is skipped, and an ADA-only block rebuilds nothing.
-      // Runs
-      // under the index write lock (one writer), so the unsynchronized volatile nulls are safe.
+      // Step 2: retain leaderboard caches across blocks that changed none of their row data, so an
+      // ADA-only block rebuilds nothing. Runs under the index write lock (one writer), so the
+      // unsynchronized volatile nulls are safe.
       //
-      // A holder-count change invalidates ALL THREE caches, not just MOST_HOLDERS: every ranking's
-      // RankedToken carries the asset's holderCount (materialized at cache-build time via {@code
-      // rankedToken}/{@code assetHolderCount}), so a spend/transfer that moves a holder count
-      // without
-      // touching supply/first-mint — the common case — would otherwise leave the TOP_SUPPLY/NEWEST
-      // rows serving a stale holderCount. (Regression_leaderboard_holdercount_stale_after_spend.)
+      // Supply and holder-count changes invalidate ALL THREE caches: every ranking stores complete
+      // RankedToken rows with both values materialized at cache-build time. Invalidating only the
+      // cache whose ordering key changed leaves the other rankings serving stale row fields.
+      // (Regression_leaderboard_supply_stale_after_remint and
+      // Regression_leaderboard_holdercount_stale_after_spend.)
       if (deltas.supplyChanged()) {
-        topSupplyCache = null;
+        invalidateLeaderboardCache();
       }
       if (deltas.newFirstMint()) {
         newestCache = null;
