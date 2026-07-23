@@ -107,7 +107,7 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | PKG-05A | BLOCKED | — | exact release-identity matrix/test paths | A+D+H | — | D-05, D-06, D-08, PKG-02 | — |
 | PKG-05B | BLOCKED | — | accepted Nix/package identity paths | A+D+H | — | PKG-05A | — |
 | PKG-05C | BLOCKED | — | release workflow and non-mutating Fly identity paths | A+D+H | — | PKG-05B | — |
-| PKG-06 | LEASED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | — |
+| PKG-06 | MERGED | `split/pkg-06-kalxas-manifest-106253d90` / `bean-split-pkg06-kalxas-manifest` / `106253d90574cc14cd71e635c0454f8f60725436` | `config/architecture/kalxas-extraction.paths`; `scripts/check-kalxas-extraction-manifest.sh`; `scripts/test/kalxas-extraction-manifest-test.sh` | H | `pkg03_wallet_index_contract` / 2026-07-23 | D-01A, PKG-01; H-only checked inventory, no product/CI/Make edits | returned `95f258082`; backed up `backup/pkg-06-kalxas-manifest-95f2580`; rebased and reviewed `cc2fcfb20`; fixture suite, real-tree exactly-once check, expected final-mode rejection, ShellCheck and diff gates green; ff-merged `cc2fcfb2097816a7d3ce2197f95d48ca9ba6cc88`; lane released |
 | PKG-06B | BLOCKED | — | contract catalog, checker/test, unique report | G+H | — | D-01A, D-03..08, D-12, characterization | — |
 | PKG-06C | BLOCKED | — | Bitgongjakso and zw3rk manifests/checkers/templates, unique report | A+F+G+H | — | D-01A, PKG-01, closure reports | — |
 | PKG-07 | BLOCKED | — | supported-API table/checker/tests and unique report | G+H | — | D-02A, PKG-01, manifest draft | — |
@@ -158,9 +158,8 @@ PKG-20K/B receive separate leases even where the source plan describes them unde
 | Lane | Holder | Exact write paths | Since |
 |---|---|---|---|
 | G — documentation/evidence | LEAN-01A | Exact relay closure report path in the package row | 2026-07-23 |
-| H — architecture/build metadata | PKG-06 | Exact manifest/checker/test paths in the package row | 2026-07-23 |
 
-Lanes A, B, C, D, E, and F are unleased. The coordinator alone may write this ledger; no implementation
+Lanes A, B, C, D, E, F, and H are unleased. The coordinator alone may write this ledger; no implementation
 agent may widen its paths without a recorded scope transfer.
 
 ## Verification already run
@@ -265,6 +264,17 @@ SWEEP73-F2 returned and coordinator-reproduced evidence:
   unrelated `ConcurrentReadBenchmark` timing threshold; a forced rerun of that exact benchmark on
   untouched current master passed, confirming it is not caused by the leased SQL test.
 
+PKG-06 returned and coordinator-reproduced evidence:
+
+- the provisional manifest classifies all 8,293 tracked paths exactly once at `cc2fcfb20`, including
+  1,159 Kalxas-moved paths and 2,838 explicit conditionals; its resolved-set SHA-256 is
+  `914c23d18838a63c5ce88d8207044d7a1b347d24e88448983ddaafc4767aada2`;
+- its fixture suite covers deterministic repeats, overlap, unclassified and missing-required paths,
+  deny rules, all seven dispositions, final-mode rejection, spaces, newline/percent encoding, and
+  the ban on broad `scripts`/`lode` rules;
+- the real-tree provisional check and ShellCheck pass; `--require-final` rejects all 2,838
+  conditionals as intended, so this is preparation evidence rather than D-01B or cut authority.
+
 ## Blockers and pickup points
 
 - D-01A path policy is reconciled; exact machine-resolved path tuples remain D-01B.
@@ -275,5 +285,5 @@ SWEEP73-F2 returned and coordinator-reproduced evidence:
 
 ## Next safe move
 
-Complete the H-only PKG-06 Kalxas manifest and LEAN-01A relay closure inventory. Then run the
-separately scoped LEAN-05A executable-root inventory before attempting PKG-06C.
+Complete the LEAN-01A relay closure inventory. Then run the separately scoped LEAN-05A
+executable-root inventory before attempting PKG-06C.
