@@ -63,6 +63,25 @@ resort_table() {
   mv "$table.sorted" "$table"
 }
 
+add_proposed_type() {
+  local directory=$1
+  local id=$2
+  local owner=$3
+  local consumer_project=$4
+  local consumer_path=$5
+  local provider_project=$6
+  local provider_symbol=$7
+  local provider_source=$8
+  printf '%s\ttype\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tproposed-supported\tfixture-policy-type\tproject::%s@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tfixture\t-\tD-02A\tPROPOSED\n' \
+    "$id" "$BASE" "$owner" "$consumer_project" "$consumer_path" \
+    "$provider_project" "$provider_symbol" "$provider_source" "$provider_project" \
+    >>"$directory/api.tsv"
+  resort_table "$directory/api.tsv"
+  printf '%s\t%s\t%s\tproduction\t%s\t%s\t%s\tfixture\n' \
+    "$owner" "$consumer_project" "$consumer_path" "$provider_project" \
+    "$provider_symbol" "$provider_source" >>"$directory/observations.tsv"
+}
+
 write_fixture "$TMP/positive"
 positive=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -229,15 +248,90 @@ perl -0pi -e 's#cbor.CborReader#network.protocols.leios.demo.LeiosEbProducer#g; 
 expect_failure "hard deny cannot be supported" "hard-denied type is proposed-supported" \
   "$TMP/deny/api.tsv" "$TMP/deny/observations.tsv"
 
+write_fixture "$TMP/node-app-blanket"
+add_proposed_type "$TMP/node-app-blanket" API-0003 kalxas analytics \
+  analytics/src/main/java/k/Innocuous.java node-app \
+  com.zw3rk.bean.node.InnocuousValue \
+  node-app/src/main/java/com/zw3rk/bean/node/InnocuousValue.java
+expect_failure "blanket node-app deny" "hard-denied type is proposed-supported" \
+  "$TMP/node-app-blanket/api.tsv" "$TMP/node-app-blanket/observations.tsv"
+
+write_fixture "$TMP/n2n-mux-allowed"
+add_proposed_type "$TMP/n2n-mux-allowed" API-0003 bitgongjakso benchmark \
+  benchmark/src/main/java/com/zw3rk/bean/benchmark/N2nHarness.java network-mux \
+  com.zw3rk.bean.network.mux.MuxChannel \
+  network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java
+BEAN_SUPPORTED_API_TABLE="$TMP/n2n-mux-allowed/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/n2n-mux-allowed/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+write_fixture "$TMP/n2c-mux-deny"
+add_proposed_type "$TMP/n2c-mux-deny" API-0003 bitgongjakso bean-wallet \
+  bean-wallet/src/main/java/com/zw3rk/bean/wallet/RawN2c.java network-mux \
+  com.zw3rk.bean.network.mux.MuxChannel \
+  network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java
+expect_failure "raw N2C mux policy" "raw N2C mux use must remain adapter-needed" \
+  "$TMP/n2c-mux-deny/api.tsv" "$TMP/n2c-mux-deny/observations.tsv"
+
+write_fixture "$TMP/kalxas-n2c-mux-deny"
+add_proposed_type "$TMP/kalxas-n2c-mux-deny" API-0003 kalxas bean-index \
+  bean-index/src/main/java/com/zw3rk/bean/index/node/N2cClient.java network-mux \
+  com.zw3rk.bean.network.mux.MuxChannel \
+  network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java
+expect_failure "Kalxas raw N2C mux policy" \
+  "raw N2C mux use must remain adapter-needed" \
+  "$TMP/kalxas-n2c-mux-deny/api.tsv" \
+  "$TMP/kalxas-n2c-mux-deny/observations.tsv"
+
+write_fixture "$TMP/n2c-handshake-deny"
+add_proposed_type "$TMP/n2c-handshake-deny" API-0003 kalxas analytics \
+  analytics/src/main/java/k/RawN2c.java network-protocols \
+  com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake \
+  network-protocols/src/main/java/com/zw3rk/bean/network/protocols/handshake/NodeToClientHandshake.java
+expect_failure "raw N2C handshake policy" \
+  "raw N2C handshake must remain adapter-needed" \
+  "$TMP/n2c-handshake-deny/api.tsv" "$TMP/n2c-handshake-deny/observations.tsv"
+
+write_fixture "$TMP/leios-unfrozen-deny"
+add_proposed_type "$TMP/leios-unfrozen-deny" API-0003 kalxas analytics \
+  analytics/src/main/java/k/Leios.java network-protocols \
+  com.zw3rk.bean.network.protocols.leios.LeiosFetchClient \
+  network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosFetchClient.java
+expect_failure "unfrozen Leios policy" \
+  "unfrozen Leios wire/client type must remain adapter-needed" \
+  "$TMP/leios-unfrozen-deny/api.tsv" "$TMP/leios-unfrozen-deny/observations.tsv"
+
 write_fixture "$TMP/nested"
 printf 'API-0003\ttype\t%s\tkalxas\tanalytics\tanalytics/src/main/java/k/Nested.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tnested-api-type\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tjdeps-bytecode\t-\tD-02A\tPROPOSED\n' \
   "$BASE" >>"$TMP/nested/api.tsv"
 resort_table "$TMP/nested/api.tsv"
 printf 'kalxas\tanalytics\tanalytics/src/main/java/k/Nested.java\tproduction\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tjdeps-bytecode\n' \
   >>"$TMP/nested/observations.tsv"
-BEAN_SUPPORTED_API_TABLE="$TMP/nested/api.tsv" \
+nested_output=$(BEAN_SUPPORTED_API_TABLE="$TMP/nested/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/nested/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER")
+assert_contains "nested exact-class mapping" "$nested_output" \
+  "proposed_api_symbols=2 nested_api_symbols=1"
+
+write_fixture "$TMP/unclassified-generated-nested"
+printf 'zw3rk\tcbor\tcom.zw3rk.bean.cbor.CborReader\tapi-generated-class\tcbor\tcom.zw3rk.bean.cbor.CborReader.Hidden\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tclassfile-enumeration\n' \
+  >>"$TMP/unclassified-generated-nested/observations.tsv"
+expect_failure "unclassified generated nested class" \
+  "unclassified generated class under proposed provider source" \
+  "$TMP/unclassified-generated-nested/api.tsv" \
+  "$TMP/unclassified-generated-nested/observations.tsv"
+
+write_fixture "$TMP/nested-signature-leak"
+add_proposed_type "$TMP/nested-signature-leak" API-0003 kalxas analytics \
+  analytics/src/main/java/k/Nested.java crypto \
+  com.zw3rk.bean.crypto.Ed25519.Backend \
+  crypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java
+printf 'zw3rk\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tapi-signature\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmissionClient.java\tjdeps-api-only-nested\n' \
+  >>"$TMP/nested-signature-leak/observations.tsv"
+expect_failure "nested signature leak" \
+  "signature leaks adapter/prohibited/unclassified type" \
+  "$TMP/nested-signature-leak/api.tsv" \
+  "$TMP/nested-signature-leak/observations.tsv"
 
 for form in generic record-component checked-exception annotation array superclass; do
   write_fixture "$TMP/signature-$form"

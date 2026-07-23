@@ -156,6 +156,22 @@ sub hard_denied {
   return 0;
 }
 
+sub exact_class_for_symbol {
+  my ($source, $symbol) = @_;
+  fail("proposed-supported source is not a main Java source: $source")
+    unless $source =~ m{\A(.+)/src/main/java/(.+)[.]java\z};
+  my ($project, $relative) = ($1, $2);
+  (my $top_symbol = $relative) =~ s{/}{.}g;
+  fail("provider symbol does not belong to its declared source: $symbol -> $source")
+    unless $symbol eq $top_symbol || index($symbol, "$top_symbol.") == 0;
+  my $nested = $symbol eq $top_symbol ? "" : substr($symbol, length($top_symbol) + 1);
+  $nested =~ s/[.]/\$/g;
+  my $class_relative = $relative . ($nested eq "" ? "" : "\$$nested") . ".class";
+  my $top_class = "$root/$project/build/classes/java/main/$relative.class";
+  return ("$root/$project/build/classes/java/main/$class_relative",
+    $nested ne "", $top_class, $top_symbol);
+}
+
 my $table_bytes = slurp($table_path);
 fail("empty API table: $table_path") if $table_bytes eq "";
 fail("$table_path contains CR bytes") if index($table_bytes, "\r") >= 0;
@@ -233,6 +249,32 @@ while (my $line = <$table_fh>) {
     }
     fail("$table_path:$line_number: node-app cannot be an artifact")
       if $artifact =~ /(?:^|:)node-app(?:@|$)/;
+    if ($provider_symbol =~
+        /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]handshake[.]NodeToClientHandshake(?:[.]|\z)/) {
+      fail("$table_path:$line_number: raw N2C handshake must remain adapter-needed under PKG-13A")
+        unless $classification eq "adapter-needed"
+          && $remediation eq "PKG-13A"
+          && $status eq "REMEDIATION-REQUIRED";
+    }
+    if ($provider_project eq "network-mux"
+        && ($consumer_project eq "bean-wallet"
+          || $consumer_project eq "tx-fuzzer"
+          || $consumer_path eq
+            "bean-index/src/main/java/com/zw3rk/bean/index/node/N2cClient.java")) {
+      fail("$table_path:$line_number: raw N2C mux use must remain adapter-needed under PKG-13A")
+        unless $classification eq "adapter-needed"
+          && $remediation eq "PKG-13A"
+          && $status eq "REMEDIATION-REQUIRED";
+    }
+    if ($provider_symbol =~
+          /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]/
+        && $provider_symbol !~
+          /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]demo[.]/) {
+      fail("$table_path:$line_number: unfrozen Leios wire/client type must remain adapter-needed")
+        unless $classification eq "adapter-needed"
+          && $remediation =~ /\A(?:PKG-07B|PKG-14|LEAN-01)\z/
+          && $status eq "REMEDIATION-REQUIRED";
+    }
   }
   if ($kind eq "configuration") {
     fail("$table_path:$line_number: configuration closure must be explicit overapproximation")
@@ -249,6 +291,24 @@ while (my $line = <$table_fh>) {
         && !($classification eq "prohibited" && $artifact eq "-");
     fail("$table_path:$line_number: artifact metadata must remain blocked by D-06")
       if $provider_project ne "node-app" && $status ne "BLOCKED-D06";
+  }
+  if ($kind eq "closure" && $purpose =~ /\Aapi-nested-/) {
+    fail("$table_path:$line_number: exact nested API closure lacks a class identity")
+      unless $provider_project ne "-"
+        && $provider_symbol ne "-"
+        && $provider_source ne "-"
+        && $status eq "PROPOSED";
+    if ($purpose eq "api-nested-signature") {
+      fail("$table_path:$line_number: supported nested API closure is malformed")
+        unless $classification eq "proposed-supported" && $remediation eq "-";
+    } elsif ($purpose eq "api-nested-internal") {
+      fail("$table_path:$line_number: internal nested API closure is malformed")
+        unless $classification eq "current-closure"
+          && $artifact eq "-"
+          && $remediation eq "-";
+    } else {
+      fail("$table_path:$line_number: unknown exact nested closure purpose");
+    }
   }
   push @rows, {
     id => $row_id, kind => $kind, base => $base,
@@ -271,6 +331,33 @@ for my $row (@rows) {
   fail("$table_path:$row->{line}: mixed base SHA")
     unless $row->{base} eq $base;
 }
+
+my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
+    %proposed_top_class, %proposed_top_symbol);
+for my $row (grep {
+    $_->{kind} eq "type"
+      || ($_->{kind} eq "closure" && $_->{purpose} =~ /\Aapi-nested-/)
+  } @rows) {
+  exact_class_for_symbol($row->{provider_source}, $row->{provider_symbol});
+  $classified_exact_symbol{$row->{provider_symbol}} = 1;
+}
+for my $row (grep {
+    $_->{classification} eq "proposed-supported"
+      && ($_->{kind} eq "type"
+        || ($_->{kind} eq "closure" && $_->{purpose} eq "api-nested-signature"))
+  } @rows) {
+  my ($class_file, $is_nested, $top_class, $top_symbol) =
+    exact_class_for_symbol($row->{provider_source}, $row->{provider_symbol});
+  fail("proposed-supported symbol maps to conflicting exact classes: "
+    . "$row->{provider_symbol}")
+    if exists($proposed_exact_class{$row->{provider_symbol}})
+      && $proposed_exact_class{$row->{provider_symbol}} ne $class_file;
+  $proposed_exact_class{$row->{provider_symbol}} = $class_file;
+  $proposed_nested{$row->{provider_symbol}} = 1 if $is_nested;
+  $proposed_top_class{$top_class} = 1;
+  $proposed_top_symbol{$top_class} = $top_symbol;
+}
+
 if ($fixture_base ne "") {
   fail("fixture base mismatch") unless $base eq $fixture_base;
   for my $path (split(/\n/, $fixture_changed_paths, -1)) {
@@ -558,6 +645,16 @@ sub generate_observations {
     my %native_row = map {
       $_->{provider_project} => 1
     } grep { $_->{kind} eq "native" } @rows;
+    my @crypto_native = grep { $_->{id} eq "NATIVE-CRYPTO" } @rows;
+    fail("NATIVE-CRYPTO must record the exact base native bundle")
+      unless @crypto_native == 1
+        && $crypto_native[0]->{provider_symbol}
+          eq "libsodium+blst+ed25519batch+libsecp256k1"
+        && $crypto_native[0]->{evidence} =~ /(?:\A|[+])flake-native-bundle(?:[+]|\z)/;
+    my $base_flake = git_bytes("show", "$base:flake.nix");
+    fail("base flake no longer evidences the libsecp256k1 runtime bundle")
+      unless $base_flake =~ /libsecp256k1[.]so/
+        && $base_flake =~ /cardano[.]bean[.]libsecp256k1[.]path/;
     my %nonprohibited_project = map {
       $_->{provider_project} => 1
     } grep {
@@ -792,17 +889,23 @@ for my $observation (@observations) {
       . "$observation->{consumer_path} -> "
       . "$observation->{provider_symbol}");
   }
+  if ($observation->{scope} eq "api-generated-class") {
+    fail("unclassified generated class under proposed provider source: "
+      . $observation->{provider_symbol})
+      unless $classified_exact_symbol{$observation->{provider_symbol}};
+    next;
+  }
   if ($observation->{scope} eq "api-signature") {
     my $exporting = $observation->{consumer_path};
-    my @export_rows = grep {
-      $_->{kind} eq "type"
-        && $_->{provider_symbol} eq $exporting
-        && $_->{classification} eq "proposed-supported"
-    } @rows;
-    if (@export_rows && hard_denied(
-        $observation->{provider_project}, $observation->{provider_symbol})) {
+    if (exists $proposed_exact_class{$exporting}) {
+      my $dependency = $observation->{provider_symbol};
+      next if $dependency eq $exporting;
       fail("proposed-supported signature leaks hard-denied type: $exporting -> "
-        . "$observation->{provider_symbol}");
+        . $dependency)
+        if hard_denied($observation->{provider_project}, $dependency);
+      fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
+        . "$exporting -> $dependency")
+        unless exists $proposed_exact_class{$dependency};
     }
     next;
   }
@@ -831,52 +934,62 @@ for my $row (grep { $_->{kind} eq "type" } @rows) {
 }
 
 my ($api_types_checked, $api_edges_checked) = (0, 0);
+my ($source_classes_checked, $source_edges_checked) = (0, 0);
 if ($fixture_base eq "") {
-  my %proposed_symbol = map {
-    $_->{provider_symbol} => 1
-  } grep {
-    $_->{kind} eq "type" && $_->{classification} eq "proposed-supported"
-  } @rows;
-  my %proposed_source;
-  for my $row (grep {
-      $_->{kind} eq "type" && $_->{classification} eq "proposed-supported"
-    } @rows) {
-    $proposed_source{$row->{provider_source}} = $row->{provider_project};
+  my %proposed_symbol = map { $_ => 1 } keys %proposed_exact_class;
+  my %symbol_for_class = reverse %proposed_exact_class;
+  my %scan_class;
+  for my $top_class (sort keys %proposed_top_class) {
+    fail("missing top-level class for API-only source closure: $top_class")
+      unless -f $top_class;
+    $scan_class{$top_class} = 1;
+    (my $nested_glob = $top_class) =~ s/[.]class\z/\$*.class/;
+    $scan_class{$_} = 1 for glob($nested_glob);
   }
-  for my $source (sort keys %proposed_source) {
-    (my $class_file = $source) =~ s{/src/main/java/}{/build/classes/java/main/};
-    $class_file =~ s/[.]java\z/.class/;
-    $class_file = "$root/$class_file";
+  for my $class_file (sort keys %scan_class) {
     fail("missing class for API-only closure: $class_file") unless -f $class_file;
-
-    my $source_bytes = git_bytes("show", "$base:$source");
-    my ($package) = $source_bytes =~
-      /^package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m;
-    fail("cannot find package for proposed source $source") unless defined $package;
-    (my $simple = $source) =~ s{.*/}{};
-    $simple =~ s/[.]java\z//;
-    my $top_symbol = "$package.$simple";
-
-    ++$api_types_checked;
+    ++$source_classes_checked;
+    my $symbol = $symbol_for_class{$class_file};
+    ++$api_types_checked if defined $symbol;
+    my $exporter = $symbol;
+    if (!defined $exporter) {
+      (my $top_class = $class_file) =~ s/\$.*[.]class\z/.class/;
+      my $top_symbol = $proposed_top_symbol{$top_class};
+      fail("cannot map API-only source class: $class_file") unless defined $top_symbol;
+      if ($class_file eq $top_class) {
+        $exporter = $top_symbol;
+      } else {
+        my $nested = substr($class_file, length($top_class) - length(".class"));
+        $nested =~ s/\A\$//;
+        $nested =~ s/[.]class\z//;
+        $nested =~ s/\$/./g;
+        $exporter = "$top_symbol.$nested";
+      }
+    }
+    fail("unclassified generated class under proposed provider source: $exporter")
+      unless $classified_exact_symbol{$exporter};
     open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
       "-filter:none", $class_file
-      or fail("cannot run jdeps --api-only for $source: $!");
+      or fail("cannot run jdeps --api-only for $exporter: $!");
     while (my $line = <$jdeps>) {
       next unless $line =~
         /^\s+\S+\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
       (my $dependency = $1) =~ s/\$/./g;
+      ++$source_edges_checked;
+      next unless defined $symbol;
       ++$api_edges_checked;
-      next if $dependency eq $top_symbol
-        || index($dependency, "$top_symbol.") == 0;
+      next if $dependency eq $exporter;
       fail("proposed-supported signature leaks hard-denied type: "
-        . "$top_symbol -> $dependency")
+        . "$exporter -> $dependency")
         if hard_denied("-", $dependency);
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
-        . "$top_symbol -> $dependency")
+        . "$exporter -> $dependency")
         unless $proposed_symbol{$dependency};
     }
-    close $jdeps or fail("jdeps --api-only failed for $source");
+    close $jdeps or fail("jdeps --api-only failed for $exporter");
   }
+  fail("API-only exact-class coverage mismatch")
+    unless $api_types_checked == scalar(keys %proposed_exact_class);
 }
 
 my @remediation = grep {
@@ -909,7 +1022,10 @@ if ($fixture_base eq "") {
 } else {
   print " fixture_test_observations_excluded=$test_observations\n";
 }
+print "proposed_api_symbols=" . scalar(keys %proposed_exact_class)
+  . " nested_api_symbols=" . scalar(keys %proposed_nested) . "\n";
 print "bytecode_api_types=$api_types_checked bytecode_api_edges=$api_edges_checked\n";
+print "source_api_classes=$source_classes_checked source_api_edges=$source_edges_checked\n";
 for my $classification (sort keys %classification_count) {
   print "$classification=$classification_count{$classification}\n";
 }
