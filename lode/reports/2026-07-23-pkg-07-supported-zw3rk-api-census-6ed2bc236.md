@@ -149,8 +149,9 @@ than entering the production API type census.
 The resolved Gradle closure is deliberately marked `OVERAPPROXIMATION` and
 `declared-only-resolved-not-measured`. Current mixed `node-app`/`benchmark` classpaths cannot express
 the final path-selected Bitgongjakso runtime. PKG-07 therefore makes no resolved final-artifact
-claim; `PKG-07C`, `PKG-16C`, and the later split builds must replace this row with named,
-machine-resolved configurations.
+claim; `PKG-07C`, `PKG-16C`, `PKG-16D`, and the later split builds must replace this row with
+named, machine-resolved configurations. `PKG-16C` owns Kalxas coordinate conversion and `PKG-16D`
+owns Bitgongjakso coordinate conversion; the global closure row therefore names both.
 
 Likewise:
 
@@ -162,7 +163,9 @@ Likewise:
   the current zero-service row fail; arbitrary dynamically constructed reflection targets are not
   statically provable;
 - current `application`, `installDist`, and `JavaExec` roots are recorded from the LEAN-05
-  executable inventory, but both destination distribution rows remain `OVERAPPROXIMATION`; and
+  executable inventory, but both destination distribution rows remain `OVERAPPROXIMATION`;
+  coordinate conversion is owner-specific (`PKG-16C` for Kalxas, `PKG-16D` for Bitgongjakso), and
+  the checker rejects swapping those packages; and
 - OS/architecture runtime and immutable-publication evidence remains PKG-16/D-06 work.
 
 These limitations are fail-closed for remediation mode. They are not silently promoted into

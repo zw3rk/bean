@@ -284,6 +284,13 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: invalid named configuration '$provider_symbol'")
       unless $provider_symbol =~
         /\A(?:compileClasspath|runtimeClasspath|annotationProcessor|test-family)\z/;
+    fail("$table_path:$line_number: Kalxas configuration must remediate through PKG-16C")
+      if $consumer_owner eq "kalxas"
+        && $remediation !~ /\A(?:(?:PKG-07C|PKG-10B),)?PKG-16C\z/;
+    fail("$table_path:$line_number: Bitgongjakso configuration must remediate through PKG-16D")
+      if $consumer_owner eq "bitgongjakso"
+        && $remediation !~
+          /\A(?:(?:PKG-07C|LEAN-01,LEAN-05),)?PKG-16D\z/;
   }
   if ($kind eq "artifact") {
     fail("$table_path:$line_number: node-app artifact must be prohibited and coordinate-free")
@@ -292,6 +299,19 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: artifact metadata must remain blocked by D-06")
       if $provider_project ne "node-app" && $status ne "BLOCKED-D06";
   }
+  if ($kind eq "distribution") {
+    fail("$table_path:$line_number: Kalxas distribution must remediate through PKG-16C")
+      if $row_id eq "DIST-KALXAS"
+        && !($consumer_owner eq "kalxas"
+          && $remediation eq "PKG-10B,PKG-16C");
+    fail("$table_path:$line_number: Bitgongjakso distribution must remediate through PKG-16D")
+      if $row_id eq "DIST-BITGONG"
+        && !($consumer_owner eq "bitgongjakso"
+          && $remediation eq "LEAN-01,LEAN-05,PKG-16D");
+  }
+  fail("$table_path:$line_number: global closure must name both PKG-16C and PKG-16D")
+    if $row_id eq "CLOSURE-CURRENT"
+      && $remediation ne "PKG-07C,PKG-16C,PKG-16D";
   if ($kind eq "closure" && $purpose =~ /\Aapi-nested-/) {
     fail("$table_path:$line_number: exact nested API closure lacks a class identity")
       unless $provider_project ne "-"

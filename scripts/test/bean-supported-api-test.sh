@@ -219,6 +219,24 @@ for scope in native service distribution; do
     "$TMP/$scope/api.tsv" "$TMP/$scope/observations.tsv"
 done
 
+write_fixture "$TMP/kalxas-distribution-owner"
+printf 'DIST-KALXAS\tdistribution\t%s\tkalxas\tbean-index+sentry-*\t-\tgradle\tapplication+installDist\t-\toverapproximation\tdestination-closure-not-measured\t-\tlockstep-0.x\truntimeClasspath\tfixture\tPKG-10B,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/kalxas-distribution-owner/api.tsv"
+resort_table "$TMP/kalxas-distribution-owner/api.tsv"
+expect_failure "Kalxas distribution owner package" \
+  "Kalxas distribution must remediate through PKG-16C" \
+  "$TMP/kalxas-distribution-owner/api.tsv" \
+  "$TMP/kalxas-distribution-owner/observations.tsv"
+
+write_fixture "$TMP/bitgong-distribution-owner"
+printf 'DIST-BITGONG\tdistribution\t%s\tbitgongjakso\tnode-app+bean-wallet\t-\tgradle\tapplication+installDist\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath\tfixture\tLEAN-01,LEAN-05,PKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/bitgong-distribution-owner/api.tsv"
+resort_table "$TMP/bitgong-distribution-owner/api.tsv"
+expect_failure "Bitgongjakso distribution owner package" \
+  "Bitgongjakso distribution must remediate through PKG-16D" \
+  "$TMP/bitgong-distribution-owner/api.tsv" \
+  "$TMP/bitgong-distribution-owner/observations.tsv"
+
 write_fixture "$TMP/node-app-artifact"
 printf 'ARTIFACT-NODE.APP\tartifact\t%s\tkalxas\tanalytics\t-\tnode-app\tcandidate-artifact\tnode-app/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::node-app@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
   "$BASE" >>"$TMP/node-app-artifact/api.tsv"
@@ -239,6 +257,33 @@ printf 'CONFIG-APP-MYSTERY\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/buil
 resort_table "$TMP/config-unknown/api.tsv"
 expect_failure "unknown configuration" "invalid named configuration" \
   "$TMP/config-unknown/api.tsv" "$TMP/config-unknown/observations.tsv"
+
+write_fixture "$TMP/kalxas-config-owner"
+printf 'CONFIG-KALXAS-COMPILE\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tcompileClasspath\tanalytics/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/kalxas-config-owner/api.tsv"
+resort_table "$TMP/kalxas-config-owner/api.tsv"
+expect_failure "Kalxas configuration owner package" \
+  "Kalxas configuration must remediate through PKG-16C" \
+  "$TMP/kalxas-config-owner/api.tsv" \
+  "$TMP/kalxas-config-owner/observations.tsv"
+
+write_fixture "$TMP/bitgong-config-owner"
+printf 'CONFIG-BITGONG-COMPILE\tconfiguration\t%s\tbitgongjakso\twallet\twallet/build.gradle.kts\tgradle\tcompileClasspath\twallet/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/bitgong-config-owner/api.tsv"
+resort_table "$TMP/bitgong-config-owner/api.tsv"
+expect_failure "Bitgongjakso configuration owner package" \
+  "Bitgongjakso configuration must remediate through PKG-16D" \
+  "$TMP/bitgong-config-owner/api.tsv" \
+  "$TMP/bitgong-config-owner/observations.tsv"
+
+write_fixture "$TMP/global-closure-owner"
+printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-07C,PKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/global-closure-owner/api.tsv"
+resort_table "$TMP/global-closure-owner/api.tsv"
+expect_failure "global closure owner packages" \
+  "global closure must name both PKG-16C and PKG-16D" \
+  "$TMP/global-closure-owner/api.tsv" \
+  "$TMP/global-closure-owner/observations.tsv"
 
 write_fixture "$TMP/deny"
 perl -0pi -e 's/proposed-supported\tcbor-codec/proposed-supported\tleios-producer/' \
