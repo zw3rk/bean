@@ -293,20 +293,30 @@ for NET in preview preprod leios; do
         -PadoptionArgs="--network $NET --metrics $M --out $S" \
         >/dev/null 2>&1 \
       || echo "  ($NET sentry-shadow adoption step skipped — build/oracle unavailable)" >&2
-    # N2N WIRE SHADOW (no external indexer at all): the SAME forged blocks asked DIRECTLY of live
-    # network peers over ChainSync findIntersect (N2NAdoptionOracle) — a point-membership query, so
-    # a quorum reply of IntersectFound-at-depth = ADOPTED — via the identical refresh merge logic,
-    # written to a SEPARATE CSV ($N) for diffing against $A over an epoch before anyone wires it into
-    # forge-plots.R. Quorum = the FULL-HISTORY IOG upstream (NetworkTarget default). We deliberately
-    # do NOT add bean's own relay: a live probe showed it is WINDOWED (non-archival) so it cannot see
-    # settled blocks below its window and would only drag verdicts to UNKNOWN; add real full-history
-    # SPO relays here with `--peer net:host:port:magic` to widen the quorum. Fail-soft: an unreachable
-    # peer / build gap NEVER breaks the authoritative regen above — logged and swallowed.
-    nix develop --accept-flake-config -c \
-      gradle -q :node-app:forgeAdoptionN2n \
-        -Pn2nArgs="--network $NET --metrics $M --out $N" \
-        >/dev/null 2>&1 \
-      || echo "  ($NET n2n-shadow adoption step skipped — build/peers unavailable)" >&2
+    # N2N WIRE step: ask live network peers DIRECTLY over ChainSync findIntersect (N2NAdoptionOracle)
+    # "is this forged block on your chain?" — a point-membership query, no external indexer. Quorum =
+    # the FULL-HISTORY IOG upstream (NetworkTarget default). We deliberately do NOT add bean's own
+    # relay: a live probe showed it is WINDOWED (non-archival), so it cannot see settled blocks below
+    # its window and would only drag verdicts to UNKNOWN; add real full-history SPO relays with
+    # `--peer net:host:port:magic` to widen the quorum. forge-plots.R uses these verdicts as PRIMARY
+    # (Koios/KleioScan is the per-block fallback).
+    #
+    # BOUND to the RECENT tail: on the first run there is no prior $N, so refresh() would probe the
+    # ENTIRE history live (leios ≈ 9k blocks) — a ~10-min grind that hammers the upstream and once
+    # starved this 120s-cadence monitor. Old blocks are covered by the authoritative fallback in
+    # forge-plots.R, and N2N's value is resolving the RECENT indexer-lag pending blocks, so only the
+    # last N matter. A short per-probe --timeout-ms + a hard `timeout` backstop keep the step bounded
+    # even if the upstream is down (fail-open → R falls back to Koios). Tunable via
+    # N2N_ADOPTION_TAIL / N2N_ADOPTION_TIMEOUT.
+    Mn2n="$STG/forge-metrics-$NET.n2n-tail.csv"
+    { head -1 "$M"; tail -n "${N2N_ADOPTION_TAIL:-80}" "$M"; } >"$Mn2n"
+    timeout -k 10 "${N2N_ADOPTION_TIMEOUT:-300}" \
+      nix develop --accept-flake-config -c \
+        gradle -q :node-app:forgeAdoptionN2n \
+          -Pn2nArgs="--network $NET --metrics $Mn2n --out $N --timeout-ms 3000" \
+          >/dev/null 2>&1 \
+      || echo "  ($NET n2n-shadow adoption step skipped/bounded — upstream slow or build gap)" >&2
+    rm -f "$Mn2n"
   fi
   # Generation is LOCAL and the PDFs STAY local — never pushed back to the producer (darwin-2 owns only
   # the raw CSV data; render + artifacts live here on the dev box with R). OUTCOMES=0 so `make` does
