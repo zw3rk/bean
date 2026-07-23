@@ -23,15 +23,19 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryMessage;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorServer;
@@ -39,6 +43,8 @@ import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionServe
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmitHandler;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
@@ -54,6 +60,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -129,9 +136,15 @@ final class NodeToClientSessionTest {
 
       NodeToClientSession.Monitor monitor = session.monitor();
       assertEquals(99, monitor.acquire().slotNo());
+      assertThrows(
+          IllegalStateException.class,
+          monitor::acquire,
+          "a second Acquire would violate LocalTxMonitor agency");
       assertEquals(new NodeToClientSession.MempoolSize(1_000, 123, 1), monitor.size());
       assertArrayEquals(MONITORED_GEN_TX, monitor.nextTransaction().orElseThrow());
       assertTrue(monitor.nextTransaction().isEmpty());
+      monitor.release();
+      assertEquals(99, monitor.acquire().slotNo(), "Acquire is valid again after Release");
       monitor.release();
 
       NodeToClientSession.Intersection.Found intersection =
@@ -144,11 +157,17 @@ final class NodeToClientSessionTest {
       NodeToClientSession.ChainUpdate.RollForward forward =
           assertInstanceOf(
               NodeToClientSession.ChainUpdate.RollForward.class, session.chainSync().requestNext());
-      byte[] expectedHeader = new CborWriter().writeCborInCbor(BLOCK).toByteArray();
-      assertArrayEquals(expectedHeader, forward.headerCbor());
-      byte[] returnedHeader = forward.headerCbor();
-      returnedHeader[0] = 0;
-      assertArrayEquals(expectedHeader, forward.headerCbor());
+      byte[] expectedWrappedBlock = new CborWriter().writeCborInCbor(BLOCK).toByteArray();
+      assertArrayEquals(expectedWrappedBlock, forward.blockCbor());
+      assertArrayEquals(
+          BLOCK,
+          new CborReader(MemorySegment.ofArray(forward.blockCbor()))
+              .readCborInCbor()
+              .toArray(ValueLayout.JAVA_BYTE),
+          "LocalChainSync id 5 RollForward carries the complete wrapped block");
+      byte[] returnedBlock = forward.blockCbor();
+      returnedBlock[0] = 0;
+      assertArrayEquals(expectedWrappedBlock, forward.blockCbor());
 
       byte[] pointHash = new byte[] {4, 5, 6};
       NodeToClientSession.ChainPoint point = NodeToClientSession.ChainPoint.at(11, pointHash);
@@ -180,12 +199,50 @@ final class NodeToClientSessionTest {
 
   @Test
   @Timeout(20)
+  void acquireFailureIsTypedAndDoesNotAdvanceTheLsqAgency() throws Exception {
+    try (TestNode node = TestNode.acquireFailure(tempDir.resolve("acquire-failure.socket"))) {
+      try (NodeToClientSession session = NodeToClientSession.connect(node.socketPath(), MAGIC)) {
+        NodeToClientSession.QueryResult.Failure failed =
+            assertInstanceOf(
+                NodeToClientSession.QueryResult.Failure.class,
+                session.query(new CborWriter().writeUInt(1).toByteArray()));
+        assertEquals(NodeToClientSession.QueryStage.ACQUIRE, failed.stage());
+        assertEquals(1, failed.code());
+      }
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+  }
+
+  @Test
+  @Timeout(20)
   void refusedHandshakeFailsAndClosesTheUnixSocket() throws Exception {
     try (TestNode node = TestNode.serving(tempDir.resolve("refused.socket"), MAGIC + 1)) {
       IOException refused =
           assertThrows(
               IOException.class, () -> NodeToClientSession.connect(node.socketPath(), MAGIC));
       assertTrue(refused.getMessage().contains("handshake refused"), refused::getMessage);
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void forgedAcceptedHandshakeVersionOrMagicFailsAndClosesTheUnixSocket() throws Exception {
+    try (TestNode node = TestNode.forgedVersion(tempDir.resolve("forged-version.socket"))) {
+      IOException unsupportedVersion =
+          assertThrows(
+              IOException.class, () -> NodeToClientSession.connect(node.socketPath(), MAGIC));
+      assertTrue(
+          unsupportedVersion.getMessage().contains("unsupported version"),
+          unsupportedVersion::getMessage);
+      assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+
+    try (TestNode node = TestNode.forgedMagic(tempDir.resolve("forged-magic.socket"))) {
+      IOException wrongMagic =
+          assertThrows(
+              IOException.class, () -> NodeToClientSession.connect(node.socketPath(), MAGIC));
+      assertTrue(wrongMagic.getMessage().contains("network magic"), wrongMagic::getMessage);
       assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
     }
   }
@@ -259,6 +316,42 @@ final class NodeToClientSessionTest {
       assertThrows(IllegalStateException.class, () -> session.submit(ACCEPTED_GEN_TX));
       assertThrows(IllegalStateException.class, () -> session.monitor().acquire());
       assertTrue(node.awaitConnectionClosed(Duration.ofSeconds(3)));
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void deepAbsoluteSocketPathConnectsThroughItsShorterCwdRelativeEquivalent() throws Exception {
+    Path cwd = Path.of("").toAbsolutePath().normalize();
+    Path buildTmp = cwd.resolve("build/tmp");
+    Files.createDirectories(buildTmp);
+    Path root = Files.createTempDirectory(buildTmp, "n2c-deep-");
+    Path relativeRoot = cwd.relativize(root);
+    int targetRelativeBytes = 90;
+    int paddingLength =
+        targetRelativeBytes
+            - pathBytes(relativeRoot)
+            - pathBytes(Path.of("node.socket"))
+            - 2; // separators around the padding directory
+    assertTrue(paddingLength > 0, "test path has room for a padding component");
+    Path socketDirectory = root.resolve("x".repeat(paddingLength));
+    Path absoluteSocket = socketDirectory.resolve("node.socket").toAbsolutePath().normalize();
+    Path relativeSocket = cwd.relativize(absoluteSocket);
+    assertTrue(pathBytes(absoluteSocket) >= 104, "absolute spelling exceeds conservative sun_path");
+    assertEquals(
+        targetRelativeBytes,
+        pathBytes(relativeSocket),
+        "relative spelling remains comfortably inside sun_path");
+
+    Files.createDirectories(socketDirectory);
+    try (TestNode node = TestNode.serving(relativeSocket, MAGIC);
+        NodeToClientSession session = NodeToClientSession.connect(absoluteSocket, MAGIC)) {
+      assertEquals(MAGIC, session.networkMagic());
+      assertFalse(session.isClosed());
+    } finally {
+      Files.deleteIfExists(absoluteSocket);
+      Files.deleteIfExists(socketDirectory);
+      Files.deleteIfExists(root);
     }
   }
 
@@ -421,6 +514,10 @@ final class NodeToClientSessionTest {
         .toByteArray();
   }
 
+  private static int pathBytes(Path path) {
+    return path.toString().getBytes(StandardCharsets.UTF_8).length;
+  }
+
   private static final class TestNode implements AutoCloseable {
 
     private static final int HANDSHAKE = 0;
@@ -450,6 +547,18 @@ final class NodeToClientSessionTest {
 
     static TestNode malformed(Path socketPath) throws IOException {
       return new TestNode(socketPath, MAGIC, Mode.MALFORMED_HANDSHAKE);
+    }
+
+    static TestNode forgedVersion(Path socketPath) throws IOException {
+      return new TestNode(socketPath, MAGIC, Mode.FORGED_VERSION);
+    }
+
+    static TestNode forgedMagic(Path socketPath) throws IOException {
+      return new TestNode(socketPath, MAGIC, Mode.FORGED_MAGIC);
+    }
+
+    static TestNode acquireFailure(Path socketPath) throws IOException {
+      return new TestNode(socketPath, MAGIC, Mode.ACQUIRE_FAILURE);
     }
 
     static TestNode blockingQuery(Path socketPath) throws IOException {
@@ -512,11 +621,39 @@ final class NodeToClientSessionTest {
           awaitMuxClose();
           return;
         }
+        if (mode == Mode.FORGED_VERSION || mode == Mode.FORGED_MAGIC) {
+          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeProposal);
+          int version =
+              mode == Mode.FORGED_VERSION
+                  ? NodeToClientHandshake.MAX_VERSION + 1
+                  : NodeToClientHandshake.MAX_VERSION;
+          long acceptedMagic = mode == Mode.FORGED_MAGIC ? networkMagic + 1 : networkMagic;
+          serverMux
+              .responderChannel(HANDSHAKE)
+              .send(NodeToClientHandshake.acceptVersion(version, acceptedMagic));
+          awaitMuxClose();
+          return;
+        }
         NodeToClientHandshake.Result handshake =
             NodeToClientHandshake.respond(serverMux.responderChannel(HANDSHAKE), networkMagic);
         if (!handshake.accepted()) {
           awaitMuxClose();
           return;
+        }
+        if (mode == Mode.ACQUIRE_FAILURE) {
+          var queryChannel = serverMux.responderChannel(LOCAL_STATE_QUERY);
+          LocalStateQueryMessage acquire = queryChannel.receive(LocalStateQuery::decode);
+          if (!(acquire instanceof LocalStateQueryMessage.Acquire)) {
+            throw new ProtocolException("expected strict LSQ Acquire, got " + acquire);
+          }
+          queryChannel.send(LocalStateQuery.failure(1));
+          try {
+            LocalStateQueryMessage unexpected = queryChannel.receive(LocalStateQuery::decode);
+            throw new ProtocolException(
+                "client advanced LSQ agency after Acquire failure: " + unexpected);
+          } catch (MuxException expectedClose) {
+            return;
+          }
         }
         if (mode == Mode.BLOCK_QUERY) {
           serverMux.responderChannel(LOCAL_STATE_QUERY).receive(LocalStateQuery::decode);
@@ -598,6 +735,9 @@ final class NodeToClientSessionTest {
       SERVING,
       STALL_HANDSHAKE,
       MALFORMED_HANDSHAKE,
+      FORGED_VERSION,
+      FORGED_MAGIC,
+      ACQUIRE_FAILURE,
       BLOCK_QUERY
     }
   }

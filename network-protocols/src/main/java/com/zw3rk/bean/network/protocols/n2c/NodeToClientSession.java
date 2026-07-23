@@ -37,6 +37,7 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
@@ -63,6 +64,8 @@ public final class NodeToClientSession implements AutoCloseable {
 
   private static final int WRITE_TIMEOUT_MILLIS = 30_000;
   private static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(10);
+  private static final Duration HANDSHAKE_WORKER_JOIN_TIMEOUT = Duration.ofSeconds(1);
+  private static final int CONSERVATIVE_SUN_PATH_BYTES = 104;
   private static final int HANDSHAKE = 0;
   private static final int LOCAL_CHAIN_SYNC = 5;
   private static final int LOCAL_TX_SUBMISSION = 6;
@@ -126,7 +129,18 @@ public final class NodeToClientSession implements AutoCloseable {
     Mux mux = null;
     boolean connected = false;
     try {
-      socket.connect(UnixDomainSocketAddress.of(socketPath.toString()));
+      Path connectPath = shortestEquivalentPath(socketPath);
+      int connectPathBytes = pathBytes(connectPath);
+      if (connectPathBytes >= CONSERVATIVE_SUN_PATH_BYTES) {
+        throw new IOException(
+            "Unix-domain socket path is "
+                + connectPathBytes
+                + " UTF-8 bytes; the conservative limit is "
+                + (CONSERVATIVE_SUN_PATH_BYTES - 1)
+                + ": "
+                + connectPath);
+      }
+      socket.connect(UnixDomainSocketAddress.of(connectPath.toString()));
       mux =
           new Mux(
               new StreamBearer(Channels.newInputStream(socket), Channels.newOutputStream(socket)),
@@ -138,6 +152,17 @@ public final class NodeToClientSession implements AutoCloseable {
           negotiateInterruptibly(mux, networkMagic, handshakeTimeout);
       if (!handshake.accepted()) {
         throw new IOException("N2C handshake refused: " + handshake.refuseReason());
+      }
+      if (handshake.version() < NodeToClientHandshake.MIN_VERSION
+          || handshake.version() > NodeToClientHandshake.MAX_VERSION) {
+        throw new IOException("N2C handshake accepted unsupported version " + handshake.version());
+      }
+      if (handshake.networkMagic() != networkMagic) {
+        throw new IOException(
+            "N2C handshake accepted network magic "
+                + handshake.networkMagic()
+                + ", expected "
+                + networkMagic);
       }
 
       connected = true;
@@ -152,35 +177,105 @@ public final class NodeToClientSession implements AutoCloseable {
     }
   }
 
+  /**
+   * Choose the shorter of the supplied spelling and its CWD-relative equivalent.
+   *
+   * <p>Unix-domain socket address limits apply to the UTF-8 bytes placed in {@code sun_path}, not
+   * to the filesystem's own path limit. A deep absolute worktree path can therefore fail while its
+   * relative spelling addresses the same socket and fits.
+   */
+  private static Path shortestEquivalentPath(Path socketPath) {
+    Path shortest = socketPath;
+    int shortestBytes = pathBytes(socketPath);
+    try {
+      Path cwd = Path.of("").toAbsolutePath();
+      Path relative = cwd.relativize(socketPath.toAbsolutePath().normalize());
+      if (pathBytes(relative) < shortestBytes) {
+        shortest = relative;
+      }
+    } catch (IllegalArgumentException differentRoots) {
+      // No CWD-relative spelling exists (for example, paths on different Windows drives).
+    }
+    return shortest;
+  }
+
+  private static int pathBytes(Path path) {
+    return path.toString().getBytes(StandardCharsets.UTF_8).length;
+  }
+
   private static NodeToClientHandshake.Result negotiateInterruptibly(
       Mux mux, long networkMagic, Duration timeout) throws IOException {
     FutureTask<NodeToClientHandshake.Result> handshake =
         new FutureTask<>(
             () -> NodeToClientHandshake.negotiate(mux.channel(HANDSHAKE), networkMagic));
-    Thread.ofVirtual().name("n2c-handshake").start(handshake);
+    Thread worker = Thread.ofVirtual().name("n2c-handshake").start(handshake);
     try {
-      return handshake.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+      NodeToClientHandshake.Result result = handshake.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+      joinHandshakeWorker(worker);
+      if (Thread.currentThread().isInterrupted()) {
+        mux.close();
+        InterruptedIOException failure =
+            new InterruptedIOException("interrupted while completing N2C handshake");
+        throw failure;
+      }
+      return result;
     } catch (InterruptedException interrupted) {
-      mux.close();
-      handshake.cancel(true);
+      boolean stopped = stopHandshakeWorker(mux, handshake, worker);
       Thread.currentThread().interrupt();
       InterruptedIOException failure =
           new InterruptedIOException("interrupted during N2C handshake");
       failure.initCause(interrupted);
+      if (!stopped) {
+        failure.addSuppressed(
+            new IOException(
+                "N2C handshake worker did not stop within " + HANDSHAKE_WORKER_JOIN_TIMEOUT));
+      }
       throw failure;
     } catch (TimeoutException timedOut) {
-      mux.close();
-      handshake.cancel(true);
+      boolean stopped = stopHandshakeWorker(mux, handshake, worker);
       SocketTimeoutException failure =
           new SocketTimeoutException("N2C handshake timed out after " + timeout);
       failure.initCause(timedOut);
+      if (!stopped) {
+        failure.addSuppressed(
+            new IOException(
+                "N2C handshake worker did not stop within " + HANDSHAKE_WORKER_JOIN_TIMEOUT));
+      }
       throw failure;
     } catch (ExecutionException failed) {
+      joinHandshakeWorker(worker);
       Throwable cause = failed.getCause();
       if (cause instanceof Error error) {
         throw error;
       }
       throw new IOException("N2C handshake failed", cause);
+    }
+  }
+
+  private static boolean stopHandshakeWorker(Mux mux, FutureTask<?> handshake, Thread worker) {
+    mux.close();
+    handshake.cancel(true);
+    joinHandshakeWorker(worker);
+    return !worker.isAlive();
+  }
+
+  /** Bounded join that never consumes the caller's interrupt status. */
+  private static void joinHandshakeWorker(Thread worker) {
+    long deadline = System.nanoTime() + HANDSHAKE_WORKER_JOIN_TIMEOUT.toNanos();
+    boolean interrupted = Thread.interrupted();
+    while (worker.isAlive()) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        break;
+      }
+      try {
+        TimeUnit.NANOSECONDS.timedJoin(worker, remaining);
+      } catch (InterruptedException joinInterrupted) {
+        interrupted = true;
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 
@@ -361,9 +456,12 @@ public final class NodeToClientSession implements AutoCloseable {
 
     private Monitor() {}
 
-    /** Acquire or refresh a consistent mempool snapshot. */
+    /** Acquire a consistent mempool snapshot; release it before acquiring another. */
     public synchronized MempoolSnapshot acquire() {
       requireOpen();
+      if (acquired) {
+        throw new IllegalStateException("a LocalTxMonitor snapshot is already acquired");
+      }
       long slotNo = monitorClient.acquire();
       acquired = true;
       return new MempoolSnapshot(slotNo);
@@ -470,16 +568,20 @@ public final class NodeToClientSession implements AutoCloseable {
   /** One forward or backward update from LocalChainSync. */
   public sealed interface ChainUpdate {
 
-    /** Advance by one era-tagged header. */
-    record RollForward(byte[] headerCbor, ChainTip tip) implements ChainUpdate {
+    /**
+     * Advance by one block.
+     *
+     * @param blockCbor the complete block encoded as the protocol's outer CBOR-in-CBOR item
+     */
+    record RollForward(byte[] blockCbor, ChainTip tip) implements ChainUpdate {
       public RollForward {
-        headerCbor = Objects.requireNonNull(headerCbor, "headerCbor").clone();
+        blockCbor = Objects.requireNonNull(blockCbor, "blockCbor").clone();
         Objects.requireNonNull(tip, "tip");
       }
 
       @Override
-      public byte[] headerCbor() {
-        return headerCbor.clone();
+      public byte[] blockCbor() {
+        return blockCbor.clone();
       }
     }
 
@@ -531,6 +633,8 @@ public final class NodeToClientSession implements AutoCloseable {
       requireOpen();
       ChainSyncMessage reply = rawChainSyncClient.requestNext();
       return switch (reply) {
+        // The shared N2N record calls this field "header"; LocalChainSync id 5 deliberately puts
+        // the complete CBOR-in-CBOR wrapped block in that position.
         case ChainSyncMessage.RollForward forward ->
             new ChainUpdate.RollForward(forward.header(), chainTip(forward.tip()));
         case ChainSyncMessage.RollBackward backward ->
