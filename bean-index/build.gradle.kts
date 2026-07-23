@@ -30,7 +30,6 @@ dependencies {
     implementation("io.helidon.webserver:helidon-webserver:4.4.0")
     implementation("io.helidon.webserver:helidon-webserver-http2:4.4.0")
 
-    testImplementation(project(":testkit"))
     // Test-only (like JUnit/jqwik — never on the runtime classpath, so rule 10 holds): validate the
     // Ogmios endpoint's responses against the vendored ogmios.dev v7.0 JSON schema. Brings Jackson
     // (used only to parse bean's response strings into a JsonNode for the validator). See

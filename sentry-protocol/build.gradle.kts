@@ -11,5 +11,4 @@ dependencies {
     api(project(":sentry-event"))
     api(project(":sentry-spool"))
     implementation(project(":crypto")) // Blake2b for optional edge txid verification + peer HMAC
-    testImplementation(project(":testkit"))
 }

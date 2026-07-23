@@ -23,6 +23,17 @@ assert_contains() {
   fi
 }
 
+assert_not_contains() {
+  local label=$1
+  local haystack=$2
+  local needle=$3
+  if [[ "$haystack" == *"$needle"* ]]; then
+    printf 'FAIL: %s\nunexpected output containing: %s\nactual output:\n%s\n' \
+      "$label" "$needle" "$haystack" >&2
+    exit 1
+  fi
+}
+
 fresh_fixture() {
   local name=$1
   local destination="$TMP/$name"
@@ -45,10 +56,18 @@ expect_failure() {
 # Regression: the former hand-written RANK loop returned success without ever naming or
 # inspecting from-genesis-indexer (or any sentry project).
 actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
+# PKG-09 commit 45a451cd7 moved the Leios profile harness into bean-index and removed benchmark's
+# former implementation(project(":bean-index")) edge, so the historical PKG-01 count is now 82.
 assert_contains "current project count" "$actual_output" \
-  "29 projects; 83 direct main edges; 13 declared test/integration edges"
+  "29 projects; 82 direct main edges; 9 declared test/integration edges"
 assert_contains "formerly omitted current project" "$actual_output" \
   $'PROJECT\tfrom-genesis-indexer\tlayer=6'
+for moved_project in bean-index from-genesis-indexer sentry-protocol tx-fuzzer; do
+  assert_not_contains "$moved_project does not declare retained testkit" "$actual_output" \
+    $'TEST\t'"$moved_project"$'\ttestImplementation\ttestkit'
+done
+assert_contains "genuine tx-fuzzer node-app integration edge remains" "$actual_output" \
+  $'TEST\ttx-fuzzer\tintegrationTestImplementation\tnode-app'
 
 positive=$(fresh_fixture positive)
 positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"
@@ -68,6 +87,58 @@ assert_contains "test edge reported separately" "$positive_output" \
   $'TEST\tapp\ttestImplementation\tmid'
 assert_contains "live declared exception" "$positive_output" \
   $'EXCEPTION\texception-source\tapp\towner=kalxas\tremoval=PKG-99'
+
+bitgong_fixture_edge=$(fresh_fixture bitgong-fixture-edge)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$bitgong_fixture_edge/config/architecture/module-layers.tsv"
+expect_failure "Bitgongjakso retained test-fixture edge" "$bitgong_fixture_edge" \
+  "cross-owner retained test-fixture dependency: app (bitgongjakso) -> mid (zw3rk) (testImplementation)"
+
+kalxas_fixture_edge=$(fresh_fixture kalxas-fixture-edge)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$kalxas_fixture_edge/config/architecture/module-layers.tsv"
+printf '\ndependencies { \"integrationTestImplementation\"(project(\":mid\")) }\n' \
+  >>"$kalxas_fixture_edge/compose/build.gradle.kts"
+expect_failure "Kalxas retained test-fixture edge" "$kalxas_fixture_edge" \
+  "cross-owner retained test-fixture dependency: compose (kalxas) -> mid (zw3rk) (integrationTestImplementation)"
+
+production_fixture_edge=$(fresh_fixture production-fixture-edge)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$production_fixture_edge/config/architecture/module-layers.tsv"
+printf '\ndependencies { implementation(project(\":mid\")) }\n' \
+  >>"$production_fixture_edge/compose/build.gradle.kts"
+expect_failure "production retained test-fixture edge" "$production_fixture_edge" \
+  "cross-owner retained test-fixture dependency: compose (kalxas) -> mid (zw3rk) (implementation)"
+
+named_path_fixture_edge=$(fresh_fixture named-path-fixture-edge)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$named_path_fixture_edge/config/architecture/module-layers.tsv"
+perl -0pi -e \
+  's/testImplementation\(project\(":mid"\)\)/testImplementation(project(path = ":mid"))/' \
+  "$named_path_fixture_edge/app/build.gradle.kts"
+expect_failure "named-path retained test-fixture edge" "$named_path_fixture_edge" \
+  "cross-owner retained test-fixture dependency: app (bitgongjakso) -> mid (zw3rk) (testImplementation)"
+
+dependencies_add_fixture_edge=$(fresh_fixture dependencies-add-fixture-edge)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$dependencies_add_fixture_edge/config/architecture/module-layers.tsv"
+perl -0pi -e \
+  's/testImplementation\(project\(":mid"\)\)/add("testImplementation", project(":mid"))/' \
+  "$dependencies_add_fixture_edge/app/build.gradle.kts"
+expect_failure "dependencies.add retained test-fixture edge" "$dependencies_add_fixture_edge" \
+  "cross-owner retained test-fixture dependency: app (bitgongjakso) -> mid (zw3rk) (testImplementation)"
+
+unsupported_project_wrapper=$(fresh_fixture unsupported-project-wrapper)
+perl -0pi -e \
+  's/testImplementation\(project\(":mid"\)\)/testImplementation(project(fixtureProject))/' \
+  "$unsupported_project_wrapper/app/build.gradle.kts"
+expect_failure "unsupported project wrapper fails closed" "$unsupported_project_wrapper" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
 
 unknown=$(fresh_fixture unknown)
 printf '\ninclude("from-genesis-indexer")\n' >>"$unknown/settings.gradle.kts"

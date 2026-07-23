@@ -18,8 +18,6 @@ dependencies {
         exclude(group = "io.helidon.webserver")
     }
     implementation(project(":storage"))
-
-    testImplementation(project(":testkit"))
 }
 
 application {

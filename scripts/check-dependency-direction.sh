@@ -91,6 +91,18 @@ declare -A REMOVAL_PREDICATE=()
 declare -A SETTINGS_PROJECT=()
 declare -A EXCEPTION=()
 
+check_cross_owner_test_fixture_edge() {
+  local depender=$1
+  local configuration=$2
+  local dependency=$3
+  if [[ "${OWNER[$depender]}" != "zw3rk" && "${OWNER[$dependency]}" == "zw3rk" \
+    && "${ROLE[$dependency]}" == "test-fixture-library" ]]; then
+    printf 'cross-owner retained test-fixture dependency: %s (%s) -> %s (%s) (%s)\n' \
+      "$depender" "${OWNER[$depender]}" "$dependency" "${OWNER[$dependency]}" \
+      "$configuration" >>"$ERRORS"
+  fi
+}
+
 while IFS= read -r project; do
   [[ -n "$project" ]] || continue
   [[ "$project" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
@@ -182,6 +194,10 @@ while IFS= read -r project; do
 
   while IFS=$'\t' read -r configuration dependency; do
     [[ -n "$configuration" && -n "$dependency" ]] || continue
+    if [[ "$configuration" == "__UNSUPPORTED__" ]]; then
+      printf 'unsupported project dependency declaration in %s\n' "$build_file" >>"$ERRORS"
+      continue
+    fi
     if [[ -z "${SETTINGS_PROJECT[$dependency]+x}" ]]; then
       printf '%s depends on unknown settings project: %s (%s)\n' \
         "$project" "$dependency" "$configuration" >>"$ERRORS"
@@ -206,12 +222,32 @@ while IFS= read -r project; do
     perl -0777 -ne '
       s{/\*.*?\*/}{}sg;
       s{//[^\n]*}{}g;
-      while (
-        /(?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
-         \s*\(\s*project\s*\(\s*"?:([^"\)]+)"?\s*\)/sgx
-      ) {
+      s{
+        \badd\s*\(
+        \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
+        project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)
+        \s*\)
+      }{
+        print "$1\t$2\n";
+        " " x length($&)
+      }egx;
+      s{
+        (?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
+        \s*\(\s*project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)\s*\)
+      }{
         my $configuration = defined($1) ? $1 : $2;
         print "$configuration\t$3\n";
+        " " x length($&)
+      }egx;
+      while (
+        /(?:
+          \badd\s*\([^,]+,\s*project\s*\(
+          |
+          (?:(?:"[A-Za-z][A-Za-z0-9]*")|[A-Za-z][A-Za-z0-9]*)
+          \s*\(\s*project\s*\(
+        )/sgx
+      ) {
+        print "__UNSUPPORTED__\tproject-wrapper\n";
       }
     ' "$build_file"
   )
@@ -224,6 +260,7 @@ sort -o "$EXCEPTION_ROWS" "$EXCEPTION_ROWS"
 while IFS=$'\t' read -r depender configuration dependency; do
   [[ -n "$depender" ]] || continue
   key="$depender|$dependency"
+  check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
 
   if [[ "$depender" == "ledger-conway" && "$dependency" == "crypto-ffi-sodium" ]]; then
     printf 'ledger-conway depends on crypto-ffi-sodium — the ledger must stay native-free (ADR-0009)\n' \
@@ -237,6 +274,11 @@ while IFS=$'\t' read -r depender configuration dependency; do
       "$depender" "${LAYER[$depender]}" "$dependency" "${LAYER[$dependency]}" >>"$ERRORS"
   fi
 done <"$MAIN_EDGES"
+
+while IFS=$'\t' read -r depender configuration dependency; do
+  [[ -n "$depender" ]] || continue
+  check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
+done <"$TEST_EDGES"
 
 sort -u -o "$USED_EXCEPTIONS" "$USED_EXCEPTIONS"
 while IFS=$'\t' read -r depender dependency; do
