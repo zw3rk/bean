@@ -1,58 +1,285 @@
 #!/usr/bin/env bash
-# ADR-0008 / ADR-0009 — dependency-direction gate. "Dependencies flow downward only"
-# (CLAUDE.md §Module architecture), and the ledger stays native-free: `ledger-conway`
-# must NOT depend on the `crypto-ffi-sodium` leaf (the confinement payoff ADR-0009
-# delivered). Parses each module's RUNTIME project() deps (implementation/api — NOT
-# testImplementation) and fails on an upward edge or the forbidden ledger→native edge.
+# ADR-0008 / ADR-0009 / ADR-0040 — verify the complete declared Gradle project graph.
+#
+# Project discovery comes from settings.gradle.kts. Classification, numeric layers, and temporary
+# exceptional edges come only from config/architecture/module-layers.tsv. Direct production and
+# declared test/integration project edges come from each discovered project's build.gradle.kts.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+ROOT=${1:-"$(cd "$(dirname "$0")/.." && pwd)"}
+cd "$ROOT"
 
-# Module ranks: a runtime dependency must have a STRICTLY LOWER rank than its depender
-# (so the graph is a DAG that flows downward). testkit is test-only infrastructure and is
-# excluded by the implementation/api-only parse below.
-declare -A RANK=(
-  [cbor]=0 [crypto]=0 [bean-commons]=0
-  [testkit]=1 [crypto-ffi-sodium]=1 [network-mux]=1 [ledger-api]=1
-  [network-protocols]=2 [plutus-uplc]=2
-  [ledger-byron]=3 [ledger-conway]=3
-  [storage]=4 [bean-wallet]=4 [ledger-dijkstra]=4
-  [consensus]=5
-  [node-app]=6
-  [bean-index]=6
-  [benchmark]=7
-  [tx-fuzzer]=8
-)
+SETTINGS=settings.gradle.kts
+TABLE=config/architecture/module-layers.tsv
 
-fail=0
-for m in "${!RANK[@]}"; do
-  bf="$m/build.gradle.kts"
-  [ -f "$bf" ] || continue
-  # Runtime deps only: lines beginning (after whitespace) with implementation(/api( —
-  # the leading anchor excludes testImplementation(project(":testkit")).
-  while IFS= read -r dep; do
-    [ -n "$dep" ] || continue
-    if [ -z "${RANK[$dep]+x}" ]; then
-      echo "✗ $m depends on unknown module ':$dep' (add it to the rank table or it's a typo)"
-      fail=1
-      continue
-    fi
-    if [ "${RANK[$dep]}" -ge "${RANK[$m]}" ]; then
-      echo "✗ upward/cyclic dependency: $m (rank ${RANK[$m]}) → $dep (rank ${RANK[$dep]}) — deps must flow downward"
-      fail=1
-    fi
-  done < <(grep -oE "(^|[^a-zA-Z.])(implementation|api)\(project\(\":[a-z-]+\"\)\)" "$bf" \
-             | grep -oE ":[a-z-]+" | tr -d ':' | sort -u)
-done
+die() {
+  echo "✗ $*" >&2
+  exit 1
+}
 
-# The native-confinement invariant (ADR-0009): the ledger must stay native-free.
-if grep -qE "project\(\":crypto-ffi-sodium\"\)" ledger-conway/build.gradle.kts 2>/dev/null; then
-  echo "✗ ledger-conway depends on crypto-ffi-sodium — the ledger must stay native-free (ADR-0009)"
-  fail=1
+[[ -f "$SETTINGS" ]] || die "missing authoritative settings file: $SETTINGS"
+[[ -f "$TABLE" ]] || die "missing D-10 classification table: $TABLE"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-dependency-direction.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+PROJECTS_RAW="$TMP/projects.raw"
+PROJECTS="$TMP/projects"
+TABLE_PROJECTS="$TMP/table-projects"
+MAIN_EDGES="$TMP/main-edges"
+TEST_EDGES="$TMP/test-edges"
+EXCEPTION_ROWS="$TMP/exception-rows"
+USED_EXCEPTIONS="$TMP/used-exceptions"
+ERRORS="$TMP/errors"
+: >"$MAIN_EDGES"
+: >"$TEST_EDGES"
+: >"$EXCEPTION_ROWS"
+: >"$USED_EXCEPTIONS"
+: >"$ERRORS"
+
+# Read every string literal in every include(...) call. Comments are removed first so explanatory
+# text cannot accidentally become a project. This deliberately derives the set from settings rather
+# than maintaining a second shell list.
+perl -0777 -ne '
+  s{/\*.*?\*/}{}sg;
+  s{//[^\n]*}{}g;
+  while (/\binclude\s*\((.*?)\)/sg) {
+    my $body = $1;
+    while ($body =~ /"([^"]+)"/g) {
+      my $project = $1;
+      $project =~ s/^://;
+      print "$project\n";
+    }
+  }
+' "$SETTINGS" >"$PROJECTS_RAW"
+
+[[ -s "$PROJECTS_RAW" ]] || die "no projects discovered from $SETTINGS"
+duplicate_setting=$(sort "$PROJECTS_RAW" | uniq -d | head -n 1)
+[[ -z "$duplicate_setting" ]] || die "duplicate settings project: $duplicate_setting"
+sort "$PROJECTS_RAW" >"$PROJECTS"
+
+expected_header=$'project\tlayer\ttarget_owner\trole\tdisposition\texceptional_outgoing_edges\texception_owner\tremoval_package\tremoval_predicate'
+IFS= read -r actual_header <"$TABLE" || die "empty D-10 classification table: $TABLE"
+[[ "$actual_header" == "$expected_header" ]] \
+  || die "malformed D-10 header in $TABLE"
+
+bad_field_line=$(awk -F '\t' 'NR > 1 && NF != 9 { print NR ":" NF; exit }' "$TABLE")
+if [[ -n "$bad_field_line" ]]; then
+  die "$TABLE:${bad_field_line%%:*}: expected 9 TSV fields, found ${bad_field_line#*:}"
+fi
+empty_field_line=$(awk -F '\t' '
+  NR > 1 {
+    for (field = 1; field <= 9; field++) {
+      if ($field == "") {
+        print NR ":" field
+        exit
+      }
+    }
+  }
+' "$TABLE")
+if [[ -n "$empty_field_line" ]]; then
+  die "$TABLE:${empty_field_line%%:*}: empty TSV field ${empty_field_line#*:}"
 fi
 
-if [ "$fail" -ne 0 ]; then
-  echo "✗ dependency-direction check FAILED (ADR-0008/0009)"
+declare -A LAYER=()
+declare -A OWNER=()
+declare -A ROLE=()
+declare -A DISPOSITION=()
+declare -A EXCEPTION_OWNER=()
+declare -A REMOVAL_PACKAGE=()
+declare -A REMOVAL_PREDICATE=()
+declare -A SETTINGS_PROJECT=()
+declare -A EXCEPTION=()
+
+while IFS= read -r project; do
+  [[ -n "$project" ]] || continue
+  [[ "$project" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+    || die "invalid settings project name: '$project'"
+  SETTINGS_PROJECT["$project"]=1
+done <"$PROJECTS"
+
+while IFS=$'\t' read -r project layer owner role disposition exceptional \
+  exception_owner removal_package removal_predicate; do
+  [[ -n "$project" ]] || die "empty project in D-10 classification table"
+  [[ "$project" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+    || die "invalid classified project name: '$project'"
+  [[ -z "${LAYER[$project]+x}" ]] \
+    || die "duplicate classification for project '$project'"
+  [[ "$layer" =~ ^[0-9]+$ ]] \
+    || die "invalid layer '$layer' for project '$project'"
+  [[ "$owner" =~ ^(zw3rk|bitgongjakso|kalxas)$ ]] \
+    || die "invalid target_owner '$owner' for project '$project'"
+  [[ "$role" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+    || die "invalid role '$role' for project '$project'"
+  [[ "$disposition" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+    || die "invalid disposition '$disposition' for project '$project'"
+
+  LAYER["$project"]=$layer
+  OWNER["$project"]=$owner
+  ROLE["$project"]=$role
+  DISPOSITION["$project"]=$disposition
+  EXCEPTION_OWNER["$project"]=$exception_owner
+  REMOVAL_PACKAGE["$project"]=$removal_package
+  REMOVAL_PREDICATE["$project"]=$removal_predicate
+  printf '%s\n' "$project" >>"$TABLE_PROJECTS"
+
+  if [[ "$exceptional" == "-" ]]; then
+    if [[ "$exception_owner" != "-" || "$removal_package" != "-" \
+      || "$removal_predicate" != "-" ]]; then
+      die "exception metadata without exceptional edges for project '$project'"
+    fi
+    continue
+  fi
+
+  if [[ "$exception_owner" == "-" || "$removal_package" == "-" \
+    || "$removal_predicate" == "-" ]]; then
+    die "exception metadata incomplete for project '$project'"
+  fi
+  [[ "$exception_owner" =~ ^(zw3rk|bitgongjakso|kalxas)$ ]] \
+    || die "invalid exception_owner '$exception_owner' for project '$project'"
+  [[ "$removal_package" =~ ^[A-Z][A-Z0-9-]*(,[A-Z][A-Z0-9-]*)*$ ]] \
+    || die "invalid removal_package '$removal_package' for project '$project'"
+
+  IFS=',' read -r -a targets <<<"$exceptional"
+  for target in "${targets[@]}"; do
+    [[ "$target" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+      || die "invalid exceptional target '$target' for project '$project'"
+    key="$project|$target"
+    [[ -z "${EXCEPTION[$key]+x}" ]] \
+      || die "duplicate exceptional edge: $project -> $target"
+    EXCEPTION["$key"]=1
+    printf '%s\t%s\n' "$project" "$target" >>"$EXCEPTION_ROWS"
+  done
+done < <(tail -n +2 "$TABLE")
+
+sort -o "$TABLE_PROJECTS" "$TABLE_PROJECTS"
+
+while IFS= read -r project; do
+  if [[ -z "${LAYER[$project]+x}" ]]; then
+    printf 'unclassified settings project: %s\n' "$project" >>"$ERRORS"
+  fi
+done <"$PROJECTS"
+while IFS= read -r project; do
+  if [[ -z "${SETTINGS_PROJECT[$project]+x}" ]]; then
+    printf 'classification for non-settings project: %s\n' "$project" >>"$ERRORS"
+  fi
+done <"$TABLE_PROJECTS"
+
+if [[ -s "$ERRORS" ]]; then
+  sort -u "$ERRORS" | sed 's/^/✗ /' >&2
   exit 1
 fi
-echo "✓ dependency direction: all runtime edges flow downward; ledger-conway is native-free"
+
+# Extract configuration/project pairs from Kotlin dependency declarations. Quoted custom
+# configurations (for example "integrationTestImplementation") are accepted. Any project(...)
+# wrapper in an unclassified configuration fails rather than becoming another silent graph hole.
+while IFS= read -r project; do
+  build_file="$project/build.gradle.kts"
+  [[ -f "$build_file" ]] || {
+    printf 'missing build file for settings project: %s\n' "$project" >>"$ERRORS"
+    continue
+  }
+
+  while IFS=$'\t' read -r configuration dependency; do
+    [[ -n "$configuration" && -n "$dependency" ]] || continue
+    if [[ -z "${SETTINGS_PROJECT[$dependency]+x}" ]]; then
+      printf '%s depends on unknown settings project: %s (%s)\n' \
+        "$project" "$dependency" "$configuration" >>"$ERRORS"
+      continue
+    fi
+
+    case "$configuration" in
+      api|implementation|compileOnly|runtimeOnly)
+        printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$MAIN_EDGES"
+        ;;
+      *)
+        lower_configuration=$(printf '%s' "$configuration" | tr '[:upper:]' '[:lower:]')
+        if [[ "$lower_configuration" == *test* || "$lower_configuration" == *integration* ]]; then
+          printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$TEST_EDGES"
+        else
+          printf 'unsupported project dependency configuration: %s -> %s (%s)\n' \
+            "$project" "$dependency" "$configuration" >>"$ERRORS"
+        fi
+        ;;
+    esac
+  done < <(
+    perl -0777 -ne '
+      s{/\*.*?\*/}{}sg;
+      s{//[^\n]*}{}g;
+      while (
+        /(?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
+         \s*\(\s*project\s*\(\s*"?:([^"\)]+)"?\s*\)/sgx
+      ) {
+        my $configuration = defined($1) ? $1 : $2;
+        print "$configuration\t$3\n";
+      }
+    ' "$build_file"
+  )
+done <"$PROJECTS"
+
+sort -o "$MAIN_EDGES" "$MAIN_EDGES"
+sort -o "$TEST_EDGES" "$TEST_EDGES"
+sort -o "$EXCEPTION_ROWS" "$EXCEPTION_ROWS"
+
+while IFS=$'\t' read -r depender configuration dependency; do
+  [[ -n "$depender" ]] || continue
+  key="$depender|$dependency"
+
+  if [[ "$depender" == "ledger-conway" && "$dependency" == "crypto-ffi-sodium" ]]; then
+    printf 'ledger-conway depends on crypto-ffi-sodium — the ledger must stay native-free (ADR-0009)\n' \
+      >>"$ERRORS"
+  fi
+
+  if [[ -n "${EXCEPTION[$key]+x}" ]]; then
+    printf '%s\t%s\n' "$depender" "$dependency" >>"$USED_EXCEPTIONS"
+  elif (( LAYER["$dependency"] >= LAYER["$depender"] )); then
+    printf 'upward/same-layer dependency: %s (layer %s) -> %s (layer %s)\n' \
+      "$depender" "${LAYER[$depender]}" "$dependency" "${LAYER[$dependency]}" >>"$ERRORS"
+  fi
+done <"$MAIN_EDGES"
+
+sort -u -o "$USED_EXCEPTIONS" "$USED_EXCEPTIONS"
+while IFS=$'\t' read -r depender dependency; do
+  [[ -n "$depender" ]] || continue
+  exception_key=$(printf '%s\t%s' "$depender" "$dependency")
+  if ! grep -Fqx "$exception_key" "$USED_EXCEPTIONS"; then
+    printf 'unused exceptional edge: %s -> %s\n' "$depender" "$dependency" >>"$ERRORS"
+  fi
+done <"$EXCEPTION_ROWS"
+
+if [[ -s "$ERRORS" ]]; then
+  sort -u "$ERRORS" | sed 's/^/✗ /' >&2
+  echo "✗ dependency-direction check FAILED (ADR-0008/0009/0040)" >&2
+  exit 1
+fi
+
+while IFS= read -r project; do
+  printf 'PROJECT\t%s\tlayer=%s\towner=%s\trole=%s\tdisposition=%s\n' \
+    "$project" "${LAYER[$project]}" "${OWNER[$project]}" \
+    "${ROLE[$project]}" "${DISPOSITION[$project]}"
+done <"$PROJECTS"
+
+while IFS=$'\t' read -r depender configuration dependency; do
+  [[ -n "$depender" ]] || continue
+  printf 'MAIN\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+done <"$MAIN_EDGES"
+
+while IFS=$'\t' read -r depender configuration dependency; do
+  [[ -n "$depender" ]] || continue
+  printf 'TEST\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+done <"$TEST_EDGES"
+
+while IFS=$'\t' read -r depender dependency; do
+  [[ -n "$depender" ]] || continue
+  printf 'EXCEPTION\t%s\t%s\towner=%s\tremoval=%s\tpredicate=%s\n' \
+    "$depender" "$dependency" "${EXCEPTION_OWNER[$depender]}" \
+    "${REMOVAL_PACKAGE[$depender]}" "${REMOVAL_PREDICATE[$depender]}"
+done <"$EXCEPTION_ROWS"
+
+project_count=$(wc -l <"$PROJECTS" | tr -d ' ')
+main_edge_count=$(wc -l <"$MAIN_EDGES" | tr -d ' ')
+test_edge_count=$(wc -l <"$TEST_EDGES" | tr -d ' ')
+exception_count=$(wc -l <"$EXCEPTION_ROWS" | tr -d ' ')
+
+printf '✓ dependency direction: %s projects; %s direct main edges; %s declared test/integration edges; %s live declared exceptions; all main edges flow strictly downward or carry D-10 metadata; ledger-conway is native-free\n' \
+  "$project_count" "$main_edge_count" "$test_edge_count" "$exception_count"

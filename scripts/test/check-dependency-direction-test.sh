@@ -52,10 +52,20 @@ assert_contains "formerly omitted current project" "$actual_output" \
 
 positive=$(fresh_fixture positive)
 positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"
+positive_output_again=$("$CHECKER" "$positive" 2>&1) \
+  || fail "positive fixture repeat failed: $positive_output_again"
+[[ "$positive_output" == "$positive_output_again" ]] \
+  || fail "positive fixture output changed between clean runs"
 assert_contains "positive counts" "$positive_output" \
   "5 projects; 6 direct main edges; 1 declared test/integration edges"
 assert_contains "strictly downward composition" "$positive_output" \
   $'MAIN\tcompose\timplementation\tapp'
+assert_contains "compileOnly production edge" "$positive_output" \
+  $'MAIN\tapp\tcompileOnly\tleaf'
+assert_contains "runtimeOnly production edge" "$positive_output" \
+  $'MAIN\tapp\truntimeOnly\tleaf'
+assert_contains "test edge reported separately" "$positive_output" \
+  $'TEST\tapp\ttestImplementation\tmid'
 assert_contains "live declared exception" "$positive_output" \
   $'EXCEPTION\texception-source\tapp\towner=kalxas\tremoval=PKG-99'
 
