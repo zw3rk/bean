@@ -53,10 +53,6 @@ MANIFEST="$ROOT/config/architecture/kalxas-extraction.paths"
   printf '✗ missing Kalxas extraction manifest: %s\n' "$MANIFEST" >&2
   exit 1
 }
-git -C "$ROOT" rev-parse --verify 'HEAD^{tree}' >/dev/null 2>&1 || {
-  printf '✗ repository has no readable HEAD tree: %s\n' "$ROOT" >&2
-  exit 1
-}
 
 exec perl - "$ROOT" "$MANIFEST" "$REQUIRE_FINAL" <<'PERL'
 use strict;
@@ -78,15 +74,77 @@ my %valid_disposition = map { $_ => 1 } (
   "excluded",
 );
 my %valid_match = map { $_ => 1 } qw(literal tree);
+my %classify_authority = (
+  "kalxas-moved" => "kalxas",
+  "zw3rk-retained" => "zw3rk",
+  "bitgongjakso-moved" => "bitgongjakso",
+  "generated/shared-contract" => "split-coordinator",
+  "conditional" => "split-coordinator",
+  "repository-global-replacement" => "split-coordinator",
+  "excluded" => "split-coordinator",
+);
+my %forbidden_kalxas_segment = map { $_ => 1 } qw(
+  build
+  dist
+  .gradle
+  .terraform
+  node_modules
+  keys
+  wallets
+  raw
+  captures
+  snapshots
+);
 
 sub fail {
   print STDERR "✗ $_[0]\n";
   exit 1;
 }
 
+sub git_bytes {
+  my ($description, @arguments) = @_;
+  open my $fh, "-|", "git", "-C", $root, @arguments
+    or fail("$description: $!");
+  binmode $fh, ":raw";
+  my $bytes;
+  {
+    local $/;
+    $bytes = <$fh>;
+  }
+  close $fh or fail($description);
+  return defined($bytes) ? $bytes : "";
+}
+
+my $head = git_bytes(
+  "repository has no readable HEAD commit: $root",
+  "rev-parse", "--verify", "HEAD^{commit}");
+$head =~ s/\n\z//;
+fail("git rev-parse returned an invalid HEAD commit for $root")
+  unless $head =~ /\A[0-9a-fA-F]{40,64}\z/;
+
+open my $raw_manifest_fh, "<:raw", $manifest
+  or fail("cannot read $manifest: $!");
+my $manifest_bytes;
+{
+  local $/;
+  $manifest_bytes = <$raw_manifest_fh>;
+}
+close $raw_manifest_fh or fail("cannot close $manifest: $!");
+$manifest_bytes = "" unless defined $manifest_bytes;
+
+if ($require_final) {
+  my $committed_manifest = git_bytes(
+    "cannot read committed Kalxas extraction manifest at $head",
+    "cat-file", "blob", "$head:config/architecture/kalxas-extraction.paths");
+  fail("worktree manifest differs from committed manifest at HEAD $head")
+    unless $manifest_bytes eq $committed_manifest;
+}
+
 sub decode_path {
   my ($encoded, $line_number, $field_name) = @_;
   fail("$manifest:$line_number: empty $field_name") if $encoded eq "";
+  fail("$manifest:$line_number: NUL byte in $field_name")
+    if index($encoded, "\0") >= 0;
 
   my $invalid = $encoded;
   $invalid =~ s/%(?:25|09|0A|0D)//g;
@@ -103,6 +161,8 @@ sub decode_path {
   for my $component (split(m{/}, $encoded, -1)) {
     fail("$manifest:$line_number: non-canonical component in $field_name")
       if $component eq "." || $component eq "..";
+    fail("$manifest:$line_number: forbidden .git component in destination")
+      if $field_name eq "destination" && lc($component) eq ".git";
   }
   return $encoded;
 }
@@ -110,10 +170,31 @@ sub decode_path {
 sub encode_path {
   my ($path) = @_;
   $path =~ s/%/%25/g;
-  $path =~ s/\t/%09/g;
-  $path =~ s/\n/%0A/g;
-  $path =~ s/\r/%0D/g;
+  $path =~ s/([\x00-\x1F\x7F])/sprintf("%%%02X", ord($1))/ge;
   return $path;
+}
+
+sub forbidden_kalxas_path {
+  my ($path) = @_;
+  my @component = split(m{/}, $path, -1);
+  for my $component (@component) {
+    my $lower = lc($component);
+    return "generated/state path segment '$component'"
+      if $forbidden_kalxas_segment{$lower};
+  }
+
+  my $basename = lc($component[-1]);
+  return "Terraform state basename '$component[-1]'"
+    if $basename =~ /\Aterraform[.]tfstate(?:[.].*)?\z/;
+  return "environment basename '$component[-1]'"
+    if $basename =~ /\A[.]env(?:[.].*)?\z/;
+  return "credential/secret basename '$component[-1]'"
+    if $basename =~ /\A(?:credentials?|secrets?|passwords?)\z/
+      || $basename =~
+        /\A(?:credentials?|secrets?|passwords?)[.](?:json|ya?ml|toml|properties|txt|enc)\z/
+      || $basename =~ /[.](?:pem|key|p12|pfx|jks|keystore|skey|mnemonic)\z/
+      || $basename =~ /\Aid_(?:rsa|dsa|ecdsa|ed25519)(?:[.].*)?\z/;
+  return;
 }
 
 sub row_matches {
@@ -131,8 +212,8 @@ sub resolved_destination {
   return $row->{destination} . $suffix;
 }
 
-open my $manifest_fh, "<:raw", $manifest
-  or fail("cannot read $manifest: $!");
+open my $manifest_fh, "<", \$manifest_bytes
+  or fail("cannot parse $manifest: $!");
 my $actual_header = <$manifest_fh>;
 fail("empty Kalxas extraction manifest: $manifest") unless defined $actual_header;
 $actual_header =~ s/\n\z//;
@@ -184,6 +265,10 @@ while (my $line = <$manifest_fh>) {
   }
 
   if ($record eq "classify") {
+    my $expected_authority = $classify_authority{$disposition};
+    fail("$manifest:$line_number: authority '$authority' does not match disposition '$disposition'"
+        . " (expected '$expected_authority')")
+      unless $authority eq $expected_authority;
     if ($disposition eq "kalxas-moved") {
       fail("$manifest:$line_number: Kalxas-moved record requires a destination")
         if $destination eq "-";
@@ -234,7 +319,7 @@ for my $row (@classify) {
   }
 }
 
-open my $tree_fh, "-|", "git", "-C", $root, "ls-tree", "-rz", "--name-only", "HEAD"
+open my $tree_fh, "-|", "git", "-C", $root, "ls-tree", "-rz", "--name-only", $head
   or fail("cannot run git ls-tree in $root: $!");
 binmode $tree_fh, ":raw";
 my @paths;
@@ -267,6 +352,11 @@ for my $path (@paths) {
     fail("overlapping classifications for " . encode_path($path) . ": $detail");
   }
   my $row = $matches[0];
+  if ($row->{disposition} eq "kalxas-moved") {
+    my $reason = forbidden_kalxas_path($path);
+    fail("forbidden Kalxas-moved path: " . encode_path($path) . " ($reason)")
+      if defined $reason;
+  }
   ++$row->{matches};
   $classification{$path} = $row;
   ++$counts{$row->{disposition}};
@@ -297,18 +387,10 @@ for my $rule (@rules) {
   }
 }
 
-open my $raw_manifest_fh, "<:raw", $manifest
-  or fail("cannot reread $manifest: $!");
-my $manifest_bytes;
-{
-  local $/;
-  $manifest_bytes = <$raw_manifest_fh>;
-}
-close $raw_manifest_fh or fail("cannot close $manifest: $!");
-
 my $resolved_bytes = "";
 my $kalxas_bytes = "";
 my @conditional_paths;
+my %kalxas_destination_source;
 for my $path (@paths) {
   my $row = $classification{$path};
   my $destination = resolved_destination($row, $path);
@@ -322,17 +404,21 @@ for my $path (@paths) {
     $row->{deadline},
   ) . "\n";
   if ($row->{disposition} eq "kalxas-moved") {
+    for my $component (split(m{/}, $destination, -1)) {
+      fail("forbidden .git component in resolved destination for " . encode_path($path))
+        if lc($component) eq ".git";
+    }
+    if (exists $kalxas_destination_source{$destination}) {
+      fail("duplicate resolved Kalxas destination " . encode_path($destination)
+          . " for " . encode_path($kalxas_destination_source{$destination})
+          . " and " . encode_path($path));
+    }
+    $kalxas_destination_source{$destination} = $path;
     $kalxas_bytes .= encode_path($path) . "\t" . encode_path($destination) . "\n";
   } elsif ($row->{disposition} eq "conditional") {
     push @conditional_paths, encode_path($path);
   }
 }
-
-open my $sha_fh, "-|", "git", "-C", $root, "rev-parse", "HEAD"
-  or fail("cannot identify HEAD in $root: $!");
-my $head = <$sha_fh>;
-close $sha_fh or fail("git rev-parse failed in $root");
-$head =~ s/\n\z//;
 
 print "BASE\t$head\n";
 print "MANIFEST\tsha256=" . sha256_hex($manifest_bytes)
