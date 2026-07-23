@@ -9,7 +9,8 @@ date: 2026-07-23
 > **Superseded ownership target:** the measurements and hot-lane findings remain useful, but the
 > two-repository end state below was replaced later on 2026-07-23 by the
 > [three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md). Read the updated
-> execution plan and the three-owner handoff before issuing packages.
+> execution plan and the
+> [three-owner handoff](2026-07-23-three-owner-repository-boundary.md) before issuing packages.
 
 ## Landing state
 

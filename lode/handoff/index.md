@@ -38,3 +38,4 @@ title: "handoff/ index"
 - [Handoff: leios producer private fork (owner pickup note)](2026-07-21-leios-private-fork-rca.md)
 - [Leios producer is fork-locked — operator recovery handoff](2026-07-22-leios-producer-fork-lock-operator.md)
 - [Repository-boundary execution plan refresh — handoff](2026-07-23-repository-boundaries-execution-refresh.md)
+- [Three-owner repository boundary — execution handoff](2026-07-23-three-owner-repository-boundary.md)
