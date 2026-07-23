@@ -69,6 +69,34 @@ tasks.register<JavaExec>("perfCluster") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
+tasks.register<JavaExec>("mempoolScalabilityProfile") {
+    group = "benchmark"
+    description = "Exact-N mempool op sweep (admit/revalidate/prune/re-admit) → ns+alloc TSV; optional JFR."
+    mainClass.set("com.zw3rk.bean.benchmark.MempoolScalabilityMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    // 250k held txs + an O(mempool) overlay each keep the heap busy; give it room.
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx6g", "-Dcardano.bean.mempool.trace=false")
+    project.findProperty("mempoolSizes")?.toString()?.let { args("--sizes=$it") }
+    project.findProperty("mempoolCopySizes")?.toString()?.let { args("--copy-sizes=$it") }
+    project.findProperty("mempoolSpare")?.toString()?.let { args("--spare=$it") }
+    project.findProperty("mempoolRevalReps")?.toString()?.let { args("--reval-reps=$it") }
+    project.findProperty("mempoolFullReps")?.toString()?.let { args("--full-reps=$it") }
+    project.findProperty("mempoolDrained")?.toString()?.let { args("--drained=$it") }
+    project.findProperty("mempoolOut")?.toString()?.let { args("--out=$it") }
+    project.findProperty("mempoolJfr")?.toString()?.let { args("--jfr=$it") }
+}
+
+tasks.register<JavaExec>("mempoolContentionProfile") {
+    group = "benchmark"
+    description = "Mempool monitor-contention: ingest admit latency under an adopt revalidate storm (N=100k)."
+    mainClass.set("com.zw3rk.bean.benchmark.MempoolContentionMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx6g", "-Dcardano.bean.mempool.trace=false")
+    project.findProperty("mempoolSize")?.toString()?.let { args("--size=$it") }
+    project.findProperty("mempoolSpare")?.toString()?.let { args("--spare=$it") }
+    project.findProperty("mempoolPhaseMillis")?.toString()?.let { args("--phase-millis=$it") }
+}
+
 tasks.register<JavaExec>("leiosIndexProfile") {
     group = "benchmark"
     description = "Profile synthetic Leios RocksDB insert/query/reopen workload and emit TSV evidence."

@@ -127,6 +127,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md](handoff/2026-07-19-zw3rk-mainnet-bean-cutover.md) — ZW3RK mainnet cutover — bean is the live mainnet block producer
 - [handoff/2026-07-21-leios-private-fork-rca.md](handoff/2026-07-21-leios-private-fork-rca.md) — Handoff: leios producer private fork (owner pickup note)
 - [handoff/2026-07-22-leios-producer-fork-lock-operator.md](handoff/2026-07-22-leios-producer-fork-lock-operator.md) — Leios producer is fork-locked — operator recovery handoff
+- [handoff/2026-07-23-mempool-scalability-profile.md](handoff/2026-07-23-mempool-scalability-profile.md) — Mempool scalability profiling handoff
 - [handoff/2026-07-23-repository-boundaries-execution-refresh.md](handoff/2026-07-23-repository-boundaries-execution-refresh.md) — Repository-boundary execution plan refresh — handoff
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
@@ -210,6 +211,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [plan/light-relay-roadmap.md](plan/light-relay-roadmap.md) — Light relay — remaining-work roadmap (#58)
 - [plan/live-performance-framework.md](plan/live-performance-framework.md) — Live performance & diffusion measurement framework (JFR-native)
 - [plan/m9.2-authoritative-leios-eb-validation.md](plan/m9.2-authoritative-leios-eb-validation.md) — M9.2 — authoritative Leios Endorser-Block validation
+- [plan/mempool-scalability-fix.md](plan/mempool-scalability-fix.md) — Mempool scalability fix
 - [plan/mithril-in-node-verification.md](plan/mithril-in-node-verification.md) — Plan — in-node Mithril snapshot verification (ADR-0013 track 1)
 - [plan/module-boundaries-refactor.md](plan/module-boundaries-refactor.md) — Module-boundaries refactor — restore native confinement + consensus separation
 - [plan/multi-bean-devnet-recipe.md](plan/multi-bean-devnet-recipe.md) — Multi-bean Dijkstra devnet (M9 T1.4)
@@ -524,6 +526,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [research/performance/from-genesis-tail-wedge-rca.md](research/performance/from-genesis-tail-wedge-rca.md) — RCA — from-genesis sync tail-wedge
 - [research/performance/genesis-sync-profile.md](research/performance/genesis-sync-profile.md) — From-genesis validating sync — full-mainnet result, profile, and speed levers
 - [research/performance/iog-perf-frameworks.md](research/performance/iog-perf-frameworks.md) — IOG node performance & diffusion testing frameworks — inventory
+- [research/performance/mempool-scalability-profiling.md](research/performance/mempool-scalability-profiling.md) — Mempool scalability profile: 10k to 250k held transactions
 - [research/performance/peer-scaling-sweep.md](research/performance/peer-scaling-sweep.md) — Peer-scaling sweep — does adding BlockFetch peers raise from-genesis download speed?
 - [research/performance/turbo-residue-multipeer-coverage-rca.md](research/performance/turbo-residue-multipeer-coverage-rca.md) — RCA — TURBO snapshot-residue 2nd pass (#13/#200)
 - [research/plutus/builtin-flat-tags.md](research/plutus/builtin-flat-tags.md) — Builtin flat tags — the bug that real on-chain scripts caught (2026-06-12)
