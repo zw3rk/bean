@@ -360,8 +360,13 @@ optimisation lands without a before/after number from this harness.**
 - **OPEN:** Does enforcing CONS-1 (KES+VRF per header) alone — without T2 — keep
   the live tip within its 20 s budget? If yes, the live path needs no parallelism,
   only catch-up does.
-- **OPEN:** Is the `synchronized` mempool `revalidate()` per block material at
-  catch-up rates, or noise? Harness will tell.
+- **ANSWERED** (mempool profile, 2026-07-23 —
+  [mempool-scalability-profiling.md](mempool-scalability-profiling.md)): it is material at scale.
+  At 100k held transactions, incremental revalidation measured 121.8 ms and 657.0 MB allocated per
+  pass; full revalidation measured 8.120 s and 3.467 GB. Because the O(N) work holds the shared
+  `Mempool` monitor, a revalidation storm raised ingest p99 from 15.01 ms to 347.71 ms and produced
+  a 1.65 s maximum stall. The implementation work is tracked in
+  [mempool-scalability-fix.md](../../plan/mempool-scalability-fix.md).
 
 ---
 
