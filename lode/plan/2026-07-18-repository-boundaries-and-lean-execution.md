@@ -14,9 +14,14 @@ This document turns the
 into work that can be handed to multiple Codex Spark agents without requiring them to infer scope,
 ownership, order, or acceptance criteria.
 
-This is an implementation plan, not permission to perform the Kalxas source cut, publish artifacts,
-create a remote repository, deploy services, rotate credentials, or modify live infrastructure. Those
-actions require an explicit owner decision at the gates named below.
+The governing target is the later
+[three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md): zw3rk owns the
+Bean node, Bitgongjakso owns node operations/wallet/relay/control-plane/integration products, and
+Kalxas owns observation/index/data products.
+
+This is an implementation plan, not permission to perform either downstream source cut, publish
+artifacts, create a remote repository, deploy services, rotate credentials, or modify live
+infrastructure. Those actions require an explicit owner decision at the gates named below.
 
 The original plan was reconciled against local master
 `5125dc37b1b1904009671eeb511501b117078354` on 2026-07-18. It was re-audited on 2026-07-23 at accepted
@@ -28,44 +33,51 @@ must never silently substitute a different base.
 
 ### 0.1 Intended end state
 
-- Cardano Bean retains the node, consensus/ledger/network/storage/crypto correctness core, producer,
-  relay source, wallet for now, and white-box core tests/tools.
-- The initial Kalxas repository owns bean-index, all nine sentry modules, the coordinator and public
-  API Workers, ClickHouse product contracts, Kalxas product deployment definitions, and product docs.
-- Cardano Bean publishes a deliberately supported, version-aligned Java boundary consumed by Kalxas.
-- Cardano Bean never requires a Kalxas source checkout to compile or package.
-- Both repositories test their declared compatibility window using immutable artifacts and executable
-  Java, CBOR, object-key, SQL, HTTP, and deployment contracts.
-- Any retained Cardano Bean consumption of Kalxas `/v1/chain` is an explicit, versioned diagnostic
-  contract under D-11; active N2N fork/adoption correctness never depends on the Kalxas service.
-- Source ownership moves once, after rehearsal. Deployment authority moves separately and gradually.
+- zw3rk retains only the Bean node product: protocol/ledger/consensus/storage/crypto, the node
+  runtime and production block-forging engine, and source-owned correctness/conformance tests.
+- Bitgongjakso owns `bean-wallet`, the relay swarm, operational control plane, node/producer setup and
+  supervision, forge monitoring/adoption reporting, fork analysis/utilities, cross-repository
+  integration tests, and node operations infrastructure.
+- Kalxas owns bean-index, `from-genesis-indexer`, all nine sentry modules, coordinator/public API
+  Workers, ClickHouse and analytics contracts, Kalxas deployment definitions, and product docs.
+- zw3rk publishes a deliberately supported, version-aligned Bean Java boundary consumed independently
+  by Bitgongjakso and Kalxas. zw3rk never requires either downstream source checkout to build or ship.
+- Kalxas has no Bitgongjakso source dependency. Bitgongjakso consumes versioned Kalxas HTTP/wire
+  contracts for wallet and fork-analysis functions and owns the three-repository end-to-end matrix.
+- Repository-local component tests remain with their source owners; integration ownership does not
+  move zw3rk/Kalxas unit, property, conformance, or release gates into Bitgongjakso.
+- Kalxas and Bitgongjakso source ownership move in separate rehearsed cuts after common contract
+  preparation. Deployment authority moves separately and gradually.
 
 ### 0.2 What current master changed
 
 The 2026-07-23 refresh covers 243 commits after the original execution-plan basis (367 files,
 +63,338/-1,811). The proposed Kalxas project/path family and the principal reverse project edges are
-unchanged, but four execution assumptions changed materially:
+unchanged. The later owner direction changes the end state from two repositories to three and resolves
+the broad placement of wallet, relay, operations, integration, and fork tooling:
 
-- `node-app` now depends on `bean-commons`; `SentryChainClient` is its first production adopter, so
-  `bean-commons` is load-bearing rather than an unused placeholder;
-- Cardano Bean now has a retained runtime consumer of Kalxas `GET /v1/chain` through the passive
-  `diverge`/sentry-adoption tools. D-11 decides whether that client remains in Cardano Bean behind a
-  hard provider/consumer compatibility contract or moves with the sentry-specific tooling;
+- `node-app` now depends on `bean-commons`; both current production uses are in the passive fork-oracle
+  closure, so the default is to move `bean-commons` with Bitgongjakso unless a fresh census finds an
+  zw3rk node consumer;
+- Kalxas `GET /v1/chain`, the passive DAG/divergence client, and adoption analysis become a hard
+  Kalxas-provider/Bitgongjakso-consumer contract under the directionally resolved D-11;
 - core follow/replay/resume/Mithril/fork/Mempool/relay paths are substantially hotter than at the old
   base, so every B-lane structural package requires a new closure and explicit quiet-window decision;
 - wallet gained balance, rewards, exact auto-fee, and sustained-load flood modes, while node-app grew
-  from 31 to 38 production mains. Wallet remains retained, but client/tool separation and the tools
-  distribution are more urgent.
+  from 31 to 38 production mains. Wallet moves as a Bitgongjakso product, while node-app must be split
+  by responsibility before its relay and operational tools can move.
 
-Other accepted conclusions remain: relay source stays with core; the candidate broad Kalxas boundary
-stays intact; immutable core publication and dual-repository compatibility are still hard gates; and
-no source move, remote creation, publication, or deployment is authorized by this plan.
+Other accepted conclusions remain: the candidate broad Kalxas boundary stays intact; immutable core
+publication and cross-repository compatibility are hard gates; and no source move, remote creation,
+publication, or deployment is authorized by this plan. Relay remaining inside zw3rk is no longer an
+accepted end state.
 
 ### 0.3 Current readiness verdict
 
 This document is current enough to govern preparation, but it is not a queue to dispatch blindly.
 The dependency checker still sees only 19 of 29 projects; CLAUDE's hand-written current-module list is
-still incomplete; D-01A/B, D-02A/B, D-03..D-11 remain owner decisions; and the core hot lane is active.
+still incomplete; D-01A/B, D-02A/B, D-03..D-08, D-10, and D-12 remain owner decisions; D-09 and D-11
+are directionally resolved but still require exact manifests/contracts; and the core hot lane is active.
 Start with baseline, architecture-control, and characterization packages. Do not issue PKG-10,
 PKG-13A, PKG-14, LEAN-01, or LEAN-04 until a coordinator records a fresh base, a quiet window, and the
 expanded current regression set.
@@ -79,8 +91,8 @@ file, publishing a package, or changing a default.
 
 | Decision ID | Non-delegable decision | Required before | Evidence the owner must record |
 |---|---|---|---|
-| D-01A | Ownership rules, path categories, conditional-path dispositions, and classification policy | PKG-06 | Reviewed rules; explicit `from-genesis-indexer` and Leios profile policy; required root replacements |
-| D-01B | Accept the final extraction tuple after PKG-19B and final PKG-06/06B rerun | PKG-20, actual cut | Literal source `BASE_SHA`, manifest hash, resolved-path-set hash, root-template hash, contract-catalog hash, zero unresolved conditionals, approver |
+| D-01A | Three-owner path rules, path categories, conditional-path dispositions, and classification policy | PKG-06/PKG-06C | Reviewed rules; separate zw3rk-retained, Bitgongjakso-moved, and Kalxas-moved sets; explicit `node-app`, root-tooling, `from-genesis-indexer`, benchmark, test, and documentation policies |
+| D-01B | Accept the final Kalxas and Bitgongjakso extraction tuples after the corresponding workflow rehearsal and final manifest/catalog rerun | each PKG-20/actual cut | For each cut: literal source `BASE_SHA`, manifest hash, resolved-path-set hash, root-template hash, contract-catalog hash, zero unresolved conditionals, approver |
 | D-02A | Supported core policy: lockstep documented-unstable API or smaller stable SPI | PKG-07 | Version/support and compatibility policy; PKG-07 produces, but does not approve, the exact allowlist |
 | D-02B | Accept the exact supported core package/type allowlist and dependency budget produced by PKG-07 | PKG-16 | Reviewed inventory, approved/prohibited types, budget, exceptions, approver |
 | D-03 | Ownership of BeanIndex transaction submission and RocksDB checkpoint admin | API/security packages and cut | Read-only exception decision, bind/auth model, threat owner |
@@ -90,9 +102,10 @@ file, publishing a package, or changing a default.
 | D-06 | Artifact repository, coordinates, signing/checksum/SBOM owner, retention | PKG-16 and PKG-16B onward | Repository URL/class, keyless/key owner, provenance and retention policy |
 | D-07 | Kalxas repository owner, release duty, escalation path, and remote name | remote creation/cut | Account/team ownership, CODEOWNERS, on-call/release responsibility |
 | D-08 | Supported OS/architecture matrix, compatibility baseline, and window | PKG-03, PKG-04, PKG-16 through cut | Exact runners/architectures; exact `BASE_COMPAT_SHA`/locally built immutable coordinates and fixtures, or an explicit first-release bootstrap rule; retention-derived window |
-| D-09 | Whether wallet is a supported separately shipped product | any later wallet-repo plan | Release/update/security owner; otherwise wallet remains in Cardano Bean |
+| D-09 | Wallet product placement | Bitgongjakso manifest and cut | **Direction accepted 2026-07-23:** wallet and `flood` move to Bitgongjakso; D-12 must still name release/update/security owners and remote |
 | D-10 | Approved `config/architecture/module-layers.tsv` and documented exceptional edges | PKG-01 green acceptance and every new-module package | All 29 baseline projects plus each approved future module classified by an architecture lead; each exception has owner/reason/removal package |
-| D-11 | Ownership of the passive Kalxas `/v1/chain` client, DAG, `diverge`, and sentry-adoption tools | PKG-03B, final manifest/catalog, source cut | Retain in Cardano Bean behind a hard provider/consumer compatibility contract, or move the sentry-specific passive client/tools with Kalxas while retaining active N2N fork/adoption tools in core; exact paths and owner |
+| D-11 | Ownership of passive `/v1/chain`, DAG, divergence, and adoption-analysis tooling | PKG-03B, final manifests/catalog, relevant cuts | **Direction accepted 2026-07-23:** provider stays Kalxas; passive clients/analysis move to Bitgongjakso; active running-node fork choice/adoption correctness stays zw3rk; package must record exact closure |
+| D-12 | Bitgongjakso repository, wallet/relay/ops release and security duty, integration-control-plane owner, escalation path, and remote name | Bitgongjakso remote creation/cut | Account/team ownership, CODEOWNERS, on-call/release/security responsibility, protected checks, remote name, artifact and deployment boundaries |
 
 PKG-00 is a rolling decision ledger: D-01B and D-02B deliberately cannot be accepted until later
 packages produce their evidence. If an assignment reaches a required decision without a recorded
@@ -106,7 +119,7 @@ implementation agents. Reducing the number is safe; exceeding it increases merge
 
 | Role | Authority | Prohibited |
 |---|---|---|
-| Owner | Accepts D-01A/B, D-02A/B, and D-03..D-11; authorizes remote publication/source cut/deploy cut | Delegating irreversible decisions to an implementation agent |
+| Owner | Accepts D-01A/B, D-02A/B, D-03..D-08, D-10, and D-12; records the exact D-09/D-11 closures; authorizes remote publication/source cuts/deploy cuts | Delegating irreversible decisions to an implementation agent |
 | Coordinator/integrator | Assigns bases and leases, resolves DAG readiness, reviews evidence, performs ff-only merges, refreshes shared docs | Concurrent implementation in a path leased to an agent; live deploy without owner authorization |
 | Architecture lead | Handles cross-module API/publication/history packages marked LEAD | Treating a structural design choice as a mechanical Spark task |
 | Spark agent | Implements exactly one bounded SPARK package with an allowlist and executable acceptance tests | Editing outside allowlist; deciding ownership/API policy; publishing/deploying; opportunistic cleanup |
@@ -189,11 +202,11 @@ to edit an unlisted path.
 | Lane | Exclusive paths | Concurrency rule |
 |---|---|---|
 | A — root control plane | `settings.gradle.kts`, root `build.gradle.kts`, `buildSrc/**`, `gradle.properties`, root `Makefile`, `flake.nix`, `flake.lock`, `.github/**` | One writer at a time. Workflow-only PKG-02 still owns the whole `.github` write lease. |
-| B — correctness/core hot lane | `node-app/**`, `network-protocols/**`, ledger/consensus/storage modules, `cloud/relay-fly/**`, `ops/darwin-2/**` | One writer. Frozen for structural packages while replay/resume/checkpoint/Mithril/fork/follow/Mempool/relay/Leios work is active. Tests-only characterization still requires an exact non-overlap check. |
+| B — correctness/core hot lane | `node-app/**`, `network-protocols/**`, ledger/consensus/storage modules | One writer. Frozen for structural packages while replay/resume/checkpoint/Mithril/fork/follow/Mempool/relay/Leios work is active. Moving an operational class out of `node-app` still requires this lane plus F. Tests-only characterization requires an exact non-overlap check. |
 | C — index structural lane | `bean-index/**`, `from-genesis-indexer/**`, index-specific benchmark/Leios profile, new index modules, and sentry-ingest DEX adapters/build files | Exactly one structural writer; tests-only characterization may run only when no structural writer is active. |
 | D — sentry contract lane | all sentry module wire/domain/transport/spool paths, including sentry-ingest compatibility paths, coordinator contract fixtures, and `cloud/sentry-fly/**` | One writer whenever a wire/domain/deployment contract or shared fixture is touched. A sentry-ingest path ambiguous between C and D requires both leases. |
 | E — public data/API lane | ClickHouse migrations/schema, API Worker, API contract scripts/fixtures, including `/v1/chain` provider fixtures | May run beside lane D only if neither assignment changes a shared fixture/script/schema. |
-| F — wallet lane | `bean-wallet/**` | One writer; HTTP characterization may run beside unrelated lanes. Treat sustained-load `flood` as retained core/operator tooling even though its implementation currently lives in wallet. |
+| F — Bitgongjakso operational lane | `bean-wallet/**`, `cloud/relay-fly/**`, `ops/darwin-2/**`, Bitgongjakso-bound relay/fork/forge/tool/integration paths, and future Bitgongjakso root templates | One writer. A source carve-out from `node-app` also holds B; a root/script change also holds A/H. Wallet HTTP characterization may run beside unrelated paths. |
 | G — docs/index lane | `lode/**`, generated lode indexes, shared architecture docs | Package docs use unique filenames; coordinator alone refreshes indexes and consolidated reports. |
 | H — architecture/tooling scripts | `scripts/**`, `config/architecture/**`, and `architecture-tests/**` | One writer. A package also editing Make/CI/flake holds A+H. Product deploy scripts additionally require their product lane. |
 
@@ -205,16 +218,18 @@ verification. An idle agent does not release a lease automatically.
 
 ### 5.1 Required dependency order
 
-D-01A/B, D-02A/B, and D-03..D-11 do not all need answers on day one, but each dependent edge below is
+D-01A/B, D-02A/B, D-03..D-08, D-10, and D-12 do not all need answers on day one; D-09/D-11 have
+accepted directions but still require exact closure evidence. Each dependent edge below is
 absolute:
 
 1. D-10 gates PKG-01. D-08 gates PKG-03 and PKG-04. Once those inputs are accepted, the three packages
-   may start in parallel as the three implementation agents. D-11 gates PKG-03B; run it in the next
-   free implementation slot. PKG-02 Worker CI may share that row only when its A/E paths and PKG-03B's
-   tests/fixtures are exact and disjoint.
-2. Owner acceptance of D-01A precedes PKG-06. PKG-06 generates/tests the canonical exact manifest;
-   its early outputs are provisional. After all path-writing work through PKG-19B, rerun PKG-06/06B
-   and accept D-01B's final hash tuple before PKG-20/PKG-21.
+   may start in parallel as the three implementation agents. The accepted direction of D-11 gates
+   PKG-03B's exact Bitgongjakso/Kalxas closure; run it in the next free implementation slot. PKG-02
+   Worker CI may share that row only when its A/E paths and PKG-03B's tests/fixtures are disjoint.
+2. Owner acceptance of D-01A precedes PKG-06 and PKG-06C. PKG-06 generates/tests the Kalxas manifest;
+   PKG-06C does the same for Bitgongjakso and proves the zw3rk complement. Early outputs are
+   provisional. After path-writing work and each repository's PKG-19B equivalent, rerun PKG-06/06B/
+   06C and accept that cut's D-01B hash tuple before its PKG-20/PKG-21 action.
 3. Characterization precedes compatibility implementation: PKG-03 -> PKG-11, PKG-03B -> the accepted
    D-11 disposition and `/v1/chain` compatibility policy, and PKG-04 -> PKG-12.
 4. PKG-08A precedes PKG-08B, which precedes broad index structural work. PKG-09 and the accepted
@@ -223,18 +238,21 @@ absolute:
    affecting boundary repairs. D-02B is the owner's acceptance of that final exact allowlist and
    precedes PKG-16 artifact metadata/publication/BOM.
 6. PKG-16 local publication precedes PKG-17A local external-consumer proof; PKG-17A precedes owner-
-   authorized PKG-16B durable publication; PKG-16B precedes PKG-16C coordinate conversion and PKG-17B
-   durable-coordinate verification.
-7. Provisional PKG-06/06B, PKG-07C, PKG-09, the accepted PKG-10A/10B/10C outcome, PKG-16C, and PKG-17B
-   precede PKG-18 disposable dry tree.
-8. PKG-18 creates the disposable two-tree input required by PKG-19 cross-repository CI simulation.
-9. PKG-19 precedes PKG-19B durable workflow definitions; PKG-19B precedes PKG-20 final filtered-history
-   rehearsal.
-10. Only an owner-authorized PKG-21 may perform the real source cut. Deployment packages begin later.
+   authorized PKG-16B durable publication; PKG-16B precedes PKG-16C/16D coordinate conversion, and
+   both conversions precede PKG-17B durable-coordinate verification.
+7. Provisional PKG-06/06B/06C, PKG-07C, PKG-09, the accepted PKG-10A/10B/10C outcome, PKG-16C/16D,
+   accepted LEAN-01/LEAN-05 separation, and PKG-17B precede PKG-18 disposable dry trees.
+8. PKG-18 first creates disposable zw3rk+Kalxas trees; its Bitgongjakso extension creates the third
+   disposable tree after relay/tools separation. Both are inputs to PKG-19 cross-repository simulation.
+9. PKG-19 precedes three-repository PKG-19B workflow definitions. Each downstream repository then gets
+   its own PKG-20 filtered-history rehearsal and literal D-01B tuple.
+10. Only an owner-authorized PKG-21K or PKG-21B may perform a real source cut. Rehearse/cut Kalxas
+    first; cut Bitgongjakso only after its node-app/root-tooling closure is clean. Deployment begins later.
 
-The apparent circularity between a dry extracted tree and cross-repository CI is resolved deliberately:
-PKG-18 creates a disposable unfiltered or provisionally filtered tree first; PKG-19 proves dual-tree CI;
-PKG-20 then rehearses the final history-preserving filter with the now-proven build/CI boundary.
+The apparent circularity between dry extracted trees and cross-repository CI is resolved deliberately:
+PKG-18 creates disposable unfiltered or provisionally filtered trees first; PKG-19 proves the
+three-repository matrix; the two PKG-20 rehearsals then prove final history-preserving filters against
+the now-proven build/CI boundary.
 
 ### 5.2 Source-cut gate versus deployment-authority gate
 
@@ -242,21 +260,22 @@ Do not conflate these gates.
 
 **A source cut must stop** if any of the following is false:
 
-- D-01B accepted source/manifest/resolved-set/root-template/catalog hash tuple, zero unresolved
-  conditionals, and owner assignment;
+- the relevant D-01B accepted source/manifest/resolved-set/root-template/catalog hash tuple, zero
+  unresolved conditionals, and repository owner assignment;
 - no dependency on retained source checkout in any moved-project compile, runtime, test, annotation-
   processor, service-loader, native, or distribution configuration;
 - explicit supported core package/type allowlist and immutable aligned artifacts durably retrievable
   from the D-06 repository with non-overwrite, verification, provenance, and retention;
 - external consumer compiles, packages, resolves native/runtime dependencies, and launch-smokes without
   sibling checkout or composite substitution;
-- wallet matches/handle old/new compatibility and required cross-repository CI pass;
-- D-11 is resolved; if Cardano Bean retains the passive sentry client/tools, `/v1/chain` provider and
-  consumer fixtures plus the required old/new compatibility cells pass without a live service;
-- durable workflow definitions exist in both future trees, and PKG-21 must run protected new-repository
-  checks green before removing old source;
-- both trees build repository-locally, the dry extraction is complete/clean, and the source cut itself
-  has no deployment side effect.
+- wallet matches/handle and Kalxas `/v1/chain` provider/Bitgongjakso consumer old/new compatibility
+  cells pass offline; active zw3rk node correctness has no Kalxas runtime dependency;
+- durable workflow definitions exist in all three future trees, and each PKG-21 must run the protected
+  new-repository checks green before removing its old source;
+- all three trees build repository-locally, the applicable dry extraction is complete/clean, and the
+  source cut itself has no deployment side effect;
+- after both cuts, the zw3rk tree contains no wallet, relay-swarm, passive fork-analysis, Kalxas product,
+  node-operations infrastructure, or cross-repository control-plane source.
 
 **A deployment-authority transfer must stop** if its component lacks any applicable item below:
 
@@ -267,7 +286,7 @@ Do not conflate these gates.
 - credential owner, artifact provenance, rollback procedure, observation window, and live operator.
 
 R1.8-R1.10 and R1.13 from the review are deployment-readiness gates. They are important independent
-work, but do not turn a source-only ownership cut into an indefinite internal rewrite. R1.12 dual-repo
+work, but do not turn a source-only ownership cut into an indefinite internal rewrite. R1.12 cross-repository
 compatibility is a hard source-cut gate.
 
 ## 6. Wave 0 — decisions and baseline capture
@@ -277,17 +296,19 @@ compatibility is a hard source-cut gate.
 - **Class:** OWNER/LEAD; never assign final acceptance to Spark.
 - **Lane:** G+H; read-only inspection everywhere.
 - **Depends on:** current report and this plan.
-- **Write allowlist:** `lode/decisions/0040-kalxas-repository-boundary.md` and
-  `lode/handoff/YYYY-MM-DD-kalxas-boundary-decisions.md`, plus
+- **Write allowlist:** `lode/decisions/0040-three-owner-repository-boundary.md` and
+  `lode/handoff/YYYY-MM-DD-three-owner-boundary-decisions.md`, plus
   `config/architecture/module-layers.tsv` for D-10. The coordinator alone updates this plan/status
   indexes.
-- **Instructions:** enumerate the proposed move/retained/conditional sets; answer every decision whose
+- **Instructions:** enumerate zw3rk-retained, Bitgongjakso-moved, Kalxas-moved, generated/replaced, and
+  conditional sets; answer every decision whose
   evidence exists now; record D-01B/D-02B and other future decisions as `BLOCKED` with their producing
   package rather than guessing them;
   name accountable people/teams rather than roles such as “platform”; state the stable-SPI versus
   lockstep policy; decide the Java coordinator, submit/checkpoint-admin, from-genesis, and Leios
-  ownership; decide D-11's passive `/v1/chain` client/tool ownership separately from the active N2N
-  fork/adoption tools; define supported platforms/window and artifact/repository ownership.
+  ownership; record D-09 and D-11's accepted directions and produce their exact closure; distinguish
+  core forging/fork choice from Bitgongjakso forge operations/fork analysis; define supported
+  platforms/window and all three artifact/repository owners.
 - **Forbidden:** moving source, creating a remote, changing Gradle, declaring an API based only on
   current `public` modifiers.
 - **Verification:** every decision required by the next issued package has one unambiguous answer,
@@ -304,11 +325,12 @@ compatibility is a hard source-cut gate.
 - **Write allowlist:** one coordinator-supplied unique path matching
   `lode/reports/YYYY-MM-DD-repository-boundary-baseline-<SHORT_BASE_SHA>.md`, with required OKF
   frontmatter (`type: Report`, title, date). The coordinator regenerates lode indices before merge.
-- **Instructions:** record all 29 settings projects; current project edges; Kalxas imported core types;
-  current distributions/mains; package sizes; Worker test commands; current docs-check failures; and
-  current clean master SHA. Include the current rank-table omissions, retained runtime HTTP consumers,
-  and tool/application roots. The 2026-07-23 audit measured 19 classified projects, 142 distinct
-  Kalxas-to-core production imports, 38 node-app mains, 15 bean-index mains, and the three known docs
+- **Instructions:** record all 29 settings projects; current project edges; Kalxas and proposed
+  Bitgongjakso imports of zw3rk core types; current distributions/mains; package sizes; Worker test
+  commands; current docs-check failures; and current clean master SHA. Include the rank-table omissions,
+  runtime HTTP consumers, root scripts/workflows/infrastructure, and every tool/application root. The
+  2026-07-23 audit measured 19 classified projects, 142 distinct Kalxas-to-core production imports,
+  38 node-app mains, 15 bean-index mains, 52 relay classes/13,199 lines, and the three known docs
   failures; reproduce or explain every difference rather than copying those numbers. Do not normalize
   or interpret mismatches.
 - **Required commands:** `make`; Gradle project/dependency inspection under the Nix shell; the existing
@@ -433,7 +455,7 @@ is independent but waits until one of those three implementation slots is free.
 - **Stop:** closure depends on a hand-maintained project list, a required lane needs live state/secrets,
   or a component has no deterministic command. Return the missing seam as a separate package.
 
-### PKG-03 — characterize retained wallet/index HTTP contracts
+### PKG-03 — characterize Bitgongjakso-wallet/Kalxas-index HTTP contracts
 
 - **Class:** SPARK characterization only.
 - **Lane:** F, with a tests-only sublease in C approved by the coordinator.
@@ -464,13 +486,13 @@ is independent but waits until one of those three implementation slots is free.
   or tests cannot run without live state. Commit only focused failing characterization/evidence and
   return the discrepancy; do not change production behavior.
 
-### PKG-03B — characterize the retained `/v1/chain` provider/consumer contract
+### PKG-03B — characterize the Kalxas `/v1/chain` to Bitgongjakso-tools contract
 
 - **Class:** LEAD-scoped characterization; bounded fixture/test work may be Spark.
 - **Lane:** B+E tests-only, with exact path leases and no production behavior changes.
-- **Depends on:** D-08's compatibility baseline/bootstrap rule and accepted D-11 ownership. If D-11
-  moves the passive client/tools with Kalxas, replace this card with a move-closure characterization;
-  do not build a retained contract that will not exist.
+- **Depends on:** D-08's compatibility baseline/bootstrap rule and D-11's accepted direction. The
+  package must characterize both the current in-tree provider/consumer behavior and the exact passive
+  closure that will move to Bitgongjakso; active zw3rk fork choice is explicitly outside the moved set.
 - **Read first:** `SentryChainClient`, `ChainSnapshot`/`ChainBlock`/`ChainDag`, `NetworkForkMain`,
   `SentryAdoptionOracle`, API Worker `/v1/chain` route and SQL, and their existing tests.
 - **Write allowlist:** focused tests/fixtures under `node-app/**/forkoracle`,
@@ -485,12 +507,12 @@ is independent but waits until one of those three implementation slots is free.
   minutes; unknown additive field; missing/wrong-typed required field; duplicate/conflicting block;
   malformed/oversized/deep JSON; non-200/timeout; absent-from-window -> `UNKNOWN` rather than false
   orphaned; deterministic provider/consumer fixture drift check; D-08 old/new cells.
-- **Acceptance:** when D-11 retains the client, `/v1/chain` is an executable hard source-cut contract
-  with one owner and provider/consumer baselines. When D-11 moves it, the exact passive closure and
-  retained active-N2N boundary are characterized for a later move package instead.
+- **Acceptance:** `/v1/chain` is an executable hard source-cut contract with Kalxas provider and
+  Bitgongjakso consumer baselines; the exact passive closure and retained zw3rk active-N2N boundary are
+  characterized for the later move package.
 - **Parallel with:** PKG-02 only when A/E paths are disjoint; not a B-lane implementation package or
   PKG-12C provider behavior change.
-- **Stop:** D-11 is unresolved, live API behavior disagrees with tracked provider code/fixtures,
+- **Stop:** the exact D-11 closure is unresolved, live API behavior disagrees with tracked provider code/fixtures,
   provider and consumer schemas disagree, or a production change is needed. Return the mismatch.
 
 ### PKG-04 — characterize sentry Java/TypeScript wire contracts
@@ -556,7 +578,7 @@ is independent but waits until one of those three implementation slots is free.
 - **Stop:** current application list contradicts D-05; version requires mutable Git state; command can
   contact Fly/registry despite dry-run; native package cannot launch on D-08 platforms.
 
-### PKG-06 — checked extraction path manifest and negative tests
+### PKG-06 — checked Kalxas extraction path manifest and negative tests
 
 - **Class:** SPARK after D-01A; no source moves.
 - **Lane:** A+H if CI is included; H alone if the coordinator defers CI wiring to a later A-lane
@@ -566,16 +588,17 @@ is independent but waits until one of those three implementation slots is free.
   `scripts/check-kalxas-extraction-manifest.sh`;
   `scripts/test/kalxas-extraction-manifest-test.sh`; and `.github/workflows/ci.yml` only in the
   explicitly selected A+H variant. No moved candidate source path may be edited.
-- **Implementation steps:** classify every tracked path as moved, retained, generated/shared-contract,
+- **Implementation steps:** classify every tracked path as Kalxas-moved, zw3rk-retained,
+  Bitgongjakso-moved, generated/shared-contract,
   conditional, or repository-global replacement; make patterns explicit enough that new unclassified
-  paths fail; require critical root/build/convention/config/script/doc inputs; explicitly retain the
-  wallet CLI and load generator, `cloud/relay-fly/**`, node/nonce/replay/resume/checkpoint/Mithril/
-  fork/Leios paths, `consensus/GenesisVrfReplay.java`, and `ops/darwin-2/**`; classify the passive
-  `node-app/.../forkoracle` and sentry-adoption paths exactly according to D-11; keep
-  `from-genesis-indexer` and the index Leios profile visible according to D-01A; reject credentials,
-  raw evidence, build output, `.git`, and unrelated core paths.
+  paths fail; require critical Kalxas root/build/convention/config/script/doc inputs; explicitly keep
+  wallet, relay-Fly, node-operations, passive fork/adoption clients, and `ops/darwin-2/**` out of the
+  Kalxas moved set; move `from-genesis-indexer`, the index Leios profile, Cloudflare Kalxas zone
+  infrastructure, and subject-owned scripts/docs according to D-01A; reject credentials, raw evidence,
+  build output, `.git`, zw3rk core, and Bitgongjakso paths.
 - **Required tests:** current tree classifies cleanly; an unclassified future path fails; a missing
-  required approved path fails; unintended `node-app`, wallet, relay-Fly, or core Leios inclusion fails;
+  required approved path fails; unintended `node-app`, wallet, relay-Fly, Bitgongjakso tools, or core
+  Leios inclusion fails;
   manifest order/output is deterministic; paths with spaces/special characters are handled safely.
 - **Acceptance:** the checked manifest can drive a disposable copy/filter without prose interpretation.
   Record its hash and resolved/unresolved set for owner acceptance as D-01B; it moves nothing.
@@ -588,22 +611,50 @@ is independent but waits until one of those three implementation slots is free.
   paths. Conditional entries are permitted during preparation, but PKG-20 and PKG-21 must fail unless
   every conditional has resolved to moved or retained.
 
-### PKG-06B — machine-readable boundary-contract catalog
+### PKG-06C — checked Bitgongjakso extraction and zw3rk-complement manifests
+
+- **Class:** LEAD inventory followed by bounded checker implementation; no source moves.
+- **Lane:** A+F+G+H for the integrated package; exact subpackages may narrow lanes.
+- **Depends on:** accepted D-01A, D-09/D-11 directions, PKG-01 deterministic inventory, and read-only
+  LEAN-01/LEAN-05 closure reports.
+- **Write allowlist:** `config/architecture/bitgongjakso-extraction.paths`,
+  `config/architecture/zw3rk-bean-retained.paths`, their checker/tests,
+  `config/architecture/bitgongjakso-root-template/**`, and one coordinator-supplied report. Product
+  source is read-only.
+- **Instructions:** classify wallet; every node-app main/package; relay runtime; core forge engine versus
+  forge operations; active fork choice versus fork analysis; benchmark/test/integration roots;
+  `bean-commons`; `cloud/relay-fly`; `ops/darwin-2`; root Make/Nix/CI/scripts/config/lode material; and
+  generated/local/evidence paths. A path may be conditional only with owner, predicate, producing
+  package, and deadline. The zw3rk complement must describe a buildable Bean node product, not “whatever
+  the other manifests did not match.”
+- **Required tests:** current tracked tree classifies exactly once across Kalxas-moved,
+  Bitgongjakso-moved, zw3rk-retained, generated/replaced, or explicitly conditional sets; new path and
+  overlap negatives fail; whole `node-app/**`, `scripts/**`, `lode/**`, or `cloud/**` wildcards fail;
+  credentials/databases/raw captures/build output fail; output is deterministic and preserves
+  executable bits intentionally.
+- **Acceptance:** checked manifests can materialize a disposable Bitgongjakso tree and a minimal zw3rk
+  complement without prose interpretation. The result is provisional until node-app/root-tooling
+  separation, PKG-19B, and a final freeze rerun.
+- **Stop:** core producer/fork-choice code enters the Bitgongjakso set, relay/operator code remains in
+  the final zw3rk set, an application root is ambiguous, or any conditional lacks a closure package.
+
+### PKG-06B — machine-readable three-owner boundary-contract catalog
 
 - **Class:** LEAD inventory with bounded Spark collection tasks.
 - **Lane:** G+H; all product paths are read-only.
-- **Depends on:** D-01A, D-03 through D-08, D-11, and PKG-03/PKG-03B/PKG-04
+- **Depends on:** D-01A, D-03 through D-08, D-09/D-11 direction, D-12, and PKG-03/PKG-03B/PKG-04
   characterization where available.
-- **Write allowlist:** `config/architecture/kalxas-boundary-contracts.tsv`; one checker/test under
+- **Write allowlist:** `config/architecture/repository-boundary-contracts.tsv`; one checker/test under
   `scripts/`; one coordinator-supplied report under `lode/reports/`.
 - **Required columns:** stable contract ID; category; provider owner/path; consumer owner/path; current
   version/schema/coordinate; compatibility window; baseline fixture/artifact; generator; positive and
   negative test commands; migration/rollback rule; source-cut or deployment gate; decision ID; status.
 - **Inventory scope:** supported Java packages/types and native/resource closure; N2N/N2C and ledger
   wire; SentryEvent/IngestBatch; Claim/Bloom/BodyKeys and R2 keys; ClickHouse tables/views/writers/
-  readers; wallet `/matches` and `/handle`; public REST/SSE/MCP; environment variables and config
-  examples; retained `/v1/chain` provider/consumer or the D-11 move disposition; artifact
-  names/coordinates; Nix/tar/image identity; deploy and external-infra pins.
+  readers; Kalxas-to-Bitgongjakso wallet `/matches` and `/handle` plus `/v1/chain`; zw3rk-to-
+  Bitgongjakso N2C, relay/follow, node distribution/config/metrics/health/log contracts; public
+  REST/SSE/MCP; environment variables and config examples; artifact names/coordinates; Nix/tar/image
+  identity; deploy and external-infra pins.
 - **Required tests:** duplicate/missing ID fails; missing provider/consumer/owner/window/test fails;
   every hard-source or `READY` row's tracked fixture/script path must exist; an unresolved hard source-
   cut row fails source readiness; a deployment-only row may be `BLOCKED` only when it names its
@@ -628,18 +679,19 @@ parallelism.
 - **Lane:** G+H; product source remains read-only.
 - **Depends on:** D-02A, PKG-01, current path manifest draft. The package proposes the exact allowlist;
   owner acceptance is D-02B and occurs after review of its output.
-- **Write allowlist:** `config/architecture/kalxas-core-api.tsv`;
-  `scripts/check-kalxas-core-api.sh`; `scripts/test/kalxas-core-api-test.sh`; and one
+- **Write allowlist:** `config/architecture/bean-supported-api.tsv`;
+  `scripts/check-bean-supported-api.sh`; `scripts/test/bean-supported-api-test.sh`; and one
   coordinator-supplied unique API report under `lode/reports/`. Production types/build files remain
   read-only.
-- **Instructions:** recompute every production import from the proposed Kalxas JVM paths into retained
-  projects; inspect direct declared and resolved transitive compile, compileOnly, runtime, test,
+- **Instructions:** recompute every production import from the proposed Kalxas and Bitgongjakso JVM
+  paths into zw3rk projects; inspect direct declared and resolved transitive compile, compileOnly, runtime, test,
   annotation-processor, reflective/service-loader, native, and distribution
   use; classify every imported type as supported, adapter-needed, or prohibited internal; record the
   transitive dependency and native closure; explicitly prevent Leios demo/producer implementation
-  classes from becoming supported only because they share `network-protocols`; treat `bean-commons`
-  as load-bearing in retained core but do not export it merely because node-app consumes it; state the
-  dependency and binary/source compatibility budget under D-02A.
+  classes from becoming supported only because they share `network-protocols`; classify N2C and
+  relay/follow seams for Bitgongjakso separately from ledger/network/storage surfaces needed by Kalxas;
+  do not export `bean-commons` merely because its current passive-tool consumers still live under
+  node-app; state the dependency and binary/source compatibility budget under D-02A.
 - **Required tests/checks:** inventory is deterministic; every current imported type is classified;
   an unclassified new external import fails; prohibited package import fails; test-only imports do not
   inflate production API; the 2026-07-23 audit's 142-type count (120 from bean-index) is replaced by
@@ -726,10 +778,10 @@ parallelism.
   `config/architecture/module-layers.tsv`, including retirement of the PKG-08B temporary exception;
   one dependency-edge test.
 - **Instructions:** move only the accepted closure; replace the `bean-index/http/JsonParser` leak with
-  a Kalxas-local bounded adapter. `bean-commons/BoundedJson` now has a retained node-app consumer, but
-  that does not make it an exported Kalxas API: adopt it here only if D-02B explicitly includes it and
-  PKG-16 publishes it; otherwise keep the Kalxas-local adapter. PKG-08B must not create that decision
-  cycle. Make sentry-ingest depend only on the narrow artifact;
+  a Kalxas-local bounded adapter. `bean-commons/BoundedJson` currently has a passive-tool consumer that
+  is planned for Bitgongjakso; that does not make it an zw3rk-exported or Kalxas API. Keep the
+  Kalxas-local adapter and do not create a three-repository utility dependency. Make sentry-ingest
+  depend only on the narrow artifact;
   remove the whole bean-index edge and manual Helidon exclusion.
 - **Required tests:** new artifact checks and all PKG-08A vectors; sentry-ingest and bean-index checks;
   runtime dependency assertion excluding bean-index, Helidon, RocksDB, and index server; negative edge
@@ -807,7 +859,7 @@ parallelism.
 - **Required tests:** all PKG-10A characterization; repository-local checks for both retained and moved
   sides; all-configuration dependency assertion; package/launch smoke where the bridge remains; #198/
   eta tests only if the implementation actually touches their path/shared dependency.
-- **Acceptance:** the D-04B disposition is implemented; retained Cardano Bean has no source dependency
+- **Acceptance:** the D-04B disposition is implemented; retained zw3rk bean has no source dependency
   on moved Kalxas code; lifecycle/rollback owner is explicit; source-cut manifest category is resolvable.
 - **Stop:** implementation exceeds the accepted closure, active core work overlaps, native resolution
   differs, or a characterization changes.
@@ -905,17 +957,16 @@ parallelism.
 
 - **Class:** LEAD/API owner with bounded Spark fixture/test work; deployment-readiness.
 - **Lane:** E.
-- **Depends on:** PKG-06B catalog and accepted public compatibility/versioning policy; PKG-03B when
-  D-11 retains Cardano Bean's `/v1/chain` consumer.
+- **Depends on:** PKG-06B catalog and accepted public compatibility/versioning policy; PKG-03B for the
+  mandatory Kalxas-provider/Bitgongjakso-consumer `/v1/chain` contract.
 - **Write allowlist:** executable contracts/fixtures under `cloud/sentry-api-cf/contracts/**`; existing
   API Worker route/limit/error tests; production handlers only in a separately reviewed behavior commit.
 - **Instructions:** inventory every REST, chain-stream/SSE, and MCP route/tool; define request/response/
   event shapes, status/error taxonomy, pagination/cursors, bounds/rate behavior, content types, additive/
   breaking change rules and compatibility version; bind executable fixtures to current handler tests.
   Wallet `/matches` and `/handle` remain bean-index contracts under PKG-03/11, not API Worker routes.
-  `/v1/chain` is special: when D-11 retains its Cardano Bean consumer, preserve PKG-03B's hard
-  provider/consumer fixture and source-cut window while treating other route hardening as deployment
-  readiness.
+  `/v1/chain` is special: preserve PKG-03B's hard Kalxas-provider/Bitgongjakso-consumer fixture and
+  source-cut window while treating other route hardening as deployment readiness.
 - **Required tests:** existing `mcp.test.ts`, `chain-stream.test.ts`,
   `worker-body-routes.test.ts`, route limit/error tests; valid/invalid executable contract fixtures;
   unknown fields/version; malformed/boundary sizes; stream reconnect/cursor behavior; deterministic
@@ -961,7 +1012,8 @@ parallelism.
 - **Required tests:** `BeanConnectionTest`; wallet CLI/session lifecycle and cleanup; UTxO query;
   protocol-parameter and stake-info queries; accepted/rejected submit; era wrapping; balance/rewards,
   exact auto-fee, and flood session regressions; source assertion against duplicate raw setup.
-- **Acceptance:** wallet uses the shared facade with unchanged CLI/GUI semantics and no index/code move.
+- **Acceptance:** wallet uses the released zw3rk facade with unchanged CLI/GUI semantics and no
+  node-app source dependency; the adapter is ready for the Bitgongjakso manifest.
 - **Stop:** wallet behavior changes, key/security code enters scope, or facade lacks a needed raw seam.
 
 ### PKG-13C — migrate bean-index to the shared N2C facade
@@ -1025,7 +1077,7 @@ parallelism.
 - **Stop:** moved type depends on application lifecycle/configuration, a fork semantic changes, or a new
   module becomes a broad sentry commons bucket.
 
-## 9. Wave 3 — publication and dual-repository rehearsal
+## 9. Wave 3 — publication and three-repository rehearsal
 
 ### PKG-16 — construct and verify local-test artifacts and aligned platform/BOM
 
@@ -1044,14 +1096,14 @@ parallelism.
   repair Gradle/POM metadata; enforce exported allowlist; supply checksums/signature mechanism,
   dependency verification, SBOM, and provenance metadata according to D-06.
 - **Required tests:** module checks; local publish; POM and Gradle module metadata comparison; dependency
-  verification; API allowlist/baseline; exact all-configuration PKG-16C conversion inventory; no
+  verification; API allowlist/baseline; exact all-configuration PKG-16C/16D conversion inventories; no
   composite/included build or source substitution; supported Linux/macOS native/runtime resolution
   according to D-08.
 - **Acceptance:** the disposable local repository contains internally consistent immutable coordinates,
   BOM, POM/Gradle metadata, checksums/provenance inputs, and only the accepted surface. PKG-17A—not this
   package—proves standalone external compile/package/launch.
 - **Stop:** accidental surface exceeds allowlist, a retained project edge falls outside the accepted
-  PKG-16C coordinate-conversion inventory, POM and Gradle metadata differ, native resolution fails,
+  PKG-16C/16D coordinate-conversion inventory, POM and Gradle metadata differ, native resolution fails,
   signing/provenance owner is absent, or version is mutable.
 
 ### PKG-16B — publish immutable artifacts to the approved durable repository
@@ -1101,14 +1153,38 @@ parallelism.
 - **Stop:** an accepted core coordinate is absent, metadata/native/resource closure differs, any
   source/composite fallback remains, or package/launch behavior changes.
 
+### PKG-16D — replace Bitgongjakso-to-zw3rk project edges with D-06 coordinates
+
+- **Class:** LEAD/integrator after the Bitgongjakso modules/paths are structurally separable.
+- **Lane:** A+B+F; exact core-adapter and moved-module build files are exclusively leased.
+- **Depends on:** PKG-06C, final PKG-07 conversion inventory, green PKG-13A/B, accepted LEAN-01 and
+  LEAN-05 separation, PKG-16B durable coordinates/BOM, D-01A, and D-12.
+- **Write allowlist:** `bean-wallet/build.gradle.kts`; new/accepted Bitgongjakso relay, node-ops/tools,
+  integration and benchmark module build files; exact zw3rk adapter build files; root repository/
+  dependency-verification files required to resolve D-06. Production behavior is read-only.
+- **Instructions:** import the D-06 BOM; replace every Bitgongjakso-bound `project(...)` edge to zw3rk
+  with an immutable accepted coordinate and correct scope; preserve Bitgongjakso-internal project edges;
+  remove node-app/sibling/composite/local-jar fallbacks; lock and verify artifacts from clean caches.
+- **Required tests:** wallet, relay, tools, fuzzer, and integration distributions/checks; deterministic
+  local launch/help/fixture smokes; graph assertion of zero Bitgongjakso->zw3rk source-project edge in
+  every configuration; missing artifact fails rather than falling back; zw3rk node build remains green
+  with Bitgongjakso source excluded.
+- **Acceptance:** the monorepo exercises the future zw3rk-to-Bitgongjakso artifact boundary before the
+  cut, and the Bitgongjakso moved set builds without zw3rk source.
+- **Stop:** the supported API lacks a relay/N2C/tool seam, a moved application still imports node-app
+  internals, metadata/native/resource closure differs, or behavior changes.
+
 ### PKG-17A / PKG-17B — standalone external-consumer packaging and launch matrix
 
 - **Class:** two SPARK verification passes with coordinator platform aggregation.
 - **Lane:** G+H; published local-test repository read-only.
-- **Depends on:** PKG-17A depends on PKG-16; PKG-17B depends on PKG-16C and reuses the accepted fixture.
+- **Depends on:** PKG-17A depends on PKG-16; PKG-17B depends on PKG-16C and PKG-16D and reuses both
+  accepted fixtures.
 - **PKG-17A write allowlist:** one new standalone fixture under
   `architecture-tests/external-consumer/**` with its own settings/build files; one exact runner under
-  `scripts/test/kalxas-external-consumer-test.sh`; and one coordinator-supplied unique report under
+  `scripts/test/kalxas-external-consumer-test.sh`; a Bitgongjakso-shaped companion fixture under
+  `architecture-tests/external-consumer-bitgongjakso/**` and runner
+  `scripts/test/bitgongjakso-external-consumer-test.sh`; and one coordinator-supplied unique report under
   `lode/reports/`. The fixture is tracked in Cardano Bean but is not included by the root
   `settings.gradle.kts` and cannot use its build logic. No source/build changes in producer modules.
 - **PKG-17B write allowlist:** the accepted fixture/runner are read-only; write one separate D-06
@@ -1117,144 +1193,162 @@ parallelism.
 - **Instructions:** PKG-17A creates a fresh temporary local Maven repository by invoking PKG-16 from a
   clean source checkout, never reusing its build output. PKG-17B retrieves the exact PKG-16B coordinates
   from D-06 with no local repository. Both use isolated task-specific `GRADLE_USER_HOME` values and the
-  same Kalxas-shaped fixture, compile representative sentry/index adapters, create distributions,
+  same Kalxas- and Bitgongjakso-shaped fixtures, compile representative sentry/index and wallet/relay/
+  tool adapters, create distributions,
   resolve resources/native libraries, and launch-smoke every D-08 platform. Assert no sibling checkout,
   composite build, absolute path, unpublished jar, or fallback repository.
 - **Required tests:** clean dependency cache where practical; compile/test/installDist; launch with
   `--help` or deterministic local fixture; dependency graph/size capture; Linux/macOS matrix per D-08;
   negative missing-version/checksum test.
 - **Acceptance:** PKG-17A proves the release candidate before immutable publication; PKG-17B proves the
-  exact durable coordinates afterward. Exact commands can move into dual-repo CI; distribution/runtime
+  exact durable coordinates afterward. Exact commands can move into cross-repository CI; distribution/runtime
   failures cannot hide behind compile success.
 - **Stop:** any source substitution, machine-local path, undeclared native, snapshot/dynamic version,
   or unsupported platform ambiguity.
 
-### PKG-18 — package and launch a disposable Kalxas tree
+### PKG-18 — package and launch disposable Kalxas and Bitgongjakso trees
 
 - **Class:** LEAD/integrator.
 - **Lane:** G+H plus an explicit disposable directory; all structural packages pause for the rehearsal
   even though their source remains read-only.
-- **Depends on:** green provisional PKG-06 and PKG-06B, PKG-07C, PKG-09, the accepted PKG-10A/10B
-  outcome, PKG-10C when D-03 requires code, PKG-16C, PKG-17B, and the relevant decisions. Final D-01B
-  acceptance occurs only after PKG-19B and the final manifest/catalog refresh.
-- **Write allowlist:** `scripts/architecture/materialize-kalxas-rehearsal.sh`;
-  `config/architecture/kalxas-root-template/**`; one materializer test under `scripts/test/`; a
-  `mktemp -d` disposable tree or explicitly named throwaway repository; and one coordinator-supplied
-  report under `lode/reports/`. Existing product source/build files are read-only; any required fix
-  stops this package and is reassigned. No source deletion and no remote creation.
-- **Instructions:** materialize exactly the current checked provisional manifest paths plus new repository-local root/build/Nix/
-  workflow/config replacements; consume pinned Cardano Bean artifacts; bring Worker locks, SQL,
-  schemas, fixtures, scripts, and docs; scrub/check credentials, raw evidence, build output, absolute
-  paths, sibling checkouts, and core source; preserve executable bits and symlinks intentionally.
-- **Required tests:** manifest missing/unintended negatives; clean Gradle/Worker builds; every accepted
+- **Depends on:** green provisional PKG-06, PKG-06B, and PKG-06C; PKG-07C; PKG-09; the accepted
+  PKG-10A/10B outcome; PKG-10C when D-03 requires code; PKG-16C/16D; PKG-17B; LEAN-01/LEAN-05 accepted
+  separation for the Bitgongjakso leg; and the relevant decisions. Final D-01B acceptance occurs only
+  after PKG-19B and each final manifest/catalog refresh.
+- **Write allowlist:** `scripts/architecture/materialize-kalxas-rehearsal.sh`,
+  `scripts/architecture/materialize-bitgongjakso-rehearsal.sh`;
+  `config/architecture/kalxas-root-template/**`,
+  `config/architecture/bitgongjakso-root-template/**`; one materializer test under `scripts/test/`;
+  `mktemp -d` disposable trees or explicitly named throwaway repositories; and one coordinator-
+  supplied report under `lode/reports/`. Existing product source/build files are read-only; any
+  required fix stops this package and is reassigned. No source deletion and no remote creation.
+- **Instructions:** materialize exactly the checked provisional Kalxas and Bitgongjakso manifests plus
+  the zw3rk complement and repository-local root/build/Nix/workflow/config replacements. Both downstream
+  trees consume pinned zw3rk artifacts; Bitgongjakso consumes offline Kalxas fixtures/contracts rather
+  than source. Bring each owner's locks, schemas, fixtures, scripts, infra, and docs; scrub/check
+  credentials, raw evidence, build output, absolute paths, sibling checkouts, and wrong-owner source;
+  preserve executable bits and symlinks intentionally.
+- **Required tests:** each manifest's missing/unintended/overlap negatives; clean Gradle/Worker builds; every accepted
   distribution package and local launch smoke; repository-local docs/contracts; `git status`/tracked
   path audit; secret scanner; source import/reverse-edge assertion; no deploy command executed.
-- **Acceptance:** a disposable two-tree state exists that is sufficient for PKG-19; missing root
-  conventions/config/scripts are enumerated by failing checks, not discovered during the real cut. The
-  tracked materializer reproduces it from the accepted SHA/manifest; record the disposable repository
-  commit/hash and retain that directory until PKG-20 completes or a fresh reproduction is verified.
+- **Acceptance:** a disposable three-tree state exists that is sufficient for PKG-19; missing root
+  conventions/config/scripts are enumerated by failing checks, not discovered during either real cut.
+  The tracked materializer reproduces it from the accepted SHA/manifests; record all disposable commit/
+  hash identities and retain the directories until both PKG-20 rehearsals complete or a fresh
+  reproduction is verified.
 - **Stop:** credentials/raw evidence/build output included, approved path omitted, unintended core path
   included, package/launch/native failure, or any command would mutate live/remote state.
 
-### PKG-19 — simulate cross-repository CI in both directions
+### PKG-19 — simulate the three-repository compatibility matrix
 
 - **Class:** SPARK for matrix mechanics with lead review.
 - **Lane:** G plus disposable trees; production source/build files are read-only.
-- **Depends on:** PKG-11, PKG-03B when D-11 retains `/v1/chain`, PKG-04 deterministic
+- **Depends on:** PKG-11, PKG-03B, PKG-04 deterministic
   current-format fixtures, PKG-18 disposable tree, and PKG-17B commands. PKG-12 mixed-version/
   retention behavior is deliberately not a source-cut dependency; it gates DEP-02, DEP-03, and
   DEP-04.
 - **Write allowlist:** disposable-tree CI files and one coordinator-supplied unique matrix report under
   `lode/reports/`. Any durable CI/workflow change is a later exact A-lane package after the simulation.
-- **Instructions:** run Cardano Bean candidate artifacts against the supported Kalxas current/previous
-  window; run Kalxas against the supported Cardano Bean current/previous window; include wallet matches/
-  handle compatibility; include retained Cardano Bean `/v1/chain` provider/consumer cells when D-11
-  requires them; include Java/TS fixtures; use the exact PKG-16B D-06 coordinates with isolated
+- **Instructions:** run both downstream consumers against supported zw3rk current/previous artifacts;
+  run zw3rk boundary changes against supported Kalxas and Bitgongjakso downstream suites; run
+  Bitgongjakso wallet matches/handle and fork-tool `/v1/chain` clients against supported Kalxas current/
+  previous providers; include Java/TS fixtures; use the exact PKG-16B D-06 coordinates with isolated
   clean caches for every positive matrix cell; allow a disposable local repository only for intentional
   negative/unit fixtures; prove dependency-closure path selection runs downstream on core contract
   changes.
 - **Required tests:** all matrix cells required by D-08; intentional incompatible fixture fails the
   expected cell; missing artifact fails rather than falling back to source; clean cache/repository run;
   commands are portable to CI without secrets/live systems.
-- **Acceptance:** both future repositories know when an incompatible change is proposed; R1.12 has an
-  executable local rehearsal and exact CI design.
+- **Acceptance:** all three future repositories know when an incompatible change is proposed; zw3rk is
+  independently buildable; Kalxas has no Bitgongjakso source dependency; R1.12 has an executable local
+  rehearsal and exact CI design owned end-to-end by Bitgongjakso.
 - **Stop:** matrix relies on composite/sibling source, mutable version, live service, unsupported
   unowned compatibility cell, or cannot distinguish provider from consumer failure.
 
-### PKG-19B — land durable dual-repository workflow definitions
+### PKG-19B — land durable three-repository workflow definitions
 
-- **Class:** LEAD/integrator plus D-07 owner for protected-check policy; not Spark.
+- **Class:** LEAD/integrator plus D-07 and D-12 owners for protected-check policy; not Spark.
 - **Lane:** A+G+H; disposable/extracted tree templates are also leased exclusively.
-- **Depends on:** green PKG-19, PKG-02B component closure, PKG-16B durable artifacts, D-07 ownership.
+- **Depends on:** green PKG-19, PKG-02B component closure, PKG-16B durable artifacts, D-07 and D-12
+  ownership.
 - **Write allowlist:** Cardano Bean downstream-compatibility workflow under `.github/workflows/`;
-  Kalxas workflow templates under `config/architecture/kalxas-root-template/.github/workflows/`;
+  Kalxas and Bitgongjakso workflow templates under
+  `config/architecture/{kalxas,bitgongjakso}-root-template/.github/workflows/`;
   exact closure-selection/tests under `scripts/`; one workflow policy/runbook under `lode/runbooks/`.
 - **Instructions:** convert the proven PKG-19 commands into durable workflows; make core boundary changes
-  select the declared Kalxas window; make Kalxas select immutable Cardano Bean coordinates; include
-  Worker, JVM, wallet HTTP, D-11 `/v1/chain` when retained, and current-format fixture gates applicable
-  to source ownership; use least permissions and explicit artifact inputs; name the checks D-07 will
-  protect after remote creation.
+  select the declared Kalxas and Bitgongjakso windows; make both downstream trees select immutable zw3rk
+  coordinates; make Bitgongjakso select versioned Kalxas HTTP fixtures/providers; include Worker, JVM,
+  wallet HTTP, `/v1/chain`, relay/N2C, and current-format fixture gates applicable to source ownership;
+  use least permissions and explicit artifact inputs; name the checks D-07/D-12 will protect after
+  remote creation.
 - **Required tests:** workflow syntax; negative path selection; missing/mutable artifact failure;
   dependency-closure selection; local workflow-command reproduction; permissions/secret review; clean
-  regenerated Kalxas tree contains the exact workflow files.
-- **Acceptance:** workflow definitions are versioned in both future trees before the cut. During
-  PKG-21 phase 1, D-07 protects the named checks and observes them green before Cardano Bean source is
-  removed.
+  regenerated zw3rk, Kalxas, and Bitgongjakso trees contain their exact workflow files.
+- **Acceptance:** workflow definitions are versioned in all three future trees before either cut.
+  During each PKG-21 phase 1, its repository owner protects the named checks and observes them green
+  before the old monorepo source is removed.
 - **Stop:** workflow needs source substitution, broad write/deploy permission, live product secrets, or
-  cannot be made required/protected by D-07.
+  cannot be made required/protected by D-07/D-12.
 
-### PKG-20 — final history-preserving extraction rehearsal
+### PKG-20 — final history-preserving rehearsals for both downstream repositories
 
 - **Class:** LEAD/operator, local disposable repositories only.
 - **Lane:** G plus exclusive program-wide disposable-repository rehearsal window.
 - **Write allowlist:** fresh disposable repositories only; all tracked Cardano Bean files are read-only
   after D-01B. Return the runbook/evidence in the mandatory response/coordination ledger; persist a
   lode document only after the cut decision or by creating its path before the final D-01B freeze.
-- **Depends on:** green PKG-18, PKG-19, and PKG-19B; accepted D-01B extraction tuple and remote naming decision
-  (remote is not created here).
+- **Depends on:** green PKG-18, PKG-19, and PKG-19B; an accepted repository-specific D-01B extraction
+  tuple and its remote naming decision (no remote is created here).
 - **Instructions:** choose and document the history-filter method/version; create fresh disposable
-  clones/worktrees from the exact D-01B `BASE_SHA`; verify the manifest, resolved-set, root-template,
-  and contract-catalog hashes match the accepted tuple; filter exact manifest paths; add repository-local root
-  replacements in a separate commit; record old commit/tag -> filtered commit mapping; verify authors,
-  executable bits, LFS/submodule status, file completeness, blob/secret exclusions, and both build/CI
-  matrices; rehearse Cardano Bean removal in a separate disposable branch without merging it.
+  clones/worktrees from the exact D-01B `BASE_SHA`; rehearse Kalxas first and Bitgongjakso separately;
+  verify each manifest, resolved-set, root-template, and contract-catalog hash matches its accepted
+  tuple; filter exact paths; add repository-local root replacements in separate commits; record old
+  commit/tag -> filtered commit mappings; verify authors,
+  executable bits, LFS/submodule status, file completeness, blob/secret exclusions, and the full
+  three-repository build/CI matrix; rehearse each monorepo removal in a separate disposable branch
+  without merging it.
 - **Required tests:** PKG-18, PKG-19, and PKG-19B workflow materialization in fresh outputs; manifest
   counts; history sample/path audit; secret/raw-evidence/build-output scan; no cross-source project edge
   in any configuration; no production deployment diff; deterministic repeat or documented stable
   mapping.
-- **Acceptance:** a runbook can reproduce the final local results from one accepted SHA, with rollback
-  and provenance mapping. Disposable repositories are clearly labeled and not pushed.
+- **Acceptance:** separate runbooks can reproduce the final local Kalxas and Bitgongjakso results from
+  their accepted SHAs, with rollback and provenance mappings. Disposable repositories are clearly
+  labeled and not pushed.
 - **Stop:** history/path loss, unexpected credentials/evidence, non-reproducible mapping, build/CI
   failure, or source-removal branch changes deployment behavior.
 
-### PKG-21 — real source-ownership cut
+### PKG-21K / PKG-21B — real Kalxas and Bitgongjakso source-ownership cuts
 
 - **Class:** OWNER-authorized operator action; never autonomous Spark work.
-- **Lane:** owner-declared freeze across every D-01B moved/retained path, root/workflow lanes, both
-  repositories, and remote branch administration; no other program writer runs between phases.
-- **Depends on:** all hard source-cut gates green, PKG-19B and PKG-20 accepted, D-07 owner/remote,
-  scheduled freeze, rollback and communication plan.
+- **Lane:** owner-declared freeze across the relevant D-01B moved/retained paths, root/workflow lanes,
+  original plus destination repository, and remote branch administration; no other writer runs between
+  that cut's phases.
+- **Depends on:** all hard source-cut gates green, PKG-19B and the repository's PKG-20 accepted, its
+  D-07 or D-12 owner/remote, scheduled freeze, rollback and communication plan. PKG-21K runs first;
+  PKG-21B runs only after Kalxas is authoritative and the three-repository matrix is green.
 - **Write allowlist:** in the new repository, exactly the D-01B moved-path set, accepted root template,
   durable workflows, ownership metadata, and navigation docs; in Cardano Bean, exactly the matching
   source deletions plus accepted navigation/contract pointers and retained workflow updates. The
   coordinator records the literal path lists and both repository SHAs before authorization.
-- **Instructions:** owner supplies exact remote/organization and authorization. Phase 1 creates/imports
-  the accepted Kalxas tree from one literal `CUT_SHA` equal to the D-01B/PKG-20 source SHA, protects
-  branches/checks named by PKG-19B, and runs them against PKG-16B artifacts; Cardano Bean source remains
-  present but frozen. The phase-1 import is staging/non-authoritative: no moved-path source change may
+- **Instructions:** owner supplies the exact remote/organization and authorization. Phase 1 creates/
+  imports the accepted Kalxas or Bitgongjakso tree from one literal `CUT_SHA` equal to that D-01B/
+  PKG-20 source SHA, protects branches/checks named by PKG-19B, and runs them against immutable zw3rk
+  artifacts plus applicable Kalxas contracts; monorepo source remains present but frozen. The phase-1
+  import is staging/non-authoritative: no moved-path source change may
   land in either repository between phases. Only after phase 1 is green does phase 2 remove the
-  approved paths from Cardano Bean, land navigation/contract pointers, and run its protected downstream
+  approved paths from the monorepo, land navigation/contract pointers, and run protected downstream
   checks. Record exact old/new commits and artifact state; prove no deploy; rollback on any gate failure.
-- **Acceptance:** one authoritative source location, protected ownership, both builds green from pinned
-  artifacts, no split-brain duplicate writable source, no live artifact/config change.
+- **Acceptance:** one authoritative location for every moved path, protected ownership, all three
+  builds green from pinned artifacts/contracts, no split-brain duplicate writable source, and no live
+  artifact/config change.
 - **Stop:** any changed leased path after freeze, any gate regression, missing reviewer/owner, remote
   permission ambiguity, or deployment side effect. If phase 2 cannot proceed, abandon/archive the
-  staging import as non-authoritative and keep Cardano Bean authoritative; do not allow two writable
+  staging import as non-authoritative and keep the monorepo authoritative; do not allow two writable
   histories. Retain the monorepo if release ownership cannot be staffed.
 
 ## 10. Deployment-authority train — separate owner program
 
-Do not start this train merely because PKG-21 completes. Each step requires an operator, rollback,
+Do not start either deployment train merely because its PKG-21 cut completes. Each step requires an operator, rollback,
 credential transfer, immutable artifact provenance, and an observation window. Move in this order:
 
 | Package | Component | Prerequisites and unmistakable done condition |
@@ -1265,8 +1359,17 @@ credential transfer, immutable artifact provenance, and an observation window. M
 | DEP-04 | Ingest/enrichment/fork/validation | PKG-12 durable replay/mixed-version evidence, PKG-12B ClickHouse writer window, validators, rollback; supported old/new event batches replay without loss/duplication |
 | DEP-05 | bean-index services | PKG-12B schema window, checkpoint/network-by-network validation and service rollback; index moves last; retained wallet `/matches` and `/handle` compatibility matrix stays green |
 
-After DEP-05, observe at least two stable release cycles before considering a third repository for index,
-sentry, or wallet. No Spark agent is permitted to execute a live DEP package.
+The Bitgongjakso deployment-authority train is separate and follows its own source cut:
+
+| Package | Component | Prerequisites and unmistakable done condition |
+|---|---|---|
+| BDEP-01 | Wallet release | Named release/security owner, immutable zw3rk coordinates, Kalxas HTTP matrix, key/vault review, rollback/update channel; no node or Kalxas deployment changes |
+| BDEP-02 | Relay swarm | Released zw3rk relay/follow artifacts, exact image, Fly credential owner, regional canary, network-follow/freshness/rollback gates; zw3rk node remains independently operable |
+| BDEP-03 | Node/producer control plane | Versioned zw3rk node distribution/config/metrics contracts, host/credential owner, dry-run and rollback, supervised canary and observation window; no source cut changes the live producer |
+
+Kalxas DEP-01..05 and Bitgongjakso BDEP-01..03 may advance only by their declared compatibility and
+rollback dependencies, never merely because source moved. No Spark agent may execute a live DEP/BDEP
+package.
 
 ## 11. Lean architecture train — independent value, not blanket source-cut gates
 
@@ -1279,17 +1382,20 @@ card to one agent.
 
 ### LEAN-01 — lean relay runtime and distribution, in serial stages
 
-- **Class/lane:** LEAD, B + A packaging lease; wait for relay/follow/fork/adoption hot-lane freeze.
+- **Class/lane:** LEAD, B+F plus A packaging lease; wait for relay/follow/fork/adoption hot-lane freeze.
 - **Stage 1:** read-only closure/ownership map and characterization. Include
   `FollowPolicy.networkFollow`, `FollowDial`, `FollowSession`, `N2nFollowEngine`, shared window,
   reanchor/rollback, producer block-push coexistence, Fly `NETWORK_FOLLOW`, current bundle dependencies
   and size.
-- **Stage 2:** if the map supports it, extract the complete neutral follow closure to an in-repo
-  `node-follow-runtime`; do not leave half of lifecycle/cancellation in node-app.
+- **Stage 2:** extract the complete neutral node-side follow/relay SPI to an zw3rk-owned
+  `node-follow-runtime` or other accepted supported Bean artifact; do not leave half of lifecycle/
+  cancellation behind an application-internal type.
 - **Stage 3:** extract neutral runtime values (`ConsumerRegistry`, diffusion/metrics/network/process
-  descriptors as proven by the map) and then `relay-runtime`/`relay-app`.
-- **Keep in node-app unless a later accepted interface says otherwise:** Mempool consumer/provider,
-  N2n duplex/responders, upstream client, and block-push client/feed that import Mempool/ForgeLoop.
+  descriptors as proven by the map), then create Bitgongjakso-owned `relay-runtime`/`relay-app`
+  modules consuming only released zw3rk artifacts.
+- **Keep in zw3rk:** node Mempool/ForgeLoop implementation and any adapter used by the running full node.
+  Relay-specific consumers/providers, duplex/responders, upstream client, block-push client/feed, swarm,
+  health, auth, and fleet tooling move only after their signatures no longer expose zw3rk internals.
 - **Tests:** `RelayNetworkFollowTest`, `RelayFollowerTest`, `RelayServiceTest`, `RelaySwarmTest`;
   regressions 32, 33, all relay cases under 58, 87, relay cases under 101, 146, 172, 176, and 194;
   `cloud/relay-fly` `NETWORK_FOLLOW` entrypoint/environment parity; installDist launch; dependency
@@ -1297,8 +1403,12 @@ card to one agent.
 - **Budget:** final relay distribution must exclude unrelated ledger-conway, Plutus, consensus,
   crypto-FFI, snapshot, zstd, node diagnostics, and producer tooling. Authentication crypto explicitly
   justified by the closure may remain.
+- **Acceptance:** the relay source, distribution, Fly infrastructure, and relay runbooks are ready for
+  the Bitgongjakso manifest; the zw3rk node has no compile/runtime dependency on them; both sides pass
+  clean-checkout tests through immutable artifacts.
 - **Stop:** network-follow/fork/freshness behavior changes, producer adapter leaks remain, dependency/
-  size budget is not agreed before moves, or current follow work is active. Do not make relay a repo.
+  size budget is not agreed before moves, current follow work is active, or a sibling source checkout
+  is needed. Relay staying in the final zw3rk tree is not an accepted end state.
 
 ### LEAN-02 — split bean-index by responsibility
 
@@ -1346,14 +1456,16 @@ card to one agent.
 
 ### LEAN-05 — supported tools distributions and execution contracts
 
-- **Class/lane:** LEAD/integrator; B or C depending on one side at a time, plus A packaging lease.
+- **Class/lane:** LEAD/integrator; B+C+F depending on one side at a time, plus A packaging lease.
 - **Instructions:** inventory all 38 node and 15 index production mains as runtime root, supported
   operator tool, diagnostic/RCA, benchmark, or obsolete; assign a documented execution contract;
   create a small number of `node-tools`/`index-tools` source sets or distributions; include current
   `EtaRefoldMain`, `VoteMissReport`, `RelayFreshnessSpikeMain`, `LedgerCheckpointRealDbSoak`,
   `BlockCaptureMain`, `NetworkForkMain`, `SentryAdoptionMain`, and `N2NAdoptionMain`; classify the
-  D-11 passive sentry tools separately from retained active N2N tools; move microbenchmarks to the
-  existing JMH project; preserve public task/script aliases.
+  passive sentry tools and operator-facing active N2N analysis in the Bitgongjakso set, while keeping
+  only running-node fork choice/adoption correctness in zw3rk; put index-only tools in Kalxas; retain
+  node-algorithm microbenchmarks with zw3rk and move cluster/integration performance harnesses to
+  Bitgongjakso; preserve public task/script aliases.
 - **Tests:** every supported tool help/local-fixture smoke; distribution contents/dependencies;
   production images exclude tool entrypoints; runbook commands stay valid.
 - **Stop:** overlapping relay/FullNode/Leios/from-genesis/profile work, operator tool would become
@@ -1375,10 +1487,10 @@ card to one agent.
 
 - **Class:** OWNER/LEAD decision first; only the accepted single-consumer implementation may become a
   bounded Spark package.
-- **bean-commons:** it is now load-bearing: `SentryChainClient` uses `BoundedJson` for untrusted
-  `/v1/chain` responses. Keep it a pure-JDK downward leaf, characterize that consumer, and adopt other
-  bounded JSON/HTTP/atomic-file/artifact utilities at one trust boundary per package. Never centralize
-  unrelated helpers. Its retained use does not automatically put it in the exported Kalxas core API.
+- **bean-commons:** it is currently load-bearing only through the passive fork-oracle closure.
+  Characterize both uses, then move the module with Bitgongjakso unless a fresh census finds an zw3rk
+  node consumer. Keep it pure JDK and narrow; never publish it as an zw3rk/Kalxas shared utility merely
+  to avoid giving the current consumers an owner.
 - **ledger-api:** either obtain real consumers for a supported era/ledger seam or move `BootstrapMode`
   to node configuration and remove the one-enum module. This is an owner/API decision, not a module-
   count exercise.
@@ -1392,8 +1504,10 @@ card to one agent.
   overdue tech-debt sweep before advancing `.tech-debt-baseline`—never merely change the baseline SHA.
 - **Tests:** unit lane is deterministic and never silently skips for missing operator state; integration,
   diagnostics, soak, and JMH are explicitly invoked and visible.
-- **Scripts:** consolidate substantive ClickHouse transport/evidence, Fly enumeration, and DEX loader
-  engines behind regressions; do not make a generic shell helper library for trivial `usage`/`die`.
+- **Scripts:** classify before consolidating: zw3rk node build/conformance/release; Bitgongjakso node,
+  wallet, relay, forge, fork, integration and operations; Kalxas index/sentry/ClickHouse/API. Consolidate
+  only within the owning product behind regressions; do not create a cross-repository generic shell
+  helper library for trivial `usage`/`die`.
 - **Make/artifacts:** retain Make as a thin discoverable dispatcher; preserve the completed NUL removal
   and expanded build/workflow text-integrity guard; remove only separately reproduced duplicate lint
   work; use content-addressed external storage plus hashes/manifests for future large raw captures/
@@ -1472,7 +1586,8 @@ Stop the affected package or stage immediately when any condition below holds:
 - baseline target fails unexpectedly; preserve and report the exact baseline instead of fixing outside
   scope;
 - master changed a leased path; rebase/retest only with coordinator approval, otherwise stop;
-- a required D-01A/D-01B, D-02A/D-02B, or D-03..D-11 decision is unresolved;
+- a required D-01A/D-01B, D-02A/D-02B, D-03..D-08, D-10, or D-12 decision is unresolved, or the
+  exact D-09/D-11 closure contradicts the accepted three-owner direction;
 - an exported artifact exposes types outside the accepted allowlist;
 - at or after PKG-16C/the source-cut gate, any moved/retained source-project edge survives in compile/
   runtime/test/processor/service/native/distribution closure; at any stage a sibling checkout, Gradle
@@ -1500,11 +1615,12 @@ With one coordinator plus three implementation slots:
 | 0B | PKG-00B baseline | IDLE — G conflict | REVIEWER | starts only after 0A releases G |
 | 1A | PKG-01 dependency truth | PKG-03 wallet HTTP | PKG-04 sentry wire | requires D-10 and D-08; reproduce/merge |
 | 1B | PKG-01B generated inventory | PKG-02 Worker CI | PKG-03B `/v1/chain` characterization or IDLE | Only run all three when PKG-02 and PKG-03B have exact disjoint E paths; coordinator reviews/merges serially |
-| 1C | PKG-06 manifest | IDLE — A/H conflict | REVIEWER | requires D-01A; result remains provisional |
-| 1D | PKG-06B contract catalog | IDLE — G/H conflict | REVIEWER | deploy rows may name future producing packages |
-| 1E | PKG-02B component CI | IDLE — A/H conflict | REVIEWER | consumes PKG-06B; closure lanes become authoritative |
-| 1F | PKG-07 API census | IDLE — G/H conflict | REVIEWER | requires D-02A; D-02B remains blocked |
-| 1G | PKG-07C accidental/test closure | IDLE — C/D/H conflict | REVIEWER | remove `testkit`/unpublishable edges; inventory supported core conversions |
+| 1C | PKG-06 Kalxas manifest | IDLE — A/H conflict | REVIEWER | requires D-01A; result remains provisional |
+| 1D | PKG-06C Bitgongjakso/zw3rk manifests | IDLE — A/F/G/H conflict | REVIEWER | consumes relay/tool closure evidence; result remains provisional |
+| 1E | PKG-06B three-owner contract catalog | IDLE — G/H conflict | REVIEWER | deploy rows may name future producing packages |
+| 1F | PKG-02B component CI | IDLE — A/H conflict | REVIEWER | consumes PKG-06B; closure lanes become authoritative |
+| 1G | PKG-07 API census | IDLE — G/H conflict | REVIEWER | covers both downstream consumers; requires D-02A; D-02B remains blocked |
+| 1H | PKG-07C accidental/test closure | IDLE — C/D/H conflict | REVIEWER | remove `testkit`/unpublishable edges; inventory supported core conversions |
 | 2A | PKG-08A DEX capability | PKG-05A release matrix | REVIEWER | C and A/D/H disjoint only if exact leases do not overlap |
 | 2B | PKG-08B DEX artifact | IDLE — A/C/D/H conflict | REVIEWER | atomic structural branch |
 | 2C | PKG-15 sentry app contracts | IDLE — A/D/H conflict | REVIEWER | atomic branch when new module |
@@ -1516,60 +1632,71 @@ With one coordinator plus three implementation slots:
 | 2I | PKG-10A from-genesis characterization | PKG-12B ClickHouse migrations | REVIEWER | B/C and E/H disjoint |
 | 2J | PKG-10B if code required | IDLE — A/B/C/H conflict | REVIEWER | exact accepted D-04B design only |
 | 2K | PKG-10C if D-03 requires code | IDLE — C/(A/B) conflict | REVIEWER | security owner review |
-| 2L | Serial PKG-01/01B/06/07 refresh | OWNER D-02B review | REVIEWER | classify new modules; D-01B remains provisional until after PKG-19B |
+| 2L | Serial PKG-01/01B/06/06B/06C/07 refresh | OWNER D-02B review | REVIEWER | classify new modules/paths; both D-01B tuples remain provisional until after PKG-19B |
 | D1 | PKG-05B Nix/package | IDLE — A/D/H conflict | REVIEWER | deploy-readiness train; may be deferred |
 | D2 | PKG-05C release/Fly dry-run | IDLE — A/D/H conflict | REVIEWER | no release/deploy occurs |
 | 3A | PKG-16 local publication | IDLE — A/B conflict | platform reviewers | freeze root/core build lanes |
 | 3B | PKG-17A local external consumer | REVIEWER | platform reviewers | must pass before immutable publication |
 | 3C | PKG-16B durable publication | IDLE — owner action | platform reviewers | exact D-06 authority; remote immutable retrieval |
-| 3D | PKG-16C coordinate conversion | IDLE — A/C/D conflict | REVIEWER | every moved module consumes D-06 core coordinates |
+| 3D | PKG-16C Kalxas coordinate conversion | IDLE — A/C/D conflict | REVIEWER | Kalxas moved modules consume D-06 coordinates |
+| 3D2 | PKG-16D Bitgongjakso coordinate conversion | IDLE — A/B/F conflict | REVIEWER | runs after relay/tools separation; Bitgongjakso consumes D-06 coordinates |
 | 3E | PKG-17B durable consumer | REVIEWER | platform reviewers | same fixture against exact D-06 coordinates |
-| 3F | PKG-18 materialized disposable tree | REVIEWER | platform reviewers | provisional manifest/catalog; stop on missing input |
-| 3G | PKG-19 dual-tree matrix | REVIEWER | platform reviewers | must complete before PKG-19B |
-| 3H | PKG-19B durable workflows | IDLE — A/G/H conflict | REVIEWER | definitions land before final freeze |
-| 3I | Final PKG-01/01B/06/06B rerun | OWNER D-01B review | REVIEWER | freeze tuple: source/path/template/catalog hashes |
-| 3J | PKG-20 history rehearsal | REVIEWER | IDLE — program freeze | consumes exact D-01B tuple; prepares PKG-21 |
+| 3F | PKG-18 materialized disposable three-tree state | REVIEWER | platform reviewers | provisional manifests/catalog; stop on missing input |
+| 3G | PKG-19 three-repository matrix | REVIEWER | platform reviewers | must complete before PKG-19B |
+| 3H | PKG-19B durable workflows | IDLE — A/G/H conflict | REVIEWER | definitions land in all three templates before final freeze |
+| 3I | Final PKG-01/01B/06/06B/06C rerun | OWNER D-01B reviews | REVIEWER | freeze separate Kalxas and Bitgongjakso tuples |
+| 3J | PKG-20K Kalxas history rehearsal | REVIEWER | IDLE — program freeze | consumes exact Kalxas tuple; prepares PKG-21K |
+| 3K | PKG-20B Bitgongjakso history rehearsal | REVIEWER | IDLE — program freeze | consumes exact Bitgongjakso tuple; prepares PKG-21B after 21K |
 
 Rows are serial. Agents in the same row may run concurrently only where shown; `IDLE — <reason>` is an
 intentional safety state, not unused capacity to fill with overlapping work.
 
 ## 16. Final acceptance checklist
 
-Before recommending the owner authorize PKG-21, the coordinator must answer **yes** and link evidence
+Before recommending the owner authorize PKG-21K or PKG-21B, the coordinator must answer **yes** and
+link evidence
 for every item:
 
-- [ ] D-01A/B, D-02A/B, and D-03..D-11 are accepted with named owners and no relevant TBD.
+- [ ] D-01A/B, D-02A/B, D-03..D-08, D-10, and D-12 are accepted with named owners; D-09/D-11 exact
+      closures match the accepted direction; no relevant TBD remains.
 - [ ] Every current Gradle project (29 at the review baseline plus any approved new module) and every
       direct/resolved compile/runtime/test/processor/service/native/distribution project edge is
       discovered and classified.
-- [ ] Checked extraction manifest fails on missing, unclassified, and unintended paths; D-01B records
-      its exact hash and zero unresolved conditional paths.
+- [ ] Checked Kalxas, Bitgongjakso, and zw3rk-retained manifests fail on missing, overlapping,
+      unclassified, and unintended paths; each D-01B tuple records exact hashes and zero unresolved
+      conditional paths.
 - [ ] PKG-06B catalog contains every hard source contract with owner, baseline, window, and executable
       positive/negative test; no hard row is unresolved.
-- [ ] `from-genesis-indexer`, Leios profile, submit gateway, checkpoint admin, and Java coordinator have
+- [ ] `from-genesis-indexer`, Leios profile, submit gateway, checkpoint admin, Java coordinator, all 38
+      node-app mains, relay sources, forge/fork tools, benchmark/test roots, and root ops/scripts have
       explicit ownership.
-- [ ] Retained Cardano Bean has no production compile dependency on moved Kalxas source, and no moved
-      project needs retained source in any build/test/runtime/package configuration.
+- [ ] Retained zw3rk bean has no production compile/runtime dependency on moved Kalxas or Bitgongjakso
+      source, and no moved project needs an zw3rk sibling checkout in any build/test/runtime/package
+      configuration.
 - [ ] Supported core type/package allowlist and version policy are accepted.
 - [ ] Immutable aligned artifacts/BOM, metadata, checksums/signing, SBOM/provenance, and retention are
       owned, non-overwritable, reproducible, and durably retrievable from D-06 by clean machines.
 - [ ] Standalone consumers compile, package, resolve native/runtime dependencies, and launch on every
       supported platform without source substitution.
-- [ ] Wallet matches/handle mixed-version matrix is green.
-- [ ] D-11 is resolved; when the passive client remains in Cardano Bean, `/v1/chain` provider/
-      consumer fixtures and the declared mixed-version matrix are green, including fail-soft
-      absent-window and malformed/oversized response behavior.
+- [ ] Bitgongjakso wallet against Kalxas matches/handle mixed-version matrix is green.
+- [ ] Kalxas `/v1/chain` provider/Bitgongjakso consumer fixtures and mixed-version matrix are green,
+      including fail-soft absent-window and malformed/oversized response behavior; zw3rk active fork
+      choice has no Kalxas dependency.
 - [ ] PKG-04 JVM-only event/batch/spool fixtures and actually shared Java/TypeScript
       Claim/Bloom/BodyKeys/body-identity fixtures are deterministic and green. PKG-12 mixed-version/
       retention evidence is tracked separately as mandatory before DEP-02/03/04.
-- [ ] Kalxas disposable tree contains all root/build/Nix/Worker/SQL/config/script/doc inputs and no
-      credential/raw-evidence/build-output/unintended core path.
-- [ ] Both repositories' dependency-closure compatibility matrix is green from clean checkouts.
-- [ ] PKG-19B durable workflow definitions are present in both future trees, use immutable D-06
-      artifacts, have negative selection tests, and name the checks D-07 will protect in PKG-21 phase 1.
+- [ ] Kalxas and Bitgongjakso disposable trees contain their root/build/Nix/workflow/config/script/doc/
+      infrastructure inputs and no credential/raw-evidence/build-output/wrong-owner path; the zw3rk
+      complement is a complete Bean node tree.
+- [ ] All three repositories' dependency-closure and compatibility matrices are green from clean
+      checkouts without sibling source.
+- [ ] PKG-19B durable workflow definitions are present in all three future trees, use immutable D-06
+      artifacts/contracts, have negative selection tests, and name the checks D-07/D-12 protect.
 - [ ] Final history rehearsal preserves approved paths/history and has a reproducible provenance map.
 - [ ] Source removal changes no deployed artifact/config and the cut runbook includes rollback.
-- [ ] Kalxas repository/release ownership is staffed. If not, retain the monorepo.
+- [ ] Kalxas and Bitgongjakso repository/release/security/operations ownership is staffed. If either is
+      not, retain that source in the monorepo.
 
 Passing this checklist means a source-ownership cut is technically and operationally defensible. It
-does not authorize a deployment-authority transfer; DEP-01..DEP-05 remain separate gates.
+does not authorize a deployment-authority transfer; DEP-01..DEP-05 and BDEP-01..BDEP-03 remain
+separate gates.

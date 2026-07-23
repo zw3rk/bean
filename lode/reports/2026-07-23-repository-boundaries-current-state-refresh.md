@@ -6,14 +6,21 @@ date: 2026-07-23
 
 # Repository-boundary split plan — current-state refresh
 
+> **Owner boundary update (2026-07-23):** the code measurements and coupling findings below remain
+> current, but the former two-repository ownership target is superseded by the
+> [three-owner boundary](2026-07-23-three-owner-repository-boundary.md): zw3rk owns the Bean
+> node, Bitgongjakso owns wallet/relay/control-plane/integration/node-operations products, and Kalxas
+> owns sentry/index/data products. Read the updated execution plan before issuing work.
+
 ## 1. Outcome
 
-The recommended source boundary is unchanged: Cardano Bean retains the correctness core, node,
-producer, relay, wallet for now, and core verification/tooling; the initial Kalxas repository owns
-bean-index, the complete sentry family, the coordinator/API Workers, ClickHouse product contracts,
-Kalxas deployment definitions, and product documentation. A source cut is still unsafe until the
-published-core, ownership, reverse-dependency, repository-local build, and dual-repository
-compatibility gates in the execution plan are green.
+The code-level Kalxas candidate remains valid, but the end state is now three repositories. zw3rk/IO
+Labs retains the correctness core, node runtime, and block-production engine. Bitgongjakso owns the
+wallet, relay swarm, control plane, cross-repository integration harnesses, node operations and
+monitoring infrastructure, and forge/fork operational analysis. Kalxas owns bean-index, the complete
+sentry family, coordinator/API Workers, ClickHouse product contracts, and Kalxas infrastructure. A
+source cut is still unsafe until the published-core, ownership, reverse-dependency, repository-local
+build, and three-repository compatibility gates in the execution plan are green.
 
 The execution plan did need a material refresh. Since its historical review point, core/runtime work
 has added a retained Cardano Bean client of Kalxas `GET /v1/chain`, made `bean-commons` load-bearing,
@@ -94,24 +101,20 @@ response using `bean-commons` `BoundedJson`. These paths are diagnostics/adoptio
 producer's consensus source; the N2N oracle has since become the forge-report primary with external
 indexers as fallback, while the sentry oracle stays shadow/fail-soft.
 
-This is nevertheless a real retained runtime dependency. Before a source cut, the owner must choose:
-
-1. retain the client/tools in Cardano Bean and make `/v1/chain` a hard cross-repository compatibility
-   contract; or
-2. move the sentry-specific passive client/tools with Kalxas while retaining the active N2N fork and
-   adoption tools in Cardano Bean.
-
-The execution plan now records that as D-11 and adds a characterization package. If retained, the
-provider/consumer fixture and mixed-version cells are a hard source-cut gate, unlike unrelated public
-API routes whose hardening may remain deployment-readiness work.
+This is nevertheless a real runtime dependency. The three-owner direction resolves its broad
+placement: the passive client, DAG, divergence, and adoption-analysis tools move to Bitgongjakso;
+Kalxas retains the provider, while zw3rk retains active fork choice and adoption correctness used by the
+running node. The provider/consumer fixture and mixed-version cells remain a hard source-cut gate,
+unlike unrelated public API routes whose hardening may remain deployment-readiness work.
 
 ### 4.3 `bean-commons` is no longer a placeholder
 
 `node-app -> bean-commons` is the only new direct project edge in the reviewed delta.
 `SentryChainClient` uses `BoundedJson` at an untrusted HTTP boundary. `bean-commons` therefore has a
-real production consumer and must not be scheduled for deletion as an unused module. That fact does
-not automatically make it part of the exported Kalxas core API: a moved Kalxas component may consume
-it only if the supported-core census and owner explicitly accept that surface.
+real production consumer today and must not be deleted before that closure moves. Under the three-owner
+target both current production consumers are Bitgongjakso-bound passive fork tooling, so the default
+disposition is to move the small pure-JDK utility module with Bitgongjakso unless a fresh census finds a
+real zw3rk node consumer. It does not become an exported Kalxas or zw3rk API by accident.
 
 ### 4.4 Recent coupling evidence
 
@@ -132,10 +135,10 @@ cross-repository wire/runtime matrix executable before removing monorepo atomici
 |---|---|---|
 | Core hot lane | 177 reviewed-delta commits touched retained core; fast restart, volatile-window resume, turbo residue, ledger checkpoints, Mithril signer, deep reanchor, fork veto, follow watchdogs, Mempool and egress changed | PKG-10, PKG-13A, PKG-14, LEAN-01, and LEAN-04 remain blocked until an explicit quiet window and fresh base |
 | Mainnet/producer | Bean is now the ZW3RK mainnet block producer; deployment and recovery paths expanded | Producer/relay/ops remain Cardano Bean; no structural split work may piggyback on operator fixes |
-| Wallet | Balance, rewards, exact auto-fee, and sustained-load `flood` modes landed | Wallet is more product-like, but `flood` is core/operator tooling and no independent release/security lifecycle exists; wallet still does not join Kalxas |
+| Wallet | Balance, rewards, exact auto-fee, and sustained-load `flood` modes landed | Wallet and `flood` move to Bitgongjakso; its exact release/security ownership remains a hard cut gate |
 | Sentry | Best-seen ChainSync tip and Leios empty-layer serving landed | PKG-04 fixtures must include tip and Leios serving semantics; cross-language/source contracts remain in Kalxas |
-| Fork/adoption | Active N2N fork tools plus passive `/v1/chain` client landed | Add D-11 and retained consumer compatibility; distinguish N2N core tools from sentry-specific passive tools |
-| Tool sprawl | node-app production mains grew 31 -> 38 | LEAN-05 inventory and tools-distribution work is more urgent and must include fork/adoption, checkpoint, capture, and Mithril diagnostics |
+| Fork/adoption | Active N2N fork tools plus passive `/v1/chain` client landed | Keep running-node fork choice in zw3rk; move passive analysis/oracle clients to Bitgongjakso behind the Kalxas contract |
+| Tool sprawl | node-app production mains grew 31 -> 38 | LEAN-05 becomes a source-ownership prerequisite: operational mains move to Bitgongjakso while node correctness entrypoints remain zw3rk |
 | Architecture controls | `bean-commons` was added to the rank table, but 10 projects remain invisible; CLAUDE still lists 14 as current | PKG-01/01B remain the first architecture-control work; no success claim may say all 29 are checked |
 | Text integrity | The root NUL was removed and the RELAY-11 guard was extended to build/workflow text | Remove the stale “repair NUL” task; preserve and test the completed guard |
 
@@ -147,8 +150,8 @@ historical plan is now on master.
 1. Appoint the coordinator, create the lease/decision ledger, and record a fresh literal `BASE_SHA`.
 2. Run PKG-00B at that base; the measurements above are audit evidence, not a substitute for the
    execution-time dossier.
-3. Accept D-10 before PKG-01; accept D-08 before compatibility characterization; accept D-11 before
-   deciding ownership of the passive fork-oracle client/tools.
+3. Accept D-10 before PKG-01 and D-08 before compatibility characterization; record D-09/D-11 as
+   directionally resolved by the three-owner boundary and name the remaining release/security owners.
 4. The first bounded train remains PKG-01, PKG-03, and PKG-04 when their decisions and lanes are
    available. PKG-03B (`/v1/chain`) follows in a free slot; PKG-02 may run beside it if root/API lanes
    do not conflict.
@@ -171,8 +174,10 @@ separate repair package lands.
 
 ## 8. Recommendation
 
-Keep the broad two-repository target and the one-time source cut followed by staged deployment
-authority. Start with truthful architecture controls and characterization, not a structural core
-refactor. Treat the new `/v1/chain` dependency as a first-class ownership/compatibility choice, keep
-`bean-commons`, keep `ledger-api` under a complete-or-remove decision, and freeze core structural work
-until the current correctness and operator lane is genuinely quiet.
+Adopt the three-owner target and use two rehearsed downstream source cuts after a common contract-
+preparation wave: Kalxas first because its boundary is more module-aligned, then Bitgongjakso after
+relay/tools have clean supported seams. Start with truthful architecture controls and characterization,
+not a structural core refactor. Treat `/v1/chain` as a Kalxas-to-Bitgongjakso compatibility contract;
+move `bean-commons` with its passive-tool consumers unless zw3rk gains a real consumer; keep
+`ledger-api` under a complete-or-remove decision; and freeze core structural work until the current
+correctness and operator lane is genuinely quiet.

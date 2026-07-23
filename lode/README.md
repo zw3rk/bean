@@ -379,6 +379,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-18-leios-ep17-eta-divergence-rca.md](reports/2026-07-18-leios-ep17-eta-divergence-rca.md) — RCA #198 — leios ep17 η divergence (0/212 forged blocks adopted since slot 1468800)
 - [reports/2026-07-18-upstream-leios-closure-error-kill.md](reports/2026-07-18-upstream-leios-closure-error-kill.md) — DRAFT — upstream bug report: `MsgLeiosBlockTxsRequest` on an incompletely-acquired EB hits a connection-killing `error`
 - [reports/2026-07-23-repository-boundaries-current-state-refresh.md](reports/2026-07-23-repository-boundaries-current-state-refresh.md) — Repository-boundary split plan — current-state refresh
+- [reports/2026-07-23-three-owner-repository-boundary.md](reports/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

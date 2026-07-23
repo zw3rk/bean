@@ -6,6 +6,11 @@ date: 2026-07-23
 
 # Repository-boundary execution plan refresh — handoff
 
+> **Superseded ownership target:** the measurements and hot-lane findings remain useful, but the
+> two-repository end state below was replaced later on 2026-07-23 by the
+> [three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md). Read the updated
+> execution plan and the three-owner handoff before issuing packages.
+
 ## Landing state
 
 - The historical execution-plan change was rebased and fast-forwarded into local `master` as

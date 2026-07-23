@@ -11,6 +11,9 @@ date: 2026-07-17
 > changed. Read
 > [the 2026-07-23 refresh](2026-07-23-repository-boundaries-current-state-refresh.md) and the updated
 > [execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md) before issuing work.
+> The original two-repository end state is superseded by the later
+> [three-owner boundary](2026-07-23-three-owner-repository-boundary.md): zw3rk owns the Bean
+> node, Bitgongjakso owns node operations/wallet/relay/integration, and Kalxas owns observation/data.
 
 **Review basis:** the full review began at local master c2c1b1ce2d024e026e8a33db5b5b84955aa1c376,
 was first reconciled through 27453aa06d557356c23259c5d205e54ca6e27a6d, and was updated on
