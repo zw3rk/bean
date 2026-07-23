@@ -98,6 +98,9 @@ my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
     "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
     "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md",
+    "-", "split-coordinator", "-", "-", "-"),
 );
 
 sub census_relevant_path {
@@ -116,14 +119,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  return if $current_bytes eq $base_bytes;
-  fail("$universal_manifest delta is not the exact one generated/shared row")
+  fail("$universal_manifest delta is not the exact two generated/shared rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact one generated/shared row")
+  fail("$universal_manifest delta is not the exact two generated/shared rows")
     unless $current_bytes eq $expected;
 }
 
@@ -401,22 +403,16 @@ if ($fixture_base ne "") {
     "scripts/test/bean-supported-api-test.sh",
     "lode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md",
   );
-  my $universal_changed = 0;
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
     next if $path eq "" || $census_package_path{$path};
-    if ($path eq $universal_manifest) {
-      $universal_changed = 1;
-      next;
-    }
+    next if $path eq $universal_manifest;
     fail("census-relevant drift from pinned base: $path")
       if census_relevant_path($path);
   }
-  if ($universal_changed) {
-    validate_universal_manifest_delta(
-      git_bytes("show", "$base:$universal_manifest"),
-      slurp("$root/$universal_manifest"));
-  }
+  validate_universal_manifest_delta(
+    git_bytes("show", "$base:$universal_manifest"),
+    slurp("$root/$universal_manifest"));
 
   my %meta_evidence;
   for my $item (split(/;/, $meta[0]->{evidence})) {
