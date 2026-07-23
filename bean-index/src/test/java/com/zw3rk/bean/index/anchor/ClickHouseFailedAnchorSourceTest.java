@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.anchor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
@@ -113,5 +114,39 @@ final class ClickHouseFailedAnchorSourceTest {
     responseBody = "";
     new ClickHouseFailedAnchorSource(client(), "preview").readFailedAnchors();
     assertTrue(lastQuery.get().contains("network = 'preview'"), "restricts to the given network");
+  }
+
+  /**
+   * Regression for {@code bad3db639}: ClickHouse 24.3 rejects filtering an {@code argMax} alias in
+   * an outer {@code WHERE} with Code 184 ({@code ILLEGAL_AGGREGATION}). Keep the verdict predicate
+   * on the grouped aggregate itself. An outer projection remains valid for renaming {@code url} to
+   * the {@code anchor_url} JSON field; it must never carry the aggregate filter.
+   */
+  @Test
+  void filtersLatestFailedVerdictInHavingRatherThanOuterWhereAlias() {
+    responseBody = "";
+    new ClickHouseFailedAnchorSource(client(), "preview").readFailedAnchors();
+
+    String sql = lastQuery.get().replaceAll("\\s+", " ").trim();
+    String groupedSource =
+        "FROM sentry.metadata_anchor"
+            + " WHERE anchor_url != ''"
+            + " AND network = 'preview'"
+            + " GROUP BY network, anchor_kind, subject_id, anchor_hash";
+    String aggregateFilter =
+        "HAVING argMax(hash_verified, updated_at) IN ('UNFETCHABLE','MISMATCH')";
+
+    assertTrue(
+        sql.contains(groupedSource + " " + aggregateFilter),
+        "network-scoped latest-verdict filtering belongs after the grouped source");
+    assertFalse(
+        sql.contains("argMax(hash_verified, updated_at) AS hash_verified"),
+        "do not expose the aggregate under the raw column name for an outer WHERE");
+    assertFalse(
+        sql.contains(") WHERE hash_verified"),
+        "do not filter the argMax alias in an outer WHERE (ClickHouse Code 184)");
+    assertTrue(
+        sql.endsWith(aggregateFilter + ") FORMAT JSONEachRow"),
+        "HAVING must close the grouped subquery immediately before JSONEachRow formatting");
   }
 }
