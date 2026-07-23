@@ -140,6 +140,16 @@ perl -0pi -e \
 expect_failure "unsupported project wrapper fails closed" "$unsupported_project_wrapper" \
   "unsupported project dependency declaration in app/build.gradle.kts"
 
+indirect_project_wrapper=$(fresh_fixture indirect-project-wrapper)
+perl -0pi -e \
+  's/mid\t1\tzw3rk\tcore-library/mid\t1\tzw3rk\ttest-fixture-library/' \
+  "$indirect_project_wrapper/config/architecture/module-layers.tsv"
+perl -0pi -e \
+  's/testImplementation\(project\(":mid"\)\)/val fixtureProject = project(":mid")\n    testImplementation(fixtureProject)/' \
+  "$indirect_project_wrapper/app/build.gradle.kts"
+expect_failure "indirect project wrapper fails closed" "$indirect_project_wrapper" \
+  "cross-owner retained test-fixture dependency: app (bitgongjakso) -> mid (zw3rk) (testImplementation)"
+
 unknown=$(fresh_fixture unknown)
 printf '\ninclude("from-genesis-indexer")\n' >>"$unknown/settings.gradle.kts"
 mkdir -p "$unknown/from-genesis-indexer"

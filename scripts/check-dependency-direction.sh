@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADR-0008 / ADR-0009 / ADR-0040 — verify the complete declared Gradle project graph.
+# ADR-0008 / ADR-0009 / ADR-0040 — verify declared direct Gradle project edges.
 #
 # Project discovery comes from settings.gradle.kts. Classification, numeric layers, and temporary
 # exceptional edges come only from config/architecture/module-layers.tsv. Direct production and
@@ -182,9 +182,11 @@ if [[ -s "$ERRORS" ]]; then
   exit 1
 fi
 
-# Extract configuration/project pairs from Kotlin dependency declarations. Quoted custom
-# configurations (for example "integrationTestImplementation") are accepted. Any project(...)
-# wrapper in an unclassified configuration fails rather than becoming another silent graph hole.
+# Extract configuration/project pairs from supported Kotlin dependency declarations. Quoted custom
+# configurations (for example "integrationTestImplementation") and one-level val aliases for
+# literal project(...) calls are accepted. Any project(...) wrapper in an unclassified dependency
+# configuration fails rather than becoming another silent graph hole. Gradle resolution remains
+# separate closure evidence for dependencies injected by plugins or other dynamic build logic.
 while IFS= read -r project; do
   build_file="$project/build.gradle.kts"
   [[ -f "$build_file" ]] || {
@@ -222,6 +224,38 @@ while IFS= read -r project; do
     perl -0777 -ne '
       s{/\*.*?\*/}{}sg;
       s{//[^\n]*}{}g;
+      my %project_alias;
+      while (
+        /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*
+         project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)/sgx
+      ) {
+        $project_alias{$1} = $2;
+      }
+      s{
+        \badd\s*\(
+        \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
+        ([A-Za-z_][A-Za-z0-9_]*)\s*
+        \)
+      }{
+        if (exists $project_alias{$2}) {
+          print "$1\t$project_alias{$2}\n";
+          " " x length($&)
+        } else {
+          $&
+        }
+      }egx;
+      s{
+        (?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
+        \s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)
+      }{
+        my $configuration = defined($1) ? $1 : $2;
+        if (exists $project_alias{$3}) {
+          print "$configuration\t$project_alias{$3}\n";
+          " " x length($&)
+        } else {
+          $&
+        }
+      }egx;
       s{
         \badd\s*\(
         \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
