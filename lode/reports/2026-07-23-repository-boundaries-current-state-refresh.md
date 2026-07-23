@@ -31,19 +31,20 @@ several package test/allowlist assumptions.
 
 ## 2. Review basis and method
 
-- Accepted local-master basis: `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`.
+- Accepted post-recovery local-master basis: `2a62baab511fde52b3e46726b2703bdbd52fbc4d`.
 - Historical execution-plan basis: `5125dc37b1b1904009671eeb511501b117078354`.
-- Delta: 243 commits, 367 files, +63,338/-1,811 lines.
+- Delta: 251 commits, 400 files, +66,900/-1,894 lines.
 - Scope: tracked source/build/workflow/config/docs state only. No live service, remote repository,
   artifact publication, deployment, credential, or infrastructure action was used.
 - Primary evidence: `settings.gradle.kts`, every project build file, direct production imports,
   dependency-direction enforcement, CI/release/package roots, application mains, recent path history,
-  and the affected node/index/sentry/wallet implementations and plans.
+  the affected node/index/sentry/wallet implementations and plans, the recovered exact-N Mempool
+  profile, and the pre-split worktree audit.
 
 Reproducible commands used for the refresh include:
 
-    git diff --shortstat 5125dc37b1b1904009671eeb511501b117078354..f1c8a654e
-    git rev-list --count 5125dc37b1b1904009671eeb511501b117078354..f1c8a654e
+    git diff --shortstat 5125dc37b1b1904009671eeb511501b117078354..2a62baab5
+    git rev-list --count 5125dc37b1b1904009671eeb511501b117078354..2a62baab5
     rg --files -g 'build.gradle.kts' -g '!**/build/**'
     rg -n 'project\("|project\(' --glob 'build.gradle.kts' --glob '!**/build/**'
     rg -n '^import com\.zw3rk\.bean\.' <candidate Kalxas main-source roots>
@@ -57,14 +58,14 @@ Reproducible commands used for the refresh include:
 | Gradle subprojects | 29 |
 | Projects classified by `check-dependency-direction.sh` | 19 |
 | Unclassified projects | 10: `from-genesis-indexer` plus all nine sentry projects |
-| Main Java files / lines | 1,233 / 270,342 |
-| `src/test` Java files / lines | 1,465 / 288,928 |
-| Main Java lines in node-app + bean-index | 151,625 (56.1%) |
+| Main Java files / lines | 1,238 / 271,758 |
+| `src/test` Java files / lines | 1,466 / 289,177 |
+| Main Java lines in node-app + bean-index | 151,983 (55.9%) |
 | Production Java files at least 1,000 lines | 25 |
 | node-app / bean-index production main classes | 38 / 15 |
 | Makefile | 722 lines, 140 documented targets |
-| Shell scripts under `scripts/` | 143 files, 33,459 lines |
-| `lode/` / `presentation_expose/` working-tree size | 49,884 KiB / 4,176 KiB |
+| Shell scripts under `scripts/` | 143 files, 33,521 lines |
+| `lode/` / `presentation_expose/` working-tree size | 50,072 KiB / 4,176 KiB |
 
 The largest mixed-responsibility production classes are now `MultiPeerFollower` (4,706 lines),
 `FullNodeMain` (4,044), `BeanIndexMain` (3,538), `RocksDbIndex` (2,367), `Mempool` (2,297),
@@ -138,6 +139,8 @@ cross-repository wire/runtime matrix executable before removing monorepo atomici
 | Wallet | Balance, rewards, exact auto-fee, and sustained-load `flood` modes landed | Wallet and `flood` move to Bitgongjakso; its exact release/security ownership remains a hard cut gate |
 | Sentry | Best-seen ChainSync tip and Leios empty-layer serving landed | PKG-04 fixtures must include tip and Leios serving semantics; cross-language/source contracts remain in Kalxas |
 | Fork/adoption | Active N2N fork tools plus passive `/v1/chain` client landed | Keep running-node fork choice in zw3rk; move passive analysis/oracle clients to Bitgongjakso behind the Kalxas contract |
+| Core performance | Exact-N Mempool fixtures, 10k–250k scaling evidence, GC/JFR profiling, and a staged scalability fix plan were recovered | Keep the reusable Mempool benchmark harness with zw3rk; its result reinforces the Mempool quiet-window gate rather than authorizing an opportunistic refactor |
+| Relay operations | Heartbeat-derived wavefront convergence, all-region Panel B reporting, and ideal-frontier plotting were recovered | Move the heartbeat/wavefront model, scraper, plots, fixtures, and operator tests with the Bitgongjakso relay/monitoring product |
 | Tool sprawl | node-app production mains grew 31 -> 38 | LEAN-05 becomes a source-ownership prerequisite: operational mains move to Bitgongjakso while node correctness entrypoints remain zw3rk |
 | Architecture controls | `bean-commons` was added to the rank table, but 10 projects remain invisible; CLAUDE still lists 14 as current | PKG-01/01B remain the first architecture-control work; no success claim may say all 29 are checked |
 | Text integrity | The root NUL was removed and the RELAY-11 guard was extended to build/workflow text | Remove the stale “repair NUL” task; preserve and test the completed guard |

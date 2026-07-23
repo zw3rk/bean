@@ -45,7 +45,9 @@ The initial retained module set is:
 - the node-runtime portion of `node-app`, including chain following, validation, mempool, N2N/N2C,
   persistence, bootstrap, Mithril verification, Leios node behavior, and production block forging;
 - core-owned CDDL/conformance fixtures and the minimal `testkit` support they require;
-- core microbenchmarks that gate node algorithms or artifact performance.
+- core microbenchmarks that gate node algorithms or artifact performance, including
+  `MempoolBenchFixture`, `MempoolScalabilityBench`, `MempoolScalabilityMain`, and
+  `MempoolContentionMain`.
 
 `ledger-api` remains an zw3rk complete-or-remove decision: its unconsumed `BootstrapMode` does not earn a
 repository of its own. zw3rk should retain only build, packaging, release, and documentation material
@@ -68,7 +70,8 @@ The initial moved or newly materialized set is:
 - all of `bean-wallet`, including GUI, CLI, vault, transaction building, registration, rejection
   differential, and sustained-load `flood` modes;
 - a new relay application/runtime boundary extracted from `node-app/.../relay/**`, plus
-  `cloud/relay-fly/**` and its fleet deployment/health/telemetry/wavefront scripts;
+  `cloud/relay-fly/**` and its fleet deployment/health/telemetry/wavefront scripts, including
+  `HeartbeatWavefront`, `TipWavefrontMain`, and the heartbeat/ideal-frontier plotting pipeline;
 - operator and analysis applications extracted from `node-app`, including passive fork-oracle/DAG/
   divergence tooling, adoption reports, forge monitoring, fleet probes, capture/RCA utilities,
   real-database soaks, and operational replay/checkpoint diagnostics;
@@ -79,11 +82,15 @@ The initial moved or newly materialized set is:
   workflows, setup/manage/monitor scripts, and subject-matching runbooks/evidence tooling;
 - the three-repository compatibility and end-to-end test orchestrator.
 
-`node-app` currently has 38 production mains and 88,882 production Java lines. The relay package alone
-has 52 production classes and 13,199 lines; `forkoracle` has 10 classes/984 lines; and `forge` mixes 24
+`node-app` currently has 38 production mains and 89,240 production Java lines. The relay package alone
+has 53 production classes and 13,557 lines; `forkoracle` has 10 classes/984 lines; and `forge` mixes 24
 classes/5,946 lines across core production and operator reporting. Therefore Bitgongjakso cannot be
 created by copying whole current modules. The monorepo must first extract supported zw3rk interfaces and
 separate executable roots without changing node correctness.
+
+The recovered work does not create a new ambiguous boundary. Mempool scaling fixtures measure the
+zw3rk-owned node algorithm and remain with it; relay heartbeat convergence and regional wavefront
+visualization are operational swarm monitoring and move with Bitgongjakso.
 
 `bean-commons` currently has five classes/1,215 lines and only two production uses, both in the passive
 fork-oracle closure. Once that closure moves, `bean-commons` should move with Bitgongjakso unless a fresh

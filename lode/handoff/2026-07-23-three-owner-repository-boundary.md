@@ -10,22 +10,25 @@ date: 2026-07-23
 
 - The owner-directed three-way boundary report and execution-plan rewrite were committed as
   `8962030486a28c6ddfb855fc8298124123ac96be` and fast-forwarded into local `master`.
-- Its integration base was `874bea30e01357c5965ed27751e54b142edd21a5`; the last source-code basis
-  for the measurements remains `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7` because the intervening
-  commits are repository-boundary documentation only.
+- Its integration base was `874bea30e01357c5965ed27751e54b142edd21a5`. The boundary was rechecked
+  after the interrupted Mempool profile and relay-heartbeat work were recovered; the accepted
+  post-recovery source basis before this documentation refresh is
+  `2a62baab511fde52b3e46726b2703bdbd52fbc4d`.
 - Scope was read-only source/build/workflow/config/infrastructure inspection plus documentation. No
   production/test/build behavior, artifact, remote, live service, deployment, credential, database,
   DNS, infrastructure, release, or tag changed.
-- Nothing was pushed. The feature worktree and transient backup are disposable after this handoff is
-  fast-forwarded and verified.
+- Nothing was pushed. The recovered worktrees, temporary backups, and their merged branches were
+  removed after verification; ambiguous historical worktrees remain preserved and classified.
 
 ## Read first
 
 1. [Three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md)
 2. [Updated execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
 3. [Current-state code audit](../reports/2026-07-23-repository-boundaries-current-state-refresh.md)
-4. [Historical architecture report](../reports/2026-07-17-repository-boundaries-and-lean-architecture.md)
-5. [Prior two-owner handoff](2026-07-23-repository-boundaries-execution-refresh.md)
+4. [Pre-split worktree audit](2026-07-23-pre-split-worktree-audit.md)
+5. [Mempool scalability handoff](2026-07-23-mempool-scalability-profile.md)
+6. [Historical architecture report](../reports/2026-07-17-repository-boundaries-and-lean-architecture.md)
+7. [Prior two-owner handoff](2026-07-23-repository-boundaries-execution-refresh.md)
 
 ## Accepted owner direction
 
@@ -50,8 +53,8 @@ date: 2026-07-23
 ## Current physical constraints
 
 - The dependency checker covers only 19 of 29 projects.
-- `node-app` contains 38 production mains and 88,882 main-source Java lines.
-- `node-app/.../relay` contains 52 production classes/13,199 lines and directly mixes relay runtime,
+- `node-app` contains 38 production mains and 89,240 main-source Java lines.
+- `node-app/.../relay` contains 53 production classes/13,557 lines and directly mixes relay runtime,
   swarm behavior, health, auth, fleet utilities, and node adapters.
 - `node-app/.../forge` contains 24 classes/5,946 lines and mixes the core producer with adoption and
   reporting clients; it cannot move as a whole.
@@ -60,6 +63,9 @@ date: 2026-07-23
   Bitgongjakso unless a fresh package-base census finds a real zw3rk node consumer.
 - `from-genesis-indexer` is Kalxas-bound but still composes `node-app + bean-index + storage`; its
   supported sync seam or retirement remains a pre-cut design gate.
+- The recovered exact-N Mempool/JFR benchmark harness is zw3rk-bound core-performance evidence.
+  Heartbeat-derived relay wavefronts and their scraper/plot/test pipeline are Bitgongjakso-bound
+  relay-monitoring assets.
 
 ## Blockers and pickup points
 

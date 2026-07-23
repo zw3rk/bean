@@ -25,11 +25,12 @@ infrastructure. Those actions require an explicit owner decision at the gates na
 
 The original plan was reconciled against local master
 `5125dc37b1b1904009671eeb511501b117078354` on 2026-07-18. It was re-audited on 2026-07-23 at accepted
-local master `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`; the evidence and changed conclusions are recorded in
+local master `f1c8a654ed6c90f700f51cbd8fd29efe382b7ec7`, then checked again after recovered profiling and
+relay work at `2a62baab511fde52b3e46726b2703bdbd52fbc4d`; the evidence and changed conclusions are recorded in
 the [current-state refresh](../reports/2026-07-23-repository-boundaries-current-state-refresh.md).
 Before starting a package, the coordinator must replace `BASE_SHA` in the assignment with the
-then-current accepted local-master SHA. Neither historical SHA is an execution default, and an agent
-must never silently substitute a different base.
+then-current accepted local-master SHA. None of these historical SHAs is an execution default, and an
+agent must never silently substitute a different base.
 
 ### 0.1 Intended end state
 
@@ -65,7 +66,10 @@ the broad placement of wallet, relay, operations, integration, and fork tooling:
   base, so every B-lane structural package requires a new closure and explicit quiet-window decision;
 - wallet gained balance, rewards, exact auto-fee, and sustained-load flood modes, while node-app grew
   from 31 to 38 production mains. Wallet moves as a Bitgongjakso product, while node-app must be split
-  by responsibility before its relay and operational tools can move.
+  by responsibility before its relay and operational tools can move;
+- the recovered exact-N Mempool/JFR profiling harness is an zw3rk core-performance asset, while the
+  recovered heartbeat-wavefront scraper/model/plots/tests are Bitgongjakso relay-monitoring assets.
+  Their ownership is explicit and does not add a fourth boundary.
 
 Other accepted conclusions remain: the candidate broad Kalxas boundary stays intact; immutable core
 publication and cross-repository compatibility are hard gates; and no source move, remote creation,
@@ -330,7 +334,7 @@ compatibility is a hard source-cut gate.
   commands; current docs-check failures; and current clean master SHA. Include the rank-table omissions,
   runtime HTTP consumers, root scripts/workflows/infrastructure, and every tool/application root. The
   2026-07-23 audit measured 19 classified projects, 142 distinct Kalxas-to-core production imports,
-  38 node-app mains, 15 bean-index mains, 52 relay classes/13,199 lines, and the three known docs
+  38 node-app mains, 15 bean-index mains, 53 relay classes/13,557 lines, and the three known docs
   failures; reproduce or explain every difference rather than copying those numbers. Do not normalize
   or interpret mismatches.
 - **Required commands:** `make`; Gradle project/dependency inspection under the Nix shell; the existing

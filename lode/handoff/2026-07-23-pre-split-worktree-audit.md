@@ -2,7 +2,7 @@
 type: Handoff
 title: "Pre-split worktree and branch audit"
 date: 2026-07-23
-status: Ready to land
+status: Landed
 ---
 
 # Pre-split worktree and branch audit
@@ -17,8 +17,9 @@ Integration commits:
 
 - `33139985e` — recovered mempool scalability benchmark, evidence, fix plan, and handoff; already
   fast-forwarded to `master`;
-- `3eaff8fbc` plus its documentation commit — salvaged relay-wavefront heartbeat convergence, rebased
-  onto `master`, verified, and ready for fast-forward when this handoff lands.
+- `3eaff8fbc` and `a7ef33222` — salvaged relay-wavefront heartbeat convergence and documentation,
+  rebased onto `master` and verified;
+- `2a62baab5` — this completed audit, fast-forwarded after both recovered lines.
 
 No remote was pushed and no live service was changed.
 
@@ -88,9 +89,7 @@ Relay wavefront:
 
 ## Next safe move
 
-1. Regenerate/check the LODE indexes with this handoff staged.
-2. Commit the handoff, rebase if `master` moved, rerun proportional checks, and fast-forward.
-3. Remove only the absorbed relay-wavefront worktree/branch and its temporary prerebase backup.
-4. Re-run the dry-run branch audit. Treat any remaining `KEEP` entry as historical/superseded per
-   this handoff unless new dirty content or a new commit appears.
-5. Begin the repository split from the resulting clean `master`.
+The integration and scoped cleanup above are complete. Begin repository-split preparation from clean
+`master`, starting with the coordinator and PKG-00/PKG-00B. Before any later mass cleanup, rerun
+`scripts/prune-worktrees.sh --dry-run`; preserve a `KEEP` entry if it has new commits or dirty content
+not covered by this classification.
