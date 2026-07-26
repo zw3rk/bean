@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -32,6 +33,8 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,11 +47,11 @@ import org.junit.jupiter.api.Timeout;
  * Deliverable&nbsp;3 — the loopback self-test of the capture pipeline, end-to-end and <b>without a
  * stock node</b>: stand up bean's own {@link NodeToClientServer} (its {@link
  * LocalStateQueryDispatcher} over a known {@link SnapshotNodeQueryState}) on a real Unix-domain
- * socket, point the {@link StakingQueryClient} / {@link StakingQueryCaptureMain} pipeline at it,
- * and assert the bytes the client captures are <em>byte-identical</em> to the bytes the server's
- * dispatcher produced for the same query. This proves the client round-trip (handshake + LSQ
- * acquire/query/release, raw {@code MsgResult} payload preservation) so the only remaining variable
- * in the stock-node cross-check is the <em>server's</em> encoder — which is exactly what I6 gates.
+ * socket, query it through the public {@link NodeToClientSession} seam, and assert the returned
+ * bytes are <em>byte-identical</em> to the bytes the server's dispatcher produced for the same
+ * query. This proves the shared session round-trip (handshake + LSQ acquire/query/release, raw
+ * {@code MsgResult} payload preservation) so the only remaining variable in the stock-node
+ * cross-check is the <em>server's</em> encoder — which is exactly what I6 gates.
  */
 final class StakingQueryLoopbackIT {
 
@@ -164,15 +167,18 @@ final class StakingQueryLoopbackIT {
                   "getProposals",
                   StakingLsqQueries.getProposals(ERA, StakingLsqQueries.emptyGovActionIdSet())));
 
-      try (StakingQueryClient client = StakingQueryClient.connect(socket, MAGIC)) {
+      try (NodeToClientSession session = NodeToClientSession.connect(socket, MAGIC)) {
         assertTrue(
-            client.negotiatedVersion() >= 16, "N2C handshake negotiated a Conway-capable version");
+            session.negotiatedVersion() >= 16, "N2C handshake negotiated a Conway-capable version");
         for (Q q : queries) {
           // The byte the dispatcher would produce directly (the [1, result] success envelope),
           // which
           // the LocalStateQueryServer sends verbatim as the MsgResult payload.
           byte[] expected = dispatcher.answer(stripBlockQueryEnvelopeNot(q.query()));
-          byte[] captured = client.queryRaw(q.query());
+          NodeToClientSession.QueryResult queryResult = session.query(q.query());
+          byte[] captured =
+              assertInstanceOf(NodeToClientSession.QueryResult.Success.class, queryResult)
+                  .resultCbor();
           assertArrayEquals(
               expected,
               captured,

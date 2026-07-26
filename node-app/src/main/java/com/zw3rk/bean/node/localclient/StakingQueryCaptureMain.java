@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.node.localclient.StakingLsqQueries.Credential;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries.Credential;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
@@ -78,12 +80,12 @@ public final class StakingQueryCaptureMain {
         "🔌 connecting to %s (magic %d, era %d) → capturing staking-query goldens to %s%n",
         socket, magic, era, out);
 
-    try (StakingQueryClient client = StakingQueryClient.connect(socket, magic)) {
-      System.out.printf("🤝 N2C handshake OK (version %d)%n", client.negotiatedVersion());
+    try (NodeToClientSession session = NodeToClientSession.connect(socket, magic)) {
+      System.out.printf("🤝 N2C handshake OK (version %d)%n", session.negotiatedVersion());
 
       // (1) GetStakePools — also the source of the pool-id set for the pool-filtered queries.
       byte[] stakePools =
-          capture(client, out, "getStakePools", StakingLsqQueries.getStakePools(era));
+          capture(session, out, "getStakePools", StakingLsqQueries.getStakePools(era));
       List<byte[]> poolIds =
           opts.containsKey("pools")
               ? parsePools(opts.get("pools"))
@@ -95,39 +97,39 @@ public final class StakingQueryCaptureMain {
 
       // (2) credential-filtered queries.
       capture(
-          client,
+          session,
           out,
           "getFilteredDelegationsAndRewardAccounts",
           StakingLsqQueries.getFilteredDelegationsAndRewards(era, credSet));
       capture(
-          client,
+          session,
           out,
           "getStakeDelegDeposits",
           StakingLsqQueries.getStakeDelegDeposits(era, credSet));
       capture(
-          client,
+          session,
           out,
           "getFilteredVoteDelegatees",
           StakingLsqQueries.getFilteredVoteDelegatees(era, credSet));
 
       // (3) pool-filtered queries.
       capture(
-          client, out, "getStakePoolParams", StakingLsqQueries.getStakePoolParams(era, poolSet));
+          session, out, "getStakePoolParams", StakingLsqQueries.getStakePoolParams(era, poolSet));
       capture(
-          client,
+          session,
           out,
           "getPoolState",
           StakingLsqQueries.getPoolState(era, poolIds.isEmpty() ? null : poolSet));
       capture(
-          client,
+          session,
           out,
           "getStakeSnapshots",
           StakingLsqQueries.getStakeSnapshots(era, poolIds.isEmpty() ? null : poolSet));
 
       // (4) whole-state queries.
-      capture(client, out, "getStakeDistribution2", StakingLsqQueries.getStakeDistribution2(era));
+      capture(session, out, "getStakeDistribution2", StakingLsqQueries.getStakeDistribution2(era));
       capture(
-          client,
+          session,
           out,
           "getProposals",
           StakingLsqQueries.getProposals(era, StakingLsqQueries.emptyGovActionIdSet()));
@@ -139,9 +141,21 @@ public final class StakingQueryCaptureMain {
   }
 
   /** Run one query, write its raw reply payload (binary + hex), and return the bytes. */
-  private static byte[] capture(StakingQueryClient client, Path out, String name, byte[] queryCbor)
-      throws Exception {
-    byte[] reply = client.queryRaw(queryCbor);
+  private static byte[] capture(
+      NodeToClientSession session, Path out, String name, byte[] queryCbor) throws Exception {
+    byte[] reply =
+        switch (session.query(queryCbor)) {
+          case NodeToClientSession.QueryResult.Success success -> success.resultCbor();
+          case NodeToClientSession.QueryResult.Failure failure ->
+              throw new IllegalStateException(
+                  "LSQ "
+                      + failure.stage()
+                      + " failed for "
+                      + name
+                      + " (code "
+                      + failure.code()
+                      + ")");
+        };
     Files.write(out.resolve(name + ".cbor"), reply);
     Files.writeString(out.resolve(name + ".hex"), HEX.formatHex(reply) + "\n");
     System.out.printf("  • %-44s %d bytes%n", name, reply.length);

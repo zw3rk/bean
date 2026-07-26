@@ -14,26 +14,25 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.localclient;
+package com.zw3rk.bean.network.protocols.n2c;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The client-side query-CBOR builders for the N2C LocalStateQuery <b>staking</b> surface
- * (n2c-staking-queries I6 cross-check tooling) — the same nine inner Shelley/Conway query tags the
- * {@link LocalStateQueryDispatcher} answers, encoded into the full {@code BlockQuery →
- * QueryIfCurrent → era → inner} wire envelope so a {@link StakingQueryClient} (or a stock
- * cardano-node) is asked the byte-identical query.
+ * (n2c-staking-queries I6 cross-check tooling) — the same nine inner Shelley/Conway query tags a
+ * Cardano node answers, encoded into the full {@code BlockQuery → QueryIfCurrent → era → inner}
+ * wire envelope so a {@link NodeToClientSession} can ask a bean or stock cardano-node the
+ * byte-identical query.
  *
  * <p>The envelope (every query) is {@code [0, [0, [eraIndex, inner]]]} where {@code 0} = {@code
  * BlockQuery}, the next {@code 0} = {@code QueryIfCurrent}, {@code eraIndex} = the deployed era's
  * telescope index (Conway = 6), and {@code inner = [tag]} (no argument) or {@code [tag, arg]} (one
- * pre-encoded CBOR argument). This is the exact mirror of {@code LsqQueries} (bean-index) / {@code
- * LocalStateQueryDispatcher.queryIfCurrent} — verified against both at the byte level by the
- * loopback self-test ({@code StakingQueryLoopbackIT}) and the spec-derived golden assertion ({@code
- * StakingQueryGoldenCrossCheckIT}).
+ * pre-encoded CBOR argument). This is the query-building half of the public N2C seam; the retained
+ * node's loopback and spec-golden tests verify it byte-for-byte against the server encoder.
  *
  * <p>The two {@code GetCBOR}-wrapped queries — {@code GetPoolState} (19) and {@code
  * GetStakeSnapshots} (20) — nest under the {@code GetCBOR} outer tag 9: {@code inner = [9, [tag,
@@ -151,7 +150,7 @@ public final class StakingLsqQueries {
    * encoding to {@code 1}.)
    */
   public static byte[] credentialSet(List<Credential> creds) {
-    List<Credential> sorted = new java.util.ArrayList<>(creds);
+    List<Credential> sorted = new java.util.ArrayList<>(Objects.requireNonNull(creds, "creds"));
     sorted.sort(CREDENTIAL_ORD);
     CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(sorted.size());
     for (Credential c : sorted) {
@@ -167,7 +166,8 @@ public final class StakingLsqQueries {
    * #credentialSet}).
    */
   public static byte[] poolIdSet(List<byte[]> poolIds) {
-    List<byte[]> sorted = new java.util.ArrayList<>(poolIds);
+    List<byte[]> sorted = new java.util.ArrayList<>(Objects.requireNonNull(poolIds, "poolIds"));
+    sorted.forEach(StakingLsqQueries::requireHash28);
     sorted.sort(UNSIGNED_BYTES);
     CborWriter w = new CborWriter().writeTag(SET_TAG).writeArrayHeader(sorted.size());
     for (byte[] id : sorted) {
@@ -212,10 +212,10 @@ public final class StakingLsqQueries {
     return new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
-  /** A 28-byte / 32-byte hash or a [credType,hash] credential — the cross-check arg primitive. */
+  /** A 28-byte {@code [credType, hash]} staking credential — the query argument primitive. */
   public record Credential(boolean script, byte[] hash) {
     public Credential {
-      hash = hash.clone();
+      hash = requireHash28(hash).clone();
     }
 
     @Override
@@ -230,6 +230,14 @@ public final class StakingLsqQueries {
     public static Credential scriptHash(byte[] hash) {
       return new Credential(true, hash);
     }
+  }
+
+  private static byte[] requireHash28(byte[] hash) {
+    Objects.requireNonNull(hash, "hash");
+    if (hash.length != 28) {
+      throw new IllegalArgumentException("staking credential and pool hashes must be 28 bytes");
+    }
+    return hash;
   }
 
   // ---- envelope builders ------------------------------------------------------------------------

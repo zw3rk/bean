@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;

@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,8 +46,8 @@ import org.junit.jupiter.api.Test;
  * file (the SAME {@code state} the oracle serves), seeds bean's {@link LedgerState} from it via the
  * <em>production</em> {@link SnapshotLoader} seed path, builds each staking-query reply through the
  * <em>production</em> {@link LocalStateQueryDispatcher} / {@link SnapshotNodeQueryState} / {@link
- * StakingQueryCodec}, and asserts it is <b>byte-identical</b> to the golden the {@link
- * StakingQueryCaptureMain} captured from the stock node.
+ * StakingQueryCodec}, and asserts it is <b>byte-identical</b> to the golden an external N2C capture
+ * tool recorded from the stock node.
  *
  * <p>Because the encoder runs on the EXACT ledger state the golden was captured from, a diff means
  * an encoding bug — never a state mismatch (the M4.3 / {@code LedgerStateCrossCheckIT} discipline).
@@ -59,7 +60,7 @@ import org.junit.jupiter.api.Test;
  *
  * <pre>
  *   -Dstaking.crosscheck.state=&lt;path to db/preview/db/ledger/&lt;slot&gt;/state&gt;
- *   -Dstaking.crosscheck.goldens=&lt;dir of *.cbor + manifest.txt from StakingQueryCaptureMain&gt;
+ *   -Dstaking.crosscheck.goldens=&lt;dir of captured *.cbor + manifest.txt&gt;
  *   [-Dstaking.crosscheck.networkId=0]   # 0 testnet (default), 1 mainnet — fixes reward-account header
  * </pre>
  *
@@ -258,7 +259,7 @@ final class StakingQueryGoldenCrossCheckIT {
     return ls;
   }
 
-  // ---- manifest parsing (mirrors StakingQueryCaptureMain) -------------------------------------
+  // ---- capture-manifest parsing ----------------------------------------------------------------
 
   private static List<StakingLsqQueries.Credential> parseCreds(String spec) {
     List<StakingLsqQueries.Credential> creds = new ArrayList<>();
