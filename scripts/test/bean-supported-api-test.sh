@@ -1030,6 +1030,22 @@ R10_REFRESH="$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
+for immutable_r10_row in \
+  CLOSURE-CURRENT \
+  CONFIG-RELAY.RUNTIME-TEST-FAMILY \
+  CONFIG-TX.FUZZER-TEST-FAMILY; do
+  expected_r10_row=$(
+    git -C "$TMP/r10-repository" show \
+      "$R10_BASE:config/architecture/bean-supported-api.tsv" \
+      | awk -F '\t' -v id="$immutable_r10_row" '$1 == id'
+  )
+  actual_r10_row=$(
+    awk -F '\t' -v id="$immutable_r10_row" '$1 == id' \
+      "$TMP/refresh-1.tsv"
+  )
+  [[ -n "$expected_r10_row" && "$actual_r10_row" == "$expected_r10_row" ]] \
+    || fail "refresh changed immutable R10 row: $immutable_r10_row"
+done
 if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R10-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
   fail "refresh emitted a non-R10 type ID"
