@@ -2111,7 +2111,9 @@ classify	generated/shared-contract	literal	LICENSE	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	NOTICE	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	config/license-header.txt	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/decisions/0040-three-owner-repository-boundary.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/decisions/0041-local-three-repository-cut-contracts.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/handoff/2026-07-23-repository-boundary-coordination.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/handoff/2026-07-26-three-owner-full-local-split.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md	-	split-coordinator	-	-	-
@@ -2122,6 +2124,7 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r1-supp
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-authoritative-project-inventory.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
@@ -2131,6 +2134,7 @@ classify	generated/shared-contract	literal	scripts/check-commit-trailers.sh	-	sp
 classify	generated/shared-contract	literal	scripts/check-dependency-direction.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-kalxas-extraction-manifest.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-three-owner-extraction-manifests.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/generate-project-inventory.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/hooks/commit-msg	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/hooks/pre-commit	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/hooks/pre-push	-	split-coordinator	-	-	-
@@ -2153,6 +2157,7 @@ classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-dire
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/settings.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/kalxas-extraction-manifest-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/lode-index-check-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/project-inventory-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/three-owner-extraction-manifests-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	tree	config/architecture	-	split-coordinator	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/BlockDecodeBench.java	-	zw3rk	-	-	-

@@ -145,3 +145,4 @@ title: "reports/ index"
 - [Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas](2026-07-23-three-owner-repository-boundary.md)
 - [Three-owner repository split — scoped boundary and execution dossier](2026-07-23-three-owner-split-scope-and-execution.md)
 - [Repository boundary checkpoint after the consumer and R3 train](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
+- [Authoritative project, module, and application inventory](2026-07-26-authoritative-project-inventory.md)

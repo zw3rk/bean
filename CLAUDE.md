@@ -439,12 +439,12 @@ Mirror these byte-for-byte; confirm against the cited files when implementing.
 
 ## Module architecture (Gradle, Kotlin DSL)
 
-Dependencies flow downward only; keep files <~1000 lines. **Current** modules
-(matches `settings.gradle.kts`):
-
-`cbor` · `crypto` · `crypto-ffi-sodium` · `network-mux` · `network-protocols` ·
-`storage` · `ledger-conway` · `consensus` · `plutus-uplc` · `node-app` ·
-`bean-wallet` · `bean-index` · `testkit` · `benchmark`.
+Dependencies flow downward only; keep files <~1000 lines. The authoritative
+current project, module, and application inventory is generated from the same
+Gradle graph checked by the dependency-direction gate; see the
+[authoritative project inventory](lode/reports/2026-07-26-authoritative-project-inventory.md).
+Never hand-maintain a second module list: run
+`scripts/generate-project-inventory.sh --check` to verify it.
 (See `lode/research/` for responsibilities. `bean-index` is the optional history/
 analytics indexer — [ADR-0011](lode/decisions/0011-bean-index-component.md).)
 

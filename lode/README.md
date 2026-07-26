@@ -405,6 +405,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-23-three-owner-repository-boundary.md](reports/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — zw3rk, Bitgongjakso, and Kalxas
 - [reports/2026-07-23-three-owner-split-scope-and-execution.md](reports/2026-07-23-three-owner-split-scope-and-execution.md) — Three-owner repository split — scoped boundary and execution dossier
 - [reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md](reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md) — Repository boundary checkpoint after the consumer and R3 train
+- [reports/2026-07-26-authoritative-project-inventory.md](reports/2026-07-26-authoritative-project-inventory.md) — Authoritative project, module, and application inventory
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
