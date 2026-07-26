@@ -92,6 +92,7 @@ lode/handoff/2026-07-26-cut04-local-artifact-production.md	shared	split-coordina
 lode/handoff/2026-07-26-cut04-node-distribution.md	shared	split-coordinator	provisional-cross-repository-node-distribution-contract
 lode/handoff/2026-07-26-pkg-08b-dex-pending.md	move	kalxas	path-subject-kalxas
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
+lode/handoff/2026-07-27-transactional-local-split-runner.md	shared	split-coordinator	cross-repository-transactional-local-split-runner-contract
 lode/handoff/index.md	replace	split-coordinator	repository-local-generated-index
 lode/index.md	replace	split-coordinator	repository-local-generated-index
 lode/plan/157-ledger-checkpoint-resume.md	move	zw3rk	default-node-or-split-provenance
@@ -401,6 +402,9 @@ lode/reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md	move	kalxas	path-subjec
 lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinator	cross-repository-sentry-domain-boundary-contract
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	split-coordinator	cross-repository-placeholder-retirement-contract
+lode/reports/2026-07-27-cut05b-owner-root-overlays.md	shared	split-coordinator	cross-repository-owner-root-overlay-contract
+lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	shared	split-coordinator	cross-repository-boundary-contract-catalog
+lode/reports/2026-07-27-transactional-local-split-runner.md	shared	split-coordinator	cross-repository-transactional-local-split-runner-contract
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	move	kalxas	path-subject-kalxas
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	move	kalxas	path-subject-kalxas
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/disk-footprint.tsv	move	kalxas	path-subject-kalxas
