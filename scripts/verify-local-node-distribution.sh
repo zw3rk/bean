@@ -51,6 +51,12 @@ remove_tree() {
 
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
+HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "verifier source checkout has no exact HEAD commit"
+[[ "$SOURCE_SHA" == "$HEAD" ]] \
+  || fail "source SHA does not equal verifier checkout HEAD"
+[[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] \
+  || fail "verifier source checkout must be clean"
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
   || fail "repository must be an existing directory"
 REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
