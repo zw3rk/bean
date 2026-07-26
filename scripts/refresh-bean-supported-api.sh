@@ -40,10 +40,13 @@ FIXTURE_SECOND_CONTINUE=
 FIXTURE_INPUT_READY=
 FIXTURE_INPUT_CONTINUE=
 FIXTURE_HIDDEN_COPY_FAILURE=
+FIXTURE_EVIDENCE_READY=
+FIXTURE_EVIDENCE_CONTINUE=
 TMP=
 TMP_IDENTITY=
 cleanup() {
   [[ -n "$TMP" && -n "$TMP_IDENTITY" ]] || return 0
+  cd "$ROOT" 2>/dev/null || return 0
   perl - "$TMP" "$TMP_IDENTITY" <<'PERL' || true
 use strict;
 use warnings;
@@ -188,63 +191,132 @@ die "✗ fixture input barrier timed out\n";
 PERL
 }
 
+EVIDENCE_ABSOLUTE_ROOT=
+EVIDENCE_ROOT_IDENTITY=
+verify_evidence_root_binding() {
+  [[ -n "$EVIDENCE_ABSOLUTE_ROOT" && -n "$EVIDENCE_ROOT_IDENTITY" \
+      && "$(directory_identity .)" == "$EVIDENCE_ROOT_IDENTITY" \
+      && "$(directory_identity "$EVIDENCE_ABSOLUTE_ROOT" 2>/dev/null || true)" == \
+        "$EVIDENCE_ROOT_IDENTITY" ]] || {
+    printf '✗ R12 exact evidence root identity changed\n' >&2
+    exit 1
+  }
+}
+
+verify_exact_evidence_objects() {
+  local expected_commits
+  local actual_commits
+  expected_commits=$(
+    printf '%s\n%s\n' "$BASE" "$R10_BASE" | LC_ALL=C sort -u
+  )
+  actual_commits=$(
+    git cat-file --batch-all-objects \
+      --batch-check='%(objecttype) %(objectname)' \
+      | awk '$1 == "commit" { print $2 }' | LC_ALL=C sort
+  )
+  [[ "$actual_commits" == "$expected_commits" ]] || {
+    printf '✗ R12 evidence commit object set is not exactly BASE and R10\n' >&2
+    exit 1
+  }
+  git fsck --strict --no-reflogs --no-progress "$BASE" "$R10_BASE" \
+    >/dev/null || {
+      printf '✗ R12 evidence object graph failed strict fsck\n' >&2
+      exit 1
+    }
+  [[ "$(git cat-file -t "$BASE^{tree}")" == tree \
+      && "$(git cat-file -t "$R10_BASE^{tree}")" == tree ]] || {
+    printf '✗ R12 evidence clone lacks an exact tree object\n' >&2
+    exit 1
+  }
+}
+
+verify_exact_evidence_prebuild() {
+  verify_evidence_root_binding
+  [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$BASE" ]] || {
+    printf '✗ R12 evidence clone did not resolve exact base %s\n' "$BASE" >&2
+    exit 1
+  }
+  if git symbolic-ref -q HEAD >/dev/null; then
+    printf '✗ R12 evidence checkout is not detached\n' >&2
+    exit 1
+  fi
+  verify_exact_evidence_objects
+  [[ -z "$(git status --porcelain=v1 --untracked-files=all \
+      --ignored=matching)" ]] || {
+    printf '✗ R12 evidence clone has prepopulated ignored or untracked output\n' >&2
+    exit 1
+  }
+}
+
+verify_exact_evidence_postbuild() {
+  local status_line
+  verify_evidence_root_binding
+  [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$BASE" ]] || {
+    printf '✗ R12 exact-base build changed HEAD provenance\n' >&2
+    exit 1
+  }
+  if git symbolic-ref -q HEAD >/dev/null; then
+    printf '✗ R12 exact-base build attached HEAD\n' >&2
+    exit 1
+  fi
+  verify_exact_evidence_objects
+  [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]] || {
+    printf '✗ R12 exact-base build changed tracked or untracked source\n' >&2
+    exit 1
+  }
+  while IFS= read -r status_line; do
+    [[ -n "$status_line" ]] || continue
+    case "$status_line" in
+      "!! .gradle/"|"!! "*/.gradle/|"!! build/"|"!! "*/build/) ;;
+      *)
+        printf '✗ R12 exact-base build produced unexpected path: %s\n' \
+          "$status_line" >&2
+        exit 1
+        ;;
+    esac
+  done < <(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+}
+
 prepare_exact_evidence_root() {
   local evidence_root=$1
   git init -q "$evidence_root"
   git -C "$evidence_root" -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$BASE"
+  git -C "$evidence_root" update-ref refs/bean-evidence/base FETCH_HEAD
   git -C "$evidence_root" -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
-  git -C "$evidence_root" checkout -q --detach "$BASE"
-  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == "$BASE" ]] \
-    || {
-      printf '✗ R12 evidence clone did not resolve exact base %s\n' "$BASE" >&2
-      exit 1
-    }
-  git -C "$evidence_root" cat-file -e "$BASE^{tree}" || {
-    printf '✗ R12 evidence clone lacks the exact base tree\n' >&2
-    exit 1
-  }
-  git -C "$evidence_root" cat-file -e "$R10_BASE^{commit}" || {
-    printf '✗ R12 evidence clone lacks the immutable R10 comparison base\n' >&2
-    exit 1
-  }
-  [[ -z "$(git -C "$evidence_root" status --porcelain --untracked-files=all)" ]] \
-    || {
-      printf '✗ R12 evidence clone is not clean before its build\n' >&2
-      exit 1
-    }
-  (
-    cd "$evidence_root"
-    gradle --no-daemon --max-workers=1 \
-      :bean-commons:classes \
-      :bean-index:classes \
-      :bean-wallet:classes \
-      :dex-pending:classes \
-      :node-app:classes \
-      :node-diagnostics:classes \
-      :node-ops-forge:classes \
-      :node-ops-perf:classes \
-      :node-ops-tools:classes \
-      :relay-app:classes \
-      :relay-runtime:classes \
-      :sentry-agent:classes \
-      :sentry-coordinator:classes \
-      :sentry-domain:classes \
-      :sentry-enricher:classes \
-      :sentry-event:classes \
-      :sentry-forktracker:classes \
-      :sentry-ingest:classes \
-      :sentry-protocol:classes \
-      :sentry-spool:classes \
-      :sentry-validator:classes \
-      :tx-fuzzer:classes
-  )
-  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == "$BASE" \
-      && -z "$(git -C "$evidence_root" diff --name-only HEAD --)" ]] || {
-    printf '✗ R12 exact-base build changed committed source or provenance\n' >&2
-    exit 1
-  }
+  git -C "$evidence_root" update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git -C "$evidence_root" checkout -q --detach refs/bean-evidence/base
+  EVIDENCE_ABSOLUTE_ROOT=$(cd "$evidence_root" && pwd -P)
+  EVIDENCE_ROOT_IDENTITY=$(directory_identity "$EVIDENCE_ABSOLUTE_ROOT")
+  cd "$EVIDENCE_ABSOLUTE_ROOT"
+  verify_evidence_root_binding
+  fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
+  verify_exact_evidence_prebuild
+  gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
+    :bean-commons:classes \
+    :bean-index:classes \
+    :bean-wallet:classes \
+    :dex-pending:classes \
+    :node-app:classes \
+    :node-diagnostics:classes \
+    :node-ops-forge:classes \
+    :node-ops-perf:classes \
+    :node-ops-tools:classes \
+    :relay-app:classes \
+    :relay-runtime:classes \
+    :sentry-agent:classes \
+    :sentry-coordinator:classes \
+    :sentry-domain:classes \
+    :sentry-enricher:classes \
+    :sentry-event:classes \
+    :sentry-forktracker:classes \
+    :sentry-ingest:classes \
+    :sentry-protocol:classes \
+    :sentry-spool:classes \
+    :sentry-validator:classes \
+    :tx-fuzzer:classes
+  verify_exact_evidence_postbuild
 }
 
 prepare_destination() {
@@ -495,6 +567,10 @@ while (($#)); do
     --fixture-hidden-copy-failure)
       shift; FIXTURE_HIDDEN_COPY_FAILURE=${1-}
       ;;
+    --fixture-evidence-barrier)
+      shift; FIXTURE_EVIDENCE_READY=${1-}
+      shift; FIXTURE_EVIDENCE_CONTINUE=${1-}
+      ;;
     -h|--help) usage; exit 0 ;;
     *) printf '✗ unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -560,6 +636,19 @@ if [[ -n "$FIXTURE_PUBLICATION_READY$FIXTURE_PUBLICATION_CONTINUE" \
     || -n "$FIXTURE_HIDDEN_COPY_FAILURE" ]]; then
   [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]] || {
     printf '✗ fixture fault controls require committed synthetic-fixture mode\n' >&2
+    exit 2
+  }
+fi
+if [[ -n "$FIXTURE_EVIDENCE_READY$FIXTURE_EVIDENCE_CONTINUE" ]]; then
+  [[ "$EPOCH" == R12 && -z "$OBSERVATIONS_INPUT$FIXTURE_OBSERVATIONS_INPUT" ]] \
+    || {
+      printf '✗ fixture evidence barrier requires R12 production mode\n' >&2
+      exit 2
+    }
+  evidence_marker=$(git -C "$ROOT" \
+    show "$BASE:.bean-supported-api-synthetic-fixture" 2>/dev/null || true)
+  [[ "$evidence_marker" == "bean-supported-api synthetic fixture v1" ]] || {
+    printf '✗ fixture evidence barrier requires the committed fixture marker\n' >&2
     exit 2
   }
 fi
@@ -642,7 +731,8 @@ EVIDENCE_CHECKER=$CHECKER
 if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
   EVIDENCE_ROOT="$TMP/exact-base"
   prepare_exact_evidence_root "$EVIDENCE_ROOT"
-  EVIDENCE_CHECKER="$EVIDENCE_ROOT/scripts/check-bean-supported-api.sh"
+  EVIDENCE_ROOT=.
+  EVIDENCE_CHECKER=./scripts/check-bean-supported-api.sh
 fi
 NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
   "$EVIDENCE_ROOT/scripts/check-node-diagnostics-supported-api.sh" \
@@ -1475,6 +1565,10 @@ if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
   cp "$current_observations" "$OBSERVATIONS_OUTPUT"
 fi
 
+if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
+  verify_exact_evidence_postbuild
+  cd "$ROOT"
+fi
 if [[ "$EPOCH" == R12 ]]; then
   publish_pair_no_clobber
 fi

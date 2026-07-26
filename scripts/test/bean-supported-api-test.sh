@@ -1358,6 +1358,7 @@ assert_contains "R12 bytecode bypass isolation" "$output" \
   "BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden"
 
 mkdir "$TMP/r12-fake-gradle-bin"
+# shellcheck disable=SC2016
 {
   printf '#!/usr/bin/env bash\n'
   printf 'printf '"'"'%%s\\n'"'"' "$@" >"${BEAN_TEST_GRADLE_ARGS:?}"\n'
@@ -1613,6 +1614,37 @@ assert_contains "R12 exact commit-object set" \
 [[ ! -e "$TMP/r12-object-injection-table.tsv" \
     && ! -e "$TMP/r12-object-injection-observations.tsv" ]] \
   || fail "R12 object injection left a partial pair"
+
+mkdir "$TMP/r12-prepopulated-evidence-temp"
+TMPDIR="$TMP/r12-prepopulated-evidence-temp" \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations "$TMP/r12-prepopulated-evidence-observations.tsv" \
+  --output "$TMP/r12-prepopulated-evidence-table.tsv" \
+  --fixture-evidence-barrier \
+    "$TMP/r12-prepopulated-evidence-ready" \
+    "$TMP/r12-prepopulated-evidence-continue" \
+  >"$TMP/r12-prepopulated-evidence.log" 2>&1 &
+prepopulated_evidence_pid=$!
+wait_for_file "$TMP/r12-prepopulated-evidence-ready" \
+  "$prepopulated_evidence_pid" "R12 prepopulated evidence"
+prepopulated_evidence_root=$(find "$TMP/r12-prepopulated-evidence-temp" \
+  -mindepth 2 -maxdepth 2 -type d -name exact-base -print -quit)
+[[ -n "$prepopulated_evidence_root" ]] \
+  || fail "R12 prepopulated evidence exposed no exact root"
+mkdir -p "$prepopulated_evidence_root/node-app/build/classes/java/main"
+printf 'poison\n' \
+  >"$prepopulated_evidence_root/node-app/build/classes/java/main/Poison.class"
+touch "$TMP/r12-prepopulated-evidence-continue"
+if wait "$prepopulated_evidence_pid"; then
+  fail "R12 refresh accepted prepopulated ignored build output"
+fi
+assert_contains "R12 prepopulated ignored evidence" \
+  "$(<"$TMP/r12-prepopulated-evidence.log")" \
+  "prepopulated ignored or untracked output"
+[[ ! -e "$TMP/r12-prepopulated-evidence-table.tsv" \
+    && ! -e "$TMP/r12-prepopulated-evidence-observations.tsv" ]] \
+  || fail "R12 prepopulated evidence left a partial pair"
 
 cp "$TMP/r12-observations.tsv" "$TMP/r12-racing-observations.tsv"
 "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \

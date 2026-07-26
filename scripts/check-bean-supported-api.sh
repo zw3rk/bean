@@ -5,13 +5,17 @@ set -euo pipefail
 EVIDENCE_TMP=
 EVIDENCE_TMP_IDENTITY=
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
+SOURCE_ROOT=
 cleanup_evidence() {
   [[ -n "$EVIDENCE_TMP" && -n "$EVIDENCE_TMP_IDENTITY" ]] || return 0
-  perl - "$EVIDENCE_TMP" "$EVIDENCE_TMP_IDENTITY" <<'PERL_CLEANUP' || true
+  [[ -n "$SOURCE_ROOT" ]] && cd "$SOURCE_ROOT" 2>/dev/null || return 0
+  perl - "$EVIDENCE_TMP" "$EVIDENCE_TMP_IDENTITY" \
+    "${GENERATED_EVIDENCE_ABSOLUTE_ROOT:-}" \
+    "${GENERATED_EVIDENCE_IDENTITY:-}" <<'PERL_CLEANUP' || true
 use strict;
 use warnings;
 use File::Path qw(remove_tree);
-my ($temporary, $expected) = @ARGV;
+my ($temporary, $expected, $evidence_root, $evidence_expected) = @ARGV;
 sub identity {
   my ($path) = @_;
   my @stat = lstat($path);
@@ -19,12 +23,47 @@ sub identity {
   return "$stat[0]:$stat[1]";
 }
 exit 0 unless (identity($temporary) // "") eq $expected;
+exit 0 if $evidence_root ne ""
+  && (identity($evidence_root) // "") ne $evidence_expected;
 my $error;
 remove_tree($temporary, {safe => 1, error => \$error});
 exit 0 if $error && @{$error};
 PERL_CLEANUP
 }
 trap cleanup_evidence EXIT
+
+directory_identity() {
+  perl -e '
+    my @identity = stat($ARGV[0]);
+    die "cannot stat $ARGV[0]: $!\n" unless @identity;
+    print "$identity[0]:$identity[1]\n";
+  ' "$1"
+}
+
+fixture_wait_barrier() {
+  local ready=$1
+  local continue_path=$2
+  [[ -n "$ready$continue_path" ]] || return 0
+  perl - "$ready" "$continue_path" <<'PERL_BARRIER'
+use strict;
+use warnings;
+use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
+my ($ready, $continue) = @ARGV;
+die "✗ incomplete fixture evidence barrier\n"
+  if $ready eq "" || $continue eq "";
+sysopen my $ready_fh, $ready, O_WRONLY | O_CREAT | O_EXCL, 0600
+  or die "✗ cannot create fixture evidence barrier $ready: $!\n";
+print {$ready_fh} "ready\n"
+  or die "✗ cannot write fixture evidence barrier $ready: $!\n";
+close $ready_fh
+  or die "✗ cannot close fixture evidence barrier $ready: $!\n";
+for (1 .. 12000) {
+  exit 0 if -f $continue;
+  select undef, undef, undef, 0.01;
+}
+die "✗ fixture evidence barrier timed out\n";
+PERL_BARRIER
+}
 
 usage() {
   cat <<'EOF'
@@ -50,6 +89,8 @@ OBSERVATIONS_BASE=
 GENERATED_MANIFEST=
 EPOCH=R10
 ROOT_ARG=
+FIXTURE_EVIDENCE_READY=
+FIXTURE_EVIDENCE_CONTINUE=
 while (($#)); do
   case "$1" in
     --epoch)
@@ -77,6 +118,12 @@ while (($#)); do
         exit 2
       }
       GENERATED_MANIFEST=$1
+      ;;
+    --fixture-evidence-barrier)
+      shift
+      FIXTURE_EVIDENCE_READY=${1-}
+      shift
+      FIXTURE_EVIDENCE_CONTINUE=${1-}
       ;;
     -h|--help) usage; exit 0 ;;
     -*) printf '✗ unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -116,6 +163,7 @@ if [[ -z "$ROOT_ARG" ]]; then
   ROOT_ARG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fi
 ROOT=$(cd "$ROOT_ARG" && pwd -P)
+SOURCE_ROOT=$ROOT
 
 TABLE=${BEAN_SUPPORTED_API_TABLE:-"$ROOT/config/architecture/bean-supported-api.tsv"}
 OBSERVATIONS=${BEAN_SUPPORTED_API_OBSERVATIONS:-}
@@ -139,8 +187,110 @@ if [[ -n "$GENERATED_MANIFEST" ]]; then
     exit 2
   fi
 fi
+if [[ -n "$FIXTURE_EVIDENCE_READY$FIXTURE_EVIDENCE_CONTINUE" ]]; then
+  [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]] || {
+    printf '✗ fixture evidence barrier requires R12 generated validation\n' >&2
+    exit 2
+  }
+  evidence_marker=$(git -C "$ROOT" \
+    show "HEAD:.bean-supported-api-synthetic-fixture" 2>/dev/null || true)
+  [[ "$evidence_marker" == "bean-supported-api synthetic fixture v1" ]] || {
+    printf '✗ fixture evidence barrier requires the committed fixture marker\n' >&2
+    exit 2
+  }
+fi
 GENERATED_EVIDENCE_ROOT=
 GENERATED_EVIDENCE_BASE=
+GENERATED_EVIDENCE_ABSOLUTE_ROOT=
+GENERATED_EVIDENCE_IDENTITY=
+verify_generated_evidence_binding() {
+  [[ -n "$GENERATED_EVIDENCE_ABSOLUTE_ROOT" \
+      && -n "$GENERATED_EVIDENCE_IDENTITY" \
+      && "$(directory_identity .)" == "$GENERATED_EVIDENCE_IDENTITY" \
+      && "$(directory_identity "$GENERATED_EVIDENCE_ABSOLUTE_ROOT" \
+        2>/dev/null || true)" == "$GENERATED_EVIDENCE_IDENTITY" ]] || {
+    printf '✗ R12 exact evidence root identity changed\n' >&2
+    exit 1
+  }
+}
+
+verify_generated_evidence_objects() {
+  local expected_commits
+  local actual_commits
+  expected_commits=$(
+    printf '%s\n%s\n' "$GENERATED_EVIDENCE_BASE" "$R10_BASE" \
+      | LC_ALL=C sort -u
+  )
+  actual_commits=$(
+    git cat-file --batch-all-objects \
+      --batch-check='%(objecttype) %(objectname)' \
+      | awk '$1 == "commit" { print $2 }' | LC_ALL=C sort
+  )
+  [[ "$actual_commits" == "$expected_commits" ]] || {
+    printf '✗ R12 evidence commit object set is not exactly BASE and R10\n' >&2
+    exit 1
+  }
+  git fsck --strict --no-reflogs --no-progress \
+    "$GENERATED_EVIDENCE_BASE" "$R10_BASE" >/dev/null || {
+      printf '✗ R12 generated evidence object graph failed strict fsck\n' >&2
+      exit 1
+    }
+  [[ "$(git cat-file -t "$GENERATED_EVIDENCE_BASE^{tree}")" == tree \
+      && "$(git cat-file -t "$R10_BASE^{tree}")" == tree ]] || {
+    printf '✗ R12 generated evidence lacks an exact tree object\n' >&2
+    exit 1
+  }
+}
+
+verify_generated_evidence_prebuild() {
+  verify_generated_evidence_binding
+  [[ "$(git rev-parse --verify 'HEAD^{commit}')" == \
+      "$GENERATED_EVIDENCE_BASE" ]] || {
+    printf '✗ R12 generated evidence did not resolve exact HEAD\n' >&2
+    exit 1
+  }
+  if git symbolic-ref -q HEAD >/dev/null; then
+    printf '✗ R12 generated evidence checkout is not detached\n' >&2
+    exit 1
+  fi
+  verify_generated_evidence_objects
+  [[ -z "$(git status --porcelain=v1 --untracked-files=all \
+      --ignored=matching)" ]] || {
+    printf '✗ R12 generated evidence has prepopulated ignored or untracked output\n' >&2
+    exit 1
+  }
+}
+
+verify_generated_evidence_postbuild() {
+  local status_line
+  verify_generated_evidence_binding
+  [[ "$(git rev-parse --verify 'HEAD^{commit}')" == \
+      "$GENERATED_EVIDENCE_BASE" ]] || {
+    printf '✗ R12 generated build changed HEAD provenance\n' >&2
+    exit 1
+  }
+  if git symbolic-ref -q HEAD >/dev/null; then
+    printf '✗ R12 generated build attached HEAD\n' >&2
+    exit 1
+  fi
+  verify_generated_evidence_objects
+  [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]] || {
+    printf '✗ R12 generated build changed tracked or untracked source\n' >&2
+    exit 1
+  }
+  while IFS= read -r status_line; do
+    [[ -n "$status_line" ]] || continue
+    case "$status_line" in
+      "!! .gradle/"|"!! "*/.gradle/|"!! build/"|"!! "*/build/) ;;
+      *)
+        printf '✗ R12 generated build produced unexpected path: %s\n' \
+          "$status_line" >&2
+        exit 1
+        ;;
+    esac
+  done < <(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+}
+
 if [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]]; then
   evidence_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
   EVIDENCE_TMP=$(mktemp -d "$evidence_parent/bean-supported-api-check-r12.XXXXXX")
@@ -156,26 +306,21 @@ if [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]]; then
   git init -q "$evidence_root"
   git -C "$evidence_root" -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$evidence_base"
+  git -C "$evidence_root" update-ref refs/bean-evidence/base FETCH_HEAD
   git -C "$evidence_root" -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
-  git -C "$evidence_root" checkout -q --detach "$evidence_base"
-  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == \
-      "$evidence_base" \
-      && -z "$(git -C "$evidence_root" status --porcelain --untracked-files=all)" ]] \
-    || {
-      printf '✗ R12 generated validation could not bind an exact-base clone\n' >&2
-      exit 1
-    }
-  git -C "$evidence_root" cat-file -e "$evidence_base^{tree}" || {
-    printf '✗ R12 generated validation clone lacks the exact base tree\n' >&2
-    exit 1
-  }
-  git -C "$evidence_root" cat-file -e "$R10_BASE^{commit}" || {
-    printf '✗ R12 generated validation clone lacks the immutable R10 comparison base\n' >&2
-    exit 1
-  }
-  GENERATED_EVIDENCE_ROOT=$evidence_root
+  git -C "$evidence_root" update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git -C "$evidence_root" checkout -q --detach refs/bean-evidence/base
   GENERATED_EVIDENCE_BASE=$evidence_base
+  GENERATED_EVIDENCE_ABSOLUTE_ROOT=$(cd "$evidence_root" && pwd -P)
+  GENERATED_EVIDENCE_IDENTITY=$(
+    directory_identity "$GENERATED_EVIDENCE_ABSOLUTE_ROOT"
+  )
+  cd "$GENERATED_EVIDENCE_ABSOLUTE_ROOT"
+  verify_generated_evidence_binding
+  fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
+  verify_generated_evidence_prebuild
+  GENERATED_EVIDENCE_ROOT=.
 fi
 
 run_validation() {
@@ -1543,40 +1688,33 @@ PERL
 
 if [[ -n "$GENERATED_EVIDENCE_ROOT" ]]; then
   run_validation "$GENERATED_EVIDENCE_ROOT" 1
-  (
-    cd "$GENERATED_EVIDENCE_ROOT"
-    gradle --no-daemon --max-workers=1 \
-      :bean-commons:classes \
-      :bean-index:classes \
-      :bean-wallet:classes \
-      :dex-pending:classes \
-      :node-app:classes \
-      :node-diagnostics:classes \
-      :node-ops-forge:classes \
-      :node-ops-perf:classes \
-      :node-ops-tools:classes \
-      :relay-app:classes \
-      :relay-runtime:classes \
-      :sentry-agent:classes \
-      :sentry-coordinator:classes \
-      :sentry-domain:classes \
-      :sentry-enricher:classes \
-      :sentry-event:classes \
-      :sentry-forktracker:classes \
-      :sentry-ingest:classes \
-      :sentry-protocol:classes \
-      :sentry-spool:classes \
-      :sentry-validator:classes \
-      :tx-fuzzer:classes
-  ) >&2
-  [[ "$(git -C "$GENERATED_EVIDENCE_ROOT" \
-      rev-parse --verify 'HEAD^{commit}')" == "$GENERATED_EVIDENCE_BASE" \
-      && -z "$(git -C "$GENERATED_EVIDENCE_ROOT" \
-        diff --name-only HEAD --)" ]] || {
-    printf '✗ R12 generated validation build changed committed provenance\n' >&2
-    exit 1
-  }
+  gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
+    :bean-commons:classes \
+    :bean-index:classes \
+    :bean-wallet:classes \
+    :dex-pending:classes \
+    :node-app:classes \
+    :node-diagnostics:classes \
+    :node-ops-forge:classes \
+    :node-ops-perf:classes \
+    :node-ops-tools:classes \
+    :relay-app:classes \
+    :relay-runtime:classes \
+    :sentry-agent:classes \
+    :sentry-coordinator:classes \
+    :sentry-domain:classes \
+    :sentry-enricher:classes \
+    :sentry-event:classes \
+    :sentry-forktracker:classes \
+    :sentry-ingest:classes \
+    :sentry-protocol:classes \
+    :sentry-spool:classes \
+    :sentry-validator:classes \
+    :tx-fuzzer:classes >&2
+  verify_generated_evidence_postbuild
   run_validation "$GENERATED_EVIDENCE_ROOT" 0
+  verify_generated_evidence_postbuild
+  cd "$SOURCE_ROOT"
 else
   run_validation "$ROOT" 0
 fi
