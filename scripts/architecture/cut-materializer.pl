@@ -23,6 +23,13 @@ usage:
       --overlay REPOSITORY_PATH --output FILE
   cut-materializer.pl materialize --repository DIR --cut-sha SHA --owner OWNER
       --resolution FILE --staging DIR --evidence-staging DIR
+  cut-materializer.pl history-map --repository DIR --cut-sha SHA --owner OWNER
+      (--output FILE | --check REPOSITORY_PATH)
+  cut-materializer.pl filter-spec --repository DIR --cut-sha SHA --map REPOSITORY_PATH
+      --output FILE
+  cut-materializer.pl apply-overlay --repository DIR --cut-sha SHA
+      --resolution FILE --staging DIR
+  cut-materializer.pl git-tree-ledger --repository DIR --commit COMMIT --output FILE
 EOF
   exit 2;
 }
@@ -466,6 +473,240 @@ sub materialize {
   close $tuple or fail("cannot close evidence tuple: $!");
 }
 
+sub current_owner_entries {
+  my ($repository, $sha, $owner) = @_;
+  my (undef, $universal) = committed_manifest(
+    $repository, $sha, "config/architecture/kalxas-extraction.paths");
+  my $tree = git_tree($repository, $sha);
+  my $rows = selected_rows($repository, $sha, $owner, $universal);
+  my %entry;
+  for my $row (@{$rows}) {
+    fail("selected row has no destination at $row->{line}")
+      if $row->{destination} eq "-";
+    validate_destination($row->{destination}, "history-map destination");
+    my @matches = sort grep { row_matches($row, $_) } keys %{$tree};
+    fail("selected history-map row matches no committed path: "
+        . encode_path($row->{source})) unless @matches;
+    for my $source (@matches) {
+      my $destination = row_destination($row, $source);
+      validate_destination($destination, "history-map resolved destination");
+      fail("current source is selected more than once: " . encode_path($source))
+        if exists $entry{$source};
+      $entry{$source} = {
+        destination => $destination,
+        row => $row,
+      };
+    }
+  }
+  return ($rows, \%entry);
+}
+
+sub rename_predecessors {
+  my ($repository, $sha) = @_;
+  my $bytes = run_capture("cannot enumerate historical renames",
+    "git", "-C", $repository, "log", "--format=format:", "--name-status",
+    "-z", "-M", "--diff-filter=R", $sha, "--");
+  my @field = split(/\0/, $bytes, -1);
+  @field = grep { $_ ne "" } @field;
+  my %previous;
+  while (@field) {
+    my $status = shift @field;
+    fail("malformed historical rename status")
+      unless defined($status) && $status =~ /\AR[0-9]{1,3}\z/ && @field >= 2;
+    my $old = shift @field;
+    my $new = shift @field;
+    push @{$previous{$new}}, $old;
+  }
+  return \%previous;
+}
+
+sub history_map_bytes {
+  my ($repository, $sha, $owner) = @_;
+  my ($rows, $current) = current_owner_entries($repository, $sha, $owner);
+  my $previous = rename_predecessors($repository, $sha);
+  my %line;
+  for my $row (@{$rows}) {
+    my $current_line = join("\t",
+      "current",
+      $row->{match},
+      encode_path($row->{source}),
+      encode_path($row->{destination}),
+      encode_path($row->{source}),
+      "manifest");
+    $line{$current_line} = 1;
+  }
+
+  my %historical_destination;
+  for my $source (sort keys %{$current}) {
+    my @queue = @{$previous->{$source} // []};
+    my %seen;
+    while (@queue) {
+      my $historical = shift @queue;
+      next if $seen{$historical}++;
+      my $destination = $current->{$source}->{destination};
+      if (exists $historical_destination{$historical}
+          && $historical_destination{$historical} ne $destination) {
+        fail("historical source maps to multiple destinations: "
+          . encode_path($historical));
+      }
+      $historical_destination{$historical} = $destination;
+      push @queue, @{$previous->{$historical} // []};
+      next if exists $current->{$historical}
+        && $current->{$historical}->{destination} eq $destination;
+      my $history_line = join("\t",
+        "history",
+        "literal",
+        encode_path($historical),
+        encode_path($destination),
+        encode_path($source),
+        "rename-detected");
+      $line{$history_line} = 1;
+    }
+  }
+  return
+    "record\tmatch\tsource\tdestination\tcurrent_source\tprovenance\n"
+    . join("\n", sort { $a cmp $b } keys %line) . "\n";
+}
+
+sub atomic_write {
+  my ($path, $bytes) = @_;
+  fail("output parent does not exist: " . dirname($path)) unless -d dirname($path);
+  my $temporary = "$path.tmp.$$";
+  fail("temporary output already exists: $temporary") if -e $temporary || -l $temporary;
+  sysopen my $fh, $temporary, O_WRONLY | O_CREAT | O_EXCL, 0600
+    or fail("cannot create $temporary: $!");
+  binmode $fh, ":raw";
+  print {$fh} $bytes or fail("cannot write $temporary: $!");
+  close $fh or fail("cannot close $temporary: $!");
+  rename($temporary, $path) or fail("cannot replace $path: $!");
+}
+
+sub repository_relative_path {
+  my ($repository, $path) = @_;
+  my $relative = $path;
+  if (File::Spec->file_name_is_absolute($path)) {
+    my $absolute = abs_path($path);
+    fail("checked path is absent: $path") unless defined $absolute;
+    fail("checked path is outside the source repository")
+      unless index("$absolute/", "$repository/") == 0;
+    $relative = substr($absolute, length($repository) + 1);
+  }
+  validate_destination($relative, "checked repository path");
+  return $relative;
+}
+
+sub parse_history_map {
+  my ($bytes, $description) = @_;
+  fail("$description contains CR or NUL bytes")
+    if index($bytes, "\r") >= 0 || index($bytes, "\0") >= 0;
+  my @line = split(/\n/, $bytes, -1);
+  fail("$description lacks one final newline") unless pop(@line) eq "";
+  my $header = shift @line;
+  fail("$description has malformed header")
+    unless defined($header)
+      && $header eq
+        "record\tmatch\tsource\tdestination\tcurrent_source\tprovenance";
+  my @row;
+  my $previous;
+  for my $line (@line) {
+    fail("$description contains blank row") if $line eq "";
+    fail("$description is not byte-sorted")
+      if defined($previous) && $line lt $previous;
+    $previous = $line;
+    my @field = split(/\t/, $line, -1);
+    fail("$description row expected 6 fields") unless @field == 6;
+    fail("$description has invalid record '$field[0]'")
+      unless $field[0] eq "current" || $field[0] eq "history";
+    fail("$description has invalid match '$field[1]'")
+      unless $field[1] eq "literal" || $field[1] eq "tree";
+    my $source = decode_path($field[2], "$description source");
+    my $destination = decode_path($field[3], "$description destination");
+    my $current = decode_path($field[4], "$description current source");
+    validate_destination($source, "history source");
+    validate_destination($destination, "history destination");
+    validate_destination($current, "history current source");
+    push @row, {
+      record => $field[0],
+      match => $field[1],
+      source => $source,
+      destination => $destination,
+      current_source => $current,
+      provenance => $field[5],
+    };
+  }
+  fail("$description contains no rows") unless @row;
+  return \@row;
+}
+
+sub history_filter_spec {
+  my ($bytes, $description) = @_;
+  my $rows = parse_history_map($bytes, $description);
+  my %directive;
+  for my $row (@{$rows}) {
+    my ($source, $destination) = ($row->{source}, $row->{destination});
+    fail("$description cannot represent newline paths in git-filter-repo")
+      if $source =~ /[\r\n]/ || $destination =~ /[\r\n]/;
+    fail("$description contains ambiguous filter delimiter")
+      if index($source, "==>") >= 0 || index($destination, "==>") >= 0;
+    if ($row->{match} eq "tree") {
+      $source .= "/";
+      $destination .= "/";
+    }
+    $directive{"literal:$source==>$destination"} = 1;
+  }
+  return join("\n", sort keys %directive) . "\n";
+}
+
+sub apply_overlay {
+  my ($repository, $sha, $resolution_path, $staging) = @_;
+  fail("history staging is not a Git worktree") unless -d "$staging/.git";
+  my $rows = parse_resolution($resolution_path);
+  my @overlay = grep { $_->{origin} eq "overlay" } @{$rows};
+  fail("resolution contains no overlay rows") unless @overlay;
+  for my $row (@overlay) {
+    my $path = "$staging/$row->{destination}";
+    fail("overlay would overwrite filtered source: " . encode_path($row->{destination}))
+      if -e $path || -l $path;
+    my $parent = dirname($path);
+    make_path($parent, { mode => 0755 }) unless -d $parent;
+    my $bytes = git_blob($repository, $sha, $row->{source});
+    if ($row->{mode} eq "120000") {
+      safe_symlink($row->{destination}, $bytes);
+      symlink($bytes, $path)
+        or fail("cannot create overlay symlink " . encode_path($row->{destination}) . ": $!");
+    } elsif ($row->{mode} eq "100644" || $row->{mode} eq "100755") {
+      sysopen my $out, $path, O_WRONLY | O_CREAT | O_EXCL,
+        $row->{mode} eq "100755" ? 0755 : 0644
+        or fail("cannot create overlay " . encode_path($row->{destination}) . ": $!");
+      binmode $out, ":raw";
+      print {$out} $bytes
+        or fail("cannot write overlay " . encode_path($row->{destination}) . ": $!");
+      close $out
+        or fail("cannot close overlay " . encode_path($row->{destination}) . ": $!");
+      chmod($row->{mode} eq "100755" ? 0755 : 0644, $path)
+        or fail("cannot chmod overlay " . encode_path($row->{destination}) . ": $!");
+    } else {
+      fail("unsupported overlay mode $row->{mode}");
+    }
+  }
+}
+
+sub git_tree_ledger {
+  my ($repository, $commit) = @_;
+  my $resolved = run_capture("cannot resolve filtered commit",
+    "git", "-C", $repository, "rev-parse", "--verify", "$commit^{commit}");
+  $resolved =~ s/\n\z//;
+  my $tree = git_tree($repository, $resolved);
+  my @line;
+  for my $path (sort keys %{$tree}) {
+    my $bytes = git_blob($repository, $resolved, $path);
+    push @line, join("\t",
+      $tree->{$path}->{mode}, $tree->{$path}->{type}, encode_path($path),
+      sha256_hex($bytes), $tree->{$path}->{object});
+  }
+  return "mode\ttype\tpath\tsha256\tgit_object\n" . join("\n", @line) . "\n";
+}
+
 my $command = shift @ARGV // "";
 usage() if $command eq "";
 my %option = parse_options(@ARGV);
@@ -484,6 +725,46 @@ if ($command eq "resolve") {
   my $repository = canonical_repository($option{repository});
   materialize($repository, $option{"cut-sha"}, $option{owner},
     $option{resolution}, $option{staging}, $option{"evidence-staging"});
+} elsif ($command eq "history-map") {
+  require_options(\%option, qw(repository cut-sha owner));
+  fail("history-map requires exactly one of --output or --check")
+    unless (exists($option{output}) xor exists($option{check}));
+  my $repository = canonical_repository($option{repository});
+  validate_cut_sha($repository, $option{"cut-sha"});
+  my $expected = history_map_bytes(
+    $repository, $option{"cut-sha"}, $option{owner});
+  if (exists $option{output}) {
+    fail("history-map output already exists: $option{output}")
+      if -e $option{output} || -l $option{output};
+    atomic_write($option{output}, $expected);
+  } else {
+    my $relative = repository_relative_path($repository, $option{check});
+    my $actual = git_blob($repository, $option{"cut-sha"}, $relative);
+    fail("history path map is stale at CUT_SHA: " . encode_path($relative))
+      unless $actual eq $expected;
+  }
+} elsif ($command eq "filter-spec") {
+  require_options(\%option, qw(repository cut-sha map output));
+  my $repository = canonical_repository($option{repository});
+  validate_cut_sha($repository, $option{"cut-sha"});
+  my $relative = repository_relative_path($repository, $option{map});
+  my $bytes = git_blob($repository, $option{"cut-sha"}, $relative);
+  fail("filter-spec output already exists: $option{output}")
+    if -e $option{output} || -l $option{output};
+  atomic_write($option{output}, history_filter_spec($bytes, $relative));
+} elsif ($command eq "apply-overlay") {
+  require_options(\%option, qw(repository cut-sha resolution staging));
+  my $repository = canonical_repository($option{repository});
+  validate_cut_sha($repository, $option{"cut-sha"});
+  apply_overlay($repository, $option{"cut-sha"}, $option{resolution},
+    $option{staging});
+} elsif ($command eq "git-tree-ledger") {
+  require_options(\%option, qw(repository commit output));
+  my $repository = canonical_repository($option{repository});
+  fail("tree-ledger output already exists: $option{output}")
+    if -e $option{output} || -l $option{output};
+  atomic_write($option{output},
+    git_tree_ledger($repository, $option{commit}));
 } else {
   usage();
 }

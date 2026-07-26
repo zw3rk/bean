@@ -262,7 +262,17 @@ classify	generated/shared-contract	literal	node-app/src/test/resources/contracts
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/linear.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/architecture/classify-lode-ownership.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/cut-materializer.pl	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/filter-bitgongjakso-history.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/filter-kalxas-history.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/filter-three-owner-history.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/generate-cut-history-map.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/materialize-bitgongjakso-rehearsal.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/materialize-zw3rk-rehearsal.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/materialize-kalxas-rehearsal.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/materialize-three-owner-rehearsal.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/architecture/resolve-lode-ownership.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/resolve-three-owner-cut.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-bean-supported-api.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-commit-trailers.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-dependency-direction.sh	-	split-coordinator	-	-	-
@@ -284,6 +294,9 @@ classify	generated/shared-contract	literal	scripts/sync-master.sh	-	split-coordi
 classify	generated/shared-contract	literal	scripts/test/bean-supported-api-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/check-dependency-direction-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/classify-lode-ownership-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/cut-history-filter-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/cut-materializer-fixture.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/cut-materializer-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	-	split-coordinator	-	-	-

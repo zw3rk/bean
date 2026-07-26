@@ -7,7 +7,7 @@ cut_fixture_commit() {
   git -C "$repository" add -A
   GIT_AUTHOR_DATE=2026-01-01T00:00:00Z \
     GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
-    git -C "$repository" commit -qm "$message"
+    git -C "$repository" -c commit.gpgsign=false commit -qm "$message"
 }
 
 cut_fixture_write_manifests() {
@@ -76,7 +76,7 @@ CHECKER
   chmod +x "$destination/scripts/check-three-owner-extraction-manifests.sh"
   cut_fixture_write_manifests "$destination"
   cut_fixture_commit "$destination" "fixture: add historical source"
-  git -C "$destination" tag -a -m "fixture old tag" fixture-old
+  git -C "$destination" -c tag.gpgsign=false tag -a -m "fixture old tag" fixture-old
 
   mkdir -p "$destination/owned/bin" "$destination/bitgong" "$destination/zw3rk"
   git -C "$destination" mv old/name.txt owned/current.txt
@@ -93,7 +93,7 @@ CHECKER
   printf 'zw3rk root\n' \
     >"$destination/config/architecture/zw3rk-root-template/README.md"
   cut_fixture_commit "$destination" "fixture: rename source and add owner trees"
-  git -C "$destination" tag -a -m "fixture current tag" fixture-current
+  git -C "$destination" -c tag.gpgsign=false tag -a -m "fixture current tag" fixture-current
 }
 
 cut_fixture_make_conditional_commit() {
@@ -101,4 +101,3 @@ cut_fixture_make_conditional_commit() {
   cut_fixture_write_manifests "$repository" 1
   cut_fixture_commit "$repository" "fixture: add unresolved conditional"
 }
-

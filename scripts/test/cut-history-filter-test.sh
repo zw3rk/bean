@@ -10,7 +10,11 @@ FILTER="$ROOT/scripts/architecture/filter-three-owner-history.sh"
 KALXAS_FILTER="$ROOT/scripts/architecture/filter-kalxas-history.sh"
 BITGONG_FILTER="$ROOT/scripts/architecture/filter-bitgongjakso-history.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-cut-history-test.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+if [[ "${KEEP_CUT_TEST_TMP:-0}" == 1 ]]; then
+  trap 'printf "kept fixture: %s\\n" "$TMP" >&2' EXIT
+else
+  trap 'rm -rf "$TMP"' EXIT
+fi
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -75,8 +79,12 @@ cmp "$TMP/history-a.evidence/commit-map" "$TMP/history-b.evidence/commit-map" \
   || fail "filter-repo commit maps differ"
 cmp "$TMP/history-a.evidence/ref-map" "$TMP/history-b.evidence/ref-map" \
   || fail "filter-repo ref maps differ"
-cmp "$TMP/history-a.evidence/tuple.properties" "$TMP/history-b.evidence/tuple.properties" \
-  || fail "filtered history tuples differ"
+if ! cmp "$TMP/history-a.evidence/tuple.properties" \
+  "$TMP/history-b.evidence/tuple.properties"; then
+  diff -u "$TMP/history-a.evidence/tuple.properties" \
+    "$TMP/history-b.evidence/tuple.properties" >&2 || true
+  fail "filtered history tuples differ"
+fi
 
 [[ $(<"$TMP/history-a/README.md") == "kalxas root" ]] \
   || fail "history filter did not add the root overlay"
@@ -91,6 +99,10 @@ cmp "$TMP/history-a.evidence/tuple.properties" "$TMP/history-b.evidence/tuple.pr
   || fail "historical author metadata changed"
 git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
   || fail "reachable historical tag was not retained"
+[[ -z $(git -C "$TMP/history-a" remote) ]] \
+  || fail "filtered rehearsal retained a source remote"
+[[ $(git -C "$TMP/history-a" branch --show-current) == master ]] \
+  || fail "filtered rehearsal did not normalize the local branch to master"
 
 expect_failure "existing history output" "output already exists" \
   "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$cut_sha" \
