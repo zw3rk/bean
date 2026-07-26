@@ -135,6 +135,8 @@ D02B_V1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07R4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md\t-\tsplit-coordinator\t-\t-\t-'
 R4_REFRESH_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/refresh-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 PRIOR_MANIFEST_ADDITIONS=(
   "$PKG07BR3_MANIFEST_ROW"
   "$CHECKPOINT_MANIFEST_ROW"
@@ -144,11 +146,13 @@ PRIOR_MANIFEST_ADDITIONS=(
   "$INVENTORY_GENERATOR_MANIFEST_ROW"
   "$INVENTORY_TEST_MANIFEST_ROW"
   "$D02B_V1_MANIFEST_ROW"
-)
-APPROVED_MANIFEST_ADDITIONS=(
   "$PKG07BR4_MANIFEST_ROW"
   "$PKG07R4_MANIFEST_ROW"
   "$R4_REFRESH_MANIFEST_ROW"
+)
+APPROVED_MANIFEST_ADDITIONS=(
+  "$PKG07BR5_MANIFEST_ROW"
+  "$PKG07R5_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -194,7 +198,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact three approved R4 rows"
+    "delta is not the exact two approved R5 rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -664,32 +668,50 @@ assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R4_BASE=1df6d5fb0fe0da7cabc1ea87496d75a2dece153a
+R5_BASE=ee8ae316b44307e29931a23ec492e372970efc9a
+assert_contains "checker exact R5 pin" "$(<"$CHECKER")" "$R5_BASE"
+if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
+  fail "retired from-genesis-indexer policy exception remains"
+fi
 git -C "$ROOT" show \
-  "$R4_BASE:config/architecture/bean-supported-api.tsv" \
+  "$R5_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R4_BASE"
+    "$R5_BASE"
   printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R4_BASE"
+    "$R5_BASE"
   printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-    "$R4_BASE"
+    "$R5_BASE"
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R4_BASE" \
+"$REFRESH" --base "$R5_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R4_BASE" \
+"$REFRESH" --base "$R5_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
+if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R5-/ { found=1 } END { exit !found }' \
+  "$TMP/refresh-1.tsv"; then
+  fail "refresh emitted a non-R5 type ID"
+fi
+if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R4-/ { found=1 } END { exit !found }' \
+  "$TMP/refresh-1.tsv"; then
+  fail "refresh retained an R4 generated-closure ID"
+fi
+if rg -q 'r4-committed-application-plugin-inventory|from-genesis-indexer' \
+  "$TMP/refresh-1.tsv"; then
+  fail "refresh retained retired R4/from-genesis evidence"
+fi
+rg -q 'r5-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
+  || fail "refresh lacks R5 application-inventory evidence"
 if rg -q 'retired-project' "$TMP/refresh-1.tsv"; then
   fail "refresh retained stale removed-project metadata"
 fi
