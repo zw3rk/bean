@@ -4,10 +4,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: check-bean-supported-api.sh [--require-remediated] [--emit-observations]
+usage: check-bean-supported-api.sh [--epoch R10|R12] [--require-remediated]
+                                   [--emit-observations]
                                    [--observations-base COMMIT] [REPOSITORY]
 
 The default mode validates the exact proposal census and permits explicitly recorded remediation.
+The default epoch is the immutable R10 census. R12 must be selected explicitly.
 --require-remediated rejects every adapter/prohibited/overapproximation row, but still grants no
 D-02B, publication, source-cut, remote, or deployment authority.
 --observations-base is a refresh-only input for --emit-observations. It extracts observations from
@@ -18,9 +20,18 @@ EOF
 REQUIRE_REMEDIATED=0
 EMIT_OBSERVATIONS=0
 OBSERVATIONS_BASE=
+EPOCH=R10
 ROOT_ARG=
 while (($#)); do
   case "$1" in
+    --epoch)
+      shift
+      (($#)) || {
+        printf '✗ --epoch requires R10 or R12\n' >&2
+        exit 2
+      }
+      EPOCH=$1
+      ;;
     --require-remediated) REQUIRE_REMEDIATED=1 ;;
     --emit-observations) EMIT_OBSERVATIONS=1 ;;
     --observations-base)
@@ -43,6 +54,14 @@ while (($#)); do
   esac
   shift
 done
+
+case "$EPOCH" in
+  R10|R12) ;;
+  *)
+    printf '✗ --epoch must be R10 or R12\n' >&2
+    exit 2
+    ;;
+esac
 
 if [[ -n "$OBSERVATIONS_BASE" && "$EMIT_OBSERVATIONS" -ne 1 ]]; then
   printf '✗ --observations-base requires --emit-observations\n' >&2
@@ -68,7 +87,7 @@ NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
-  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" <<'PERL'
+  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$EPOCH" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -79,7 +98,8 @@ $| = 1;
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $node_diagnostics_supported_symbols) = @ARGV;
+    $node_diagnostics_supported_symbols, $epoch) = @ARGV;
+my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -119,10 +139,16 @@ sub git_bytes {
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my $universal_manifest_delta_base = $r10_base;
-my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md",
-  "lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md",
-);
+my @allowed_universal_addition_paths =
+  $epoch eq "R10"
+  ? (
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md",
+    "lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md",
+  )
+  : (
+    "lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md",
+    "lode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md",
+  );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
     $_, "-", "split-coordinator", "-", "-", "-")
@@ -197,13 +223,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R10 report rows")
+  fail("$universal_manifest delta is not the exact approved $epoch report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R10 report rows")
+  fail("$universal_manifest delta is not the exact approved $epoch report rows")
     unless $current_bytes eq $expected;
 }
 
@@ -570,8 +596,19 @@ for my $row (@rows) {
     unless $row->{base} eq $base;
 }
 if ($observations_base eq "" && $fixture_base eq "") {
+  for my $row (grep { $_->{kind} eq "type" } @rows) {
+    fail("$table_path:$row->{line}: type ID is not scoped to $epoch")
+      unless $row->{id} =~ /\AAPI-\Q$epoch\E-[0-9]{4}\z/;
+  }
+  for my $row (grep {
+      $_->{kind} eq "closure"
+        && $_->{id} =~ /\ACLOSURE-R[0-9]+-NODE-/
+    } @rows) {
+    fail("$table_path:$row->{line}: generated closure ID is not scoped to $epoch")
+      unless $row->{id} =~ /\ACLOSURE-\Q$epoch\E-NODE-[0-9]{3}\z/;
+  }
   my @service = grep { $_->{kind} eq "service" } @rows;
-  fail("R10 service closure must contain exactly the versioned tip provider row")
+  fail("$epoch service closure must contain exactly the versioned tip provider row")
     unless @service == 1
       && $service[0]->{id} eq "SERVICE-TIP.EVENT.V1"
       && $service[0]->{consumer_owner} eq "zw3rk+bitgongjakso"
@@ -703,8 +740,15 @@ sub signature_dependency_allowed_by_api_edge {
 }
 
 if ($observations_base ne "") {
-  fail("observation extraction is not pinned to exact R10 base $r10_base")
-    unless $observations_base eq $r10_base;
+  if ($epoch eq "R10") {
+    fail("observation extraction is not pinned to exact R10 base $r10_base")
+      unless $observations_base eq $r10_base;
+  } else {
+    my $head = git_bytes("rev-parse", "--verify", "HEAD^{commit}");
+    $head =~ s/\n\z//;
+    fail("R12 observation base must equal HEAD $head")
+      unless $observations_base eq $head;
+  }
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
@@ -724,8 +768,13 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
-  fail("supported-API table is not pinned to exact R10 base $r10_base")
-    unless $base eq $r10_base;
+  if ($epoch eq "R10") {
+    fail("supported-API table is not pinned to exact R10 base $r10_base")
+      unless $base eq $r10_base;
+  } else {
+    fail("R12 supported-API table base must be a full lowercase commit SHA")
+      unless $base =~ /\A[0-9a-f]{40}\z/;
+  }
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -758,8 +807,7 @@ if ($observations_base ne "") {
     "scripts/test/bean-supported-api-test.sh",
     "scripts/test/node-diagnostics-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md",
-    "lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md",
+    @allowed_universal_addition_paths,
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -768,8 +816,10 @@ if ($observations_base ne "") {
     next unless census_relevant_path($path);
     fail("census-relevant drift from pinned base: $path");
   }
+  my $manifest_delta_base =
+    $epoch eq "R10" ? $universal_manifest_delta_base : $base;
   validate_universal_manifest_delta(
-    git_bytes("show", "$universal_manifest_delta_base:$universal_manifest"),
+    git_bytes("show", "$manifest_delta_base:$universal_manifest"),
     slurp("$root/$universal_manifest"));
 
   my @closure = grep { $_->{id} eq "CLOSURE-CURRENT" } @rows;
@@ -802,9 +852,15 @@ if ($observations_base ne "") {
     <$dep>;
   };
   close $dep or fail("declared dependency checker failed");
-  fail("declared dependency baseline drift")
-    unless $dep_output =~
-      m{37 projects; 105 direct main edges; 19 declared test/integration edges};
+  if ($epoch eq "R10") {
+    fail("declared dependency baseline drift")
+      unless $dep_output =~
+        m{37 projects; 105 direct main edges; 19 declared test/integration edges};
+  } else {
+    fail("R12 declared dependency graph is not a complete zero-exception graph")
+      unless $dep_output =~
+        m{\d+ projects; \d+ direct main edges; \d+ declared test/integration edges; 0 live declared exceptions};
+  }
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -888,7 +944,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r10-committed-application-plugin-inventory";
+          eq "$epoch_lower-committed-application-plugin-inventory";
   }
 }
 

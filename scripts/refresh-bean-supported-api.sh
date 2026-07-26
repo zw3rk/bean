@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: refresh-bean-supported-api.sh --base COMMIT --output TABLE
+usage: refresh-bean-supported-api.sh [--epoch R10|R12] --base COMMIT --output TABLE
                                       [--previous TABLE] [--observations FILE]
                                       [--observations-input FILE]
 
@@ -12,7 +12,7 @@ Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses unpinned main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
   * carries classifications through exact and Git rename-mapped prior keys;
-  * applies the explicit R10 policy only to new/unmapped observations; and
+  * applies the explicit epoch policy only to new/unmapped observations; and
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
@@ -22,6 +22,7 @@ EOF
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
+EPOCH=R10
 PREVIOUS=
 BASE=
 OUTPUT=
@@ -29,6 +30,7 @@ OBSERVATIONS_OUTPUT=
 OBSERVATIONS_INPUT=
 while (($#)); do
   case "$1" in
+    --epoch) shift; EPOCH=${1-} ;;
     --base) shift; BASE=${1-} ;;
     --output) shift; OUTPUT=${1-} ;;
     --previous) shift; PREVIOUS=${1-} ;;
@@ -40,18 +42,58 @@ while (($#)); do
   shift
 done
 
+case "$EPOCH" in
+  R10|R12) ;;
+  *)
+    printf '✗ --epoch must be R10 or R12\n' >&2
+    exit 2
+    ;;
+esac
+
 [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || {
   printf '✗ --base must be a full lowercase commit SHA\n' >&2
   exit 2
 }
-[[ "$BASE" == "$R10_BASE" ]] || {
-  printf '✗ --base must be the exact R10 structural base: %s\n' "$R10_BASE" >&2
-  exit 2
-}
+if [[ "$EPOCH" == R10 ]]; then
+  [[ "$BASE" == "$R10_BASE" ]] || {
+    printf '✗ --base must be the exact R10 structural base: %s\n' "$R10_BASE" >&2
+    exit 2
+  }
+else
+  head=$(git -C "$ROOT" rev-parse --verify HEAD^{commit})
+  [[ "$BASE" == "$head" ]] || {
+    printf '✗ R12 --base must equal clean HEAD: %s\n' "$head" >&2
+    exit 2
+  }
+  [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=all)" ]] || {
+    printf '✗ R12 refresh requires a clean worktree at base %s\n' "$BASE" >&2
+    exit 1
+  }
+fi
 [[ -n "$OUTPUT" ]] || {
   printf '✗ --output is required\n' >&2
   exit 2
 }
+if [[ "$EPOCH" == R12 ]]; then
+  output_parent=$(cd "$(dirname "$OUTPUT")" && pwd -P)
+  output_absolute="$output_parent/$(basename "$OUTPUT")"
+  case "$output_absolute" in
+    "$ROOT"/*)
+      printf '✗ R12 --output must be outside the clean source worktree\n' >&2
+      exit 2
+      ;;
+  esac
+  if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
+    observations_parent=$(cd "$(dirname "$OBSERVATIONS_OUTPUT")" && pwd -P)
+    observations_absolute="$observations_parent/$(basename "$OBSERVATIONS_OUTPUT")"
+    case "$observations_absolute" in
+      "$ROOT"/*)
+        printf '✗ R12 --observations must be outside the clean source worktree\n' >&2
+        exit 2
+        ;;
+    esac
+  fi
+fi
 if [[ -z "$OBSERVATIONS_INPUT" ]]; then
   command -v jdeps >/dev/null || {
     printf '✗ jdeps is required; run via nix develop\n' >&2
@@ -76,7 +118,7 @@ if [[ -n "$changed" ]]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r10.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-${EPOCH,,}.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
@@ -90,17 +132,17 @@ if [[ -n "$OBSERVATIONS_INPUT" ]]; then
   cp "$OBSERVATIONS_INPUT" "$TMP/observations-2.tsv"
 else
   BEAN_SUPPORTED_API_TABLE="$PREVIOUS" \
-    "$CHECKER" --emit-observations --observations-base "$BASE" \
+    "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
     >"$TMP/observations-1.tsv"
   BEAN_SUPPORTED_API_TABLE="$PREVIOUS" \
-    "$CHECKER" --emit-observations --observations-base "$BASE" \
+    "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
     >"$TMP/observations-2.tsv"
 fi
 cmp -s "$TMP/observations-1.tsv" "$TMP/observations-2.tsv" || {
   printf '✗ observation extraction is not byte-identical\n' >&2
   exit 1
 }
-perl - "$ROOT" "$BASE" "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT" \
+perl - "$ROOT" "$BASE" "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT" "$EPOCH" \
   "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" <<'PERL'
 use strict;
 use warnings;
@@ -109,8 +151,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
 
-my ($root, $base, $previous_path, $observations_path, $output_path,
+my ($root, $base, $previous_path, $observations_path, $output_path, $epoch,
     $node_diagnostics_supported_symbols) = @ARGV;
+my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -465,7 +508,7 @@ for my $key (sort keys %observation) {
   }
   ++$type_index;
   push @type, {
-    id => sprintf("API-R10-%04d", $type_index), kind => "type", base => $base,
+    id => sprintf("API-%s-%04d", $epoch, $type_index), kind => "type", base => $base,
     consumer_owner => $owner, consumer_project => $consumer_project,
     consumer_path => $consumer_path, provider_project => $provider_project,
     provider_symbol => $provider_symbol, provider_source => $provider_source,
@@ -674,7 +717,7 @@ for my $source (sort keys %node_source) {
       if !$public && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
-      id => sprintf("CLOSURE-R10-NODE-%03d", $closure_index),
+      id => sprintf("CLOSURE-%s-NODE-%03d", $epoch, $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
       consumer_project => "node-diffusion", consumer_path => $source,
       provider_project => "node-diffusion", provider_symbol => $symbol,
@@ -739,7 +782,7 @@ push @rows, {
   purpose => "inventory-not-path-sliced-closure", artifact => "-",
   compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r10-committed-application-plugin-inventory",
+  evidence => "$epoch_lower-committed-application-plugin-inventory",
   remediation => $bitgong_distribution_remediation,
   decision => "D-02A", status => "OVERAPPROXIMATION",
 };
@@ -752,7 +795,7 @@ push @rows, {
   classification => "overapproximation", purpose => "destination-closure-not-measured",
   artifact => "-", compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r10-committed-application-plugin-inventory",
+  evidence => "$epoch_lower-committed-application-plugin-inventory",
   remediation => $kalxas_distribution_remediation,
   decision => "D-02A",
   status => "OVERAPPROXIMATION",
@@ -792,7 +835,7 @@ make_path(dirname($output_path));
 open my $out, ">:raw", $output_path or fail("cannot write $output_path: $!");
 print {$out} "$header\n", map { "$_\n" } @lines;
 close $out or fail("cannot close $output_path: $!");
-print "✓ refreshed proposal-only R10 table: types=" . scalar(@type)
+print "✓ refreshed proposal-only $epoch table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL
@@ -802,10 +845,10 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
   fixed_point=0
   for _ in 1 2 3; do
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-      "$CHECKER" --emit-observations --observations-base "$BASE" \
+      "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
       >"$TMP/observations-next-1.tsv"
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-      "$CHECKER" --emit-observations --observations-base "$BASE" \
+      "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
       >"$TMP/observations-next-2.tsv"
     cmp -s "$TMP/observations-next-1.tsv" "$TMP/observations-next-2.tsv" || {
       printf '✗ enriched observation extraction is not byte-identical\n' >&2
@@ -816,7 +859,7 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
       current_observations="$TMP/observations-next-1.tsv"
       break
     fi
-    "$0" --base "$BASE" --previous "$OUTPUT" \
+    "$0" --epoch "$EPOCH" --base "$BASE" --previous "$OUTPUT" \
       --observations-input "$TMP/observations-next-1.tsv" \
       --output "$TMP/table-next.tsv" >/dev/null
     cp "$TMP/table-next.tsv" "$OUTPUT"

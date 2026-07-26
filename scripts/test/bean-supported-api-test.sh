@@ -908,8 +908,8 @@ assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
 assert_contains "checker exact R10 pin" "$(<"$CHECKER")" "$R10_BASE"
-assert_contains "refresh R10 nested-closure IDs" "$(<"$REFRESH")" \
-  'CLOSURE-R10-NODE-%03d'
+assert_contains "refresh epoch-scoped nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-%s-NODE-%03d'
 assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
   '37 projects; 105 direct main edges; 19 declared test/integration edges'
 assert_contains "checker consumes complete node-diagnostics allowlist closure" "$(<"$CHECKER")" \
@@ -930,6 +930,16 @@ fi
 git -C "$ROOT" show \
   "$R10_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
+git clone -q --no-hardlinks "$ROOT" "$TMP/r10-repository"
+git -C "$TMP/r10-repository" checkout -q --detach "$R10_BASE"
+cp "$CHECKER" "$TMP/r10-repository/scripts/check-bean-supported-api.sh"
+cp "$REFRESH" "$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
+cp "$ROOT/scripts/check-node-diagnostics-supported-api.sh" \
+  "$TMP/r10-repository/scripts/check-node-diagnostics-supported-api.sh"
+if [[ -d "$ROOT/node-diffusion/build" ]]; then
+  ln -s "$ROOT/node-diffusion/build" "$TMP/r10-repository/node-diffusion/build"
+fi
+R10_REFRESH="$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
     "$R10_BASE"
@@ -956,11 +966,11 @@ git -C "$ROOT" show \
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/EtaDiagnostics.java\tfixture-approved-node-diagnostics-facade\n'
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/SnapshotBundleLoader.java\tfixture-unapproved-node-diagnostics-internal\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R10_BASE" \
+"$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R10_BASE" \
+"$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
@@ -1124,5 +1134,51 @@ if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/bad-hash.tsv" "$CHECKER" "$ROOT" 2>&1
   fail "stale manifest hash unexpectedly passed"
 fi
 assert_contains "stale manifest hash" "$output" "missing or stale pinned hash kalxas-sha256"
+
+if output=$("$CHECKER" --epoch R11 "$ROOT" 2>&1); then
+  fail "unknown checker epoch unexpectedly passed"
+fi
+assert_contains "unknown checker epoch" "$output" "--epoch must be R10 or R12"
+if output=$("$REFRESH" --epoch R11 --base "$R10_BASE" \
+  --output "$TMP/invalid-epoch.tsv" 2>&1); then
+  fail "unknown refresh epoch unexpectedly passed"
+fi
+assert_contains "unknown refresh epoch" "$output" "--epoch must be R10 or R12"
+
+# Exercise the R12 refresh in an isolated clean committed repository. This fixture deliberately
+# uses only simple direct core observations so it does not depend on copied build output.
+git clone -q --no-hardlinks "$ROOT" "$TMP/r12-repository"
+cp "$CHECKER" "$TMP/r12-repository/scripts/check-bean-supported-api.sh"
+cp "$REFRESH" "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh"
+git -C "$TMP/r12-repository" add \
+  scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
+git -C "$TMP/r12-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: install epoch-aware census tools'
+r12_base=$(git -C "$TMP/r12-repository" rev-parse HEAD)
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
+} >"$TMP/r12-observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-table.tsv" >/dev/null
+awk -F '\t' '
+  NR > 1 && $2 == "type" && $1 !~ /^API-R12-[0-9][0-9][0-9][0-9]$/ {
+    bad=1
+  }
+  END { exit bad }
+' "$TMP/r12-table.tsv" || fail "R12 refresh emitted a non-R12 type ID"
+rg -q 'r12-committed-application-plugin-inventory' "$TMP/r12-table.tsv" \
+  || fail "R12 refresh lacks epoch-scoped application evidence"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$R10_BASE" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-wrong-base.tsv" 2>&1); then
+  fail "R12 refresh accepted a non-HEAD base"
+fi
+assert_contains "R12 exact HEAD base" "$output" "R12 --base must equal clean HEAD"
 
 echo "PASS: bean supported API checker fixtures"
