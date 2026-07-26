@@ -85,6 +85,7 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream conformance-ogmios \
+        cut-materializer-check \
         lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
@@ -151,6 +152,39 @@ test-integration: ## 🌐 Run integration tests against a live $(NETWORK) relay
 
 test-watch: ## 👀 Continuously re-run tests on change (TDD loop)
 	$(GRADLE) -t $(MOD)test
+
+cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split materializers and maps
+	$(NIX) perl -c scripts/architecture/cut-materializer.pl
+	$(NIX) bash -n \
+		scripts/architecture/resolve-three-owner-cut.sh \
+		scripts/architecture/materialize-three-owner-rehearsal.sh \
+		scripts/architecture/materialize-kalxas-rehearsal.sh \
+		scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
+		scripts/architecture/materialize-zw3rk-rehearsal.sh \
+		scripts/architecture/generate-cut-history-map.sh \
+		scripts/architecture/filter-three-owner-history.sh \
+		scripts/architecture/filter-kalxas-history.sh \
+		scripts/architecture/filter-bitgongjakso-history.sh
+	$(NIX) shellcheck \
+		scripts/architecture/resolve-three-owner-cut.sh \
+		scripts/architecture/materialize-three-owner-rehearsal.sh \
+		scripts/architecture/materialize-kalxas-rehearsal.sh \
+		scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
+		scripts/architecture/materialize-zw3rk-rehearsal.sh \
+		scripts/architecture/generate-cut-history-map.sh \
+		scripts/architecture/filter-three-owner-history.sh \
+		scripts/architecture/filter-kalxas-history.sh \
+		scripts/architecture/filter-bitgongjakso-history.sh \
+		scripts/test/cut-materializer-fixture.sh \
+		scripts/test/cut-materializer-test.sh \
+		scripts/test/cut-history-filter-test.sh
+	$(NIX) bash -c 'sha=$$(git rev-parse HEAD); \
+		scripts/architecture/generate-cut-history-map.sh --repository . --cut-sha "$$sha" \
+			--owner kalxas --check config/architecture/kalxas-history-filter.paths; \
+		scripts/architecture/generate-cut-history-map.sh --repository . --cut-sha "$$sha" \
+			--owner bitgongjakso --check config/architecture/bitgongjakso-history-filter.paths'
+	$(NIX) bash scripts/test/cut-materializer-test.sh
+	$(NIX) bash scripts/test/cut-history-filter-test.sh
 
 conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-conformance corpus (SUBSET=builtin/semantics/<b> to scope)
 	$(NIX) ./scripts/fetch-plutus-conformance.sh
