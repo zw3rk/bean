@@ -155,6 +155,12 @@
 
               # VCS + project tooling.
               pkgs.git
+              # CUT-06 history rehearsal and secret scanning. Both versions are pinned by this
+              # flake's nixpkgs lock (git-filter-repo 2.47.0; gitleaks 8.30.1 at the cut-engine
+              # implementation SHA), so history mappings and scan behavior do not float with a
+              # user's registry or host installation.
+              pkgs.git-filter-repo
+              pkgs.gitleaks
               pkgs.gh
               pkgs.gnumake
 
