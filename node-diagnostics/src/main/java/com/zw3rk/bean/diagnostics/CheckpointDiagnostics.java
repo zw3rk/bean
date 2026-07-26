@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -220,6 +221,80 @@ public final class CheckpointDiagnostics {
     }
   }
 
+  /** Read-only progress event emitted while the production real-db soak is running. */
+  public interface RealDbSoakEvent {}
+
+  /** Snapshot frontier facts printed by the legacy operator command. */
+  public record SnapshotLoaded(long baseSlot, long baseEpoch, Path tablesFile)
+      implements RealDbSoakEvent {
+    public SnapshotLoaded {
+      if (baseSlot < 0 || baseEpoch < 0) {
+        throw new IllegalArgumentException("snapshot slot and epoch must be non-negative");
+      }
+      tablesFile = normalizedPath(tablesFile, "tablesFile");
+    }
+  }
+
+  /** Immutable-store frontier facts printed before the legacy fold begins. */
+  public record ImmutableFrontier(
+      long blocks, OptionalLong earliestSlot, long tipSlot, long tipEpoch)
+      implements RealDbSoakEvent {
+    public ImmutableFrontier {
+      if (blocks < 1 || tipSlot < 0 || tipEpoch < 0) {
+        throw new IllegalArgumentException("invalid immutable frontier");
+      }
+      Objects.requireNonNull(earliestSlot, "earliestSlot");
+      if (earliestSlot.isPresent() && earliestSlot.orElseThrow() < 0) {
+        throw new IllegalArgumentException("earliestSlot must be non-negative");
+      }
+    }
+  }
+
+  /** Effective legacy boundary/shadow configuration. */
+  public record SoakConfiguration(long boundaryStride, int maxShadows) implements RealDbSoakEvent {
+    public SoakConfiguration {
+      if (boundaryStride < 1 || maxShadows < 0) {
+        throw new IllegalArgumentException("invalid soak configuration");
+      }
+    }
+  }
+
+  /** Monotonic time spent in the main checkpoint fold, before the settled-writer cross-check. */
+  public record FoldCompleted(long elapsedNanos) implements RealDbSoakEvent {
+    public FoldCompleted {
+      if (elapsedNanos < 0) {
+        throw new IllegalArgumentException("elapsedNanos must be non-negative");
+      }
+    }
+  }
+
+  /** Settled-writer result needed for the legacy detailed operator rendering. */
+  public record SettledWriter(
+      OptionalLong writtenSlot,
+      boolean sigmaMatch,
+      boolean governanceMatch,
+      String sigmaDifference,
+      String governanceDifference)
+      implements RealDbSoakEvent {
+    public SettledWriter {
+      Objects.requireNonNull(writtenSlot, "writtenSlot");
+      Objects.requireNonNull(sigmaDifference, "sigmaDifference");
+      Objects.requireNonNull(governanceDifference, "governanceDifference");
+      if (writtenSlot.isPresent() && writtenSlot.orElseThrow() < 0) {
+        throw new IllegalArgumentException("writtenSlot must be non-negative");
+      }
+      if (writtenSlot.isEmpty() && (!sigmaMatch || !governanceMatch)) {
+        throw new IllegalArgumentException("an unwritten checkpoint cannot have a byte divergence");
+      }
+    }
+  }
+
+  /** JDK-only observer; callbacks are synchronous and receive immutable event values. */
+  @FunctionalInterface
+  public interface RealDbSoakObserver {
+    void onEvent(RealDbSoakEvent event);
+  }
+
   /**
    * Load a usable checkpoint from {@code dbDir}. Missing, corrupt, or structurally invalid data is
    * reported as empty.
@@ -261,9 +336,19 @@ public final class CheckpointDiagnostics {
    * failures return a non-clean result; the method never exits the JVM.
    */
   public static RealDbSoakResult runRealDbSoak(RealDbSoakRequest request, PrintStream progress) {
+    return runRealDbSoak(request, progress, ignored -> {});
+  }
+
+  /**
+   * Run the production checkpoint soak while synchronously observing its legacy progress facts. The
+   * observer cannot mutate the fold and receives no ledger, storage, or network type.
+   */
+  public static RealDbSoakResult runRealDbSoak(
+      RealDbSoakRequest request, PrintStream progress, RealDbSoakObserver observer) {
     Objects.requireNonNull(request, "request");
     Objects.requireNonNull(progress, "progress");
-    return RealDbSoakRunner.run(request, progress);
+    Objects.requireNonNull(observer, "observer");
+    return RealDbSoakRunner.run(request, progress, observer);
   }
 
   private static Optional<Snapshot> toSnapshot(LedgerCheckpoint checkpoint) {

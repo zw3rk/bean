@@ -75,12 +75,26 @@ public final class NodeDiagnosticsConsumer {
         new Phase2Diagnostics.CaptureRequest(
             Path.of("immutable"), List.of(new byte[32]), 0, 10, 1024, 100);
     CheckpointDiagnostics.RealDbSoakResult soakResult =
-        CheckpointDiagnostics.runRealDbSoak(soak, System.out);
-    EtaDiagnostics.RefoldResult refoldResult = EtaDiagnostics.refold(refold);
+        CheckpointDiagnostics.runRealDbSoak(soak, System.out, event -> {});
+    CheckpointDiagnostics.RealDbSoakEvent soakEvent =
+        new CheckpointDiagnostics.ImmutableFrontier(1, OptionalLong.of(0), 0, 0);
+    EtaDiagnostics.RefoldObserver refoldObserver =
+        new EtaDiagnostics.RefoldObserver() {
+          @Override
+          public void onTransition(EtaDiagnostics.Transition observed) {}
+
+          @Override
+          public void onStoreFolded(EtaDiagnostics.RefoldResult stored) {}
+        };
+    EtaDiagnostics.PeerHeaderStream peerHeaders = sink -> sink.accept(contribution);
+    EtaDiagnostics.RefoldResult refoldResult =
+        EtaDiagnostics.refoldStreaming(refold, refoldObserver, peerHeaders);
     Phase2Diagnostics.RcaReport rcaReport = Phase2Diagnostics.analyzeImmutable(rca, System.out);
     Phase2Diagnostics.RcaArtifacts artifacts = rcaReport.artifacts();
     Phase2Diagnostics.CaptureReport captured =
         Phase2Diagnostics.captureTransactions(capture, System.out);
+    Phase2Diagnostics.CaptureReport scanOrdered =
+        Phase2Diagnostics.captureTransactionsInScanOrder(capture, System.out);
     Phase2Diagnostics.TransactionArtifact transactionArtifact =
         new Phase2Diagnostics.TransactionArtifact(
             java.util.HexFormat.of().formatHex(new byte[32]), new byte[] {1});
@@ -109,6 +123,7 @@ public final class NodeDiagnosticsConsumer {
         || arguments.values().isEmpty()
         || soak.volatileDepth() == 0
         || soakResult.detail().isEmpty()
+        || soakEvent == null
         || refold.continuation().isEmpty()
         || refoldResult.storedBlocksFolded() < 0
         || transition.legacyLine().isEmpty()
@@ -119,6 +134,7 @@ public final class NodeDiagnosticsConsumer {
         || artifacts.producers().size() < 0
         || artifacts.analysis().length() < 0
         || captured.captured().size() < 0
+        || scanOrdered.captured().size() < 0
         || transactionArtifact.bytes().length == 0
         || namedArtifact.bytes().length == 0
         || (immutableTip != null && immutableTip.blocksVisited() < 0)

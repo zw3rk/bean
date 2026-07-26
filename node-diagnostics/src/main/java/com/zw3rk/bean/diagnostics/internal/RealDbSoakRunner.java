@@ -21,9 +21,15 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.FoldCompleted;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.ImmutableFrontier;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakObserver;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakRequest;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakResult;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakStatus;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.SettledWriter;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.SnapshotLoaded;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.SoakConfiguration;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine;
@@ -55,6 +61,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /** Internal production wiring behind {@code CheckpointDiagnostics.runRealDbSoak}. */
 public final class RealDbSoakRunner {
@@ -69,7 +76,8 @@ public final class RealDbSoakRunner {
       boolean match, long blocksScanned, long immutableBytesScanned) {}
 
   /** Run without throwing setup/decode failures across the public diagnostics boundary. */
-  public static RealDbSoakResult run(RealDbSoakRequest request, PrintStream progress) {
+  public static RealDbSoakResult run(
+      RealDbSoakRequest request, PrintStream progress, RealDbSoakObserver observer) {
     if (!Files.isDirectory(request.immutableDb(), LinkOption.NOFOLLOW_LINKS)) {
       return failed("missing immutable-db directory: " + request.immutableDb());
     }
@@ -83,7 +91,7 @@ public final class RealDbSoakRunner {
     }
     try {
       requireRealPathSeparation(request);
-      return runChecked(request, progress);
+      return runChecked(request, progress, observer);
     } catch (Exception | LinkageError failure) {
       String detail =
           "real-db soak setup/decode failed: "
@@ -95,7 +103,8 @@ public final class RealDbSoakRunner {
     }
   }
 
-  private static RealDbSoakResult runChecked(RealDbSoakRequest request, PrintStream progress)
+  private static RealDbSoakResult runChecked(
+      RealDbSoakRequest request, PrintStream progress, RealDbSoakObserver observer)
       throws Exception {
     BoundedPathTree.require(
         request.immutableDb(),
@@ -119,6 +128,11 @@ public final class RealDbSoakRunner {
     }
 
     EpochSchedule epochs = EpochSchedule.forNetwork(request.network());
+    observer.onEvent(
+        new SnapshotLoaded(
+            snapshot.basePoint().slot(),
+            epochs.epochOf(snapshot.basePoint().slot()),
+            snapshot.tablesFile()));
     int networkId = request.network().equals("mainnet") ? 1 : 0;
     Files.createDirectories(request.workDirectory());
     if (!Files.isDirectory(request.workDirectory(), LinkOption.NOFOLLOW_LINKS)) {
@@ -127,16 +141,21 @@ public final class RealDbSoakRunner {
     }
     requireRealPathSeparation(request);
     Path runDirectory = Files.createTempDirectory(request.workDirectory(), "real-db-soak-");
-    progress.printf(
-        "checkpoint soak: network=%s immutable=%s snapshot=%s work=%s%n",
-        request.network(), request.immutableDb(), request.snapshot(), runDirectory);
-
     try (ChainDb chainDb =
         new ChainDb(new ImmutableDb(request.immutableDb()), request.volatileDepth())) {
       Optional<StoredBlock> tip = chainDb.settledTip();
       if (tip.isEmpty()) {
         return failed("immutable-db is empty");
       }
+      Optional<StoredBlock> first = chainDb.next(null);
+      observer.onEvent(
+          new ImmutableFrontier(
+              chainDb.size(),
+              first.isPresent()
+                  ? OptionalLong.of(first.orElseThrow().slotNo())
+                  : OptionalLong.empty(),
+              tip.orElseThrow().slotNo(),
+              epochs.epochOf(tip.orElseThrow().slotNo())));
 
       try (SnapshotUtxoStores.Stores stores =
           SnapshotUtxoStores.build(
@@ -206,6 +225,15 @@ public final class RealDbSoakRunner {
                       () -> lifetime));
             };
 
+        LedgerCheckpointSoakEngine.Config config =
+            new LedgerCheckpointSoakEngine.Config(
+                request.boundaryStride(),
+                request.maxShadows(),
+                request.shadowRetireAfter(),
+                request.maxBlocksScanned(),
+                request.maxImmutableBytes());
+        observer.onEvent(new SoakConfiguration(config.boundaryStride(), config.shadowMax()));
+        long foldStarted = System.nanoTime();
         LedgerCheckpointSoakEngine.SoakReport report =
             LedgerCheckpointSoakEngine.run(
                 chainDb,
@@ -216,13 +244,9 @@ public final class RealDbSoakRunner {
                 snapshot.basePoint(),
                 runDirectory,
                 restore,
-                new LedgerCheckpointSoakEngine.Config(
-                    request.boundaryStride(),
-                    request.maxShadows(),
-                    request.shadowRetireAfter(),
-                    request.maxBlocksScanned(),
-                    request.maxImmutableBytes()),
+                config,
                 progress);
+        observer.onEvent(new FoldCompleted(System.nanoTime() - foldStarted));
         SettledWriterResult settledWriter =
             request.checkSettledWriter()
                 ? runSettledWriter(
@@ -236,7 +260,8 @@ public final class RealDbSoakRunner {
                     snapshot.basePoint(),
                     request.maxBlocksScanned() - report.blocksScanned(),
                     request.maxImmutableBytes() - report.immutableBytesScanned(),
-                    progress)
+                    progress,
+                    observer)
                 : new SettledWriterResult(true, 0, 0);
         long blocksScanned = Math.addExact(report.blocksScanned(), settledWriter.blocksScanned());
         long immutableBytesScanned =
@@ -326,7 +351,7 @@ public final class RealDbSoakRunner {
     try {
       delegations = VoteDelegationState.ofDelegations(SnapshotLoader.loadVoteDelegations(snapshot));
     } catch (RuntimeException unavailable) {
-      progress.println("vote delegations unavailable; seeding an empty diagnostic state");
+      progress.println("  vote delegations unavailable (seeding empty): " + unavailable);
       delegations = VoteDelegationState.EMPTY;
     }
     return new GovernanceTracker(decoded.govState(), delegations, epochs::epochOf, () -> lifetime);
@@ -343,7 +368,8 @@ public final class RealDbSoakRunner {
       LedgerPoint basePoint,
       long maxBlocksScanned,
       long maxImmutableBytesScanned,
-      PrintStream progress)
+      PrintStream progress,
+      RealDbSoakObserver observer)
       throws Exception {
     if (settledSigma == null || settledGovernance == null) {
       return new SettledWriterResult(false, 0, 0);
@@ -368,25 +394,29 @@ public final class RealDbSoakRunner {
     SettledLedgerCheckpointer.AdvanceResult advance =
         writer.advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned);
     if (advance.writtenSlot().isEmpty()) {
-      progress.println(
-          "settled writer did not produce a tip checkpoint; no written checkpoint diverged");
+      observer.onEvent(new SettledWriter(OptionalLong.empty(), true, true, "", ""));
       return new SettledWriterResult(
           true, advance.blocksScanned(), advance.immutableBytesScanned());
     }
     LedgerCheckpoint loaded = LedgerCheckpointStore.load(settledDirectory).orElseThrow();
-    boolean sigmaMatch =
-        Arrays.equals(
-            loaded.sigma(), LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot()));
-    boolean governanceMatch =
-        Arrays.equals(
-            loaded.governance(),
-            GovStateCheckpointCodec.encode(
-                freshGovernance.govState(), freshGovernance.delegationState()));
-    progress.printf(
-        "settled writer: slot=%d sigma=%s governance=%s%n",
-        advance.writtenSlot().orElseThrow(),
-        sigmaMatch ? "match" : "diverged",
-        governanceMatch ? "match" : "diverged");
+    byte[] expectedSigma = LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot());
+    byte[] expectedGovernance =
+        GovStateCheckpointCodec.encode(
+            freshGovernance.govState(), freshGovernance.delegationState());
+    boolean sigmaMatch = Arrays.equals(loaded.sigma(), expectedSigma);
+    boolean governanceMatch = Arrays.equals(loaded.governance(), expectedGovernance);
+    observer.onEvent(
+        new SettledWriter(
+            advance.writtenSlot(),
+            sigmaMatch,
+            governanceMatch,
+            sigmaMatch
+                ? ""
+                : LedgerCheckpointSoakEngine.describeDiff(expectedSigma, loaded.sigma()),
+            governanceMatch
+                ? ""
+                : LedgerCheckpointSoakEngine.describeDiff(
+                    expectedGovernance, loaded.governance())));
     return new SettledWriterResult(
         sigmaMatch && governanceMatch, advance.blocksScanned(), advance.immutableBytesScanned());
   }

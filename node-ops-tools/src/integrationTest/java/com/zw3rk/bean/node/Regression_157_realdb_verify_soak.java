@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
  * <em>skipped</em>, so offline CI / {@code make test} never needs a large db. To run it:
  *
  * <pre>
- *   nix develop -c gradle :node-app:integrationTest \
+ *   nix develop -c gradle :node-ops-tools:integrationTest \
  *     --tests "com.zw3rk.bean.node.Regression_157_realdb_verify_soak" \
  *     -Dsoak.immutabledb=/path/to/db/preprod/immutable \
  *     -Dsoak.snapshot=/path/to/mithril/snapshot-dir \
@@ -43,7 +43,8 @@ import org.junit.jupiter.api.Test;
  *
  * A large preprod db can hold millions of live UTxO outputs; bump the test heap with {@code
  * -Dcardano.bean.test.maxHeap=8g} (honoured by the java-conventions test task). The equivalent
- * standalone (non-test) invocation is the {@code :node-app:ledgerCheckpointRealDbSoak} run task.
+ * standalone (non-test) invocation is the {@code :node-ops-tools:ledgerCheckpointRealDbSoak} run
+ * task.
  */
 final class Regression_157_realdb_verify_soak {
 
