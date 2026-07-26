@@ -100,27 +100,20 @@ FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
-HERMETIC_SKIP_BYTECODE=${BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE:-0}
-case "$HERMETIC_SKIP_BYTECODE" in
-  0|1) ;;
-  *)
-    printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE must be 0 or 1\n' >&2
-    exit 2
-    ;;
-esac
+if [[ -n "${BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE+x}" ]]; then
+  printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden\n' >&2
+  exit 2
+fi
 if [[ -n "$GENERATED_MANIFEST" ]]; then
-  [[ -n "$OBSERVATIONS" ]] || {
-    printf '✗ --validate-generated requires BEAN_SUPPORTED_API_OBSERVATIONS\n' >&2
-    exit 2
-  }
   [[ -z "$FIXTURE_BASE$FIXTURE_CHANGED_PATHS$FIXTURE_UNIVERSAL_BASE" \
       && -z "$FIXTURE_UNIVERSAL_CURRENT$FIXTURE_PROJECT_EDGES" ]] || {
     printf '✗ --validate-generated cannot use fixture-mode evidence\n' >&2
     exit 2
   }
-elif [[ "$HERMETIC_SKIP_BYTECODE" -ne 0 ]]; then
-  printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE requires --validate-generated\n' >&2
-  exit 2
+  if [[ "$EPOCH" == R12 && -n "$OBSERVATIONS" ]]; then
+    printf '✗ R12 --validate-generated does not accept caller observations\n' >&2
+    exit 2
+  fi
 fi
 NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
   "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
@@ -130,7 +123,7 @@ exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
   "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$EPOCH" \
-  "$GENERATED_MANIFEST" "$HERMETIC_SKIP_BYTECODE" <<'PERL'
+  "$GENERATED_MANIFEST" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -141,8 +134,7 @@ $| = 1;
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $node_diagnostics_supported_symbols, $epoch, $generated_manifest,
-    $hermetic_skip_bytecode) = @ARGV;
+    $node_diagnostics_supported_symbols, $epoch, $generated_manifest) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -705,7 +697,7 @@ for my $row (grep {
   $proposed_top_class{$top_class} = 1;
   $proposed_top_symbol{$top_class} = $top_symbol;
 }
-if ($fixture_base eq "" && !$hermetic_skip_bytecode) {
+if ($fixture_base eq "") {
   for my $symbol (sort keys %approved_node_diagnostics_symbol) {
     my ($top_symbol) =
       $symbol =~
@@ -1372,7 +1364,7 @@ for my $row (grep { $_->{kind} eq "type" } @rows) {
 
 my ($api_types_checked, $api_edges_checked) = (0, 0);
 my ($source_classes_checked, $source_edges_checked) = (0, 0);
-if ($fixture_base eq "" && !$hermetic_skip_bytecode) {
+if ($fixture_base eq "") {
   my %proposed_symbol = map { $_ => 1 } keys %proposed_exact_class;
   my %symbol_for_class = reverse %proposed_exact_class;
   my %scan_class;

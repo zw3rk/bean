@@ -7,6 +7,7 @@ usage() {
 usage: refresh-bean-supported-api.sh [--epoch R10|R12] --base COMMIT --output TABLE
                                       [--previous TABLE] [--observations FILE]
                                       [--observations-input FILE]
+                                      [--fixture-observations-input FILE]
 
 Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses unpinned main-source drift after it;
@@ -16,6 +17,9 @@ Run inside `nix develop`. The refresh:
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
+R12 production refreshes always extract observations from the exact base. --observations-input
+remains available only for the immutable R10 fixture path. R12 synthetic fixtures must use
+--fixture-observations-input from a repository carrying the committed synthetic-fixture marker.
 EOF
 }
 
@@ -28,31 +32,73 @@ BASE=
 OUTPUT=
 OBSERVATIONS_OUTPUT=
 OBSERVATIONS_INPUT=
+FIXTURE_OBSERVATIONS_INPUT=
+FIXTURE_PUBLICATION_READY=
+FIXTURE_PUBLICATION_CONTINUE=
+FIXTURE_SECOND_READY=
+FIXTURE_SECOND_CONTINUE=
 TMP=
-OUTPUT_PUBLISH_DIR=
-OBSERVATIONS_PUBLISH_DIR=
+TMP_IDENTITY=
 cleanup() {
-  if [[ -n "$TMP" && -d "$TMP" ]]; then
-    rm -rf -- "$TMP"
-  fi
-  if [[ -n "$OUTPUT_PUBLISH_DIR" && -d "$OUTPUT_PUBLISH_DIR" ]]; then
-    rm -rf -- "$OUTPUT_PUBLISH_DIR"
-  fi
-  if [[ -n "$OBSERVATIONS_PUBLISH_DIR" \
-      && -d "$OBSERVATIONS_PUBLISH_DIR" ]]; then
-    rm -rf -- "$OBSERVATIONS_PUBLISH_DIR"
-  fi
+  [[ -n "$TMP" && -n "$TMP_IDENTITY" ]] || return 0
+  perl - "$TMP" "$TMP_IDENTITY" <<'PERL' || true
+use strict;
+use warnings;
+use File::Basename qw(basename dirname);
+
+my ($temporary, $expected) = @ARGV;
+sub identity {
+  my ($path) = @_;
+  my @stat = lstat($path);
+  return unless @stat;
+  return "$stat[0]:$stat[1]";
+}
+
+exit 0 unless (identity($temporary) // "") eq $expected;
+chdir($temporary) or exit 0;
+exit 0 unless (identity(".") // "") eq $expected
+  && (identity($temporary) // "") eq $expected;
+opendir my $directory, "." or exit 0;
+my @entry = grep { $_ ne "." && $_ ne ".." } readdir $directory;
+closedir $directory;
+my %owned = map { $_ => 1 } qw(
+  base-kalxas-extraction.paths
+  generated-kalxas-extraction.paths
+  observations-1.tsv
+  observations-2.tsv
+  observations-current.tsv
+  observations-next-1.tsv
+  observations-next-2.tsv
+  observations-payload
+  output-payload
+  previous.tsv
+  table-next-1.tsv
+  table-next-2.tsv
+  table-next-3.tsv
+);
+for my $entry (@entry) {
+  exit 0 unless $owned{$entry};
+  my @stat = lstat($entry);
+  exit 0 unless @stat && -f _ && !-l _;
+}
+for my $entry (@entry) {
+  unlink($entry) or exit 0;
+}
+my $parent = dirname($temporary);
+my $name = basename($temporary);
+chdir($parent) or exit 0;
+exit 0 unless (identity($name) // "") eq $expected;
+rmdir($name);
+PERL
 }
 trap cleanup EXIT
 
 directory_identity() {
-  local path=$1
-  local identity
-  if identity=$(stat -f '%d:%i' "$path" 2>/dev/null); then
-    printf '%s\n' "$identity"
-  else
-    stat -c '%d:%i' "$path"
-  fi
+  perl -e '
+    my @identity = stat($ARGV[0]);
+    die "cannot stat $ARGV[0]: $!\n" unless @identity;
+    print "$identity[0]:$identity[1]\n";
+  ' "$1"
 }
 
 prepare_destination() {
@@ -62,7 +108,6 @@ prepare_destination() {
   local parent
   local target
   local identity
-  local publish_dir
   [[ ! -e "$requested" && ! -L "$requested" ]] || {
     printf '✗ R12 --%s must name a new non-symlink path\n' "$description" >&2
     exit 2
@@ -80,65 +125,191 @@ prepare_destination() {
       ;;
   esac
   identity=$(directory_identity "$parent")
-  publish_dir=$(mktemp -d "$parent/.bean-supported-api-$description.XXXXXX")
-  chmod 700 "$publish_dir"
   printf -v "${prefix}_PARENT" '%s' "$parent"
+  printf -v "${prefix}_BASENAME" '%s' "$(basename "$requested")"
   printf -v "${prefix}_TARGET" '%s' "$target"
   printf -v "${prefix}_PARENT_IDENTITY" '%s' "$identity"
-  printf -v "${prefix}_PUBLISH_DIR" '%s' "$publish_dir"
-  printf -v "${prefix}_STAGE" '%s' "$publish_dir/payload"
 }
 
-publish_no_clobber() {
-  local description=$1
-  local parent=$2
-  local target=$3
-  local expected_parent_identity=$4
-  local stage=$5
-  local current_parent
-  local stage_identity
-  local target_identity
-  [[ -f "$stage" && ! -L "$stage" ]] || {
-    printf '✗ R12 staged %s is not a regular non-symlink file\n' \
-      "$description" >&2
-    exit 1
+publish_pair_no_clobber() {
+  perl - "$OUTPUT_PARENT" "$OUTPUT_PARENT_IDENTITY" "$OUTPUT_BASENAME" \
+    "$OUTPUT_STAGE" "${OBSERVATIONS_PARENT:-}" \
+    "${OBSERVATIONS_PARENT_IDENTITY:-}" "${OBSERVATIONS_BASENAME:-}" \
+    "${OBSERVATIONS_STAGE:-}" "$FIXTURE_PUBLICATION_READY" \
+    "$FIXTURE_PUBLICATION_CONTINUE" "$FIXTURE_SECOND_READY" \
+    "$FIXTURE_SECOND_CONTINUE" <<'PERL'
+use strict;
+use warnings;
+use bytes;
+use Fcntl qw(O_CREAT O_EXCL O_RDONLY O_WRONLY);
+
+my ($output_parent, $output_parent_identity, $output_name, $output_source,
+    $observations_parent, $observations_parent_identity, $observations_name,
+    $observations_source, $publication_ready, $publication_continue,
+    $second_ready, $second_continue) = @ARGV;
+
+sub fail {
+  die "✗ R12 publication failed: $_[0]\n";
+}
+
+sub identity {
+  my ($value) = @_;
+  my @stat = ref($value) ? stat($value) : lstat($value);
+  return unless @stat;
+  return "$stat[0]:$stat[1]";
+}
+
+sub wait_barrier {
+  my ($ready, $continue) = @_;
+  return if $ready eq "" && $continue eq "";
+  fail("incomplete fixture publication barrier")
+    if $ready eq "" || $continue eq "";
+  sysopen my $ready_fh, $ready, O_WRONLY | O_CREAT | O_EXCL, 0600
+    or fail("cannot create fixture barrier $ready: $!");
+  print {$ready_fh} "ready\n"
+    or fail("cannot write fixture barrier $ready: $!");
+  close $ready_fh or fail("cannot close fixture barrier $ready: $!");
+  for (1 .. 12000) {
+    return if -f $continue;
+    select undef, undef, undef, 0.01;
   }
-  current_parent=$(cd "$(dirname "$target")" && pwd -P) || {
-    printf '✗ R12 --%s parent disappeared before publication\n' \
-      "$description" >&2
-    exit 1
+  fail("fixture publication barrier timed out");
+}
+
+sub parent_still_bound {
+  my ($path, $expected) = @_;
+  return (identity(".") // "") eq $expected
+    && (identity($path) // "") eq $expected;
+}
+
+sub open_source {
+  my ($source) = @_;
+  sysopen my $in, $source, O_RDONLY
+    or fail("cannot open staged source $source: $!");
+  fail("staged source is not a regular non-symlink file: $source")
+    unless -f $in && ! -l $source;
+  return $in;
+}
+
+sub copy_to_hidden {
+  my ($in, $source, $hidden) = @_;
+  sysopen my $out, $hidden, O_WRONLY | O_CREAT | O_EXCL, 0600
+    or fail("cannot create descriptor-bound stage $hidden: $!");
+  my $buffer;
+  while (1) {
+    my $read = sysread($in, $buffer, 131072);
+    fail("cannot read staged source $source: $!") unless defined $read;
+    last if $read == 0;
+    my $offset = 0;
+    while ($offset < $read) {
+      my $written = syswrite($out, $buffer, $read - $offset, $offset);
+      fail("cannot write descriptor-bound stage $hidden: $!")
+        unless defined $written;
+      $offset += $written;
+    }
   }
-  [[ "$current_parent" == "$parent" \
-      && "$(directory_identity "$parent")" == "$expected_parent_identity" ]] || {
-    printf '✗ R12 --%s parent identity changed before publication\n' \
-      "$description" >&2
-    exit 1
+  close $out or fail("cannot close descriptor-bound stage $hidden: $!");
+  return ($hidden, identity($hidden));
+}
+
+sub remove_if_owned {
+  my ($path, $owned_identity) = @_;
+  return unless defined $owned_identity;
+  my $current = identity($path);
+  unlink($path) if defined($current) && $current eq $owned_identity;
+}
+
+fail("output and observations must share one canonical parent")
+  if $observations_parent ne "" && $observations_parent ne $output_parent;
+my ($output_hidden, $output_identity);
+my ($observations_hidden, $observations_identity);
+my ($output_target, $observations_target);
+my ($published_output, $published_observations) = (0, 0);
+my $success = 0;
+my $output_source_handle = open_source($output_source);
+my $observations_source_handle = $observations_parent eq ""
+  ? undef
+  : open_source($observations_source);
+END {
+  if (!$success) {
+    remove_if_owned($observations_target, $observations_identity)
+      if defined($observations_target) && $published_observations;
+    remove_if_owned($output_target, $output_identity)
+      if defined($output_target) && $published_output;
   }
-  [[ ! -e "$target" && ! -L "$target" ]] || {
-    printf '✗ R12 --%s target appeared before publication\n' \
-      "$description" >&2
-    exit 1
+  remove_if_owned($observations_hidden, $observations_identity)
+    if defined $observations_hidden;
+  remove_if_owned($output_hidden, $output_identity)
+    if defined $output_hidden;
+}
+chdir($output_parent)
+  or fail("cannot bind publication parent $output_parent: $!");
+fail("publication parent identity changed: $output_parent")
+  unless (identity(".") // "") eq $output_parent_identity;
+if ($observations_parent ne "") {
+  fail("observation publication parent identity differs")
+    unless $observations_parent_identity eq $output_parent_identity;
+}
+wait_barrier($publication_ready, $publication_continue);
+fail("publication parent identity changed before staging")
+  unless parent_still_bound($output_parent, $output_parent_identity);
+$output_target = $output_name;
+$observations_target =
+  $observations_parent eq "" ? "" : $observations_name;
+fail("output target appeared before publication") if defined identity($output_target);
+fail("observations target appeared before publication")
+  if $observations_target ne "" && defined identity($observations_target);
+
+my $nonce = "$$-" . int(rand(1_000_000_000));
+($output_hidden, $output_identity) =
+  copy_to_hidden(
+    $output_source_handle, $output_source, ".bean-census-output-$nonce");
+if ($observations_parent ne "") {
+  ($observations_hidden, $observations_identity) = copy_to_hidden(
+    $observations_source_handle, $observations_source,
+    ".bean-census-observations-$nonce");
+}
+close $output_source_handle
+  or fail("cannot close staged source $output_source: $!");
+if (defined $observations_source_handle) {
+  close $observations_source_handle
+    or fail("cannot close staged source $observations_source: $!");
+}
+
+my $error;
+eval {
+  fail("output parent identity changed before publication")
+    unless parent_still_bound($output_parent, $output_parent_identity);
+  link($output_hidden, $output_target)
+    or fail("output target could not be published without clobbering: $!");
+  $published_output = 1;
+  wait_barrier($second_ready, $second_continue);
+  if ($observations_parent ne "") {
+    link($observations_hidden, $observations_target)
+      or fail("observations target could not be published without clobbering: $!");
+    $published_observations = 1;
   }
-  if ! perl -e 'link($ARGV[0], $ARGV[1]) or exit 1' "$stage" "$target"; then
-    printf '✗ R12 --%s target could not be published without clobbering\n' \
-      "$description" >&2
-    exit 1
-  fi
-  stage_identity=$(directory_identity "$stage")
-  target_identity=$(directory_identity "$target")
-  current_parent=$(cd "$(dirname "$target")" && pwd -P) || {
-    printf '✗ R12 --%s parent disappeared after publication\n' \
-      "$description" >&2
-    exit 1
-  }
-  [[ "$current_parent" == "$parent" \
-      && "$(directory_identity "$parent")" == "$expected_parent_identity" \
-      && ! -L "$target" && -f "$target" \
-      && "$target_identity" == "$stage_identity" ]] || {
-    printf '✗ R12 --%s publication identity check failed\n' \
-      "$description" >&2
-    exit 1
-  }
+  fail("output publication identity mismatch")
+    unless (identity($output_target) // "") eq $output_identity;
+  fail("observations publication identity mismatch")
+    if $observations_parent ne ""
+      && (identity($observations_target) // "") ne $observations_identity;
+  fail("output parent identity changed after publication")
+    unless parent_still_bound($output_parent, $output_parent_identity);
+  1;
+} or $error = $@ || "unknown publication failure\n";
+
+if (defined $error) {
+  remove_if_owned($observations_target, $observations_identity)
+    if $published_observations;
+  remove_if_owned($output_target, $output_identity) if $published_output;
+}
+remove_if_owned($observations_hidden, $observations_identity)
+  if $observations_parent ne "";
+remove_if_owned($output_hidden, $output_identity);
+die $error if defined $error;
+$success = 1;
+PERL
 }
 
 while (($#)); do
@@ -149,6 +320,15 @@ while (($#)); do
     --previous) shift; PREVIOUS=${1-} ;;
     --observations) shift; OBSERVATIONS_OUTPUT=${1-} ;;
     --observations-input) shift; OBSERVATIONS_INPUT=${1-} ;;
+    --fixture-observations-input) shift; FIXTURE_OBSERVATIONS_INPUT=${1-} ;;
+    --fixture-publication-barrier)
+      shift; FIXTURE_PUBLICATION_READY=${1-}
+      shift; FIXTURE_PUBLICATION_CONTINUE=${1-}
+      ;;
+    --fixture-second-publication-barrier)
+      shift; FIXTURE_SECOND_READY=${1-}
+      shift; FIXTURE_SECOND_CONTINUE=${1-}
+      ;;
     -h|--help) usage; exit 0 ;;
     *) printf '✗ unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -173,7 +353,7 @@ if [[ "$EPOCH" == R10 ]]; then
     exit 2
   }
 else
-  head=$(git -C "$ROOT" rev-parse --verify HEAD^{commit})
+  head=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
   [[ "$BASE" == "$head" ]] || {
     printf '✗ R12 --base must equal clean HEAD: %s\n' "$head" >&2
     exit 2
@@ -183,21 +363,73 @@ else
     exit 1
   }
 fi
+if [[ "$EPOCH" == R12 && -n "$OBSERVATIONS_INPUT" ]]; then
+  printf '✗ R12 --observations-input is fixture-only; use exact-base extraction\n' >&2
+  exit 2
+fi
+if [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]]; then
+  [[ "$EPOCH" == R12 ]] || {
+    printf '✗ --fixture-observations-input is R12-only\n' >&2
+    exit 2
+  }
+  [[ -z "$OBSERVATIONS_INPUT" ]] || {
+    printf '✗ observation input modes cannot be combined\n' >&2
+    exit 2
+  }
+  marker=$(git -C "$ROOT" show "$BASE:.bean-supported-api-synthetic-fixture" \
+    2>/dev/null || true)
+  [[ "$marker" == "bean-supported-api synthetic fixture v1" ]] || {
+    printf '✗ fixture observations require the committed synthetic-fixture marker\n' >&2
+    exit 2
+  }
+  [[ -f "$FIXTURE_OBSERVATIONS_INPUT" \
+      && ! -L "$FIXTURE_OBSERVATIONS_INPUT" ]] || {
+    printf '✗ fixture observations must be a regular non-symlink file\n' >&2
+    exit 2
+  }
+fi
+if [[ -n "$FIXTURE_PUBLICATION_READY$FIXTURE_PUBLICATION_CONTINUE" \
+    || -n "$FIXTURE_SECOND_READY$FIXTURE_SECOND_CONTINUE" ]]; then
+  [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]] || {
+    printf '✗ publication barriers require committed synthetic-fixture mode\n' >&2
+    exit 2
+  }
+fi
 [[ -n "$OUTPUT" ]] || {
   printf '✗ --output is required\n' >&2
   exit 2
 }
 REQUESTED_OUTPUT=$OUTPUT
 REQUESTED_OBSERVATIONS_OUTPUT=$OBSERVATIONS_OUTPUT
+temporary_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+TMP=$(mktemp -d "$temporary_parent/bean-supported-api-${EPOCH,,}.XXXXXX")
+TMP_IDENTITY=$(directory_identity "$TMP")
 if [[ "$EPOCH" == R12 ]]; then
   prepare_destination "$REQUESTED_OUTPUT" output OUTPUT
+  OUTPUT_STAGE="$TMP/output-payload"
   OUTPUT=$OUTPUT_STAGE
   if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
     prepare_destination "$REQUESTED_OBSERVATIONS_OUTPUT" observations OBSERVATIONS
+    if [[ "$OUTPUT_PARENT" != "$OBSERVATIONS_PARENT" ]]; then
+      printf '✗ R12 output and observations must share one canonical parent\n' >&2
+      exit 2
+    fi
+    if [[ "$OUTPUT_PARENT_IDENTITY:$OUTPUT_BASENAME" == \
+        "$OBSERVATIONS_PARENT_IDENTITY:$OBSERVATIONS_BASENAME" ]]; then
+      printf '✗ R12 output and observations targets collide\n' >&2
+      exit 2
+    fi
+    OBSERVATIONS_STAGE="$TMP/observations-payload"
     OBSERVATIONS_OUTPUT=$OBSERVATIONS_STAGE
   fi
 fi
-if [[ -z "$OBSERVATIONS_INPUT" ]]; then
+EFFECTIVE_OBSERVATIONS_INPUT=$OBSERVATIONS_INPUT
+FIXTURE_MODE=$([[ -n "$OBSERVATIONS_INPUT" ]] && printf 1 || printf 0)
+if [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]]; then
+  EFFECTIVE_OBSERVATIONS_INPUT=$FIXTURE_OBSERVATIONS_INPUT
+  FIXTURE_MODE=1
+fi
+if [[ -z "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   command -v jdeps >/dev/null || {
     printf '✗ jdeps is required; run via nix develop\n' >&2
     exit 2
@@ -221,7 +453,6 @@ if [[ -n "$changed" ]]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-${EPOCH,,}.XXXXXX")
 BASE_MANIFEST="$TMP/base-kalxas-extraction.paths"
 GENERATED_MANIFEST="$TMP/generated-kalxas-extraction.paths"
 git -C "$ROOT" show "$BASE:config/architecture/kalxas-extraction.paths" \
@@ -246,9 +477,9 @@ if [[ -z "$PREVIOUS" ]]; then
     exit 1
   }
 fi
-if [[ -n "$OBSERVATIONS_INPUT" ]]; then
-  cp "$OBSERVATIONS_INPUT" "$TMP/observations-1.tsv"
-  cp "$OBSERVATIONS_INPUT" "$TMP/observations-2.tsv"
+if [[ -n "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
+  cp "$EFFECTIVE_OBSERVATIONS_INPUT" "$TMP/observations-1.tsv"
+  cp "$EFFECTIVE_OBSERVATIONS_INPUT" "$TMP/observations-2.tsv"
 else
   BEAN_SUPPORTED_API_TABLE="$PREVIOUS" \
     "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
@@ -261,8 +492,12 @@ cmp -s "$TMP/observations-1.tsv" "$TMP/observations-2.tsv" || {
   printf '✗ observation extraction is not byte-identical\n' >&2
   exit 1
 }
-perl - "$ROOT" "$BASE" "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT" "$EPOCH" \
-  "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" <<'PERL'
+generate_table() {
+  local previous_path=$1
+  local observations_path=$2
+  local output_path=$3
+  perl - "$ROOT" "$BASE" "$previous_path" "$observations_path" "$output_path" \
+    "$EPOCH" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$FIXTURE_MODE" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -271,7 +506,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 
 my ($root, $base, $previous_path, $observations_path, $output_path, $epoch,
-    $node_diagnostics_supported_symbols) = @ARGV;
+    $node_diagnostics_supported_symbols, $fixture_mode) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -808,23 +1043,40 @@ if ($provider_consumers{"node-diffusion"}
   };
 }
 
-# Every generated nested class under an explicitly approved node-diffusion source is exact.
-my %node_source = map {
-  $_->{provider_source} => 1
+# Every generated nested class under an explicitly approved node-diffusion or diagnostics facade
+# source is exact. Public classes must be on that facade's supported-symbol closure; private
+# compiler products are recorded as current closure so the bytecode gate cannot silently skip them.
+my %closure_source = map {
+  $_->{provider_source} => $_->{provider_project}
 } grep {
-  $_->{provider_project} eq "node-diffusion"
+  ($_->{provider_project} eq "node-diffusion"
+      || (!$fixture_mode && $_->{provider_project} eq "node-diagnostics"))
     && $_->{classification} eq "proposed-supported"
 } @type;
+if (!$fixture_mode) {
+  for my $symbol (sort keys %approved_node_diagnostics_symbol) {
+    my ($top_symbol) =
+      $symbol =~
+        /\A(com[.]zw3rk[.]bean[.]diagnostics[.][A-Z][A-Za-z0-9]*)/;
+    fail("cannot map supported diagnostics symbol to a facade source: $symbol")
+      unless defined $top_symbol;
+    (my $simple = $top_symbol) =~ s/.*[.]//;
+    $closure_source{
+      "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$simple.java"
+    } = "node-diagnostics";
+  }
+}
 my $closure_index = 0;
-for my $source (sort keys %node_source) {
-  (my $relative = $source) =~ s{\Anode-diffusion/src/main/java/}{};
+for my $source (sort keys %closure_source) {
+  my $project = $closure_source{$source};
+  (my $relative = $source) =~ s{\A\Q$project\E/src/main/java/}{};
   $relative =~ s/[.]java\z//;
-  my $top_class = "$root/node-diffusion/build/classes/java/main/$relative.class";
+  my $top_class = "$root/$project/build/classes/java/main/$relative.class";
   fail("missing compiled class for $source") unless -f $top_class;
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
   for my $class_file (sort glob($glob)) {
     (my $class_relative = $class_file) =~
-      s{\A\Q$root/node-diffusion/build/classes/java/main/\E}{};
+      s{\A\Q$root/$project/build/classes/java/main/\E}{};
     $class_relative =~ s/[.]class\z//;
     (my $symbol = $class_relative) =~ s{/}{.}g;
     $symbol =~ s/\$/./g;
@@ -835,20 +1087,25 @@ for my $source (sort keys %node_source) {
     close $javap or fail("javap failed for $class_file");
     my $public = $declaration =~ /(?:\A|\n)public\s+(?:(?:static|final|sealed|abstract)\s+)*
       (?:class|interface|record|enum)\s+/x;
-    fail("unapproved public node-diffusion API closure: $symbol")
-      if $public && !$approved_node_symbol{$symbol};
+    fail("unapproved public $project API closure: $symbol")
+      if $public
+        && (($project eq "node-diffusion" && !$approved_node_symbol{$symbol})
+          || ($project eq "node-diagnostics"
+            && !$approved_node_diagnostics_symbol{$symbol}));
     fail("unapproved internal node-diffusion API closure: $symbol")
-      if !$public && !$approved_internal_node_symbol{$symbol};
+      if !$public
+        && $project eq "node-diffusion"
+        && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
       id => sprintf("CLOSURE-%s-NODE-%03d", $epoch, $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
-      consumer_project => "node-diffusion", consumer_path => $source,
-      provider_project => "node-diffusion", provider_symbol => $symbol,
+      consumer_project => $project, consumer_path => $source,
+      provider_project => $project, provider_symbol => $symbol,
       provider_source => $source,
       classification => $public ? "proposed-supported" : "current-closure",
       purpose => $public ? "api-nested-signature" : "api-nested-internal",
-      artifact => $public ? "project::node-diffusion\@0.0.1-SNAPSHOT" : "-",
+      artifact => $public ? "project::$project\@0.0.1-SNAPSHOT" : "-",
       compatibility => "lockstep-0.x", closure => "api-only-jdeps-enforced",
       evidence => $public
         ? "public-generated-nested+jdeps-api-only-exact-class"
@@ -963,8 +1220,11 @@ print "✓ refreshed proposal-only $epoch table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL
+}
 
-if [[ -z "$OBSERVATIONS_INPUT" ]]; then
+generate_table "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT"
+
+if [[ -z "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   current_observations="$TMP/observations-1.tsv"
   fixed_point=0
   for iteration in 1 2 3; do
@@ -984,9 +1244,8 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
       break
     fi
     next_table="$TMP/table-next-$iteration.tsv"
-    "$0" --epoch "$EPOCH" --base "$BASE" --previous "$OUTPUT" \
-      --observations-input "$TMP/observations-next-1.tsv" \
-      --output "$next_table" >/dev/null
+    generate_table "$OUTPUT" "$TMP/observations-next-1.tsv" "$next_table" \
+      >/dev/null
     cp "$next_table" "$OUTPUT"
     cp "$TMP/observations-next-1.tsv" "$TMP/observations-current.tsv"
     current_observations="$TMP/observations-current.tsv"
@@ -998,22 +1257,22 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
 else
   current_observations="$TMP/observations-1.tsv"
 fi
-BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$current_observations" \
-  "$CHECKER" --epoch "$EPOCH" --validate-generated "$GENERATED_MANIFEST" \
-  "$ROOT" >/dev/null
+if [[ -n "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
+  BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$current_observations" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    "$CHECKER" --epoch "$EPOCH" "$ROOT" >/dev/null
+else
+  BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
+    "$CHECKER" --epoch "$EPOCH" --validate-generated "$GENERATED_MANIFEST" \
+    "$ROOT" >/dev/null
+fi
 if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
   cp "$current_observations" "$OBSERVATIONS_OUTPUT"
 fi
 
 if [[ "$EPOCH" == R12 ]]; then
-  if [[ -n "$REQUESTED_OBSERVATIONS_OUTPUT" ]]; then
-    publish_no_clobber observations "$OBSERVATIONS_PARENT" \
-      "$OBSERVATIONS_TARGET" "$OBSERVATIONS_PARENT_IDENTITY" \
-      "$OBSERVATIONS_STAGE"
-  fi
-  publish_no_clobber output "$OUTPUT_PARENT" "$OUTPUT_TARGET" \
-    "$OUTPUT_PARENT_IDENTITY" "$OUTPUT_STAGE"
+  publish_pair_no_clobber
 fi
 
 printf '✓ observation extraction byte-identical; table written: %s\n' \

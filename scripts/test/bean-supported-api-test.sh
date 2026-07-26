@@ -912,6 +912,7 @@ assert_contains "refresh epoch-scoped nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-%s-NODE-%03d'
 assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
   '37 projects; 105 direct main edges; 19 declared test/integration edges'
+# shellcheck disable=SC2016
 assert_contains "checker consumes complete node-diagnostics allowlist closure" "$(<"$CHECKER")" \
   'for my $symbol (sort keys %approved_node_diagnostics_symbol)'
 for internal_node_symbol in \
@@ -1146,8 +1147,9 @@ if output=$("$REFRESH" --epoch R11 --base "$R10_BASE" \
 fi
 assert_contains "unknown refresh epoch" "$output" "--epoch must be R10 or R12"
 
-# Exercise the R12 refresh in an isolated clean committed repository. This fixture deliberately
-# uses only simple direct core observations so it does not depend on copied build output.
+# Exercise both R12 paths in an isolated clean committed repository. The production path compiles
+# every downstream consumer in the clone and regenerates its own observations; the explicitly
+# marked synthetic path uses simple direct-core observations. No build output is copied or linked.
 git clone -q --no-hardlinks "$ROOT" "$TMP/r12-repository"
 cp "$CHECKER" "$TMP/r12-repository/scripts/check-bean-supported-api.sh"
 cp "$REFRESH" "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh"
@@ -1158,6 +1160,16 @@ printf 'bean-supported-api synthetic fixture v1\n' \
   {
     tail -n +2 "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"
     printf 'classify\tgenerated/shared-contract\tliteral\t.bean-supported-api-synthetic-fixture\t-\tsplit-coordinator\t-\t-\t-\n'
+    if ! awk -F '\t' \
+        '$1 == "classify" && $4 == "scripts/test/lean05-node-ops-tools-mechanical-split-test.sh" { found=1 } END { exit found ? 0 : 1 }' \
+        "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"; then
+      printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/lean05-node-ops-tools-mechanical-split-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
+    fi
+    if ! awk -F '\t' \
+        '$1 == "classify" && ($4 == "node-ops-tools" || index($4, "node-ops-tools/") == 1) { found=1 } END { exit found ? 0 : 1 }' \
+        "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"; then
+      printf 'classify\tbitgongjakso-moved\ttree\tnode-ops-tools\t-\tbitgongjakso\t-\t-\t-\n'
+    fi
   } | LC_ALL=C sort
 } >"$TMP/r12-kalxas-fixture.paths"
 mv "$TMP/r12-kalxas-fixture.paths" \
@@ -1172,32 +1184,76 @@ if ! git -C "$TMP/r12-repository" diff --cached --quiet; then
     commit -q -m 'test: install epoch-aware census tools'
 fi
 r12_base=$(git -C "$TMP/r12-repository" rev-parse HEAD)
+git clone -q --no-hardlinks "$TMP/r12-repository" "$TMP/r12-unmarked-repository"
+rm "$TMP/r12-unmarked-repository/.bean-supported-api-synthetic-fixture"
+grep -v $'\t.bean-supported-api-synthetic-fixture\t' \
+  "$TMP/r12-unmarked-repository/config/architecture/kalxas-extraction.paths" \
+  >"$TMP/r12-unmarked.paths"
+mv "$TMP/r12-unmarked.paths" \
+  "$TMP/r12-unmarked-repository/config/architecture/kalxas-extraction.paths"
+git -C "$TMP/r12-unmarked-repository" add \
+  .bean-supported-api-synthetic-fixture \
+  config/architecture/kalxas-extraction.paths
+git -C "$TMP/r12-unmarked-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: remove synthetic fixture authority'
+unmarked_base=$(git -C "$TMP/r12-unmarked-repository" rev-parse HEAD)
+R12_PRODUCTION_REPOSITORY="$TMP/r12-unmarked-repository"
+R12_PRODUCTION_BASE=$unmarked_base
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
 } >"$TMP/r12-observations.tsv"
-(cd "$TMP/r12-repository" && gradle --no-daemon --max-workers=1 \
+if output=$("$TMP/r12-unmarked-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$unmarked_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-unmarked-output.tsv" 2>&1); then
+  fail "R12 normal repository accepted synthetic fixture observations"
+fi
+assert_contains "R12 committed fixture authority" "$output" \
+  "fixture observations require the committed synthetic-fixture marker"
+[[ ! -e "$TMP/r12-unmarked-output.tsv" ]] \
+  || fail "R12 unmarked fixture rejection left an output"
+(cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --max-workers=1 \
+  :bean-commons:classes \
   :bean-index:classes \
   :bean-wallet:classes \
   :dex-pending:classes \
   :node-app:classes \
+  :node-diagnostics:classes \
   :node-ops-forge:classes \
   :node-ops-perf:classes \
+  :node-ops-tools:classes \
   :relay-app:classes \
   :relay-runtime:classes \
   :sentry-agent:classes \
+  :sentry-coordinator:classes \
+  :sentry-domain:classes \
   :sentry-enricher:classes \
   :sentry-event:classes \
+  :sentry-forktracker:classes \
   :sentry-ingest:classes \
   :sentry-protocol:classes \
+  :sentry-spool:classes \
   :sentry-validator:classes \
   :tx-fuzzer:classes) \
   >"$TMP/r12-classes.log"
-"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
-  --epoch R12 --base "$r12_base" \
-  --observations "$TMP/r12-production-observations.tsv" \
-  --output "$TMP/r12-table.tsv" >/dev/null
+[[ -f "$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/CheckpointDiagnostics.class" ]] \
+  || {
+    sed -n '1,240p' "$TMP/r12-classes.log" >&2
+    fail "R12 fixture did not compile node-diagnostics"
+  }
+if ! "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
+    --epoch R12 --base "$R12_PRODUCTION_BASE" \
+    --observations "$TMP/r12-production-observations.tsv" \
+    --output "$TMP/r12-table.tsv" \
+    >"$TMP/r12-production-refresh.log"; then
+  sed -n '1,240p' "$TMP/r12-production-refresh.log" >&2
+  fail "R12 production refresh failed"
+fi
+[[ -f "$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/CheckpointDiagnostics.class" ]] \
+  || fail "R12 production refresh removed node-diagnostics classes"
 "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --fixture-observations-input "$TMP/r12-observations.tsv" \
@@ -1213,11 +1269,11 @@ rg -q 'r12-committed-application-plugin-inventory' "$TMP/r12-table.tsv" \
 
 r12_generated_manifest="$TMP/r12-generated-manifest.paths"
 {
-  git -C "$TMP/r12-repository" show \
-    "$r12_base:config/architecture/kalxas-extraction.paths" | sed -n '1p'
+  git -C "$R12_PRODUCTION_REPOSITORY" show \
+    "$R12_PRODUCTION_BASE:config/architecture/kalxas-extraction.paths" | sed -n '1p'
   {
-    git -C "$TMP/r12-repository" show \
-      "$r12_base:config/architecture/kalxas-extraction.paths" | tail -n +2
+    git -C "$R12_PRODUCTION_REPOSITORY" show \
+      "$R12_PRODUCTION_BASE:config/architecture/kalxas-extraction.paths" | tail -n +2
     printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-\n'
   } | LC_ALL=C sort
@@ -1229,9 +1285,9 @@ expect_r12_generated_validation_failure() {
   local table=$3
   local output
   if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
-    "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+    "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
     --epoch R12 --validate-generated "$r12_generated_manifest" \
-    "$TMP/r12-repository" 2>&1); then
+    "$R12_PRODUCTION_REPOSITORY" 2>&1); then
     fail "$label unexpectedly passed"
   fi
   assert_contains "$label" "$output" "$expected"
@@ -1241,9 +1297,9 @@ expect_r12_generated_validation_failure() {
 
 if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-observations.tsv" \
-  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
   --epoch R12 --validate-generated "$r12_generated_manifest" \
-  "$TMP/r12-repository" 2>&1); then
+  "$R12_PRODUCTION_REPOSITORY" 2>&1); then
   fail "R12 generated validation accepted caller observations"
 fi
 assert_contains "R12 caller observations isolation" "$output" \
@@ -1251,18 +1307,18 @@ assert_contains "R12 caller observations isolation" "$output" \
 
 if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
   BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
   --epoch R12 --validate-generated "$r12_generated_manifest" \
-  "$TMP/r12-repository" 2>&1); then
+  "$R12_PRODUCTION_REPOSITORY" 2>&1); then
   fail "R12 generated validation accepted the bytecode bypass"
 fi
 assert_contains "R12 bytecode bypass isolation" "$output" \
   "BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden"
 
 BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
-  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
   --epoch R12 --validate-generated "$r12_generated_manifest" \
-  "$TMP/r12-repository" >/dev/null
+  "$R12_PRODUCTION_REPOSITORY" >/dev/null
 
 awk -F '\t' 'NR == 1 || !($2 == "type" && !removed++)' \
   "$TMP/r12-table.tsv" >"$TMP/r12-omissive-table.tsv"
@@ -1281,17 +1337,17 @@ perl -0pi -e \
 expect_r12_generated_validation_failure "R12 generated meta hashes" \
   "missing or stale pinned hash kalxas-sha256" "$TMP/r12-stale-meta.tsv"
 
-cp "$TMP/r12-repository/scripts/check-dependency-direction.sh" \
+cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
   "$TMP/r12-dependency-direction-original.sh"
 {
   printf '#!/usr/bin/env bash\n'
   printf 'printf '"'"'✓ dependency direction: 38 projects; 113 direct main edges; 19 declared test/integration edges; 1 live declared exceptions; fixture\\n'"'"'\n'
-} >"$TMP/r12-repository/scripts/check-dependency-direction.sh"
+} >"$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 expect_r12_generated_validation_failure "R12 generated dependency graph" \
   "R12 declared dependency graph is not a complete zero-exception graph" \
   "$TMP/r12-table.tsv"
 cp "$TMP/r12-dependency-direction-original.sh" \
-  "$TMP/r12-repository/scripts/check-dependency-direction.sh"
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$R10_BASE" \
@@ -1430,14 +1486,12 @@ mv "$internal_temp" "$internal_temp.displaced"
 mkdir "$internal_temp"
 printf 'attacker temp\n' >"$internal_temp/attacker-marker"
 touch "$TMP/r12-temp-continue"
-if wait "$temp_pid"; then
-  fail "R12 refresh accepted private temp substitution"
-fi
+wait "$temp_pid" || fail "R12 inode-bound refresh failed after private temp substitution"
 [[ "$(cat "$internal_temp/attacker-marker")" == "attacker temp" ]] \
   || fail "R12 private-temp cleanup deleted attacker content"
-[[ ! -e "$TMP/r12-temp-publish/table.tsv" \
-    && ! -e "$TMP/r12-temp-publish/observations.tsv" ]] \
-  || fail "R12 private temp substitution left a partial publication"
+[[ -s "$TMP/r12-temp-publish/table.tsv" \
+    && -s "$TMP/r12-temp-publish/observations.tsv" ]] \
+  || fail "R12 private temp substitution did not publish its bound pair"
 
 mkdir "$TMP/r12-pair-parent"
 pair_output="$TMP/r12-pair-parent/table.tsv"
@@ -1463,19 +1517,23 @@ fi
   || fail "R12 rollback deleted or changed attacker content"
 
 mkdir "$TMP/r12-fake-bin" "$TMP/r12-gnu-parent"
+# shellcheck disable=SC2016
 {
   printf '#!/usr/bin/env bash\n'
-  printf 'printf '"'"'unexpected external stat invocation\\n'"'"' >&2\n'
-  printf 'exit 99\n'
+  printf 'printf '"'"'invoked\\n'"'"' >"${BEAN_TEST_STAT_MARKER:?}"\n'
+  printf 'printf '"'"'  File: "%%s"\\n    ID: deadbeef Namelen: 255 Type: apfs\\n'"'"' "$*"\n'
 } >"$TMP/r12-fake-bin/stat"
 chmod +x "$TMP/r12-fake-bin/stat"
-PATH="$TMP/r12-fake-bin:$PATH" \
+BEAN_TEST_STAT_MARKER="$TMP/r12-external-stat-invoked" \
+  PATH="$TMP/r12-fake-bin:$PATH" \
   "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --fixture-observations-input "$TMP/r12-observations.tsv" \
   --output "$TMP/r12-gnu-parent/table.tsv" >/dev/null
 [[ -s "$TMP/r12-gnu-parent/table.tsv" ]] \
   || fail "R12 portable Perl identity publication produced no output"
+[[ ! -e "$TMP/r12-external-stat-invoked" ]] \
+  || fail "R12 identity logic invoked GNU/BSD-sensitive external stat"
 
 {
   printf '%s\n' "$HEADER"
