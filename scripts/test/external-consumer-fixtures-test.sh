@@ -44,6 +44,16 @@ grep -Fq 'TipEventV1.SCHEMA' "$bitgong_test" \
     printf 'FAIL: Bitgongjakso test does not exercise the versioned tip seam\n' >&2
     exit 1
   }
+grep -Fq 'com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries' "$bitgong_main" \
+  || {
+    printf 'FAIL: Bitgongjakso application does not compile the pinned staking-query seam\n' >&2
+    exit 1
+  }
+grep -Fq 'StakingLsqQueries.getStakePools' "$bitgong_test" \
+  || {
+    printf 'FAIL: Bitgongjakso test does not exercise the pinned staking-query seam\n' >&2
+    exit 1
+  }
 grep -Fq 'java.srcDir("owner-source/bean-commons")' "$bitgong_build" \
   || {
     printf 'FAIL: Bitgongjakso fixture does not compile owner-local bean-commons source\n' >&2
@@ -59,6 +69,36 @@ grep -Fq 'cp -R "$ROOT/bean-commons/src/main/java/." "$owner_source/"' \
   "$ROOT/scripts/run-external-consumer.sh" \
   || {
     printf 'FAIL: clean runner does not stage exact Bitgongjakso bean-commons owner source\n' >&2
+    exit 1
+  }
+
+kalxas_build="$ROOT/architecture-tests/external-consumer-kalxas/build.gradle.kts"
+kalxas_main="$ROOT/architecture-tests/external-consumer-kalxas/src/main/java/com/kalxas/cut04/KalxasConsumerMain.java"
+kalxas_test="$ROOT/architecture-tests/external-consumer-kalxas/src/test/java/com/kalxas/cut04/KalxasConsumerTest.java"
+grep -Fq 'java.srcDir("owner-source/dex-pending")' "$kalxas_build" \
+  || {
+    printf 'FAIL: Kalxas fixture does not compile owner-local dex-pending source\n' >&2
+    exit 1
+  }
+grep -Fq 'com.zw3rk.bean.dex.pending.Dex' "$kalxas_main" \
+  || {
+    printf 'FAIL: Kalxas application does not compile the pending DEX domain\n' >&2
+    exit 1
+  }
+grep -Fq 'Dex.MINSWAP_V2.displayName()' "$kalxas_test" \
+  || {
+    printf 'FAIL: Kalxas test does not exercise the pending DEX domain\n' >&2
+    exit 1
+  }
+if grep -Fq '"$cutGroup:dex-pending:$cutVersion"' "$kalxas_build"; then
+  printf 'FAIL: Kalxas fixture treats owner-local dex-pending as an zw3rk publication coordinate\n' >&2
+  exit 1
+fi
+# shellcheck disable=SC2016
+grep -Fq 'cp -R "$ROOT/dex-pending/src/main/java/." "$owner_source/"' \
+  "$ROOT/scripts/run-external-consumer.sh" \
+  || {
+    printf 'FAIL: clean runner does not stage exact Kalxas dex-pending owner source\n' >&2
     exit 1
   }
 
