@@ -103,6 +103,37 @@ final class PraosNonceCheckpointTest {
   }
 
   @Test
+  void sameLengthPayloadBitFlipsFailClosed(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(ISSUER_Z, 9L, ISSUER_A, 7L))
+        .writeTo(file);
+    byte[] valid = Files.readAllBytes(file);
+
+    // Each offset is a semantically unconstrained payload byte in BNP1: the block hash, epoch,
+    // three non-neutral nonces, and both nonnegative counters. Shape-only decoding accepts these
+    // same-length corruptions, but a persisted consensus seed must fail closed on every one.
+    for (int offset : new int[] {16, 55, 60, 100, 140, 241, 307}) {
+      byte[] corrupt = valid.clone();
+      corrupt[offset] ^= 0x01;
+      Files.write(file, corrupt);
+      assertTrue(
+          PraosNonceCheckpoint.readFrom(file).isEmpty(),
+          "same-length corruption at payload offset " + offset);
+    }
+  }
+
+  @Test
+  void unauthenticatedBnp1IsNotAcceptedAsAResumableCheckpoint(@TempDir Path dir)
+      throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    Files.write(file, rawCheckpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
+
+    assertTrue(
+        PraosNonceCheckpoint.readFrom(file).isEmpty(),
+        "legacy BNP1 has no integrity digest and must require an explicit validated migration");
+  }
+
+  @Test
   void constructorAndAccessorsDoNotShareMutableState() {
     byte[] hash = HASH.clone();
     Map<String, Long> counters = new HashMap<>(Map.of(ISSUER_A, 3L));

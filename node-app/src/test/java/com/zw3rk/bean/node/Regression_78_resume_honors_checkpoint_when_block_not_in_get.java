@@ -196,6 +196,25 @@ final class Regression_78_resume_honors_checkpoint_when_block_not_in_get {
   }
 
   @Test
+  void checksumInvalidSidecarCannotReachTheSettledSlotFallback(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      fill(db);
+      Path file = dir.resolve("praos-nonce");
+      checkpointAt(12, filled(32, 0xDD)).writeTo(file);
+      byte[] corrupt = java.nio.file.Files.readAllBytes(file);
+      corrupt[16] ^= 0x01; // same length, valid hash shape, wrong integrity digest
+      java.nio.file.Files.write(file, corrupt);
+
+      Optional<PraosNonceCheckpoint> decoded = PraosNonceCheckpoint.readFrom(file);
+      assertTrue(decoded.isEmpty(), "corrupt state must be rejected before resumability is tested");
+      assertTrue(
+          decoded.flatMap(checkpoint -> FullNodeMain.resumableCheckpoint(db, checkpoint)).isEmpty(),
+          "a corrupt unresolved checkpoint must never reach the settled-slot fallback");
+    }
+  }
+
+  @Test
   void rejectsCheckpointAheadOfTip(@TempDir Path dir) {
     // A stale checkpoint for a wiped/rolled-back store: its point is ahead of the (shorter) tip.
     // It must NOT seed a phantom point — the resume falls back to the snapshot seed.
