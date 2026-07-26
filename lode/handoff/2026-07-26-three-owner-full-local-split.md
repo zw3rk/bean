@@ -43,6 +43,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R9 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md)
 - [R10 supported zw3rk API census](../reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md)
 - [R10 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md)
+- [R12 supported zw3rk API census](../reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md)
+- [R12 API-remediation fan-out](../reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [CUT-04 pinned local node distribution](../reports/2026-07-26-cut04-node-distribution.md)
@@ -286,6 +288,49 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `3031`/`b63100711c40d65b9f1fe6099a3e44933cea35067528dfdb1e852097ff9dd903`,
   `234`/`d2ca67906130a0a355fbb58a84db15d2b747aaa4295c4cb886daf20781d45344`, and
   `1421`/`2ce0b817d4fd77d2e68faefe9294ff32d37f7b456d086e93bfc4a2b777922cfd`.
+- R12 is pinned to exact structural base
+  `c7a7927b164d0a528a9dfe259f0b00406b9d8329`; the separate evidence commit is
+  `f39e0ca108df11a0bb836c33c2310ff5401f3130`. Two complete production refreshes produced the same
+  1,665-row table, SHA-256
+  `3184e426efa4a6a6a237973c8f97ce52e4d1455a468998e80fd004e6dad45043`, and the same 2,406-row
+  observation stream, SHA-256
+  `f566fcac96b4fb16e57524f4e001cf3690e6c787007a08c08fd6a610e90489b3`. Its 1,520 production
+  types contain 758 proposed-supported, 743 adapter-needed, and 19 prohibited rows. Exactly 860
+  non-`PROPOSED` rows keep D-02B blocked.
+- The exact R10-to-R12 production-key delta is 187 removed, 131 added, and 1,389 retained. The
+  sorted streams hash respectively to
+  `4b5a472e4a7b4a5440740f92fc4c3ae85d42b94f69edd1222eb08f56c5713495`,
+  `5ac6031d02b642c22ec8ac30956bef4763c99699a895b923f117fb84dc8b4799`, and
+  `fa1b2a60adcca373ee25bb616f72a629642897164c2db656c3aebc9bb7a8b2cf`. None of the retained keys
+  changes classification. The exact owner totals are 423 Bitgongjakso and 1,097 Kalxas production
+  types.
+- R12 derives test-family evidence from the committed dependency graph.
+  `CONFIG-TX.FUZZER-TEST-FAMILY` is exactly
+  `external-verified-node-distribution:distributionTest;no-declared-cross-owner-test-edge` with
+  remediation `PKG-16D`; `CLOSURE-CURRENT` is `PKG-16C,PKG-16D`. No R12 row carries the retired
+  `PKG-07C2` remediation. The full fixture accepts the post-evidence iterative refresh and rejects
+  a missing, mixed, or unrelated recorded previous-table base.
+- The R12 evidence documents bring the deterministic lode catalog to 1,860 exact paths with zero
+  lode conditionals: 1,031 Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk moves, 71 generated-index
+  replacements, and 44 shared contracts. Its canonical row-set SHA-256 is
+  `ebde5be6b837444597f817e20953ece4a77837ec158b412f53431a46b829cb6b`; the complete catalog
+  SHA-256 is `f494fc6960280aceedbd864520a894aa2b1b39006567e108a1ef4487ca7e1262`.
+  The universal, Bitgongjakso, and zw3rk manifest rows/SHA-256 values are respectively
+  `3041`/`62f490bbb036d9ae675379589a69fa6c2eb1e027974791eeecd7592c22964df6`,
+  `237`/`3ee3ecb2ce465f10ee39afe4433ebc138884c496db230775514ca0e264380437`, and
+  `1430`/`c7fe9798fc2d126bac9a202ae1be98e49745dd4b809ad4e9e5fc2ba2eb91df7c`.
+- The committed zero-conditional manifests classify 8,599 tracked paths: 5,528 zw3rk-retained,
+  2,220 Kalxas-moved, 540 Bitgongjakso-moved, 173 generated/shared contracts, 89 root
+  replacements, and 49 exclusions. The resolved-set SHA-256 is
+  `5fefbbc9dec26bfa3ff8d3387847b2a030504d17cdab9f9ed92c3e5af0dfbd3c`; all 14 root-template
+  paths are present. The 173-row shared-placement catalog, SHA-256
+  `42a575836ff6cb563dccc1402c9cb15b5cd5c95817401f7a6100b3e9dea5f590`, has only two explicit
+  authority blockers: owner-specific `NOTICE` wording and the durable split-coordinator archive
+  path.
+- The 48-row repository-boundary catalog is exact: 39 `SOURCE-READY`, three `SOURCE-BLOCKED`, and
+  six `DEPLOY-BLOCKED`. The source blockers are `API-JAVA-BITGONG-V0`,
+  `API-JAVA-KALXAS-V0`, and `ARTIFACT-BOM-V0`. Neither the R12 census nor the complete manifest
+  mechanics accepts those contracts or D-02B.
 
 ## Execution invariants
 
@@ -310,14 +355,14 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
 | CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 38-project/13-distribution truth; the historical 32-project/11-distribution checkpoint remains recorded below |
-| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
+| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,860 current exact assignments; zero lode conditionals |
 | LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `3ab3b111d`, implementation `3e60d3987`, evidence `0b26e1234`; integrated artifact and R6 evidence recorded below |
 | LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `d2fb13d4b`, implementation `0a3e89acf`; exact provider-JAR classpath and atomic tip-delivery follow-ups implemented |
 | LEAN-07-FORK-COMMONS | Move passive fork analysis and CLI ownership out of the node application | COMPLETE | structural base `5e2169f07`; exact moved closure, aliases, installed CLI, owner-local `bean-commons` consumer, history map, manifests, and R7 census |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family, BOM, and node distribution | IMPLEMENTED; POST-REBASE RUNTIME RERUN PENDING | producer ledger and cold owner consumers exist; the pinned zw3rk node archive plus separate Bitgong external-N2C consumer are rebased, with actual `installDist`/producer proofs still pending |
-| CUT-05 | Final zero-conditional manifests and root templates | PENDING | `--require-final` passes at one committed SHA |
+| CUT-05 | Final zero-conditional manifests and root templates | IMPLEMENTED; TWO AUTHORITY INPUTS BLOCK CUT-READY | `--require-final` passes at `f39e0ca10` with 8,599 exact paths, zero conditionals, and all 14 root-template paths; owner-specific `NOTICE` wording and the durable coordinator archive path remain ungranted |
 | CUT-06 | Deterministic history materializers and transactional local runner | RUNNER IMPLEMENTED; NORMAL PREPARE BLOCKED BY FINAL CUT INPUTS | repeated fixture output/path/history hashes match; tested three-phase journal/rollback runner exists; final committed tuple, NOTICE files, archive path, and cold owner roots still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
 | CUT-07B | Create and validate final local Bitgongjakso repository | PENDING | clean independent build/test/policy closure |
@@ -326,11 +371,18 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 
 ## Blockers and pickup points
 
-The current hard local blocker is not repository naming, lode ownership, or materializer mechanics.
-The three-owner checker now reports zero conditional paths; the former 21-path count is a
-historical checkpoint preserved in the evidence below. CUT-03K and CUT-03B must still close the
-remaining cross-owner source/API graph. CUT-05 must add the missing Kalxas and zw3rk root templates
-and pass `--require-final` at one committed SHA before a live CUT-06 materialization can begin.
+The current hard local blocker is not repository naming, lode ownership, root-template mechanics,
+or the transactional materializer. The three-owner checker passes `--require-final` with zero
+conditional paths at the committed evidence SHA; the former 21-path count is a historical
+checkpoint preserved below. The R12 API proposal still has exactly 860 non-`PROPOSED` rows, and
+the boundary catalog still has the three source blockers `API-JAVA-BITGONG-V0`,
+`API-JAVA-KALXAS-V0`, and `ARTIFACT-BOM-V0`. CUT-03K and CUT-03B must close that remaining
+cross-owner source/API/artifact graph before D-02B can be sought.
+
+CUT-05's exact row set and all 14 root-template paths are implemented. It cannot become cut-ready
+until two authority inputs are supplied: owner-specific `NOTICE` wording and a durable
+split-coordinator archive path. Those values must not be inferred. A live CUT-06 materialization
+also still requires the final accepted cut tuple and cold owner-root proofs.
 
 The CUT-04 artifact family now includes the explicit `node-observability-api` local-publication
 plugin and platform constraint. The Bitgongjakso external consumer compiles and tests the staged
@@ -407,11 +459,20 @@ accepting any returned branch.
 | 2026-07-26 | R9 independent-review Leios envelope fix; focused `LeiosVotingKeyTest`; `:consensus:check`; exact post-base API policy fixtures | PASS: bounded strict root-object/schema parsing rejects malformed wrappers, duplicate/unknown/missing/wrong-type fields, trailing content, malformed UTF-8/Unicode, and non-ASCII escape digits; 25 focused tests and full consensus green; no nested parser class added; exact file SHA-256 `40420319…` pinned while byte drift and an extra path remain red |
 | 2026-07-26 | two complete exact-base R10 API refreshes plus byte comparison | PASS: 1,713-row table `19c60c50…`; 2,508-row observations `d800ac87…`; 34 removed, 30 added, and 1,546 retained production keys |
 | 2026-07-26 | R10 API fixtures/live/default and expected-strict gates | PASS: 1,576 types, 445 distinct symbols, 533 owner/symbol pairs, 175 proposed API symbols, and 939 remediation rows; strict mode EXPECTED RED at 939 |
+| 2026-07-27 | two complete exact-base R12 API refreshes plus byte comparison | PASS: 1,665-row table `3184e426…`; 2,406-row observations `f566fcac…`; 187 removed, 131 added, and 1,389 retained production keys with no retained-key reclassification |
+| 2026-07-27 | full R12 supported-API fixture, including post-evidence iterative lifecycle | PASS: deterministic exact-root refresh; missing, mixed, and unrelated prior-table bases fail closed |
+| 2026-07-27 | R12 default checker and `--require-remediated` | default PASS at exact structural base `c7a7927b1`; strict mode EXPECTED RED at exactly 860 remediation/blocked/overapproximation rows; no D-02B/publication authority |
+| 2026-07-27 | lode classifier/resolver and documentation gates | PASS: 1,860 exact assignments, zero lode conditionals, canonical set `ebde5be6…`; links, anchors, ADR numbering, and OKF frontmatter green |
+| 2026-07-27 | three-owner `--require-final`; shared-placement checker | manifest PASS: 8,599 tracked paths, zero conditionals, 14 root-template paths; placement PASS as an explicit inventory with only `NOTICE` wording and durable coordinator archive authority blocked |
+| 2026-07-27 | boundary-contract, dependency-direction, and generated-inventory gates | PASS: contracts `39 SOURCE-READY / 3 SOURCE-BLOCKED / 6 DEPLOY-BLOCKED`; graph `38 projects / 113 main / 18 test / 0 exceptions`; 13 application distributions |
 
 ## Next safe move
 
-After integrating the verified node-diagnostics package, continue the remaining CUT-03K/CUT-03B
-cross-owner closure and the 21-path conditional audit. Then complete CUT-05's final
-manifests/root templates and rerun the immutable producer plus both cold owner consumers at the
-chosen cut tuple. Do not create either final repository until CUT-05 passes in final mode at one
-committed SHA.
+Close the R12 remediation/API/artifact work before any source cut: resolve the exact 860-row
+non-`PROPOSED` domain, accept replacements for the three source-blocked boundary contracts, and
+seek D-02B only from that regenerated, strict-green evidence. Separately obtain the owner-specific
+`NOTICE` wording and durable coordinator archive path, then pin the final cut tuple and rerun the
+immutable producer plus both cold owner consumers.
+
+Do not create or materialize either final repository yet. The transactional runner may be used
+only after those authority inputs and exact source/artifact gates are accepted.
