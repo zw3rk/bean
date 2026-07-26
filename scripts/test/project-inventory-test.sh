@@ -112,6 +112,18 @@ removed_report="$TMP/removed.md"
 assert_contains "removed project changes output" "$removed_report" "| Projects | 4 |"
 expect_stale "removed project rejects old inventory" "$removed" "$report"
 
+retired=$(new_fixture retired)
+printf '\ninclude("ledger-api")\n' >>"$retired/settings.gradle.kts"
+mkdir -p "$retired/ledger-api"
+printf 'plugins {\n    java\n}\n' >"$retired/ledger-api/build.gradle.kts"
+printf 'ledger-api\t0\tzw3rk\tplaceholder-library\tcomplete-or-remove\t-\t-\t-\t-\n' \
+  >>"$retired/config/architecture/module-layers.tsv"
+if output=$("$GENERATOR" --write "$retired" "$TMP/retired.md" 2>&1); then
+  fail "retired ledger-api unexpectedly returned to generated inventory: $output"
+fi
+[[ "$output" == *"retired project returned to settings: ledger-api"* ]] \
+  || fail "retired-project inventory failure was not fail-closed: $output"
+
 reclassified=$(new_fixture reclassified)
 perl -0pi -e 's/app\t2\tbitgongjakso\tapplication\tmove/app\t2\tbitgongjakso\twallet-application\tmove/' \
   "$reclassified/config/architecture/module-layers.tsv"

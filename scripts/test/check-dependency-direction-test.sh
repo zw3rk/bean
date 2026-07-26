@@ -173,6 +173,42 @@ printf 'plugins { java }\n' >"$unknown/from-genesis-indexer/build.gradle.kts"
 expect_failure "unknown project" "$unknown" \
   "unclassified settings project: from-genesis-indexer"
 
+retired_setting=$(fresh_fixture retired-setting)
+printf '\ninclude("from-genesis-indexer")\n' >>"$retired_setting/settings.gradle.kts"
+mkdir -p "$retired_setting/from-genesis-indexer"
+printf 'plugins { java }\n' >"$retired_setting/from-genesis-indexer/build.gradle.kts"
+printf 'from-genesis-indexer\t4\tkalxas\tapplication\tmove\t-\t-\t-\t-\n' \
+  >>"$retired_setting/config/architecture/module-layers.tsv"
+expect_failure "retired from-genesis setting" "$retired_setting" \
+  "retired project returned to settings: from-genesis-indexer"
+
+retired_classification=$(fresh_fixture retired-classification)
+printf 'ledger-api\t0\tzw3rk\tplaceholder-library\tcomplete-or-remove\t-\t-\t-\t-\n' \
+  >>"$retired_classification/config/architecture/module-layers.tsv"
+expect_failure "retired ledger D-10 row" "$retired_classification" \
+  "retired project returned to D-10: ledger-api"
+
+retired_source=$(fresh_fixture retired-source)
+mkdir -p "$retired_source/ledger-api/src/main/java/example"
+printf 'package example;\n' >"$retired_source/ledger-api/src/main/java/example/Other.java"
+expect_failure "retired ledger source path" "$retired_source" \
+  "retired source path returned: ledger-api"
+
+retired_type=$(fresh_fixture retired-type)
+mkdir -p "$retired_type/app/src/main/java/example"
+printf 'package example;\nfinal class BootstrapMode {}\n' \
+  >"$retired_type/app/src/main/java/example/BootstrapMode.java"
+expect_failure "retired placeholder type" "$retired_type" \
+  "retired entrypoint/type returned in production source"
+
+retired_conditional=$(fresh_fixture retired-conditional)
+cat >"$retired_conditional/config/architecture/kalxas-extraction.paths" <<'EOF'
+record	disposition	match	source	destination	authority	resolver	predicate	deadline
+classify	conditional	tree	from-genesis-indexer	-	split-coordinator	PKG-10B	retirement-not-implemented	before-cut
+EOF
+expect_failure "retired from-genesis conditional" "$retired_conditional" \
+  "retired manifest conditional returned: from-genesis-indexer"
+
 forbidden=$(fresh_fixture forbidden)
 printf '\ndependencies { implementation(project(":app")) }\n' \
   >>"$forbidden/mid/build.gradle.kts"
