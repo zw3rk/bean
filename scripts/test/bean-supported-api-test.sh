@@ -1361,6 +1361,20 @@ assert_contains "R12 identical targets" "$output" \
 [[ ! -e "$TMP/r12-identical-target.tsv" ]] \
   || fail "R12 identical target rejection left an artifact"
 
+mkdir "$TMP/r12-other-parent"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-other-parent/observations.tsv" \
+  --output "$TMP/r12-same-parent-output.tsv" 2>&1); then
+  fail "R12 refresh accepted a cross-parent publication pair"
+fi
+assert_contains "R12 same publication parent" "$output" \
+  "output and observations must share one canonical parent"
+[[ ! -e "$TMP/r12-other-parent/observations.tsv" \
+    && ! -e "$TMP/r12-same-parent-output.tsv" ]] \
+  || fail "R12 cross-parent rejection left a partial artifact"
+
 wait_for_file() {
   local path=$1
   local pid=$2
