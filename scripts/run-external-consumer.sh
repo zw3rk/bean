@@ -68,6 +68,14 @@ FIXTURE="$TMP/fixture"
 REPOSITORY="$TMP/repository"
 cp -R "$FIXTURE_SOURCE" "$FIXTURE"
 [[ ! -e "$FIXTURE/buildSrc" ]] || fail "fresh fixture unexpectedly contains buildSrc"
+if [[ "$OWNER" == bitgongjakso ]]; then
+  owner_source="$FIXTURE/owner-source/bean-commons"
+  [[ ! -e "$owner_source" ]] || fail "Bitgongjakso fixture carries a stale bean-commons source copy"
+  mkdir -p "$owner_source"
+  cp -R "$ROOT/bean-commons/src/main/java/." "$owner_source/"
+  [[ -f "$owner_source/com/zw3rk/bean/commons/json/BoundedJson.java" ]] \
+    || fail "exact Bitgongjakso bean-commons source closure was not staged"
+fi
 
 "$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY" --gradle "$GRADLE"
 LEDGER="$REPOSITORY/.bean-evidence/sha256sums.tsv"

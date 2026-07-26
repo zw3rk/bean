@@ -134,6 +134,13 @@ mkdir -p "$forbidden/$GROUP_PATH/node-app/$VERSION"
 expect_failure "forbidden coordinate" "repository contains unallowlisted coordinate: node-app" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" "$forbidden"
 
+forbidden_commons=$(fresh_repository forbidden-commons)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$forbidden_commons"
+mkdir -p "$forbidden_commons/$GROUP_PATH/bean-commons/$VERSION"
+expect_failure "owner source in zw3rk ledger" \
+  "repository contains unallowlisted coordinate: bean-commons" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$forbidden_commons"
+
 metadata=$(fresh_repository metadata)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$metadata"
 printf '<metadata/>\n' >"$metadata/$GROUP_PATH/cbor/maven-metadata.xml"

@@ -44,6 +44,23 @@ grep -Fq 'TipEventV1.SCHEMA' "$bitgong_test" \
     printf 'FAIL: Bitgongjakso test does not exercise the versioned tip seam\n' >&2
     exit 1
   }
+grep -Fq 'java.srcDir("owner-source/bean-commons")' "$bitgong_build" \
+  || {
+    printf 'FAIL: Bitgongjakso fixture does not compile owner-local bean-commons source\n' >&2
+    exit 1
+  }
+grep -Fq 'com.zw3rk.bean.commons.json.BoundedJson' "$bitgong_main" \
+  || {
+    printf 'FAIL: Bitgongjakso application does not compile bean-commons\n' >&2
+    exit 1
+  }
+# shellcheck disable=SC2016
+grep -Fq 'cp -R "$ROOT/bean-commons/src/main/java/." "$owner_source/"' \
+  "$ROOT/scripts/run-external-consumer.sh" \
+  || {
+    printf 'FAIL: clean runner does not stage exact Bitgongjakso bean-commons owner source\n' >&2
+    exit 1
+  }
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-external-consumer-policy.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT

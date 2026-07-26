@@ -18,12 +18,23 @@ package kr.co.bitgongjakso.cut04;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.commons.json.BoundedJson;
+import com.zw3rk.bean.commons.json.BoundedJson.BoundedJsonException;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
 import com.zw3rk.bean.observability.tip.TipEventV1;
 import org.junit.jupiter.api.Test;
 
 final class BitgongjaksoConsumerTest {
+
+  @Test
+  void bitgongjaksoOwnedCommonsSourceIsInTheCleanClosure() {
+    assertEquals(
+        "bitgongjakso",
+        ((java.util.Map<?, ?>) BoundedJson.parse("{\"owner\":\"bitgongjakso\"}")).get("owner"));
+    assertThrows(BoundedJsonException.class, () -> BoundedJson.parse("{\"owner\":1,\"owner\":2}"));
+  }
 
   @Test
   void publishedLocalTxSubmissionApiEncodesDone() {

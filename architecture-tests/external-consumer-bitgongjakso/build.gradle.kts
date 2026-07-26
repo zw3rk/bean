@@ -11,6 +11,14 @@ java {
     }
 }
 
+sourceSets {
+    main {
+        // The runner copies the exact Bitgongjakso-owned bean-commons production source here.
+        // This is owner source, not an zw3rk artifact, project dependency, composite, or substitute.
+        java.srcDir("owner-source/bean-commons")
+    }
+}
+
 configurations.configureEach {
     resolutionStrategy {
         failOnDynamicVersions()

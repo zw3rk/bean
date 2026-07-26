@@ -110,7 +110,7 @@ positive_output=$("$CHECKER" "$positive" 2>&1) \
 assert_contains "positive fixture" "$positive_output" \
   "PASS: local artifact publication boundary"
 
-for forbidden in node-app testkit bean-wallet bean-index relay-app sentry-agent; do
+for forbidden in node-app testkit bean-commons bean-wallet bean-index relay-app sentry-agent; do
   fixture=$(fresh_positive "forbidden-$forbidden")
   printf '%s\t%s\tlibrary\tprovisional\tR5+R6\n' "$forbidden" "$forbidden" \
     >>"$fixture/config/architecture/zw3rk-artifact-family.tsv"
