@@ -38,6 +38,7 @@ require_file \
 require_file \
   node-ops-forge/src/test/java/com/zw3rk/bean/node/relay/NetworkForkMainTest.java
 require_file node-ops-forge/src/test/resources/forkoracle/chain-preview.json
+require_file scripts/test/lean05-fork-commons-installed-smoke.sh
 reject_path node-app/src/main/java/com/zw3rk/bean/node/relay/NetworkForkMain.java
 reject_path node-app/src/test/java/com/zw3rk/bean/node/relay/NetworkForkMainTest.java
 reject_path node-app/src/test/resources/forkoracle/chain-preview.json
@@ -75,7 +76,7 @@ grep -Fq 'private static final int FORK_EXIT_CODE = 3;' "$network_fork" \
 grep -Fq 'private static String renderForkSection' "$network_fork" \
   || fail "moved CLI does not localize fork rendering"
 
-expected_node=$'node-app\t5\tzw3rk\tnode-application\tretain\t-\t-\t-\t-'
+expected_node=$'node-app\t5\tzw3rk\tnode-application\tsplit-before-cut\t-\t-\t-\t-'
 grep -Fqx "$expected_node" config/architecture/module-layers.tsv \
   || fail "node-app still carries the bean-commons boundary exception"
 expected_commons=$'bean-commons\t0\tbitgongjakso\tleaf-library\tmove\t-\t-\t-\t-'

@@ -8,10 +8,6 @@ dependencies {
     implementation(project(":node-observability-api"))
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
-    // Shared trust-boundary utility libraries (G2): BoundedJson parses the fork-oracle's
-    // /v1/chain response (SentryChainClient, com.zw3rk.bean.node.forkoracle) — untrusted
-    // network JSON with hard size/depth/string caps, rather than a hand-rolled parser.
-    implementation(project(":bean-commons"))
     implementation(project(":ledger-conway"))
     // Dijkstra phase-1 validator + standalone-tx decoder for the Leios D1 TxApplier<LedgerHandle>
     // binding (LedgerHandleTxApplier). Reuses ledger-conway byte-exact; node-app is the only module
@@ -656,23 +652,6 @@ tasks.register<JavaExec>("genesisSyncProbe") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     if (project.hasProperty("probeArgs")) {
         args((project.property("probeArgs") as String).split(" "))
-    }
-}
-
-// Self-contained network-fork CLI: `fork-scan` polls arbitrary nodes and reports same-height,
-// different-hash forks; `am-i-forked` classifies whether OUR producer's tip sits on the network's
-// branch or is forging ahead on a private fork (the leios-512 signature). Both reuse
-// RelayFleetHealthMain's probe/detectForks/renderForkSection — see NetworkForkMain's javadoc.
-//   gradle :node-app:networkFork -PnetArgs="fork-scan preview:host1:3001:2 preview:host2:3001:2"
-//   gradle :node-app:networkFork -PnetArgs="am-i-forked --producer leios:h:3003:164 leios:ref:3003:164"
-tasks.register<JavaExec>("networkFork") {
-    group = "verification"
-    description = "fork-scan / am-i-forked: detect network forks, or classify our producer vs. them."
-    mainClass.set("com.zw3rk.bean.node.relay.NetworkForkMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("netArgs")) {
-        args((project.property("netArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
 }
 

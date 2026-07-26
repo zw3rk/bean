@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -49,22 +50,22 @@ import java.util.stream.Collectors;
  * no hash-only fetch), which is exactly why {@code diverge} needs the passive oracle instead.
  *
  * <p>{@code fork-scan}/{@code am-i-forked} are a thin CLI shell around code that already exists and
- * is already tested: the transport + TSV-free probe is {@link RelayFleetHealthMain#probe}
- * (handshake + one ChainSync {@code findIntersect}, called with {@link Point#ORIGIN} so only the
- * peer's own served tip is learned — no intersect-based lag computation is needed here), and the
- * same-height/different-hash grouping is {@link RelayFleetHealthMain#detectForks} + {@link
- * RelayFleetHealthMain#renderForkSection}. This class adds only: CLI parsing, a compact per-target
- * table, and the {@link #classifyProducer} verdict that turns a producer probe + a set of reference
- * probes into one of five plain-English answers. {@code diverge} is likewise a thin CLI shell
- * around {@link DivergenceAnalyzer#analyze}/{@link DivergenceAnalyzer#analyzeAll} (both pure,
- * unit-tested in {@code DivergenceAnalyzerTest} without touching the network) — this class adds
- * only: CLI parsing, the {@link SentryChainClient} fetch, and human-readable rendering.
+ * is already tested: the transport + TSV-free probe is {@link N2nPeerHealth#probe} (handshake + one
+ * ChainSync {@code findIntersect}, called with {@link Point#ORIGIN} so only the peer's own served
+ * tip is learned — no intersect-based lag computation is needed here), and the
+ * same-height/different-hash grouping is {@link N2nPeerHealth#detectForks}. This class adds only:
+ * CLI parsing, localized human-readable rendering, a compact per-target table, and the {@link
+ * #classifyProducer} verdict that turns a producer probe + a set of reference probes into one of
+ * five plain-English answers. {@code diverge} is likewise a thin CLI shell around {@link
+ * DivergenceAnalyzer#analyze}/{@link DivergenceAnalyzer#analyzeAll} (both pure, unit-tested in
+ * {@code DivergenceAnalyzerTest} without touching the network) — this class adds only: CLI parsing,
+ * the {@link SentryChainClient} fetch, and human-readable rendering.
  *
  * <p>Each probed target is given its own {@code region} label ({@code <tag>:<host>:<port>}, where
  * {@code <tag>} is {@code --region} or the literal role for the producer) rather than the uniform
- * {@code --region} value alone — {@link RelayFleetHealthMain.Fork#regionsByHash} names branches by
- * region, so a unique per-endpoint label is what makes the reused {@code ⑂ FORK} section actually
- * name <em>which</em> endpoint sits on which branch instead of printing the same tag twice.
+ * {@code --region} value alone — {@link Fork#regionsByHash} names branches by region, so a unique
+ * per-endpoint label is what makes the localized {@code ⑂ FORK} section actually name
+ * <em>which</em> endpoint sits on which branch instead of printing the same tag twice.
  */
 public final class NetworkForkMain {
 
@@ -78,6 +79,7 @@ public final class NetworkForkMain {
 
   private static final int UNKNOWN_EXIT_CODE = 1;
   private static final int USAGE_EXIT_CODE = 2;
+  private static final int FORK_EXIT_CODE = 3;
 
   /**
    * {@code diverge} exits 1 on a fetch/parse failure ({@link SentryChainException}) — same code as
@@ -277,8 +279,8 @@ public final class NetworkForkMain {
     List<HealthRow> rows = probeAll(region, targets, timeout);
     System.out.print(renderCompactTable(rows));
     List<Fork> forks = N2nPeerHealth.detectForks(rows);
-    System.out.print(N2nPeerHealth.renderForkSection(forks));
-    return forks.isEmpty() ? 0 : N2nPeerHealth.FORK_EXIT_CODE;
+    System.out.print(renderForkSection(forks));
+    return forks.isEmpty() ? 0 : FORK_EXIT_CODE;
   }
 
   /**
@@ -325,7 +327,7 @@ public final class NetworkForkMain {
 
     return switch (verdict.status()) {
       case AGREED, BEHIND -> 0;
-      case FORKED, AHEAD -> N2nPeerHealth.FORK_EXIT_CODE;
+      case FORKED, AHEAD -> FORK_EXIT_CODE;
       case UNKNOWN -> UNKNOWN_EXIT_CODE;
     };
   }
@@ -505,6 +507,28 @@ public final class NetworkForkMain {
         + v.networkMaxBlockNo()
         + "\n"
         + v.detail();
+  }
+
+  /**
+   * Renders the operator-facing fork grouping without widening {@link N2nPeerHealth}'s package
+   * surface for an application-only presentation concern.
+   */
+  private static String renderForkSection(List<Fork> forks) {
+    StringBuilder sb = new StringBuilder("\n⑂ FORK\n");
+    if (forks.isEmpty()) {
+      return sb.append("no forks: all reachable relays agree at each block height\n").toString();
+    }
+    for (Fork fork : forks) {
+      sb.append(fork.net()).append(" @ block ").append(fork.blockNo()).append(":\n");
+      for (Map.Entry<String, List<String>> branch : fork.regionsByHash().entrySet()) {
+        sb.append("  ")
+            .append(shortHash(branch.getKey()))
+            .append(" -> ")
+            .append(String.join(", ", branch.getValue()))
+            .append('\n');
+      }
+    }
+    return sb.toString();
   }
 
   /**

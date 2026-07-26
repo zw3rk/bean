@@ -16,9 +16,10 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import com.zw3rk.bean.node.relay.NetworkForkMain;
 import java.util.Arrays;
 
-/** Distribution entry point for external forge-adoption analysis. */
+/** Distribution entry point for external forge-adoption and network-fork operations. */
 public final class ForgeOpsMain {
 
   private ForgeOpsMain() {}
@@ -33,6 +34,7 @@ public final class ForgeOpsMain {
       case "authoritative" -> ForgeAdoptionAuthoritativeMain.main(commandArgs);
       case "sentry" -> SentryAdoptionMain.main(commandArgs);
       case "n2n" -> N2NAdoptionMain.main(commandArgs);
+      case "fork-scan", "am-i-forked", "diverge" -> NetworkForkMain.main(args);
       default -> throw new IllegalArgumentException("unknown forge-ops command: " + args[0]);
     }
   }
@@ -45,6 +47,9 @@ public final class ForgeOpsMain {
       authoritative   Koios/KleioScan adoption CSV and summary
       sentry          passive sentry /v1/chain shadow adoption CSV
       n2n             direct peer ChainSync shadow adoption CSV
+      fork-scan       detect same-height forks across direct N2N peers
+      am-i-forked     classify a producer tip against direct N2N peers
+      diverge         analyze competing branches through sentry /v1/chain
     """;
   }
 }

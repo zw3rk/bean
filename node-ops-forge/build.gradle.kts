@@ -4,6 +4,7 @@ plugins {
 }
 
 dependencies {
+    implementation(project(":bean-commons"))
     implementation(project(":node-observability-api"))
     implementation(project(":node-diffusion"))
     implementation(project(":network-protocols"))
@@ -41,6 +42,20 @@ tasks.register<JavaExec>("forgeAdoptionN2n") {
     if (project.hasProperty("n2nArgs")) {
         args(
             (project.property("n2nArgs") as String)
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() })
+    }
+}
+
+tasks.register<JavaExec>("networkFork") {
+    group = "verification"
+    description = "fork-scan / am-i-forked / diverge network-fork operations."
+    mainClass.set("com.zw3rk.bean.node.relay.NetworkForkMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    if (project.hasProperty("netArgs")) {
+        args(
+            (project.property("netArgs") as String)
                 .trim()
                 .split(Regex("\\s+"))
                 .filter { it.isNotEmpty() })

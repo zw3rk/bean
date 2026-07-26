@@ -29,5 +29,8 @@ final class ForgeOpsMainTest {
     assertTrue(help.contains("authoritative"));
     assertTrue(help.contains("sentry"));
     assertTrue(help.contains("n2n"));
+    assertTrue(help.contains("fork-scan"));
+    assertTrue(help.contains("am-i-forked"));
+    assertTrue(help.contains("diverge"));
   }
 }

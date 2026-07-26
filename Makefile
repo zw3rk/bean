@@ -413,13 +413,13 @@ relay-fork-check: ## ⑂  Fork check: same fleet probe + a ⑂ FORK section (sam
 	  | $(GRADLE) -q --console=plain :relay-app:relayFleetHealth -PfleetArgs="--aggregate"
 
 net-fork-scan: ## ⑂  Scan arbitrary nodes for forks: NET_ARGS="preview:host1:3001:2 preview:host2:3001:2"
-	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="fork-scan $(NET_ARGS)"
+	$(GRADLE) -q --console=plain :node-ops-forge:networkFork -PnetArgs="fork-scan $(NET_ARGS)"
 
 am-i-forked: ## ⑂  Is our producer on the network's branch? NET_ARGS="--producer leios:h:3003:164 leios:ref:3003:164"
-	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="am-i-forked $(NET_ARGS)"
+	$(GRADLE) -q --console=plain :node-ops-forge:networkFork -PnetArgs="am-i-forked $(NET_ARGS)"
 
 diverge: ## ⑂  Where + why two branches split (sentry /v1/chain DAG): NET_ARGS="--net leios [--a <hash> --b <hash>]"
-	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="diverge $(NET_ARGS)"
+	$(GRADLE) -q --console=plain :node-ops-forge:networkFork -PnetArgs="diverge $(NET_ARGS)"
 
 relay-fly-telemetry: ## ✈  Per-net, per-machine relay telemetry from the log heartbeat + fly status (#157)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-telemetry.sh"'
