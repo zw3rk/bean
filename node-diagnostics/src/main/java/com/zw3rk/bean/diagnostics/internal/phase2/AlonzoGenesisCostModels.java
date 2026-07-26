@@ -14,9 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.replay;
+package com.zw3rk.bean.diagnostics.internal.phase2;
 
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import java.util.List;
@@ -63,7 +63,7 @@ public final class AlonzoGenesisCostModels {
    * flat-array forms.
    */
   public static Optional<long[]> plutusV1(String alonzoGenesisJson) {
-    Object root = MithrilJson.parse(alonzoGenesisJson);
+    Object root = DiagnosticsJson.parse(alonzoGenesisJson);
     if (!(root instanceof Map<?, ?> g) || !(g.get("costModels") instanceof Map<?, ?> cms)) {
       return Optional.empty();
     }

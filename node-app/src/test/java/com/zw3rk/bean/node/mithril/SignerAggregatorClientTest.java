@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -70,7 +71,7 @@ final class SignerAggregatorClientTest {
   @Test
   void parsesEpochSettingsParamsAndSignerEntries() {
     SignerAggregatorClient.EpochSettings es =
-        SignerAggregatorClient.EpochSettings.parse(MithrilJson.parse(EPOCH_SETTINGS_JSON));
+        SignerAggregatorClient.EpochSettings.parse(DiagnosticsJson.parse(EPOCH_SETTINGS_JSON));
     assertEquals(10L, es.epoch());
     assertEquals(500L, es.params().k());
     assertEquals(10_000L, es.params().m());
@@ -86,7 +87,7 @@ final class SignerAggregatorClientTest {
   @Test
   void parsesAggregatorCapabilities() {
     SignerAggregatorClient.AggregatorFeatures f =
-        SignerAggregatorClient.AggregatorFeatures.parse(MithrilJson.parse(FEATURES_JSON));
+        SignerAggregatorClient.AggregatorFeatures.parse(DiagnosticsJson.parse(FEATURES_JSON));
     assertEquals("0.1.61", f.openApiVersion());
     assertEquals("Concatenation", f.aggregateSignatureType());
     assertTrue(f.signs("CardanoDatabase"), "CardanoDatabase is advertised");

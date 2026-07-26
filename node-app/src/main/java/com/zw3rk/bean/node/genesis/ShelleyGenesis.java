@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
@@ -78,7 +78,7 @@ public record ShelleyGenesis(
 
   /** Parse a {@code shelley-genesis.json} document. */
   public static ShelleyGenesis parse(String json) {
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     if (!(root instanceof Map<?, ?> m)) {
       throw new IllegalArgumentException("shelley-genesis must be a JSON object");
     }

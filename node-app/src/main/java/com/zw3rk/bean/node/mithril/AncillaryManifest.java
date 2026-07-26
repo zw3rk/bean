@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -86,7 +88,7 @@ public record AncillaryManifest(List<Entry> sortedEntries, byte[] signature) {
    */
   @SuppressWarnings("unchecked")
   public static AncillaryManifest parse(byte[] json) {
-    Object root = MithrilJson.parse(new String(json, StandardCharsets.UTF_8));
+    Object root = DiagnosticsJson.parse(new String(json, StandardCharsets.UTF_8));
     if (!(root instanceof Map<?, ?> obj)) {
       throw new IllegalArgumentException("ancillary manifest is not a JSON object");
     }
@@ -185,7 +187,7 @@ public record AncillaryManifest(List<Entry> sortedEntries, byte[] signature) {
       return raw; // plain bytes-hex
     }
     // json-hex: the decoded bytes are the ASCII of a JSON integer array.
-    Object parsed = MithrilJson.parse(new String(raw, StandardCharsets.US_ASCII));
+    Object parsed = DiagnosticsJson.parse(new String(raw, StandardCharsets.US_ASCII));
     if (!(parsed instanceof List<?> arr) || arr.size() != expectedLen) {
       throw new IllegalArgumentException(
           "protocol key hex decodes to neither "

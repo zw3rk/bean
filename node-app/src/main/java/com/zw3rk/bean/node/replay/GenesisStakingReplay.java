@@ -163,7 +163,7 @@ public final class GenesisStakingReplay {
   // base carrying the deployed V3 cost model (from conway-genesis / a snapshot), so
   // currentPParams()
   // — re-parsed by the soak per epoch — carries the cost model active at each epoch.
-  private byte[] seedBaseArray; // null = PParamsSerializer's built-in ConwayDefaults base
+  private byte[] seedBaseArray; // null = PParamsSerializer's built-in ConwayProtocolParams base
 
   // Reward-bearing tick (#42): when maxSupply > 0, each boundary computes the epoch's reward update
   // (monetary expansion, pool/member rewards, treasury/reserve deltas) and credits it — so the new
@@ -519,7 +519,7 @@ public final class GenesisStakingReplay {
    * As {@link #enableSelfContainedRatify(ShelleyGenesis, String, String, long, long)}, but overlays
    * the genesis-derived scalars onto a caller-supplied Conway pparams <b>base array</b> rather than
    * {@link PParamsSerializer}'s built-in {@link
-   * com.zw3rk.bean.node.localclient.ConwayDefaults} base. The base carries the non-scalar
+   * com.zw3rk.bean.ledger.conway.ConwayProtocolParams} base. The base carries the non-scalar
    * fields the genesis seed does not track — in particular {@code cost_models} (positional index
    * 15). The phase-2 cost-model tracker (ADR-0027 Incr 2.5) passes a base whose idx-15 carries the
    * deployed V3 cost model (from {@code conway-genesis.json}'s {@code plutusV3CostModel}, or a

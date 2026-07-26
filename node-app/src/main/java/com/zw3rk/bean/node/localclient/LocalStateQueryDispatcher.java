@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -351,7 +352,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */
   private byte[] protocolParameters() {
     byte[] real = state.protocolParametersCbor();
-    return real != null ? real : ConwayDefaults.pparams();
+    return real != null ? real : ConwayProtocolParams.pparams();
   }
 
   /**

@@ -20,7 +20,7 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -153,7 +153,7 @@ final class StorageWiring {
    */
   private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
       throws IOException {
-    Object root = MithrilJson.parse(Files.readString(shelleyGenesisFile));
+    Object root = DiagnosticsJson.parse(Files.readString(shelleyGenesisFile));
     Map<String, Long> initialFunds = new LinkedHashMap<>();
     if (root instanceof Map<?, ?> m && m.get("initialFunds") instanceof Map<?, ?> funds) {
       for (Map.Entry<?, ?> e : funds.entrySet()) {

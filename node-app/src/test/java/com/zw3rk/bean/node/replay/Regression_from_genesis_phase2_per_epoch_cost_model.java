@@ -229,8 +229,7 @@ final class Regression_from_genesis_phase2_per_epoch_cost_model {
     // The enacted change: a protocol_param_update { 18: { 2: [newV3...] } }.
     long[] newV3 = flatV3(200_000);
     byte[] costModelsCbor =
-        Phase2CostModelTracker.encodeCostModels(
-            new CostModels(java.util.Map.of(CostModels.PLUTUS_V3, newV3)));
+        new CostModels(java.util.Map.of(CostModels.PLUTUS_V3, newV3)).encodeCbor();
     byte[] ppUpdate =
         new CborWriter().writeMapHeader(1).writeUInt(18).writeEncoded(costModelsCbor).toByteArray();
     byte[] afterArray = Enact.applyParameterChange(baseArray, ppUpdate);

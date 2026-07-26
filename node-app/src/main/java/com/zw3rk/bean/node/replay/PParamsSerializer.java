@@ -18,7 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.node.localclient.ConwayDefaults;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -32,7 +32,7 @@ import java.util.Map;
  *
  * <p>The derived state tracks the <b>scalar</b> gov surface; the <b>non-scalar</b> fields (cost
  * models, execution prices/units, voting thresholds, coinsPerUtxoByte, the ref-script cost) come
- * from a valid base array ({@link ConwayDefaults}). We overlay the derived scalars + protocol
+ * from a valid base array ({@link ConwayProtocolParams}). We overlay the derived scalars + protocol
  * version onto the base by their array index (the same indices {@link PParamsCompare} decodes), so
  * the serialized array carries bean's from-genesis scalars with a valid threshold/cost-model
  * surround. (Threshold refinement — the per-network conway-genesis voting thresholds — is layered
@@ -65,9 +65,9 @@ public final class PParamsSerializer {
 
   private PParamsSerializer() {}
 
-  /** Serialize onto the built-in deployed-Conway base ({@link ConwayDefaults}). */
+  /** Serialize onto the built-in deployed-Conway base ({@link ConwayProtocolParams}). */
   public static byte[] toConwayArray(PParamsState state) {
-    return toConwayArray(state, ConwayDefaults.pparams());
+    return toConwayArray(state, ConwayProtocolParams.pparams());
   }
 
   /** Overlay the derived scalars + protocol version onto {@code baseArray}, by array index. */

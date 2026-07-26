@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -111,6 +112,25 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
       costs[j] = r.readInt();
     }
     return costs;
+  }
+
+  /**
+   * Encode this value as the canonical Conway {@code cost_models} CBOR map.
+   *
+   * <p>Language keys are emitted in ascending order and vectors use definite-length arrays. Values
+   * are signed integers as required by the ledger CDDL.
+   */
+  public byte[] encodeCbor() {
+    CborWriter w = new CborWriter().writeMapHeader(byLanguage.size());
+    for (int language : new java.util.TreeSet<>(byLanguage.keySet())) {
+      w.writeUInt(language);
+      long[] costs = byLanguage.get(language);
+      w.writeArrayHeader(costs.length);
+      for (long cost : costs) {
+        w.writeInt(cost);
+      }
+    }
+    return w.toByteArray();
   }
 
   @Override

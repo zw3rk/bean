@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -90,7 +92,7 @@ public final class CardanoDatabaseDigests {
 
   /** Parse the digests array into entries, extracting the immutable number from each file name. */
   static List<Entry> parse(byte[] digestsJson) {
-    Object root = MithrilJson.parse(new String(digestsJson, StandardCharsets.UTF_8));
+    Object root = DiagnosticsJson.parse(new String(digestsJson, StandardCharsets.UTF_8));
     if (!(root instanceof List<?> list)) {
       throw new IllegalArgumentException("digests JSON must be a top-level array");
     }

@@ -1619,7 +1619,7 @@ final class ProducerWiring {
           latency,
           forgeCsv,
           protocolMajor,
-          com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+          com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
           forgeAdoptionLedger,
           running,
           // #178 (FG-1): publish the shared async telemetry drain into this holder so the MONITOR

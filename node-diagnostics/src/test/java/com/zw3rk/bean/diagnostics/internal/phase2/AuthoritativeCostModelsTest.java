@@ -14,13 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.replay;
+package com.zw3rk.bean.diagnostics.internal.phase2;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -304,7 +304,7 @@ final class AuthoritativeCostModelsTest {
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     List<?> entries = (List<?>) ((Map<?, ?>) root).get("epochCostModels");
     List<Segment> out = new ArrayList<>();
     for (Object o : entries) {

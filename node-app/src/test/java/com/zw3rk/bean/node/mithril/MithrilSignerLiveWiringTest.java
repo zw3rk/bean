@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -128,7 +129,7 @@ final class MithrilSignerLiveWiringTest {
         throw new IOException("aggregator down");
       }
       this.signaturesBody = jsonBody;
-      Map<?, ?> entity = (Map<?, ?>) ((Map<?, ?>) MithrilJson.parse(jsonBody)).get("entity_type");
+      Map<?, ?> entity = (Map<?, ?>) ((Map<?, ?>) DiagnosticsJson.parse(jsonBody)).get("entity_type");
       if (entity.containsKey("CardanoDatabase")) {
         this.cardanoDatabaseSignatureBody = jsonBody;
       }
@@ -304,7 +305,7 @@ final class MithrilSignerLiveWiringTest {
           "the context folds the real settled store (byte-exact)");
 
       // ---- Registration payload verifies (KES over vk‖pop, PoP, opcert). ----
-      Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(agg.registerBody);
+      Map<?, ?> reg = (Map<?, ?>) DiagnosticsJson.parse(agg.registerBody);
       assertEquals(pool.partyId(), reg.get("party_id"));
       assertEquals(3L, ((Long) reg.get("kes_period")).longValue(), "evolutions = period − start");
       byte[][] vkPop =
@@ -321,7 +322,7 @@ final class MithrilSignerLiveWiringTest {
           "the proof of possession's signature component is valid under the registered vk");
 
       // ---- The single signature verifies via bean's own crypto at the exact preimage. ----
-      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.signaturesBody);
+      Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.signaturesBody);
       Map<?, ?> cdb = (Map<?, ?>) ((Map<?, ?>) sigMsg.get("entity_type")).get("CardanoDatabase");
       assertEquals(
           1L, ((Long) cdb.get("immutable_file_number")).longValue(), "signed the sealed chunk");
@@ -383,7 +384,7 @@ final class MithrilSignerLiveWiringTest {
       assertEquals(
           MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick(), "the σ gate lets it register");
 
-      Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(agg.registerBody);
+      Map<?, ?> reg = (Map<?, ?>) DiagnosticsJson.parse(agg.registerBody);
       assertEquals(
           expectedRegistrationEpoch,
           ((Long) reg.get("epoch")).longValue(),
@@ -425,7 +426,7 @@ final class MithrilSignerLiveWiringTest {
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
       assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop1.tick());
       String vkHex1 =
-          (String) ((Map<?, ?>) MithrilJson.parse(agg1.registerBody)).get("verification_key");
+          (String) ((Map<?, ?>) DiagnosticsJson.parse(agg1.registerBody)).get("verification_key");
 
       // --- process 2: a fresh keystore + custody over the SAME dir (a restart) ---
       MithrilSignerKeyCustody custody2 = custody(pool, new MithrilSignerKeyStore(keysDir));
@@ -441,7 +442,7 @@ final class MithrilSignerLiveWiringTest {
               new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
       assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop2.tick());
       String vkHex2 =
-          (String) ((Map<?, ?>) MithrilJson.parse(agg2.registerBody)).get("verification_key");
+          (String) ((Map<?, ?>) DiagnosticsJson.parse(agg2.registerBody)).get("verification_key");
 
       assertEquals(
           vkHex1,
@@ -563,7 +564,7 @@ final class MithrilSignerLiveWiringTest {
 
       // ---- The MSD register-signatures body is byte-correct + verifies via bean's own crypto.
       // ----
-      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.mithrilStakeDistributionSignatureBody);
+      Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.mithrilStakeDistributionSignatureBody);
       assertEquals(
           epoch,
           ((Long) ((Map<?, ?>) sigMsg.get("entity_type")).get("MithrilStakeDistribution"))
@@ -644,7 +645,7 @@ final class MithrilSignerLiveWiringTest {
       assertNull(agg.cardanoDatabaseSignatureBody);
 
       // The snapshot node's MSD signature still verifies at the exact preimage.
-      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(agg.mithrilStakeDistributionSignatureBody);
+      Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.mithrilStakeDistributionSignatureBody);
       byte[] beanVk = custody.verificationKey(epoch);
       ProtocolMessage message =
           MithrilSingleSignature.mithrilStakeDistributionMessage(

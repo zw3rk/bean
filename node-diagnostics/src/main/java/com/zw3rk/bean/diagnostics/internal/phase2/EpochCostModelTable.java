@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.replay;
+package com.zw3rk.bean.diagnostics.internal.phase2;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -22,8 +22,8 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.node.localclient.ConwayDefaults;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -62,7 +62,7 @@ import java.util.Map;
  *
  * <p><b>The selection.</b> Each block's epoch (from its slot, via the network {@link
  * EpochSchedule}) selects the {@code cost_models} active at that epoch; the cost vectors are
- * overlaid onto the deployed-Conway base ({@link ConwayDefaults}) via a {@code cost_models} {@link
+ * overlaid onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models} {@link
  * Enact} {@code ParameterChange} (the same overlay {@link
  * Phase2CostModelTracker#baseWithV3CostModel} builds), re-parsed into the {@link ProtocolParams}
  * the soak passes to {@code Phase2Validator.evaluateScripts}. The cost-function <em>shape</em>
@@ -160,7 +160,7 @@ public final class EpochCostModelTable {
    * regression (which feeds a fixture JSON).
    */
   static EpochCostModelTable parse(String network, String json) {
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     if (!(root instanceof Map<?, ?> m) || !(m.get("epochCostModels") instanceof List<?> entries)) {
       throw new IllegalArgumentException("cost-model table: missing 'epochCostModels' array");
     }
@@ -194,7 +194,7 @@ public final class EpochCostModelTable {
 
   /**
    * Build the {@link ProtocolParams} carrying one segment's exact V1/V2/V3 cost models, overlaid
-   * onto the deployed-Conway base ({@link ConwayDefaults}) via a {@code cost_models} {@link Enact}
+   * onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models} {@link Enact}
    * {@code ParameterChange} — the same overlay {@link Phase2CostModelTracker#baseWithV3CostModel}
    * uses, so the re-parsed {@link CostModels} carry exactly the captured on-chain flats.
    *
@@ -221,9 +221,9 @@ public final class EpochCostModelTable {
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(18)
-            .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+            .writeEncoded(cm.encodeCbor())
             .toByteArray();
-    byte[] base = Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
+    byte[] base = Enact.applyParameterChange(ConwayProtocolParams.pparams(), ppUpdate);
     return SnapshotLoader.protocolParamsFromArray(base);
   }
 

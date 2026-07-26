@@ -29,8 +29,8 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.node.localclient.ConwayDefaults;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.util.Map;
 
 /**
@@ -222,13 +222,13 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
    * (FIX 1). V1 (Alonzo-introduced) and V2 (Babbage-introduced) cost models are stable across
    * Conway, so the snapshot carries their deployed values — and seeding them here means {@code
    * Phase2Validator.costModelFor(V1/V2)} folds the <em>real deployed vector</em> onto the
-   * protocol-version variant (G4), instead of falling back to {@link ConwayDefaults}'s empty
+   * protocol-version variant (G4), instead of falling back to {@link ConwayProtocolParams}'s empty
    * cost_models → the variant-E default, the over-strict path the from-genesis preprod soak's 66871
    * V2 + 5046 V1 safe-direction divergences came from (ADR-0027). The gov fold still tracks any
    * V1/V2 {@code cost_models} change, should one ever be enacted.
    *
    * <p>The combined {@code cost_models} map is overlaid onto the deployed-Conway base ({@link
-   * ConwayDefaults}) via an {@link Enact} {@code cost_models} ParameterChange (key 18 → positional
+   * ConwayProtocolParams}) via an {@link Enact} {@code cost_models} ParameterChange (key 18 → positional
    * idx 15). Without a snapshot, only the per-epoch V3 is seeded (the conway-genesis-only path).
    * Package-visible for the regression test.
    */
@@ -239,7 +239,7 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
     Map<Integer, long[]> models = new java.util.LinkedHashMap<>();
     // FIX 1: merge the snapshot's deployed (stable) V1/V2 vectors alongside the per-epoch V3, so
     // costModelFor(V1/V2) folds the real deployed coefficients (G4) rather than falling back to
-    // ConwayDefaults' empty cost_models → the variant-E default (the over-strict path).
+    // ConwayProtocolParams' empty cost_models → the variant-E default (the over-strict path).
     if (conwaySnapshotPParams != null) {
       CostModels snapshot =
           SnapshotLoader.protocolParamsFromArray(conwaySnapshotPParams).costModels();
@@ -258,14 +258,14 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(18)
-            .writeEncoded(encodeCostModels(cm))
+            .writeEncoded(cm.encodeCbor())
             .toByteArray();
-    return Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
+    return Enact.applyParameterChange(ConwayProtocolParams.pparams(), ppUpdate);
   }
 
   /** The {@code plutusV3CostModel} integer vector from {@code conway-genesis.json}. */
   private static long[] plutusV3CostModel(String conwayGenesisJson) {
-    Object root = MithrilJson.parse(conwayGenesisJson);
+    Object root = DiagnosticsJson.parse(conwayGenesisJson);
     if (!(root instanceof Map<?, ?> g) || !(g.get("plutusV3CostModel") instanceof Iterable<?> v)) {
       throw new IllegalArgumentException(
           "conway-genesis.json: missing or non-array 'plutusV3CostModel'");
@@ -284,24 +284,4 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
     return out;
   }
 
-  /**
-   * Encode a {@link CostModels} as the Conway {@code cost_models} CBOR map {@code { language :
-   * [int...] }} (the form {@link CostModels#decode} reads). Definite-length map + definite-length
-   * vectors; values are signed ints per the CDDL (some cost params are negative).
-   */
-  static byte[] encodeCostModels(CostModels cm) {
-    Map<Integer, long[]> byLang = cm.byLanguage();
-    CborWriter w = new CborWriter().writeMapHeader(byLang.size());
-    // Emit the language keys in ascending order — canonical CBOR map order, and stable regardless
-    // of how byLanguage()'s map iterates (CostModels copies into an unordered Map.copyOf).
-    for (int lang : new java.util.TreeSet<>(byLang.keySet())) {
-      w.writeUInt(lang);
-      long[] v = byLang.get(lang);
-      w.writeArrayHeader(v.length);
-      for (long c : v) {
-        w.writeInt(c);
-      }
-    }
-    return w.toByteArray();
-  }
 }

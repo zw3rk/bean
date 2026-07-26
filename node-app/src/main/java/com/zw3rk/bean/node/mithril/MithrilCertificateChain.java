@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import com.zw3rk.bean.crypto.Ed25519;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -164,7 +166,7 @@ public final class MithrilCertificateChain {
 
   /** Parse a persisted chain (JSON array of certificates, tip → … → genesis). */
   public static List<MithrilCertificate> parseChain(byte[] chainJson) {
-    Object parsed = MithrilJson.parse(new String(chainJson, StandardCharsets.UTF_8));
+    Object parsed = DiagnosticsJson.parse(new String(chainJson, StandardCharsets.UTF_8));
     if (!(parsed instanceof List<?> arr)) {
       throw new IllegalArgumentException("certificate chain is not a JSON array");
     }

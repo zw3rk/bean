@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Assumptions;
@@ -99,6 +100,21 @@ final class CostModelsTest {
     // The CDDL types cost-model entries as `int`; decode must accept a negative (read signed).
     CostModels cm = decode(costModelsCbor(Map.of(CostModels.PLUTUS_V1, new long[] {-1, 0, 5})));
     assertArrayEquals(new long[] {-1, 0, 5}, cm.forLanguage(CostModels.PLUTUS_V1).orElseThrow());
+  }
+
+  @Test
+  void canonicalEncodingRoundTripsInLanguageOrder() {
+    CostModels models =
+        new CostModels(
+            Map.of(
+                CostModels.PLUTUS_V3, new long[] {30, -31},
+                CostModels.PLUTUS_V1, new long[] {10, 11}));
+    Map<Integer, long[]> canonical = new LinkedHashMap<>();
+    canonical.put(CostModels.PLUTUS_V1, new long[] {10, 11});
+    canonical.put(CostModels.PLUTUS_V3, new long[] {30, -31});
+
+    assertEquals(models, decode(models.encodeCbor()));
+    assertArrayEquals(costModelsCbor(canonical), models.encodeCbor());
   }
 
   @Test

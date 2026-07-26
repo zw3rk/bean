@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -105,7 +107,7 @@ public record MithrilCertificate(
   }
 
   public static MithrilCertificate parse(byte[] json) {
-    return fromJson(MithrilJson.parse(new String(json, StandardCharsets.UTF_8)));
+    return fromJson(DiagnosticsJson.parse(new String(json, StandardCharsets.UTF_8)));
   }
 
   /**

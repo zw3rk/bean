@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.ledger.conway.PParamsScalars;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -87,7 +87,7 @@ public final class GenesisRatifyCompareMain {
       }
       @SuppressWarnings("unchecked")
       Map<String, Object> oracle =
-          (Map<String, Object>) MithrilJson.parse(Files.readString(oracleFile));
+          (Map<String, Object>) DiagnosticsJson.parse(Files.readString(oracleFile));
       List<String> diffs = PParamsCompare.diff(PParamsScalars.decode(candidate), oracle);
       compared++;
       if (diffs.isEmpty()) {

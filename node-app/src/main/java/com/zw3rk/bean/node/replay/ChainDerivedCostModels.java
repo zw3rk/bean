@@ -19,6 +19,9 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.diagnostics.internal.phase2.AlonzoGenesisCostModels;
+import com.zw3rk.bean.diagnostics.internal.phase2.AuthoritativeCostModels;
+import com.zw3rk.bean.diagnostics.internal.phase2.EpochCostModelTable;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -27,7 +30,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.node.localclient.ConwayDefaults;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -431,9 +434,9 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(18)
-            .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+            .writeEncoded(cm.encodeCbor())
             .toByteArray();
-    byte[] base = Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
+    byte[] base = Enact.applyParameterChange(ConwayProtocolParams.pparams(), ppUpdate);
     return SnapshotLoader.protocolParamsFromArray(base);
   }
 }

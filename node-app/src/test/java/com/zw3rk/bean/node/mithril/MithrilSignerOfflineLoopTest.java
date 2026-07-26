@@ -26,6 +26,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.sodium.Bls12381;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
@@ -259,7 +260,7 @@ final class MithrilSignerOfflineLoopTest {
       // The registration epoch is the aggregator-advertised /epoch-settings.epoch PLUS the recording
       // offset (+1), never bean's local ledger epoch — mithril entities/epoch.rs SIGNER_RECORDING_OFFSET.
       long registrationEpoch = epoch + 1;
-      Map<?, ?> reg = (Map<?, ?>) MithrilJson.parse(aggregator.registerBody);
+      Map<?, ?> reg = (Map<?, ?>) DiagnosticsJson.parse(aggregator.registerBody);
       assertEquals(
           registrationEpoch,
           ((Long) reg.get("epoch")).longValue(),
@@ -311,7 +312,7 @@ final class MithrilSignerOfflineLoopTest {
 
       // ================= GATE 2: the single signature verifies at the exact message
       // =================
-      Map<?, ?> sigMsg = (Map<?, ?>) MithrilJson.parse(aggregator.signaturesBody);
+      Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(aggregator.signaturesBody);
       Map<?, ?> entityType = (Map<?, ?>) sigMsg.get("entity_type");
       Map<?, ?> cdb = (Map<?, ?>) entityType.get("CardanoDatabase");
       assertEquals(beacon.epoch(), ((Long) cdb.get("epoch")).longValue());

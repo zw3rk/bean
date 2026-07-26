@@ -32,7 +32,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.node.localclient.ConwayDefaults;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Test;
  * <ol>
  *   <li><b>FIX 1 — deployed V1/V2 seeded.</b> {@link Phase2CostModelTracker#baseWithV3CostModel}
  *       seeded only V3 (conway-genesis carries only {@code plutusV3CostModel}), so V1/V2 fell back
- *       to {@link ConwayDefaults}'s <em>empty</em> cost_models → the variant-E default. The fix
+ *       to {@link ConwayProtocolParams}'s <em>empty</em> cost_models → the variant-E default. The fix
  *       merges the Conway snapshot's deployed V1/V2 vectors into the base alongside the per-epoch
  *       V3, so {@code costModelFor(V1/V2)} folds the real deployed coefficients (G4).
  *   <li><b>FIX 2 — per-block protocol version.</b> {@link Phase2GenesisSoak} called {@code
@@ -103,7 +103,7 @@ final class Regression_v1v2_per_block_pv_costmodel {
     return new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V2, flat);
   }
 
-  // ── FIX 1: the deployed V1/V2 vectors are seeded (not ConwayDefaults' empty cost_models) ──────
+  // ── FIX 1: the deployed V1/V2 vectors are seeded (not ConwayProtocolParams' empty cost_models) ──────
 
   @Test
   void baseSeedsTheSnapshotDeployedV1V2AlongsidePerEpochV3() {
@@ -139,22 +139,22 @@ final class Regression_v1v2_per_block_pv_costmodel {
             + " evolves it across epochs");
 
     // The minus case (the pre-FIX-1 bug): with NO snapshot, V1/V2 are ABSENT from the base, so
-    // costModelFor(V1/V2) would fall back to ConwayDefaults → the over-strict variant-E default.
+    // costModelFor(V1/V2) would fall back to ConwayProtocolParams → the over-strict variant-E default.
     byte[] noSnapshot = Phase2CostModelTracker.baseWithV3CostModel(conwayGenesis, null);
     CostModels v3Only = SnapshotLoader.protocolParamsFromArray(noSnapshot).costModels();
     assertTrue(
         v3Only.forLanguage(CostModels.PLUTUS_V1).isEmpty(),
-        "without a snapshot, PlutusV1 is absent (the ConwayDefaults fallback — the pre-fix path)");
+        "without a snapshot, PlutusV1 is absent (the ConwayProtocolParams fallback — the pre-fix path)");
     assertTrue(
         v3Only.forLanguage(CostModels.PLUTUS_V2).isEmpty(),
-        "without a snapshot, PlutusV2 is absent (the ConwayDefaults fallback — the pre-fix path)");
-    // And ConwayDefaults itself genuinely has no V1/V2 (the empty cost_models the fallback uses).
+        "without a snapshot, PlutusV2 is absent (the ConwayProtocolParams fallback — the pre-fix path)");
+    // And ConwayProtocolParams itself genuinely has no V1/V2 (the empty cost_models the fallback uses).
     assertTrue(
-        SnapshotLoader.protocolParamsFromArray(ConwayDefaults.pparams())
+        SnapshotLoader.protocolParamsFromArray(ConwayProtocolParams.pparams())
             .costModels()
             .forLanguage(CostModels.PLUTUS_V2)
             .isEmpty(),
-        "ConwayDefaults carries an empty cost_models map (so V1/V2 fall to the variant-E default)");
+        "ConwayProtocolParams carries an empty cost_models map (so V1/V2 fall to the variant-E default)");
   }
 
   // ── FIX 2: a V2 division script is byte-exact under the per-block PV variant (B at pv9/10) ─────
@@ -299,9 +299,9 @@ final class Regression_v1v2_per_block_pv_costmodel {
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(18)
-            .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+            .writeEncoded(cm.encodeCbor())
             .toByteArray();
-    return Enact.applyParameterChange(ConwayDefaults.pparams(), ppUpdate);
+    return Enact.applyParameterChange(ConwayProtocolParams.pparams(), ppUpdate);
   }
 
   /**

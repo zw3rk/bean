@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAggregatorClient;
 import com.zw3rk.bean.node.mithril.MithrilArchive;
@@ -176,7 +178,7 @@ public final class SnapshotDownloader {
     }
   }
 
-  // --- typed JSON accessors (MithrilJson returns Map/List/String/Long/…) ------------------------
+  // --- typed JSON accessors (DiagnosticsJson returns Map/List/String/Long/…) ------------------------
 
   @SuppressWarnings("unchecked")
   private static Map<String, Object> map(Map<String, Object> obj, String key) throws IOException {

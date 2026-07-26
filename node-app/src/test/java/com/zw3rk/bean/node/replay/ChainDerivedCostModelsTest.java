@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.replay;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.diagnostics.internal.phase2.AuthoritativeCostModels;
+import com.zw3rk.bean.diagnostics.internal.phase2.EpochCostModelTable;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import java.util.Arrays;

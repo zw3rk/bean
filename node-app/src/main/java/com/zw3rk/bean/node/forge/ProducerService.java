@@ -750,7 +750,7 @@ public final class ProducerService {
             forgeableGate,
             leiosCertSource,
             () -> protocolMajor,
-            () -> com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+            () -> com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
             // #168 (LX2): this single-pool convenience wrapper always forges the 10-field header
             // (V1, no detector) — the multi-pool live node threads the auto-detect mode + detector
             // via ProducerWiring instead.
@@ -770,7 +770,7 @@ public final class ProducerService {
         latency,
         forgeCsvPath(network),
         protocolMajor,
-        com.zw3rk.bean.node.localclient.ConwayDefaults.MAX_BLOCK_BODY_SIZE,
+        com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
         null,
         running,
         // Single-pool convenience path (sole-producer / devnet): no shared monitor-veto telemetry

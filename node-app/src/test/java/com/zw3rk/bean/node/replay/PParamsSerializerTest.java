@@ -63,7 +63,7 @@ final class PParamsSerializerTest {
 
   @Test
   void derivedScalarsOverrideTheBaseDefaults() {
-    // A single scalar differing from the ConwayDefaults base is reflected after serialize+decode.
+    // A single scalar differing from the ConwayProtocolParams base is reflected after serialize+decode.
     PParamsState state = new PParamsState(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
     PParamsScalars decoded = PParamsScalars.decode(PParamsSerializer.toConwayArray(state));
     assertEquals(

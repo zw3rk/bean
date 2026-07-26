@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +34,7 @@ import java.util.Map;
  * A minimal REST client for a Mithril aggregator (ADR-0014), over the JDK {@code
  * java.net.http.HttpClient} — no new dependency. Fetches the cardano-database artifact (with its
  * archive locations), walks the certificate chain to genesis, and opens archive streams for
- * download. Responses are parsed with the existing {@link MithrilJson}.
+ * download. Responses are parsed with the existing {@link DiagnosticsJson}.
  *
  * <p>Everything fetched here is <b>untrusted</b>: bean re-verifies the certificate chain + the
  * IOG-signed ancillary manifest + the cardano-database Merkle root fail-closed, so a hostile or
@@ -171,7 +173,7 @@ public final class MithrilAggregatorClient {
   // --- HTTP -------------------------------------------------------------------------------------
 
   Object getJson(String url) throws IOException {
-    return MithrilJson.parse(new String(getBytes(url), java.nio.charset.StandardCharsets.UTF_8));
+    return DiagnosticsJson.parse(new String(getBytes(url), java.nio.charset.StandardCharsets.UTF_8));
   }
 
   /** Fetch a small metadata/cert body, bounded to {@link #META_MAX_BYTES} (no unbounded buffer). */

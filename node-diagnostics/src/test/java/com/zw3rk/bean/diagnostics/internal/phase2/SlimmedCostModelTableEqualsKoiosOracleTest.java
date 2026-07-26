@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.replay;
+package com.zw3rk.bean.diagnostics.internal.phase2;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.CostModels;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -131,7 +131,7 @@ final class SlimmedCostModelTableEqualsKoiosOracleTest {
         SlimmedCostModelTableEqualsKoiosOracleTest.class.getResourceAsStream(resource)) {
       assertNotNull(in, "frozen koios oracle present: " + resource);
       String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-      return (List<?>) ((Map<?, ?>) MithrilJson.parse(json)).get("epochCostModels");
+      return (List<?>) ((Map<?, ?>) DiagnosticsJson.parse(json)).get("epochCostModels");
     } catch (Exception e) {
       throw new RuntimeException(e);
     }

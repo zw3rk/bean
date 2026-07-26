@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -45,7 +45,7 @@ public final class EraPParamDefaults {
 
   /** The scalar params Alonzo introduces, from {@code alonzo-genesis.json}. */
   public static Map<String, Long> alonzoScalars(String alonzoGenesisJson) {
-    Map<?, ?> g = asObject(MithrilJson.parse(alonzoGenesisJson));
+    Map<?, ?> g = asObject(DiagnosticsJson.parse(alonzoGenesisJson));
     Map<String, Long> s = new LinkedHashMap<>();
     s.put("maxValueSize", asLong(g, "maxValueSize"));
     s.put("collateralPercentage", asLong(g, "collateralPercentage"));
@@ -55,7 +55,7 @@ public final class EraPParamDefaults {
 
   /** The governance scalar params Conway introduces, from {@code conway-genesis.json}. */
   public static Map<String, Long> conwayScalars(String conwayGenesisJson) {
-    Map<?, ?> g = asObject(MithrilJson.parse(conwayGenesisJson));
+    Map<?, ?> g = asObject(DiagnosticsJson.parse(conwayGenesisJson));
     Map<String, Long> s = new LinkedHashMap<>();
     s.put("committeeMinSize", asLong(g, "committeeMinSize"));
     s.put("committeeMaxTermLength", asLong(g, "committeeMaxTermLength"));

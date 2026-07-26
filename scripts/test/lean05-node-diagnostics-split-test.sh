@@ -26,6 +26,9 @@ grep -Fq 'implementation(project(":node-diagnostics"))' node-app/build.gradle.kt
 if grep -Fq 'project(":node-app")' node-diagnostics/build.gradle.kts; then
   fail "node-diagnostics must not depend on node-app"
 fi
+if grep -Fq 'project(":bean-commons")' node-diagnostics/build.gradle.kts; then
+  fail "zw3rk node-diagnostics must not depend on Bitgong-owned bean-commons"
+fi
 for project in consensus node-diagnostics; do
   if grep -Eq \
     '^[[:space:]]*(api|implementation|compileOnly|runtimeOnly)[[:space:]]*[(][[:space:]]*project[(]":testkit"[)]' \
@@ -73,6 +76,29 @@ require_file \
   node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/checkpoint/LedgerCheckpoint.java
 reject_path \
   node-app/src/main/java/com/zw3rk/bean/node/checkpoint/LedgerCheckpoint.java
+for type in AlonzoGenesisCostModels AuthoritativeCostModels EpochCostModelTable; do
+  require_file \
+    "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/phase2/$type.java"
+  reject_path "node-app/src/main/java/com/zw3rk/bean/node/replay/$type.java"
+done
+require_file \
+  node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/json/DiagnosticsJson.java
+reject_path node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilJson.java
+for resource in \
+  preprod-epoch-cost-models.json preview-epoch-cost-models.json \
+  genesis/preprod-alonzo-genesis.json genesis/preprod-conway-genesis.json \
+  genesis/preview-alonzo-genesis.json genesis/preview-conway-genesis.json; do
+  require_file "node-diagnostics/src/main/resources/cost-model/$resource"
+  reject_path "node-app/src/main/resources/cost-model/$resource"
+done
+
+require_file \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayProtocolParams.java
+reject_path \
+  node-app/src/main/java/com/zw3rk/bean/node/localclient/ConwayDefaults.java
+grep -Fq 'public byte[] encodeCbor()' \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/CostModels.java \
+  || fail "CostModels does not own canonical cost-model CBOR encoding"
 require_file \
   node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java
 reject_path \
@@ -85,6 +111,11 @@ upward_import=$(
 )
 [[ -z "$upward_import" ]] \
   || fail "retained libraries import node-app implementation types: $upward_import"
+if grep -R -nH -E \
+  '^import com[.]zw3rk[.]bean[.](commons|wallet)([.]|;)' \
+  node-diagnostics/src/main/java 2>/dev/null; then
+  fail "zw3rk node-diagnostics imports a Bitgong-owned package"
+fi
 
 expected_diagnostics=$'node-diagnostics\t5\tzw3rk\tnode-diagnostics-library\tretain\t-\t-\t-\t-'
 grep -Fqx "$expected_diagnostics" config/architecture/module-layers.tsv \

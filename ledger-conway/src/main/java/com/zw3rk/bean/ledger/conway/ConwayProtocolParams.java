@@ -14,18 +14,20 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.localclient;
+package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborWriter;
 
 /**
- * The built-in deployed-Conway protocol-parameters default served over N2C LocalStateQuery when no
- * real snapshot pparams are loaded. Extracted from {@code LocalStateQueryDispatcher} so the
- * dispatcher does wire dispatch only, not also carry a hardcoded 31-field parameter table.
+ * The canonical built-in deployed-Conway protocol-parameters baseline.
+ *
+ * <p>Ledger overlays, historical diagnostics, and N2C's no-snapshot fallback all need the same
+ * valid 31-field array, so the value lives with the Conway ledger rather than in an application
+ * wiring package.
  */
-public final class ConwayDefaults {
+public final class ConwayProtocolParams {
 
-  private ConwayDefaults() {}
+  private ConwayProtocolParams() {}
 
   /**
    * The deployed {@code maxBlockBodySize} protocol parameter (bytes) — {@code 90_112} on Cardano

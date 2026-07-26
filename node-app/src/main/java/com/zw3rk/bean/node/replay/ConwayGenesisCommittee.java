@@ -18,7 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,7 +51,7 @@ public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio thresh
 
   /** Parse the {@code committee} object out of a {@code conway-genesis.json} document. */
   public static ConwayGenesisCommittee parse(String conwayGenesisJson) {
-    Object root = MithrilJson.parse(conwayGenesisJson);
+    Object root = DiagnosticsJson.parse(conwayGenesisJson);
     Map<?, ?> committee = (Map<?, ?>) asObject(root).get("committee");
     if (committee == null) {
       return new ConwayGenesisCommittee(Map.of(), Ratio.ZERO);

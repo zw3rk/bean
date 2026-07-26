@@ -18,6 +18,11 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.diagnostics.Phase2Diagnostics;
+import com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector;
+import com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments;
+import com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language;
+import com.zw3rk.bean.diagnostics.Phase2Diagnostics.Semantics;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
@@ -67,20 +72,24 @@ public final class V2CtxRcaMain {
       // round-trip (encode→applyParameterChange→re-parse). The budget RCA diffs this against the
       // RAW vendored vector evalV1V2dep is fed, to prove whether the round-trip mutates the vector
       // (the suspected over-count source). usage: dumpEpochVec <network> <slot>
-      EpochCostModelTable table = EpochCostModelTable.forNetwork(args[1].trim());
-      if (table == null) {
+      long slot = Long.parseLong(args[2].trim());
+      var selected = Phase2Diagnostics.exactCostModels(args[1], slot);
+      if (selected.isEmpty()) {
         System.err.println("no vendored cost-model table for network " + args[1]);
         System.exit(2);
       }
-      long slot = Long.parseLong(args[2].trim());
-      var pp = table.forSlot(slot);
-      for (int langId : new int[] {0, 1}) {
-        var v = pp.costModels().forLanguage(langId);
+      Language[] languages = {Language.PLUTUS_V1, Language.PLUTUS_V2};
+      for (int langId = 0; langId < languages.length; langId++) {
+        Language language = languages[langId];
+        var v =
+            selected.orElseThrow().vectors().stream()
+                .filter(vector -> vector.language() == language)
+                .findFirst();
         if (v.isEmpty()) {
           System.out.println("lang" + langId + ": (absent)");
           continue;
         }
-        long[] vec = v.get();
+        long[] vec = v.orElseThrow().coefficients();
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < vec.length; i++) {
           if (i > 0) {
@@ -128,11 +137,7 @@ public final class V2CtxRcaMain {
       // usage: wrapV2mint <txInfo.hex-file> <policyIdHex> <outFile>
       byte[] txInfo = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       byte[] policy = HEX.parseHex(args[2].trim());
-      byte[] purpose =
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.mintPurpose(policy);
-      byte[] ctx =
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.scriptContextV1V2(
-              txInfo, purpose);
+      byte[] ctx = Phase2Diagnostics.mintingContextV1V2(txInfo, policy);
       Files.writeString(Path.of(args[3]), HEX.formatHex(ctx) + "\n");
       System.out.println("wrapped V2 MINT ctx → " + args[3]);
       return;
@@ -145,8 +150,7 @@ public final class V2CtxRcaMain {
       // <ctx.hex-file>
       byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
-      System.out.println(
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArg(flat, ctx));
+      System.out.println(Phase2Diagnostics.evaluateV3(flat, ctx));
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV3d")) {
@@ -155,15 +159,12 @@ public final class V2CtxRcaMain {
       // usage: evalV3d <scriptFlat.hex-file> <ctx.hex-file> <v3vector.csv-file>
       byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[2])).trim());
-      String[] toks =
-          Files.readString(Path.of(args[3])).trim().replaceAll("[\\[\\]\\s]", "").split(",");
-      long[] v3 = new long[toks.length];
-      for (int i = 0; i < toks.length; i++) {
-        v3[i] = Long.parseLong(toks[i]);
-      }
       System.out.println(
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV3OneArgDeployed(
-              flat, ctx, v3));
+          Phase2Diagnostics.evaluateV3(
+              flat,
+              ctx,
+              CostVector.parse(
+                  Language.PLUTUS_V3, Files.readString(Path.of(args[3])).trim())));
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV2")) {
@@ -184,9 +185,7 @@ public final class V2CtxRcaMain {
       byte[] datum = HEX.parseHex(args[2].trim());
       byte[] redeemer = HEX.parseHex(args[3].trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[4])).trim());
-      System.out.println(
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV2ThreeArg(
-              flat, datum, redeemer, ctx));
+      System.out.println(Phase2Diagnostics.evaluateV1V2Spend(flat, datum, redeemer, ctx));
       return;
     }
     if (args.length >= 1 && args[0].equals("evalV1V2dep")) {
@@ -199,8 +198,16 @@ public final class V2CtxRcaMain {
       //                    <ctx.hex-file> [<datum.hex>] [<redeemer.hex>]
       byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
       int langId = Integer.parseInt(args[2].trim());
-      String variant = "VARIANT_" + args[3].trim().toUpperCase(java.util.Locale.ROOT);
-      long[] vector = parseCsvLongs(Files.readString(Path.of(args[4])).trim());
+      Language language =
+          switch (langId) {
+            case 0 -> Language.PLUTUS_V1;
+            case 1 -> Language.PLUTUS_V2;
+            default -> throw new IllegalArgumentException("langId must be 0 or 1");
+          };
+      Semantics semantics =
+          Semantics.valueOf(args[3].trim().toUpperCase(java.util.Locale.ROOT));
+      CostVector vector =
+          CostVector.parse(language, Files.readString(Path.of(args[4])).trim());
       byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[5])).trim());
       java.util.List<byte[]> argData = new ArrayList<>();
       // Optional datum + redeemer precede the ctx for a SPEND; for mint/cert/reward pass only the
@@ -213,8 +220,8 @@ public final class V2CtxRcaMain {
       }
       argData.add(ctx);
       System.out.println(
-          com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV1V2Deployed(
-              flat, langId, vector, variant, argData));
+          Phase2Diagnostics.evaluateV1V2(
+              flat, vector, semantics, new DataArguments(argData)));
       return;
     }
     if (args.length >= 1 && args[0].equals("producers")) {
@@ -720,82 +727,15 @@ public final class V2CtxRcaMain {
     String network = args[3].trim();
     long slot = Long.parseLong(args[4].trim());
     int protocolMajor = Integer.parseInt(args[5].trim());
-
-    // Resolve the producers' outputs into a tiny UTxO, byte-identically to the soak (entryOf).
-    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    List<byte[]> producers = new ArrayList<>();
     for (String line : prodLines) {
-      if (line.isBlank()) {
-        continue;
-      }
-      var dt =
-          com.zw3rk.bean.ledger.conway.ConwayTx.decodeTransaction(HEX.parseHex(line.trim()));
-      List<Transaction.Output> outs = dt.body().outputs();
-      for (int i = 0; i < outs.size(); i++) {
-        utxo.put(new Transaction.Input(dt.body().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+      if (!line.isBlank()) {
+        producers.add(HEX.parseHex(line.trim()));
       }
     }
-
-    var target = com.zw3rk.bean.ledger.conway.ConwayTx.decodeTransaction(targetCbor);
-    Transaction tx = target.body();
-    WitnessSet ws = target.witnessSet();
-
-    // The exact per-epoch deployed cost model the soak feeds (the vendored koios table), and the
-    // network SlotTime for the validity-interval POSIX conversion — the soak's wiring.
-    EpochCostModelTable table = EpochCostModelTable.forNetwork(network);
-    com.zw3rk.bean.ledger.conway.ProtocolParams pparams =
-        table != null ? table.forSlot(slot) : null;
-    com.zw3rk.bean.ledger.conway.SlotTime slotTime =
-        com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(network);
-
-    System.out.printf(
-        "txid=%s is_valid=%s slot=%d pv=%d redeemers=%d%n",
-        HEX.formatHex(tx.txId()), target.valid(), slot, protocolMajor, ws.redeemers().size());
-
-    // Dump each redeemer's production-built context (the EXACT bytes evaluateScripts feeds the CEK)
-    // so the per-redeemer budget can be cross-checked against the canonical node tally on the SAME
-    // context — isolating a context-reconstruction delta from a redeemer-dedup delta.
-    List<WitnessSet.Redeemer> reds = ws.redeemers();
-    for (int i = 0; i < reds.size(); i++) {
-      WitnessSet.Redeemer rd = reds.get(i);
-      WitnessSet.PlutusScript sc =
-          com.zw3rk.bean.ledger.conway.Phase2Validator.resolveScriptForRedeemer(
-              rd, tx, ws, utxo);
-      if (sc == null) {
-        System.out.printf("  redeemer[%d] tag=%s idx=%d — no script%n", i, rd.tag(), rd.index());
-        continue;
-      }
-      byte[] ctx =
-          com.zw3rk.bean.ledger.conway.ScriptContextBuilder.buildContext(
-              sc.language(), rd, tx, ws, utxo, slotTime, protocolMajor);
-      System.out.printf(
-          "  redeemer[%d] tag=%s idx=%d declared(mem=%d,cpu=%d) ctxhash=%s%n",
-          i,
-          rd.tag(),
-          rd.index(),
-          rd.exUnitsMem(),
-          rd.exUnitsSteps(),
-          HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(ctx)).substring(0, 16));
-      System.out.printf("    ctx=%s%n", HEX.formatHex(ctx));
-    }
-
-    // The PRODUCTION soak path: Phase2Validator.evaluateScripts (restricting mode, per-redeemer
-    // declared exUnits ceiling) — its boolean verdict is what Phase2GenesisSoak.classify compares
-    // to the chain's is_valid.
-    com.zw3rk.bean.ledger.conway.Phase2Validator.Result r =
-        com.zw3rk.bean.ledger.conway.Phase2Validator.evaluateScripts(
-            tx, ws, pparams, utxo, slotTime, protocolMajor);
-    System.out.printf(
-        "SOAK VERDICT: bean valid=%s  (chain is_valid=%s) → %s%n",
-        r.valid(),
-        target.valid(),
-        r.valid() == target.valid() ? "MATCH" : (r.valid() ? "DANGEROUS" : "SAFE-DIRECTION"));
-    System.out.println("failed redeemers: " + r.failedRedeemers());
-    if (!r.errors().isEmpty()) {
-      System.out.println("errors:");
-      for (String e : r.errors()) {
-        System.out.println("  - " + e);
-      }
-    }
+    System.out.print(
+        Phase2Diagnostics.evaluateTransaction(
+            targetCbor, producers, network, slot, protocolMajor));
   }
 
   /**
@@ -951,25 +891,7 @@ public final class V2CtxRcaMain {
     byte[] flat = HEX.parseHex(Files.readString(Path.of(args[1])).trim());
     byte[] redeemerData = HEX.parseHex(args[2].trim());
     byte[] ctx = HEX.parseHex(Files.readString(Path.of(args[3])).trim());
-    System.out.println(
-        com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge.evalV2TwoArg(
-            flat, redeemerData, ctx));
-  }
-
-  /** Parse a comma- or whitespace-separated list of longs (the evalV1V2dep cost vector file). */
-  private static long[] parseCsvLongs(String s) {
-    String[] toks = s.split("[,\\s]+");
-    java.util.List<Long> out = new ArrayList<>();
-    for (String t : toks) {
-      if (!t.isEmpty()) {
-        out.add(Long.parseLong(t.trim()));
-      }
-    }
-    long[] arr = new long[out.size()];
-    for (int i = 0; i < arr.length; i++) {
-      arr[i] = out.get(i);
-    }
-    return arr;
+    System.out.println(Phase2Diagnostics.evaluateV2(flat, redeemerData, ctx));
   }
 
   private static List<Path> listChunks(Path immutableDir) throws IOException {

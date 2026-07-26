@@ -14,9 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.replay;
+package com.zw3rk.bean.diagnostics.internal.phase2;
 
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
@@ -253,7 +253,7 @@ public final class AuthoritativeCostModels {
    */
   private static long[] flattenSecpFixture(String fixture, PlutusLanguage language) {
     String json = readSecpFixture(fixture);
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     String langKey =
         switch (language) {
           case PLUTUS_V1 -> "PlutusV1";
@@ -350,7 +350,7 @@ public final class AuthoritativeCostModels {
    */
   public static long[] conwayV3Initial(String network) {
     String json = readGenesis(network + "-conway-genesis.json");
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     if (!(root instanceof Map<?, ?> g) || !(g.get("plutusV3CostModel") instanceof List<?> v)) {
       throw new IllegalStateException(
           "vendored " + network + "-conway-genesis.json: missing/non-array 'plutusV3CostModel'");

@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -161,7 +163,7 @@ public final class MithrilStmVerifier {
 
   private static Object jsonOfHex(String hex) {
     byte[] json = HexFormat.of().parseHex(hex.trim());
-    return MithrilJson.parse(new String(json, StandardCharsets.UTF_8));
+    return DiagnosticsJson.parse(new String(json, StandardCharsets.UTF_8));
   }
 
   private static byte[] bytesOf(Object jsonArray) {

@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -125,7 +127,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     if (r.body().length() > MAX_BODY) {
       throw new IOException("GET " + path + " response exceeds " + MAX_BODY + " bytes");
     }
-    return MithrilJson.parse(r.body());
+    return DiagnosticsJson.parse(r.body());
   }
 
   private HttpResponse<String> post(String path, String jsonBody) throws IOException {

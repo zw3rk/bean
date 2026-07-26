@@ -143,7 +143,7 @@ public final class PreConwayPParamUpdate {
    * value is a map {@code { language_id => [int64...] }}: Alonzo {@code {* language => cost_model}}
    * with {@code language = 0} (PlutusV1, {@code cost_model = [166*166 int64]}); Babbage {@code {? 0
    * : [166 int64], ? 1 : [175 int64]}} (V1 + V2). This is byte-identically the form {@link
-   * CostModels#decode} reads (and {@link Phase2CostModelTracker#encodeCostModels} writes), so the
+   * CostModels#decode} reads (and {@link CostModels#encodeCbor} writes), so the
    * extraction reuses it — handling both definite- and indefinite-length maps/vectors.
    */
   public static Optional<CostModels> costModelsDelta(byte[] ppupdate) {

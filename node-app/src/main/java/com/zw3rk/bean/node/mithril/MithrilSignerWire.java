@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+
 import com.zw3rk.bean.crypto.OperationalCert;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -60,7 +62,7 @@ import java.util.Map;
  * {@link ProtocolMessage#computeHash()} hex).
  *
  * <p>All JSON here is emitted <b>compact</b> (no whitespace, keys in serde declaration order) to
- * match {@code serde_json}, and decoded via the shared {@link MithrilJson} — no new dependency.
+ * match {@code serde_json}, and decoded via the shared {@link DiagnosticsJson} — no new dependency.
  */
 final class MithrilSignerWire {
 
@@ -104,7 +106,7 @@ final class MithrilSignerWire {
   /** The ASCII JSON inside a hex-of-JSON wire field (inverse of {@link #hexOfJson}). */
   static Object parseHexJson(String hex) {
     byte[] json = java.util.HexFormat.of().parseHex(hex.trim());
-    return MithrilJson.parse(new String(json, StandardCharsets.US_ASCII));
+    return DiagnosticsJson.parse(new String(json, StandardCharsets.US_ASCII));
   }
 
   // ===========================================================================

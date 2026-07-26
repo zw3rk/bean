@@ -22,7 +22,7 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -161,7 +161,7 @@ public final class GenesisStakeDistribution {
    * carry a delegation; only their stake counts toward a pool's σ.
    */
   private static GenesisStaking parse(String shelleyGenesisJson) {
-    Object root = MithrilJson.parse(shelleyGenesisJson);
+    Object root = DiagnosticsJson.parse(shelleyGenesisJson);
     if (!(root instanceof Map<?, ?> m)) {
       throw new IllegalArgumentException("shelley-genesis must be a JSON object");
     }

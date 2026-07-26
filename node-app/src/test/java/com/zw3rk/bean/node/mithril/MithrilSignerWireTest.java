@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -179,7 +180,7 @@ final class MithrilSignerWireTest {
     assertEquals(expected, body, "the MSD /register-signatures body is byte-exact (serde order)");
 
     // And it parses to the RegisterSignatureMessageHttp shape with a bare-integer entity beacon.
-    Map<String, Object> parsed = (Map<String, Object>) MithrilJson.parse(body);
+    Map<String, Object> parsed = (Map<String, Object>) DiagnosticsJson.parse(body);
     assertEquals(
         246L,
         ((Map<String, Object>) parsed.get("entity_type")).get("MithrilStakeDistribution"),

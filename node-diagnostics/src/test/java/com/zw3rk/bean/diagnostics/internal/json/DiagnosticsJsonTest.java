@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.internal.json;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -25,16 +25,16 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link MithrilJson} — the minimal JSON reader for snapshot artifacts. Since it parses UNTRUSTED
- * input, it must reject pathologically-nested blobs with a clean exception rather than a {@code
- * StackOverflowError} (DoS).
+ * {@link DiagnosticsJson} — the minimal JSON reader for snapshot artifacts. Since it parses
+ * UNTRUSTED input, it must reject pathologically-nested blobs with a clean exception rather than a
+ * {@code StackOverflowError} (DoS).
  */
-final class MithrilJsonTest {
+final class DiagnosticsJsonTest {
 
   @Test
   @SuppressWarnings("unchecked")
   void parsesObjectsArraysAndScalars() {
-    Object root = MithrilJson.parse("{\"a\":{\"b\":[1,2,3]},\"c\":\"x\",\"d\":true,\"e\":null}");
+    Object root = DiagnosticsJson.parse("{\"a\":{\"b\":[1,2,3]},\"c\":\"x\",\"d\":true,\"e\":null}");
     Map<String, Object> obj = assertInstanceOf(Map.class, root);
     Map<String, Object> a = (Map<String, Object>) obj.get("a");
     List<Object> b = (List<Object>) a.get("b");
@@ -53,11 +53,11 @@ final class MithrilJsonTest {
     long aboveTwo53 = 9_007_199_254_740_993L; // 2^53 + 1
     long viaDouble = (long) (double) aboveTwo53; // what a double-based parse would yield…
     assertEquals(9_007_199_254_740_992L, viaDouble, "…rounding the +1 away");
-    assertEquals(aboveTwo53, (long) (Long) MithrilJson.parse("9007199254740993"));
-    assertEquals(22_000_000_000_000_000L, (long) (Long) MithrilJson.parse("22000000000000000"));
-    assertEquals(Long.MAX_VALUE, (long) (Long) MithrilJson.parse("9223372036854775807"));
+    assertEquals(aboveTwo53, (long) (Long) DiagnosticsJson.parse("9007199254740993"));
+    assertEquals(22_000_000_000_000_000L, (long) (Long) DiagnosticsJson.parse("22000000000000000"));
+    assertEquals(Long.MAX_VALUE, (long) (Long) DiagnosticsJson.parse("9223372036854775807"));
     // Beyond Long.MAX the parser documents a Double fallback (no Mithril field is ever this large).
-    assertInstanceOf(Double.class, MithrilJson.parse("99999999999999999999999999"));
+    assertInstanceOf(Double.class, DiagnosticsJson.parse("99999999999999999999999999"));
   }
 
   @Test
@@ -65,8 +65,8 @@ final class MithrilJsonTest {
     // 5000-deep nesting would StackOverflow a naive recursive descent; the depth cap (1024) must
     // turn it into a clean IllegalArgumentException well before that.
     String deepArray = "[".repeat(5000) + "]".repeat(5000);
-    assertThrows(IllegalArgumentException.class, () -> MithrilJson.parse(deepArray));
+    assertThrows(IllegalArgumentException.class, () -> DiagnosticsJson.parse(deepArray));
     String deepObject = "{\"a\":".repeat(5000) + "1" + "}".repeat(5000);
-    assertThrows(IllegalArgumentException.class, () -> MithrilJson.parse(deepObject));
+    assertThrows(IllegalArgumentException.class, () -> DiagnosticsJson.parse(deepObject));
   }
 }

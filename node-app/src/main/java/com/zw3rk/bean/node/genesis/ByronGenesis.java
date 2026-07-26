@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.ledger.byron.ByronAddress;
-import com.zw3rk.bean.node.mithril.MithrilJson;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +52,7 @@ public record ByronGenesis(
 
   /** Parse a {@code byron-genesis.json} document. */
   public static ByronGenesis parse(String json) {
-    Object root = MithrilJson.parse(json);
+    Object root = DiagnosticsJson.parse(json);
     if (!(root instanceof Map<?, ?> m)) {
       throw new IllegalArgumentException("byron-genesis must be a JSON object");
     }

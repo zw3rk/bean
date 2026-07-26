@@ -61,7 +61,7 @@ final class PreConwayCostModelsDeltaTest {
     return new CborWriter()
         .writeMapHeader(1)
         .writeUInt(18)
-        .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+        .writeEncoded(cm.encodeCbor())
         .toByteArray();
   }
 
@@ -125,7 +125,7 @@ final class PreConwayCostModelsDeltaTest {
             .writeUInt(0)
             .writeUInt(44)
             .writeUInt(18)
-            .writeEncoded(Phase2CostModelTracker.encodeCostModels(cm))
+            .writeEncoded(cm.encodeCbor())
             .writeUInt(24)
             .writeUInt(3)
             .toByteArray();
