@@ -16,16 +16,27 @@
  */
 package com.zw3rk.bean.diagnostics;
 
+import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.LeadershipScheduleProbe;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -88,9 +99,201 @@ public final class EtaDiagnostics {
     }
   }
 
+  /**
+   * One already-validated Praos header contribution used to continue a settled-store refold.
+   *
+   * <p>The byte arrays are copied on construction and access. Babbage and later block arms are
+   * accepted; TPraos needs its separate nonce VRF and therefore cannot be represented by this
+   * record.
+   */
+  public record HeaderContribution(
+      int blockArm, long slot, byte[] previousHash, byte[] vrfOutput, byte[] headerHash) {
+
+    public HeaderContribution {
+      if (blockArm < 6 || blockArm > 255) {
+        throw new IllegalArgumentException("blockArm must identify Babbage or a later era");
+      }
+      if (slot < 0) {
+        throw new IllegalArgumentException("slot must be non-negative");
+      }
+      previousHash = exactCopy(previousHash, 32, "previousHash");
+      vrfOutput = exactCopy(vrfOutput, 64, "vrfOutput");
+      headerHash = exactCopy(headerHash, 32, "headerHash");
+    }
+
+    @Override
+    public byte[] previousHash() {
+      return previousHash.clone();
+    }
+
+    @Override
+    public byte[] vrfOutput() {
+      return vrfOutput.clone();
+    }
+
+    @Override
+    public byte[] headerHash() {
+      return headerHash.clone();
+    }
+  }
+
+  /** Bounded inputs for an offline immutable-store nonce refold and optional continuation. */
+  public record RefoldRequest(
+      Path immutableDb,
+      byte[] initialNonce,
+      long epochLength,
+      long securityParameter,
+      double activeSlotCoefficient,
+      long maxStoredBlocks,
+      List<HeaderContribution> continuation) {
+
+    private static final long MAX_BLOCKS = 100_000_000L;
+    private static final int MAX_CONTINUATION_HEADERS = 1_000_000;
+
+    public RefoldRequest {
+      Objects.requireNonNull(immutableDb, "immutableDb");
+      initialNonce = exactCopy(initialNonce, 32, "initialNonce");
+      if (epochLength < 1) {
+        throw new IllegalArgumentException("epochLength must be positive");
+      }
+      if (securityParameter < 1) {
+        throw new IllegalArgumentException("securityParameter must be positive");
+      }
+      if (!(activeSlotCoefficient > 0.0 && activeSlotCoefficient <= 1.0)) {
+        throw new IllegalArgumentException("activeSlotCoefficient must be in (0,1]");
+      }
+      if (maxStoredBlocks < 1 || maxStoredBlocks > MAX_BLOCKS) {
+        throw new IllegalArgumentException("maxStoredBlocks must be in [1," + MAX_BLOCKS + "]");
+      }
+      Objects.requireNonNull(continuation, "continuation");
+      if (continuation.size() > MAX_CONTINUATION_HEADERS) {
+        throw new IllegalArgumentException(
+            "continuation exceeds " + MAX_CONTINUATION_HEADERS + " headers");
+      }
+      continuation = List.copyOf(continuation);
+    }
+
+    @Override
+    public byte[] initialNonce() {
+      return initialNonce.clone();
+    }
+  }
+
+  /** Immutable outcome of a bounded refold, including the final tip and epoch transitions. */
+  public record RefoldResult(
+      long storedBlocksFolded,
+      long continuationHeadersFolded,
+      long tipSlot,
+      byte[] tipHash,
+      long currentEpoch,
+      NonceState nonces,
+      byte[] nextEpochNonce,
+      boolean nextEpochNonceFrozen,
+      List<String> transitions) {
+
+    public RefoldResult {
+      if (storedBlocksFolded < 0 || continuationHeadersFolded < 0 || tipSlot < -1) {
+        throw new IllegalArgumentException("negative refold counters");
+      }
+      Objects.requireNonNull(tipHash, "tipHash");
+      if (tipHash.length != 0 && tipHash.length != 32) {
+        throw new IllegalArgumentException("tipHash must be empty or exactly 32 bytes");
+      }
+      tipHash = tipHash.clone();
+      Objects.requireNonNull(nonces, "nonces");
+      nextEpochNonce = exactCopy(nextEpochNonce, 32, "nextEpochNonce");
+      transitions = List.copyOf(transitions);
+    }
+
+    @Override
+    public byte[] tipHash() {
+      return tipHash.clone();
+    }
+
+    @Override
+    public byte[] nextEpochNonce() {
+      return nextEpochNonce.clone();
+    }
+  }
+
   /** Read a fail-closed settled nonce checkpoint. Corrupt or absent input returns empty. */
   public static Optional<Checkpoint> readCheckpoint(Path file) {
     return PraosNonceCheckpoint.readFrom(file).map(EtaDiagnostics::fromCheckpoint);
+  }
+
+  /**
+   * Refold the parsed Praos portion of an immutable store and then apply trusted continuation
+   * headers. Any malformed block or broken continuation link fails closed.
+   */
+  public static RefoldResult refold(RefoldRequest request) throws IOException {
+    Objects.requireNonNull(request, "request");
+    GenesisVrfReplay replay =
+        new GenesisVrfReplay(
+            request.initialNonce(),
+            EpochSchedule.fromGenesis(request.epochLength()),
+            request.securityParameter(),
+            request.activeSlotCoefficient());
+    List<String> transitions = new ArrayList<>();
+    long stored = 0;
+    long continued = 0;
+    long tipSlot = -1;
+    byte[] tipHash = new byte[0];
+    long lastEpoch = replay.currentEpoch();
+
+    try (ChainDb chainDb = new ChainDb(new ImmutableDb(request.immutableDb()), 1)) {
+      Optional<StoredBlock> cursor = chainDb.next(null);
+      while (cursor.isPresent()) {
+        StoredBlock storedBlock = cursor.orElseThrow();
+        if (stored >= request.maxStoredBlocks()) {
+          throw new IllegalArgumentException(
+              "immutable store exceeds maxStoredBlocks=" + request.maxStoredBlocks());
+        }
+        BlockView block;
+        try {
+          block = BlockView.decode(storedBlock.body());
+        } catch (RuntimeException malformed) {
+          throw new IllegalArgumentException(
+              "malformed immutable block at slot " + storedBlock.slotNo(), malformed);
+        }
+        if (block.isParsed()) {
+          BlockHeader header = block.header();
+          replay.advanceTrustedPraos(
+              block.eraIndex(), header.slot(), header.prevHash(), header.vrfOutput());
+          stored++;
+          lastEpoch = addTransition(transitions, replay, lastEpoch, header.slot(), "immutable");
+        }
+        tipSlot = storedBlock.slotNo();
+        tipHash = storedBlock.hash();
+        cursor = chainDb.next(storedBlock.hash());
+      }
+    }
+
+    for (HeaderContribution header : request.continuation()) {
+      if (tipHash.length != 0 && !Arrays.equals(tipHash, header.previousHash())) {
+        throw new IllegalArgumentException(
+            "continuation is not contiguous at slot " + header.slot());
+      }
+      if (tipSlot >= 0 && header.slot() <= tipSlot) {
+        throw new IllegalArgumentException("continuation slots must increase");
+      }
+      replay.advanceTrustedPraos(
+          header.blockArm(), header.slot(), header.previousHash(), header.vrfOutput());
+      continued++;
+      tipSlot = header.slot();
+      tipHash = header.headerHash();
+      lastEpoch = addTransition(transitions, replay, lastEpoch, header.slot(), "continuation");
+    }
+
+    return new RefoldResult(
+        stored,
+        continued,
+        tipSlot,
+        tipHash,
+        replay.currentEpoch(),
+        fromPraos(replay.nonces()),
+        replay.nextEpochNonce().value(),
+        replay.nextEpochNonceFrozen(),
+        transitions);
   }
 
   /**
@@ -197,5 +400,34 @@ public final class EtaDiagnostics {
 
   private static Nonce nonce(byte[] bytes) {
     return bytes.length == 0 ? Nonce.NEUTRAL : new Nonce(bytes);
+  }
+
+  private static long addTransition(
+      List<String> transitions,
+      GenesisVrfReplay replay,
+      long previousEpoch,
+      long slot,
+      String source) {
+    long epoch = replay.currentEpoch();
+    if (epoch != previousEpoch) {
+      transitions.add(
+          "epoch "
+              + epoch
+              + " eta="
+              + HexFormat.of().formatHex(replay.epochNonce().value())
+              + " slot="
+              + slot
+              + " source="
+              + source);
+    }
+    return epoch;
+  }
+
+  private static byte[] exactCopy(byte[] bytes, int expected, String name) {
+    Objects.requireNonNull(bytes, name);
+    if (bytes.length != expected) {
+      throw new IllegalArgumentException(name + " must be exactly " + expected + " bytes");
+    }
+    return bytes.clone();
   }
 }

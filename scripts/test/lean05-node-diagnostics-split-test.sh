@@ -63,7 +63,7 @@ require_file \
 reject_path node-app/src/main/java/com/zw3rk/bean/node/replay/ImmutableChunk.java
 
 for type in \
-  UtxoDiagnostics CheckpointDiagnostics EtaDiagnostics Phase2Diagnostics; do
+  BlockDiagnostics UtxoDiagnostics CheckpointDiagnostics EtaDiagnostics Phase2Diagnostics; do
   require_file \
     "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$type.java"
 done

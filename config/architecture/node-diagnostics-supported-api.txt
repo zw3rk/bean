@@ -1,3 +1,4 @@
+com.zw3rk.bean.diagnostics.BlockDiagnostics
 com.zw3rk.bean.diagnostics.CheckpointDiagnostics
 com.zw3rk.bean.diagnostics.EtaDiagnostics
 com.zw3rk.bean.diagnostics.Phase2Diagnostics

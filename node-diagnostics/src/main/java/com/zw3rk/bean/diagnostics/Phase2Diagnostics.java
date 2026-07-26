@@ -16,8 +16,15 @@
  */
 package com.zw3rk.bean.diagnostics;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.PraosHeader;
+import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.internal.phase2.EpochCostModelTable;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
@@ -29,13 +36,24 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Stable, JDK-only phase-2 diagnostic operations for offline RCA tools.
@@ -137,6 +155,71 @@ public final class Phase2Diagnostics {
         throw new IllegalArgumentException("slot must be non-negative");
       }
       vectors = List.copyOf(vectors);
+    }
+  }
+
+  /** Bounded inputs for locating and reproducing one transaction from immutable chunks. */
+  public record RcaRequest(
+      Path immutableDb,
+      byte[] targetTransactionId,
+      int firstChunk,
+      int lastChunk,
+      long maxChunkBytes,
+      long maxTransactions,
+      String network) {
+
+    private static final int MAX_CHUNK_INDEX = 10_000_000;
+    private static final long MAX_CHUNK_SIZE = 1024L * 1024L * 1024L;
+    private static final long MAX_TRANSACTION_COUNT = 1_000_000_000L;
+
+    public RcaRequest {
+      Objects.requireNonNull(immutableDb, "immutableDb");
+      targetTransactionId = exactCopy(targetTransactionId, 32, "targetTransactionId");
+      if (firstChunk < 0 || lastChunk < firstChunk || lastChunk > MAX_CHUNK_INDEX) {
+        throw new IllegalArgumentException("invalid bounded chunk range");
+      }
+      if (maxChunkBytes < 1 || maxChunkBytes > MAX_CHUNK_SIZE) {
+        throw new IllegalArgumentException("maxChunkBytes must be in [1," + MAX_CHUNK_SIZE + "]");
+      }
+      if (maxTransactions < 1 || maxTransactions > MAX_TRANSACTION_COUNT) {
+        throw new IllegalArgumentException(
+            "maxTransactions must be in [1," + MAX_TRANSACTION_COUNT + "]");
+      }
+      network = normalizeNetwork(network);
+    }
+
+    @Override
+    public byte[] targetTransactionId() {
+      return targetTransactionId.clone();
+    }
+  }
+
+  /** JDK-only result of an immutable-store phase-2 root-cause analysis. */
+  public record RcaReport(
+      boolean found,
+      boolean complete,
+      int targetChunk,
+      long slot,
+      int protocolMajor,
+      String targetTransactionId,
+      long transactionsScanned,
+      int producerTransactionsFound,
+      List<String> missingProducerTransactionIds,
+      String analysis) {
+
+    public RcaReport {
+      if (targetChunk < -1 || slot < -1 || protocolMajor < -1 || transactionsScanned < 0) {
+        throw new IllegalArgumentException("invalid negative RCA result field");
+      }
+      if (producerTransactionsFound < 0) {
+        throw new IllegalArgumentException("producerTransactionsFound must be non-negative");
+      }
+      Objects.requireNonNull(targetTransactionId, "targetTransactionId");
+      missingProducerTransactionIds = List.copyOf(missingProducerTransactionIds);
+      Objects.requireNonNull(analysis, "analysis");
+      if (complete && !found) {
+        throw new IllegalArgumentException("a complete RCA report must have found the target");
+      }
     }
   }
 
@@ -352,6 +435,129 @@ public final class Phase2Diagnostics {
     return report.toString();
   }
 
+  /**
+   * Locate one transaction in a bounded immutable-chunk range, resolve only its producer
+   * transactions, and drive the production phase-2 analysis. Malformed chunks and transactions
+   * throw; an absent target or incomplete producer set returns a non-complete report.
+   */
+  public static RcaReport analyzeImmutable(RcaRequest request, PrintStream progress)
+      throws IOException {
+    Objects.requireNonNull(request, "request");
+    Objects.requireNonNull(progress, "progress");
+    List<Path> chunks = listChunks(request.immutableDb());
+    HexFormat hex = HexFormat.of();
+    String targetHex = hex.formatHex(request.targetTransactionId());
+    long scanned = 0;
+    Target target = null;
+    Set<String> wanted = new LinkedHashSet<>();
+
+    int upper = Math.min(request.lastChunk(), chunks.size() - 1);
+    outer:
+    for (int chunkIndex = request.firstChunk(); chunkIndex <= upper; chunkIndex++) {
+      byte[] bytes = readBoundedChunk(chunks.get(chunkIndex), request.maxChunkBytes());
+      for (ImmutableChunk.BlockSlice slice :
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
+        SegwitBlock block = SegwitBlock.decode(raw);
+        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
+          scanned = boundedIncrement(scanned, request.maxTransactions(), "target scan");
+          if (java.util.Arrays.equals(transaction.tx().txId(), request.targetTransactionId())) {
+            HeaderMeta header = headerMeta(block);
+            target = new Target(chunkIndex, transaction, header.slot(), header.protocolMajor());
+            addProducerIds(wanted, transaction.tx(), hex);
+            progress.printf(
+                "found target %s in chunk %d at slot %d; resolving %d producer(s)%n",
+                targetHex, chunkIndex, header.slot(), wanted.size());
+            break outer;
+          }
+        }
+      }
+    }
+
+    if (target == null) {
+      String detail =
+          "target "
+              + targetHex
+              + " not found in chunks ["
+              + request.firstChunk()
+              + ","
+              + request.lastChunk()
+              + "]";
+      progress.println(detail);
+      return new RcaReport(false, false, -1, -1, -1, targetHex, scanned, 0, List.of(), detail);
+    }
+
+    Map<String, byte[]> producers = new LinkedHashMap<>();
+    long producerScanned = 0;
+    for (int chunkIndex = request.firstChunk();
+        chunkIndex <= target.chunkIndex() && producers.size() < wanted.size();
+        chunkIndex++) {
+      byte[] bytes = readBoundedChunk(chunks.get(chunkIndex), request.maxChunkBytes());
+      for (ImmutableChunk.BlockSlice slice :
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
+          producerScanned =
+              boundedIncrement(producerScanned, request.maxTransactions(), "producer scan");
+          String id = hex.formatHex(transaction.tx().txId());
+          if (transaction.valid() && wanted.contains(id)) {
+            producers.putIfAbsent(id, assembleTransaction(transaction));
+          }
+        }
+      }
+    }
+    scanned = Math.addExact(scanned, producerScanned);
+
+    List<String> missing =
+        wanted.stream().filter(id -> !producers.containsKey(id)).sorted().toList();
+    if (!missing.isEmpty()) {
+      String detail =
+          "target found, but "
+              + missing.size()
+              + " producer transaction(s) are missing from the bounded range";
+      progress.println(detail);
+      return new RcaReport(
+          true,
+          false,
+          target.chunkIndex(),
+          target.slot(),
+          target.protocolMajor(),
+          targetHex,
+          scanned,
+          producers.size(),
+          missing,
+          detail);
+    }
+
+    String analysis =
+        evaluateTransaction(
+            assembleTransaction(target.transaction()),
+            new ArrayList<>(producers.values()),
+            request.network(),
+            target.slot(),
+            target.protocolMajor());
+    return new RcaReport(
+        true,
+        true,
+        target.chunkIndex(),
+        target.slot(),
+        target.protocolMajor(),
+        targetHex,
+        scanned,
+        producers.size(),
+        List.of(),
+        analysis);
+  }
+
   private static void requireLanguage(CostVector costVector, Language expected) {
     if (costVector.language() != expected) {
       throw new IllegalArgumentException(
@@ -379,5 +585,103 @@ public final class Phase2Diagnostics {
 
   private static byte[] copy(byte[] value, String name) {
     return Objects.requireNonNull(value, name).clone();
+  }
+
+  private record HeaderMeta(long slot, int protocolMajor) {}
+
+  private record Target(
+      int chunkIndex, ConwayBlockBody.BlockTransaction transaction, long slot, int protocolMajor) {}
+
+  private static List<Path> listChunks(Path immutableDb) throws IOException {
+    if (!Files.isDirectory(immutableDb)) {
+      return List.of();
+    }
+    try (Stream<Path> files = Files.list(immutableDb)) {
+      return files
+          .filter(Files::isRegularFile)
+          .filter(path -> path.getFileName().toString().matches("\\d+\\.chunk"))
+          .sorted(Comparator.comparing(path -> path.getFileName().toString()))
+          .toList();
+    }
+  }
+
+  private static byte[] readBoundedChunk(Path chunk, long maxChunkBytes) throws IOException {
+    long size = Files.size(chunk);
+    if (size > maxChunkBytes) {
+      throw new IllegalArgumentException(
+          "chunk " + chunk.getFileName() + " exceeds maxChunkBytes=" + maxChunkBytes);
+    }
+    return Files.readAllBytes(chunk);
+  }
+
+  private static long boundedIncrement(long current, long maximum, String phase) {
+    if (current >= maximum) {
+      throw new IllegalArgumentException(phase + " exceeds maxTransactions=" + maximum);
+    }
+    return current + 1;
+  }
+
+  private static List<byte[]> bodySegments(MemorySegment block) {
+    CborReader reader = new CborReader(block);
+    if (reader.readArrayHeader() != 2) {
+      throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
+    }
+    reader.readUInt();
+    long elements = reader.readArrayHeader();
+    if (elements < 1 || elements > 16) {
+      throw new IllegalArgumentException("invalid era block segment count: " + elements);
+    }
+    List<byte[]> segments = new ArrayList<>();
+    for (long index = 0; index < elements; index++) {
+      MemorySegment item = reader.readRawItem();
+      if (index >= 1) {
+        segments.add(item.toArray(ValueLayout.JAVA_BYTE));
+      }
+    }
+    return segments;
+  }
+
+  private static HeaderMeta headerMeta(SegwitBlock block) {
+    if (block.blockArm() >= 6) {
+      PraosHeader header = PraosHeader.decode(block.header());
+      return new HeaderMeta(header.slot(), header.protocolMajor());
+    }
+    TPraosHeader header = TPraosHeader.decode(block.header());
+    return new HeaderMeta(header.slot(), header.protocolMajor());
+  }
+
+  private static void addProducerIds(Set<String> ids, Transaction tx, HexFormat hex) {
+    for (Transaction.Input input : tx.inputs()) {
+      ids.add(hex.formatHex(input.txId()));
+    }
+    for (Transaction.Input input : tx.referenceInputs()) {
+      ids.add(hex.formatHex(input.txId()));
+    }
+    for (Transaction.Input input : tx.collateral().inputs()) {
+      ids.add(hex.formatHex(input.txId()));
+    }
+  }
+
+  private static byte[] assembleTransaction(ConwayBlockBody.BlockTransaction transaction) {
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(transaction.bodyBytes())
+            .writeEncoded(transaction.witnessBytes())
+            .writeBool(transaction.valid());
+    if (transaction.auxBytes() == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(transaction.auxBytes());
+    }
+    return writer.toByteArray();
+  }
+
+  private static byte[] exactCopy(byte[] value, int length, String name) {
+    Objects.requireNonNull(value, name);
+    if (value.length != length) {
+      throw new IllegalArgumentException(name + " must be exactly " + length + " bytes");
+    }
+    return value.clone();
   }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile the four supported facades from a fresh project against the staged artifact alone.
+# Compile the supported facades from a fresh project against the staged artifact alone.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)

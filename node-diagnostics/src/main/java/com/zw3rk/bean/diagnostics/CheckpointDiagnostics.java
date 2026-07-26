@@ -18,19 +18,23 @@ package com.zw3rk.bean.diagnostics;
 
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
+import com.zw3rk.bean.diagnostics.internal.RealDbSoakRunner;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Stable, JDK-only access to the node's persisted ledger checkpoint.
  *
- * <p>The checkpoint implementation deliberately remains behind this boundary: operator tools do
- * not need to depend on chain-database, ledger-state, or storage-engine types merely to inspect or
- * copy a checkpoint.
+ * <p>The checkpoint implementation deliberately remains behind this boundary: operator tools do not
+ * need to depend on chain-database, ledger-state, or storage-engine types merely to inspect or copy
+ * a checkpoint.
  */
 public final class CheckpointDiagnostics {
 
@@ -85,6 +89,79 @@ public final class CheckpointDiagnostics {
   public record ByteDiff(
       boolean identical, int expectedBytes, int actualBytes, int firstDifference) {}
 
+  /** Bounded, offline inputs for the real ImmutableDB checkpoint re-derivation soak. */
+  public record RealDbSoakRequest(
+      Path immutableDb,
+      Path snapshot,
+      String network,
+      Path workDirectory,
+      int volatileDepth,
+      long boundaryStride,
+      int maxShadows,
+      int shadowRetireAfter,
+      boolean checkSettledWriter) {
+
+    private static final Set<String> NETWORKS = Set.of("preprod", "preview", "mainnet");
+
+    public RealDbSoakRequest {
+      immutableDb = normalizedPath(immutableDb, "immutableDb");
+      snapshot = normalizedPath(snapshot, "snapshot");
+      workDirectory = normalizedPath(workDirectory, "workDirectory");
+      network = Objects.requireNonNull(network, "network").trim().toLowerCase(Locale.ROOT);
+      if (!NETWORKS.contains(network)) {
+        throw new IllegalArgumentException("network must be one of " + NETWORKS);
+      }
+      if (volatileDepth < 1 || volatileDepth > 100_000) {
+        throw new IllegalArgumentException("volatileDepth must be in [1,100000]");
+      }
+      if (boundaryStride < 1 || boundaryStride > 1_000_000) {
+        throw new IllegalArgumentException("boundaryStride must be in [1,1000000]");
+      }
+      if (maxShadows < 0 || maxShadows > 1_024) {
+        throw new IllegalArgumentException("maxShadows must be in [0,1024]");
+      }
+      if (shadowRetireAfter < 1 || shadowRetireAfter > 1_024) {
+        throw new IllegalArgumentException("shadowRetireAfter must be in [1,1024]");
+      }
+      if (workDirectory.equals(immutableDb) || workDirectory.equals(snapshot)) {
+        throw new IllegalArgumentException("workDirectory must be separate from the input paths");
+      }
+    }
+  }
+
+  /**
+   * JDK-only outcome of a real-db checkpoint soak. Zero counters and {@code -1} slots denote a
+   * setup failure before the fold began.
+   */
+  public record RealDbSoakResult(
+      boolean clean,
+      String detail,
+      long snapshotBaseSlot,
+      long immutableTipSlot,
+      long blocksFolded,
+      int boundariesCrossed,
+      int rederiveChecks,
+      int rederiveDivergences,
+      int shadowCrossings,
+      int shadowDivergences,
+      boolean tipShadowMatch,
+      boolean settledWriterMatch) {
+
+    public RealDbSoakResult {
+      Objects.requireNonNull(detail, "detail");
+      if (snapshotBaseSlot < -1
+          || immutableTipSlot < -1
+          || blocksFolded < 0
+          || boundariesCrossed < 0
+          || rederiveChecks < 0
+          || rederiveDivergences < 0
+          || shadowCrossings < 0
+          || shadowDivergences < 0) {
+        throw new IllegalArgumentException("invalid negative real-db soak result field");
+      }
+    }
+  }
+
   /**
    * Load a usable checkpoint from {@code dbDir}. Missing, corrupt, or structurally invalid data is
    * reported as empty.
@@ -121,14 +198,27 @@ public final class CheckpointDiagnostics {
     return new ByteDiff(false, expected.length, actual.length, first);
   }
 
+  /**
+   * Run the production checkpoint soak against caller-vouched offline inputs. Setup and decode
+   * failures return a non-clean result; the method never exits the JVM.
+   */
+  public static RealDbSoakResult runRealDbSoak(RealDbSoakRequest request, PrintStream progress) {
+    Objects.requireNonNull(request, "request");
+    Objects.requireNonNull(progress, "progress");
+    return RealDbSoakRunner.run(request, progress);
+  }
+
   private static Optional<Snapshot> toSnapshot(LedgerCheckpoint checkpoint) {
     try {
       Point point = checkpoint.settledPoint();
       return Optional.of(
-          new Snapshot(
-              point.slotNo(), point.hash(), checkpoint.sigma(), checkpoint.governance()));
+          new Snapshot(point.slotNo(), point.hash(), checkpoint.sigma(), checkpoint.governance()));
     } catch (RuntimeException malformed) {
       return Optional.empty();
     }
+  }
+
+  private static Path normalizedPath(Path path, String name) {
+    return Objects.requireNonNull(path, name).toAbsolutePath().normalize();
   }
 }

@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.consumer;
 
+import com.zw3rk.bean.diagnostics.BlockDiagnostics;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics;
 import com.zw3rk.bean.diagnostics.EtaDiagnostics;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import java.math.BigInteger;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.OptionalLong;
 
@@ -38,6 +40,32 @@ public final class NodeDiagnosticsConsumer {
             new byte[0], new byte[0], new byte[0], new byte[0], new byte[0]);
     Phase2Diagnostics.DataArguments arguments =
         new Phase2Diagnostics.DataArguments(List.of(new byte[] {0}));
+    CheckpointDiagnostics.RealDbSoakRequest soak =
+        new CheckpointDiagnostics.RealDbSoakRequest(
+            Path.of("immutable"),
+            Path.of("snapshot"),
+            "preprod",
+            Path.of("work"),
+            2160,
+            1,
+            2,
+            3,
+            false);
+    EtaDiagnostics.HeaderContribution contribution =
+        new EtaDiagnostics.HeaderContribution(7, 1, new byte[32], new byte[64], new byte[32]);
+    EtaDiagnostics.RefoldRequest refold =
+        new EtaDiagnostics.RefoldRequest(
+            Path.of("immutable"), new byte[32], 100, 10, 0.05, 100, List.of(contribution));
+    Phase2Diagnostics.RcaRequest rca =
+        new Phase2Diagnostics.RcaRequest(
+            Path.of("immutable"), new byte[32], 0, 10, 1024, 100, "preprod");
+    byte[] byronHash =
+        BlockDiagnostics.byronBlockHash(
+            java.util.HexFormat.of()
+                .parseHex(
+                    "82008385015820d4b8de7a11d929a323373cbab6c1a9bdc931beffff11db111cf9d57356ee"
+                        + "19375820afc0da64183bf2664f3d4eec7238d524ba607faeeab24fc100eb861dba"
+                        + "69971b8200810081a09fff81a0"));
     String banner =
         EtaDiagnostics.scheduleProbeBanner(
             new byte[0],
@@ -52,6 +80,10 @@ public final class NodeDiagnosticsConsumer {
         || !difference.identical()
         || nonces.epoch().length != 0
         || arguments.values().isEmpty()
+        || soak.volatileDepth() == 0
+        || refold.continuation().isEmpty()
+        || rca.maxTransactions() == 0
+        || byronHash.length != 32
         || banner.isEmpty()) {
       throw new AssertionError("unreachable compile fixture guard");
     }

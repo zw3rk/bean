@@ -90,8 +90,7 @@ final class EtaDiagnosticsTest {
     hash[0] = 0;
 
     var request =
-        new EtaDiagnostics.RefoldRequest(
-            dir, fill(32, 1), 100, 10, 0.05, 10, List.of(header));
+        new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 10, List.of(header));
     var result = EtaDiagnostics.refold(request);
 
     assertEquals(0, result.storedBlocksFolded());
@@ -106,13 +105,10 @@ final class EtaDiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new EtaDiagnostics.HeaderContribution(
-                7, 0, new byte[31], new byte[64], new byte[32]));
+            new EtaDiagnostics.HeaderContribution(7, 0, new byte[31], new byte[64], new byte[32]));
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            new EtaDiagnostics.RefoldRequest(
-                dir, new byte[32], 0, 10, 0.05, 10, List.of()));
+        () -> new EtaDiagnostics.RefoldRequest(dir, new byte[32], 0, 10, 0.05, 10, List.of()));
   }
 
   private static byte[] fill(int size, int value) {

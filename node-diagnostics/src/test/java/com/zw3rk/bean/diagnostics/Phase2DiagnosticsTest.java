@@ -18,6 +18,7 @@ package com.zw3rk.bean.diagnostics;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,10 +27,10 @@ import com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language;
 import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -137,8 +138,7 @@ final class Phase2DiagnosticsTest {
   void immutableRcaIsBoundedAndFailsClosedWhenTheTargetIsAbsent(@TempDir Path dir)
       throws Exception {
     var request =
-        new Phase2Diagnostics.RcaRequest(
-            dir, new byte[32], 0, 4, 1024 * 1024, 100, "preprod");
+        new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 4, 1024 * 1024, 100, "preprod");
     var report =
         Phase2Diagnostics.analyzeImmutable(
             request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
@@ -153,8 +153,7 @@ final class Phase2DiagnosticsTest {
   void immutableRcaRequestOwnsItsTargetAndRejectsUnsafeBounds(@TempDir Path dir) {
     byte[] target = new byte[32];
     target[0] = 7;
-    var request =
-        new Phase2Diagnostics.RcaRequest(dir, target, 0, 4, 1024, 100, "preprod");
+    var request = new Phase2Diagnostics.RcaRequest(dir, target, 0, 4, 1024, 100, "preprod");
     target[0] = 0;
     assertEquals(7, request.targetTransactionId()[0]);
     byte[] exposed = request.targetTransactionId();
@@ -167,5 +166,17 @@ final class Phase2DiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new Phase2Diagnostics.RcaRequest(dir, new byte[32], 5, 4, 1024, 100, "preprod"));
+  }
+
+  @Test
+  void immutableRcaRejectsMalformedChunks(@TempDir Path dir) throws Exception {
+    java.nio.file.Files.write(dir.resolve("00000.chunk"), new byte[] {1, 2, 3});
+    var request = new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 0, 1024, 100, "preprod");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            Phase2Diagnostics.analyzeImmutable(
+                request, new java.io.PrintStream(new java.io.ByteArrayOutputStream())));
   }
 }

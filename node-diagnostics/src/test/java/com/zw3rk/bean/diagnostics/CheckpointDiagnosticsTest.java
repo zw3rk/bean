@@ -135,8 +135,7 @@ final class CheckpointDiagnosticsTest {
             3,
             false);
     var output = new ByteArrayOutputStream();
-    var result =
-        CheckpointDiagnostics.runRealDbSoak(request, new PrintStream(output));
+    var result = CheckpointDiagnostics.runRealDbSoak(request, new PrintStream(output));
 
     assertFalse(result.clean());
     assertTrue(result.detail().contains("missing"));

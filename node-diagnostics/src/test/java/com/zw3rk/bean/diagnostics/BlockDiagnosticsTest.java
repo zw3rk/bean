@@ -41,7 +41,8 @@ final class BlockDiagnosticsTest {
 
   @Test
   void rejectsMalformedAndNonByronBlocks() {
-    assertThrows(IllegalArgumentException.class, () -> BlockDiagnostics.byronBlockHash(new byte[0]));
+    assertThrows(
+        IllegalArgumentException.class, () -> BlockDiagnostics.byronBlockHash(new byte[0]));
     assertThrows(
         IllegalArgumentException.class,
         () -> BlockDiagnostics.byronBlockHash(new byte[] {(byte) 0x82, 0x07, (byte) 0x80}));
