@@ -20,18 +20,23 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
@@ -47,12 +52,13 @@ import java.util.regex.Pattern;
  * <p>Persisted as cardano-style <b>TextEnvelope</b> JSON files in a directory: {@code
  * leios-vote.skey} (the 32-byte seed), {@code leios-vote.vkey} (the G2 public key), {@code
  * leios-vote.pop} (the proof of possession, which defends aggregate verification against rogue-key
- * attacks). The TextEnvelope {@code type} strings are descriptive — the upstream Leios key format
- * is <b>pre-freeze</b>; revisit when IOG settles it.
+ * attacks). The signing envelope's {@code _ietf_v1} type pins its seed to the IETF BLS KeyGen
+ * derivation; the unversioned legacy devnet type is deliberately not reinterpreted.
  *
  * <p><b>Never clobbers existing keys:</b> {@link #writeTo} fails with {@link
- * FileAlreadyExistsException} if any target file already exists, and the secret-key file is written
- * {@code 0600} where the filesystem supports POSIX permissions.
+ * FileAlreadyExistsException} if any target file already exists. The secret-key file is created
+ * atomically with {@code 0600} POSIX permissions; filesystems that cannot provide that guarantee
+ * are rejected before any secret bytes are written.
  */
 public record LeiosVotingKey(
     byte[] seed, BigInteger secretKey, byte[] publicKey, byte[] proofOfPossession) {
@@ -63,6 +69,13 @@ public record LeiosVotingKey(
   private static final String SKEY = "leios-vote.skey";
   private static final String VKEY = "leios-vote.vkey";
   private static final String POP = "leios-vote.pop";
+  private static final String SKEY_TYPE = "LeiosVoteSigningKey_bls12381_ietf_v1";
+  private static final String VKEY_TYPE = "LeiosVoteVerificationKey_bls12381";
+  private static final String POP_TYPE = "LeiosVoteKeyProofOfPossession_bls12381";
+  private static final int MAX_ENVELOPE_BYTES = 8_192;
+  private static final Set<PosixFilePermission> OWNER_ONLY =
+      Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+  private static final Pattern TYPE = Pattern.compile("\"type\"\\s*:\\s*\"([^\"]+)\"");
   private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
 
   public LeiosVotingKey {
@@ -92,7 +105,7 @@ public record LeiosVotingKey(
     if (secretKey.signum() <= 0) {
       throw new IllegalArgumentException("Leios voting secret key must be positive");
     }
-    BigInteger expectedSecret = BlsVote.secretKeyFromSeed(seed);
+    BigInteger expectedSecret = BlsVote.secretKeyFromIetfKeygen(seed);
     if (!secretKey.equals(expectedSecret)) {
       throw new IllegalArgumentException("Leios voting secret key does not match its seed");
     }
@@ -115,7 +128,7 @@ public record LeiosVotingKey(
     if (seed.length != SEED_LENGTH) {
       throw new IllegalArgumentException("Leios voting-key seed must be " + SEED_LENGTH + " bytes");
     }
-    BigInteger sk = BlsVote.secretKeyFromSeed(seed);
+    BigInteger sk = BlsVote.secretKeyFromIetfKeygen(seed);
     byte[] pk = BlsVote.publicKey(sk);
     byte[] pop = BlsVote.makeLeiosPop(sk, pk);
     return new LeiosVotingKey(seed, sk, pk, pop);
@@ -123,6 +136,7 @@ public record LeiosVotingKey(
 
   /** Generate a fresh key from cryptographically secure randomness. */
   public static LeiosVotingKey generate(SecureRandom rng) {
+    Objects.requireNonNull(rng, "rng");
     byte[] seed = new byte[SEED_LENGTH];
     rng.nextBytes(seed);
     return fromSeed(seed);
@@ -136,38 +150,62 @@ public record LeiosVotingKey(
   /**
    * Write the three TextEnvelope files into {@code dir}. Refuses to overwrite: throws {@link
    * FileAlreadyExistsException} if {@code leios-vote.skey/.vkey/.pop} already exist there.
+   *
+   * <p>The three-file bundle is deliberately no-clobber, not transactional: an I/O failure after a
+   * successful create can leave a secure partial bundle. A retry still refuses to overwrite it, so
+   * the operator must inspect and remove that partial key directory explicitly before retrying.
    */
   public void writeTo(Path dir) throws IOException {
+    Files.createDirectories(dir);
     for (String f : new String[] {SKEY, VKEY, POP}) {
       if (Files.exists(dir.resolve(f))) {
         throw new FileAlreadyExistsException(
             "refusing to clobber existing Leios key " + dir.resolve(f));
       }
     }
-    Files.createDirectories(dir);
+    if (!Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class)) {
+      throw new IOException(
+          "refusing to write Leios secret key without atomic POSIX 0600 creation: " + dir);
+    }
     writeEnvelope(
         dir.resolve(SKEY),
-        "LeiosVoteSigningKey_bls12381",
-        "Leios committee BLS vote signing key (32-byte seed)",
+        SKEY_TYPE,
+        "Leios committee BLS vote signing key (32-byte IETF KeyGen input)",
         seed,
         true);
     writeEnvelope(
         dir.resolve(VKEY),
-        "LeiosVoteVerificationKey_bls12381",
+        VKEY_TYPE,
         "Leios committee BLS vote verification key (G2, 96 bytes)",
         publicKey,
         false);
     writeEnvelope(
         dir.resolve(POP),
-        "LeiosVoteKeyProofOfPossession_bls12381",
+        POP_TYPE,
         "Leios committee BLS vote key proof of possession (mu1 ‖ mu2, 96 bytes)",
         proofOfPossession,
         false);
   }
 
-  /** Load the key from {@code dir} (re-deriving the public key + PoP from the stored seed). */
+  /**
+   * Load and validate the exact three-envelope bundle from {@code dir}.
+   *
+   * <p>The signing envelope must carry the versioned IETF type. The public key and proof of
+   * possession must byte-match the values derived from that seed; wrong types, malformed or
+   * non-canonical/trailing CBOR, and inconsistent bundles fail closed.
+   */
   public static LeiosVotingKey loadFrom(Path dir) throws IOException {
-    return fromSeed(byteString(dir.resolve(SKEY)));
+    byte[] seed = byteString(dir.resolve(SKEY), SKEY_TYPE, SEED_LENGTH);
+    byte[] storedPublic = byteString(dir.resolve(VKEY), VKEY_TYPE, BlsVote.PUBLIC_KEY_SIZE);
+    byte[] storedPop = byteString(dir.resolve(POP), POP_TYPE, 2 * BlsVote.SIGNATURE_SIZE);
+    LeiosVotingKey key = fromSeed(seed);
+    if (!Arrays.equals(storedPublic, key.publicKey)) {
+      throw new IOException("Leios voting public key does not match its IETF signing seed");
+    }
+    if (!Arrays.equals(storedPop, key.proofOfPossession)) {
+      throw new IOException("Leios proof of possession does not match its IETF signing seed");
+    }
+    return key;
   }
 
   /** A fresh copy of the seed. */
@@ -202,48 +240,95 @@ public record LeiosVotingKey(
       Path file, String type, String description, byte[] payload, boolean secret)
       throws IOException {
     String cborHex = HexFormat.of().formatHex(new CborWriter().writeBytes(payload).toByteArray());
-    String json =
-        "{\n    \"type\": \""
-            + type
-            + "\",\n    \"description\": \""
-            + description
-            + "\",\n    \"cborHex\": \""
-            + cborHex
-            + "\"\n}\n";
+    byte[] json =
+        ("{\n    \"type\": \""
+                + type
+                + "\",\n    \"description\": \""
+                + description
+                + "\",\n    \"cborHex\": \""
+                + cborHex
+                + "\"\n}\n")
+            .getBytes(StandardCharsets.UTF_8);
     // CREATE_NEW makes the no-clobber guarantee atomic: the write itself fails with
     // FileAlreadyExistsException rather than overwriting, even if the pre-check raced or was
-    // bypassed
-    // (writeString's default options truncate-and-overwrite — never use them for a key file).
-    Files.writeString(
-        file,
-        json,
-        StandardCharsets.UTF_8,
-        StandardOpenOption.CREATE_NEW,
-        StandardOpenOption.WRITE);
+    // bypassed. The POSIX attribute is part of the secret file's create syscall, so there is no
+    // default-mode interval in which another local user can read the seed.
     if (secret) {
-      trySetOwnerOnly(file);
+      FileAttribute<Set<PosixFilePermission>> ownerOnly =
+          PosixFilePermissions.asFileAttribute(OWNER_ONLY);
+      try (SeekableByteChannel channel =
+          Files.newByteChannel(
+              file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), ownerOnly)) {
+        ByteBuffer bytes = ByteBuffer.wrap(json);
+        while (bytes.hasRemaining()) {
+          channel.write(bytes);
+        }
+      }
+    } else {
+      Files.write(file, json, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     }
   }
 
-  /** The bytes inside a TextEnvelope whose {@code cborHex} is a single CBOR byte string. */
-  private static byte[] byteString(Path file) throws IOException {
-    String text = Files.readString(file, StandardCharsets.UTF_8);
-    Matcher m = CBOR_HEX.matcher(text);
-    if (!m.find()) {
-      throw new IOException("no cborHex in TextEnvelope " + file);
+  /** The exact, canonical CBOR byte string inside one typed TextEnvelope. */
+  private static byte[] byteString(Path file, String expectedType, int expectedLength)
+      throws IOException {
+    final byte[] encoded;
+    try (InputStream input = Files.newInputStream(file)) {
+      encoded = input.readNBytes(MAX_ENVELOPE_BYTES + 1);
     }
-    CborReader r = new CborReader(MemorySegment.ofArray(HexFormat.of().parseHex(m.group(1))));
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-  }
-
-  private static void trySetOwnerOnly(Path file) {
+    if (encoded.length == 0 || encoded.length > MAX_ENVELOPE_BYTES) {
+      throw new IOException("invalid or oversized TextEnvelope " + file);
+    }
+    String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(encoded)).toString();
+    String type = uniqueField(TYPE, "type", text, file);
+    if (!expectedType.equals(type)) {
+      throw new IOException(
+          "wrong TextEnvelope type in " + file + ": expected " + expectedType + ", got " + type);
+    }
+    String cborHex = uniqueField(CBOR_HEX, "cborHex", text, file);
+    final byte[] cbor;
     try {
-      Set<PosixFilePermission> ownerOnly =
-          EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-      Files.setPosixFilePermissions(file, ownerOnly);
-    } catch (UnsupportedOperationException | IOException ignored) {
-      // non-POSIX filesystem — best effort
+      cbor = HexFormat.of().parseHex(cborHex);
+    } catch (IllegalArgumentException malformedHex) {
+      throw new IOException("invalid cborHex in TextEnvelope " + file, malformedHex);
     }
+    final byte[] payload;
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(cbor));
+      payload = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (reader.hasRemaining()) {
+        throw new IOException("trailing CBOR in TextEnvelope " + file);
+      }
+    } catch (RuntimeException malformedCbor) {
+      throw new IOException("invalid CBOR byte string in TextEnvelope " + file, malformedCbor);
+    }
+    byte[] canonical = new CborWriter().writeBytes(payload).toByteArray();
+    if (!Arrays.equals(cbor, canonical)) {
+      throw new IOException("non-canonical CBOR byte string in TextEnvelope " + file);
+    }
+    if (payload.length != expectedLength) {
+      throw new IOException(
+          "wrong payload length in "
+              + file
+              + ": expected "
+              + expectedLength
+              + ", got "
+              + payload.length);
+    }
+    return payload;
+  }
+
+  private static String uniqueField(Pattern pattern, String name, String text, Path file)
+      throws IOException {
+    Matcher matcher = pattern.matcher(text);
+    if (!matcher.find()) {
+      throw new IOException("no " + name + " in TextEnvelope " + file);
+    }
+    String value = matcher.group(1);
+    if (matcher.find()) {
+      throw new IOException("duplicate " + name + " in TextEnvelope " + file);
+    }
+    return value;
   }
 
   // Record's generated equals/hashCode compare byte[] by reference; provide value semantics.

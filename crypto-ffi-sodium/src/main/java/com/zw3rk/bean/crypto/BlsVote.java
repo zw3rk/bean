@@ -105,6 +105,17 @@ public final class BlsVote {
     return sk.signum() == 0 ? BigInteger.ONE : sk;
   }
 
+  /**
+   * Derive a production BLS secret scalar with the IETF {@code KeyGen} operation.
+   *
+   * <p>This delegates directly to blst's pinned HKDF-SHA256 implementation; it does not reimplement
+   * the primitive. The returned positive integer is the canonical big-endian scalar emitted by
+   * {@link Bls12381#blstKeygen}. See {@code lode/research/mithril/bean-native-signer.md}.
+   */
+  public static BigInteger secretKeyFromIetfKeygen(byte[] ikm) {
+    return new BigInteger(1, Bls12381.blstKeygen(ikm));
+  }
+
   /** The public key (96-byte compressed G2) for a secret key: {@code pk = sk · g2}. */
   public static byte[] publicKey(BigInteger secretKey) {
     return Bls12381.g2ScalarMul(G2_GENERATOR, reduce(secretKey));
