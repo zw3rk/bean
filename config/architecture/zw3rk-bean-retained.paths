@@ -854,8 +854,6 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/local
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoLsm.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoLsm.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoView.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoView.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingLsqQueries.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingLsqQueries.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryClient.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryClient.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryCodec.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryCodec.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/UtxoBlockDiff.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/UtxoBlockDiff.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/UtxoCodec.java	node-app/src/main/java/com/zw3rk/bean/node/localclient/UtxoCodec.java	zw3rk	-	-	-
