@@ -173,6 +173,8 @@ PKG07R5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R6_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR6_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
 CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -235,8 +237,8 @@ R5_CUT04_MANIFEST_ADDITIONS=(
   $'classify\tzw3rk-retained\ttree\tbean-platform\t-\tzw3rk\t-\t-\t-'
 )
 APPROVED_MANIFEST_ADDITIONS=(
-  "$PKG07BR6_MANIFEST_ROW"
-  "$PKG07R6_MANIFEST_ROW"
+  "$PKG07BR7_MANIFEST_ROW"
+  "$PKG07R7_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -249,6 +251,8 @@ APPROVED_MANIFEST_ADDITIONS=(
     printf '%s\n' "$PKG07R3_MANIFEST_ROW"
     printf '%s\n' "${PRIOR_MANIFEST_ADDITIONS[@]}"
     printf '%s\n' "${R5_CUT04_MANIFEST_ADDITIONS[@]}"
+    printf '%s\n' "$PKG07BR6_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R6_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -283,7 +287,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact approved R6 report rows"
+    "delta is not the exact approved R7 report rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -771,29 +775,29 @@ assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{/\*.*?\*/}{ }sg'
 assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
-assert_contains "exact R6 service row" "$(<"$CHECKER")" \
+assert_contains "exact R7 service row" "$(<"$CHECKER")" \
   'SERVICE-TIP.EVENT.V1'
 assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
   'base-source-scan+service-descriptor+provider-classpath-smoke'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R6_BASE=37f896dd3028466dca428a83cbb04fa2dab93c3b
-assert_contains "checker exact R6 pin" "$(<"$CHECKER")" "$R6_BASE"
-assert_contains "refresh R6 nested-closure IDs" "$(<"$REFRESH")" \
-  'CLOSURE-R6-NODE-%03d'
+R7_BASE=5e2169f07e4e205d4d1c22e17b4725a725c8e32f
+assert_contains "checker exact R7 pin" "$(<"$CHECKER")" "$R7_BASE"
+assert_contains "refresh R7 nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-R7-NODE-%03d'
 if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
 git -C "$ROOT" show \
-  "$R6_BASE:config/architecture/bean-supported-api.tsv" \
+  "$R7_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R6_BASE"
+    "$R7_BASE"
   printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R6_BASE"
+    "$R7_BASE"
   printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-    "$R6_BASE"
+    "$R7_BASE"
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
@@ -803,30 +807,30 @@ git -C "$ROOT" show \
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.TipEventSinkProviderV1\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java\tfixture-approved-observability-seam\n'
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.UnreviewedTipEventSinkProviderV2\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/UnreviewedTipEventSinkProviderV2.java\tfixture-unapproved-observability-seam\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R6_BASE" \
+"$REFRESH" --base "$R7_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R6_BASE" \
+"$REFRESH" --base "$R7_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
-if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R6-/ { found=1 } END { exit !found }' \
+if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R7-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh emitted a non-R6 type ID"
+  fail "refresh emitted a non-R7 type ID"
 fi
 if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R4-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
   fail "refresh retained an R4 generated-closure ID"
 fi
-if rg -q 'r[45]-committed-application-plugin-inventory|from-genesis-indexer' \
+if rg -q 'r[456]-committed-application-plugin-inventory|from-genesis-indexer' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained retired pre-R6/from-genesis evidence"
+  fail "refresh retained retired pre-R7/from-genesis evidence"
 fi
-rg -q 'r6-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
-  || fail "refresh lacks R6 application-inventory evidence"
+rg -q 'r7-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
+  || fail "refresh lacks R7 application-inventory evidence"
 bitgong_distribution_refresh_row=$(awk -F '\t' \
   '$1 == "DIST-BITGONG" { print $5 "\t" $16 }' "$TMP/refresh-1.tsv")
 [[ "$bitgong_distribution_refresh_row" == \
