@@ -161,6 +161,10 @@ for my $path (sort @paths) {
 PERL
 
 JDK_RELEASE_SHA=$(sha256_file "$BUNDLE/jdk/release")
+JDK_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
+JDK_IMPLEMENTOR=$(sed -n 's/^IMPLEMENTOR="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
+[[ -n "$JDK_JAVA_VERSION" ]] || fail "bundled JDK release omits JAVA_VERSION"
+[[ -n "$JDK_IMPLEMENTOR" ]] || fail "bundled JDK release omits IMPLEMENTOR"
 LAUNCHER_SHA=$(sha256_file "$BUNDLE/bin/cardano-bean")
 JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d ' ')
 JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
@@ -175,6 +179,8 @@ JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
   printf 'tar_tool=%s\n' "$TAR_VERSION"
   printf 'gzip_tool=gzip %s\n' "$GZIP_VERSION"
   printf 'jdk_release_sha256=%s\n' "$JDK_RELEASE_SHA"
+  printf 'jdk_java_version=%s\n' "$JDK_JAVA_VERSION"
+  printf 'jdk_implementor=%s\n' "$JDK_IMPLEMENTOR"
   printf 'jdk_file_count=%s\n' "$JDK_FILE_COUNT"
   printf 'jar_count=%s\n' "$JAR_COUNT"
   printf 'launcher_sha256=%s\n' "$LAUNCHER_SHA"
@@ -184,11 +190,12 @@ JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
 } >"$REPOSITORY/provenance.properties"
 
 perl - "$REPOSITORY/contents.sha256.tsv" "$SOURCE_SHA" "$VERSION" "$OS" "$ARCH" \
+  "$JDK_JAVA_VERSION" \
   >"$REPOSITORY/sbom.cdx.json" <<'PERL'
 use strict;
 use warnings;
 
-my ($ledger_path, $source_sha, $version, $os, $arch) = @ARGV;
+my ($ledger_path, $source_sha, $version, $os, $arch, $jdk_version) = @ARGV;
 open my $ledger, "<:raw", $ledger_path or die "cannot read $ledger_path: $!\n";
 <$ledger>;
 my @component;
@@ -217,7 +224,7 @@ while (my $line = <$again>) {
 }
 close $again or die "cannot close $ledger_path: $!\n";
 die "JDK release is absent from contents ledger\n" unless defined $jdk_sha;
-push @component, ["framework", "jdk", $jdk_sha];
+push @component, ["framework", "jdk", $jdk_sha, $jdk_version];
 
 sub json {
   my ($value) = @_;
@@ -234,10 +241,10 @@ print '{"name":"cardano-bean:platform","value":' . json("$os/$arch") . '}]}},';
 print '"components":[';
 my $comma = "";
 for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
-  my ($type, $name, $sha) = @$entry;
+  my ($type, $name, $sha, $component_version) = @$entry;
   print $comma;
   print '{"type":' . json($type) . ',"name":' . json($name);
-  print ',"version":' . json($version) if $name eq "jdk";
+  print ',"version":' . json($component_version) if defined $component_version;
   print ',"hashes":[{"alg":"SHA-256","content":' . json($sha) . '}]}';
   $comma = ",";
 }

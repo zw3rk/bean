@@ -126,6 +126,10 @@ grep -Fxq 'tar_tool=GNU tar 1.35' "$positive/provenance.properties" \
   || fail "provenance does not pin GNU tar"
 grep -Fxq 'gzip_tool=gzip 1.14' "$positive/provenance.properties" \
   || fail "provenance does not pin gzip"
+grep -Fxq 'jdk_java_version=25.0.3' "$positive/provenance.properties" \
+  || fail "provenance does not pin the JDK version"
+grep -Fxq 'jdk_implementor=Eclipse Adoptium' "$positive/provenance.properties" \
+  || fail "provenance does not pin the JDK implementor"
 grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
 jq -e '
@@ -136,6 +140,7 @@ jq -e '
   and ([.components[].name] | index("libblst.dylib") != null)
   and ([.components[].name] | index("libsecp256k1.dylib") != null)
   and ([.components[].name] | index("jdk") != null)
+  and ([.components[] | select(.name == "jdk")][0].version == "25.0.3")
 ' "$positive/sbom.cdx.json" >/dev/null || fail "SBOM omits an exact runtime component"
 
 second_bundle=$(fresh_bundle second)
