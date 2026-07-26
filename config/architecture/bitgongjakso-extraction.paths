@@ -215,6 +215,7 @@ classify	bitgongjakso-moved	literal	scripts/test/relay-wavefront-plot-test.R	scr
 classify	bitgongjakso-moved	tree	bean-commons	bean-commons	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	bean-wallet	bean-wallet	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	cloud/relay-fly	cloud/relay-fly	bitgongjakso	-	-	-
+classify	bitgongjakso-moved	tree	node-ops-tools	node-ops-tools	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	ops/darwin-2	ops/darwin-2	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	relay-app	relay-app	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	relay-runtime	relay-runtime	bitgongjakso	-	-	-
