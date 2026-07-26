@@ -269,8 +269,10 @@ expect_failure "type-safe project accessors feature preview fails closed" \
 typesafe_project_accessors_backtick_unicode=$(
   fresh_fixture typesafe-project-accessors-backtick-unicode
 )
-printf '\n`enableFeaturePreview`("\\u0054YPESAFE_PROJECT_ACCESSORS")\n' \
-  >>"$typesafe_project_accessors_backtick_unicode/settings.gradle.kts"
+cat >>"$typesafe_project_accessors_backtick_unicode/settings.gradle.kts" <<'EOF'
+
+`enableFeaturePreview`("\u0054YPESAFE_PROJECT_ACCESSORS")
+EOF
 expect_failure "backticked Unicode feature-preview call fails closed" \
   "$typesafe_project_accessors_backtick_unicode" \
   "unsupported Gradle type-safe project accessors feature in settings.gradle.kts"
@@ -300,16 +302,20 @@ expect_failure "dependencies.add type-safe private testkit accessor fails closed
 
 private_testkit_backticked_project=$(fresh_fixture private-testkit-backticked-project)
 add_private_testkit_project "$private_testkit_backticked_project"
-printf '\ndependencies { testImplementation(`project`(":testkit")) }\n' \
-  >>"$private_testkit_backticked_project/app/build.gradle.kts"
+cat >>"$private_testkit_backticked_project/app/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(`project`(":testkit")) }
+EOF
 expect_failure "backticked project function private testkit edge" \
   "$private_testkit_backticked_project" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
 
 private_testkit_backticked_accessor=$(fresh_fixture private-testkit-backticked-accessor)
 add_private_testkit_project "$private_testkit_backticked_accessor"
-printf '\ndependencies { testImplementation(`projects`.testkit) }\n' \
-  >>"$private_testkit_backticked_accessor/app/build.gradle.kts"
+cat >>"$private_testkit_backticked_accessor/app/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(`projects`.testkit) }
+EOF
 expect_failure "backticked type-safe private testkit accessor fails closed" \
   "$private_testkit_backticked_accessor" \
   "unsupported project dependency declaration in app/build.gradle.kts"

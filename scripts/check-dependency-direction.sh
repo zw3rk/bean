@@ -20,8 +20,9 @@ die() {
 [[ -f "$SETTINGS" ]] || die "missing authoritative settings file: $SETTINGS"
 [[ -f "$TABLE" ]] || die "missing D-10 classification table: $TABLE"
 
-# Generated type-safe project accessors introduce a second project-dependency grammar. Reject the
-# exact feature preview lexically; accessor-shaped text in comments or strings is not executable.
+# Generated type-safe project accessors introduce a second project-dependency grammar. Canonicalize
+# backticked identifiers, then reject every code-visible enableFeaturePreview(...) call; feature-call
+# and accessor-shaped text in comments or strings is not executable.
 typesafe_project_accessor_feature=$(
   perl -0777 -ne '
     my $source = $_;
@@ -108,6 +109,19 @@ typesafe_project_accessor_feature=$(
         push @value, "";
         next;
       }
+      if ($character eq "`") {
+        my $text = "";
+        ++$cursor;
+        while ($cursor < $length
+          && substr($source, $cursor, 1) ne "`") {
+          $text .= substr($source, $cursor, 1);
+          ++$cursor;
+        }
+        ++$cursor if $cursor < $length;
+        push @kind, "IDENT";
+        push @value, $text;
+        next;
+      }
       if ($character =~ /[A-Za-z_]/) {
         my $start = $cursor;
         ++$cursor while $cursor < $length
@@ -120,16 +134,12 @@ typesafe_project_accessor_feature=$(
       push @value, $character;
       ++$cursor;
     }
-    for (my $index = 0; $index + 3 <= $#kind; ++$index) {
+    for (my $index = 0; $index + 1 <= $#kind; ++$index) {
       if (
         $kind[$index] eq "IDENT"
         && $value[$index] eq "enableFeaturePreview"
         && $kind[$index + 1] eq "SYMBOL"
         && $value[$index + 1] eq "("
-        && $kind[$index + 2] eq "STRING"
-        && $value[$index + 2] eq "TYPESAFE_PROJECT_ACCESSORS"
-        && $kind[$index + 3] eq "SYMBOL"
-        && $value[$index + 3] eq ")"
       ) {
         print "enabled\n";
         last;
@@ -539,6 +549,28 @@ while IFS= read -r project; do
           $emit->("CHAR", "", $start, $cursor, 0);
           next;
         }
+        if ($character eq "`") {
+          my $start = $cursor;
+          my $value = "";
+          my $closed = 0;
+          ++$cursor;
+          while ($cursor < $length) {
+            my $part = substr($source, $cursor, 1);
+            if ($part eq "`") {
+              ++$cursor;
+              $closed = 1;
+              last;
+            }
+            $value .= $part;
+            ++$cursor;
+          }
+          if (!$closed) {
+            $lexical_error = 1;
+            last;
+          }
+          $emit->("IDENT", $value, $start, $cursor, 0);
+          next;
+        }
         if ($character =~ /[A-Za-z_]/) {
           my $start = $cursor;
           ++$cursor while $cursor < $length
@@ -590,12 +622,10 @@ while IFS= read -r project; do
         next;
       }
 
-      for (my $index = 0; $index + 1 <= $#token; ++$index) {
+      for my $index (0 .. $#token) {
         if (
           $token[$index]{kind} eq "IDENT"
           && $token[$index]{value} eq "projects"
-          && $token[$index + 1]{kind} eq "SYMBOL"
-          && $token[$index + 1]{value} eq "."
         ) {
           print "__UNSUPPORTED__\tproject-accessor\n";
           last;

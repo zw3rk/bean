@@ -69,12 +69,16 @@ task-wiring reference whose target already has an emitted MAIN edge in the same 
 TEST-only edge never authorizes it. Dynamic project paths, unmatched references, and accounting
 mismatches are hard failures. The repository root build is outside this per-settings-project scan.
 A custom configuration counts as test/integration scope only when its name proves that scope.
-Gradle type-safe project accessors are deliberately unsupported: the exact
-`TYPESAFE_PROJECT_ACCESSORS` feature preview in settings and any tokenized lowercase `projects.*`
-accessor in a settings-project build fail closed, while comments, strings, and wrong-case identifiers
-remain inert. Version catalogs do not provide an equivalent project-dependency accessor. The
-publication checker separately continues to reject a `testkit` artifact coordinate; it does not
-duplicate project-graph parsing. No cross-repository fixture artifact is required by the current cut.
+Gradle type-safe project accessors are deliberately unsupported. Both settings and project-build
+lexers canonicalize backticked identifiers. Every code-visible canonical
+`enableFeaturePreview(...)` call in settings fails regardless of argument spelling or string
+encoding, and every code-visible canonical `projects` identifier in a settings-project build fails
+regardless of punctuation, parenthesization, or aliasing. Comments and strings remain inert;
+wrong-case identifiers and unrelated legitimate backticks such as plugin accessors and the
+backticked `in` member on `System` remain accepted. Version catalogs do not provide an equivalent
+project-dependency accessor. The publication checker separately continues to reject a `testkit`
+artifact coordinate; it does not duplicate project-graph parsing. No cross-repository fixture
+artifact is required by the current cut.
 
 `--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
