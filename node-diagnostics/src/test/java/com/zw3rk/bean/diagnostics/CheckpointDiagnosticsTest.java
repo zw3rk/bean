@@ -264,6 +264,52 @@ final class CheckpointDiagnosticsTest {
                 false));
   }
 
+  @Test
+  void realDbSoakRejectsContainingOrContainedWorkTrees(@TempDir Path dir) {
+    Path immutable = dir.resolve("immutable");
+    Path snapshot = dir.resolve("snapshot");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> request(immutable, snapshot, immutable.resolve("scratch")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> request(dir.resolve("work").resolve("immutable"), snapshot, dir.resolve("work")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> request(immutable, snapshot, snapshot.resolve("scratch")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> request(immutable, dir.resolve("work").resolve("snapshot"), dir.resolve("work")));
+  }
+
+  @Test
+  void realDbSoakFailsClosedForExistingWorkSymlinkOrFile(@TempDir Path dir) throws Exception {
+    Path immutable = Files.createDirectory(dir.resolve("immutable"));
+    Path snapshot = Files.write(dir.resolve("snapshot"), new byte[] {1});
+    Path target = Files.createDirectory(dir.resolve("target"));
+    Path alias = Files.createSymbolicLink(dir.resolve("work-link"), target);
+
+    var symlink =
+        CheckpointDiagnostics.runRealDbSoak(
+            request(immutable, snapshot, alias), new PrintStream(new ByteArrayOutputStream()));
+    assertFalse(symlink.clean());
+    assertTrue(symlink.detail().contains("work directory"));
+
+    Path file = Files.write(dir.resolve("work-file"), new byte[] {1});
+    var nonDirectory =
+        CheckpointDiagnostics.runRealDbSoak(
+            request(immutable, snapshot, file), new PrintStream(new ByteArrayOutputStream()));
+    assertFalse(nonDirectory.clean());
+    assertTrue(nonDirectory.detail().contains("work directory"));
+  }
+
+  private static CheckpointDiagnostics.RealDbSoakRequest request(
+      Path immutable, Path snapshot, Path work) {
+    return new CheckpointDiagnostics.RealDbSoakRequest(
+        immutable, snapshot, "preview", work, 1, 1024, 2048, 10, 4096, 100, 1, 1, 1, false);
+  }
+
   private static byte[] bytes(int size, int start) {
     byte[] result = new byte[size];
     for (int i = 0; i < size; i++) {

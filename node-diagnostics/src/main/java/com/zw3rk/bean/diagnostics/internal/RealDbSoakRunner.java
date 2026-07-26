@@ -73,6 +73,11 @@ public final class RealDbSoakRunner {
     if (!Files.exists(request.snapshot())) {
       return failed("missing snapshot input: " + request.snapshot());
     }
+    if (Files.exists(request.workDirectory(), LinkOption.NOFOLLOW_LINKS)
+        && !Files.isDirectory(request.workDirectory(), LinkOption.NOFOLLOW_LINKS)) {
+      return failed(
+          "work directory is a symbolic link or non-directory: " + request.workDirectory());
+    }
     try {
       return runChecked(request, progress);
     } catch (Exception | LinkageError failure) {
@@ -112,6 +117,10 @@ public final class RealDbSoakRunner {
     EpochSchedule epochs = EpochSchedule.forNetwork(request.network());
     int networkId = request.network().equals("mainnet") ? 1 : 0;
     Files.createDirectories(request.workDirectory());
+    if (!Files.isDirectory(request.workDirectory(), LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException(
+          "work directory is a symbolic link or non-directory: " + request.workDirectory());
+    }
     Path runDirectory = Files.createTempDirectory(request.workDirectory(), "real-db-soak-");
     progress.printf(
         "checkpoint soak: network=%s immutable=%s snapshot=%s work=%s%n",

@@ -152,8 +152,9 @@ public final class CheckpointDiagnostics {
       if (shadowRetireAfter < 1 || shadowRetireAfter > 1_024) {
         throw new IllegalArgumentException("shadowRetireAfter must be in [1,1024]");
       }
-      if (workDirectory.equals(immutableDb) || workDirectory.equals(snapshot)) {
-        throw new IllegalArgumentException("workDirectory must be separate from the input paths");
+      if (overlaps(workDirectory, immutableDb) || overlaps(workDirectory, snapshot)) {
+        throw new IllegalArgumentException(
+            "workDirectory and input paths must be separate non-containing trees");
       }
     }
   }
@@ -253,5 +254,9 @@ public final class CheckpointDiagnostics {
 
   private static Path normalizedPath(Path path, String name) {
     return Objects.requireNonNull(path, name).toAbsolutePath().normalize();
+  }
+
+  private static boolean overlaps(Path first, Path second) {
+    return first.startsWith(second) || second.startsWith(first);
   }
 }
