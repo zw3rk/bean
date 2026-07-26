@@ -31,6 +31,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [Three-owner boundary decision](../decisions/0040-three-owner-repository-boundary.md)
 - [Post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 - [Accepted placeholder retirement](../reports/2026-07-26-placeholder-retirement-9196949a6.md)
+- [PKG-15 neutral Kalxas sentry domain](../reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -52,8 +53,12 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   - 49 excluded.
 - Historical starting API state was R3. The current unchanged parent artifact is R4 at
   `1df6d5fb0`: 1,699 table rows, including 1,574 production type observations split into 696
-  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement deliberately leaves the R4
-  table/checker stale by exactly 15 type and four configuration observations until an explicit R5.
+  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement and PKG-15 deliberately leave
+  that R4 table/checker historical and stale until an explicit R5; no feature branch may refresh it.
+  The exact measured forecast is 1,684 R5 rows: 1,559 type rows (696 proposed, 786 adapter-needed,
+  77 prohibited), 72 configuration rows, and 2,480 observation rows. That is the R4 census minus
+  15 retired `from-genesis-indexer` type rows and four retired configuration rows, plus four new
+  `sentry-domain` configuration rows; PKG-15 adds no zw3rk type observations.
 - Remote-only gates D-06, D-07, D-12 protected-check administration, and deployment trains remain
   explicitly out of scope. Their local build/provenance equivalents are required.
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
@@ -64,18 +69,27 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   from-genesis composition and the zero-consumer placeholder module are absent. Normal Bean Index
   backfill/live-follow remain supported; the retired source history remains navigable at
   `c6dda258c` and `f4699f321`.
-- CUT-02 plus the later D-02B, R4, and retirement reports now resolve 1,832 exact lode assignments:
+- PKG-15 is rebased onto accepted retirement tip `435fec683f84a164564d4830c89b36823eeb3608`.
+  The combined graph has 31 projects, 89 production edges, 16 test/integration edges, three live
+  exceptions, 11 applications, 19 unconditional libraries, and two conditional projects.
+  `sentry-domain` contains exactly four pure-JDK production types; enricher, forktracker, and
+  validator consume it without validator application edges.
+- The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
+  five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
+  Those values are not the current combined graph.
+- CUT-02 plus the later D-02B, R4, retirement, and PKG-15 reports now resolve 1,833 exact lode
+  assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
   - 649 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
-  - 19 preserved cross-repository generated/shared contracts.
+  - 20 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `25787f0b06e76d2fdf2cc9734ae84ab00906a1e6ceb444153020f7e9d8b86b30`; the complete
+  `43235a4034d7ec3dfd00ba3b5944a87b6da2bc9fedffdd0660fc03baaf2350e0`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `ce9275aac5821b17d867d6c4e10f1326b4d6277713e69e9592ec3dbdc0c16124`.
+  `53242fc9c0335687debf8f6d6302f88bb82c775d7fbb190a9225031025bf7c9c`.
 - The resolved manifest SHA-256 values are
-  `9dbffe5e683b10b38eff14e35aeb842c75feb82c7f0bbddb29c4ea3469a08126` (universal),
+  `461bc5877f2a9bf31a4f92e1b28d913d90966d76cb29f5855d817aed2f7e0891` (universal),
   `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
   `9b7456cbc5db6ee76dec14a03318eb6f2e50729bf92395d027f2aaac12d1f4f9` (zw3rk).
