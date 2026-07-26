@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.EbForge;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import java.util.ArrayList;
@@ -26,11 +27,12 @@ import java.util.Optional;
 
 /**
  * The producer-side Endorser-Block forge driver (CIP-0164 §2–3; ADR-0020, T2.1/T2.3). On each forge
- * tick (a slot the node is forging an RB for) it snapshots the mempool's transaction references
- * ({@link Mempool#ebTxRefs()}), packs them into an EB under the {@code S_EB-tx} byte budget ({@link
- * EbForge#forge}), and publishes the resulting EB — together with the referenced transaction bodies
- * — into the shared {@link LeiosProducerStore}, which announces it over LeiosBlockNotify and serves
- * its body + txs over LeiosFetch (T2.3 diffusion). An empty mempool yields no EB.
+ * tick (a slot the node is forging an RB for) it snapshots the mempool transactions, maps their
+ * wire-neutral references into Leios values, packs them into an EB under the {@code S_EB-tx} byte
+ * budget ({@link EbForge#forge}), and publishes the resulting EB — together with the referenced
+ * transaction bodies — into the shared {@link LeiosProducerStore}, which announces it over
+ * LeiosBlockNotify and serves its body + txs over LeiosFetch (T2.3 diffusion). An empty mempool
+ * yields no EB.
  *
  * <p>The mempool snapshot keeps references index-aligned with the raw transaction bodies, so the
  * EB's packed prefix ({@link EbForge} preserves mempool order and never reorders) maps directly to
@@ -101,8 +103,7 @@ public final class LeiosProducerNotifier {
       if (rawBody == null) {
         continue;
       }
-      refs.add(
-          new EndorserBlock.TxRef(com.zw3rk.bean.crypto.Blake2b.hash256(rawBody), tx.size()));
+      refs.add(toWireReference(tx.transactionRef().orElseThrow()));
       bodies.add(rawBody);
       ids.add(tx.transaction().txId());
     }
@@ -126,5 +127,12 @@ public final class LeiosProducerNotifier {
     // re-diffuse if a forged EB never certifies.)
     mempool.remove(ids.subList(0, eb.referenceCount()));
     return Optional.of(eb);
+  }
+
+  /**
+   * Map the ledger-neutral reference to the current Leios wire value without changing semantics.
+   */
+  static EndorserBlock.TxRef toWireReference(TransactionRef reference) {
+    return new EndorserBlock.TxRef(reference.txId(), reference.size());
   }
 }

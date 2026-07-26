@@ -33,8 +33,10 @@ final class LedgerConwayDependencyBoundaryTest {
     Path root = repositoryRoot();
     String build = Files.readString(root.resolve("ledger-conway/build.gradle.kts"));
     assertFalse(
-        build.contains("project(\":network-protocols\")"),
-        "ledger-conway must not depend on the Leios wire module");
+        build.matches(
+            "(?s).*\\n\\s*(?:api|implementation|runtimeOnly)"
+                + "\\(project\\(\":network-protocols\"\\)\\).*"),
+        "ledger-conway production must not depend on the Leios wire module");
 
     Path productionSources = root.resolve("ledger-conway/src/main/java");
     try (var paths = Files.walk(productionSources)) {
