@@ -197,8 +197,7 @@ final class Regression_78_resume_honors_checkpoint_when_block_not_in_get {
   }
 
   @Test
-  void checksumInvalidSidecarCannotReachTheSettledSlotFallback(@TempDir Path dir)
-      throws Exception {
+  void checksumInvalidSidecarCannotReachTheSettledSlotFallback(@TempDir Path dir) throws Exception {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
       fill(db);
       Path file = dir.resolve("praos-nonce");
@@ -209,6 +208,10 @@ final class Regression_78_resume_honors_checkpoint_when_block_not_in_get {
 
       Optional<PraosNonceCheckpoint> decoded = PraosNonceCheckpoint.readFrom(file);
       assertTrue(decoded.isEmpty(), "corrupt state must be rejected before resumability is tested");
+      IllegalStateException startupFailure =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              IllegalStateException.class, () -> PraosNonceCheckpoint.readForResume(file));
+      assertTrue(startupFailure.getMessage().contains("refold"));
       assertTrue(
           decoded.flatMap(checkpoint -> FullNodeMain.resumableCheckpoint(db, checkpoint)).isEmpty(),
           "a corrupt unresolved checkpoint must never reach the settled-slot fallback");

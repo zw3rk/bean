@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import java.io.ByteArrayOutputStream;
@@ -49,13 +50,13 @@ final class PraosNonceCheckpointTest {
       new PraosNonces(nonce(1), Nonce.NEUTRAL, nonce(2), Nonce.NEUTRAL, nonce(4));
 
   @Test
-  void writesExactBnp1BytesWithDeterministicallySortedCounters(@TempDir Path dir) throws Exception {
+  void writesExactBnp2BytesWithDeterministicallySortedCounters(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("praos-nonce");
     new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(ISSUER_Z, 9L, ISSUER_A, 7L))
         .writeTo(file);
 
-    assertEquals(
-        "424e5031"
+    String payloadHex =
+        "424e5032"
             + "0000000000000001"
             + "00000020"
             + "aa".repeat(32)
@@ -74,7 +75,10 @@ final class PraosNonceCheckpointTest {
             + "0000000000000007"
             + "0038"
             + HexFormat.of().formatHex(ISSUER_Z.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-            + "0000000000000009",
+            + "0000000000000009";
+    byte[] payload = HexFormat.of().parseHex(payloadHex);
+    assertEquals(
+        payloadHex + HexFormat.of().formatHex(Blake2b.hash256(payload)),
         HexFormat.of().formatHex(Files.readAllBytes(file)));
     assertFalse(Files.exists(dir.resolve("praos-nonce.tmp")), "atomic temp was renamed away");
     PraosNonceCheckpoint loaded = PraosNonceCheckpoint.readFrom(file).orElseThrow();
@@ -111,7 +115,7 @@ final class PraosNonceCheckpointTest {
         .writeTo(file);
     byte[] valid = Files.readAllBytes(file);
 
-    // Each offset is a semantically unconstrained payload byte in BNP1: the block hash, epoch,
+    // Each offset is a semantically unconstrained payload byte in BNP2: the block hash, epoch,
     // three non-neutral nonces, and both nonnegative counters. Shape-only decoding accepts these
     // same-length corruptions, but a persisted consensus seed must fail closed on every one.
     for (int offset : new int[] {16, 55, 60, 100, 140, 241, 307}) {
@@ -125,10 +129,10 @@ final class PraosNonceCheckpointTest {
   }
 
   @Test
-  void unauthenticatedBnp1IsNotAcceptedAsAResumableCheckpoint(@TempDir Path dir)
+  void integrityUncheckedBnp1IsNotAcceptedAsAResumableCheckpoint(@TempDir Path dir)
       throws Exception {
     Path file = dir.resolve("praos-nonce");
-    Files.write(file, rawCheckpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
+    Files.write(file, rawBnp1Checkpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
 
     assertTrue(
         PraosNonceCheckpoint.readFrom(file).isEmpty(),
@@ -140,7 +144,7 @@ final class PraosNonceCheckpointTest {
     Path file = dir.resolve("praos-nonce");
     assertEquals(Optional.empty(), invokeStrictResumeRead(file));
 
-    Files.write(file, rawCheckpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
+    Files.write(file, rawBnp1Checkpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
     java.lang.reflect.InvocationTargetException failure =
         assertThrows(
             java.lang.reflect.InvocationTargetException.class,
@@ -152,6 +156,17 @@ final class PraosNonceCheckpointTest {
     assertTrue(
         failure.getCause().getMessage().contains("refold"),
         "startup failure gives explicit safe recovery guidance");
+  }
+
+  @Test
+  void oversizedSidecarIsRejectedBeforePayloadAllocation(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    try (java.io.RandomAccessFile oversized = new java.io.RandomAccessFile(file.toFile(), "rw")) {
+      oversized.setLength(PraosNonceCheckpoint.MAX_FILE_BYTES + 1L);
+    }
+
+    assertEquals(Optional.empty(), PraosNonceCheckpoint.readFrom(file));
+    assertThrows(IllegalStateException.class, () -> PraosNonceCheckpoint.readForResume(file));
   }
 
   @Test
@@ -272,7 +287,7 @@ final class PraosNonceCheckpointTest {
       throws Exception {
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     try (DataOutputStream out = new DataOutputStream(bytes)) {
-      out.writeInt(0x424E5031);
+      out.writeInt(0x424E5032);
       out.writeLong(slot);
       out.writeInt(hash.length);
       out.write(hash);
@@ -287,7 +302,25 @@ final class PraosNonceCheckpointTest {
         out.writeLong(counter.getValue());
       }
     }
-    return bytes.toByteArray();
+    byte[] payload = bytes.toByteArray();
+    ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+    encoded.write(payload);
+    encoded.write(Blake2b.hash256(payload));
+    return encoded.toByteArray();
+  }
+
+  private static byte[] rawBnp1Checkpoint(
+      long slot,
+      byte[] hash,
+      long epoch,
+      List<byte[]> nonceValues,
+      int declaredCounterCount,
+      List<Map.Entry<String, Long>> counters)
+      throws Exception {
+    byte[] bnp2 = rawCheckpoint(slot, hash, epoch, nonceValues, declaredCounterCount, counters);
+    byte[] bnp1 = Arrays.copyOf(bnp2, bnp2.length - 32);
+    bnp1[3] = 0x31;
+    return bnp1;
   }
 
   @SuppressWarnings("unchecked")

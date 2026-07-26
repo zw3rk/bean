@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -83,6 +84,24 @@ public final class LeadershipScheduleProbe {
     @Override
     public byte[] vrfSecretKey() {
       return vrfSecretKey.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Request request
+          && fromInclusive == request.fromInclusive
+          && toExclusive == request.toExclusive
+          && Arrays.equals(epochNonce, request.epochNonce)
+          && Arrays.equals(vrfSecretKey, request.vrfSecretKey)
+          && sigma.equals(request.sigma)
+          && activeSlotCoefficient.equals(request.activeSlotCoefficient);
+    }
+
+    @Override
+    public int hashCode() {
+      int result = Objects.hash(fromInclusive, toExclusive, sigma, activeSlotCoefficient);
+      result = 31 * result + Arrays.hashCode(epochNonce);
+      return 31 * result + Arrays.hashCode(vrfSecretKey);
     }
   }
 

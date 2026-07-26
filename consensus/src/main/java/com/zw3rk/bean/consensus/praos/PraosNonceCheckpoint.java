@@ -16,17 +16,23 @@
  */
 package com.zw3rk.bean.consensus.praos;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -49,8 +55,10 @@ import java.util.TreeMap;
  * writes it as the settled frontier advances and reads it on resume.
  *
  * <p>Binary sidecar format (big-endian, atomic temp+rename), sibling to the chain store — magic
- * {@code "BNP1"}, then the point (slot + hash), epoch, the five nonces (each length-prefixed; empty
- * = {@link Nonce#NEUTRAL}), and the op-cert counters (sorted for a deterministic file).
+ * {@code "BNP2"}, then the point (slot + hash), epoch, the five nonces (each length-prefixed; empty
+ * = {@link Nonce#NEUTRAL}), the op-cert counters (sorted for a deterministic file), and a
+ * BLAKE2b-256 integrity digest over every preceding byte. Legacy BNP1 had no integrity digest and
+ * is rejected fail-closed.
  *
  * @param slot the settled point's absolute slot — the tip this state is valid at
  * @param hash the settled point's block hash (a resume positions a caught-up peer here)
@@ -61,10 +69,13 @@ import java.util.TreeMap;
 public record PraosNonceCheckpoint(
     long slot, byte[] hash, long epoch, PraosNonces nonces, Map<String, Long> opcertCounters) {
 
-  private static final int MAGIC = 0x424E5031; // "BNP1" — bean nonce/praos checkpoint v1
+  private static final int MAGIC = 0x424E5032; // "BNP2" — integrity-protected nonce checkpoint
   private static final int HASH_LEN = 32;
   private static final int NONCE_LEN = 32;
+  private static final int DIGEST_LEN = 32;
   private static final int ISSUER_HEX_LEN = 56;
+  private static final int MIN_FILE_BYTES = 112;
+  static final int MAX_FILE_BYTES = 1_400_000;
   static final int MAX_OPCERT_COUNTERS = 20_000;
 
   /** Defensive copies: the record shares no mutable array/map with its caller. */
@@ -113,6 +124,22 @@ public record PraosNonceCheckpoint(
     return hash.clone();
   }
 
+  @Override
+  public boolean equals(Object other) {
+    return other instanceof PraosNonceCheckpoint checkpoint
+        && slot == checkpoint.slot
+        && epoch == checkpoint.epoch
+        && Arrays.equals(hash, checkpoint.hash)
+        && nonces.equals(checkpoint.nonces)
+        && opcertCounters.equals(checkpoint.opcertCounters);
+  }
+
+  @Override
+  public int hashCode() {
+    int result = Objects.hash(slot, epoch, nonces, opcertCounters);
+    return 31 * result + Arrays.hashCode(hash);
+  }
+
   /**
    * The canonical checkpoint file for a node's state directory: {@code <dbDir>/praos-nonce}.
    * Callers MUST derive the path from the instance's state directory, never from a shared network
@@ -132,25 +159,12 @@ public record PraosNonceCheckpoint(
       if (file.getParent() != null) {
         Files.createDirectories(file.getParent());
       }
+      byte[] payload = encodePayload();
+      byte[] digest = Blake2b.hash256(payload);
       try (DataOutputStream out =
           new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-        out.writeInt(MAGIC);
-        out.writeLong(slot);
-        out.writeInt(hash.length);
-        out.write(hash);
-        out.writeLong(epoch);
-        writeNonce(out, nonces.epoch());
-        writeNonce(out, nonces.evolving());
-        writeNonce(out, nonces.candidate());
-        writeNonce(out, nonces.lab());
-        writeNonce(out, nonces.lastEpochBlock());
-        // Sorted for a byte-deterministic file (aids diffing / reproducibility).
-        Map<String, Long> sorted = new TreeMap<>(opcertCounters);
-        out.writeInt(sorted.size());
-        for (Map.Entry<String, Long> e : sorted.entrySet()) {
-          out.writeUTF(e.getKey());
-          out.writeLong(e.getValue());
-        }
+        out.write(payload);
+        out.write(digest);
       }
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     } catch (IOException e) {
@@ -158,64 +172,130 @@ public record PraosNonceCheckpoint(
     }
   }
 
+  private byte[] encodePayload() throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (DataOutputStream out = new DataOutputStream(bytes)) {
+      out.writeInt(MAGIC);
+      out.writeLong(slot);
+      out.writeInt(hash.length);
+      out.write(hash);
+      out.writeLong(epoch);
+      writeNonce(out, nonces.epoch());
+      writeNonce(out, nonces.evolving());
+      writeNonce(out, nonces.candidate());
+      writeNonce(out, nonces.lab());
+      writeNonce(out, nonces.lastEpochBlock());
+      // Sorted for a byte-deterministic file (aids diffing / reproducibility).
+      Map<String, Long> sorted = new TreeMap<>(opcertCounters);
+      out.writeInt(sorted.size());
+      for (Map.Entry<String, Long> entry : sorted.entrySet()) {
+        out.writeUTF(entry.getKey());
+        out.writeLong(entry.getValue());
+      }
+    }
+    return bytes.toByteArray();
+  }
+
   /**
-   * Read a checkpoint, or empty when the file is absent or unreadable/corrupt. A corrupt or
-   * wrong-magic sidecar is treated as absent (fail-safe: the resume falls back to the snapshot seed
-   * — never to a bogus η), never fatal.
+   * Leniently parse a checkpoint, returning empty when it is absent, unreadable, or corrupt.
+   *
+   * <p>This is for diagnostic and internal consistency probes whose caller handles an invalid file
+   * explicitly. Node startup MUST use {@link #readForResume}: treating a present-invalid sidecar as
+   * merely absent can silently snapshot-seed across a retained-history gap and re-arm #78.
    */
   public static Optional<PraosNonceCheckpoint> readFrom(Path file) {
     if (!Files.isRegularFile(file)) {
       return Optional.empty();
     }
-    try (DataInputStream in =
-        new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
-      if (in.readInt() != MAGIC) {
+    try {
+      long size = Files.size(file);
+      if (size < MIN_FILE_BYTES || size > MAX_FILE_BYTES) {
         return Optional.empty();
       }
-      long slot = in.readLong();
-      int hashLen = in.readInt();
-      if (hashLen != HASH_LEN) {
-        return Optional.empty();
-      }
-      byte[] hash = in.readNBytes(hashLen);
-      if (hash.length != hashLen) {
-        return Optional.empty();
-      }
-      long epoch = in.readLong();
-      Nonce epochNonce = readNonce(in);
-      Nonce evolving = readNonce(in);
-      Nonce candidate = readNonce(in);
-      Nonce lab = readNonce(in);
-      Nonce lastEpochBlock = readNonce(in);
-      int count = in.readInt();
-      if (count < 0 || count > MAX_OPCERT_COUNTERS) {
-        return Optional.empty();
-      }
-      Map<String, Long> counters = new HashMap<>(Math.max(16, count));
-      for (int i = 0; i < count; i++) {
-        String issuer = in.readUTF();
-        long counter = in.readLong();
-        if (!isValidIssuer(issuer)
-            || counter < 0
-            || counters.putIfAbsent(issuer, counter) != null) {
+      byte[] encoded = new byte[(int) size];
+      try (BufferedInputStream input = new BufferedInputStream(Files.newInputStream(file))) {
+        int read = input.readNBytes(encoded, 0, encoded.length);
+        if (read != encoded.length || input.read() != -1) {
           return Optional.empty();
         }
       }
-      if (in.read() != -1) {
+      int payloadLength = encoded.length - DIGEST_LEN;
+      byte[] payload = Arrays.copyOf(encoded, payloadLength);
+      byte[] expected = Blake2b.hash256(payload);
+      byte[] actual = Arrays.copyOfRange(encoded, payloadLength, encoded.length);
+      if (!MessageDigest.isEqual(expected, actual)) {
         return Optional.empty();
       }
-      return Optional.of(
-          new PraosNonceCheckpoint(
-              slot,
-              hash,
-              epoch,
-              new PraosNonces(epochNonce, evolving, candidate, lab, lastEpochBlock),
-              counters));
+      try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+        if (in.readInt() != MAGIC) {
+          return Optional.empty();
+        }
+        long slot = in.readLong();
+        int hashLen = in.readInt();
+        if (hashLen != HASH_LEN) {
+          return Optional.empty();
+        }
+        byte[] hash = in.readNBytes(hashLen);
+        if (hash.length != hashLen) {
+          return Optional.empty();
+        }
+        long epoch = in.readLong();
+        Nonce epochNonce = readNonce(in);
+        Nonce evolving = readNonce(in);
+        Nonce candidate = readNonce(in);
+        Nonce lab = readNonce(in);
+        Nonce lastEpochBlock = readNonce(in);
+        int count = in.readInt();
+        if (count < 0 || count > MAX_OPCERT_COUNTERS) {
+          return Optional.empty();
+        }
+        Map<String, Long> counters = new HashMap<>(Math.max(16, count));
+        for (int i = 0; i < count; i++) {
+          String issuer = in.readUTF();
+          long counter = in.readLong();
+          if (!isValidIssuer(issuer)
+              || counter < 0
+              || counters.putIfAbsent(issuer, counter) != null) {
+            return Optional.empty();
+          }
+        }
+        if (in.read() != -1) {
+          return Optional.empty();
+        }
+        return Optional.of(
+            new PraosNonceCheckpoint(
+                slot,
+                hash,
+                epoch,
+                new PraosNonces(epochNonce, evolving, candidate, lab, lastEpochBlock),
+                counters));
+      }
     } catch (IOException | IllegalArgumentException corrupt) {
-      // A truncated/corrupt sidecar (e.g. a crash before ATOMIC_MOVE completed on a platform that
-      // doesn't honour it) is treated as absent — the resume falls back to the snapshot seed.
+      // The lenient parser reports truncated/corrupt data as empty. readForResume separately
+      // distinguishes a truly absent file from this present-invalid result and stops startup.
       return Optional.empty();
     }
+  }
+
+  /**
+   * Strict startup reader. An absent sidecar has no state to resume and returns empty; a present
+   * but invalid sidecar stops startup instead of silently snapshot-seeding and re-arming the #78
+   * nonce-gap failure.
+   */
+  public static Optional<PraosNonceCheckpoint> readForResume(Path file) {
+    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+      return Optional.empty();
+    }
+    Optional<PraosNonceCheckpoint> checkpoint = readFrom(file);
+    if (checkpoint.isPresent()) {
+      return checkpoint;
+    }
+    throw new IllegalStateException(
+        "Praos nonce checkpoint "
+            + file
+            + " is present but invalid or legacy BNP1. Refuse resume: preserve the file for"
+            + " diagnosis, then refold from a trustworthy snapshot with contiguous history and"
+            + " regenerate a BNP2 checkpoint.");
   }
 
   private static void writeNonce(DataOutputStream out, Nonce nonce) throws IOException {

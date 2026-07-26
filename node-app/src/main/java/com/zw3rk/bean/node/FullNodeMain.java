@@ -615,7 +615,7 @@ public final class FullNodeMain {
               LedgerCheckpointStore.load(dbDir),
               chainDb,
               snapshotUtxo.currentPoint(),
-              PraosNonceCheckpoint.readFrom(PraosNonceCheckpoint.defaultPath(dbDir)));
+              PraosNonceCheckpoint.readForResume(PraosNonceCheckpoint.defaultPath(dbDir)));
     }
     final boolean trustResume =
         ledgerCheckpointMode == LedgerCheckpointResume.Mode.TRUST && ledgerResume.isPresent();
@@ -3249,7 +3249,8 @@ public final class FullNodeMain {
       // db/<network>,
       // so co-located same-network instances don't share (and corrupt) one η checkpoint.
       Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
-      Optional<PraosNonceCheckpoint> onDiskCk = PraosNonceCheckpoint.readFrom(nonceCheckpointFile);
+      Optional<PraosNonceCheckpoint> onDiskCk =
+          PraosNonceCheckpoint.readForResume(nonceCheckpointFile);
       Optional<PraosNonceCheckpoint> resumeCk =
           onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
       if (onDiskCk.isPresent() && resumeCk.isEmpty()) {
