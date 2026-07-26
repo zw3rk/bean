@@ -33,6 +33,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [Accepted placeholder retirement](../reports/2026-07-26-placeholder-retirement-9196949a6.md)
 - [PKG-15 neutral Kalxas sentry domain](../reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [PKG-14 wire-neutral transaction references](../reports/2026-07-26-pkg-14-txref-9196949a6.md)
+- [R5 supported zw3rk API census](../reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md)
+- [R5 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -52,16 +54,15 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   - 66 generated/shared-contract;
   - 17 repository-global replacements; and
   - 49 excluded.
-- Historical starting API state was R3. The current unchanged parent artifact is R4 at
-  `1df6d5fb0`: 1,699 table rows, including 1,574 production type observations split into 696
-  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement, PKG-15, and PKG-14 deliberately
-  leave that R4 table/checker historical and stale until an explicit R5; no feature branch may
-  refresh it.
-  The exact measured forecast is 1,684 R5 rows: 1,559 type rows (696 proposed, 786 adapter-needed,
-  77 prohibited), 72 configuration rows, and 2,480 observation rows. That is the R4 census minus
-  15 retired `from-genesis-indexer` type rows and four retired configuration rows, plus four new
-  `sentry-domain` configuration rows. PKG-15 adds no zw3rk type observations, and PKG-14 adds no
-  supported API rows, so the forecast is unchanged.
+- Historical R4 remains immutable at `1df6d5fb0`. R5 is now measured at exact structural base
+  `ee8ae316b44307e29931a23ec492e372970efc9a`: 1,684 table rows, including 1,559 production types
+  split into 696 proposed, 786 adapter-needed, and 77 prohibited rows; 72 configuration rows; and
+  2,470 production observation rows. Two complete refreshes produced byte-identical table and
+  observation outputs.
+  The earlier 2,480 forecast was incorrect historical arithmetic: the 15 retired
+  `from-genesis-indexer` type keys represented 25 evidence rows—10 keys had both explicit-import
+  and jdeps evidence, while five were jdeps-only. The exact observation derivation is therefore
+  `2,495 - (10 × 2 + 5 × 1) = 2,470`. Extraction semantics were preserved.
 - Remote-only gates D-06, D-07, D-12 protected-check administration, and deployment trains remain
   explicitly out of scope. Their local build/provenance equivalents are required.
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
@@ -85,19 +86,19 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
   five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
   Those values are not the current combined graph.
-- CUT-02 plus the later D-02B, R4, retirement, PKG-15, and PKG-14 reports now resolve 1,834 exact
+- CUT-02 plus the later D-02B, R4, retirement, PKG-15, PKG-14, and R5 reports now resolve 1,836 exact
   lode assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
   - 650 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
-  - 20 preserved cross-repository generated/shared contracts.
+  - 22 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `0301a5716fe69ab9f00edd7826c9f9b50c0cd69bdbd1319e4a70d1ee0fb9bf31`; the complete
+  `cf50544da32c053e1c090562af3e84bd024ca785ea9cfc5c28f2ceff54875672`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `ba45d72e72601f3460bce66016987fc3378ba83857f06410f2afa05769cbde49`.
+  `c162321237cc8cbe2a24fd6264b5d123815d07f2d1584de9455475959d81d924`.
 - The resolved manifest SHA-256 values are
-  `24b62cb7a6eb7a04c098810fe48348fac40772c533f611a8f5683fa20003cc7e` (universal),
+  `755c35d3c0c4a7e0bac45d759f4a65c29dde8b4b2c23c3187fb347a5fdaf0edc` (universal),
   `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
   `8d90c8c49c28e584cb92822a7b6102fd05b6717cd0c96f65fa8f2a7899a87afa` (zw3rk).
@@ -168,6 +169,7 @@ accepting any returned branch.
 | 2026-07-26 | lode ownership fixture/live generation and resolution; `lode-check.sh`; `lode-index.sh --check` | PASS: 1,832 exact paths, zero lode conditionals, 19 shared contracts; links, anchors, ADR numbering, OKF frontmatter, and 70 directory indexes fresh |
 | 2026-07-26 | `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.ingest.ImmutableDbBackfillTest :node-app:compileJava :relay-app:check --max-workers=1 --console=plain` | PASS: focused backfill test, retained node compilation, and standalone relay application check |
 | 2026-07-26 | unchanged R4 API checker/table audit | EXPECTED RED: fail-fast pinned drift names `module-layers.tsv`; refresh fixture names only the two deleted main-source paths; direct table/tree audit proves exactly 19 absent-consumer rows (15 type, 4 configuration), so no R5 was minted |
+| 2026-07-26 | two complete exact-base R5 API refreshes plus byte comparison | PASS: table 1,684 rows, SHA-256 `98023a9f592ba482958b19b86addd19687c63d5acd9727de8298b0cea9ddaddd`; observations 2,470 rows, SHA-256 `3ce181fdb4501319c393f1e20ddee986d2e7a14eeee2244b39e775d171338588`; corrected 10 dual-evidence plus five jdeps-only retirement arithmetic |
 | 2026-07-26 | license, trailer, native-access, dependency, Helidon, relay-proxy, NUL, ShellCheck, and documentation policy gates | PASS; relay R4's two explicit native-access grants are now represented in the ADR-0008 allow-list |
 | 2026-07-26 | aggregate `make verify-rules` | EXPECTED MAINTENANCE RED only: the repository-wide tech-debt ritual is due after crossing its 50-commit threshold; no baseline was advanced without performing that separate ritual |
 

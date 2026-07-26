@@ -408,7 +408,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-authoritative-project-inventory.md](reports/2026-07-26-authoritative-project-inventory.md) — Authoritative project, module, and application inventory
 - [reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md](reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md) — D-02B immutable ledger value surface V1 at `a6a16b388`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md) — PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`
+- [reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md) — PKG-07B-R5 API-remediation fan-out at `ee8ae316b`
 - [reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md](reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md) — PKG-07R4 proposed zw3rk API census at `1df6d5fb0`
+- [reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md](reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md) — PKG-07R5 proposed zw3rk API census at `ee8ae316b`
 - [reports/2026-07-26-pkg-14-txref-9196949a6.md](reports/2026-07-26-pkg-14-txref-9196949a6.md) — PKG-14 wire-neutral transaction references at `9196949a6`
 - [reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md](reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md) — PKG-15 neutral Kalxas sentry domain at `9196949a6`
 - [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement rebased onto the R4 parent
