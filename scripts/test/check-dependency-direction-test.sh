@@ -266,6 +266,22 @@ expect_failure "type-safe project accessors feature preview fails closed" \
   "$typesafe_project_accessors_feature" \
   "unsupported Gradle type-safe project accessors feature in settings.gradle.kts"
 
+typesafe_project_accessors_backtick_unicode=$(
+  fresh_fixture typesafe-project-accessors-backtick-unicode
+)
+printf '\n`enableFeaturePreview`("\\u0054YPESAFE_PROJECT_ACCESSORS")\n' \
+  >>"$typesafe_project_accessors_backtick_unicode/settings.gradle.kts"
+expect_failure "backticked Unicode feature-preview call fails closed" \
+  "$typesafe_project_accessors_backtick_unicode" \
+  "unsupported Gradle type-safe project accessors feature in settings.gradle.kts"
+
+typesafe_project_accessors_other_argument=$(fresh_fixture typesafe-project-accessors-other-argument)
+printf '\nenableFeaturePreview("typesafe_project_accessors")\n' \
+  >>"$typesafe_project_accessors_other_argument/settings.gradle.kts"
+expect_failure "canonical feature-preview call fails closed regardless of argument" \
+  "$typesafe_project_accessors_other_argument" \
+  "unsupported Gradle type-safe project accessors feature in settings.gradle.kts"
+
 private_testkit_accessor=$(fresh_fixture private-testkit-accessor)
 add_private_testkit_project "$private_testkit_accessor"
 printf '\ndependencies { testImplementation(projects.testkit) }\n' \
@@ -280,6 +296,41 @@ printf '\ndependencies.add("testImplementation", projects.testkit)\n' \
   >>"$private_testkit_add_accessor/app/build.gradle.kts"
 expect_failure "dependencies.add type-safe private testkit accessor fails closed" \
   "$private_testkit_add_accessor" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_backticked_project=$(fresh_fixture private-testkit-backticked-project)
+add_private_testkit_project "$private_testkit_backticked_project"
+printf '\ndependencies { testImplementation(`project`(":testkit")) }\n' \
+  >>"$private_testkit_backticked_project/app/build.gradle.kts"
+expect_failure "backticked project function private testkit edge" \
+  "$private_testkit_backticked_project" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_backticked_accessor=$(fresh_fixture private-testkit-backticked-accessor)
+add_private_testkit_project "$private_testkit_backticked_accessor"
+printf '\ndependencies { testImplementation(`projects`.testkit) }\n' \
+  >>"$private_testkit_backticked_accessor/app/build.gradle.kts"
+expect_failure "backticked type-safe private testkit accessor fails closed" \
+  "$private_testkit_backticked_accessor" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_parenthesized_accessor=$(fresh_fixture private-testkit-parenthesized-accessor)
+add_private_testkit_project "$private_testkit_parenthesized_accessor"
+printf '\ndependencies { testImplementation((projects).testkit) }\n' \
+  >>"$private_testkit_parenthesized_accessor/app/build.gradle.kts"
+expect_failure "parenthesized type-safe private testkit accessor fails closed" \
+  "$private_testkit_parenthesized_accessor" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_aliased_accessor=$(fresh_fixture private-testkit-aliased-accessor)
+add_private_testkit_project "$private_testkit_aliased_accessor"
+cat >>"$private_testkit_aliased_accessor/app/build.gradle.kts" <<'EOF'
+
+val generatedProjects = projects
+dependencies { testImplementation(generatedProjects.testkit) }
+EOF
+expect_failure "aliased type-safe private testkit accessor fails closed" \
+  "$private_testkit_aliased_accessor" \
   "unsupported project dependency declaration in app/build.gradle.kts"
 
 project_accessor_non_code=$(fresh_fixture project-accessor-non-code)
@@ -306,7 +357,7 @@ assert_not_contains "project accessors in comments/strings emit no edge" \
 
 project_accessor_wrong_case=$(fresh_fixture project-accessor-wrong-case)
 add_private_testkit_project "$project_accessor_wrong_case"
-printf '\nenableFeaturePreview("typesafe_project_accessors")\n' \
+printf '\nEnableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")\n' \
   >>"$project_accessor_wrong_case/settings.gradle.kts"
 cat >>"$project_accessor_wrong_case/app/build.gradle.kts" <<'EOF'
 
@@ -320,6 +371,20 @@ project_accessor_wrong_case_output=$(
 ) || fail "wrong-case project accessors failed: $project_accessor_wrong_case_output"
 assert_not_contains "wrong-case project accessors emit no edge" \
   "$project_accessor_wrong_case_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
+legitimate_backticked_identifiers=$(fresh_fixture legitimate-backticked-identifiers)
+perl -0pi -e 's/plugins \\{\\n    java\\n\\}/plugins {\\n    `java-library`\\n}/' \
+  "$legitimate_backticked_identifiers/app/build.gradle.kts"
+cat >>"$legitimate_backticked_identifiers/app/build.gradle.kts" <<'EOF'
+
+val standardInput = System.`in`
+EOF
+legitimate_backticks_output=$(
+  "$CHECKER" "$legitimate_backticked_identifiers" 2>&1
+) || fail "legitimate backticked identifiers failed: $legitimate_backticks_output"
+assert_contains "legitimate backticks preserve graph counts" \
+  "$legitimate_backticks_output" \
+  "5 projects; 6 direct main edges; 1 declared test/integration edges"
 
 private_testkit_delimiter_strings=$(fresh_fixture private-testkit-delimiter-strings)
 add_private_testkit_project "$private_testkit_delimiter_strings"
