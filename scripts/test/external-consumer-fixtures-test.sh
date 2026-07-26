@@ -136,6 +136,11 @@ grep -Fq 'cardano.bean.libblst.path' "$ROOT/scripts/run-external-consumer.sh" \
     printf 'FAIL: clean runner does not provision an explicit libblst path for the application\n' >&2
     exit 1
   }
+grep -Fq ':consensus-only:compileJava' "$ROOT/scripts/run-external-consumer.sh" \
+  || {
+    printf 'FAIL: clean runner does not execute the isolated consensus-only compile proof\n' >&2
+    exit 1
+  }
 grep -Fq 'com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries' "$bitgong_main" \
   || {
     printf 'FAIL: Bitgongjakso application does not compile the pinned staking-query seam\n' >&2
