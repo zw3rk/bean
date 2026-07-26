@@ -1153,7 +1153,20 @@ assert_contains "unknown refresh epoch" "$output" "--epoch must be R10 or R12"
 git clone -q --no-hardlinks "$ROOT" "$TMP/r12-repository"
 cp "$CHECKER" "$TMP/r12-repository/scripts/check-bean-supported-api.sh"
 cp "$REFRESH" "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh"
+printf 'bean-supported-api synthetic fixture v1\n' \
+  >"$TMP/r12-repository/.bean-supported-api-synthetic-fixture"
+{
+  head -n 1 "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"
+  {
+    tail -n +2 "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"
+    printf 'classify\tgenerated/shared-contract\tliteral\t.bean-supported-api-synthetic-fixture\t-\tsplit-coordinator\t-\t-\t-\n'
+  } | LC_ALL=C sort
+} >"$TMP/r12-kalxas-fixture.paths"
+mv "$TMP/r12-kalxas-fixture.paths" \
+  "$TMP/r12-repository/config/architecture/kalxas-extraction.paths"
 git -C "$TMP/r12-repository" add \
+  .bean-supported-api-synthetic-fixture \
+  config/architecture/kalxas-extraction.paths \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 if ! git -C "$TMP/r12-repository" diff --cached --quiet; then
   git -C "$TMP/r12-repository" \
@@ -1166,11 +1179,31 @@ r12_base=$(git -C "$TMP/r12-repository" rev-parse HEAD)
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
 } >"$TMP/r12-observations.tsv"
-BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+(cd "$TMP/r12-repository" && gradle --no-daemon --max-workers=1 \
+  :bean-index:classes \
+  :bean-wallet:classes \
+  :dex-pending:classes \
+  :node-app:classes \
+  :node-ops-forge:classes \
+  :node-ops-perf:classes \
+  :relay-app:classes \
+  :relay-runtime:classes \
+  :sentry-agent:classes \
+  :sentry-enricher:classes \
+  :sentry-event:classes \
+  :sentry-ingest:classes \
+  :sentry-protocol:classes \
+  :sentry-validator:classes \
+  :tx-fuzzer:classes) \
+  >"$TMP/r12-classes.log"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-production-observations.tsv" \
   --output "$TMP/r12-table.tsv" >/dev/null
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-fixture-table.tsv" >/dev/null
 awk -F '\t' '
   NR > 1 && $2 == "type" && $1 !~ /^API-R12-[0-9][0-9][0-9][0-9]$/ {
     bad=1
@@ -1198,8 +1231,6 @@ expect_r12_generated_validation_failure() {
   local table=$3
   local output
   if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
-    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-observations.tsv" \
-    BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
     "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
     --epoch R12 --validate-generated "$r12_generated_manifest" \
     "$TMP/r12-repository" 2>&1); then
@@ -1209,6 +1240,36 @@ expect_r12_generated_validation_failure() {
   assert_contains "$label authority" "$output" \
     "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
 }
+
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-observations.tsv" \
+  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  "$TMP/r12-repository" 2>&1); then
+  fail "R12 generated validation accepted caller observations"
+fi
+assert_contains "R12 caller observations isolation" "$output" \
+  "--validate-generated does not accept caller observations"
+
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  "$TMP/r12-repository" 2>&1); then
+  fail "R12 generated validation accepted the bytecode bypass"
+fi
+assert_contains "R12 bytecode bypass isolation" "$output" \
+  "BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden"
+
+BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  "$TMP/r12-repository" >/dev/null
+
+awk -F '\t' 'NR == 1 || !($2 == "type" && !removed++)' \
+  "$TMP/r12-table.tsv" >"$TMP/r12-omissive-table.tsv"
+expect_r12_generated_validation_failure "R12 generated omissive observations" \
+  "unclassified production dependency" "$TMP/r12-omissive-table.tsv"
 
 cp "$TMP/r12-table.tsv" "$TMP/r12-bad-epoch.tsv"
 perl -0pi -e 's/API-R12-/API-R11-/' "$TMP/r12-bad-epoch.tsv"
@@ -1236,7 +1297,7 @@ cp "$TMP/r12-dependency-direction-original.sh" \
 
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$R10_BASE" \
-  --observations-input "$TMP/r12-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
   --output "$TMP/r12-wrong-base.tsv" 2>&1); then
   fail "R12 refresh accepted a non-HEAD base"
 fi
@@ -1245,7 +1306,7 @@ assert_contains "R12 exact HEAD base" "$output" "R12 --base must equal clean HEA
 printf 'dirty\n' >"$TMP/r12-repository/untracked-dirty-marker"
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
   --output "$TMP/r12-dirty.tsv" 2>&1); then
   fail "R12 refresh accepted a dirty worktree"
 fi
@@ -1256,7 +1317,7 @@ in_tree_output="$TMP/r12-repository/config/architecture/r12-through-output-link.
 ln -s "$in_tree_output" "$TMP/r12-output-link.tsv"
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
   --output "$TMP/r12-output-link.tsv" 2>&1); then
   fail "R12 refresh followed an output symlink into the source worktree"
 fi
@@ -1268,7 +1329,7 @@ readme_before=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}'
 ln -s "$TMP/r12-repository/README.md" "$TMP/r12-observations-link.tsv"
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
   --observations "$TMP/r12-observations-link.tsv" \
   --output "$TMP/r12-observations-link-output.tsv" 2>&1); then
   fail "R12 refresh followed an observations symlink into the source worktree"
@@ -1279,101 +1340,103 @@ readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
 [[ "$readme_before" == "$readme_after" ]] \
   || fail "R12 observations symlink modified its in-tree target"
 
-mkdir "$TMP/r12-race-tmp"
-feed_refresh_observations_fifo() {
-  local fifo=$1
-  local source=$2
-  local refresh_pid=$3
-  local label=$4
-  local second_reader_ready=0
-  cat "$source" >"$fifo" &
-  local writer_pid=$!
-  wait "$writer_pid"
-  for _ in $(seq 1 1000); do
-    if ps -Ao ppid=,command= | awk -v parent="$refresh_pid" '
-        $1 == parent && index($0, "observations-2.tsv") { found=1 }
-        END { exit !found }
-      '; then
-      second_reader_ready=1
-      break
-    fi
-    kill -0 "$refresh_pid" 2>/dev/null \
-      || fail "$label refresh exited before its second FIFO read"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-real-mode-input.tsv" 2>&1); then
+  fail "R12 real refresh accepted caller observations"
+fi
+assert_contains "R12 fixture observation isolation" "$output" \
+  "R12 --observations-input is fixture-only"
+
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-identical-target.tsv" \
+  --output "$TMP/r12-identical-target.tsv" 2>&1); then
+  fail "R12 refresh accepted identical publication targets"
+fi
+assert_contains "R12 identical targets" "$output" \
+  "R12 output and observations targets collide"
+[[ ! -e "$TMP/r12-identical-target.tsv" ]] \
+  || fail "R12 identical target rejection left an artifact"
+
+wait_for_file() {
+  local path=$1
+  local pid=$2
+  local label=$3
+  for _ in $(seq 1 2000); do
+    [[ -f "$path" ]] && return 0
+    kill -0 "$pid" 2>/dev/null || fail "$label exited before its barrier"
     sleep 0.01
   done
-  [[ "$second_reader_ready" -eq 1 ]] \
-    || fail "$label second FIFO reader was not reached"
-  cat "$source" >"$fifo" &
-  writer_pid=$!
-  wait "$writer_pid"
+  fail "$label did not reach its barrier"
 }
 
-mkfifo "$TMP/r12-race-observations"
-raced_in_tree_output="$TMP/r12-repository/config/architecture/r12-raced-output.tsv"
-raced_output="$TMP/r12-raced-output.tsv"
-TMPDIR="$TMP/r12-race-tmp" BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+mkdir "$TMP/r12-parent-original"
+parent_output="$TMP/r12-parent-original/table.tsv"
+parent_observations="$TMP/r12-parent-original/observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-race-observations" \
-  --output "$raced_output" >"$TMP/r12-raced-output.log" 2>&1 &
-raced_pid=$!
-race_ready=0
-for _ in $(seq 1 1000); do
-  if find "$TMP/r12-race-tmp" -mindepth 1 -maxdepth 1 -type d \
-      -name 'bean-supported-api-r12.*' -print -quit | rg -q .; then
-    race_ready=1
-    break
-  fi
-  kill -0 "$raced_pid" 2>/dev/null \
-    || fail "R12 output substitution refresh exited before the barrier"
-  sleep 0.01
-done
-[[ "$race_ready" -eq 1 ]] || fail "R12 output substitution barrier was not reached"
-ln -s "$raced_in_tree_output" "$raced_output"
-feed_refresh_observations_fifo "$TMP/r12-race-observations" \
-  "$TMP/r12-observations.tsv" "$raced_pid" "R12 output substitution"
-if wait "$raced_pid"; then
-  fail "R12 refresh accepted final output substitution"
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$parent_observations" \
+  --output "$parent_output" \
+  --fixture-publication-barrier "$TMP/r12-parent-ready" "$TMP/r12-parent-continue" \
+  >"$TMP/r12-parent-substitution.log" 2>&1 &
+parent_pid=$!
+wait_for_file "$TMP/r12-parent-ready" "$parent_pid" "R12 parent substitution"
+mv "$TMP/r12-parent-original" "$TMP/r12-parent-displaced"
+mkdir "$TMP/r12-parent-original"
+printf 'attacker\n' >"$TMP/r12-parent-original/attacker-marker"
+touch "$TMP/r12-parent-continue"
+if wait "$parent_pid"; then
+  fail "R12 refresh accepted publication parent substitution"
 fi
-[[ ! -e "$raced_in_tree_output" ]] \
-  || fail "R12 final output substitution created an in-tree file"
-rm "$raced_output" "$TMP/r12-race-observations"
+[[ ! -e "$TMP/r12-parent-original/table.tsv" \
+    && ! -e "$TMP/r12-parent-original/observations.tsv" \
+    && ! -e "$TMP/r12-parent-displaced/table.tsv" \
+    && ! -e "$TMP/r12-parent-displaced/observations.tsv" ]] \
+  || fail "R12 parent substitution left a partial artifact"
+[[ "$(cat "$TMP/r12-parent-original/attacker-marker")" == attacker ]] \
+  || fail "R12 parent substitution cleanup deleted attacker content"
 
-mkfifo "$TMP/r12-race-observations-input"
-raced_observations="$TMP/r12-raced-observations.tsv"
-readme_before=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
-TMPDIR="$TMP/r12-race-tmp" BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+mkdir "$TMP/r12-pair-parent"
+pair_output="$TMP/r12-pair-parent/table.tsv"
+pair_observations="$TMP/r12-pair-parent/observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$pair_observations" \
+  --output "$pair_output" \
+  --fixture-second-publication-barrier \
+    "$TMP/r12-second-ready" "$TMP/r12-second-continue" \
+  >"$TMP/r12-second-publication.log" 2>&1 &
+pair_pid=$!
+wait_for_file "$TMP/r12-second-ready" "$pair_pid" "R12 second publication"
+printf 'attacker second target\n' >"$pair_observations"
+touch "$TMP/r12-second-continue"
+if wait "$pair_pid"; then
+  fail "R12 refresh accepted a failed second publication"
+fi
+[[ ! -e "$pair_output" ]] \
+  || fail "R12 failed second publication left its first artifact"
+[[ "$(cat "$pair_observations")" == "attacker second target" ]] \
+  || fail "R12 rollback deleted or changed attacker content"
+
+mkdir "$TMP/r12-fake-bin" "$TMP/r12-gnu-parent"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf '"'"'unexpected external stat invocation\\n'"'"' >&2\n'
+  printf 'exit 99\n'
+} >"$TMP/r12-fake-bin/stat"
+chmod +x "$TMP/r12-fake-bin/stat"
+PATH="$TMP/r12-fake-bin:$PATH" \
   "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
-  --observations-input "$TMP/r12-race-observations-input" \
-  --observations "$raced_observations" \
-  --output "$TMP/r12-raced-observations-output.tsv" \
-  >"$TMP/r12-raced-observations.log" 2>&1 &
-raced_pid=$!
-race_ready=0
-for _ in $(seq 1 1000); do
-  if find "$TMP/r12-race-tmp" -mindepth 1 -maxdepth 1 -type d \
-      -name 'bean-supported-api-r12.*' -print -quit | rg -q .; then
-    race_ready=1
-    break
-  fi
-  kill -0 "$raced_pid" 2>/dev/null \
-    || fail "R12 observations substitution refresh exited before the barrier"
-  sleep 0.01
-done
-[[ "$race_ready" -eq 1 ]] \
-  || fail "R12 observations substitution barrier was not reached"
-ln -s "$TMP/r12-repository/README.md" "$raced_observations"
-feed_refresh_observations_fifo "$TMP/r12-race-observations-input" \
-  "$TMP/r12-observations.tsv" "$raced_pid" "R12 observations substitution"
-if wait "$raced_pid"; then
-  fail "R12 refresh accepted final observations substitution"
-fi
-readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
-[[ "$readme_before" == "$readme_after" ]] \
-  || fail "R12 final observations substitution modified its in-tree target"
-rm -f "$TMP/r12-raced-observations-output.tsv"
-rm "$raced_observations" "$TMP/r12-race-observations-input"
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-gnu-parent/table.tsv" >/dev/null
+[[ -s "$TMP/r12-gnu-parent/table.tsv" ]] \
+  || fail "R12 portable Perl identity publication produced no output"
 
 {
   printf '%s\n' "$HEADER"
@@ -1386,11 +1449,10 @@ rm "$raced_observations" "$TMP/r12-race-observations-input"
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tfixture-carried-hard-deny\n'
 } >"$TMP/r12-hard-deny-observations.tsv"
-BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --previous "$TMP/r12-hard-deny-previous.tsv" \
-  --observations-input "$TMP/r12-hard-deny-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-hard-deny-observations.tsv" \
   --output "$TMP/r12-hard-deny-output.tsv" >/dev/null
 hard_deny_row=$(awk -F '\t' \
   '$2 == "type" && $8 == "com.zw3rk.bean.storage.ChainDb" {
