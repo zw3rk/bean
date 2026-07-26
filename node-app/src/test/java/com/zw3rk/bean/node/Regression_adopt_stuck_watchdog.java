@@ -281,7 +281,7 @@ final class Regression_adopt_stuck_watchdog {
     return new ScriptedPeer(intersect, new java.util.ArrayDeque<>(script), serveBodies);
   }
 
-  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+  private static final class ScriptedPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final java.util.ArrayDeque<ChainSyncMessage> queue;
     private final List<byte[]> streamed = new ArrayList<>();
@@ -305,7 +305,7 @@ final class Regression_adopt_stuck_watchdog {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       ChainSyncMessage msg = queue.isEmpty() ? new ChainSyncMessage.Done() : queue.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         streamed.add(rf.header());

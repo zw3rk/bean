@@ -129,7 +129,7 @@ final class Regression_follow7_failopen_unbans_earlier_rejectors {
   }
 
   /** A scripted peer: a fixed findIntersect reply and a queue of requestNext messages. */
-  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+  private static final class ScriptedPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
 
@@ -144,7 +144,7 @@ final class Regression_follow7_failopen_unbans_earlier_rejectors {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       return script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
     }
 

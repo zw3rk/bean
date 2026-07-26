@@ -164,7 +164,7 @@ final class Regression_110_multipeer_dijkstra_follow {
   }
 
   /** A scripted peer: a fixed findIntersect reply, a queue of ChainSync messages, real bodies. */
-  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+  private static final class ScriptedPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>();
@@ -182,7 +182,7 @@ final class Regression_110_multipeer_dijkstra_follow {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       ChainSyncMessage msg = script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         streamed.add(rf.header());

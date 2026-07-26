@@ -197,7 +197,7 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
    * {@code fetchRange} fails (empty ⇒ CANNOT_FETCH) while {@code bodiesAvailable} is false, and
    * serves real matching bodies once flipped true.
    */
-  private static final class ThrottledBacklogPeer implements MultiPeerFollower.PeerSession {
+  private static final class ThrottledBacklogPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final ArrayDeque<byte[]> headerQueue;
     private final List<byte[]> streamed = new ArrayList<>();
@@ -215,7 +215,7 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       if (!headerQueue.isEmpty()) {
         byte[] h = headerQueue.removeFirst();
         streamed.add(h);

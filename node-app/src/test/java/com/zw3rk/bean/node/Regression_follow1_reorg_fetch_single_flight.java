@@ -42,12 +42,12 @@ import org.junit.jupiter.api.io.TempDir;
  * poison the peer's BlockFetch channel by letting a SECOND {@code fetchRange} run concurrently on
  * the same session.
  *
- * <p><b>The bug.</b> A reorg fetch exceeding {@code REORG_FETCH_BUDGET_MILLIS} was "abandoned to its
- * vthread", but {@code f.cancel(true)} cannot interrupt {@code MuxChannel.receive} (parked in
+ * <p><b>The bug.</b> A reorg fetch exceeding {@code REORG_FETCH_BUDGET_MILLIS} was "abandoned to
+ * its vthread", but {@code f.cancel(true)} cannot interrupt {@code MuxChannel.receive} (parked in
  * {@code awaitUninterruptibly}), so the abandoned reader stayed alive on the channel. The next
  * selection tick re-picked the same winner and issued a SECOND {@code fetchRange} on the SAME
- * {@code BlockFetchClient} — two concurrent readers stealing each other's messages (poisoned channel
- * until {@code forceReconnectAll}).
+ * {@code BlockFetchClient} — two concurrent readers stealing each other's messages (poisoned
+ * channel until {@code forceReconnectAll}).
  *
  * <p><b>The fix.</b> Single-flight the fetch per session: while one fetch is in flight (the flag is
  * cleared only when the read TRULY completes, never on the mere budget timeout), a second fetch on
@@ -62,7 +62,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class Regression_follow1_reorg_fetch_single_flight {
 
   /** A session whose fetchRange parks (simulating an un-interruptible in-flight mux read). */
-  private static final class ParkingFetchPeer implements MultiPeerFollower.PeerSession {
+  private static final class ParkingFetchPeer extends SplitPeerSessionAdapter {
     final AtomicInteger concurrentInFetch = new AtomicInteger();
     final AtomicInteger maxConcurrentInFetch = new AtomicInteger();
     final AtomicInteger totalFetchCalls = new AtomicInteger();
@@ -75,7 +75,7 @@ final class Regression_follow1_reorg_fetch_single_flight {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       return new ChainSyncMessage.Done();
     }
 
@@ -121,7 +121,8 @@ final class Regression_follow1_reorg_fetch_single_flight {
     List<BlockHeader> headers =
         List.of(BlockHeader.decode(hdr(4, 400, db.tip().orElseThrow().hash(), 0x40)));
 
-    // Fire the FIRST fetch on its own thread; it parks inside fetchRange (in flight on the channel).
+    // Fire the FIRST fetch on its own thread; it parks inside fetchRange (in flight on the
+    // channel).
     Thread first = Thread.ofVirtual().start(() -> builder.build(headers));
     assertTrue(
         session.firstEnteredFetch.await(5, TimeUnit.SECONDS), "the first fetch entered fetchRange");

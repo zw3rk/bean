@@ -34,16 +34,15 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for FOLLOW-5 (2026-07-13 deep review §A) — a chain switch decided against a snapshot of
- * our tip must be RE-VALIDATED against the tip at commit time, so a forge that lands during the (up
- * to 4 s) body fetch is not rolled off without the equal-height VRF tie-break.
+ * Regression for FOLLOW-5 (2026-07-13 deep review §A) — a chain switch decided against a snapshot
+ * of our tip must be RE-VALIDATED against the tip at commit time, so a forge that lands during the
+ * (up to 4 s) body fetch is not rolled off without the equal-height VRF tie-break.
  *
  * <p><b>The bug.</b> {@code selectAndMaybeSwitch} snapshots {@code ourTip}, then spends up to 4 s
  * fetching bodies before {@code coordinator.reorg} commits. {@code ForgeLoop.addBlock} is not under
@@ -52,9 +51,9 @@ import org.junit.jupiter.api.io.TempDir;
  * running the equal-height VRF tie-break against it.
  *
  * <p><b>The fix.</b> Re-read the tip immediately before the reorg commit and abort (a benign {@link
- * ChainSelection.Outcome#KEPT}) unless {@code order.preferCandidate(currentTip, candidateTip)} still
- * holds. A commit guard threaded into {@code executeReport} does this; the follow computes the guard
- * from the live chain tip and the selection's {@link ChainOrder}.
+ * ChainSelection.Outcome#KEPT}) unless {@code order.preferCandidate(currentTip, candidateTip)}
+ * still holds. A commit guard threaded into {@code executeReport} does this; the follow computes
+ * the guard from the live chain tip and the selection's {@link ChainOrder}.
  */
 final class Regression_follow5_switch_revalidated_at_commit {
 
@@ -62,7 +61,7 @@ final class Regression_follow5_switch_revalidated_at_commit {
       new com.zw3rk.bean.network.protocols.Tip(Point.ORIGIN, 0);
 
   /** A session that, when its bodies are fetched, forges OUR competing block first (the race). */
-  private static final class ForgeDuringFetchPeer implements MultiPeerFollower.PeerSession {
+  private static final class ForgeDuringFetchPeer extends SplitPeerSessionAdapter {
     private final ChainDb db;
     private final byte[] ourCompetingNs8; // added to db during the fetch (the forge slipping in)
     private final byte[] candidateBareForBody; // the peer's block whose body we serve
@@ -80,7 +79,7 @@ final class Regression_follow5_switch_revalidated_at_commit {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       return new ChainSyncMessage.Done();
     }
 
@@ -128,7 +127,8 @@ final class Regression_follow5_switch_revalidated_at_commit {
             Point.ORIGIN,
             0L);
 
-    // Register the peer's candidate fragment (anchored at our tip 3, extended to block 4) + session,
+    // Register the peer's candidate fragment (anchored at our tip 3, extended to block 4) +
+    // session,
     // as the live follow would, then run one selection pass.
     CandidateFragment frag = new CandidateFragment(tip3, header -> true, 2160);
     frag.extend(BlockHeader.decode(candidate4Ns8));
@@ -139,7 +139,8 @@ final class Regression_follow5_switch_revalidated_at_commit {
 
     // THE FIX: the guard re-read the tip (now our freshly forged block 4) before committing and
     // aborted the switch — our forge is kept, NOT rolled off without the VRF tie-break. Before the
-    // fix, coordinator.reorg rolled our block 4 off and adopted the peer's block 4 (tip == candidate).
+    // fix, coordinator.reorg rolled our block 4 off and adopted the peer's block 4 (tip ==
+    // candidate).
     assertEquals(4, db.tip().orElseThrow().blockNo(), "the tip is at block 4 either way");
     assertArrayEquals(
         ourBlock4Hash,

@@ -198,7 +198,7 @@ final class Regression_29_follow_diffusion_coupling {
    * gaps would never come and the follow would hang (RED via the {@link Timeout}); because bean's
    * serving is bounded and gappy, the follow catches the gaps and adopts (GREEN).
    */
-  private static final class CoupledPeer implements MultiPeerFollower.PeerSession {
+  private static final class CoupledPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>();
@@ -221,7 +221,12 @@ final class Regression_29_follow_diffusion_coupling {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
+      if (script.isEmpty()) {
+        // The inherited synchronous requestNext waits through the scripted terminal AwaitReply;
+        // finish that same in-flight request so this finite test session can close cleanly.
+        return new ChainSyncMessage.Done();
+      }
       // Wait out any in-flight tx-serve on this bearer: yield so the concurrent serve worker can
       // finish its round (a serve gap), rather than spin-starving it. A bounded patience so the
       // test
@@ -229,8 +234,7 @@ final class Regression_29_follow_diffusion_coupling {
       for (int spin = 0; serveInFlight.get() && spin < 1_000_000; spin++) {
         Thread.yield();
       }
-      ChainSyncMessage msg =
-          script.isEmpty() ? new ChainSyncMessage.AwaitReply() : script.peekFirst();
+      ChainSyncMessage msg = script.peekFirst();
       if (serveInFlight.get()) {
         // Still mid-serving after the patience window → this poll gets nothing (bearer busy). Do
         // NOT

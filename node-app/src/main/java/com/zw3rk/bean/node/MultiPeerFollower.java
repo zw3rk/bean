@@ -97,43 +97,8 @@ public final class MultiPeerFollower {
 
   /** One peer's ChainSync + BlockFetch, abstracted from the mux for testability. */
   public interface PeerSession extends N2nFollowSession {
-    ChainSyncMessage findIntersect(List<Point> points);
-
-    ChainSyncMessage requestNext();
-
-    /**
-     * Send one {@code MsgRequestNext} without waiting — the pipelined ChainSync primitive; pair
-     * with {@link #receiveNext()}. The follow keeps several requests in flight so a header backlog
-     * drains in ~one RTT per window instead of one RTT per header (the producer's
-     * forge-on-stale-tip root; see {@link ChainSyncPipeline}). The default is a no-op so a
-     * synchronous test double keeps working unchanged (its {@link #receiveNext()} default does the
-     * real request); the live mux session overrides both with the true pipelined client calls.
-     */
-    default void sendRequestNext() {
-      // no-op: paired with a synchronous receiveNext() for doubles / the non-pipelined default.
-    }
-
-    /**
-     * Receive the next ChainSync reply verbatim — a RollForward / RollBackward / Done, or an
-     * intermediate {@code AwaitReply} (a pipelined request that reached the tip). Unlike {@link
-     * #requestNext()} this does <em>not</em> transparently wait through {@code AwaitReply}; the
-     * pipelined caller ({@link #pipelinedReceive}) decides. The default falls back to the
-     * synchronous {@link #requestNext()}, so a non-overriding double behaves exactly as before.
-     */
-    default ChainSyncMessage receiveNext() {
-      return requestNext();
-    }
-
-    /**
-     * Fetch the blocks in the inclusive point range {@code [from, to]} in ONE BlockFetch
-     * round-trip, in chain order (empty / short on failure). Batching the whole adopted run into
-     * one request is what makes catch-up fast — a request per block cannot outrun a live relay's
-     * drop cadence.
-     */
-    List<byte[]> fetchRange(Point from, Point to);
-
-    @Override
-    void close();
+    // No combined/default operations here: inherit N2nFollowSession's mandatory split send/receive
+    // contract and its agency-safe synchronous convenience method unchanged.
   }
 
   /** Opens a {@link PeerSession} to a peer address (host:port). */
@@ -352,11 +317,6 @@ public final class MultiPeerFollower {
         @Override
         public ChainSyncMessage findIntersect(List<Point> points) {
           return chainSync.findIntersect(points);
-        }
-
-        @Override
-        public ChainSyncMessage requestNext() {
-          return chainSync.requestNext();
         }
 
         @Override
@@ -1411,7 +1371,7 @@ public final class MultiPeerFollower {
    * @param received the caller's highest adopted header block number, or {@code Long.MIN_VALUE}
    *     when no header has been adopted yet (⇒ assume a backlog and fill the window)
    */
-  public static ChainSyncMessage pipelinedReceive(
+  static ChainSyncMessage pipelinedReceive(
       PeerSession session, ChainSyncPipeline pipe, long received) {
     return PipelinedFollow.receive(session, pipe, received);
   }

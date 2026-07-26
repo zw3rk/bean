@@ -174,7 +174,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
    * force-closed (the keepalive-masked silent ChainSync). Only {@link
    * MultiPeerFollower#forceReconnectAll} (via the escalation under test) closes it.
    */
-  private static final class SilentPeer implements MultiPeerFollower.PeerSession {
+  private static final class SilentPeer extends SplitPeerSessionAdapter {
     final CountDownLatch released = new CountDownLatch(1);
     final AtomicInteger closes;
 
@@ -189,7 +189,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       try {
         released.await(); // the partition: connected but silent, forever
       } catch (InterruptedException e) {
@@ -316,7 +316,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
    * went quiet" shape. Reconnected peers in the confirm test are plain {@link SilentPeer}s (no
    * re-delivery), so the drought persists and the streak accumulates.
    */
-  private static final class BaselineThenSilentPeer implements MultiPeerFollower.PeerSession {
+  private static final class BaselineThenSilentPeer extends SplitPeerSessionAdapter {
     private final AtomicInteger closes;
     private final CountDownLatch parked = new CountDownLatch(1);
     private final java.util.Deque<ChainSyncMessage> script;
@@ -345,7 +345,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       ChainSyncMessage msg = script.pollFirst();
       if (msg == null) {
         try {
@@ -758,14 +758,14 @@ final class Regression_partition_self_forge_watchdog_blindness {
                 new ChainSyncMessage.AwaitReply()));
     List<byte[]> streamed = new ArrayList<>();
     MultiPeerFollower.PeerSession peer =
-        new MultiPeerFollower.PeerSession() {
+        new SplitPeerSessionAdapter() {
           @Override
           public ChainSyncMessage findIntersect(List<Point> points) {
             return new ChainSyncMessage.IntersectFound(Point.at(300, tip), ANY_TIP);
           }
 
           @Override
-          public ChainSyncMessage requestNext() {
+          protected ChainSyncMessage receiveSentRequest() {
             ChainSyncMessage msg =
                 script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
             if (msg instanceof ChainSyncMessage.RollForward rf) {
@@ -851,7 +851,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
     AtomicInteger closes = new AtomicInteger();
     byte[] h4 = hdr(4, 400, tip, 0x40);
     byte[] h5 = hdr(5, 500, BlockHeader.decode(h4).headerHash(), 0x40);
-    final class DeliveringPeer implements MultiPeerFollower.PeerSession {
+    final class DeliveringPeer extends SplitPeerSessionAdapter {
       final CountDownLatch parked = new CountDownLatch(1);
       private final java.util.Deque<ChainSyncMessage> script =
           new java.util.ArrayDeque<>(
@@ -868,7 +868,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
       }
 
       @Override
-      public ChainSyncMessage requestNext() {
+      protected ChainSyncMessage receiveSentRequest() {
         ChainSyncMessage msg = script.pollFirst();
         if (msg == null) {
           try {

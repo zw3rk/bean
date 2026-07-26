@@ -147,7 +147,7 @@ final class MultiPeerFollowerTest {
   }
 
   /** A scripted peer: a fixed findIntersect reply, a queue of requestNext messages, stub bodies. */
-  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+  private static final class ScriptedPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>(); // ns8 headers sent via RollForward
@@ -175,7 +175,7 @@ final class MultiPeerFollowerTest {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       requestNextCalls.incrementAndGet();
       ChainSyncMessage msg = script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {

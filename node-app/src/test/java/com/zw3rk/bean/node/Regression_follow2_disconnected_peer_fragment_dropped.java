@@ -48,11 +48,11 @@ import org.junit.jupiter.api.io.TempDir;
  * <p><b>The bug.</b> {@code runPeer}'s per-connection {@code finally} removed only {@code sessions}
  * and {@code nonceByPeer}, never the peer's registry fragment. So after a peer disconnected, {@code
  * selection.bestPeer} — which folds over {@code registry.candidateTips()} — kept seeing that peer's
- * stale (possibly higher) tip. While the stale fragment won, {@code selectAndMaybeSwitch} hit {@code
- * fragment == null || session == null → return} and abandoned the ENTIRE pass every tick, never
- * trying the next-best CONNECTED peer — so bean adopted nothing even though a live peer offered a
- * chain ahead of us. (The same stale tip also fed {@code bestCandidateBlockNoCache}, suppressing
- * forging.)
+ * stale (possibly higher) tip. While the stale fragment won, {@code selectAndMaybeSwitch} hit
+ * {@code fragment == null || session == null → return} and abandoned the ENTIRE pass every tick,
+ * never trying the next-best CONNECTED peer — so bean adopted nothing even though a live peer
+ * offered a chain ahead of us. (The same stale tip also fed {@code bestCandidateBlockNoCache},
+ * suppressing forging.)
  *
  * <p><b>The fix.</b> Drop the peer's registry fragment in the per-connection {@code finally} (a
  * reconnect rebuilds it via {@code openFragment}). A gone peer's fragment can then neither win nor
@@ -60,9 +60,9 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>This drives the real {@code runPeer} path for both peers: peerA (whose bodies never fetch, so
  * it builds a fragment AHEAD of us but never adopts) then disconnects; peerB stays connected with a
- * real, adoptable block one ahead of us. With the bug, peerA's lingering block-5 fragment out-scores
- * peerB and — being session-less — aborts every pass, so the tip stays frozen at block 3; with the
- * fix, peerA's fragment is dropped on disconnect and bean adopts peerB's block 4.
+ * real, adoptable block one ahead of us. With the bug, peerA's lingering block-5 fragment
+ * out-scores peerB and — being session-less — aborts every pass, so the tip stays frozen at block
+ * 3; with the fix, peerA's fragment is dropped on disconnect and bean adopts peerB's block 4.
  */
 final class Regression_follow2_disconnected_peer_fragment_dropped {
 
@@ -73,7 +73,7 @@ final class Regression_follow2_disconnected_peer_fragment_dropped {
    * headers extend the candidate fragment AHEAD of our tip but the reorg never adopts — the exact
    * "ahead-but-not-adopted, then disconnects" state whose stale fragment used to linger.
    */
-  private static final class ScriptedPeer implements MultiPeerFollower.PeerSession {
+  private static final class ScriptedPeer extends SplitPeerSessionAdapter {
     private final Point intersect;
     private final Deque<ChainSyncMessage> script = new ArrayDeque<>();
     private final List<byte[]> streamed = new ArrayList<>();
@@ -91,7 +91,7 @@ final class Regression_follow2_disconnected_peer_fragment_dropped {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       ChainSyncMessage msg = script.isEmpty() ? new ChainSyncMessage.Done() : script.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         streamed.add(rf.header());
@@ -172,7 +172,8 @@ final class Regression_follow2_disconnected_peer_fragment_dropped {
     // 1) peerA runs to completion: fragment reaches block 5 but never adopts (fetch fails), then it
     // disconnects. Our tip stays at block 3.
     f.runPeer("peerA", () -> !peerA.exhausted());
-    assertEquals(3, db.tip().orElseThrow().blockNo(), "peerA never adopts — its bodies never fetch");
+    assertEquals(
+        3, db.tip().orElseThrow().blockNo(), "peerA never adopts — its bodies never fetch");
 
     // THE FIX: peerA's fragment is dropped from the registry on disconnect, so it can no longer win
     // the fold. (Before the fix it lingered at block 5 — the higher, session-less winner.)
@@ -187,6 +188,7 @@ final class Regression_follow2_disconnected_peer_fragment_dropped {
     assertEquals(
         4,
         db.tip().orElseThrow().blockNo(),
-        "selection falls through to the best CONNECTED peer instead of aborting on a ghost (FOLLOW-2)");
+        "selection falls through to the best CONNECTED peer instead of aborting on a ghost"
+            + " (FOLLOW-2)");
   }
 }

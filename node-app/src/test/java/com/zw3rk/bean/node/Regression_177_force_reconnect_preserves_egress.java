@@ -44,7 +44,7 @@ final class Regression_177_force_reconnect_preserves_egress {
   /**
    * A minimal {@link MultiPeerFollower.PeerSession} double that only records whether it was closed.
    */
-  private static final class CountingSession implements MultiPeerFollower.PeerSession {
+  private static final class CountingSession extends SplitPeerSessionAdapter {
     private volatile boolean closed = false;
 
     @Override
@@ -53,7 +53,7 @@ final class Regression_177_force_reconnect_preserves_egress {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       throw new UnsupportedOperationException("not exercised");
     }
 

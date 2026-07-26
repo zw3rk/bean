@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.regression;
+package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.node.MultiPeerFollower;
 import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -68,12 +67,6 @@ final class Regression_forge_on_fork_pipelined_chainsync {
     @Override
     public ChainSyncMessage findIntersect(List<Point> points) {
       throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public ChainSyncMessage requestNext() {
-      throw new UnsupportedOperationException(
-          "pipelined path must use sendRequestNext/receiveNext");
     }
 
     @Override

@@ -87,7 +87,7 @@ final class Regression_leios_stale_own_fork_reanchor {
   private static final long NET_TIP_SLOT = 560;
 
   /** A peer session that serves the network fork's block bodies for the reorg fetch. */
-  private static final class FetchPeer implements MultiPeerFollower.PeerSession {
+  private static final class FetchPeer extends SplitPeerSessionAdapter {
     private final List<byte[]> bodies;
 
     FetchPeer(List<byte[]> networkNs8) {
@@ -103,7 +103,7 @@ final class Regression_leios_stale_own_fork_reanchor {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
+    protected ChainSyncMessage receiveSentRequest() {
       return new ChainSyncMessage.Done();
     }
 

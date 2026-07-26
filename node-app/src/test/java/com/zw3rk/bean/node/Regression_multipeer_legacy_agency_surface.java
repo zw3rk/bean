@@ -32,10 +32,10 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression: the legacy {@link MultiPeerFollower.PeerSession} redeclared a combined
- * {@code requestNext}, a no-op send, and a receive that invoked the combined operation. A custom
- * session could therefore overstate a pipelined window and send while the server retained agency
- * after {@link ChainSyncMessage.AwaitReply}.
+ * Regression: the legacy {@link MultiPeerFollower.PeerSession} redeclared a combined {@code
+ * requestNext}, a no-op send, and a receive that invoked the combined operation. A custom session
+ * could therefore overstate a pipelined window and send while the server retained agency after
+ * {@link ChainSyncMessage.AwaitReply}.
  */
 final class Regression_multipeer_legacy_agency_surface {
 
@@ -85,6 +85,17 @@ final class Regression_multipeer_legacy_agency_surface {
     assertEquals(2, session.receives);
   }
 
+  @Test
+  void synchronousConvenienceDrainsAwaitReplyWithoutSendingAgain() {
+    SplitSession session = new SplitSession();
+    session.replies.add(new ChainSyncMessage.AwaitReply());
+    session.replies.add(new ChainSyncMessage.Done());
+
+    assertInstanceOf(ChainSyncMessage.Done.class, session.requestNext());
+    assertEquals(1, session.sends, "one in-flight request retains agency through AwaitReply");
+    assertEquals(2, session.receives, "the final response completes that same request");
+  }
+
   private static final class SplitSession implements MultiPeerFollower.PeerSession {
 
     private final Deque<ChainSyncMessage> replies = new ArrayDeque<>();
@@ -105,11 +116,6 @@ final class Regression_multipeer_legacy_agency_surface {
     public ChainSyncMessage receiveNext() {
       receives++;
       return replies.remove();
-    }
-
-    @Override
-    public ChainSyncMessage requestNext() {
-      throw new UnsupportedOperationException("the pipelined path must use the split operations");
     }
 
     @Override
