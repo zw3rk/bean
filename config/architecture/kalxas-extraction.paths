@@ -100,6 +100,7 @@ classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionMain.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionOracle.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryChainWindowClient.java	-	bitgongjakso	-	-	-
+classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolProviderClasspathSmokeMain.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolReporter.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolTipEventSinkProvider.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-forge/src/main/resources/META-INF/services/com.zw3rk.bean.observability.tip.TipEventSinkProviderV1	-	bitgongjakso	-	-	-
@@ -328,6 +329,7 @@ classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-dire
 classify	generated/shared-contract	literal	scripts/test/kalxas-extraction-manifest-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/lean05-forge-pooltool-split-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/lean05-observability-perf-split-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/lean05-provider-classpath-smoke.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/lode-index-check-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/project-inventory-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/resolve-lode-ownership-test.sh	-	split-coordinator	-	-	-

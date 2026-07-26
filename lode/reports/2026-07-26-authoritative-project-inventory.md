@@ -29,13 +29,13 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 32 |
-| Direct production edges | 88 |
+| Projects | 35 |
+| Direct production edges | 93 |
 | Direct test/integration edges | 17 |
 | Live temporary exceptions | 2 |
-| Application distributions | 11 |
-| Unconditional libraries | 20 |
-| Conditional bridge/tool/library projects | 2 |
+| Application distributions | 12 |
+| Unconditional libraries | 23 |
+| Conditional bridge/tool/library projects | 1 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
 roles are `conditional-bridge`; mixed benchmark and integration-application roles are
@@ -50,7 +50,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `bean-index` | 5 | kalxas | index-application | move | application | `com.zw3rk.bean.index.BeanIndexMain` |
 | `bean-platform` | 0 | zw3rk | publication-platform | retain | library | — |
 | `bean-wallet` | 4 | bitgongjakso | wallet-application | move | application | `com.zw3rk.bean.wallet.App` |
-| `benchmark` | 6 | zw3rk | mixed-benchmark | split-before-cut | conditional-tool | — |
+| `benchmark` | 6 | zw3rk | core-benchmark | retain | library | — |
 | `cbor` | 0 | zw3rk | core-library | retain | library | — |
 | `consensus` | 4 | zw3rk | core-library | retain | library | — |
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
@@ -62,6 +62,9 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `network-protocols` | 2 | zw3rk | core-library | retain | library | — |
 | `node-app` | 5 | zw3rk | node-application | split-before-cut | application | `com.zw3rk.bean.node.Main` |
 | `node-diffusion` | 3 | zw3rk | node-network-runtime | retain | library | — |
+| `node-observability-api` | 0 | zw3rk | observability-api-library | retain | library | — |
+| `node-ops-forge` | 4 | bitgongjakso | forge-operations-application | move | application | `com.zw3rk.bean.node.forge.ForgeOpsMain` |
+| `node-ops-perf` | 1 | bitgongjakso | performance-tool | move | library | — |
 | `plutus-uplc` | 2 | zw3rk | core-library | retain | library | — |
 | `relay-app` | 5 | bitgongjakso | relay-application | move | application | `com.zw3rk.bean.node.relay.RelayMain` |
 | `relay-runtime` | 4 | bitgongjakso | relay-runtime | move | library | — |
@@ -133,10 +136,15 @@ not transitive.
 | `node-app` | `implementation` | `ledger-dijkstra` |
 | `node-app` | `implementation` | `network-protocols` |
 | `node-app` | `implementation` | `node-diffusion` |
+| `node-app` | `implementation` | `node-observability-api` |
 | `node-app` | `implementation` | `plutus-uplc` |
 | `node-app` | `implementation` | `storage` |
 | `node-diffusion` | `api` | `network-protocols` |
 | `node-diffusion` | `implementation` | `crypto` |
+| `node-ops-forge` | `implementation` | `network-protocols` |
+| `node-ops-forge` | `implementation` | `node-diffusion` |
+| `node-ops-forge` | `implementation` | `node-observability-api` |
+| `node-ops-perf` | `implementation` | `node-observability-api` |
 | `plutus-uplc` | `implementation` | `cbor` |
 | `plutus-uplc` | `implementation` | `crypto` |
 | `plutus-uplc` | `implementation` | `crypto-ffi-sodium` |
@@ -216,7 +224,7 @@ graph TD
   bean_index["bean-index<br/>kalxas · index-application · application"]
   bean_platform["bean-platform<br/>zw3rk · publication-platform · library"]
   bean_wallet["bean-wallet<br/>bitgongjakso · wallet-application · application"]
-  benchmark["benchmark<br/>zw3rk · mixed-benchmark · conditional-tool"]
+  benchmark["benchmark<br/>zw3rk · core-benchmark · library"]
   cbor["cbor<br/>zw3rk · core-library · library"]
   consensus["consensus<br/>zw3rk · core-library · library"]
   crypto["crypto<br/>zw3rk · core-library · library"]
@@ -228,6 +236,9 @@ graph TD
   network_protocols["network-protocols<br/>zw3rk · core-library · library"]
   node_app["node-app<br/>zw3rk · node-application · application"]
   node_diffusion["node-diffusion<br/>zw3rk · node-network-runtime · library"]
+  node_observability_api["node-observability-api<br/>zw3rk · observability-api-library · library"]
+  node_ops_forge["node-ops-forge<br/>bitgongjakso · forge-operations-application · application"]
+  node_ops_perf["node-ops-perf<br/>bitgongjakso · performance-tool · library"]
   plutus_uplc["plutus-uplc<br/>zw3rk · core-library · library"]
   relay_app["relay-app<br/>bitgongjakso · relay-application · application"]
   relay_runtime["relay-runtime<br/>bitgongjakso · relay-runtime · library"]
@@ -291,10 +302,15 @@ graph TD
   node_app -->|implementation| ledger_dijkstra
   node_app -->|implementation| network_protocols
   node_app -->|implementation| node_diffusion
+  node_app -->|implementation| node_observability_api
   node_app -->|implementation| plutus_uplc
   node_app -->|implementation| storage
   node_diffusion -->|api| network_protocols
   node_diffusion -->|implementation| crypto
+  node_ops_forge -->|implementation| network_protocols
+  node_ops_forge -->|implementation| node_diffusion
+  node_ops_forge -->|implementation| node_observability_api
+  node_ops_perf -->|implementation| node_observability_api
   plutus_uplc -->|implementation| cbor
   plutus_uplc -->|implementation| crypto
   plutus_uplc -->|implementation| crypto_ffi_sodium

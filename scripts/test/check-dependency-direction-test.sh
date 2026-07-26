@@ -59,10 +59,11 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # its two temporary exceptions from the post-PKG-09 graph. PKG-15 then adds the neutral
 # sentry-domain leaf and replaces two application edges with three domain edges. PKG-14 finally
 # moves ledger-conway's network-protocols dependency from production to integration test.
-# LEAN-05 then adds the pure-JDK observability leaf and two Bitgongjakso operator tools. The forge
-# tool consumes the neutral leaf plus the public zw3rk diffusion/protocol seams.
+# CUT-04 adds the zw3rk publication platform. LEAN-05 then adds the pure-JDK observability leaf and
+# two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
+# diffusion/protocol seams.
 assert_contains "current project count" "$actual_output" \
-  "34 projects; 93 direct main edges; 17 declared test/integration edges"
+  "35 projects; 93 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
