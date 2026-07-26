@@ -78,6 +78,19 @@ keys are proposed-supported. Kalxas production consumption is unchanged. The gra
 projects, 96 direct production edges, 17 declared test/integration edges, zero live exceptions,
 and 12 application distributions. The unresolved owner frontier remains exactly 23 paths.
 
+## Post-base review hardening
+
+Independent review found that `LeiosVotingKey` still extracted TextEnvelope fields with regular
+expressions. The review fix replaces that private implementation with bounded strict JSON
+root-object/schema parser methods. The change adds no public or nested symbol, Gradle dependency,
+owner edge, or production observation key, so it does not change this frozen census and does not
+warrant a new observation refresh.
+
+The checker and refresh tool permit only the exact reviewed
+`consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java` bytes, SHA-256
+`4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47`. Any later byte
+change or any additional census-relevant path remains a hard failure.
+
 ## Reproducibility and verification
 
 The accepted local evidence is:

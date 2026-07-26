@@ -375,6 +375,7 @@ accepting any returned branch.
 | 2026-07-26 | exact-base R9 cold Bitgongjakso consumer; two complete API refreshes plus byte comparison | PASS at `5272650c8`: version `0.1.0-cut.5272650c8433`; artifact ledger `25d2968b…`; 1,716-row table `2fad69e1…`; 2,511-row observations `e5b76fc2…` |
 | 2026-07-26 | R9 API fixtures/live/default and expected-strict gates; graph/inventory; manifest and lode fixtures/live/docs/index | PASS: `1,580/441/532`, 946 remediation rows; strict mode EXPECTED RED at 946; graph `36/96/17/0`, 12 applications; 8,489 manifest paths with 23 conditionals; 1,850 exact lode paths and 70 indexes |
 | 2026-07-26 | `:crypto-ffi-sodium:check :consensus:check :node-diffusion:check :node-app:check`, one worker; focused lock-free serve retry; full `:node-app:check` retry | crypto, consensus, and node-diffusion PASS; first 2,017-test node-app run hit one timing assertion in `MempoolTxProviderLockFreeServeTest`; focused retry PASS in 13s and full node-app retry PASS in 1m28s |
+| 2026-07-26 | R9 independent-review Leios envelope fix; focused `LeiosVotingKeyTest`; `:consensus:check`; exact post-base API policy fixtures | PASS: bounded strict root-object/schema parsing rejects malformed wrappers, duplicate/unknown/missing/wrong-type fields, trailing content, malformed UTF-8/Unicode, and non-ASCII escape digits; 25 focused tests and full consensus green; no nested parser class added; exact file SHA-256 `40420319…` pinned while byte drift and an extra path remain red |
 
 ## Next safe move
 

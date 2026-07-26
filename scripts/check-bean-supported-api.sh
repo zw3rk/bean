@@ -61,11 +61,12 @@ FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
+FIXTURE_REVIEW_FIX_SHA256=${BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256:-}
 
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
-  "$FIXTURE_PROJECT_EDGES" <<'PERL'
+  "$FIXTURE_PROJECT_EDGES" "$FIXTURE_REVIEW_FIX_SHA256" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -75,7 +76,8 @@ $| = 1;
 
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
-    $fixture_universal_current, $observations_base, $fixture_project_edges) = @ARGV;
+    $fixture_universal_current, $observations_base, $fixture_project_edges,
+    $fixture_review_fix_sha256) = @ARGV;
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -86,6 +88,13 @@ my $observation_header =
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
 my $r9_base = "5272650c8433a536c292f121025d187036027769";
+my %r9_post_base_review_fix_sha256 = (
+  # The R9 review fix replaces private regex extraction with strict bounded parser methods. It
+  # changes no public/nested symbol, dependency, owner edge, or production observation key. Pin
+  # the exact reviewed source bytes so this narrow no-refresh exception cannot admit later drift.
+  "consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java"
+    => "4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47",
+);
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -189,6 +198,15 @@ sub census_relevant_path {
   return 1 if $path eq "config/architecture/module-layers.tsv";
   return 1 if $path =~ m{\Aconfig/architecture/.*[.]paths\z};
   return 0;
+}
+
+sub validate_r9_post_base_review_fix {
+  my ($path, $actual_sha256) = @_;
+  return 0 unless exists $r9_post_base_review_fix_sha256{$path};
+  fail("post-base review-fix content drift: $path")
+    unless defined($actual_sha256)
+      && $actual_sha256 eq $r9_post_base_review_fix_sha256{$path};
+  return 1;
 }
 
 sub validate_universal_manifest_delta {
@@ -677,10 +695,25 @@ if ($observations_base ne "") {
     unless lc($object) eq lc($observations_base);
 } elsif ($fixture_base ne "") {
   fail("fixture base mismatch") unless $base eq $fixture_base;
+  my %fixture_review_fix_sha256;
+  for my $line (split(/\n/, $fixture_review_fix_sha256, -1)) {
+    next if $line eq "";
+    my @field = split(/\t/, $line, -1);
+    fail("malformed fixture review-fix SHA-256 row")
+      unless @field == 2 && $field[1] =~ /\A[0-9a-f]{64}\z/;
+    fail("fixture review-fix path is not exactly pinned: $field[0]")
+      unless exists $r9_post_base_review_fix_sha256{$field[0]};
+    fail("duplicate fixture review-fix SHA-256 path: $field[0]")
+      if exists $fixture_review_fix_sha256{$field[0]};
+    $fixture_review_fix_sha256{$field[0]} = $field[1];
+  }
   for my $path (split(/\n/, $fixture_changed_paths, -1)) {
     next if $path eq "" || $path eq $universal_manifest;
-    fail("census-relevant drift from pinned base: $path")
-      if census_relevant_path($path);
+    next unless census_relevant_path($path);
+    next
+      if validate_r9_post_base_review_fix(
+        $path, $fixture_review_fix_sha256{$path});
+    fail("census-relevant drift from pinned base: $path");
   }
   if ($fixture_changed_paths =~
       /(?:\A|\n)\Q$universal_manifest\E(?:\n|\z)/) {
@@ -729,8 +762,13 @@ if ($observations_base ne "") {
   for my $path (split(/\0/, $changed, -1)) {
     next if $path eq "" || $census_package_path{$path};
     next if $path eq $universal_manifest;
-    fail("census-relevant drift from pinned base: $path")
-      if census_relevant_path($path);
+    next unless census_relevant_path($path);
+    my $actual_review_fix_sha256 =
+      -f "$root/$path" ? sha256_hex(slurp("$root/$path")) : "";
+    next
+      if validate_r9_post_base_review_fix(
+        $path, $actual_review_fix_sha256);
+    fail("census-relevant drift from pinned base: $path");
   }
   validate_universal_manifest_delta(
     git_bytes("show", "$universal_manifest_delta_base:$universal_manifest"),

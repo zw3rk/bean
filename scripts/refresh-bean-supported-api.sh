@@ -9,7 +9,7 @@ usage: refresh-bean-supported-api.sh --base COMMIT --output TABLE
                                       [--observations-input FILE]
 
 Run inside `nix develop`. The refresh:
-  * verifies the exact committed base and refuses main-source drift after it;
+  * verifies the exact committed base and refuses unpinned main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
   * carries classifications through exact and Git rename-mapped prior keys;
   * applies the explicit R9 policy only to new/unmapped observations; and
@@ -64,15 +64,29 @@ resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
   printf '✗ base does not resolve exactly: %s\n' "$BASE" >&2
   exit 1
 }
-approved_cut04_main_source_drift() {
-  # R9 starts from the exact post-N2N/post-consensus structural tree. There are no
-  # approved production-source edits after that immutable source base.
-  return 1
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+approved_r9_post_base_review_fix() {
+  local path=$1
+  # The R9 review fix changes only private Leios TextEnvelope parser methods. Its public/nested
+  # symbols, dependencies, owner edges, and production observations are unchanged. Match the exact
+  # independently reviewed source bytes; any later byte drift remains a hard refresh failure.
+  [[ "$path" == \
+    consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java ]] \
+    || return 1
+  [[ "$(sha256_file "$ROOT/$path")" == \
+    4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47 ]]
 }
 
 changed=
 while IFS= read -r path; do
-  approved_cut04_main_source_drift "$path" && continue
+  approved_r9_post_base_review_fix "$path" && continue
   changed+="${changed:+$'\n'}$path"
 done < <(git -C "$ROOT" diff --name-only "$BASE" -- '*src/main/**')
 if [[ -n "$changed" ]]; then
