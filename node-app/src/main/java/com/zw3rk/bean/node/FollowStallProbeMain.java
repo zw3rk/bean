@@ -38,24 +38,23 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Cause-B follow-stall reproduction probe (fix/follow-stall-stale-forge RCA). The live producers'
- * multi-peer follow freezes for 1–6.5 min: EVERY peer thread parks in {@code
- * MuxChannel.receive} via {@link PipelinedFollow#receive} while the peers' ChainSync
- * servers go silent — although keepalives keep flowing on the same muxes and the network chain
- * keeps advancing (thread-dump + mux-termination evidence, 2026-07-17). To pin whether the wedge is
- * a client-side pipelined-window desync (requests believed in flight that the server does not owe)
- * or a genuine server-side silence, this probe drives the EXACT production pipelined consume path —
- * {@link N2nFollowSessions#initiatorOnly}, {@link ChainSyncPipeline}, and {@link
- * PipelinedFollow#receive} — against the same live peers, but logs EVERY protocol event
- * with the window state, so a reproduced freeze yields the message-level truth the node's logs
- * lack.
+ * multi-peer follow freezes for 1–6.5 min: EVERY peer thread parks in {@code MuxChannel.receive}
+ * via {@link PipelinedFollow#receive} while the peers' ChainSync servers go silent — although
+ * keepalives keep flowing on the same muxes and the network chain keeps advancing (thread-dump +
+ * mux-termination evidence, 2026-07-17). To pin whether the wedge is a client-side pipelined-window
+ * desync (requests believed in flight that the server does not owe) or a genuine server-side
+ * silence, this probe drives the EXACT production pipelined consume path — {@link
+ * N2nFollowSessions#initiatorOnly}, {@link ChainSyncPipeline}, and {@link PipelinedFollow#receive}
+ * — against the same live peers, but logs EVERY protocol event with the window state, so a
+ * reproduced freeze yields the message-level truth the node's logs lack.
  *
  * <p>Diagnostic-only: no chain state, no validation, no adoption — the per-peer mirror of the
- * candidate-fragment tip (what {@code serveWhileConnected} feeds {@code pipelinedReceive} as {@code
- * received}) is a hash/blockNo deque. Mirrors the consume loop's reconnect behaviour (fresh session
- * + fresh pipeline + empty fragment).
+ * candidate-fragment tip (what the active consume loop feeds {@link PipelinedFollow#receive} as
+ * {@code received}) is a hash/blockNo deque. Mirrors the consume loop's reconnect behaviour (fresh
+ * session + fresh pipeline + empty fragment).
  *
- * <p>Run: {@code nix develop -c gradle :node-app:followStallProbe
- * -PprobeArgs="--magic 2 --minutes 9 --out /tmp/probe.log --peers host:port,host:port,..."}
+ * <p>Run: {@code nix develop -c gradle :node-app:followStallProbe -PprobeArgs="--magic 2 --minutes
+ * 9 --out /tmp/probe.log --peers host:port,host:port,..."}
  */
 public final class FollowStallProbeMain {
 

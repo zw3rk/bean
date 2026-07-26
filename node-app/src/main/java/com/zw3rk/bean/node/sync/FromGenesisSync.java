@@ -511,11 +511,7 @@ public final class FromGenesisSync {
                                 .toList();
                         List<Peer> fresh =
                             PeerDiscovery.discoverTransitive(
-                                    seedEndpoints,
-                                    networkMagic,
-                                    1,
-                                    POOL_REFILL_TARGET,
-                                    5_000)
+                                    seedEndpoints, networkMagic, 1, POOL_REFILL_TARGET, 5_000)
                                 .stream()
                                 .map(FromGenesisSync::peer)
                                 .toList();
