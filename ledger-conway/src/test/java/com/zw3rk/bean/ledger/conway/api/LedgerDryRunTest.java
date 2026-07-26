@@ -238,6 +238,30 @@ final class LedgerDryRunTest {
   }
 
   @Test
+  void fullModeEvaluatesAgainstThePreSpendView() {
+    LedgerDryRun.InputRef spent = input(0x0E);
+    WitnessSet.PlutusScript passing = v3Script("(program 1.0.0 (lam ctx (con unit ())))");
+    UtxoEntry scriptLocked =
+        new UtxoEntry(1_000_000, Credential.scriptHash(passing.scriptHash()), MultiAsset.EMPTY);
+    byte[] tx =
+        standalone(
+            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()),
+            witnesses(passing));
+
+    LedgerDryRun.Outcome outcome =
+        LedgerDryRun.validate(
+            request(
+                tx,
+                ref -> ref.equals(spent) ? Optional.of(scriptLocked) : Optional.empty(),
+                OptionalLong.empty(),
+                LedgerDryRun.ValidationMode.FULL));
+
+    assertTrue(
+        outcome.accepted(),
+        "phase two must still resolve the script-locked input after phase one spent its overlay");
+  }
+
+  @Test
   void validatesTheIntervalOnlyWhenAValidationSlotIsPresent() {
     LedgerDryRun.InputRef spent = input(0x0D);
     UtxoEntry funding = UtxoEntry.ofCoin(1_000_000);
