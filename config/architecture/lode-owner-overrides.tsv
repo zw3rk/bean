@@ -23,6 +23,7 @@ lode/reports/2026-07-26-authoritative-project-inventory.md	shared	generated-cros
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	cross-repository-immutable-ledger-value-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	cross-repository-supported-api-contract
+lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	cross-repository-sentry-domain-boundary-contract
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	cross-repository-placeholder-retirement-contract
 lode/research/consensus/event-driven-forge-veto.md	zw3rk	active-node-forging-correctness
 lode/research/consensus/forge-fragility-rca.md	zw3rk	active-node-forging-correctness

@@ -149,4 +149,5 @@ title: "reports/ index"
 - [D-02B immutable ledger value surface V1 at `a6a16b388`](2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md)
 - [PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`](2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md)
 - [PKG-07R4 proposed zw3rk API census at `1df6d5fb0`](2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md)
+- [PKG-15 neutral Kalxas sentry domain at `9196949a6`](2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)
