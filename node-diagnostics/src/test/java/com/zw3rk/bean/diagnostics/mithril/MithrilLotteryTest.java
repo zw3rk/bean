@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,7 +26,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link Lottery} — the STM eligibility check. Validation ports mithril-stm's own {@code
+ * {@link MithrilLottery} — the STM eligibility check. Validation ports mithril-stm's own {@code
  * eligibility.rs} proptests:
  *
  * <ul>
@@ -38,18 +38,18 @@ import org.junit.jupiter.api.Test;
  *       decides true/false correctly.
  * </ul>
  */
-final class LotteryTest {
+final class MithrilLotteryTest {
 
   private static final BigInteger EV_MAX = BigInteger.TWO.pow(512);
 
   /**
    * Upstream {@code trivial_is_lottery_won}: the direct comparison {@code p < 1 − (1 − phi_f)^w}
    * with {@code p = ev/ev_max} as an exact rational and the RHS computed with {@code Math.pow}. An
-   * independent path from {@link Lottery#isWon} (Taylor over {@code exp}), so agreement validates
-   * the port.
+   * independent path from {@link MithrilLottery#isWon} (Taylor over {@code exp}), so agreement
+   * validates the port.
    */
   private static boolean trivialIsWon(double phiF, byte[] ev, long stake, long totalStake) {
-    Ratio p = new Ratio(Lottery.evToBigInteger(ev), EV_MAX);
+    Ratio p = new Ratio(MithrilLottery.evToBigInteger(ev), EV_MAX);
     double w = (double) stake / (double) totalStake;
     Ratio phi = Ratio.fromDouble(1.0 - Math.pow(1.0 - phiF, w));
     return p.compareTo(phi) < 0;
@@ -66,7 +66,7 @@ final class LotteryTest {
       rng.nextBytes(ev);
       assertEquals(
           trivialIsWon(phiF, ev, stake, totalStake),
-          Lottery.isWon(phiF, ev, stake, totalStake),
+          MithrilLottery.isWon(phiF, ev, stake, totalStake),
           "Taylor port must match the trivial implementation (phiF="
               + phiF
               + ", stake="
@@ -84,10 +84,12 @@ final class LotteryTest {
     for (double x = -0.9; x <= 0.9; x += 0.1) {
       double exp = Math.exp(x);
       assertTrue(
-          Lottery.taylorComparison(1000, Ratio.fromDouble(exp - 2e-10), Ratio.fromDouble(x)),
+          MithrilLottery.taylorComparison(
+              1000, Ratio.fromDouble(exp - 2e-10), Ratio.fromDouble(x)),
           "exp(x) − 2e-10 < exp(x) for x=" + x);
       assertFalse(
-          Lottery.taylorComparison(1000, Ratio.fromDouble(exp + 2e-10), Ratio.fromDouble(x)),
+          MithrilLottery.taylorComparison(
+              1000, Ratio.fromDouble(exp + 2e-10), Ratio.fromDouble(x)),
           "exp(x) + 2e-10 > exp(x) for x=" + x);
     }
   }
@@ -96,15 +98,16 @@ final class LotteryTest {
   void phiFOneAlwaysWins() {
     byte[] maxEv = new byte[64];
     java.util.Arrays.fill(maxEv, (byte) 0xFF); // p ≈ 1, would lose for any phi_f < 1
-    assertTrue(Lottery.isWon(1.0, maxEv, 1, 1_000_000_000L), "phi_f == 1 ⇒ always won");
+    assertTrue(
+        MithrilLottery.isWon(1.0, maxEv, 1, 1_000_000_000L), "phi_f == 1 ⇒ always won");
   }
 
   @Test
   void zeroEvAlwaysWinsForPositivePhi() {
     byte[] zeroEv = new byte[64]; // p = 0 < 1 − (1 − phi_f)^w for any phi_f > 0
-    assertTrue(Lottery.isWon(0.2, zeroEv, 1_000_000L, 1_000_000_000L));
+    assertTrue(MithrilLottery.isWon(0.2, zeroEv, 1_000_000L, 1_000_000_000L));
     assertEquals(
         trivialIsWon(0.2, zeroEv, 1_000_000L, 1_000_000_000L),
-        Lottery.isWon(0.2, zeroEv, 1_000_000L, 1_000_000_000L));
+        MithrilLottery.isWon(0.2, zeroEv, 1_000_000L, 1_000_000_000L));
   }
 }

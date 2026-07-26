@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,14 +32,14 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link MithrilBls} — the min-sig BLS verify + the lottery eval. Verification is exercised
+ * {@link MithrilBlsVerifier} — the min-sig BLS verify + the lottery eval. Verification is exercised
  * self-containedly: a min-sig BLS signature is {@code sig = sk·H(msg)} in G1 with {@code pk =
  * sk·g2_generator} in G2, all computable with {@link Bls12381} scalar-mul + hash-to-curve, so we
  * sign and verify a real BLS12-381 signature without an external fixture. (The empty-DST detail is
  * fixed from upstream source; that it matches the Mithril aggregator is proven later by the
  * end-to-end real-certificate verify.)
  */
-final class MithrilBlsTest {
+final class MithrilBlsVerifierTest {
 
   private static final byte[] EMPTY_DST = new byte[0];
 
@@ -62,14 +62,16 @@ final class MithrilBlsTest {
     KeyPair kp = keyPair(0x1234_5678_9abcL);
     byte[] msg = "mithril stm message".getBytes(StandardCharsets.UTF_8);
     byte[] sig = sign(kp.sk(), msg);
-    assertTrue(MithrilBls.verify(sig, kp.pk96(), msg), "genuine signature must verify");
+    assertTrue(MithrilBlsVerifier.verify(sig, kp.pk96(), msg), "genuine signature must verify");
   }
 
   @Test
   void rejectsWrongMessage() {
     KeyPair kp = keyPair(0x1234_5678_9abcL);
     byte[] sig = sign(kp.sk(), "message A".getBytes(StandardCharsets.UTF_8));
-    assertFalse(MithrilBls.verify(sig, kp.pk96(), "message B".getBytes(StandardCharsets.UTF_8)));
+    assertFalse(
+        MithrilBlsVerifier.verify(
+            sig, kp.pk96(), "message B".getBytes(StandardCharsets.UTF_8)));
   }
 
   @Test
@@ -77,7 +79,8 @@ final class MithrilBlsTest {
     byte[] msg = "shared message".getBytes(StandardCharsets.UTF_8);
     byte[] sig = sign(keyPair(111).sk(), msg);
     assertFalse(
-        MithrilBls.verify(sig, keyPair(222).pk96(), msg), "signature under a different key");
+        MithrilBlsVerifier.verify(sig, keyPair(222).pk96(), msg),
+        "signature under a different key");
   }
 
   @Test
@@ -87,7 +90,8 @@ final class MithrilBlsTest {
     byte[] sig = sign(kp.sk(), msg);
     byte[] bad = sig.clone();
     bad[20] ^= 0x01;
-    assertFalse(MithrilBls.verify(bad, kp.pk96(), msg), "a tampered signature must not verify");
+    assertFalse(
+        MithrilBlsVerifier.verify(bad, kp.pk96(), msg), "a tampered signature must not verify");
   }
 
   @Test
@@ -100,7 +104,9 @@ final class MithrilBlsTest {
       vks.add(kp.pk96());
       sigs.add(sign(kp.sk(), msg));
     }
-    assertTrue(MithrilBls.verifyAggregate(msg, vks, sigs), "an aggregate of genuine sigs verifies");
+    assertTrue(
+        MithrilBlsVerifier.verifyAggregate(msg, vks, sigs),
+        "an aggregate of genuine sigs verifies");
   }
 
   @Test
@@ -115,7 +121,7 @@ final class MithrilBlsTest {
     }
     // Replace one signature with one made by a key NOT in vks → the aggregate must not verify.
     sigs.set(2, sign(keyPair(999_999).sk(), msg));
-    assertFalse(MithrilBls.verifyAggregate(msg, vks, sigs));
+    assertFalse(MithrilBlsVerifier.verifyAggregate(msg, vks, sigs));
   }
 
   @Test
@@ -123,7 +129,7 @@ final class MithrilBlsTest {
     byte[] msg = "single-aggregate".getBytes(StandardCharsets.UTF_8);
     KeyPair kp = keyPair(42);
     assertTrue(
-        MithrilBls.verifyAggregate(msg, List.of(kp.pk96()), List.of(sign(kp.sk(), msg))),
+        MithrilBlsVerifier.verifyAggregate(msg, List.of(kp.pk96()), List.of(sign(kp.sk(), msg))),
         "a one-member aggregate is the plain single verify");
   }
 
@@ -133,7 +139,7 @@ final class MithrilBlsTest {
     byte[] msg = "ev message".getBytes(StandardCharsets.UTF_8);
     byte[] sig = sign(kp.sk(), msg);
 
-    byte[] ev = MithrilBls.evaluateDenseMapping(sig, msg, 5L);
+    byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(sig, msg, 5L);
     assertEquals(64, ev.length, "ev is a 64-byte (512-bit) value");
 
     // Independent reconstruction of the documented layout: Blake2b-512("map" ‖ msg ‖ le64(5) ‖
@@ -147,7 +153,7 @@ final class MithrilBlsTest {
         Blake2b.hash512(b.toByteArray()), ev, "ev layout = map ‖ msg ‖ le64(index) ‖ sig");
 
     assertFalse(
-        Arrays.equals(ev, MithrilBls.evaluateDenseMapping(sig, msg, 6L)),
+        Arrays.equals(ev, MithrilBlsVerifier.evaluateDenseMapping(sig, msg, 6L)),
         "a different index must give a different ev");
   }
 }
