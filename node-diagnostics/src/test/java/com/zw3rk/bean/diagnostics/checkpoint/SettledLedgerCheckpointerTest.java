@@ -152,9 +152,12 @@ final class SettledLedgerCheckpointerTest {
           new SettledLedgerCheckpointer(
               seededTracker(), new GovernanceTracker(), dir, new LedgerPoint(100, hashFor(0)));
 
+      SettledLedgerCheckpointer.AdvanceResult result = ck.advanceBounded(db, 1, Long.MAX_VALUE);
       assertTrue(
-          ck.advance(db, 1, Long.MAX_VALUE).isEmpty(),
+          result.writtenSlot().isEmpty(),
           "the best-effort writer must fail closed at its scan ceiling");
+      assertEquals(1, result.blocksScanned());
+      assertTrue(result.immutableBytesScanned() > 0);
       assertTrue(LedgerCheckpointStore.load(dir).isEmpty());
     }
   }

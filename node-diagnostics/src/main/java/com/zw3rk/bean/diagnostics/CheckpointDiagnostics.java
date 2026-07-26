@@ -96,12 +96,21 @@ public final class CheckpointDiagnostics {
       String network,
       Path workDirectory,
       int volatileDepth,
+      long maxSnapshotBytes,
+      long maxTablesBytes,
+      long maxBlocksScanned,
+      long maxImmutableBytes,
+      long maxImmutableEntries,
       long boundaryStride,
       int maxShadows,
       int shadowRetireAfter,
       boolean checkSettledWriter) {
 
-    private static final Set<String> NETWORKS = Set.of("preprod", "preview", "mainnet");
+    private static final long MAX_IN_MEMORY_BYTES = Integer.MAX_VALUE - 1L;
+    private static final long MAX_ON_DISK_BYTES = 16L * 1024L * 1024L * 1024L * 1024L;
+    private static final long MAX_SCAN_BLOCKS = 1_000_000_000L;
+    private static final long MAX_IMMUTABLE_ENTRIES = 100_000_000L;
+    private static final Set<String> NETWORKS = Set.of("preprod", "preview", "mainnet", "leios");
 
     public RealDbSoakRequest {
       immutableDb = normalizedPath(immutableDb, "immutableDb");
@@ -113,6 +122,26 @@ public final class CheckpointDiagnostics {
       }
       if (volatileDepth < 1 || volatileDepth > 100_000) {
         throw new IllegalArgumentException("volatileDepth must be in [1,100000]");
+      }
+      if (maxSnapshotBytes < 1 || maxSnapshotBytes > MAX_IN_MEMORY_BYTES) {
+        throw new IllegalArgumentException(
+            "maxSnapshotBytes must be in [1," + MAX_IN_MEMORY_BYTES + "]");
+      }
+      if (maxTablesBytes < 1 || maxTablesBytes > MAX_ON_DISK_BYTES) {
+        throw new IllegalArgumentException(
+            "maxTablesBytes must be in [1," + MAX_ON_DISK_BYTES + "]");
+      }
+      if (maxBlocksScanned < 1 || maxBlocksScanned > MAX_SCAN_BLOCKS) {
+        throw new IllegalArgumentException(
+            "maxBlocksScanned must be in [1," + MAX_SCAN_BLOCKS + "]");
+      }
+      if (maxImmutableBytes < 1 || maxImmutableBytes > MAX_ON_DISK_BYTES) {
+        throw new IllegalArgumentException(
+            "maxImmutableBytes must be in [1," + MAX_ON_DISK_BYTES + "]");
+      }
+      if (maxImmutableEntries < 1 || maxImmutableEntries > MAX_IMMUTABLE_ENTRIES) {
+        throw new IllegalArgumentException(
+            "maxImmutableEntries must be in [1," + MAX_IMMUTABLE_ENTRIES + "]");
       }
       if (boundaryStride < 1 || boundaryStride > 1_000_000) {
         throw new IllegalArgumentException("boundaryStride must be in [1,1000000]");
@@ -139,6 +168,8 @@ public final class CheckpointDiagnostics {
       long snapshotBaseSlot,
       long immutableTipSlot,
       long blocksFolded,
+      long blocksScanned,
+      long immutableBytesScanned,
       int boundariesCrossed,
       int rederiveChecks,
       int rederiveDivergences,
@@ -152,6 +183,8 @@ public final class CheckpointDiagnostics {
       if (snapshotBaseSlot < -1
           || immutableTipSlot < -1
           || blocksFolded < 0
+          || blocksScanned < 0
+          || immutableBytesScanned < 0
           || boundariesCrossed < 0
           || rederiveChecks < 0
           || rederiveDivergences < 0

@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.internal.BoundedFileReader;
 import com.zw3rk.bean.diagnostics.internal.phase2.EpochCostModelTable;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -41,9 +42,9 @@ import java.io.PrintStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -53,7 +54,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Stream;
 
 /**
  * Stable, JDK-only phase-2 diagnostic operations for offline RCA tools.
@@ -169,6 +169,7 @@ public final class Phase2Diagnostics {
       String network) {
 
     private static final int MAX_CHUNK_INDEX = 10_000_000;
+    private static final int MAX_CHUNKS_PER_REQUEST = 100_000;
     private static final long MAX_CHUNK_SIZE = 1024L * 1024L * 1024L;
     private static final long MAX_TRANSACTION_COUNT = 1_000_000_000L;
 
@@ -177,6 +178,10 @@ public final class Phase2Diagnostics {
       targetTransactionId = exactCopy(targetTransactionId, 32, "targetTransactionId");
       if (firstChunk < 0 || lastChunk < firstChunk || lastChunk > MAX_CHUNK_INDEX) {
         throw new IllegalArgumentException("invalid bounded chunk range");
+      }
+      if ((long) lastChunk - firstChunk + 1 > MAX_CHUNKS_PER_REQUEST) {
+        throw new IllegalArgumentException(
+            "chunk range exceeds " + MAX_CHUNKS_PER_REQUEST + " numeric chunks");
       }
       if (maxChunkBytes < 1 || maxChunkBytes > MAX_CHUNK_SIZE) {
         throw new IllegalArgumentException("maxChunkBytes must be in [1," + MAX_CHUNK_SIZE + "]");
@@ -444,17 +449,19 @@ public final class Phase2Diagnostics {
       throws IOException {
     Objects.requireNonNull(request, "request");
     Objects.requireNonNull(progress, "progress");
-    List<Path> chunks = listChunks(request.immutableDb());
     HexFormat hex = HexFormat.of();
     String targetHex = hex.formatHex(request.targetTransactionId());
-    long scanned = 0;
+    TransactionBudget budget = new TransactionBudget(request.maxTransactions());
     Target target = null;
     Set<String> wanted = new LinkedHashSet<>();
 
-    int upper = Math.min(request.lastChunk(), chunks.size() - 1);
     outer:
-    for (int chunkIndex = request.firstChunk(); chunkIndex <= upper; chunkIndex++) {
-      byte[] bytes = readBoundedChunk(chunks.get(chunkIndex), request.maxChunkBytes());
+    for (int chunkIndex = request.firstChunk(); chunkIndex <= request.lastChunk(); chunkIndex++) {
+      Path chunk = chunkPath(request.immutableDb(), chunkIndex);
+      if (chunk == null) {
+        continue;
+      }
+      byte[] bytes = readBoundedChunk(chunk, request.maxChunkBytes());
       for (ImmutableChunk.BlockSlice slice :
           ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
         int arm = slice.eraTag();
@@ -465,7 +472,7 @@ public final class Phase2Diagnostics {
         SegwitBlock block = SegwitBlock.decode(raw);
         ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
         for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
-          scanned = boundedIncrement(scanned, request.maxTransactions(), "target scan");
+          budget.take("target scan");
           if (java.util.Arrays.equals(transaction.tx().txId(), request.targetTransactionId())) {
             HeaderMeta header = headerMeta(block);
             target = new Target(chunkIndex, transaction, header.slot(), header.protocolMajor());
@@ -489,15 +496,19 @@ public final class Phase2Diagnostics {
               + request.lastChunk()
               + "]";
       progress.println(detail);
-      return new RcaReport(false, false, -1, -1, -1, targetHex, scanned, 0, List.of(), detail);
+      return new RcaReport(
+          false, false, -1, -1, -1, targetHex, budget.used(), 0, List.of(), detail);
     }
 
     Map<String, byte[]> producers = new LinkedHashMap<>();
-    long producerScanned = 0;
     for (int chunkIndex = request.firstChunk();
         chunkIndex <= target.chunkIndex() && producers.size() < wanted.size();
         chunkIndex++) {
-      byte[] bytes = readBoundedChunk(chunks.get(chunkIndex), request.maxChunkBytes());
+      Path chunk = chunkPath(request.immutableDb(), chunkIndex);
+      if (chunk == null) {
+        continue;
+      }
+      byte[] bytes = readBoundedChunk(chunk, request.maxChunkBytes());
       for (ImmutableChunk.BlockSlice slice :
           ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
         int arm = slice.eraTag();
@@ -506,8 +517,7 @@ public final class Phase2Diagnostics {
         }
         ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
         for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
-          producerScanned =
-              boundedIncrement(producerScanned, request.maxTransactions(), "producer scan");
+          budget.take("producer scan");
           String id = hex.formatHex(transaction.tx().txId());
           if (transaction.valid() && wanted.contains(id)) {
             producers.putIfAbsent(id, assembleTransaction(transaction));
@@ -515,8 +525,6 @@ public final class Phase2Diagnostics {
         }
       }
     }
-    scanned = Math.addExact(scanned, producerScanned);
-
     List<String> missing =
         wanted.stream().filter(id -> !producers.containsKey(id)).sorted().toList();
     if (!missing.isEmpty()) {
@@ -532,7 +540,7 @@ public final class Phase2Diagnostics {
           target.slot(),
           target.protocolMajor(),
           targetHex,
-          scanned,
+          budget.used(),
           producers.size(),
           missing,
           detail);
@@ -552,7 +560,7 @@ public final class Phase2Diagnostics {
         target.slot(),
         target.protocolMajor(),
         targetHex,
-        scanned,
+        budget.used(),
         producers.size(),
         List.of(),
         analysis);
@@ -592,33 +600,43 @@ public final class Phase2Diagnostics {
   private record Target(
       int chunkIndex, ConwayBlockBody.BlockTransaction transaction, long slot, int protocolMajor) {}
 
-  private static List<Path> listChunks(Path immutableDb) throws IOException {
-    if (!Files.isDirectory(immutableDb)) {
-      return List.of();
+  private static Path chunkPath(Path immutableDb, int chunkIndex) {
+    if (!Files.isDirectory(immutableDb, LinkOption.NOFOLLOW_LINKS)) {
+      return null;
     }
-    try (Stream<Path> files = Files.list(immutableDb)) {
-      return files
-          .filter(Files::isRegularFile)
-          .filter(path -> path.getFileName().toString().matches("\\d+\\.chunk"))
-          .sorted(Comparator.comparing(path -> path.getFileName().toString()))
-          .toList();
+    Path chunk = immutableDb.resolve(String.format(Locale.ROOT, "%05d.chunk", chunkIndex));
+    if (!Files.exists(chunk, LinkOption.NOFOLLOW_LINKS)) {
+      return null;
     }
+    if (!Files.isRegularFile(chunk, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException(
+          "chunk is not a regular non-symbolic-link file: " + chunk.getFileName());
+    }
+    return chunk;
   }
 
   private static byte[] readBoundedChunk(Path chunk, long maxChunkBytes) throws IOException {
-    long size = Files.size(chunk);
-    if (size > maxChunkBytes) {
-      throw new IllegalArgumentException(
-          "chunk " + chunk.getFileName() + " exceeds maxChunkBytes=" + maxChunkBytes);
-    }
-    return Files.readAllBytes(chunk);
+    return BoundedFileReader.read(chunk, maxChunkBytes, "immutable chunk");
   }
 
-  private static long boundedIncrement(long current, long maximum, String phase) {
-    if (current >= maximum) {
-      throw new IllegalArgumentException(phase + " exceeds maxTransactions=" + maximum);
+  private static final class TransactionBudget {
+    private final long maximum;
+    private long used;
+
+    TransactionBudget(long maximum) {
+      this.maximum = maximum;
     }
-    return current + 1;
+
+    void take(String phase) {
+      if (used >= maximum) {
+        throw new IllegalArgumentException(phase + " exceeds maxTransactions=" + maximum);
+      }
+      used++;
+    }
+
+    long used() {
+      return used;
+    }
   }
 
   private static List<byte[]> bodySegments(MemorySegment block) {

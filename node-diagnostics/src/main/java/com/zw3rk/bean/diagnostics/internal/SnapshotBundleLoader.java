@@ -34,8 +34,7 @@ public final class SnapshotBundleLoader {
   private SnapshotBundleLoader() {}
 
   /** The four values a snapshot-backed node needs at bootstrap. */
-  public record Bundle(
-      byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
+  public record Bundle(byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
 
   /** A caller-supplied trust-policy check that runs before the snapshot is opened. */
   @FunctionalInterface
@@ -49,21 +48,30 @@ public final class SnapshotBundleLoader {
    * <p>A null path represents a snapshot-less boot and returns an all-null bundle.
    */
   public static Bundle load(Path snapshotState, Verifier verifier) throws Exception {
+    return load(snapshotState, verifier, Integer.MAX_VALUE - 1L);
+  }
+
+  /**
+   * Verify and load a snapshot directory or state file under an explicit in-memory byte ceiling.
+   */
+  public static Bundle load(Path snapshotState, Verifier verifier, long maxStateBytes)
+      throws Exception {
     byte[] snapshotStateBytes = null;
     Point snapshotPoint = null;
     Path tablesFile = null;
     LedgerPoint basePoint = null;
     if (snapshotState != null) {
       verifier.verify(snapshotState);
-      boolean dir = Files.isDirectory(snapshotState);
+      boolean dir = Files.isDirectory(snapshotState, java.nio.file.LinkOption.NOFOLLOW_LINKS);
       Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
-      snapshotStateBytes = Files.readAllBytes(stateFile);
+      snapshotStateBytes = BoundedFileReader.read(stateFile, maxStateBytes, "snapshot state");
       Path siblingTables =
           (dir ? snapshotState : snapshotState.getParent()) == null
               ? null
               : (dir ? snapshotState : snapshotState.getParent()).resolve("tables");
       if (siblingTables != null
-          && (Files.isRegularFile(siblingTables) || Files.isDirectory(siblingTables))) {
+          && (Files.isRegularFile(siblingTables, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+              || Files.isDirectory(siblingTables, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
         tablesFile = siblingTables;
       }
       basePoint = SnapshotLoader.loadChainPoint(snapshotStateBytes);

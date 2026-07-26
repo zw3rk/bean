@@ -76,6 +76,42 @@ public final class SettledLedgerCheckpointer {
   private long cursorBlockNo; // Long.MIN_VALUE until the first stored block is folded
   private long lastWrittenSlot = Long.MIN_VALUE;
 
+  /** Best-effort write outcome plus the immutable input consumed by this pass. */
+  public record AdvanceResult(
+      Optional<Long> writtenSlot, long blocksScanned, long immutableBytesScanned) {
+    public AdvanceResult {
+      writtenSlot = writtenSlot == null ? Optional.empty() : writtenSlot;
+      if (blocksScanned < 0 || immutableBytesScanned < 0) {
+        throw new IllegalArgumentException("negative settled scan counters");
+      }
+    }
+  }
+
+  private static final class ScanBudget {
+    private final long maxBlocks;
+    private final long maxBytes;
+    private long blocks;
+    private long bytes;
+
+    ScanBudget(long maxBlocks, long maxBytes) {
+      this.maxBlocks = maxBlocks;
+      this.maxBytes = maxBytes;
+    }
+
+    void take(StoredBlock block) {
+      if (blocks >= maxBlocks) {
+        throw new IllegalArgumentException("settled scan exceeds maxBlocksScanned=" + maxBlocks);
+      }
+      blocks++;
+      long blockBytes = Math.addExact(block.header().length, block.body().length);
+      if (blockBytes > maxBytes - bytes) {
+        throw new IllegalArgumentException(
+            "settled scan exceeds maxImmutableBytesScanned=" + maxBytes);
+      }
+      bytes += blockBytes;
+    }
+  }
+
   /**
    * @param settledTracker the σ tracker to fold the settled chain into — seeded by the caller at
    *     {@code seedPoint} (the snapshot seed, or a restored prior checkpoint), and NOT shared with
@@ -110,23 +146,42 @@ public final class SettledLedgerCheckpointer {
    * @return the settled slot the bundle now covers, or empty if nothing was written this pass
    */
   public Optional<Long> advance(ChainDb chainDb) {
+    return advanceBounded(chainDb, Long.MAX_VALUE, Long.MAX_VALUE).writtenSlot();
+  }
+
+  /**
+   * Bounded counterpart used by offline diagnostics. The limits count every visited stored block
+   * and its header plus body bytes, including blocks skipped by the seed cursor.
+   */
+  public Optional<Long> advance(
+      ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned) {
+    return advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned).writtenSlot();
+  }
+
+  /** Run one bounded best-effort pass and retain its consumed input counters for aggregation. */
+  public AdvanceResult advanceBounded(
+      ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned) {
+    if (maxBlocksScanned < 1 || maxImmutableBytesScanned < 1) {
+      throw new IllegalArgumentException("settled scan limits must be positive");
+    }
+    ScanBudget budget = new ScanBudget(maxBlocksScanned, maxImmutableBytesScanned);
     try {
       Optional<StoredBlock> settled = chainDb.settledTip();
       if (settled.isEmpty()) {
-        return Optional.empty(); // nothing settled yet
+        return result(Optional.empty(), budget); // nothing settled yet
       }
       long settledNo = settled.get().blockNo();
       if (cursorBlockNo != Long.MIN_VALUE
           && settledNo <= cursorBlockNo
           && cursorSlot == lastWrittenSlot) {
-        return Optional.empty(); // already checkpointed at the settled tip
+        return result(Optional.empty(), budget); // already checkpointed at the settled tip
       }
-      foldTo(chainDb, settledNo);
+      foldTo(chainDb, settledNo, budget);
 
       // Only write when σ+gov folded EXACTLY to the settled tip (a fold gap/failure left it short ⇒
       // skip — never a partial). cursorBlockNo == settledNo means we reached it.
       if (cursorBlockNo != settledNo) {
-        return Optional.empty();
+        return result(Optional.empty(), budget);
       }
       Point settledPoint = Point.at(cursorSlot, cursorHash);
 
@@ -140,7 +195,7 @@ public final class SettledLedgerCheckpointer {
       if (eta.isEmpty()
           || eta.get().slot() != cursorSlot
           || !Arrays.equals(eta.get().hash(), cursorHash)) {
-        return Optional.empty();
+        return result(Optional.empty(), budget);
       }
 
       byte[] sigma = LedgerStateCheckpointCodec.encode(settledTracker.ledgerState().snapshot());
@@ -148,19 +203,19 @@ public final class SettledLedgerCheckpointer {
           GovStateCheckpointCodec.encode(settledGov.govState(), settledGov.delegationState());
       LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
       lastWrittenSlot = cursorSlot;
-      return Optional.of(cursorSlot);
+      return result(Optional.of(cursorSlot), budget);
     } catch (RuntimeException | java.io.IOException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency. Never wedge
       // the periodic task / shutdown hook.
       System.err.println("[ledger-checkpoint] #157 settled write skipped: " + best);
-      return Optional.empty();
+      return result(Optional.empty(), budget);
     }
   }
 
   /**
    * Fold the settled chain from the cursor up to (and including) block number {@code settledNo}.
    */
-  private void foldTo(ChainDb chainDb, long settledNo) {
+  private void foldTo(ChainDb chainDb, long settledNo, ScanBudget budget) {
     // Where the walk starts: the cursor's successor. When the cursor is the unstored snapshot base
     // (get(cursorHash) empty) start at the store's earliest retained block — the same walk the boot
     // SettledSinkReplay uses (the store is contiguous with the snapshot on a normal boot).
@@ -168,6 +223,7 @@ public final class SettledLedgerCheckpointer {
     Optional<StoredBlock> cur = cursorStored ? chainDb.next(cursorHash) : chainDb.next(null);
     while (cur.isPresent() && cur.get().blockNo() <= settledNo) {
       StoredBlock b = cur.get();
+      budget.take(b);
       // Skip anything at/below the seed the trackers already carry (idempotent; the trackers' own
       // per-point guard also skips, but this avoids re-decoding).
       if (cursorBlockNo != Long.MIN_VALUE && b.blockNo() <= cursorBlockNo) {
@@ -190,5 +246,9 @@ public final class SettledLedgerCheckpointer {
   /** The settled slot the on-disk bundle currently covers, or empty before the first write. */
   public Optional<Long> checkpointedSlot() {
     return lastWrittenSlot == Long.MIN_VALUE ? Optional.empty() : Optional.of(lastWrittenSlot);
+  }
+
+  private static AdvanceResult result(Optional<Long> writtenSlot, ScanBudget budget) {
+    return new AdvanceResult(writtenSlot, budget.blocks, budget.bytes);
   }
 }

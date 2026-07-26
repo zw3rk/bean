@@ -235,6 +235,7 @@ public final class EtaDiagnostics {
             request.activeSlotCoefficient());
     List<String> transitions = new ArrayList<>();
     long stored = 0;
+    long visited = 0;
     long continued = 0;
     long tipSlot = -1;
     byte[] tipHash = new byte[0];
@@ -244,10 +245,11 @@ public final class EtaDiagnostics {
       Optional<StoredBlock> cursor = chainDb.next(null);
       while (cursor.isPresent()) {
         StoredBlock storedBlock = cursor.orElseThrow();
-        if (stored >= request.maxStoredBlocks()) {
+        if (visited >= request.maxStoredBlocks()) {
           throw new IllegalArgumentException(
               "immutable store exceeds maxStoredBlocks=" + request.maxStoredBlocks());
         }
+        visited++;
         BlockView block;
         try {
           block = BlockView.decode(storedBlock.body());

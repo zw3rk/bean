@@ -26,7 +26,7 @@ final class BoundedPathTreeTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> BoundedPathTree.require(dir, 1024, 2, "immutable-db"));
+        () -> BoundedPathTree.require(dir, 1024, 1, "immutable-db"));
   }
 
   @Test

@@ -114,7 +114,17 @@ public final class LedgerCheckpointSoakEngine {
    *     {@code Synthetic157VerifySoakTest}'s 3-boundary rotation). The FIRST shadow is never
    *     retired: it folds the whole tail to the tip (the full end-to-end tail-fold gate).
    */
-  public record Config(long boundaryStride, int shadowMax, int shadowRetireAfter) {
+  public record Config(
+      long boundaryStride,
+      int shadowMax,
+      int shadowRetireAfter,
+      long maxBlocksScanned,
+      long maxImmutableBytesScanned) {
+
+    public Config(long boundaryStride, int shadowMax, int shadowRetireAfter) {
+      this(boundaryStride, shadowMax, shadowRetireAfter, Long.MAX_VALUE, Long.MAX_VALUE);
+    }
+
     public Config {
       if (boundaryStride < 1) {
         throw new IllegalArgumentException("boundaryStride must be >= 1, got " + boundaryStride);
@@ -126,11 +136,19 @@ public final class LedgerCheckpointSoakEngine {
         throw new IllegalArgumentException(
             "shadowRetireAfter must be >= 1, got " + shadowRetireAfter);
       }
+      if (maxBlocksScanned < 1) {
+        throw new IllegalArgumentException(
+            "maxBlocksScanned must be >= 1, got " + maxBlocksScanned);
+      }
+      if (maxImmutableBytesScanned < 1) {
+        throw new IllegalArgumentException(
+            "maxImmutableBytesScanned must be >= 1, got " + maxImmutableBytesScanned);
+      }
     }
 
     /** The comprehensive, memory-bounded default: every boundary, ≤6 concurrent, retire after 3. */
     public static Config defaults() {
-      return new Config(1, 6, 3);
+      return new Config(1, 6, 3, Long.MAX_VALUE, Long.MAX_VALUE);
     }
   }
 
@@ -142,7 +160,9 @@ public final class LedgerCheckpointSoakEngine {
     return new Config(
         Long.getLong("soak.boundary.stride", 1L),
         Integer.getInteger("soak.shadow.max", 6),
-        Integer.getInteger("soak.shadow.retire-after", 3));
+        Integer.getInteger("soak.shadow.retire-after", 3),
+        Long.getLong("soak.max-blocks-scanned", Long.MAX_VALUE),
+        Long.getLong("soak.max-immutable-bytes-scanned", Long.MAX_VALUE));
   }
 
   /**
@@ -187,6 +207,8 @@ public final class LedgerCheckpointSoakEngine {
       long snapshotBaseEpoch,
       long immutableTipSlot,
       long blocksFolded,
+      long blocksScanned,
+      long immutableBytesScanned,
       int boundariesCrossed,
       int rederiveChecks,
       int rederiveDivergences,
@@ -271,6 +293,8 @@ public final class LedgerCheckpointSoakEngine {
     long baseEpoch = epochs.epochOf(snapshotBase.slot());
     long lastEpoch = baseEpoch;
     long folded = 0;
+    long scanned = 0;
+    long immutableBytesScanned = 0;
     long boundaryIdx = 0;
     int rederiveChecks = 0;
     int rederiveDivergences = 0;
@@ -287,6 +311,17 @@ public final class LedgerCheckpointSoakEngine {
     Optional<StoredBlock> cursor = chainDb.next(null);
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
+      if (scanned >= config.maxBlocksScanned()) {
+        throw new IllegalArgumentException(
+            "immutable scan exceeds maxBlocksScanned=" + config.maxBlocksScanned());
+      }
+      scanned++;
+      long blockBytes = Math.addExact(b.header().length, b.body().length);
+      if (blockBytes > config.maxImmutableBytesScanned() - immutableBytesScanned) {
+        throw new IllegalArgumentException(
+            "immutable scan exceeds maxImmutableBytesScanned=" + config.maxImmutableBytesScanned());
+      }
+      immutableBytesScanned += blockBytes;
       if (b.slotNo() > snapshotBase.slot()) {
         LedgerPoint p = new LedgerPoint(b.slotNo(), b.hash());
         // Fold the fresh side (overlay + σ + gov, in chain order) and every live shadow (σ + gov,
@@ -480,6 +515,8 @@ public final class LedgerCheckpointSoakEngine {
         baseEpoch,
         tipSlot,
         folded,
+        scanned,
+        immutableBytesScanned,
         boundaryReports.size(),
         rederiveChecks,
         rederiveDivergences,

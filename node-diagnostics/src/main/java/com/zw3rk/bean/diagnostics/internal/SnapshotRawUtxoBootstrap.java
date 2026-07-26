@@ -36,10 +36,24 @@ final class SnapshotRawUtxoBootstrap {
   private SnapshotRawUtxoBootstrap() {}
 
   static RawUtxoStore fromTables(Path tables, int networkId, Path directory) throws IOException {
+    return fromTables(tables, networkId, directory, Long.MAX_VALUE);
+  }
+
+  static RawUtxoStore fromTables(Path tables, int networkId, Path directory, long maxTablesBytes)
+      throws IOException {
+    if (maxTablesBytes < 1) {
+      throw new IllegalArgumentException("maxTablesBytes must be positive");
+    }
     try (Arena arena = Arena.ofConfined();
-        FileChannel channel = FileChannel.open(tables, StandardOpenOption.READ)) {
-      MemorySegment segment =
-          channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+        FileChannel channel =
+            FileChannel.open(
+                tables, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      long tableBytes = channel.size();
+      if (tableBytes > maxTablesBytes) {
+        throw new IllegalArgumentException(
+            "snapshot tables exceed maxTablesBytes=" + maxTablesBytes);
+      }
+      MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, tableBytes, arena);
       CborReader reader = new CborReader(segment);
       if (reader.readArrayHeader() != 1) {
         throw new IllegalArgumentException("snapshot tables must be array(1)");

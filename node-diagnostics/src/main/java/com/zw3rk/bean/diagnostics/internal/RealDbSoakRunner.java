@@ -44,8 +44,10 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Optional;
 
@@ -58,9 +60,12 @@ public final class RealDbSoakRunner {
 
   private RealDbSoakRunner() {}
 
+  private record SettledWriterResult(
+      boolean match, long blocksScanned, long immutableBytesScanned) {}
+
   /** Run without throwing setup/decode failures across the public diagnostics boundary. */
   public static RealDbSoakResult run(RealDbSoakRequest request, PrintStream progress) {
-    if (!Files.isDirectory(request.immutableDb())) {
+    if (!Files.isDirectory(request.immutableDb(), LinkOption.NOFOLLOW_LINKS)) {
       return failed("missing immutable-db directory: " + request.immutableDb());
     }
     if (!Files.exists(request.snapshot())) {
@@ -81,6 +86,11 @@ public final class RealDbSoakRunner {
 
   private static RealDbSoakResult runChecked(RealDbSoakRequest request, PrintStream progress)
       throws Exception {
+    BoundedPathTree.require(
+        request.immutableDb(),
+        request.maxImmutableBytes(),
+        request.maxImmutableEntries(),
+        "immutable-db");
     SnapshotBundleLoader.Bundle snapshot =
         SnapshotBundleLoader.load(
             request.snapshot(),
@@ -88,11 +98,12 @@ public final class RealDbSoakRunner {
               if (!Files.exists(path)) {
                 throw new IOException("missing snapshot input: " + path);
               }
-            });
+            },
+            request.maxSnapshotBytes());
     if (snapshot.stateBytes() == null
         || snapshot.basePoint() == null
         || snapshot.tablesFile() == null
-        || !Files.isRegularFile(snapshot.tablesFile())) {
+        || !Files.isRegularFile(snapshot.tablesFile(), LinkOption.NOFOLLOW_LINKS)) {
       return failed("snapshot is missing state, chain point, or regular tables file");
     }
 
@@ -111,7 +122,7 @@ public final class RealDbSoakRunner {
         return failed("immutable-db is empty");
       }
 
-      SnapshotUtxoStores.Stores stores =
+      try (SnapshotUtxoStores.Stores stores =
           SnapshotUtxoStores.build(
               runDirectory,
               snapshot.tablesFile(),
@@ -123,104 +134,121 @@ public final class RealDbSoakRunner {
                 @Override
                 public RawUtxoStore fromTables(Path tables, int id, Path directory)
                     throws IOException {
-                  return SnapshotRawUtxoBootstrap.fromTables(tables, id, directory);
+                  return SnapshotRawUtxoBootstrap.fromTables(
+                      tables, id, directory, request.maxTablesBytes());
                 }
 
                 @Override
                 public RawUtxoStore fromGenesis(Path genesis, Path directory) {
                   throw new UnsupportedOperationException("real-db soak requires snapshot tables");
                 }
-              });
-      LiveUtxo overlay = stores.snapshotUtxo();
-      if (overlay == null) {
-        return failed("snapshot did not produce a live UTxO overlay");
+              })) {
+        LiveUtxo overlay = stores.snapshotUtxo();
+        if (overlay == null) {
+          return failed("snapshot did not produce a live UTxO overlay");
+        }
+
+        LedgerStateTracker freshSigma =
+            tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty());
+        if (freshSigma == null) {
+          return failed("snapshot did not produce a ledger-state tracker");
+        }
+        long lifetime =
+            SnapshotLoader.loadGovActionLifetime(
+                SnapshotLoader.rawProtocolParams(snapshot.stateBytes()));
+        GovernanceTracker freshGovernance =
+            governance(snapshot.stateBytes(), epochs, lifetime, progress);
+
+        LedgerStateTracker settledSigma =
+            request.checkSettledWriter()
+                ? tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty())
+                : null;
+        GovernanceTracker settledGovernance =
+            request.checkSettledWriter()
+                ? governance(snapshot.stateBytes(), epochs, lifetime, progress)
+                : null;
+
+        LedgerCheckpointSoakEngine.RestoredTrackersFactory restore =
+            (validated, overlayAtBoundary) -> {
+              LedgerStateTracker sigma =
+                  tracker(
+                      snapshot.stateBytes(),
+                      overlayAtBoundary,
+                      request.network(),
+                      Optional.of(validated));
+              if (sigma == null) {
+                throw new IllegalStateException("checkpoint restore did not produce a tracker");
+              }
+              GovStateCheckpointCodec.GovStateCheckpoint governance =
+                  LedgerCheckpointResume.restoreGovernance(validated);
+              return new RestoredTrackers(
+                  sigma,
+                  new GovernanceTracker(
+                      governance.gov(),
+                      governance.voteDelegation(),
+                      epochs::epochOf,
+                      () -> lifetime));
+            };
+
+        LedgerCheckpointSoakEngine.SoakReport report =
+            LedgerCheckpointSoakEngine.run(
+                chainDb,
+                overlay,
+                freshSigma,
+                freshGovernance,
+                epochs,
+                snapshot.basePoint(),
+                runDirectory,
+                restore,
+                new LedgerCheckpointSoakEngine.Config(
+                    request.boundaryStride(),
+                    request.maxShadows(),
+                    request.shadowRetireAfter(),
+                    request.maxBlocksScanned(),
+                    request.maxImmutableBytes()),
+                progress);
+        SettledWriterResult settledWriter =
+            request.checkSettledWriter()
+                ? runSettledWriter(
+                    chainDb,
+                    runDirectory,
+                    settledSigma,
+                    settledGovernance,
+                    freshSigma,
+                    freshGovernance,
+                    epochs,
+                    snapshot.basePoint(),
+                    request.maxBlocksScanned() - report.blocksScanned(),
+                    request.maxImmutableBytes() - report.immutableBytesScanned(),
+                    progress)
+                : new SettledWriterResult(true, 0, 0);
+        long blocksScanned = Math.addExact(report.blocksScanned(), settledWriter.blocksScanned());
+        long immutableBytesScanned =
+            Math.addExact(report.immutableBytesScanned(), settledWriter.immutableBytesScanned());
+        boolean settledWriterMatch = settledWriter.match();
+        boolean clean = report.clean() && settledWriterMatch;
+        String detail =
+            clean
+                ? "clean: zero checkpoint divergence"
+                : "diverged: checkpoint or settled-writer mismatch";
+        return new RealDbSoakResult(
+            clean,
+            detail,
+            report.snapshotBaseSlot(),
+            report.immutableTipSlot(),
+            report.blocksFolded(),
+            blocksScanned,
+            immutableBytesScanned,
+            report.boundariesCrossed(),
+            report.rederiveChecks(),
+            report.rederiveDivergences(),
+            report.shadowCrossings(),
+            report.shadowDivergences(),
+            report.tipShadowMatch(),
+            settledWriterMatch);
       }
-
-      LedgerStateTracker freshSigma =
-          tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty());
-      if (freshSigma == null) {
-        return failed("snapshot did not produce a ledger-state tracker");
-      }
-      long lifetime =
-          SnapshotLoader.loadGovActionLifetime(
-              SnapshotLoader.rawProtocolParams(snapshot.stateBytes()));
-      GovernanceTracker freshGovernance =
-          governance(snapshot.stateBytes(), epochs, lifetime, progress);
-
-      LedgerStateTracker settledSigma =
-          request.checkSettledWriter()
-              ? tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty())
-              : null;
-      GovernanceTracker settledGovernance =
-          request.checkSettledWriter()
-              ? governance(snapshot.stateBytes(), epochs, lifetime, progress)
-              : null;
-
-      LedgerCheckpointSoakEngine.RestoredTrackersFactory restore =
-          (validated, overlayAtBoundary) -> {
-            LedgerStateTracker sigma =
-                tracker(
-                    snapshot.stateBytes(),
-                    overlayAtBoundary,
-                    request.network(),
-                    Optional.of(validated));
-            if (sigma == null) {
-              throw new IllegalStateException("checkpoint restore did not produce a tracker");
-            }
-            GovStateCheckpointCodec.GovStateCheckpoint governance =
-                LedgerCheckpointResume.restoreGovernance(validated);
-            return new RestoredTrackers(
-                sigma,
-                new GovernanceTracker(
-                    governance.gov(),
-                    governance.voteDelegation(),
-                    epochs::epochOf,
-                    () -> lifetime));
-          };
-
-      LedgerCheckpointSoakEngine.SoakReport report =
-          LedgerCheckpointSoakEngine.run(
-              chainDb,
-              overlay,
-              freshSigma,
-              freshGovernance,
-              epochs,
-              snapshot.basePoint(),
-              runDirectory,
-              restore,
-              new LedgerCheckpointSoakEngine.Config(
-                  request.boundaryStride(), request.maxShadows(), request.shadowRetireAfter()),
-              progress);
-      boolean settledWriterMatch =
-          !request.checkSettledWriter()
-              || runSettledWriter(
-                  chainDb,
-                  runDirectory,
-                  settledSigma,
-                  settledGovernance,
-                  freshSigma,
-                  freshGovernance,
-                  epochs,
-                  snapshot.basePoint(),
-                  progress);
-      boolean clean = report.clean() && settledWriterMatch;
-      String detail =
-          clean
-              ? "clean: zero checkpoint divergence"
-              : "diverged: checkpoint or settled-writer mismatch";
-      return new RealDbSoakResult(
-          clean,
-          detail,
-          report.snapshotBaseSlot(),
-          report.immutableTipSlot(),
-          report.blocksFolded(),
-          report.boundariesCrossed(),
-          report.rederiveChecks(),
-          report.rederiveDivergences(),
-          report.shadowCrossings(),
-          report.shadowDivergences(),
-          report.tipShadowMatch(),
-          settledWriterMatch);
+    } finally {
+      deleteScratch(runDirectory);
     }
   }
 
@@ -253,7 +281,7 @@ public final class RealDbSoakRunner {
     return new GovernanceTracker(decoded.govState(), delegations, epochs::epochOf, () -> lifetime);
   }
 
-  private static boolean runSettledWriter(
+  private static SettledWriterResult runSettledWriter(
       ChainDb chainDb,
       Path workDirectory,
       LedgerStateTracker settledSigma,
@@ -262,10 +290,16 @@ public final class RealDbSoakRunner {
       GovernanceTracker freshGovernance,
       EpochSchedule epochs,
       LedgerPoint basePoint,
+      long maxBlocksScanned,
+      long maxImmutableBytesScanned,
       PrintStream progress)
       throws Exception {
     if (settledSigma == null || settledGovernance == null) {
-      return false;
+      return new SettledWriterResult(false, 0, 0);
+    }
+    if (maxBlocksScanned < 1 || maxImmutableBytesScanned < 1) {
+      progress.println("settled writer has no remaining aggregate immutable scan budget");
+      return new SettledWriterResult(false, 0, 0);
     }
     Path settledDirectory = workDirectory.resolve("settled-writer");
     Files.createDirectories(settledDirectory);
@@ -280,10 +314,12 @@ public final class RealDbSoakRunner {
         .writeTo(PraosNonceCheckpoint.defaultPath(settledDirectory));
     SettledLedgerCheckpointer writer =
         new SettledLedgerCheckpointer(settledSigma, settledGovernance, settledDirectory, basePoint);
-    Optional<Long> written = writer.advance(chainDb);
-    if (written.isEmpty()) {
+    SettledLedgerCheckpointer.AdvanceResult advance =
+        writer.advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned);
+    if (advance.writtenSlot().isEmpty()) {
       progress.println("settled writer did not produce a tip checkpoint");
-      return false;
+      return new SettledWriterResult(
+          false, advance.blocksScanned(), advance.immutableBytesScanned());
     }
     LedgerCheckpoint loaded = LedgerCheckpointStore.load(settledDirectory).orElseThrow();
     boolean sigmaMatch =
@@ -296,13 +332,25 @@ public final class RealDbSoakRunner {
                 freshGovernance.govState(), freshGovernance.delegationState()));
     progress.printf(
         "settled writer: slot=%d sigma=%s governance=%s%n",
-        written.orElseThrow(),
+        advance.writtenSlot().orElseThrow(),
         sigmaMatch ? "match" : "diverged",
         governanceMatch ? "match" : "diverged");
-    return sigmaMatch && governanceMatch;
+    return new SettledWriterResult(
+        sigmaMatch && governanceMatch, advance.blocksScanned(), advance.immutableBytesScanned());
   }
 
   private static RealDbSoakResult failed(String detail) {
-    return new RealDbSoakResult(false, detail, -1, -1, 0, 0, 0, 0, 0, 0, false, false);
+    return new RealDbSoakResult(false, detail, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
+  }
+
+  private static void deleteScratch(Path root) throws IOException {
+    if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+      return;
+    }
+    try (var paths = Files.walk(root)) {
+      for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+        Files.delete(path);
+      }
+    }
   }
 }

@@ -38,7 +38,67 @@ public final class SnapshotUtxoStores {
   private SnapshotUtxoStores() {}
 
   /** The base store, live overlay, and whether pre-existing durable runs were reopened. */
-  public record Stores(RawUtxoStore rawUtxo, LiveUtxo snapshotUtxo, boolean overlayResumed) {}
+  public static final class Stores implements AutoCloseable {
+    private final RawUtxoStore rawUtxo;
+    private final LiveUtxo snapshotUtxo;
+    private final LsmUtxoStore overlayStore;
+    private final boolean overlayResumed;
+    private boolean closed;
+
+    private Stores(
+        RawUtxoStore rawUtxo,
+        LiveUtxo snapshotUtxo,
+        LsmUtxoStore overlayStore,
+        boolean overlayResumed) {
+      this.rawUtxo = rawUtxo;
+      this.snapshotUtxo = snapshotUtxo;
+      this.overlayStore = overlayStore;
+      this.overlayResumed = overlayResumed;
+    }
+
+    public RawUtxoStore rawUtxo() {
+      return rawUtxo;
+    }
+
+    public LiveUtxo snapshotUtxo() {
+      return snapshotUtxo;
+    }
+
+    public boolean overlayResumed() {
+      return overlayResumed;
+    }
+
+    /** Release the overlay's directory lock before unmapping the raw snapshot base. */
+    @Override
+    public synchronized void close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      RuntimeException failure = null;
+      if (overlayStore != null) {
+        try {
+          overlayStore.close();
+        } catch (RuntimeException closeFailure) {
+          failure = closeFailure;
+        }
+      }
+      if (rawUtxo != null) {
+        try {
+          rawUtxo.close();
+        } catch (RuntimeException closeFailure) {
+          if (failure == null) {
+            failure = closeFailure;
+          } else {
+            failure.addSuppressed(closeFailure);
+          }
+        }
+      }
+      if (failure != null) {
+        throw failure;
+      }
+    }
+  }
 
   /** Node-side raw snapshot/genesis decoding used to construct a fresh base store. */
   public interface RawBaseFactory {
@@ -86,26 +146,36 @@ public final class SnapshotUtxoStores {
     }
 
     final LiveUtxo liveUtxo;
+    LsmUtxoStore lsmOverlay = null;
     boolean overlayResumed = false;
-    if (rawUtxo == null) {
-      liveUtxo = null;
-    } else {
-      Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
-      Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
-      overlayResumed = Files.isRegularFile(lsmPointFile);
-      LsmUtxoStore lsmOverlay =
-          overlayResumed
-              ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
-              : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
-      LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
-      liveUtxo =
-          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
-      System.out.println(
-          "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
+    try {
+      if (rawUtxo == null) {
+        liveUtxo = null;
+      } else {
+        Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
+        Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
+        overlayResumed = Files.isRegularFile(lsmPointFile);
+        lsmOverlay =
+            overlayResumed
+                ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
+                : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+        LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
+        liveUtxo =
+            new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
+        System.out.println(
+            "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
+      }
+      if (liveUtxo != null && rawUtxo != null) {
+        liveUtxo.attachBaseStore(rawUtxo);
+      }
+      return new Stores(rawUtxo, liveUtxo, lsmOverlay, overlayResumed);
+    } catch (RuntimeException failure) {
+      try {
+        new Stores(rawUtxo, null, lsmOverlay, overlayResumed).close();
+      } catch (RuntimeException cleanupFailure) {
+        failure.addSuppressed(cleanupFailure);
+      }
+      throw failure;
     }
-    if (liveUtxo != null && rawUtxo != null) {
-      liveUtxo.attachBaseStore(rawUtxo);
-    }
-    return new Stores(rawUtxo, liveUtxo, overlayResumed);
   }
 }
