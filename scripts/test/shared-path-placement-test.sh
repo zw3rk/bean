@@ -53,8 +53,23 @@ catalog="$fixture/$CATALOG_REL"
 catalog_backup="$TMP/catalog.tsv"
 manifest="$fixture/$MANIFEST_REL"
 manifest_backup="$TMP/manifest.paths"
+cp "$ROOT/$CATALOG_REL" "$catalog"
+cp "$ROOT/$MANIFEST_REL" "$manifest"
+cp "$ROOT/scripts/check-shared-path-placement.sh" \
+  "$fixture/scripts/check-shared-path-placement.sh"
+git -C "$fixture" add \
+  "$CATALOG_REL" \
+  "$MANIFEST_REL" \
+  scripts/check-shared-path-placement.sh
+git -C "$fixture" config user.name "CUT-05A fixture"
+git -C "$fixture" config user.email "cut05a@example.invalid"
+git -C "$fixture" commit -qm "fixture: current shared placement"
 cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
+
+expect_failure "cut-ready rejects authority blockers" \
+  "--require-cut-ready rejects 2 blocked or planned placements" \
+  "$CHECKER" --require-cut-ready "$fixture"
 
 restore_fixture() {
   cp "$catalog_backup" "$catalog"
@@ -62,12 +77,20 @@ restore_fixture() {
   rm -f "$fixture/$CANONICAL_CONTRACT_REL"
 }
 
+resort_catalog() {
+  {
+    head -n 1 "$catalog"
+    tail -n +2 "$catalog" | LC_ALL=C sort
+  } >"$catalog.sorted"
+  mv "$catalog.sorted" "$catalog"
+}
+
 perl -ni -e 'print unless /^NOTICE\t/' "$catalog"
 expect_failure "missing placement row" "missing placement row for NOTICE" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-head -n 2 "$catalog_backup" >>"$catalog"
+sed -n '2p' "$catalog_backup" >>"$catalog"
 expect_failure "duplicate placement row" "records are not in deterministic byte order" \
   "$CHECKER" "$fixture"
 restore_fixture
@@ -75,6 +98,7 @@ restore_fixture
 printf '%s\n' \
   $'not-tracked.txt\tsplit-coordinator-only\t-\t-\t-\tsplit-coordinator\t-\tREADY' \
   >>"$catalog"
+resort_catalog
 expect_failure "stale placement row" \
   "placement row is not a generated/shared-contract path: not-tracked.txt" \
   "$CHECKER" "$fixture"
@@ -116,9 +140,5 @@ mv "$manifest.sorted" "$manifest"
 expect_failure "new shared path fails closed" \
   "missing placement row for new-shared.txt" \
   "$CHECKER" "$fixture"
-
-expect_failure "cut-ready rejects authority blockers" \
-  "--require-cut-ready rejects 2 blocked or planned placements" \
-  "$CHECKER" --require-cut-ready "$ROOT"
 
 printf 'PASS: shared-path placement catalog closes the generated/shared-contract set\n'
