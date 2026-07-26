@@ -36,8 +36,8 @@ import java.util.regex.Pattern;
  * node logged at schedule-emission time proves (or refutes) that the live node's projected η equals
  * the independently computed one, without touching the running producer.
  *
- * <p>Usage: {@code gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex64>
- * --from <slot> --to <slot> --f 1/20 --vrf-skey <path/to/vrf.skey> --sigma <num>/<den>"}
+ * <p>Usage: {@code gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex64> --from <slot>
+ * --to <slot> --f 1/20 --vrf-skey <path/to/vrf.skey> --sigma <num>/<den>"}
  */
 public final class EtaScheduleProbeMain {
 
@@ -101,7 +101,6 @@ public final class EtaScheduleProbeMain {
     LeadershipScheduleProbe.Result result =
         LeadershipScheduleProbe.probe(
             new LeadershipScheduleProbe.Request(from, to, eta, sk, sigma, f));
-    System.out.printf(
-        "leader slots (%d): %s%n", result.leaderSlots().size(), result.leaderSlots());
+    System.out.printf("leader slots (%d): %s%n", result.leaderSlots().size(), result.leaderSlots());
   }
 }

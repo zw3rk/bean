@@ -141,7 +141,8 @@ final class GenesisStakingReplayTest {
     PParamsScalars f = PParamsScalars.decode(replay.currentPParams());
     assertEquals(44L, f.scalars().get("txFeePerByte"), "Shelley seed");
     assertEquals(5000L, f.scalars().get("maxValueSize"), "Alonzo hard-fork addition");
-    assertEquals(100_000_000_000L, f.scalars().get("govActionDeposit"), "Conway hard-fork addition");
+    assertEquals(
+        100_000_000_000L, f.scalars().get("govActionDeposit"), "Conway hard-fork addition");
     assertEquals(20L, f.scalars().get("dRepActivity"), "Conway hard-fork addition");
     assertEquals(11L, f.protocolMajor(), "supplied deployed-Conway protocol version");
   }

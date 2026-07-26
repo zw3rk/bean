@@ -65,8 +65,7 @@ final class PParamsSerializerTest {
   void derivedScalarsOverrideTheBaseDefaults() {
     // A single scalar differing from the ConwayDefaults base is reflected after serialize+decode.
     PParamsState state = new PParamsState(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
-    PParamsScalars decoded =
-        PParamsScalars.decode(PParamsSerializer.toConwayArray(state));
+    PParamsScalars decoded = PParamsScalars.decode(PParamsSerializer.toConwayArray(state));
     assertEquals(
         1_000_000_000L, decoded.scalars().get("govActionDeposit"), "overlaid over the base 1e11");
   }

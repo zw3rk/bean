@@ -66,11 +66,14 @@ final class PParamsCompareTest {
 
   @Test
   void diffReportsScalarAndProtocolVersionMismatches() {
-    PParamsScalars bean =
-        new PParamsScalars(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
+    PParamsScalars bean = new PParamsScalars(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
     // Oracle differs on the scalar AND the protocol version.
     Map<String, Object> oracle =
-        Map.of("govActionDeposit", 100_000_000_000L, "protocolVersion", Map.of("major", 10L, "minor", 0L));
+        Map.of(
+            "govActionDeposit",
+            100_000_000_000L,
+            "protocolVersion",
+            Map.of("major", 10L, "minor", 0L));
 
     var mismatches = PParamsCompare.diff(bean, oracle);
 
