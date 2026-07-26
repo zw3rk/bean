@@ -21,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.math.BigInteger;
@@ -147,6 +149,48 @@ final class EtaDiagnosticsTest {
     assertEquals(1, result.storedBlocksFolded());
     assertEquals(block.header().slot(), result.tipSlot());
     assertArrayEquals(block.headerHash(), result.tipHash());
+  }
+
+  @Test
+  void initialNonceHashesTheExactGenesisBytesAndOwnsTheInput() {
+    byte[] rawGenesis = new byte[] {1, 2, 3, 4};
+    byte[] expected = Blake2b.hash256(rawGenesis);
+
+    byte[] nonce = EtaDiagnostics.initialNonce(rawGenesis);
+    rawGenesis[0] = 9;
+    nonce[0] = 9;
+
+    assertArrayEquals(expected, EtaDiagnostics.initialNonce(new byte[] {1, 2, 3, 4}));
+  }
+
+  @Test
+  void inspectImmutableReturnsABoundedDefensiveTipWithoutRefolding(@TempDir Path dir)
+      throws Exception {
+    assertTrue(EtaDiagnostics.inspectImmutable(dir, 10).isEmpty());
+    try (ImmutableDb db = new ImmutableDb(dir)) {
+      db.append(4, 10, fill(32, 1), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+      db.append(5, 20, fill(32, 2), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+    }
+
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(dir, 1));
+    EtaDiagnostics.ImmutableTip tip = EtaDiagnostics.inspectImmutable(dir, 2).orElseThrow();
+    byte[] exposed = tip.hash();
+    exposed[0] = 99;
+
+    assertEquals(2, tip.blocksVisited());
+    assertEquals(20, tip.slot());
+    assertEquals(5, tip.blockNo());
+    assertArrayEquals(fill(32, 2), tip.hash());
+  }
+
+  @Test
+  void inspectImmutableRejectsSymbolicLinkRoots(@TempDir Path dir) throws Exception {
+    Path target = Files.createDirectory(dir.resolve("target"));
+    Path alias = Files.createSymbolicLink(dir.resolve("alias"), target);
+
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(alias, 10));
   }
 
   private static Path blockFixture() {

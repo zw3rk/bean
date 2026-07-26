@@ -24,6 +24,7 @@ import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /** Compile-only proof that every supported diagnostic facade exposes a JDK-shaped signature. */
@@ -63,11 +64,32 @@ public final class NodeDiagnosticsConsumer {
             Path.of("immutable"), new byte[32], 100, 10, 0.05, 100, List.of(contribution));
     Phase2Diagnostics.RcaRequest rca =
         new Phase2Diagnostics.RcaRequest(
-            Path.of("immutable"), new byte[32], 0, 10, 1024, 100, "preprod");
+            Path.of("immutable"),
+            new byte[32],
+            0,
+            10,
+            1024,
+            100,
+            "preprod",
+            OptionalInt.of(9));
+    EtaDiagnostics.ImmutableTip immutableTip =
+        EtaDiagnostics.inspectImmutable(Path.of("immutable"), 100).orElse(null);
+    byte[] eta0 = EtaDiagnostics.initialNonce(new byte[] {1});
+    Phase2Diagnostics.CaptureRequest capture =
+        new Phase2Diagnostics.CaptureRequest(
+            Path.of("immutable"), List.of(new byte[32]), 0, 10, 1024, 100);
     CheckpointDiagnostics.RealDbSoakResult soakResult =
         CheckpointDiagnostics.runRealDbSoak(soak, System.out);
     EtaDiagnostics.RefoldResult refoldResult = EtaDiagnostics.refold(refold);
     Phase2Diagnostics.RcaReport rcaReport = Phase2Diagnostics.analyzeImmutable(rca, System.out);
+    Phase2Diagnostics.RcaArtifacts artifacts = rcaReport.artifacts();
+    Phase2Diagnostics.CaptureReport captured =
+        Phase2Diagnostics.captureTransactions(capture, System.out);
+    Phase2Diagnostics.TransactionArtifact transactionArtifact =
+        new Phase2Diagnostics.TransactionArtifact(
+            java.util.HexFormat.of().formatHex(new byte[32]), new byte[] {1});
+    Phase2Diagnostics.NamedArtifact namedArtifact =
+        new Phase2Diagnostics.NamedArtifact("script.flat", new byte[] {1});
     byte[] byronHash =
         BlockDiagnostics.byronBlockHash(
             java.util.HexFormat.of()
@@ -93,8 +115,14 @@ public final class NodeDiagnosticsConsumer {
         || soakResult.detail().isEmpty()
         || refold.continuation().isEmpty()
         || refoldResult.storedBlocksFolded() < 0
+        || eta0.length != 32
         || rca.maxTransactions() == 0
         || rcaReport.transactionsScanned() < 0
+        || artifacts.producers().size() < 0
+        || captured.captured().size() < 0
+        || transactionArtifact.bytes().length == 0
+        || namedArtifact.bytes().length == 0
+        || (immutableTip != null && immutableTip.blocksVisited() < 0)
         || byronHash.length != 32
         || banner.isEmpty()) {
       throw new AssertionError("unreachable compile fixture guard");
