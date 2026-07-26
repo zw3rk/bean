@@ -908,6 +908,14 @@ assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
 assert_contains "checker exact R10 pin" "$(<"$CHECKER")" "$R10_BASE"
+assert_contains "checker disables Gradle build cache" "$(<"$CHECKER")" \
+  "--no-build-cache"
+assert_contains "checker reruns exact build tasks" "$(<"$CHECKER")" \
+  "--rerun-tasks"
+assert_contains "refresh disables Gradle build cache" "$(<"$REFRESH")" \
+  "--no-build-cache"
+assert_contains "refresh reruns exact build tasks" "$(<"$REFRESH")" \
+  "--rerun-tasks"
 assert_contains "refresh epoch-scoped nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-%s-NODE-%03d'
 assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
@@ -1349,6 +1357,41 @@ fi
 assert_contains "R12 bytecode bypass isolation" "$output" \
   "BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden"
 
+mkdir "$TMP/r12-fake-gradle-bin"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf '"'"'%%s\\n'"'"' "$@" >"${BEAN_TEST_GRADLE_ARGS:?}"\n'
+  printf 'exit 73\n'
+} >"$TMP/r12-fake-gradle-bin/gradle"
+chmod +x "$TMP/r12-fake-gradle-bin/gradle"
+if output=$(PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+  BEAN_TEST_GRADLE_ARGS="$TMP/r12-checker-gradle-args" \
+  BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  "$R12_PRODUCTION_REPOSITORY" 2>&1); then
+  fail "R12 checker survived its fake exact-build failure"
+fi
+for exact_build_flag in --no-build-cache --rerun-tasks --max-workers=1; do
+  grep -Fxq -- "$exact_build_flag" "$TMP/r12-checker-gradle-args" \
+    || fail "R12 checker exact build omitted $exact_build_flag"
+done
+if output=$(PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+  BEAN_TEST_GRADLE_ARGS="$TMP/r12-refresh-gradle-args" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$R12_PRODUCTION_BASE" \
+  --observations "$TMP/r12-fake-gradle-observations.tsv" \
+  --output "$TMP/r12-fake-gradle-table.tsv" 2>&1); then
+  fail "R12 refresh survived its fake exact-build failure"
+fi
+for exact_build_flag in --no-build-cache --rerun-tasks --max-workers=1; do
+  grep -Fxq -- "$exact_build_flag" "$TMP/r12-refresh-gradle-args" \
+    || fail "R12 refresh exact build omitted $exact_build_flag"
+done
+[[ ! -e "$TMP/r12-fake-gradle-table.tsv" \
+    && ! -e "$TMP/r12-fake-gradle-observations.tsv" ]] \
+  || fail "R12 fake exact-build failure left a partial pair"
+
 cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
   "$TMP/r12-dependency-direction-original.sh"
 {
@@ -1471,6 +1514,105 @@ wait_for_file() {
   done
   fail "$label did not reach its barrier"
 }
+
+mkdir "$TMP/r12-refresh-evidence-temp"
+TMPDIR="$TMP/r12-refresh-evidence-temp" \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations "$TMP/r12-refresh-evidence-observations.tsv" \
+  --output "$TMP/r12-refresh-evidence-table.tsv" \
+  --fixture-evidence-barrier \
+    "$TMP/r12-refresh-evidence-ready" "$TMP/r12-refresh-evidence-continue" \
+  >"$TMP/r12-refresh-evidence-substitution.log" 2>&1 &
+refresh_evidence_pid=$!
+wait_for_file "$TMP/r12-refresh-evidence-ready" "$refresh_evidence_pid" \
+  "R12 refresh evidence binding"
+refresh_evidence_root=$(find "$TMP/r12-refresh-evidence-temp" \
+  -mindepth 2 -maxdepth 2 -type d -name exact-base -print -quit)
+[[ -n "$refresh_evidence_root" ]] \
+  || fail "R12 refresh evidence binding exposed no exact root"
+mv "$refresh_evidence_root" "$refresh_evidence_root.displaced"
+mkdir "$refresh_evidence_root"
+printf 'attacker evidence\n' >"$refresh_evidence_root/attacker-marker"
+touch "$TMP/r12-refresh-evidence-continue"
+if wait "$refresh_evidence_pid"; then
+  fail "R12 refresh accepted exact evidence-root substitution"
+fi
+assert_contains "R12 refresh evidence-root substitution" \
+  "$(<"$TMP/r12-refresh-evidence-substitution.log")" \
+  "exact evidence root identity changed"
+[[ "$(cat "$refresh_evidence_root/attacker-marker")" == "attacker evidence" ]] \
+  || fail "R12 refresh evidence cleanup deleted replacement content"
+[[ ! -e "$TMP/r12-refresh-evidence-table.tsv" \
+    && ! -e "$TMP/r12-refresh-evidence-observations.tsv" ]] \
+  || fail "R12 refresh evidence substitution left a partial pair"
+
+mkdir "$TMP/r12-checker-evidence-temp"
+TMPDIR="$TMP/r12-checker-evidence-temp" \
+  BEAN_SUPPORTED_API_TABLE="$TMP/r12-fixture-table.tsv" \
+  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  --fixture-evidence-barrier \
+    "$TMP/r12-checker-evidence-ready" "$TMP/r12-checker-evidence-continue" \
+  "$TMP/r12-repository" \
+  >"$TMP/r12-checker-evidence-substitution.log" 2>&1 &
+checker_evidence_pid=$!
+wait_for_file "$TMP/r12-checker-evidence-ready" "$checker_evidence_pid" \
+  "R12 checker evidence binding"
+checker_evidence_root=$(find "$TMP/r12-checker-evidence-temp" \
+  -mindepth 2 -maxdepth 2 -type d -name exact-base -print -quit)
+[[ -n "$checker_evidence_root" ]] \
+  || fail "R12 checker evidence binding exposed no exact root"
+mv "$checker_evidence_root" "$checker_evidence_root.displaced"
+mkdir "$checker_evidence_root"
+printf 'attacker checker evidence\n' \
+  >"$checker_evidence_root/attacker-marker"
+touch "$TMP/r12-checker-evidence-continue"
+if wait "$checker_evidence_pid"; then
+  fail "R12 checker accepted exact evidence-root substitution"
+fi
+assert_contains "R12 checker evidence-root substitution" \
+  "$(<"$TMP/r12-checker-evidence-substitution.log")" \
+  "exact evidence root identity changed"
+[[ "$(cat "$checker_evidence_root/attacker-marker")" == \
+    "attacker checker evidence" ]] \
+  || fail "R12 checker evidence cleanup deleted replacement content"
+
+mkdir "$TMP/r12-object-injection-temp"
+TMPDIR="$TMP/r12-object-injection-temp" \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations "$TMP/r12-object-injection-observations.tsv" \
+  --output "$TMP/r12-object-injection-table.tsv" \
+  --fixture-evidence-barrier \
+    "$TMP/r12-object-injection-ready" "$TMP/r12-object-injection-continue" \
+  >"$TMP/r12-object-injection.log" 2>&1 &
+object_injection_pid=$!
+wait_for_file "$TMP/r12-object-injection-ready" "$object_injection_pid" \
+  "R12 evidence object injection"
+object_injection_root=$(find "$TMP/r12-object-injection-temp" \
+  -mindepth 2 -maxdepth 2 -type d -name exact-base -print -quit)
+[[ -n "$object_injection_root" ]] \
+  || fail "R12 object injection exposed no exact root"
+object_injection_tree=$(git -C "$object_injection_root" \
+  rev-parse "$r12_base^{tree}")
+{
+  printf 'tree %s\n' "$object_injection_tree"
+  printf 'author Attacker <attacker@invalid> 0 +0000\n'
+  printf 'committer Attacker <attacker@invalid> 0 +0000\n'
+  printf '\nobject injection\n'
+} | git -C "$object_injection_root" hash-object -t commit -w --stdin \
+  >"$TMP/r12-injected-object"
+touch "$TMP/r12-object-injection-continue"
+if wait "$object_injection_pid"; then
+  fail "R12 refresh accepted an injected commit object"
+fi
+assert_contains "R12 exact commit-object set" \
+  "$(<"$TMP/r12-object-injection.log")" \
+  "commit object set is not exactly BASE and R10"
+[[ ! -e "$TMP/r12-object-injection-table.tsv" \
+    && ! -e "$TMP/r12-object-injection-observations.tsv" ]] \
+  || fail "R12 object injection left a partial pair"
 
 cp "$TMP/r12-observations.tsv" "$TMP/r12-racing-observations.tsv"
 "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
