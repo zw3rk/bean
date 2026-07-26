@@ -8,10 +8,11 @@ date: 2026-07-27
 
 ## Landing state
 
-- Base: `cbc1b6fcd57af9c509ad4123747c5f3b0435a781`.
+- Integration parent: `02e6c91d7a2a9365c0c9b6bddf257fdd0fae0d69`.
 - Branch: `split/cut05b-owner-roots-cbc1b6fcd`.
-- Merge, rebase of `master`, materialization, publication, remote creation, and deployment: not
-  performed.
+- The reviewed package was backed up, rebased onto the integration parent, and reconciled with
+  CUT-05A and PKG-06B. Merge, materialization, publication, remote creation, and deployment were
+  not performed.
 - Checker: `scripts/check-owner-root-templates.sh`.
 - Fixture suite: `scripts/test/owner-root-templates-test.sh`.
 
@@ -68,10 +69,9 @@ cut SHA was invented. The compatibility aggregate targets named by the older Bit
 remain present only as a single fail-closed block; the new checker rejects any actionable
 publish/deploy/live target or command.
 
-## Placement reconciliation after rebase
+## Placement reconciliation
 
-This package deliberately does not edit the already-landed CUT-05A placement branch from its older
-base. After rebasing onto that work, placement must be extended as follows before integration:
+The rebase onto the landed CUT-05A and PKG-06B work extends placement as follows:
 
 - every one of the 14 `config/architecture/zw3rk-root-template/**` paths becomes an zw3rk
   `owner-root-template` placement at its relative root destination;
@@ -83,9 +83,17 @@ base. After rebasing onto that work, placement must be extended as follows befor
 - shared legal-file and module-layer placements retain their existing semantics; NOTICE must not
   be promoted while its wording authority is unresolved.
 
-Regenerated lode indexes and every newly classified shared path must pass the placement checker
-after the rebase. Exact expanded counts and hashes must be taken from that rebased tree, not guessed
-here.
+The reconciled ledger is exact:
+
+- base shared set: 164 paths,
+  SHA-256 `620bfa395db7d367efabe3309007244257d639ed95cb1027c78929691e476f39`;
+- expanded shared set: 167 paths,
+  SHA-256 `b22c9018d8cbce55130a79e207fe5398a2d647bf72ab91f73a9ab1ce2ec35ef7`;
+- placement catalog: 167 rows,
+  SHA-256 `b4fb0ce0125e6ab7beb1ce2956541167cc32bc75aad6b96ae69110febdf91fa6`.
+
+The only blocked placement rows remain owner-specific NOTICE wording and the durable coordinator
+archive path.
 
 ## Verification
 
@@ -109,6 +117,5 @@ interpolation.
 
 ## Next safe move
 
-Rebase this package onto the integrated placement/catalog packages, add the exact placement rows
-identified above, and re-run both owner-root and shared-placement fixture suites. Only a later
+Independently review the rebased reconciliation, then fast-forward it into `master`. Only a later
 package with accepted immutable coordinates may change downstream readiness.
