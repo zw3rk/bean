@@ -13,8 +13,9 @@ for ADR-0041. It does not grant cut authority and it cannot prune the zw3rk sour
 Instead, it makes the irreversible boundary explicit as three states:
 
 1. `prepare` verifies one clean exact `CUT_SHA`, stages Kalxas history first, Bitgongjakso history
-   second, and an zw3rk retained-tree rehearsal last, then atomically publishes one private
-   coordinator archive in state `PREPARED`. Final owner paths remain absent.
+   second, and an zw3rk retained-tree rehearsal last, then publishes one private coordinator
+   archive by a single namespace rename in state `PREPARED`. The runner does not claim fsync or
+   power-loss durability. Final owner paths remain absent.
 2. `publish-downstream` promotes Kalxas and Bitgongjakso from that archive, revalidates the promoted
    roots, and records `DOWNSTREAM_PUBLISHED`. Catchable failure rolls both paths back.
 3. `stage-zw3rk-prune` requires a separate exact downstream-acceptance record and publishes only the
@@ -22,9 +23,10 @@ Instead, it makes the irreversible boundary explicit as three states:
    `ZW3RK_PRUNE_REHEARSAL_STAGED`; a later reviewed feature commit must perform the actual zw3rk
    source removal.
 
-The runner never creates a remote, pushes, deploys, publishes the supplied artifact repository,
-moves credentials, selects owner NOTICE wording, selects final paths, or edits the source
-worktree.
+Every phase requires the same original explicit authority arguments and recanonicalizes and
+revalidates them. The archive is evidence for those inputs, never substitute authority. The runner
+never creates a remote, pushes, deploys, publishes the supplied artifact repository, moves
+credentials, selects owner NOTICE wording, selects final paths, or edits the source worktree.
 
 ## Explicit inputs
 
@@ -41,9 +43,12 @@ Preparation requires all authority-bearing values on the command line:
 - a supplied `bean-zw3rk-prune-rehearsal-authority-v1` record scoped exactly to
   `ZW3RK_PRUNE_REHEARSAL_ONLY`.
 
-No default path or legal wording exists. Paths containing control bytes or `=`, path containment,
-case-independent symlink aliases at the final leaf, existing outputs, inside-source outputs, and
-cross-filesystem promotions fail before staging.
+No default path or legal wording exists. Paths containing any C0 or DEL byte or `=`, path
+containment, symlink aliases at the final leaf, existing outputs, inside-source outputs, and
+cross-filesystem promotions fail before staging. NOTICE files, the artifact tuple, and the prune
+authority remain bound to their original caller inode and SHA-256 on every later phase. Preparation
+copies their bytes through opened file descriptors into private, owner-only regular files before
+validation or legal-root assembly; later phases verify both caller identity and captured bytes.
 
 ## Fail-closed gates
 
@@ -62,7 +67,11 @@ Normal mode uses only a private detached checkout of the committed cut and requi
 - exact copied `LICENSE` and license-header bytes plus exact supplied NOTICE bytes;
 - clean owner-root policy and `cut-cold-check` targets against the supplied immutable artifact URI
   and version; and
-- final Git tree ledgers and hashes after legal-root assembly.
+- final Git tree ledgers and hashes after legal-root assembly;
+- regular owner roots with no internal symlinks, remotes, dirty files, or untracked files; and
+- repeat HEAD, recomputed tree-ledger, evidence, policy, cold-consumer, artifact-tuple, and source
+  checks before and after each promotion. The zw3rk phase repeats these checks for the current
+  published Kalxas and Bitgongjakso roots before it may move the rehearsal.
 
 Fixture mode is mechanically useful but is not history evidence. It is available only to a
 committed source carrying the exact `bean-local-three-owner-split-fixture-v1` marker. Its evidence
@@ -74,27 +83,38 @@ real cut.
 Publishing directories under three different parents cannot be one filesystem transaction. The
 runner does not claim otherwise.
 
-- `prepare` is one atomic rename of a complete private archive.
-- every state record binds the exact plan SHA-256, and promotion rechecks the three staged Git
-  heads recorded by that plan;
+- `prepare` uses one same-filesystem namespace rename of a complete private archive. No directory,
+  plan, state, or rename is fsynced, so this is atomic visibility only, not a power-loss durability
+  claim.
+- every state record binds the exact plan SHA-256. Promotion rechecks the staged inode, Git HEAD,
+  clean worktree, absence of internal symlinks, and a freshly generated tree ledger against the
+  accepted evidence;
 - downstream promotion is journaled as `PUBLISHING`, restricted to one filesystem, and traps
-  `EXIT`, `INT`, `TERM`, and `HUP` to move promoted roots back into the archive.
-- a later invocation recognizes `PUBLISHING`, recovers recognizable moved roots, restores
-  `PREPARED`, and stops for inspection.
+  `EXIT`, `INT`, `TERM`, and `HUP` to attempt exact-object rollback, then exits with the original
+  failure or signal status.
+- rollback or recovery moves a target only when its inode, HEAD, clean tree, and recomputed
+  tree-ledger hash all match the prepared object and its archive stage is absent. An unexpected
+  replacement or partial target is preserved and reported. `PREPARED` is written only after both
+  exact stages are back and both final paths are absent; a failed move leaves `PUBLISHING`.
+- a later invocation recognizes `PUBLISHING`, revalidates every original explicit input, and
+  attempts the same exact-object recovery. Successful recovery stops for operator inspection.
 - abrupt `SIGKILL`, kernel failure, or power loss can interrupt between cross-directory renames.
-  The safe continuation is to rerun `publish-downstream`; never accept a target while the journal
-  says `PUBLISHING`.
-- zw3rk staging is a separate one-directory promotion after external downstream validation. Actual
-  zw3rk pruning remains a separate commit/review/fast-forward operation.
+  Because the journal is not fsynced, its on-disk state after such an event is only best-effort.
+  Rerun with the original explicit arguments and inspect; never accept a target while the journal
+  says `PUBLISHING`, and never move an unexpected path into the archive.
+- zw3rk staging uses its own `ZW3RK_REHEARSAL_STAGING` catchable-failure journal and exact-object
+  rollback after external downstream validation. Actual zw3rk pruning remains a separate
+  commit/review/fast-forward operation.
 
 ## TDD and verification
 
 Red commit `c739e7617` introduced the positive state-machine fixture and stale-SHA, collision,
 symlink, preparation-interruption, pre-existing partial-target, and mid-publish interruption
-negatives before the runner existed. Green commit `5e2756120` implements the runner. The final
-trust audit adds plan-tamper and mid-zw3rk-promotion rollback coverage, confines fixture outputs to
-their fixture sandbox, binds promoted Git heads, and rechecks the immutable artifact tuple after
-cold-consumer validation.
+negatives before the runner existed. Green commit `5e2756120` implemented the first runner.
+Adversarial red `8eb4b066d` added caller-file swaps, missing/replaced published roots, coherent
+archive redirection, C0/DEL paths, a real `TERM` barrier, and `SIGKILL` replacement recovery.
+Green `0284ea837` binds every phase to original explicit inputs, captures legal/authority bytes,
+recomputes accepted roots, and restricts rollback/recovery to exact objects.
 
 Verified:
 
