@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -109,6 +110,7 @@ public final class ImmutableDb implements AutoCloseable {
   private static final int INDEX_VERSION = 1;
   private static final int MAX_HASH_LEN = 128;
   private static final int MAX_BLOCK_LEN = 100_000_000;
+  private static final int MAX_SEGMENT_ID = 99_999_999;
 
   private final Path dir;
   private final SealPolicy sealPolicy;
@@ -217,6 +219,9 @@ public final class ImmutableDb implements AutoCloseable {
     if (current != null && blockNo != current.blockNo() + 1) {
       throw new StorageException(
           "out-of-order append: expected block " + (current.blockNo() + 1) + " but got " + blockNo);
+    }
+    if (byHash.containsKey(new HashKey(hash))) {
+      throw new StorageException("duplicate immutable block hash at block " + blockNo);
     }
     // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
     // segment stays open for reads; only the tail moves.
@@ -459,13 +464,20 @@ public final class ImmutableDb implements AutoCloseable {
             loc.headerLen(),
             loc.bodyOffset(),
             loc.bodyLen());
+    HashKey hashKey = new HashKey(entry.hash());
+    if (byHash.containsKey(hashKey)) {
+      throw new IllegalArgumentException(
+          "duplicate immutable block hash at block " + entry.blockNo());
+    }
+    if (byNumber.containsKey(entry.blockNo())) {
+      throw new IllegalArgumentException("duplicate immutable block number " + entry.blockNo());
+    }
     if (tip == null) {
       firstNumber = entry.blockNo();
     }
-    if (byHash.put(new HashKey(entry.hash()), entry) == null) {
-      blockCount++;
-    }
+    byHash.put(hashKey, entry);
     byNumber.put(entry.blockNo(), entry);
+    blockCount++;
     tip = entry;
   }
 
@@ -542,10 +554,12 @@ public final class ImmutableDb implements AutoCloseable {
       }
       return;
     }
+    long attemptedRecords = 0;
     for (int id : ids) {
       Segment seg = openSegment(id);
-      long remaining = maxBlocks - blockCount;
+      long remaining = maxBlocks - attemptedRecords;
       for (Segment.Located loc : seg.scan(remaining)) {
+        attemptedRecords++;
         indexLocated(id, loc);
       }
     }
@@ -559,7 +573,11 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   private static String segName(int id) {
-    return SEG_PREFIX + String.format("%08d", id) + SEG_SUFFIX;
+    if (id < 0 || id > MAX_SEGMENT_ID) {
+      throw new IllegalArgumentException(
+          "immutable segment id must be in [0," + MAX_SEGMENT_ID + "]");
+    }
+    return SEG_PREFIX + String.format(Locale.ROOT, "%08d", id) + SEG_SUFFIX;
   }
 
   private static List<Integer> listSegmentIds(Path dir, boolean noFollow, long maximumSegments)
@@ -569,6 +587,7 @@ public final class ImmutableDb implements AutoCloseable {
       return List.of();
     }
     List<Integer> ids = new ArrayList<>();
+    Set<Integer> uniqueIds = new HashSet<>();
     try (DirectoryStream<Path> stream =
         Files.newDirectoryStream(dir, SEG_PREFIX + "*" + SEG_SUFFIX)) {
       for (Path p : stream) {
@@ -577,15 +596,27 @@ public final class ImmutableDb implements AutoCloseable {
               "immutable segment is not a regular non-symbolic-link file: " + p.getFileName());
         }
         String name = p.getFileName().toString();
+        String digits = name.substring(SEG_PREFIX.length(), name.length() - SEG_SUFFIX.length());
+        if (digits.length() != 8 || !digits.chars().allMatch(Character::isDigit)) {
+          throw new IllegalArgumentException(
+              "noncanonical immutable segment filename: " + p.getFileName());
+        }
         try {
+          int id = Integer.parseInt(digits);
+          if (!name.equals(segName(id))) {
+            throw new IllegalArgumentException(
+                "noncanonical immutable segment filename: " + p.getFileName());
+          }
+          if (!uniqueIds.add(id)) {
+            throw new IllegalArgumentException("duplicate immutable segment id " + id);
+          }
           if (ids.size() >= maximumSegments) {
             throw new IllegalArgumentException("immutable store exceeds its bounded segment count");
           }
-          ids.add(
-              Integer.parseInt(
-                  name.substring(SEG_PREFIX.length(), name.length() - SEG_SUFFIX.length())));
+          ids.add(id);
         } catch (NumberFormatException ignored) {
-          // not a segment file we recognise — skip
+          throw new IllegalArgumentException(
+              "noncanonical immutable segment filename: " + p.getFileName());
         }
       }
     }
@@ -594,8 +625,8 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   private static long maximumSegmentCount(long maxBlocks) {
-    return Math.min(
-        Integer.MAX_VALUE, maxBlocks == Long.MAX_VALUE ? Long.MAX_VALUE : maxBlocks + 1);
+    long boundedByBlocks = maxBlocks == Long.MAX_VALUE ? Long.MAX_VALUE : maxBlocks + 1;
+    return Math.min((long) MAX_SEGMENT_ID + 1, boundedByBlocks);
   }
 
   /**
@@ -656,6 +687,7 @@ public final class ImmutableDb implements AutoCloseable {
                 in.readLong());
         metas.add(m);
         if (m.id() < 0
+            || m.id() > MAX_SEGMENT_ID
             || !declaredSegmentIds.add(m.id())
             || m.byteLen() < 0
             || m.count() < 0
@@ -754,9 +786,12 @@ public final class ImmutableDb implements AutoCloseable {
         Entry e =
             new Entry(
                 blockNo, slotNo, hash, segmentId, headerOffset, headerLen, bodyOffset, bodyLen);
-        if (byHash.put(new HashKey(hash), e) != null || byNumber.put(blockNo, e) != null) {
+        HashKey hashKey = new HashKey(hash);
+        if (byHash.containsKey(hashKey) || byNumber.containsKey(blockNo)) {
           throw new IOException("duplicate immutable index entry");
         }
+        byHash.put(hashKey, e);
+        byNumber.put(blockNo, e);
         if (blockNo == tipBlockNo) {
           tipEntry = e;
         }

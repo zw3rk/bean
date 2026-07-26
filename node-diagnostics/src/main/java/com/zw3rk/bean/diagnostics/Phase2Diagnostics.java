@@ -229,6 +229,10 @@ public final class Phase2Diagnostics {
     public TransactionArtifact {
       transactionId = requireTransactionId(transactionId);
       bytes = nonEmptyCopy(bytes, "bytes");
+      if (!transactionId.equals(transactionIdOfArtifact(bytes))) {
+        throw new IllegalArgumentException(
+            "transactionId does not match the artifact's exact transaction body");
+      }
     }
 
     @Override
@@ -267,6 +271,18 @@ public final class Phase2Diagnostics {
       targetTransaction = targetTransaction.clone();
       producers = boundedCopy(producers, "producers");
       scripts = boundedCopy(scripts, "scripts");
+      Set<String> producerIds = new LinkedHashSet<>();
+      for (TransactionArtifact producer : producers) {
+        if (!producerIds.add(producer.transactionId())) {
+          throw new IllegalArgumentException("producer transaction ids must be unique");
+        }
+      }
+      Set<String> scriptNames = new LinkedHashSet<>();
+      for (NamedArtifact script : scripts) {
+        if (!scriptNames.add(script.name())) {
+          throw new IllegalArgumentException("named artifact filenames must be unique");
+        }
+      }
       Objects.requireNonNull(analysis, "analysis");
     }
 
@@ -336,13 +352,38 @@ public final class Phase2Diagnostics {
       if (transactionsScanned < 0) {
         throw new IllegalArgumentException("transactionsScanned must be non-negative");
       }
-      captured = boundedCopy(captured, "captured");
+      Objects.requireNonNull(captured, "captured");
       Objects.requireNonNull(missingTransactionIds, "missingTransactionIds");
-      if (missingTransactionIds.size() > MAX_CAPTURE_IDS) {
-        throw new IllegalArgumentException("too many missing transaction ids");
+      if (captured.size() > MAX_CAPTURE_IDS
+          || missingTransactionIds.size() > MAX_CAPTURE_IDS - captured.size()) {
+        throw new IllegalArgumentException(
+            "captured and missing transaction ids exceed " + MAX_CAPTURE_IDS + " entries");
       }
-      missingTransactionIds =
-          missingTransactionIds.stream().map(Phase2Diagnostics::requireTransactionId).toList();
+      captured = boundedCopy(captured, "captured");
+      if (transactionsScanned < captured.size()) {
+        throw new IllegalArgumentException(
+            "transactionsScanned must cover every captured transaction");
+      }
+      Set<String> capturedIds = new LinkedHashSet<>();
+      for (TransactionArtifact artifact : captured) {
+        if (!capturedIds.add(artifact.transactionId())) {
+          throw new IllegalArgumentException("captured transaction ids must be unique");
+        }
+      }
+      Set<String> missingIds = new LinkedHashSet<>();
+      List<String> validatedMissing = new ArrayList<>(missingTransactionIds.size());
+      for (String missing : missingTransactionIds) {
+        String id = requireTransactionId(missing);
+        if (!missingIds.add(id)) {
+          throw new IllegalArgumentException("missing transaction ids must be unique");
+        }
+        if (capturedIds.contains(id)) {
+          throw new IllegalArgumentException(
+              "captured and missing transaction ids must be disjoint");
+        }
+        validatedMissing.add(id);
+      }
+      missingTransactionIds = List.copyOf(validatedMissing);
     }
   }
 
@@ -373,10 +414,16 @@ public final class Phase2Diagnostics {
         throw new IllegalArgumentException(
             "missingProducerTransactionIds exceeds " + MAX_ARTIFACTS + " entries");
       }
-      missingProducerTransactionIds =
-          missingProducerTransactionIds.stream()
-              .map(Phase2Diagnostics::requireTransactionId)
-              .toList();
+      Set<String> missingIds = new LinkedHashSet<>();
+      List<String> validatedMissing = new ArrayList<>(missingProducerTransactionIds.size());
+      for (String missing : missingProducerTransactionIds) {
+        String id = requireTransactionId(missing);
+        if (!missingIds.add(id)) {
+          throw new IllegalArgumentException("missing producer transaction ids must be unique");
+        }
+        validatedMissing.add(id);
+      }
+      missingProducerTransactionIds = List.copyOf(validatedMissing);
       Objects.requireNonNull(analysis, "analysis");
       Objects.requireNonNull(artifacts, "artifacts");
       if (!analysis.equals(artifacts.analysis())) {
@@ -393,6 +440,17 @@ public final class Phase2Diagnostics {
       }
       if (artifacts.targetTransaction().length != 0 && !found) {
         throw new IllegalArgumentException("target artifacts require a found target");
+      }
+      if (artifacts.targetTransaction().length != 0
+          && !targetTransactionId.equals(transactionIdOfArtifact(artifacts.targetTransaction()))) {
+        throw new IllegalArgumentException(
+            "targetTransactionId does not match the retained target transaction");
+      }
+      for (TransactionArtifact producer : artifacts.producers()) {
+        if (missingIds.contains(producer.transactionId())) {
+          throw new IllegalArgumentException(
+              "retained and missing producer transaction ids must be disjoint");
+        }
       }
       if (artifacts.targetTransaction().length != 0
           && producerTransactionsFound != artifacts.producers().size()) {
@@ -1179,6 +1237,36 @@ public final class Phase2Diagnostics {
           "transactionId must be exactly 64 lowercase hexadecimal characters");
     }
     return transactionId;
+  }
+
+  /**
+   * Compute the ledger transaction id from the exact encoded transaction-body item without
+   * semantically decoding that body. This is intentionally era-neutral: pre-Conway bodies may
+   * contain fields that Conway's strict decoder rejects, while every Shelley-family era defines the
+   * id as Blake2b-256 of the original body bytes.
+   */
+  private static String transactionIdOfArtifact(byte[] transaction) {
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(transaction));
+      long elements = reader.readArrayHeader();
+      if (elements != 3 && elements != 4) {
+        throw new IllegalArgumentException(
+            "transaction artifact must be a 3- or 4-element standalone transaction");
+      }
+      byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      for (long index = 1; index < elements; index++) {
+        reader.skipValue();
+      }
+      if (reader.hasRemaining()) {
+        throw new IllegalArgumentException("transaction artifact has trailing bytes");
+      }
+      return HexFormat.of().formatHex(Blake2b.hash256(body));
+    } catch (RuntimeException malformed) {
+      if (malformed instanceof IllegalArgumentException illegalArgument) {
+        throw illegalArgument;
+      }
+      throw new IllegalArgumentException("malformed standalone transaction artifact", malformed);
+    }
   }
 
   private static <T> List<T> boundedCopy(List<T> values, String name) {

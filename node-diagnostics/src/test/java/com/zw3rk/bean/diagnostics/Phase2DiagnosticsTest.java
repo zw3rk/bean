@@ -388,11 +388,7 @@ final class Phase2DiagnosticsTest {
   @Test
   void transactionArtifactsBindIdsToTheExactEraNeutralBodyBytes() {
     byte[] preConwayBody =
-        new CborWriter()
-            .writeMapHeader(1)
-            .writeUInt(6)
-            .writeMapHeader(0)
-            .toByteArray();
+        new CborWriter().writeMapHeader(1).writeUInt(6).writeMapHeader(0).toByteArray();
     byte[] assembled = transaction(preConwayBody);
     byte[] expectedId = Blake2b.hash256(preConwayBody);
     String expectedHex = HexFormat.of().formatHex(expectedId);
@@ -401,7 +397,8 @@ final class Phase2DiagnosticsTest {
 
     assertDoesNotThrow(
         () -> new Phase2Diagnostics.TransactionArtifact(expectedHex, assembled),
-        "key 6 is valid before Conway, so artifact identity must not use the strict Conway decoder");
+        "key 6 is valid before Conway, so artifact identity must not use the strict Conway"
+            + " decoder");
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -437,8 +434,7 @@ final class Phase2DiagnosticsTest {
     byte[] producerBody = transactionBody(fill(32, 8));
     var producer =
         new Phase2Diagnostics.TransactionArtifact(
-            HexFormat.of().formatHex(Blake2b.hash256(producerBody)),
-            transaction(producerBody));
+            HexFormat.of().formatHex(Blake2b.hash256(producerBody)), transaction(producerBody));
     var artifacts =
         new Phase2Diagnostics.RcaArtifacts(
             targetTransaction, List.of(producer), List.of(), "analysis");
@@ -520,8 +516,7 @@ final class Phase2DiagnosticsTest {
     byte[] wrongId = targetId.clone();
     wrongId[0] ^= 1;
     var artifacts =
-        new Phase2Diagnostics.RcaArtifacts(
-            targetTransaction, List.of(), List.of(), "analysis");
+        new Phase2Diagnostics.RcaArtifacts(targetTransaction, List.of(), List.of(), "analysis");
 
     assertThrows(
         IllegalArgumentException.class,
@@ -541,17 +536,7 @@ final class Phase2DiagnosticsTest {
     assertDoesNotThrow(
         () ->
             new Phase2Diagnostics.RcaReport(
-                true,
-                false,
-                0,
-                0,
-                9,
-                targetHex,
-                1,
-                0,
-                List.of(),
-                "analysis",
-                artifacts));
+                true, false, 0, 0, 9, targetHex, 1, 0, List.of(), "analysis", artifacts));
     assertDoesNotThrow(
         () ->
             new Phase2Diagnostics.RcaReport(
@@ -565,10 +550,8 @@ final class Phase2DiagnosticsTest {
     byte[] secondBody = transactionBody(fill(32, 2));
     String firstId = HexFormat.of().formatHex(Blake2b.hash256(firstBody));
     String secondId = HexFormat.of().formatHex(Blake2b.hash256(secondBody));
-    var first =
-        new Phase2Diagnostics.TransactionArtifact(firstId, transaction(firstBody));
-    var second =
-        new Phase2Diagnostics.TransactionArtifact(secondId, transaction(secondBody));
+    var first = new Phase2Diagnostics.TransactionArtifact(firstId, transaction(firstBody));
+    var second = new Phase2Diagnostics.TransactionArtifact(secondId, transaction(secondBody));
 
     assertThrows(
         IllegalArgumentException.class,
@@ -589,22 +572,12 @@ final class Phase2DiagnosticsTest {
                 1, List.of(first), java.util.Collections.nCopies(1_000_000, secondId)));
 
     var retainedProducerArtifacts =
-        new Phase2Diagnostics.RcaArtifacts(
-            new byte[0], List.of(first), List.of(), "analysis");
+        new Phase2Diagnostics.RcaArtifacts(new byte[0], List.of(first), List.of(), "analysis");
     assertThrows(
         IllegalArgumentException.class,
         () ->
             new Phase2Diagnostics.RcaReport(
-                true,
-                false,
-                0,
-                0,
-                9,
-                secondId,
-                1,
-                0,
-                List.of(secondId, secondId),
-                "analysis"));
+                true, false, 0, 0, 9, secondId, 1, 0, List.of(secondId, secondId), "analysis"));
     assertThrows(
         IllegalArgumentException.class,
         () ->
