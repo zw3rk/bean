@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -103,6 +105,42 @@ final class CheckpointDiagnosticsTest {
         CheckpointDiagnostics.compare(new byte[] {1, 2}, new byte[] {1, 2, 3});
     assertFalse(prefix.identical());
     assertEquals(2, prefix.firstDifference());
+  }
+
+  @Test
+  void realDbSoakRejectsUnboundedRequestsAndFailsClosedForMissingInputs(@TempDir Path dir) {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.RealDbSoakRequest(
+                dir.resolve("immutable"),
+                dir.resolve("snapshot"),
+                "preprod",
+                dir.resolve("work"),
+                0,
+                1,
+                1,
+                1,
+                false));
+
+    var request =
+        new CheckpointDiagnostics.RealDbSoakRequest(
+            dir.resolve("immutable"),
+            dir.resolve("snapshot"),
+            "preprod",
+            dir.resolve("work"),
+            2160,
+            1,
+            2,
+            3,
+            false);
+    var output = new ByteArrayOutputStream();
+    var result =
+        CheckpointDiagnostics.runRealDbSoak(request, new PrintStream(output));
+
+    assertFalse(result.clean());
+    assertTrue(result.detail().contains("missing"));
+    assertEquals(0, result.blocksFolded());
   }
 
   private static byte[] bytes(int size, int start) {

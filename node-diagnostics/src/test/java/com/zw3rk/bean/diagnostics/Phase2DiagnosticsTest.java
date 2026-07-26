@@ -29,7 +29,9 @@ import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class Phase2DiagnosticsTest {
 
@@ -129,5 +131,41 @@ final class Phase2DiagnosticsTest {
 
     assertEquals(expected, Phase2Diagnostics.contextHashPrefix(context));
     assertEquals(16, Phase2Diagnostics.contextHashPrefix(context).length());
+  }
+
+  @Test
+  void immutableRcaIsBoundedAndFailsClosedWhenTheTargetIsAbsent(@TempDir Path dir)
+      throws Exception {
+    var request =
+        new Phase2Diagnostics.RcaRequest(
+            dir, new byte[32], 0, 4, 1024 * 1024, 100, "preprod");
+    var report =
+        Phase2Diagnostics.analyzeImmutable(
+            request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+
+    assertFalse(report.found());
+    assertFalse(report.complete());
+    assertEquals(0, report.transactionsScanned());
+    assertTrue(report.analysis().contains("not found"));
+  }
+
+  @Test
+  void immutableRcaRequestOwnsItsTargetAndRejectsUnsafeBounds(@TempDir Path dir) {
+    byte[] target = new byte[32];
+    target[0] = 7;
+    var request =
+        new Phase2Diagnostics.RcaRequest(dir, target, 0, 4, 1024, 100, "preprod");
+    target[0] = 0;
+    assertEquals(7, request.targetTransactionId()[0]);
+    byte[] exposed = request.targetTransactionId();
+    exposed[0] = 0;
+    assertEquals(7, request.targetTransactionId()[0]);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.RcaRequest(dir, new byte[31], 0, 4, 1024, 100, "preprod"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.RcaRequest(dir, new byte[32], 5, 4, 1024, 100, "preprod"));
   }
 }

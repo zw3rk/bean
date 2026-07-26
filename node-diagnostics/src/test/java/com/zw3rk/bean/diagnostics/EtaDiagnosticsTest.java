@@ -20,9 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -74,6 +76,43 @@ final class EtaDiagnosticsTest {
             BigInteger.TEN,
             BigInteger.valueOf(2),
             BigInteger.valueOf(40)));
+  }
+
+  @Test
+  void refoldOwnsContinuationBytesAndHandlesAnEmptyImmutableStore(@TempDir Path dir)
+      throws Exception {
+    byte[] previous = fill(32, 7);
+    byte[] vrf = fill(64, 8);
+    byte[] hash = fill(32, 9);
+    var header = new EtaDiagnostics.HeaderContribution(7, 42, previous, vrf, hash);
+    previous[0] = 0;
+    vrf[0] = 0;
+    hash[0] = 0;
+
+    var request =
+        new EtaDiagnostics.RefoldRequest(
+            dir, fill(32, 1), 100, 10, 0.05, 10, List.of(header));
+    var result = EtaDiagnostics.refold(request);
+
+    assertEquals(0, result.storedBlocksFolded());
+    assertEquals(1, result.continuationHeadersFolded());
+    assertEquals(42, result.tipSlot());
+    assertArrayEquals(fill(32, 9), result.tipHash());
+    assertNotEquals(0, header.previousHash()[0]);
+  }
+
+  @Test
+  void refoldRejectsMalformedOrUnboundedInput(@TempDir Path dir) {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new EtaDiagnostics.HeaderContribution(
+                7, 0, new byte[31], new byte[64], new byte[32]));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new EtaDiagnostics.RefoldRequest(
+                dir, new byte[32], 0, 10, 0.05, 10, List.of()));
   }
 
   private static byte[] fill(int size, int value) {
