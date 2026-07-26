@@ -2,6 +2,8 @@
 # Generate or check one deterministic CUT-04 node archive plus provenance, SBOM, and checksums.
 set -euo pipefail
 
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
 MODE=
 SOURCE_SHA=
 OS=
@@ -130,6 +132,7 @@ if find "$BUNDLE" -print \
   | grep -Ei '(^|/)(latest|[^/]*SNAPSHOT[^/]*|[^/]*[+][^/]*)($|/)' >/dev/null; then
   fail "mutable distribution path is forbidden"
 fi
+"$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
 
 perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
 use strict;
