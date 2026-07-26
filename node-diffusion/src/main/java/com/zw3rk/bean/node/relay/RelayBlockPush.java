@@ -39,10 +39,10 @@ import java.lang.foreign.ValueLayout;
  * <p>{@code header} is the era-wrapped {@code ns8Header} (the ChainSync {@code RollForward} bytes)
  * and {@code block} is the {@code cardanoBlock} union arm (the tag-24-<em>unwrapped</em> BlockFetch
  * body) — <b>exactly the two byte strings the ChainDB stored</b> and the {@link
- * PendingHeaderBuffer} publishes at forge-time (#169). The relay re-derives {@code (blockNo, slot,
- * hash, prevHash)} by decoding the header itself (as the pull path does via {@code
- * BlockHeader.decode}), so a pushed block is byte-identical to the pulled one by construction and
- * no sender-supplied metadata is trusted.
+ * com.zw3rk.bean.network.protocols.PendingHeaderBuffer} publishes at forge-time (#169). The
+ * relay re-derives {@code (blockNo, slot, hash, prevHash)} by decoding the header itself (as the
+ * pull path does via {@code BlockHeader.decode}), so a pushed block is byte-identical to the pulled
+ * one by construction and no sender-supplied metadata is trusted.
  *
  * <p>{@code accepted} is the relay's {@code addBlock} verdict: {@code true} when the pushed block
  * linked the served tip (ingested + fannable), {@code false} when it did not (the relay was behind

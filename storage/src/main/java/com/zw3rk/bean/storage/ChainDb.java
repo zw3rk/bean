@@ -391,8 +391,8 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Monotone version of the tip; changes on every forward append (see {@link #addBlock}). Read it
-   * <em>before</em> a {@link #nextHeader} check, then pass it to {@link #awaitTipChange} so a block
-   * that lands in between is not missed.
+   * <em>before</em> the chain reader's next-header check, then pass it to {@link #awaitTipChange}
+   * so a block that lands in between is not missed.
    */
   public long tipVersion() {
     return tipVersion; // volatile read — no monitor needed (PERF-15)
@@ -412,9 +412,9 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Block until {@link #tipVersion()} differs from {@code lastSeenVersion} (the chain grew), the db
    * is closed, or {@code timeout} elapses — event-driven, no polling. Makes no guarantee about
-   * which of those woke it; the caller re-checks {@link #nextHeader}. This is the low-latency
-   * replacement for a poll loop: the {@code notifyAll} in {@link #addBlock} releases waiters the
-   * instant a block is adopted/forged.
+   * which of those woke it; the caller re-checks the chain reader's next header. This is the
+   * low-latency replacement for a poll loop: the {@code notifyAll} in {@link #addBlock} releases
+   * waiters the instant a block is adopted/forged.
    */
   public void awaitTipChange(long lastSeenVersion, java.time.Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();

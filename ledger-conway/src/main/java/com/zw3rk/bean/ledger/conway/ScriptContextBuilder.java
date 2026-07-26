@@ -45,8 +45,7 @@ import java.util.Map;
  * the node returns {@code Left CertificateNotSupported} (see {@link #dcertV1V2}). Still emitted
  * with the correct <em>shape</em> but partial until their B-stage extensions land (tracked in
  * {@code lode/plan/phase-2-enforcement.md}): the VOTE/PROPOSE redeemer-map entries. The live
- * differential ({@link com.zw3rk.bean.node.BlockValidator#phase2Divergences}) measures the
- * resulting gap; enforcement stays off until it is zero.
+ * block-validation differential measures the resulting gap; enforcement stays off until it is zero.
  */
 public final class ScriptContextBuilder {
 

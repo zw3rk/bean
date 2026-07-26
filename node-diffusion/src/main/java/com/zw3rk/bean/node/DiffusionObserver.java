@@ -20,7 +20,7 @@ package com.zw3rk.bean.node;
  * A serve-path hook for measuring how fast a block we forged propagates: the relay readers ({@code
  * LoggingChainReader}, wrapping the ChainReader on both serve paths) notify it when they serve a
  * header (an <em>announce</em> over ChainSync) or a whole block (a <em>pull</em> over BlockFetch).
- * The {@link DiffusionTracker} implementation correlates these against the blocks the producer
+ * The node's diffusion-tracker implementation correlates these against the blocks the producer
  * registers and records forge-relative timings; for any other block the calls are a cheap miss.
  *
  * <p>Called concurrently from many peer-serving virtual threads, so implementations must be

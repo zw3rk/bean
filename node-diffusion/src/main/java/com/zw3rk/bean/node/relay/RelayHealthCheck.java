@@ -41,8 +41,8 @@ import java.util.Optional;
  * <b>handshake</b> (proving the endpoint is reachable and speaks our protocol on our network
  * magic), then runs one ChainSync <b>findIntersect</b> on our current tip. A relay that returns
  * {@code IntersectFound} at our tip <em>carries our chain</em> — and when the node probes its own
- * registered address, that round-trips out over the public relay and back to our {@link
- * RelayServer}, so a found intersect is an end-to-end proof that the public inbound path reaches
+ * registered address, that round-trips out over the public relay and back to the network-protocols
+ * relay server, so a found intersect is an end-to-end proof that the public inbound path reaches
  * this very node. The reply's tip also tells us how far the relay itself is synced.
  *
  * <p>Pure-ish and side-effect-free per call (one short-lived connection, always closed); never
@@ -109,8 +109,8 @@ public final class RelayHealthCheck {
 
   /**
    * Probe one of {@code pool}'s registered {@code relay} endpoints against {@code ourTip}. Never
-   * throws; {@code timeout} bounds the whole exchange. {@link Relay.Srv} (SRV) endpoints are not
-   * dialed directly (they need an SRV lookup) and report unreachable with a note.
+   * throws; {@code timeout} bounds the whole exchange. {@link Srv} endpoints are not dialed
+   * directly (they need an SRV lookup) and report unreachable with a note.
    */
   public static Result probe(
       String pool,

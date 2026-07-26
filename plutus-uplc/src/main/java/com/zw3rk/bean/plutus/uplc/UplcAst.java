@@ -23,9 +23,9 @@ import java.util.List;
  * idiomatic Java 25: sealed interfaces for sum types, records for product types, exhaustive
  * pattern-matching switch.
  *
- * <p>The AST mirrors PluC's {@code uplc_ast.h} but structured the Java way: closures are {@link
- * Closure} (term + environment), not separate node types. Builtin functions carry their arity and
- * cost-function index directly.
+ * <p>The AST mirrors PluC's {@code uplc_ast.h} but structured the Java way: evaluator closures are
+ * represented as a term plus its environment, not separate AST node types. Builtin functions carry
+ * their arity and cost-function index directly.
  *
  * <p>Terms are immutable. Substitution produces new terms rather than mutating in place. The de
  * Bruijn index {@code 0} means the closest binder.
@@ -100,7 +100,7 @@ public final class UplcAst {
 
   /**
    * A variable name. Either textual (for pretty-printing) or de Bruijn. Textual names carry the
-   * string; de Bruijn indices are stored in the {@link Variable} term itself (the index is the
+   * string; de Bruijn indices are stored in the {@link Term.Variable} term itself (the index is the
    * Name, not a field).
    */
   public record Name(String text, int deBruijnIndex) {

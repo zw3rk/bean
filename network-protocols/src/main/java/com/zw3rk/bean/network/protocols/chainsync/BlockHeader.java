@@ -142,10 +142,10 @@ public record BlockHeader(
 
   /**
    * Fail loudly if this header is not one bean fully parses (Conway <em>or</em> Dijkstra). Both
-   * share the 10-field Praos {@code header_body}, so the block/slot/prev/issuer/vrf/opcert fields a
-   * follower or fork-choice reads ({@link com.zw3rk.bean.consensus.SelectView}) are populated
-   * for both; only a pre-Conway / unknown era leaves them sentinel. Use this — not {@link
-   * #requireConway} — wherever those Praos fields are consumed on the Leios (Dijkstra) tip.
+   * share the 10-field Praos {@code header_body}, so the block/slot/prev/issuer/vrf/opcert fields
+   * consumed by followers and fork choice are populated for both; only a pre-Conway / unknown era
+   * leaves them sentinel. Use this — not {@link #requireConway} — wherever those Praos fields are
+   * consumed on the Leios (Dijkstra) tip.
    */
   public void requireParsed() {
     if (!isParsed()) {

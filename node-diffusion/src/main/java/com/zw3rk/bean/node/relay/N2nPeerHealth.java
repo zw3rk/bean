@@ -33,11 +33,11 @@ import java.util.stream.Collectors;
 
 /**
  * Unified relay-fleet health probe — package C of the relay-metrics plan ({@code
- * lode/plan/relay-metrics-tracking.md} §C). It replaces the ad-hoc {@link RelayProbeMain} "one
- * {@code fly ssh} at a time" workflow with a first-class, reusable probe: for a set of relay
- * endpoints (per network, per machine) it reports reachability, negotiated version, the served tip,
- * the lag against the fleet-leading tip, and — when supplied — the real external-peer count, then
- * renders a one-screen fleet table.
+ * lode/plan/relay-metrics-tracking.md} §C). It replaces the relay app's ad-hoc "one {@code fly ssh}
+ * at a time" probe workflow with a first-class, reusable probe: for a set of relay endpoints (per
+ * network, per machine) it reports reachability, negotiated version, the served tip, the lag
+ * against the fleet-leading tip, and — when supplied — the real external-peer count, then renders a
+ * one-screen fleet table.
  *
  * <p>Anycast is misleading (a single dedicated IP routes to the nearest machine), so the fleet is
  * probed the correct way: each machine's own {@code localhost} ports are probed <em>on that
@@ -60,8 +60,8 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <p>The transport is {@link RelayHealthCheck#probe} verbatim (the same handshake + one ChainSync
- * {@code findIntersect} a real peer / {@link RelayProbeMain} does) — this class only adds the
- * per-network fan-out, the TSV wire, the fleet-lag computation, fork detection, and the table
+ * {@code findIntersect} that a real peer or the relay-app probe performs) — this class only adds
+ * the per-network fan-out, the TSV wire, the fleet-lag computation, fork detection, and the table
  * rendering. It never throws on a bad endpoint: every failure becomes an {@code UNREACHABLE} row.
  */
 public class N2nPeerHealth {

@@ -1833,9 +1833,8 @@ public final class Mempool {
   }
 
   /**
-   * The accepted transactions as block-forge inputs (those carrying raw bytes), in arrival order —
-   * feed straight to {@link BlockForge#body}. Validation-only transactions (no raw bytes) are
-   * skipped.
+   * The accepted transactions as block-forge inputs (those carrying raw bytes), in arrival order.
+   * Validation-only transactions (no raw bytes) are skipped.
    */
   public synchronized List<RawTx> bodyTxs() {
     List<RawTx> out = new ArrayList<>();

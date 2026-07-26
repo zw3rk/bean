@@ -54,7 +54,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * the server thread until an item is available or the store is marked complete — and {@link
  * #markComplete()} wakes every waiter so the notify/votes streams end cleanly with {@code Done}
  * once drained. The non-blocking {@link #poll}/{@link #pollVotes}/{@link #finished} remain for
- * callers that snapshot the queues directly (tests, and {@link LeiosProducerNotifier}). This is the
+ * callers that snapshot the queues directly (tests and the node's producer notifier). This is the
  * only mutable surface; it is fully confined behind the lock.
  */
 public final class LeiosProducerStore

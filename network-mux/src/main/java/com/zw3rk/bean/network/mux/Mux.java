@@ -203,7 +203,7 @@ public final class Mux implements AutoCloseable {
    * Egress write deadline (ms) applied to every framed message (MUX-W1). A blocking TCP {@code
    * write} has <em>no</em> OS-level send timeout ({@code SO_TIMEOUT} governs reads only), so a peer
    * that stops draining its socket — opening a zero TCP receive window — would otherwise pin the
-   * writing thread, and {@link #egressLock} with it, indefinitely, starving every other
+   * writing thread, and the priority-aware egress slot with it, indefinitely, starving every other
    * mini-protocol's egress on the connection (and, ×N connections, parking that many serving
    * threads). A per-write watchdog closes the bearer if a message does not finish writing within
    * this deadline, unblocking the stuck write (which then throws) and tearing the connection down.
@@ -678,13 +678,13 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * Write the fully-framed message to the bearer under a deadline (MUX-W1). Called only under
-   * {@link #egressLock}. A per-write watchdog (a cheap virtual thread) closes the bearer if the
-   * write does not complete within {@link #writeTimeoutMillis}, unblocking a write stuck on a
-   * non-draining peer (it then throws) and tearing the connection down. The watchdog is cancelled
-   * the instant the write settles; the {@link AtomicBoolean} makes that cancel race-free —
-   * whichever of the writer and the watchdog flips it first wins, so a write that finishes at the
-   * deadline is never closed out from under a healthy connection.
+   * Write the fully-framed message to the bearer under a deadline (MUX-W1). Called only while the
+   * caller holds the priority-aware egress slot. A per-write watchdog (a cheap virtual thread)
+   * closes the bearer if the write does not complete within {@link #writeTimeoutMillis}, unblocking
+   * a write stuck on a non-draining peer (it then throws) and tearing the connection down. The
+   * watchdog is cancelled the instant the write settles; the {@link AtomicBoolean} makes that
+   * cancel race-free — whichever of the writer and the watchdog flips it first wins, so a write
+   * that finishes at the deadline is never closed out from under a healthy connection.
    */
   private void writeWithDeadline(byte[] bytes) {
     if (writeTimeoutMillis <= 0) {

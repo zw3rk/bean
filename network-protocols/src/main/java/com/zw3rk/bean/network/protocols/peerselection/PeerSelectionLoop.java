@@ -39,11 +39,12 @@ import java.util.concurrent.TimeUnit;
  *
  * <p><b>Concurrency model (actor-style).</b> All mutable state — the peer sets, the connection
  * registry, the in-progress sets — is touched <em>only</em> on the single control thread (the one
- * calling {@link #tick()} / {@link #run()}). A dispatched job captures its inputs on the control
- * thread, performs its I/O on a worker thread, and posts a {@link Runnable} <em>completion</em> to
- * a thread-safe queue; the control thread drains and runs those completions, so every state
- * mutation is back on the one thread. The completion queue is the only cross-thread structure. This
- * is the deliberate, documented mutable-state exception (cf. {@link PeerSelectionDriver}).
+ * calling {@link #tick()} / {@link #run(long)}). A dispatched job captures its inputs on the
+ * control thread, performs its I/O on a worker thread, and posts a {@link Runnable}
+ * <em>completion</em> to a thread-safe queue; the control thread drains and runs those completions,
+ * so every state mutation is back on the one thread. The completion queue is the only cross-thread
+ * structure. This is the deliberate, documented mutable-state exception (cf. {@link
+ * PeerSelectionDriver}).
  *
  * <p>Deferred (documented in {@code peer-selection-governor.md}): the timed churn cadence (use
  * {@link #setTargets} on the churn interval), peer-quality metrics, the live ledger-peer source,

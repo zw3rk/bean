@@ -39,7 +39,7 @@ import java.util.Arrays;
  * by its 28-byte pool key hash, and carries an {@code eligibility_signature} ({@code sigma_eid})
  * attesting committee membership. Both carry the {@code vote_signature} ({@code sigma_m}).
  *
- * <p>The BLS signatures are the real Leios scheme ({@link com.zw3rk.bean.crypto.BlsVote}, DST
+ * <p>The BLS signatures are the real Leios scheme (implemented by the native crypto module, DST
  * {@code "Leios"}, the {@code election_id} as the hash-to-curve augmentation): {@code sigma_m = sk
  * · H_{"Leios"}(election_id ‖ endorser_block_hash)} and {@code sigma_eid = sk ·
  * H_{"Leios"}(election_id ‖ "")}. The {@code endorser_block_hash} identifies the RB header that

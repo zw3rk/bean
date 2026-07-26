@@ -37,8 +37,8 @@ import java.util.List;
  * {@link BloomFilter}, with explicit <b>tombstones</b> for deletions. This is {@link RawUtxoStore}
  * generalised into a building block of the {@link LsmUtxoStore} engine (ADR-0022): the engine holds
  * several runs newest-to-oldest plus an in-memory memtable, and a key is resolved by consulting
- * them in order until a {@link Lookup.Present} value or a {@link Lookup.Tombstone} (deletion) is
- * found.
+ * them in order until a {@link UtxoLookup.Present} value or a {@link UtxoLookup.Tombstone}
+ * (deletion) is found.
  *
  * <p>Three files in a directory, named after the run:
  *

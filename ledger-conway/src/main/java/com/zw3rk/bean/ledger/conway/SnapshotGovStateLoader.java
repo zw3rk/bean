@@ -174,9 +174,9 @@ public final class SnapshotGovStateLoader {
    * <p><b>Scope.</b> This captures the proposals present <em>at the snapshot point</em> verbatim. A
    * proposal tabled by a <em>followed</em> block after the snapshot is not captured here — it is
    * re-serialised byte-exactly from the meta the live {@code GovState} fold now records ({@code
-   * gasProposedIn}/{@code gasExpiresAfter} + the verbatim procedure; see {@link GovState.ProposalMeta}
-   * and {@link com.zw3rk.bean.node.localclient.NodeQueryState#proposalsCbor}), appended after
-   * these in {@code proposalsActions} order — so the full reply is byte-exact.
+   * gasProposedIn}/{@code gasExpiresAfter} + the verbatim procedure; see {@link
+   * GovState.ProposalMeta}), appended after these in {@code proposalsActions} order — so the full
+   * local-state-query reply is byte-exact.
    */
   public static Map<GovActionId, byte[]> loadProposalGovActionStatesRaw(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));

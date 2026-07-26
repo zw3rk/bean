@@ -29,11 +29,12 @@ import java.util.function.BooleanSupplier;
  * forge is confirmed on-chain, so the relay ingests it into its served window without the pull's
  * {@code RollForward}-announce + {@code BlockFetch} round trips.
  *
- * <p>It is the block-diffusion mirror of {@link RelayTxForwarder} (the reverse push — the relay
- * forwarding its inbound-tx buffer UP to bean over the same duplex): where {@code RelayTxForwarder}
- * is a {@code TxProvider} the relay drains upstream, this is a {@link BlockSource} the producer
- * drains downstream. Both ride the one authenticated connection ({@link RelayUpstreamClient}); the
- * producer still knows exactly one opaque anycast endpoint and never learns the fleet exists.
+ * <p>It is the block-diffusion mirror of the relay runtime's transaction forwarder (the reverse
+ * push — the relay forwarding its inbound-tx buffer UP to bean over the same duplex): where that
+ * forwarder is a {@code TxProvider} the relay drains upstream, this is a {@link BlockSource} the
+ * producer drains downstream. Both ride the one authenticated connection ({@link
+ * RelayUpstreamClient}); the producer still knows exactly one opaque anycast endpoint and never
+ * learns the fleet exists.
  *
  * <p>Run {@link #run} on its own virtual thread, started by {@link RelayUpstreamClient} after auth.
  * It returns (letting the outer serve loop reconnect) when {@code running} goes false or the mux
@@ -102,7 +103,7 @@ public final class RelayBlockPushClient {
 
   /**
    * The producer-side source of forged blocks to push — the seam between the forge and the push
-   * client. {@link RelayBlockPushFeed} is the production implementation (fed by {@link
+   * client. The node's relay block-push feed is the production implementation (fed by the
    * producer's block-published adapter at the #169 publish site); a test drives a fake.
    */
   public interface BlockSource {

@@ -24,7 +24,8 @@ import java.nio.ByteBuffer;
 /**
  * Praos slot-leadership: turn a slot's VRF output into a leader value and decide whether a pool
  * with relative stake {@code σ} leads, given the active-slot coefficient {@code f}. (Conway/Praos —
- * placed with the Praos {@link Nonce} logic; a consensus module is its eventual home.)
+ * placed with the Praos {@link com.zw3rk.bean.ledger.conway.Nonce} logic; a consensus module
+ * is its eventual home.)
  *
  * <p>Per {@code ouroboros-consensus} {@code Praos/VRF.hs} and cardano-ledger {@code
  * checkLeaderNatValue}: the VRF input is {@code Blake2b256(word64BE(slot) ‖ epochNonce)}; the

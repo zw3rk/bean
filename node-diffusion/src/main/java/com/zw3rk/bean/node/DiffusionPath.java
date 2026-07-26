@@ -18,9 +18,9 @@ package com.zw3rk.bean.node;
 
 /**
  * How a forged block reaches the network — the serve path a {@link DiffusionObserver} event travels
- * over. A block can diffuse over more than one path at once; {@link DiffusionTracker} buckets the
- * timings so the forge PDF stays truthful as we retire the {@code socat} forwarder and lean on the
- * {@code bean-relays} fly app (see {@code lode/plan/relay-metrics-tracking.md} §A).
+ * over. A block can diffuse over more than one path at once; the node's diffusion tracker buckets
+ * the timings so the forge PDF stays truthful as we retire the {@code socat} forwarder and lean on
+ * the {@code bean-relays} fly app (see {@code lode/plan/relay-metrics-tracking.md} §A).
  *
  * <p>Only {@link #RELAY_EGRESS} is broken out in {@code forge-diffusion-<net>.csv} (the trailing
  * {@code relay_announce_ms}/{@code relay_n_pulls} columns); the two direct-peer paths ({@link

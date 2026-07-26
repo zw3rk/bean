@@ -19,8 +19,8 @@ package com.zw3rk.bean.node;
 import java.time.Duration;
 
 /**
- * A Cardano network target: where to connect and which network magic to use. Extracted from {@link
- * Main} and {@link FullNodeMain} to eliminate duplication.
+ * A Cardano network target: where to connect and which network magic to use. Shared by the node's
+ * client and full-node entry points to eliminate duplication.
  */
 public record NetworkTarget(String host, int port, long magic) {
 

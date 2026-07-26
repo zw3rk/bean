@@ -76,7 +76,7 @@ public final class ConwayTx {
   /**
    * Decode a standalone Conway transaction (as submitted over TxSubmission2 or by a client),
    * preserving each part's raw bytes. The decoded body/witnesses drive validation; the raw bytes
-   * drive block inclusion ({@link BlockForge#body}).
+   * drive byte-for-byte block inclusion.
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));

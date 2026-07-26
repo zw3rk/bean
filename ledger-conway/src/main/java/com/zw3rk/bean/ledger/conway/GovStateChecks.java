@@ -44,9 +44,9 @@ import java.util.Set;
  * resolvable actions), these four judge against bean's <em>accumulated</em> governance view. While
  * bean is catching up, or within a block whose earlier txs table the action a later tx votes on,
  * that view can legitimately lag the chain — so rejecting on it risks a self-inflicted split. They
- * therefore run as detections feeding {@link com.zw3rk.bean.node.RejectTelemetry}; the
- * enforce flip is gated on a soak that confirms zero divergence once the live GovState is
- * authoritative (the same monitor→enforce discipline as the phase-2 {@code is_valid} recompute).
+ * therefore run as detections feeding the node's reject telemetry; the enforce flip is gated on a
+ * soak that confirms zero divergence once the live GovState is authoritative (the same
+ * monitor→enforce discipline as the phase-2 {@code is_valid} recompute).
  *
  * <p>All methods are side-effect-free and null-tolerant at the state boundary (a missing map/epoch
  * disables the corresponding check rather than throwing), keeping the live wiring fail-open.

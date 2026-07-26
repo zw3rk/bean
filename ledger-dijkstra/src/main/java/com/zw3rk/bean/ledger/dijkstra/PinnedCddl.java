@@ -63,8 +63,8 @@ public final class PinnedCddl {
   /**
    * Lower-case hex sha-256 of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at {@link #COMMIT}
    * (905 lines, 26,899 bytes). Vendored verbatim at {@code
-   * ledger-dijkstra/src/test/resources/golden/dijkstra.cddl}; {@link PinnedCddlDriftTest} asserts the
-   * two agree, so a re-pin that changes the CDDL must bump this constant in lock-step.
+   * ledger-dijkstra/src/test/resources/golden/dijkstra.cddl}; {@code PinnedCddlDriftTest} asserts
+   * the two agree, so a re-pin that changes the CDDL must bump this constant in lock-step.
    */
   public static final String CDDL_SHA256 =
       "0b74bfffc8f21cb317f82d0edb015f2ad6afcbf701a035f7ddabd31132676d47";

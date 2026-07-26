@@ -505,9 +505,9 @@ public final class Phase2Validator {
    * Harness seam: expose the production script-resolution for a single redeemer so the single-tx
    * phase-2 RCA harness ({@code V2CtxRcaMain}) can drive the exact validator {@link #findScript}
    * would pick (witness OR reference script), with no behavioural change to production. Collects
-   * the witness-set Plutus scripts exactly as {@link #validate} does, then delegates to {@link
-   * #findScript}. Used by the harness to reproduce per-tx phase-2 divergences against the real
-   * production resolution path.
+   * the witness-set Plutus scripts exactly as {@code evaluateScripts} does, then delegates to
+   * {@link #findScript}. Used by the harness to reproduce per-tx phase-2 divergences against the
+   * real production resolution path.
    */
   public static WitnessSet.PlutusScript resolveScriptForRedeemer(
       WitnessSet.Redeemer redeemer,

@@ -36,20 +36,19 @@ import java.util.TreeMap;
  *
  * <p><b>#171 producer equal-height self-abandon.</b> On a <em>producing</em> multi-peer node that
  * cannot diffuse its own forge (a NAT'd edge producer with no diffusion relay — the leios/magic-164
- * case, the multi-peer counterpart of {@link
- * com.zw3rk.bean.node.SinglePeerForkReorg#forgeShouldDeferToNetworkBranch this policy on the
- * {@code --target} path}), the strict order is wrong at <em>exactly equal height</em>: when our tip
- * is our own forge and it happens to win the VRF tiebreak, strict Praos keeps it — but a private
- * forge no peer can pull is a guaranteed orphan, and re-forging on it strands the producer on a
- * losing fork forever (the #114 100%-orphan strand). Under the {@code abandonOwnForkAtEqualHeight}
- * policy an equal-height competing branch (a <em>different</em> block, i.e. the network's chain)
- * <em>within the {@link ChainOrder} VRF-comparability window</em> (#175) is preferred over our own
- * tip, so bean rejoins the network chain the instant the network matches our height and the next
- * forge gets a fair shot on the adopted tip. An out-of-window equal-height sibling is
- * <em>incomparable</em> under Praos (keep first-seen), so we keep ours rather than churn onto it —
- * the leios fork-convergence RCA. It is OFF for a pure follower and for a producer <em>with</em> a
- * diffusion relay (preview/preprod, whose forges reach the network via {@code --relay} and must
- * keep the strict VRF tiebreak they legitimately win).
+ * case, the multi-peer counterpart of the single-peer fork-reorg policy on the {@code --target}
+ * path), the strict order is wrong at <em>exactly equal height</em>: when our tip is our own forge
+ * and it happens to win the VRF tiebreak, strict Praos keeps it — but a private forge no peer can
+ * pull is a guaranteed orphan, and re-forging on it strands the producer on a losing fork forever
+ * (the #114 100%-orphan strand). Under the {@code abandonOwnForkAtEqualHeight} policy an
+ * equal-height competing branch (a <em>different</em> block, i.e. the network's chain) <em>within
+ * the {@link ChainOrder} VRF-comparability window</em> (#175) is preferred over our own tip, so
+ * bean rejoins the network chain the instant the network matches our height and the next forge gets
+ * a fair shot on the adopted tip. An out-of-window equal-height sibling is <em>incomparable</em>
+ * under Praos (keep first-seen), so we keep ours rather than churn onto it — the leios
+ * fork-convergence RCA. It is OFF for a pure follower and for a producer <em>with</em> a diffusion
+ * relay (preview/preprod, whose forges reach the network via {@code --relay} and must keep the
+ * strict VRF tiebreak they legitimately win).
  */
 public final class MultiPeerSelection {
 

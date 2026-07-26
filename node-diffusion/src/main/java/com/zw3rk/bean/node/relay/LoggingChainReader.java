@@ -31,10 +31,10 @@ import java.util.function.Consumer;
  * A {@link ChainReader} decorator that makes <b>block diffusion observable</b>: it logs when a peer
  * <em>pulls our blocks</em> over BlockFetch — the concrete signal that a block we forged is
  * reaching the network. Wrapped per-connection around the real reader on both serve paths (the
- * inbound {@link RelayServer} and the outbound duplex {@link N2nResponders}), so the node log
- * shows, per peer, whether and how far it is syncing our chain. Without this the only diffusion
- * evidence is indirect (does a forged block later appear on the canonical chain?), and an inbound
- * peer that fails could go unnoticed.
+ * inbound {@link com.zw3rk.bean.network.protocols.relay.RelayServer} and the outbound duplex
+ * {@link N2nResponders}), so the node log shows, per peer, whether and how far it is syncing our
+ * chain. Without this the only diffusion evidence is indirect (does a forged block later appear on
+ * the canonical chain?), and an inbound peer that fails could go unnoticed.
  *
  * <p>BlockFetch is pull-based: a peer that wants our chain calls {@link #block}/{@link
  * #blockRange}; a peer that never promotes us to "hot" never does, so silence here is itself the
