@@ -95,18 +95,43 @@ final class ImmutableDbTest {
   }
 
   @Test
-  void duplicateHashAppendFailsBeforeMutatingTheSegment(@TempDir Path dir) throws Exception {
+  void writableDuplicateHashAdvancesTipAndSurvivesFallbackReopen(@TempDir Path dir) {
     Path store = dir.resolve("immutable");
+    byte[] repeatedHash = hash(7);
     try (ImmutableDb db = new ImmutableDb(store)) {
-      db.append(0, 100, hash(7), header(0), body(0));
-      Path segment = store.resolve("seg-00000000.dat");
-      long bytesBefore = Files.size(segment);
+      db.append(0, 100, repeatedHash, header(0), body(0));
+      db.append(1, 200, repeatedHash, header(1), body(1));
 
-      assertThrows(StorageException.class, () -> db.append(1, 200, hash(7), header(1), body(1)));
-      assertEquals(bytesBefore, Files.size(segment), "a rejected append must not reach disk");
-      assertEquals(1, db.size());
-      assertEquals(0, db.tip().orElseThrow().blockNo());
+      assertDuplicateHashFrontier(db, repeatedHash);
     }
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 2)) {
+            // Bounded diagnostics remain fail-closed even for a writable-compatible legacy store.
+          }
+        });
+
+    try (ImmutableDb reopened = new ImmutableDb(store)) {
+      assertDuplicateHashFrontier(reopened, repeatedHash);
+
+      reopened.append(2, 300, hash(8), header(2), body(2));
+      assertEquals(2, reopened.size(), "size remains the distinct-hash count");
+      assertEquals(2, reopened.next(repeatedHash).orElseThrow().blockNo());
+    }
+  }
+
+  private static void assertDuplicateHashFrontier(ImmutableDb db, byte[] repeatedHash) {
+    assertEquals(1, db.size(), "duplicate hashes do not increase the distinct-hash count");
+    assertEquals(1, db.tip().orElseThrow().blockNo(), "the last physical record remains the tip");
+    assertEquals(
+        OptionalLong.of(1), db.blockNo(repeatedHash), "hash lookup resolves to the last use");
+    assertEquals(
+        0, db.next(null).orElseThrow().blockNo(), "origin still resolves the first record");
+    assertTrue(db.next(repeatedHash).isEmpty(), "the repeated hash identifies the current tip");
+    assertEquals(0, db.atNumber(0).orElseThrow().blockNo());
+    assertEquals(1, db.atNumber(1).orElseThrow().blockNo());
   }
 
   @Test
