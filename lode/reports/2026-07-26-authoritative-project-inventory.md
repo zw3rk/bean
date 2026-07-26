@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 31 |
+| Projects | 32 |
 | Direct production edges | 88 |
 | Direct test/integration edges | 17 |
 | Live temporary exceptions | 2 |
 | Application distributions | 11 |
-| Unconditional libraries | 19 |
+| Unconditional libraries | 20 |
 | Conditional bridge/tool/library projects | 2 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition

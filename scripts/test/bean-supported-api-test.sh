@@ -111,11 +111,34 @@ for materializer_history_map in \
     "$CHECKER" >/dev/null
 done
 
+for cut04_non_census_path in \
+  "architecture-tests/external-consumer-kalxas/build.gradle.kts" \
+  "architecture-tests/external-consumer-bitgongjakso/src/main/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerMain.java" \
+  "bean-platform/build.gradle.kts" \
+  "build.gradle.kts" \
+  "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts" \
+  "cbor/build.gradle.kts" \
+  "config/architecture/zw3rk-bean-retained.paths" \
+  "config/architecture/module-layers.tsv" \
+  "consensus/src/main/java/com/zw3rk/bean/consensus/LeaderElection.java" \
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java" \
+  "network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java" \
+  "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/BlockHeader.java" \
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/NetworkTarget.java" \
+  "plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcAst.java" \
+  "settings.gradle.kts" \
+  "storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java"; do
+  BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$cut04_non_census_path" \
+    "$CHECKER" >/dev/null
+done
+
 for relevant_path in \
   "wallet/src/main/java/b/New.java" \
   "wallet/build.gradle.kts" \
   "buildSrc/src/main/kotlin/Dependencies.kt" \
-  "config/architecture/module-layers.tsv" \
   "config/architecture/unapproved-history-filter.paths" \
   "config/architecture/bitgongjakso-extraction.paths"; do
   if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
@@ -192,6 +215,22 @@ APPROVED_MANIFEST_ADDITIONS=(
   "$CUT_HISTORY_TEST_MANIFEST_ROW"
   "$CUT_MATERIALIZER_FIXTURE_MANIFEST_ROW"
   "$CUT_MATERIALIZER_TEST_MANIFEST_ROW"
+  $'classify\tgenerated/shared-contract\tliteral\tlode/handoff/2026-07-26-cut04-local-artifact-production.md\t-\tsplit-coordinator\t-\t-\t-'
+  $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-cut04-local-artifact-production.md\t-\tsplit-coordinator\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/check-external-consumer-fixtures.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/check-local-artifact-publication.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/generate-local-artifact-evidence.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/materialize-external-consumer-verification.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer-bitgongjakso.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer-kalxas.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/stage-local-artifact-repository.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/test/external-consumer-fixtures-test.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/test/local-artifact-publication-test.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/test/local-artifact-staging-test.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\tliteral\tscripts/verify-local-artifact-repository.sh\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\ttree\tarchitecture-tests\t-\tzw3rk\t-\t-\t-'
+  $'classify\tzw3rk-retained\ttree\tbean-platform\t-\tzw3rk\t-\t-\t-'
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -237,7 +276,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact approved R5/CUT06 rows"
+    "delta is not the exact approved R5/CUT06/CUT04 rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"

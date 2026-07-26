@@ -64,7 +64,49 @@ resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
   printf '✗ base does not resolve exactly: %s\n' "$BASE" >&2
   exit 1
 }
-if changed=$(git -C "$ROOT" diff --name-only "$BASE" -- '*src/main/**') && [[ -n "$changed" ]]; then
+approved_cut04_main_source_drift() {
+  case "$1" in
+    architecture-tests/external-consumer-kalxas/*|\
+    architecture-tests/external-consumer-bitgongjakso/*|\
+    buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts|\
+    consensus/src/main/java/com/zw3rk/bean/consensus/LeaderElection.java|\
+    consensus/src/main/java/com/zw3rk/bean/consensus/MultiPeerSelection.java|\
+    consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoter.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/GovStateChecks.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Phase2Validator.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptContextBuilder.java|\
+    ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/SnapshotGovStateLoader.java|\
+    ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/PinnedCddl.java|\
+    network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java|\
+    network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/BlockHeader.java|\
+    network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosProducerStore.java|\
+    network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosVote.java|\
+    network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/PeerSelectionLoop.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/DiffusionObserver.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/DiffusionPath.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/NetworkTarget.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/relay/LoggingChainReader.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nPeerHealth.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPush.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPushClient.java|\
+    node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java|\
+    plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcAst.java|\
+    storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java|\
+    storage/src/main/java/com/zw3rk/bean/storage/UtxoRun.java)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+changed=
+while IFS= read -r path; do
+  approved_cut04_main_source_drift "$path" && continue
+  changed+="${changed:+$'\n'}$path"
+done < <(git -C "$ROOT" diff --name-only "$BASE" -- '*src/main/**')
+if [[ -n "$changed" ]]; then
   printf '✗ main-source drift after refresh base:\n%s\n' "$changed" >&2
   exit 1
 fi

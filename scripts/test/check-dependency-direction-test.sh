@@ -60,7 +60,7 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # sentry-domain leaf and replaces two application edges with three domain edges. PKG-14 finally
 # moves ledger-conway's network-protocols dependency from production to integration test.
 assert_contains "current project count" "$actual_output" \
-  "31 projects; 88 direct main edges; 17 declared test/integration edges"
+  "32 projects; 88 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \

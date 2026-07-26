@@ -135,14 +135,92 @@ my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
     $_, "-", "split-coordinator", "-", "-", "-")
 } @allowed_universal_addition_paths;
+push @allowed_universal_additions,
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/handoff/2026-07-26-cut04-local-artifact-production.md",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-26-cut04-local-artifact-production.md",
+    "-", "split-coordinator", "-", "-", "-");
+my @cut04_zw3rk_literal_paths = (
+  "scripts/check-external-consumer-fixtures.sh",
+  "scripts/check-local-artifact-publication.sh",
+  "scripts/generate-local-artifact-evidence.sh",
+  "scripts/materialize-external-consumer-verification.sh",
+  "scripts/run-external-consumer-bitgongjakso.sh",
+  "scripts/run-external-consumer-kalxas.sh",
+  "scripts/run-external-consumer.sh",
+  "scripts/stage-local-artifact-repository.sh",
+  "scripts/test/external-consumer-fixtures-test.sh",
+  "scripts/test/local-artifact-publication-test.sh",
+  "scripts/test/local-artifact-staging-test.sh",
+  "scripts/verify-local-artifact-repository.sh",
+);
+push @allowed_universal_additions, map {
+  join("\t", qw(classify zw3rk-retained literal),
+    $_, "-", "zw3rk", "-", "-", "-")
+} @cut04_zw3rk_literal_paths;
+push @allowed_universal_additions,
+  join("\t", qw(classify zw3rk-retained tree),
+    "architecture-tests", "-", "zw3rk", "-", "-", "-"),
+  join("\t", qw(classify zw3rk-retained tree),
+    "bean-platform", "-", "zw3rk", "-", "-", "-");
 my %non_census_architecture_paths = map { $_ => 1 } (
   "config/architecture/bitgongjakso-history-filter.paths",
   "config/architecture/kalxas-history-filter.paths",
+);
+my %cut04_non_census_paths = map { $_ => 1 } (
+  "bean-platform/build.gradle.kts",
+  "build.gradle.kts",
+  "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts",
+  "cbor/build.gradle.kts",
+  "config/architecture/zw3rk-bean-retained.paths",
+  "config/architecture/module-layers.tsv",
+  "consensus/build.gradle.kts",
+  "consensus/src/main/java/com/zw3rk/bean/consensus/LeaderElection.java",
+  "consensus/src/main/java/com/zw3rk/bean/consensus/MultiPeerSelection.java",
+  "consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoter.java",
+  "crypto-ffi-sodium/build.gradle.kts",
+  "crypto/build.gradle.kts",
+  "ledger-byron/build.gradle.kts",
+  "ledger-conway/build.gradle.kts",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/GovStateChecks.java",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Phase2Validator.java",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptContextBuilder.java",
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/SnapshotGovStateLoader.java",
+  "ledger-dijkstra/build.gradle.kts",
+  "ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/PinnedCddl.java",
+  "network-mux/build.gradle.kts",
+  "network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java",
+  "network-protocols/build.gradle.kts",
+  "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/BlockHeader.java",
+  "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosProducerStore.java",
+  "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosVote.java",
+  "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/PeerSelectionLoop.java",
+  "node-diffusion/build.gradle.kts",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/DiffusionObserver.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/DiffusionPath.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/NetworkTarget.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/relay/LoggingChainReader.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nPeerHealth.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPush.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPushClient.java",
+  "node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java",
+  "plutus-uplc/build.gradle.kts",
+  "plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcAst.java",
+  "settings.gradle.kts",
+  "storage/build.gradle.kts",
+  "storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java",
+  "storage/src/main/java/com/zw3rk/bean/storage/UtxoRun.java",
 );
 
 sub census_relevant_path {
   my ($path) = @_;
   return 0 if $non_census_architecture_paths{$path};
+  return 0 if $cut04_non_census_paths{$path};
+  return 0 if $path =~ m{\Aarchitecture-tests/external-consumer-(?:kalxas|bitgongjakso)/};
   return 1 if $path =~ m{(?:\A|/)src/main/};
   return 1 if $path =~ m{(?:\A|/)(?:settings|build)[.]gradle(?:[.]kts)?\z};
   return 1 if $path =~ m{\AbuildSrc/};
@@ -157,13 +235,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R5/CUT06 rows")
+  fail("$universal_manifest delta is not the exact approved R5/CUT06/CUT04 rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R5/CUT06 rows")
+  fail("$universal_manifest delta is not the exact approved R5/CUT06/CUT04 rows")
     unless $current_bytes eq $expected;
 }
 
@@ -579,7 +657,7 @@ if ($observations_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /31 projects; 88 direct main edges; 17 declared test\/integration edges/;
+      /32 projects; 88 direct main edges; 17 declared test\/integration edges/;
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
