@@ -74,8 +74,9 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   backfill/live-follow remain supported; the retired source history remains navigable at
   `c6dda258c` and `f4699f321`.
 - PKG-14 is rebased onto accepted PKG-15 tip `9206b8ba9e8ee7b6fb5e266d652c92682e9a82e8`.
-  The current combined graph has 31 projects, 88 production edges, 17 test/integration edges, two
-  live exceptions, 11 applications, 19 unconditional libraries, and two conditional projects.
+  With CUT-04's generated `bean-platform`, the current combined graph has 32 projects, 88
+  production edges, 17 test/integration edges, two live exceptions, 11 applications, 20
+  unconditional libraries, and two conditional projects.
   `ledger-conway` owns the wire-neutral `TransactionRef`; its only direct edge to
   `network-protocols` is integration-test scope.
 - The historical PKG-15 predecessor was 31 projects, 89 production edges, 16 test/integration
@@ -86,33 +87,33 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
   five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
   Those values are not the current combined graph.
-- CUT-02 plus the later D-02B, R4, retirement, PKG-15, PKG-14, and R5 reports now resolve 1,836 exact
+- CUT-02 plus the later D-02B, R4, retirement, PKG-15, PKG-14, R5, and CUT-04 reports now resolve
+  1,838 exact
   lode assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
   - 650 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
-  - 22 preserved cross-repository generated/shared contracts.
+  - 24 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `cf50544da32c053e1c090562af3e84bd024ca785ea9cfc5c28f2ceff54875672`; the complete
+  `7dcc9f5165ea8b115036f150f5c49a66591c4d0c602458d69903592c3a411262`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `c162321237cc8cbe2a24fd6264b5d123815d07f2d1584de9455475959d81d924`.
+  `d7e0d652c63db365ad4a77d3b2c775a41ba87f6880584ce77760296c72b6ab77`.
 - The resolved manifest SHA-256 values are
-  `c76633bf54d0c57779a6a9f49b194353b15981e07ebb40e57a812b6c8db17a5f` (universal),
+  `1bae07fafcf097580d9178e1b1615d24a628d65ae07eb4ca2afc9a3074ccd6e7` (universal),
   `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
-  `8d90c8c49c28e584cb92822a7b6102fd05b6717cd0c96f65fa8f2a7899a87afa` (zw3rk).
-  CUT-06 adds 14 exact generated/shared-contract rows to R5's universal manifest without changing
-  either owner-specific manifest. The combined committed tree has 8,379 tracked paths: 5,432
-  zw3rk-retained, 2,194 Kalxas-moved, 477 Bitgongjakso-moved, 101 generated/shared contracts, 88
+  `d90b745115899779e2e7e71c92847aab8487efe6aff3635df2f15d7ada723814` (zw3rk).
+  CUT-06 adds 14 exact generated/shared-contract rows to R5's universal manifest. CUT-04 adds two
+  shared evidence documents, 12 exact zw3rk-retained scripts, and the `architecture-tests` and
+  `bean-platform` zw3rk-retained trees. The combined committed tree has 8,410 tracked paths: 5,459
+  zw3rk-retained, 2,194 Kalxas-moved, 477 Bitgongjakso-moved, 104 generated/shared contracts, 89
   repository-root replacements, 49 exclusions, and 29 conditional manifest rows expanding to 38
   unresolved paths. The resolved-set SHA-256 is
-  `ecab81c35f458e5d95b49b68e3f14eaf5c624dfc21a75e8c835367ee45a361be`.
-- The CUT-06 materializer engine is rebased on R5 master
-  `97e9bea60c8de4c226d087614e8cc3dfc955e572` on branch `cut06-materializers`. Its pre-rebase tip is
-  protected by `backup/cut06-materializers-pre-r5-95570c544` at
-  `95570c5449a6ed27bc98bd82a40934fbb7b20114`; it is not merged or pushed, and no final repository
-  path or remote exists.
+  `2f713d26ef11963006fdd95682d206273dcf890b96452bded3a633da0ef2d150`.
+- The CUT-06 materializer engine was fast-forward merged into local `master` at
+  `7a97ec64156b6e474d41ea2e9f0ffbd076541fb6`. Its worktree, feature branch, and both backup refs were
+  removed after integration. Nothing was pushed, and no final repository path or remote exists.
 - Current checked history-map evidence is 1,274 Kalxas rows
   (`dfe3283acbd32fae8b62d778a50d18655bece08b6ebaf88f18283c497af24587`) and 335 Bitgongjakso rows
   (`c9c08651e24d774c56219416af429ca6c6ef9ecc52c8f32f74f4d20190c38a36`). The generated scope is
@@ -152,11 +153,11 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 31-project/11-distribution post-PKG-14 truth; stale/retired inventory negatives green |
-| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,834 current exact assignments; zero lode conditionals |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 32-project/11-distribution truth including CUT-04's platform; stale/retired inventory negatives green |
+| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
-| CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | PENDING | standalone clean-cache consumers; digest ledger |
+| CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
 | CUT-05 | Final zero-conditional manifests and root templates | PENDING | `--require-final` passes at one committed SHA |
 | CUT-06 | Deterministic history-preserving materializers and disposable rehearsal | ENGINE COMPLETE; LIVE REHEARSAL BLOCKED BY CUT-05 | repeated fixture output/path/history hashes match; final committed tuple still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
@@ -168,9 +169,9 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 
 The current hard local blocker is not repository naming, lode ownership, or materializer mechanics.
 The three-owner checker reports 29 conditional manifest rows expanding to 38 non-lode paths plus the
-remaining cross-owner source/API graph. CUT-03K, CUT-03B, and CUT-04 must convert that frontier into
-testable explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk
-root templates before a live CUT-06 materialization can begin.
+remaining cross-owner source/API graph. CUT-03K and CUT-03B must convert that frontier into testable
+explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root
+templates before a live CUT-06 materialization can begin.
 
 If work pauses, resume from the first non-complete package above. Reproduce `git status`,
 `git worktree list`, the three-owner checker, supported-API checker, and dependency graph before
@@ -208,10 +209,13 @@ accepting any returned branch.
 | 2026-07-26 | CUT-06 combined architecture gates | PASS: graph `31/88/17/2`; 11 applications; 1,836 exact lode assignments; 8,379 tracked paths with 38 provisional paths; R5 API census unchanged |
 | 2026-07-26 | CUT-06 seven-module Gradle gate; all-project `classes --max-workers=1` | PASS: 77 tasks in 1m47s; all project classes in 12s |
 | 2026-07-26 | CUT-06 R5 API fixture/live gate | PASS: exact CUT-06 non-census maps and 14 shared rows; R5 remains 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows |
+| 2026-07-26 | CUT-04 pre-rebase standalone Kalxas and Bitgongjakso runners | PASS at `b5adfaad89476c1b94edd6cc3e57fe30648182c0`: separate fresh artifact stages, empty Gradle caches, strict checksum verification, fail-closed negative corpus, compile/test/installDist, and deterministic application/native smoke |
+| 2026-07-26 | CUT-04 R5/CUT-06 integration at `cf19270930233a8c6fc10295e60b9a2353d6c5d5` | PASS: all-project classes; R5 fixture/live census unchanged at 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows; generated graph/inventory `32/88/17/2`, 11 applications |
 
 ## Next safe move
 
-Execute CUT-03K and CUT-03B boundary closure, followed by CUT-04's immutable local artifact family.
-Then complete CUT-05's final manifest and root templates. Do not create either final repository until
+Rerun both CUT-04 owner consumers and the producer/publication gates at the clean documentation tip,
+then integrate CUT-04 by verified fast-forward. Execute CUT-03K and CUT-03B boundary closure, then
+complete CUT-05's final manifest and root templates. Do not create either final repository until
 CUT-05 passes in final mode at one committed SHA; rerun both CUT-06 map checks and disposable
 materializations from that exact SHA.

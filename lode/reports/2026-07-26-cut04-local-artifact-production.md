@@ -20,6 +20,12 @@ The implementation branch started from
 is `b5adfaad89476c1b94edd6cc3e57fe30648182c0` on
 `split/cut04-publication-653f6d4bd`; it is neither merged nor pushed by this package.
 
+The complete package was then rebased onto local `master`
+`7a97ec64156b6e474d41ea2e9f0ffbd076541fb6`, which already contains R5 and CUT-06. At the rebased
+pre-evidence implementation tip `cf19270930233a8c6fc10295e60b9a2353d6c5d5`, the generated
+inventory is 32 projects, 88 production edges, 17 test/integration edges, two live exceptions, 11
+applications, and 20 unconditional libraries.
+
 ## Checked provisional family
 
 `config/architecture/zw3rk-artifact-family.tsv` is the single checked inventory. Every row is
@@ -156,20 +162,21 @@ zero-context diff check rejected any non-comment Java line before the cleanup co
 - repository-wide ShellCheck plus license, commit-trailer, Helidon-confinement, relay-proxy, and
   NUL-byte gates — PASS.
 
-The pinned supported-API checker intentionally fails closed on this branch's post-R4 platform and
-main-source drift. CUT-04 has no authority to regenerate R5 or accept D-02B. The aggregate
-`verify-rules` gate additionally remains blocked by two repository-level obligations unchanged by
-CUT-04: a due tech-debt sweep and the existing `relay-app`/`relay-runtime` native-access allow-list
-mismatch. Exact details and the clean-tip reproducibility result belong in the
-[handoff](../handoff/2026-07-26-cut04-local-artifact-production.md).
+The R5 supported-API fixture and live checker pass without changing the R5 table: 1,559 types, 143
+bytecode API types, 161 bytecode edges, and 952 remediation rows. Its drift policy enumerates only
+CUT-04's standalone fixtures, publication-only build wiring, zw3rk manifest/layer additions, and the
+proved comment-only Java paths; unrelated drift remains rejected. CUT-04 neither regenerates R5 nor
+accepts D-02B. The aggregate `verify-rules` gate remains expected to stop at the unrelated due
+repository-wide tech-debt sweep. Exact details and the clean-tip reproducibility result belong in
+the [handoff](../handoff/2026-07-26-cut04-local-artifact-production.md).
 
 ## Open gates and refresh obligations
 
 - **LEAN-05:** re-evaluate the table after executable/tool/operator separation, especially
   `consensus`, `node-diffusion`, and `storage`; regenerate the platform from the revised table.
-- **R5:** regenerate the supported API census and publication family after accepted package/type
-  remediation; compare POM, Gradle metadata, dependency ledger, SBOM, and public surface again.
-  This package does not mint or claim D-02B.
+- **R5 coexistence:** the accepted proposal-only R5 census is unchanged and green with exact CUT-04
+  exceptions. Any future source/build/manifest change outside that list must fail closed and trigger
+  a new authorized census review. This package does not mint or claim D-02B.
 - **R6:** regenerate the final structural/API/artifact closure and hashes after downstream
   conversions and source removal; repeat clean consumers and provenance from the final cut SHA.
 - **D-08:** macOS/aarch64, Linux/x86_64, and Linux/aarch64 resolution/runtime cells remain open.
