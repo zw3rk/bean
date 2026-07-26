@@ -238,6 +238,88 @@ expect_failure "top-level dependencies.add typed alias private testkit edge" \
   "$private_testkit_top_level_add_alias" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
 
+private_testkit_delimiter_strings=$(fresh_fixture private-testkit-delimiter-strings)
+add_private_testkit_project "$private_testkit_delimiter_strings"
+cat >>"$private_testkit_delimiter_strings/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val openMarker = "/*"
+    testImplementation(project(":testkit"))
+    val closeMarker = "*/"
+}
+EOF
+expect_failure "comment delimiters in strings do not hide a private testkit edge" \
+  "$private_testkit_delimiter_strings" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_escaped_delimiters=$(fresh_fixture private-testkit-escaped-delimiters)
+add_private_testkit_project "$private_testkit_escaped_delimiters"
+cat >>"$private_testkit_escaped_delimiters/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val openMarker = "\"/*\""
+    testImplementation(project(":testkit"))
+    val closeMarker = "\"*/\""
+}
+EOF
+expect_failure "escaped comment delimiters do not hide a private testkit edge" \
+  "$private_testkit_escaped_delimiters" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+diagnostic_string=$(fresh_fixture diagnostic-string)
+add_private_testkit_project "$diagnostic_string"
+cat >>"$diagnostic_string/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val diagnostic = "testImplementation(project(\":testkit\"))"
+}
+EOF
+diagnostic_string_output=$("$CHECKER" "$diagnostic_string" 2>&1) \
+  || fail "dependency syntax in a diagnostic string failed: $diagnostic_string_output"
+assert_not_contains "diagnostic string does not emit a dependency edge" \
+  "$diagnostic_string_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
+nested_block_comment=$(fresh_fixture nested-block-comment)
+add_private_testkit_project "$nested_block_comment"
+cat >>"$nested_block_comment/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    /*
+     * Outer comment.
+     * /* testImplementation(project(":testkit")) */
+     * Still inside the outer comment.
+     */
+}
+EOF
+nested_block_comment_output=$("$CHECKER" "$nested_block_comment" 2>&1) \
+  || fail "nested Kotlin block comment failed: $nested_block_comment_output"
+assert_not_contains "nested block comment does not emit a dependency edge" \
+  "$nested_block_comment_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
+triple_diagnostic_string=$(fresh_fixture triple-diagnostic-string)
+add_private_testkit_project "$triple_diagnostic_string"
+cat >>"$triple_diagnostic_string/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val diagnostic = """testImplementation(project(":testkit"))"""
+}
+EOF
+triple_diagnostic_output=$("$CHECKER" "$triple_diagnostic_string" 2>&1) \
+  || fail "dependency syntax in a triple string failed: $triple_diagnostic_output"
+assert_not_contains "triple string does not emit a dependency edge" \
+  "$triple_diagnostic_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
+triple_interpolated_project=$(fresh_fixture triple-interpolated-project)
+add_private_testkit_project "$triple_interpolated_project"
+cat >>"$triple_interpolated_project/app/build.gradle.kts" <<'EOF'
+
+val privateFixtureName = "testkit"
+dependencies { testImplementation(project(""":${privateFixtureName}""")) }
+EOF
+expect_failure "interpolated triple-string project path fails closed" \
+  "$triple_interpolated_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
 private_testkit_custom=$(fresh_fixture private-testkit-custom)
 add_private_testkit_project "$private_testkit_custom"
 printf '\ndependencies { "customTestClasspath"(project(":testkit")) }\n' \
