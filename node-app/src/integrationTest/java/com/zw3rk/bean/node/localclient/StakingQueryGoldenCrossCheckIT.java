@@ -64,9 +64,10 @@ import org.junit.jupiter.api.Test;
  *   [-Dstaking.crosscheck.networkId=0]   # 0 testnet (default), 1 mainnet — fixes reward-account header
  * </pre>
  *
- * The goldens dir is produced by {@code make oracle} (stock node) + {@code captureStakingQueries}
- * (see {@code lode/runbooks/staking-crosscheck.md}); its {@code manifest.txt} carries the exact era
- * / cred / pool arguments, so this test asks bean the identical query.
+ * The goldens dir is produced by {@code make oracle} (stock node) + {@code
+ * :node-ops-tools:captureStakingQueries} (see {@code lode/runbooks/staking-crosscheck.md}); its
+ * {@code manifest.txt} carries the exact era / cred / pool arguments, so this test asks bean the
+ * identical query.
  */
 final class StakingQueryGoldenCrossCheckIT {
 

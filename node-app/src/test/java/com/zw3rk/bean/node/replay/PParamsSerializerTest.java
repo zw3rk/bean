@@ -25,8 +25,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * P3b (#51): serialize the from-genesis {@link PParamsState} to the Conway pparams array. The
- * round-trip through {@link PParamsCompare} proves the serializer's index mapping agrees with the
- * compare's — so a derived array diffs correctly against the oracle.
+ * round-trip through {@link PParamsScalars} proves the serializer's index mapping agrees with the
+ * published ledger decoder, so a derived array can be compared correctly against an oracle.
  */
 final class PParamsSerializerTest {
 

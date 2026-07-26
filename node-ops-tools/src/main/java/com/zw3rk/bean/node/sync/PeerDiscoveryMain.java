@@ -25,7 +25,7 @@ import java.util.List;
  * set a parallel from-genesis sync can fan BlockFetch across.
  *
  * <pre>
- * gradle :node-app:discoverPeers -PdiscoverArgs="&lt;magic&gt; &lt;perSeed&gt; &lt;seed:port,...&gt;"
+ * gradle :node-ops-tools:discoverPeers -PdiscoverArgs="&lt;magic&gt; &lt;perSeed&gt; &lt;seed:port,...&gt;"
  * </pre>
  */
 public final class PeerDiscoveryMain {

@@ -32,9 +32,9 @@ final class N2nSplitBoundaryTest {
     Path root = repositoryRoot();
     for (String relative :
         List.of(
-            "node-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java",
-            "node-app/src/main/java/com/zw3rk/bean/node/leios/BlockCaptureMain.java",
-            "node-app/src/main/java/com/zw3rk/bean/node/sync/PeerDiscoveryMain.java")) {
+            "node-ops-tools/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java",
+            "node-ops-tools/src/main/java/com/zw3rk/bean/node/leios/BlockCaptureMain.java",
+            "node-ops-tools/src/main/java/com/zw3rk/bean/node/sync/PeerDiscoveryMain.java")) {
       String source = Files.readString(root.resolve(relative));
       assertFalse(source.contains("MultiPeerFollower"), relative);
       assertFalse(source.contains("FromGenesisSync"), relative);

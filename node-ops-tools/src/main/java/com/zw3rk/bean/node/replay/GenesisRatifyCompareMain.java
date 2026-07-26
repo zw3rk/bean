@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.commons.json.BoundedJson;
 import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 
 /**
  * The oracle-compare harness of the from-genesis recurring-RATIFY certification (#47): read the
- * per-boundary RATIFY candidates {@link GenesisStakingReplayMain} logged, and for each epoch with a
+ * per-boundary RATIFY candidates logged by the node, and for each epoch with a
  * captured oracle {@code query protocol-parameters} JSON ({@code
  * <dir>/oracle-pparams-epoch<N>.json}, the same layout the Preview soak used), diff bean's
  * candidate gov pparams against the node's. A mismatch at a boundary that enacted a real change is
@@ -87,7 +87,7 @@ public final class GenesisRatifyCompareMain {
       }
       @SuppressWarnings("unchecked")
       Map<String, Object> oracle =
-          (Map<String, Object>) DiagnosticsJson.parse(Files.readString(oracleFile));
+          (Map<String, Object>) BoundedJson.parse(Files.readString(oracleFile));
       List<String> diffs = PParamsCompare.diff(PParamsScalars.decode(candidate), oracle);
       compared++;
       if (diffs.isEmpty()) {

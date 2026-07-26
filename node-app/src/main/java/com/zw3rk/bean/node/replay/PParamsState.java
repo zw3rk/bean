@@ -26,8 +26,8 @@ import java.util.Optional;
  * derivation (#47, the P-series): seed from the Shelley genesis (P1), apply the pre-Conway
  * pparam-update mechanism (P2), extend with each era hard fork's new scalars (P3), then the Conway
  * recurring enactment threads it forward. Scalars are keyed by their {@code cardano-cli} name (the
- * same keys {@link PParamsCompare} + the oracle JSON use), so the derived state diffs directly
- * against a node oracle.
+ * same keys the published ledger scalar decoder and oracle JSON use), so the derived state diffs
+ * directly against a node oracle.
  *
  * <p>Immutable value type — every mutation returns a new state. Tracks only the scalar gov-relevant
  * params + the protocol version (the cert's compared surface); the non-scalar fields (cost models,

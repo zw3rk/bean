@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code received}) is a hash/blockNo deque. Mirrors the consume loop's reconnect behaviour (fresh
  * session + fresh pipeline + empty fragment).
  *
- * <p>Run: {@code nix develop -c gradle :node-app:followStallProbe -PprobeArgs="--magic 2 --minutes
+ * <p>Run: {@code nix develop -c gradle :node-ops-tools:followStallProbe -PprobeArgs="--magic 2 --minutes
  * 9 --out /tmp/probe.log --peers host:port,host:port,..."}
  */
 public final class FollowStallProbeMain {

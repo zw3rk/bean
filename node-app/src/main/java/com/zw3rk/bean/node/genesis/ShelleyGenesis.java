@@ -116,8 +116,8 @@ public record ShelleyGenesis(
 
   /**
    * The Shelley-era scalar protocol parameters, keyed by their {@code cardano-cli} name (the same
-   * keys {@link com.zw3rk.bean.node.replay.PParamsCompare} and the oracle JSON use) — the
-   * genesis seed for the from-genesis pparam-state derivation. The Alonzo+/Conway scalars
+   * keys the published ledger scalar decoder and oracle JSON use) — the genesis seed for the
+   * from-genesis pparam-state derivation. The Alonzo+/Conway scalars
    * (maxValueSize, collateral*, committee*, gov*) are absent here and added at their hard forks.
    */
   private static Map<String, Long> shelleyScalars(Map<?, ?> pp) {

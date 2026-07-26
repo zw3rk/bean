@@ -26,8 +26,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The per-miss <b>RCA helper</b> over the {@link LeiosVoteLedger} CSV ({@code gradle
- * :node-app:voteMisses [-Pcsv=…]}): prints every <b>non-catch-up</b> miss row with its full
+ * The per-miss <b>RCA helper</b> over the Leios vote-ledger CSV ({@code gradle
+ * :node-ops-tools:voteMisses [-Pcsv=…]}): prints every <b>non-catch-up</b> miss row with its full
  * context — announce/seen slots, the announced EB, the closure acquisition path + arrival slot,
  * and the service gate detail — so each individual miss has its RCA starting point (the owner
  * standard: our pools vote on EVERY announced EB; every miss must be RCA-able individually).
@@ -50,7 +50,8 @@ public final class VoteMissReport {
     Path csv = Path.of(args.length > 0 ? args[0] : DEFAULT_CSV);
     if (!Files.exists(csv)) {
       System.err.println("vote-miss report: no ledger at " + csv.toAbsolutePath());
-      System.err.println("usage: gradle :node-app:voteMisses [-Pcsv=path/to/vote-ledger-<net>.csv]");
+      System.err.println(
+          "usage: gradle :node-ops-tools:voteMisses [-Pcsv=path/to/vote-ledger-<net>.csv]");
       System.exit(1);
     }
     try {

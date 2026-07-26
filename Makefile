@@ -484,7 +484,7 @@ relay: ## 🛰  Run the light fan-out relay: follow RELAY_UPSTREAM, fan the $(NE
 	$(GRADLE) :relay-app:relay -PrelayArgs="--network $(strip $(NETWORK)) --upstream $(strip $(RELAY_UPSTREAM)) --listen $(strip $(RELAY_LISTEN))"
 
 utxo-health: ## 🩺 Check the UTxO overlay point vs the durable chain-store tip (no-gap invariant #75; DB_DIR=<dir>)
-	$(GRADLE) :node-app:utxoHealth -PutxoHealthArgs="--db-dir $(strip $(DB_DIR))"
+	$(GRADLE) :node-ops-tools:utxoHealth -PutxoHealthArgs="--db-dir $(strip $(DB_DIR))"
 
 node-record: ## 🎥 Run the full node with always-on JFR (PROFILE=live|forensic, OUT=<file>); analyse with `make perf-analyse REC=<file>`
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
@@ -502,7 +502,7 @@ genesis-ratify: ## ⚖️  From-genesis recurring-RATIFY cert: IMMUTABLE=<dir> N
 	$(GRADLE) :node-app:genesisRatify $(if $(strip $(GENESIS_HEAP)),-PgenesisHeap=$(strip $(GENESIS_HEAP)),) -PratifyArgs="--immutable $(strip $(IMMUTABLE)) --shelley-genesis $(strip $(SHELLEY_GENESIS)) --byron-genesis $(strip $(GENESIS)) --network $(strip $(NETWORK)) $(if $(strip $(CONWAY_GENESIS)),--conway-genesis $(strip $(CONWAY_GENESIS)),) $(if $(strip $(ALONZO_GENESIS)),--alonzo-genesis $(strip $(ALONZO_GENESIS)),) $(if $(strip $(PPARAMS)),--pparams $(strip $(PPARAMS)),) $(if $(strip $(RATIFY_FROM)),--ratify-from $(strip $(RATIFY_FROM)),) $(if $(strip $(CONWAY_PV)),--conway-pv $(strip $(CONWAY_PV)),) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
 
 genesis-ratify-compare: ## 🔬 Diff genesis-ratify candidates vs a node oracle: LOG=<genesis-ratify output> ORACLE_DIR=<dir of oracle-pparams-epoch<N>.json>
-	$(GRADLE) :node-app:genesisRatifyCompare -PcompareArgs="--log $(strip $(LOG)) --oracle-dir $(strip $(ORACLE_DIR))"
+	$(GRADLE) :node-ops-tools:genesisRatifyCompare -PcompareArgs="--log $(strip $(LOG)) --oracle-dir $(strip $(ORACLE_DIR))"
 
 genesis-phase2: ## 🧩 From-genesis phase-2 (Plutus) vs is_valid: IMMUTABLE=<dir> BYRON_GENESIS=<json> NETWORK=<n> [PER-EPOCH cost models: SHELLEY/ALONZO/CONWAY_GENESIS=<json> [CONWAY_PV=<n>]] [static: CONWAY_SNAPSHOT=<dir>] [CHUNKS=N] [GENESIS_HEAP=18g]
 	$(GRADLE) :node-app:genesisReplay $(if $(strip $(GENESIS_HEAP)),-PgenesisHeap=$(strip $(GENESIS_HEAP)),) -PgenesisArgs="--immutable $(strip $(IMMUTABLE)) --byron-genesis $(strip $(BYRON_GENESIS)) --phase2 --network $(strip $(NETWORK)) $(if $(strip $(SHELLEY_GENESIS)),--shelley-genesis $(strip $(SHELLEY_GENESIS)),) $(if $(strip $(ALONZO_GENESIS)),--alonzo-genesis $(strip $(ALONZO_GENESIS)),) $(if $(strip $(CONWAY_GENESIS)),--conway-genesis $(strip $(CONWAY_GENESIS)),) $(if $(strip $(CONWAY_PV)),--conway-pv $(strip $(CONWAY_PV)),) $(if $(strip $(CONWAY_SNAPSHOT)),--conway-snapshot $(strip $(CONWAY_SNAPSHOT)),) $(if $(strip $(CHUNKS)),--chunks $(strip $(CHUNKS)),)"
@@ -580,7 +580,7 @@ ed25519-batch-lib: ## 🦀 Build the in-repo ed25519-dalek batch cdylib (settled
 	@printf "$(C_B)✓ crypto-ffi-sodium/native/ed25519-batch/target/release/$(C_RST)\n"
 
 leios-keygen: ## 🔑 Generate a Leios BLS committee voting key (no-clobber; LEIOS_KEYS=<dir>, default devnet/data/leios-keys)
-	$(GRADLE) :node-app:leiosKeyGen -PleiosArgs="$(if $(strip $(LEIOS_KEYS)),--out $(strip $(LEIOS_KEYS)),)"
+	$(GRADLE) :node-ops-tools:leiosKeyGen -PleiosArgs="$(if $(strip $(LEIOS_KEYS)),--out $(strip $(LEIOS_KEYS)),)"
 
 snapshot: ## 📦 Download + verify a bean-loadable Conway snapshot via Mithril, in-node (no mithril-client)
 	# In-node download (ADR-0014): JDK HttpClient + commons-compress/zstd-jni, no external binary.
@@ -601,7 +601,7 @@ verify-n2c-cli: ## 🤝 M4.5: a stock cardano-cli submits a tx through cardano-b
 	$(NIX) ./scripts/n2c-cli-crosscheck.sh
 
 staking-crosscheck-capture: ## 🪙 #98/I6: capture the 9 N2C staking-query reply goldens from a node socket (STK_SOCKET=, STK_OUT=, STK_CREDS=)
-	$(GRADLE) :node-app:captureStakingQueries -PcaptureArgs="--socket $(strip $(STK_SOCKET)) --out $(strip $(STK_OUT)) --magic $(strip $(N2C_MAGIC))$(if $(strip $(STK_CREDS)), --creds $(strip $(STK_CREDS)),)"
+	$(GRADLE) :node-ops-tools:captureStakingQueries -PcaptureArgs="--socket $(strip $(STK_SOCKET)) --out $(strip $(STK_OUT)) --magic $(strip $(N2C_MAGIC))$(if $(strip $(STK_CREDS)), --creds $(strip $(STK_CREDS)),)"
 
 wallet: ## 👛 Launch bean-wallet GUI. First run `make n2c-serve` or `make node` in another terminal.
 	export WALLET_SOCKET="$(strip $(WALLET_SOCKET))"; $(GRADLE) :bean-wallet:walletGui

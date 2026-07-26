@@ -41,7 +41,7 @@ import java.util.List;
  * <p>Diagnostic-only: no chain state, no validation, no adoption.
  *
  * <pre>
- *   gradle :node-app:blockCapture -PcaptureArgs=\
+ *   gradle :node-ops-tools:blockCapture -PcaptureArgs=\
  *     "--peer 52.58.138.208:3001 --magic 164 --slot 1657673 --out node-app/.../rb-67555.cbor"
  * </pre>
  */

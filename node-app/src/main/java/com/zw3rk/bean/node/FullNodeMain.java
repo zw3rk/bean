@@ -2402,8 +2402,8 @@ public final class FullNodeMain {
       // RCA-able individually): one final row per announced EB in vote-ledger-<network>.csv —
       // voted (closure path + seats) or a classified miss. Attached BEFORE the follow starts so
       // every announcement intake is ledgered; the same params as the producer so the ledger's
-      // window arithmetic matches the vote gate. See LeiosVoteLedger + `make`'s
-      // :node-app:voteMisses for the per-miss RCA report.
+      // window arithmetic matches the vote gate. See LeiosVoteLedger and
+      // :node-ops-tools:voteMisses for the per-miss RCA report.
       final com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger =
           leiosProducer != null
               ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, devnetLeiosParams())

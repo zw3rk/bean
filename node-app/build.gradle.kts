@@ -135,20 +135,6 @@ tasks.register<JavaExec>("localNode") {
     }
 }
 
-// #75 — on-demand UTxO-overlay health check: compare the persisted overlay point against the
-// durable chain-store tip (no node start, no UTxO scan). Exits non-zero when the overlay is AHEAD
-// of the chain store (the no-gap invariant violation — `query utxo` may be gapped).
-//   nix develop -c gradle :node-app:utxoHealth -PutxoHealthArgs="--db-dir db/preview"
-tasks.register<JavaExec>("utxoHealth") {
-    group = "verification"
-    description = "Check the UTxO overlay point vs the durable chain-store tip (the no-gap invariant)."
-    mainClass.set("com.zw3rk.bean.node.UtxoHealthMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    if (project.hasProperty("utxoHealthArgs")) {
-        args((project.property("utxoHealthArgs") as String).split(" "))
-    }
-}
-
 // #157 — OFFLINE real-ImmutableDb VERIFY soak: replay a real settled ImmutableDb through the
 // production σ+gov fold, writing/validating a LedgerCheckpoint at each settled epoch boundary and
 // asserting byte-exact σ+gov (fresh-fold ≡ restore-then-fold, incl. the incremental-UTxO-stake
@@ -234,59 +220,12 @@ tasks.register<JavaExec>("downloadSnapshot") {
     }
 }
 
-// Cause-B follow-stall reproduction probe (fix/follow-stall-stale-forge RCA): drive the exact
-// production pipelined ChainSync consume path (tcpFactory + ChainSyncPipeline + pipelinedReceive)
-// against live peers with full message-level tracing, to pin the all-peers-frozen wedge the
-// producer logs cannot explain (thread-dump evidence 2026-07-17).
-//   gradle :node-app:followStallProbe \
-//     -PprobeArgs="--magic 2 --minutes 9 --out /tmp/probe.log --peers host:port,host:port"
-tasks.register<JavaExec>("followStallProbe") {
-    group = "application"
-    description = "Trace the live pipelined ChainSync window against real peers (Cause-B RCA)."
-    mainClass.set("com.zw3rk.bean.node.FollowStallProbeMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    if (project.hasProperty("probeArgs")) {
-        args((project.property("probeArgs") as String).split(" "))
-    }
-}
-
-// N2C staking-query cross-check capture tool (n2c-staking-queries I6): connect to a node's N2C
-// socket (a stock cardano-node oracle, or a running bean), run the nine staking LSQ queries, and
-// write each reply's raw MsgResult payload CBOR (binary + hex) to an output dir — the goldens the
-// offline StakingQueryGoldenCrossCheckIT asserts bean's encoder matches byte-for-byte.
-//   gradle :node-app:captureStakingQueries -PcaptureArgs="--socket <path> --out <dir> [--magic 2] [--creds …] [--pools …]"
-tasks.register<JavaExec>("captureStakingQueries") {
-    group = "application"
-    description = "Capture N2C staking-query reply goldens from a node socket (oracle or bean)."
-    mainClass.set("com.zw3rk.bean.node.localclient.StakingQueryCaptureMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("captureArgs")) {
-        args((project.property("captureArgs") as String).split(" "))
-    }
-}
-
 // Follow the live Ouroboros Leios testnet (M9.1): chain-sync the Dijkstra RB chain + the Leios EB
 // layer (LeiosNotify offers/votes + LeiosFetch EB bodies) over the mocked/demo wire. Defaults to the
 // public Leios relay (leios-node.play.dev.cardano.org:3001, magic 164). With --listen it also relays
 // (Level 1); with --vote-key DIR --voter-id N it also casts committee votes (Level 2).
 //   gradle :node-app:leiosFollow \
 //     -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] [--listen PORT] [--vote-key DIR --voter-id N]"
-// One-shot fixture capture: pipelined ChainSync from origin to a target slot on a live magic-164
-// peer, then BlockFetch that block and dump its bytes + body-hash diagnostics.
-//   gradle :node-app:blockCapture -PcaptureArgs="--peer 52.58.138.208:3001 --magic 164 --slot 1657673 --out <file>"
-tasks.register<JavaExec>("blockCapture") {
-    group = "application"
-    description = "Capture a single block from a live peer to a file (Dijkstra body-hash RCA)."
-    mainClass.set("com.zw3rk.bean.node.leios.BlockCaptureMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    workingDir = rootProject.projectDir
-    if (project.hasProperty("captureArgs")) {
-        args((project.property("captureArgs") as String).split(" ").filter { it.isNotBlank() })
-    }
-}
-
 tasks.register<JavaExec>("leiosFollow") {
     group = "application"
     description = "Follow the live Leios testnet: RB chain (chain-sync/block-fetch) + EB layer."
@@ -315,40 +254,6 @@ tasks.register("leiosClasspath") {
     inputs.files(cp)
     outputs.file(out)
     doLast { out.get().asFile.writeText(cp.asPath) }
-}
-
-// Generate a Leios committee BLS voting key (CIP-0164) into a directory, never clobbering existing
-// keys (incl. the Preview SPO keys in devnet/data/preview-pool). Default out: devnet/data/leios-keys.
-//   gradle :node-app:leiosKeyGen -PleiosArgs="[--out DIR]"
-tasks.register<JavaExec>("leiosKeyGen") {
-    group = "application"
-    description = "Generate a Leios BLS committee voting key (no-clobber; separate from Preview keys)."
-    mainClass.set("com.zw3rk.bean.node.leios.LeiosKeyGenMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // Resolve relative paths (devnet/data/leios-keys) against the repo root — next to the Preview
-    // pool keys (devnet/data/preview-pool), not the node-app subproject dir.
-    workingDir = rootProject.projectDir
-    if (project.hasProperty("leiosArgs")) {
-        args((project.property("leiosArgs") as String).split(" ").filter { it.isNotBlank() })
-    }
-}
-
-// Per-EB vote-miss RCA (the LeiosVoteLedger consumer): print each NON-catch-up miss row from
-// vote-ledger-<net>.csv with its full context (announce/seen slots, EB hash, closure acquisition
-// path + arrival slot, service gate detail) plus the headline votable-voted/votable metric.
-//   gradle :node-app:voteMisses [-Pcsv=path/to/vote-ledger-leios.csv]
-tasks.register<JavaExec>("voteMisses") {
-    group = "application"
-    description = "Print each non-catch-up Leios vote miss with full RCA context from the vote ledger."
-    mainClass.set("com.zw3rk.bean.node.leios.VoteMissReport")
-    classpath = sourceSets["main"].runtimeClasspath
-    // Resolve the default vote-ledger-leios.csv (and relative -Pcsv paths) against the repo root,
-    // where the node writes its telemetry CSVs.
-    workingDir = rootProject.projectDir
-    if (project.hasProperty("csv")) {
-        args(project.property("csv") as String)
-    }
 }
 
 // Measurement harness (lode/plan/sync-measurement-harness.md): export a fixed block corpus from a
@@ -474,23 +379,6 @@ tasks.register<JavaExec>("etaRefold") {
     }
 }
 
-// Offline leadership-schedule probe — the η insurance tie-in: sweep an epoch's slots through the
-// production leadership predicate with an independently computed η + σ and print the leader slots
-// (compare vs the slots the live node logged at schedule emission).
-//   gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex> --from <slot> --to <slot>
-//     --f 1/20 --vrf-skey <path> --sigma <num>/<den>"
-tasks.register<JavaExec>("etaScheduleProbe") {
-    group = "verification"
-    description = "Probe one pool's leader slots for a given η/σ (η insurance tie-in)."
-    mainClass.set("com.zw3rk.bean.node.replay.EtaScheduleProbeMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    workingDir = rootProject.projectDir
-    maxHeapSize = "2g"
-    if (project.hasProperty("etaProbeArgs")) {
-        args((project.property("etaProbeArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
 // Praos nonce continuation: seed from a copied praos-nonce checkpoint and fold peer-streamed
 // headers to (and past) the stability point — finishes a frozen-candidate/next-η computation
 // when the settled store has not crossed the freeze yet (η insurance check).
@@ -505,20 +393,6 @@ tasks.register<JavaExec>("etaContinue") {
     maxHeapSize = "2g"
     if (project.hasProperty("etaContinueArgs")) {
         args((project.property("etaContinueArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
-// Oracle-compare harness for the from-genesis recurring-RATIFY cert (#47): diff bean's logged
-// per-boundary candidates against a cardano-node's captured pparams.
-//   gradle :node-app:genesisRatifyCompare -PcompareArgs="--log <out> --oracle-dir <dir>"
-tasks.register<JavaExec>("genesisRatifyCompare") {
-    group = "application"
-    description = "Diff bean's genesis-ratify per-boundary candidates vs a cardano-node oracle."
-    mainClass.set("com.zw3rk.bean.node.replay.GenesisRatifyCompareMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    workingDir = rootProject.projectDir
-    if (project.hasProperty("compareArgs")) {
-        args((project.property("compareArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
 }
 
@@ -628,19 +502,6 @@ tasks.register<JavaExec>("turboSync") {
     }
     if (project.hasProperty("turboArgs")) {
         args((project.property("turboArgs") as String).split(" "))
-    }
-}
-
-// M8-net: demonstrate PeerSharing discovery of the wider relay set.
-//   gradle :node-app:discoverPeers -PdiscoverArgs="<magic> <perSeed> <seed:port,...>"
-tasks.register<JavaExec>("discoverPeers") {
-    group = "verification"
-    description = "Discover relays via the N2N PeerSharing protocol (M8-net peer fan-out)."
-    mainClass.set("com.zw3rk.bean.node.sync.PeerDiscoveryMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("discoverArgs")) {
-        args((project.property("discoverArgs") as String).split(" "))
     }
 }
 

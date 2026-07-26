@@ -53,14 +53,14 @@ fi
 
 if rg -n \
   'import com\\.zw3rk\\.bean\\.consensus\\.BlockForge' \
-  node-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java; then
+  node-ops-tools/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java; then
   echo "EtaScheduleProbeMain still reaches through the narrow probe seam" >&2
   exit 1
 fi
 
 if rg -n \
   'record Fields|import com\\.zw3rk\\.bean\\.cbor\\.CborReader' \
-  node-app/src/main/java/com/zw3rk/bean/node/replay/PParamsCompare.java; then
+  node-ops-tools/src/main/java/com/zw3rk/bean/node/replay/PParamsCompare.java; then
   echo "PParamsCompare still owns the ledger decoder" >&2
   exit 1
 fi

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -28,19 +29,19 @@ import java.util.Map;
 /**
  * Serialize the from-genesis-derived {@link PParamsState} to the Conway 31-field positional pparams
  * CBOR array (P3b of #47/#51) — the form {@code enactForEpoch} reads (thresholds by index, applying
- * ParameterChange deltas) and {@code GenesisRatifyCompareMain} diffs against the oracle.
+ * ParameterChange deltas) and the external operator tool diffs against the oracle.
  *
  * <p>The derived state tracks the <b>scalar</b> gov surface; the <b>non-scalar</b> fields (cost
  * models, execution prices/units, voting thresholds, coinsPerUtxoByte, the ref-script cost) come
  * from a valid base array ({@link ConwayProtocolParams}). We overlay the derived scalars + protocol
- * version onto the base by their array index (the same indices {@link PParamsCompare} decodes), so
+ * version onto the base by their array index (the same indices {@link PParamsScalars} decodes), so
  * the serialized array carries bean's from-genesis scalars with a valid threshold/cost-model
  * surround. (Threshold refinement — the per-network conway-genesis voting thresholds — is layered
  * later; the defaults are valid for RATIFY and the cert compares the scalar surface.)
  */
 public final class PParamsSerializer {
 
-  /** Each tracked scalar's index in the Conway pparams positional array (== {@link PParamsCompare}). */
+  /** Each tracked scalar's index in the Conway pparams positional array ({@link PParamsScalars}). */
   private static final Map<String, Integer> KEY_INDEX =
       Map.ofEntries(
           Map.entry("txFeePerByte", 0),

@@ -34,7 +34,7 @@ import java.util.HexFormat;
  * are generated separately with cardano-cli into the same directory; producing/voting on the
  * testnet is owner-gated on registered stake regardless. Usage:
  *
- * <pre>gradle :node-app:leiosKeyGen -PleiosArgs="[--out DIR]"
+ * <pre>gradle :node-ops-tools:leiosKeyGen -PleiosArgs="[--out DIR]"
  * </pre>
  */
 public final class LeiosKeyGenMain {

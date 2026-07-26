@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  * schedule-emission time proves (or refutes) that the live node's projected η equals the
  * independently computed one, without touching the running producer.
  *
- * <p>Usage: {@code gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex64> --from <slot>
+ * <p>Usage: {@code gradle :node-ops-tools:etaScheduleProbe -PetaProbeArgs="--eta <hex64> --from <slot>
  * --to <slot> --f 1/20 --vrf-skey <path/to/vrf.skey> --sigma <num>/<den>"}
  */
 public final class EtaScheduleProbeMain {

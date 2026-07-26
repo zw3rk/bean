@@ -23,7 +23,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The per-miss RCA helper ({@code gradle :node-app:voteMisses}) over the vote-ledger CSV: prints
+ * The per-miss RCA helper ({@code gradle :node-ops-tools:voteMisses}) over the vote-ledger CSV: prints
  * each <b>non-catch-up</b> miss with its full row context (the per-EB RCA starting point the
  * owner standard demands) plus the headline metric. Voted rows and {@code CATCHUP_EXPIRED} rows
  * (correctly unvoted replays) are excluded from the miss blocks.

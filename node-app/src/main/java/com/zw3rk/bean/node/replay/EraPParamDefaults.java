@@ -24,8 +24,9 @@ import java.util.Map;
  * The scalar protocol parameters each era hard fork <em>introduces</em>, from that era's genesis
  * (P3a of #47/#51): the from-genesis pparam derivation seeds the Shelley scalars (P1), applies
  * pre-Conway updates (P2), then at each hard fork merges the new era's scalar defaults into {@link
- * PParamsState} — so by the Conway boundary the full cert scalar surface ({@link PParamsCompare})
- * is present, derived from genesis. Keyed by the {@code cardano-cli} names.
+ * PParamsState} — so by the Conway boundary the full cert scalar surface consumed by the
+ * published ledger scalar decoder is present, derived from genesis. Keyed by the {@code
+ * cardano-cli} names.
  *
  * <ul>
  *   <li><b>Alonzo</b> adds {@code maxValueSize}, {@code collateralPercentage}, {@code
