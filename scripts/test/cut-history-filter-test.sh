@@ -6,6 +6,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/scripts/test/cut-materializer-fixture.sh"
 
 MAP_GENERATOR="$ROOT/scripts/architecture/generate-cut-history-map.sh"
+MAP_CHECKER="$ROOT/scripts/architecture/check-cut-history-maps.sh"
 FILTER="$ROOT/scripts/architecture/filter-three-owner-history.sh"
 KALXAS_FILTER="$ROOT/scripts/architecture/filter-kalxas-history.sh"
 BITGONG_FILTER="$ROOT/scripts/architecture/filter-bitgongjakso-history.sh"
@@ -34,7 +35,7 @@ expect_failure() {
 }
 
 for command in \
-  "$MAP_GENERATOR" "$FILTER" "$KALXAS_FILTER" "$BITGONG_FILTER"; do
+  "$MAP_GENERATOR" "$MAP_CHECKER" "$FILTER" "$KALXAS_FILTER" "$BITGONG_FILTER"; do
   [[ -x "$command" ]] || fail "missing executable $command"
 done
 command -v git-filter-repo >/dev/null 2>&1 \
@@ -72,6 +73,7 @@ cut_sha=$(git -C "$fixture" rev-parse HEAD)
   --cut-sha "$cut_sha" \
   --owner bitgongjakso \
   --check "$bitgong_map"
+"$MAP_CHECKER" --repository "$fixture"
 
 "$KALXAS_FILTER" \
   --repository "$fixture" \
@@ -149,6 +151,8 @@ stale_sha=$(git -C "$fixture" rev-parse HEAD)
 expect_failure "stale history map" "history path map is stale" \
   "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$stale_sha" \
   --output "$TMP/stale" --evidence "$TMP/stale.evidence"
+expect_failure "combined history-map gate" "history path map is stale" \
+  "$MAP_CHECKER" --repository "$fixture"
 
 conditional="$TMP/conditional-source"
 git clone -q "$fixture" "$conditional"

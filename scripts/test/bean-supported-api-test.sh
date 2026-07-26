@@ -149,6 +149,7 @@ R4_REFRESH_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/
 PKG07R5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
+CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_KALXAS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-kalxas-history.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_THREE_OWNER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-three-owner-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -178,6 +179,7 @@ APPROVED_MANIFEST_ADDITIONS=(
   "$PKG07BR5_MANIFEST_ROW"
   "$PKG07R5_MANIFEST_ROW"
   "$CUT_MATERIALIZER_MANIFEST_ROW"
+  "$CHECK_HISTORY_MAPS_MANIFEST_ROW"
   "$FILTER_BITGONG_MANIFEST_ROW"
   "$FILTER_KALXAS_MANIFEST_ROW"
   "$FILTER_THREE_OWNER_MANIFEST_ROW"
