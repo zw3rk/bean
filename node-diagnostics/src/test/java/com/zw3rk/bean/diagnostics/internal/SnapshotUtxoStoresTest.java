@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.diagnostics.internal;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -141,6 +142,33 @@ final class SnapshotUtxoStoresTest {
                 base,
                 new RejectingBaseFactory()));
     assertFalse(Files.exists(outside.resolve("utxo.idx")));
+  }
+
+  @Test
+  void separateRawBaseCacheRejectsLinkedChildrenBeforeTruncatingTargets(@TempDir Path root)
+      throws Exception {
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    for (String child : List.of("utxo.idx", "utxo.dat")) {
+      Path fixture = Files.createDirectory(root.resolve(child.replace('.', '-')));
+      Path tables = Files.write(fixture.resolve("tables"), new byte[] {1});
+      Path baseCache = Files.createDirectory(fixture.resolve("base-cache"));
+      Path outside = Files.write(fixture.resolve("outside"), new byte[] {9, 8, 7});
+      Files.createSymbolicLink(baseCache.resolve(child), outside);
+
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              SnapshotUtxoStores.build(
+                  fixture.resolve("run"),
+                  baseCache,
+                  tables,
+                  0,
+                  null,
+                  base,
+                  base,
+                  new RejectingBaseFactory()));
+      assertArrayEquals(new byte[] {9, 8, 7}, Files.readAllBytes(outside));
+    }
   }
 
   private static final class RejectingBaseFactory implements SnapshotUtxoStores.RawBaseFactory {
