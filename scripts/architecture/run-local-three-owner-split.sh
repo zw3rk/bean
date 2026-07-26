@@ -36,6 +36,13 @@ ZW3RK_STAGE_MOVED=0
 ZW3RK_STAGE_SUCCESS=0
 ZW3RK_MOVE_FAILED=0
 ZW3RK_VALIDATION_CAPTURE=
+ZW3RK_VALIDATION_INODE=
+ZW3RK_VALIDATION_SHA256=
+ZW3RK_VALIDATION_EVIDENCE=
+ZW3RK_VALIDATION_SHA_EVIDENCE=
+ZW3RK_VALIDATION_SHA_CAPTURE=
+ZW3RK_VALIDATION_SHA_INODE=
+ZW3RK_VALIDATION_SHA_SHA256=
 
 ARG_FIXTURE_MODE=0
 ARG_SOURCE=
@@ -51,6 +58,11 @@ ARG_ARCHIVE=
 ARG_ZW3RK_PRUNE=
 ARG_PRUNE_AUTHORITY=
 ARG_DOWNSTREAM_VALIDATION=
+ARG_PROTECTED_WWW_HEAD=
+
+PRODUCTION_KALXAS_TARGET=/Users/angerman/Projects/kalxas/cardano-bean
+PRODUCTION_BITGONG_TARGET=/Users/angerman/Projects/bitgongjakso/cardano-bean
+PROTECTED_BITGONG_WWW=/Users/angerman/Projects/bitgongjakso/www
 
 usage() {
   cat <<'EOF'
@@ -471,6 +483,37 @@ assert_no_internal_symlinks() {
   [[ -z "$found" ]] || fail "$owner repository contains an internal symlink: $found"
 }
 
+assert_archive_symlink_free() {
+  local archive=$1
+  local found
+  if ! found=$(
+    perl -MFile::Find -e '
+      use strict;
+      use warnings;
+      my $root = shift;
+      find(
+        {
+          no_chdir => 1,
+          follow => 0,
+          wanted => sub {
+            my $path = $File::Find::name;
+            lstat($path) or die "cannot lstat $path: $!\n";
+            if (-l _) {
+              print "$path\n";
+              exit 0;
+            }
+          },
+        },
+        $root
+      );
+    ' "$archive"
+  ); then
+    fail "coordinator archive could not be inspected without following symlinks"
+  fi
+  [[ -z "$found" ]] \
+    || fail "coordinator archive contains a symlink: $found"
+}
+
 copy_legal_inputs() {
   local repository=$1
   local source=$2
@@ -632,6 +675,9 @@ fixture_interrupt() {
       after-zw3rk-stage)
         fail "injected fixture interruption after zw3rk rehearsal promotion"
         ;;
+      after-downstream-validation-promotion)
+        fail "injected fixture interruption after downstream validation promotion"
+        ;;
     esac
   fi
 }
@@ -668,6 +714,7 @@ reset_common_args() {
   ARG_ZW3RK_PRUNE=
   ARG_PRUNE_AUTHORITY=
   ARG_DOWNSTREAM_VALIDATION=
+  ARG_PROTECTED_WWW_HEAD=
 }
 
 parse_common_args() {
@@ -722,6 +769,48 @@ parse_common_args() {
   fi
 }
 
+assert_target_outside_protected_www() {
+  local target=$1
+  if path_contains "$PROTECTED_BITGONG_WWW" "$target" \
+    || path_contains "$target" "$PROTECTED_BITGONG_WWW"; then
+    fail "target must not contain or be inside the protected Bitgongjakso www repository"
+  fi
+}
+
+check_protected_www_repository() {
+  local repository head status
+  repository=$(
+    canonical_existing_regular_directory \
+      "$PROTECTED_BITGONG_WWW" "protected Bitgongjakso www repository"
+  )
+  [[ "$repository" == "$PROTECTED_BITGONG_WWW" ]] \
+    || fail "protected Bitgongjakso www repository canonical identity changed"
+  head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+    || fail "protected Bitgongjakso www repository has no valid HEAD"
+  status=$(git -C "$repository" status --porcelain=v1 --untracked-files=all)
+  [[ -z "$status" ]] || fail "protected Bitgongjakso www repository is not clean"
+  printf '%s\n' "$head"
+}
+
+validate_target_identities() {
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    local fixture_root
+    fixture_root=$(dirname "$ARG_SOURCE")
+    [[ "$ARG_KALXAS_TARGET" == "$fixture_root/run/kalxas/cardano-bean" ]] \
+      || fail "fixture Kalxas target must equal its sandbox mapping"
+    [[ "$ARG_BITGONG_TARGET" == \
+      "$fixture_root/run/bitgongjakso/cardano-bean" ]] \
+      || fail "fixture Bitgongjakso target must equal its sandbox mapping"
+    ARG_PROTECTED_WWW_HEAD=FIXTURE_PROTECTED_WWW_NOT_ACCESSED
+  else
+    [[ "$ARG_KALXAS_TARGET" == "$PRODUCTION_KALXAS_TARGET" ]] \
+      || fail "Kalxas target must equal the ADR-0041 local repository identity"
+    [[ "$ARG_BITGONG_TARGET" == "$PRODUCTION_BITGONG_TARGET" ]] \
+      || fail "Bitgongjakso target must equal the ADR-0041 local repository identity"
+    ARG_PROTECTED_WWW_HEAD=$(check_protected_www_repository)
+  fi
+}
+
 validate_common_inputs() {
   local phase=$1
   [[ "$ARG_CUT_SHA" =~ ^[0-9a-f]{40}$ ]] \
@@ -748,6 +837,8 @@ validate_common_inputs() {
   ARG_ZW3RK_PRUNE=$(
     canonical_destination_path "$ARG_ZW3RK_PRUNE" "zw3rk prune staging"
   )
+  assert_target_outside_protected_www "$ARG_KALXAS_TARGET"
+  assert_target_outside_protected_www "$ARG_BITGONG_TARGET"
   if [[ "$phase" == prepare ]]; then
     ARG_ARCHIVE=$(canonical_absent_path "$ARG_ARCHIVE" "coordinator archive")
     [[ ! -e "$ARG_KALXAS_TARGET" && ! -L "$ARG_KALXAS_TARGET" ]] \
@@ -759,6 +850,14 @@ validate_common_inputs() {
   else
     ARG_ARCHIVE=$(canonical_existing_dir "$ARG_ARCHIVE" "coordinator archive")
   fi
+  local protected_output
+  for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
+    "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
+    if path_contains "$PROTECTED_BITGONG_WWW" "$protected_output" \
+      || path_contains "$protected_output" "$PROTECTED_BITGONG_WWW"; then
+      fail "split path must not contain or be inside the protected Bitgongjakso www repository"
+    fi
+  done
   if [[ "$phase" == stage-zw3rk-prune ]]; then
     ARG_DOWNSTREAM_VALIDATION=$(
       canonical_file "$ARG_DOWNSTREAM_VALIDATION" "downstream validation"
@@ -769,6 +868,7 @@ validate_common_inputs() {
   assert_distinct_paths \
     "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
     "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
+  validate_target_identities
   local output
   for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -833,6 +933,7 @@ validate_archive() {
   [[ $(property "$archive/state.properties" plan_sha256) == \
     "$(sha256_file "$archive/plan.properties")" ]] \
     || fail "coordinator archive plan/state integrity mismatch"
+  assert_archive_symlink_free "$archive"
 }
 
 assert_plan_binding() {
@@ -863,6 +964,9 @@ assert_plan_binding() {
     || fail "explicit zw3rk prune staging differs from prepared authority"
   [[ $(property "$plan" zw3rk_prune_authority) == "$ARG_PRUNE_AUTHORITY" ]] \
     || fail "explicit zw3rk prune authority differs from prepared authority"
+  [[ $(property "$plan" protected_bitgong_www_head) == \
+    "$ARG_PROTECTED_WWW_HEAD" ]] \
+    || fail "protected Bitgongjakso www HEAD differs from prepared authority"
 }
 
 check_bound_inputs() {
@@ -1053,8 +1157,118 @@ handle_publish_signal() {
   exit "$exit_code"
 }
 
+remove_exact_file() {
+  local label=$1
+  local path=$2
+  local expected_inode=$3
+  local expected_sha=$4
+  local actual_inode
+  [[ -e "$path" || -L "$path" ]] || return 0
+  actual_inode=$(path_identity "$path" file 2>/dev/null) || {
+    printf 'local split runner: unexpected replacement %s; preserved in place\n' \
+      "$label" >&2
+    return 1
+  }
+  local actual_sha
+  actual_sha=$(sha256_file "$path")
+  actual_inode=$(path_identity "$path" file 2>/dev/null) || {
+    printf 'local split runner: unexpected replacement %s; preserved in place\n' \
+      "$label" >&2
+    return 1
+  }
+  if [[ "$actual_inode" != "$expected_inode" \
+    || "$actual_sha" != "$expected_sha" ]]; then
+    printf 'local split runner: unexpected replacement %s; preserved in place\n' \
+      "$label" >&2
+    return 1
+  fi
+  if ! rm "$path"; then
+    printf 'local split runner: failed to remove exact %s\n' "$label" >&2
+    return 1
+  fi
+  [[ ! -e "$path" && ! -L "$path" ]] || {
+    printf 'local split runner: exact %s remained after removal\n' "$label" >&2
+    return 1
+  }
+}
+
+cleanup_zw3rk_validation_global() {
+  local failed=0
+  if [[ -n "$ZW3RK_VALIDATION_INODE" ]]; then
+    if [[ -e "$ZW3RK_VALIDATION_CAPTURE" || -L "$ZW3RK_VALIDATION_CAPTURE" \
+      || -e "$ZW3RK_VALIDATION_EVIDENCE" || -L "$ZW3RK_VALIDATION_EVIDENCE" ]]; then
+      if [[ ( -e "$ZW3RK_VALIDATION_CAPTURE" || -L "$ZW3RK_VALIDATION_CAPTURE" ) \
+        && ( -e "$ZW3RK_VALIDATION_EVIDENCE" || -L "$ZW3RK_VALIDATION_EVIDENCE" ) ]]; then
+        printf '%s\n' \
+          'local split runner: validation capture and evidence both exist; preserved in place' \
+          >&2
+        failed=1
+      elif [[ -e "$ZW3RK_VALIDATION_EVIDENCE" \
+        || -L "$ZW3RK_VALIDATION_EVIDENCE" ]]; then
+        remove_exact_file \
+          "downstream validation evidence" "$ZW3RK_VALIDATION_EVIDENCE" \
+          "$ZW3RK_VALIDATION_INODE" "$ZW3RK_VALIDATION_SHA256" || failed=1
+      else
+        remove_exact_file \
+          "downstream validation capture" "$ZW3RK_VALIDATION_CAPTURE" \
+          "$ZW3RK_VALIDATION_INODE" "$ZW3RK_VALIDATION_SHA256" || failed=1
+      fi
+    fi
+  fi
+  if [[ -n "$ZW3RK_VALIDATION_SHA_INODE" ]]; then
+    if [[ ( -e "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+      || -L "$ZW3RK_VALIDATION_SHA_CAPTURE" ) \
+      && ( -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+        || -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ) ]]; then
+      printf '%s\n' \
+        'local split runner: validation SHA capture and evidence both exist; preserved in place' \
+        >&2
+      failed=1
+    elif [[ -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+      || -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ]]; then
+      remove_exact_file \
+        "downstream validation SHA evidence" "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+        "$ZW3RK_VALIDATION_SHA_INODE" "$ZW3RK_VALIDATION_SHA_SHA256" || failed=1
+    elif [[ -e "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+      || -L "$ZW3RK_VALIDATION_SHA_CAPTURE" ]]; then
+      remove_exact_file \
+        "downstream validation SHA capture" "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+        "$ZW3RK_VALIDATION_SHA_INODE" "$ZW3RK_VALIDATION_SHA_SHA256" || failed=1
+    fi
+  elif [[ -n "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    && ( -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+      || -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ) ]]; then
+    printf '%s\n' \
+      'local split runner: unexpected downstream validation SHA evidence; preserved in place' \
+      >&2
+    failed=1
+  fi
+  if [[ -z "$ZW3RK_VALIDATION_SHA_INODE" \
+    && -n "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+    && ( -e "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+      || -L "$ZW3RK_VALIDATION_SHA_CAPTURE" ) ]]; then
+    printf '%s\n' \
+      'local split runner: unbound downstream validation SHA capture; preserved in place' \
+      >&2
+    failed=1
+  fi
+  return "$failed"
+}
+
 zw3rk_downstream_exact() {
   [[ ! -e "$ZW3RK_PRUNE_TARGET" && ! -L "$ZW3RK_PRUNE_TARGET" ]] || return 1
+  [[ -z "$ZW3RK_VALIDATION_EVIDENCE" \
+    || ( ! -e "$ZW3RK_VALIDATION_EVIDENCE" \
+      && ! -L "$ZW3RK_VALIDATION_EVIDENCE" ) ]] || return 1
+  [[ -z "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    || ( ! -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+      && ! -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ) ]] || return 1
+  [[ -z "$ZW3RK_VALIDATION_CAPTURE" \
+    || ( ! -e "$ZW3RK_VALIDATION_CAPTURE" \
+      && ! -L "$ZW3RK_VALIDATION_CAPTURE" ) ]] || return 1
+  [[ -z "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+    || ( ! -e "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+      && ! -L "$ZW3RK_VALIDATION_SHA_CAPTURE" ) ]] || return 1
   candidate_exact \
     "$ZW3RK_ARCHIVE_STAGE" "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" \
     "$ZW3RK_EXPECTED_TREE" "$ZW3RK_SOURCE"
@@ -1070,7 +1284,7 @@ rollback_zw3rk_global() {
       "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" "$ZW3RK_EXPECTED_TREE" \
       "$ZW3RK_SOURCE" || failed=1
   fi
-  [[ -z "$ZW3RK_VALIDATION_CAPTURE" ]] || rm -f "$ZW3RK_VALIDATION_CAPTURE"
+  cleanup_zw3rk_validation_global || failed=1
   if [[ "$failed" == 0 && "$ZW3RK_MOVE_FAILED" == 0 ]] && zw3rk_downstream_exact; then
     write_state "$ZW3RK_ARCHIVE" DOWNSTREAM_PUBLISHED
     return 0
@@ -1278,6 +1492,7 @@ prepare_split() {
     printf 'zw3rk_prune_authority_identity=%s\n' "$authority_identity"
     printf 'zw3rk_prune_authority_sha256=%s\n' \
       "$(sha256_file "$stage/inputs/zw3rk-prune-authority.properties")"
+    printf 'protected_bitgong_www_head=%s\n' "$ARG_PROTECTED_WWW_HEAD"
     printf 'kalxas_inode=%s\n' "$(path_identity "$kalxas" directory)"
     printf 'bitgongjakso_inode=%s\n' "$(path_identity "$bitgong" directory)"
     printf 'zw3rk_rehearsal_inode=%s\n' "$(path_identity "$zw3rk" directory)"
@@ -1293,7 +1508,9 @@ prepare_split() {
     printf 'perl=%s\n' "$perl_version"
   } >"$stage/plan.properties"
   rm -rf "$stage/private"
+  assert_archive_symlink_free "$stage"
   write_state "$stage" PREPARED
+  assert_archive_symlink_free "$stage"
   chmod 0700 "$stage"
   [[ ! -e "$ARG_ARCHIVE" && ! -L "$ARG_ARCHIVE" ]] \
     || fail "coordinator archive collision appeared before promotion"
@@ -1437,6 +1654,7 @@ publish_downstream() {
   assert_same_device "$archive" \
     "$(dirname "$ARG_KALXAS_TARGET")" "$(dirname "$ARG_BITGONG_TARGET")"
 
+  assert_archive_symlink_free "$archive"
   write_state "$archive" PUBLISHING
   trap 'handle_publish_exit $?' EXIT
   trap 'handle_publish_signal 130' INT
@@ -1478,6 +1696,7 @@ publish_downstream() {
   check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
   check_artifact_tuple \
     "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  assert_archive_symlink_free "$archive"
   write_state "$archive" DOWNSTREAM_PUBLISHED
   PUBLISH_SUCCESS=1
   trap - EXIT INT TERM HUP
@@ -1498,10 +1717,38 @@ load_zw3rk_globals() {
   ZW3RK_STAGE_MOVED=0
   ZW3RK_STAGE_SUCCESS=0
   ZW3RK_MOVE_FAILED=0
-  ZW3RK_VALIDATION_CAPTURE=
+  ZW3RK_VALIDATION_CAPTURE="$archive/.downstream-validation.capture.$$"
+  ZW3RK_VALIDATION_INODE=
+  ZW3RK_VALIDATION_SHA256=
+  ZW3RK_VALIDATION_EVIDENCE="$archive/evidence/downstream-validation.properties"
+  ZW3RK_VALIDATION_SHA_EVIDENCE="$archive/evidence/downstream-validation.sha256"
+  ZW3RK_VALIDATION_SHA_CAPTURE="$archive/.downstream-validation.sha256.capture.$$"
+  ZW3RK_VALIDATION_SHA_INODE=
+  ZW3RK_VALIDATION_SHA_SHA256=
+}
+
+assert_no_stale_validation_captures() {
+  local archive=$1
+  local matches=()
+  shopt -s nullglob
+  matches=(
+    "$archive"/.downstream-validation.capture.*
+    "$archive"/.downstream-validation.sha256.capture.*
+  )
+  shopt -u nullglob
+  ((${#matches[@]} == 0)) \
+    || fail "coordinator archive contains a stale downstream validation capture"
 }
 
 recover_interrupted_zw3rk() {
+  if [[ -e "$ZW3RK_VALIDATION_EVIDENCE" || -L "$ZW3RK_VALIDATION_EVIDENCE" \
+    || -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    || -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ]]; then
+    printf '%s\n' \
+      'local split runner: unexpected downstream validation evidence; preserved in place' \
+      >&2
+    return 1
+  fi
   if [[ ! -e "$ZW3RK_ARCHIVE_STAGE" && ! -L "$ZW3RK_ARCHIVE_STAGE" \
     && ( -e "$ZW3RK_PRUNE_TARGET" || -L "$ZW3RK_PRUNE_TARGET" ) ]]; then
     safe_move_back \
@@ -1529,6 +1776,7 @@ stage_zw3rk_prune() {
   assert_plan_binding "$plan"
   check_bound_inputs "$archive"
   load_zw3rk_globals "$archive"
+  assert_no_stale_validation_captures "$archive"
   local state version
   state=$(property "$archive/state.properties" state)
   if [[ "$state" == ZW3RK_REHEARSAL_STAGING ]]; then
@@ -1557,25 +1805,41 @@ stage_zw3rk_prune() {
     "$(property "$plan" bitgongjakso_tree_sha256)" "$ARG_ARTIFACT_REPOSITORY" \
     "$version" "$ARG_FIXTURE_MODE"
 
-  local validation_capture="$archive/.downstream-validation.capture.$$"
+  [[ ! -e "$ZW3RK_VALIDATION_EVIDENCE" \
+    && ! -L "$ZW3RK_VALIDATION_EVIDENCE" \
+    && ! -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    && ! -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ]] \
+    || fail "downstream validation evidence destinations must be absent and non-symlink"
+  [[ ! -e "$ZW3RK_VALIDATION_CAPTURE" && ! -L "$ZW3RK_VALIDATION_CAPTURE" \
+    && ! -e "$ZW3RK_VALIDATION_SHA_CAPTURE" \
+    && ! -L "$ZW3RK_VALIDATION_SHA_CAPTURE" ]] \
+    || fail "downstream validation private capture paths must be absent"
+  assert_archive_symlink_free "$archive"
   capture_regular_file \
-    "$ARG_DOWNSTREAM_VALIDATION" "$validation_capture" "downstream validation"
-  ZW3RK_VALIDATION_CAPTURE=$validation_capture
-  [[ $(property "$validation_capture" format) == \
+    "$ARG_DOWNSTREAM_VALIDATION" "$ZW3RK_VALIDATION_CAPTURE" \
+    "downstream validation"
+  ZW3RK_VALIDATION_INODE=$(path_identity "$ZW3RK_VALIDATION_CAPTURE" file)
+  ZW3RK_VALIDATION_SHA256=$(sha256_file "$ZW3RK_VALIDATION_CAPTURE")
+  trap 'handle_zw3rk_exit $?' EXIT
+  trap 'handle_zw3rk_signal 130' INT
+  trap 'handle_zw3rk_signal 143' TERM
+  trap 'handle_zw3rk_signal 129' HUP
+  [[ $(property "$ZW3RK_VALIDATION_CAPTURE" format) == \
     bean-split-downstream-validation-v1 ]] \
     || fail "downstream validation has the wrong format"
-  [[ $(property "$validation_capture" cut_sha) == "$ARG_CUT_SHA" ]] \
+  [[ $(property "$ZW3RK_VALIDATION_CAPTURE" cut_sha) == "$ARG_CUT_SHA" ]] \
     || fail "downstream validation CUT_SHA mismatch"
-  [[ $(property "$validation_capture" status) == ACCEPTED ]] \
+  [[ $(property "$ZW3RK_VALIDATION_CAPTURE" status) == ACCEPTED ]] \
     || fail "downstream validation is not ACCEPTED"
   local kalxas_tree bitgong_tree
   kalxas_tree=$(property "$archive/evidence/kalxas/final.properties" tree_sha256)
   bitgong_tree=$(
     property "$archive/evidence/bitgongjakso/final.properties" tree_sha256
   )
-  [[ $(property "$validation_capture" kalxas_tree_sha256) == "$kalxas_tree" ]] \
+  [[ $(property "$ZW3RK_VALIDATION_CAPTURE" kalxas_tree_sha256) == \
+    "$kalxas_tree" ]] \
     || fail "downstream validation Kalxas tree mismatch"
-  [[ $(property "$validation_capture" bitgongjakso_tree_sha256) == \
+  [[ $(property "$ZW3RK_VALIDATION_CAPTURE" bitgongjakso_tree_sha256) == \
     "$bitgong_tree" ]] \
     || fail "downstream validation Bitgongjakso tree mismatch"
 
@@ -1591,11 +1855,8 @@ stage_zw3rk_prune() {
     "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
   assert_same_device "$archive" "$(dirname "$ARG_ZW3RK_PRUNE")"
 
+  assert_archive_symlink_free "$archive"
   write_state "$archive" ZW3RK_REHEARSAL_STAGING
-  trap 'handle_zw3rk_exit $?' EXIT
-  trap 'handle_zw3rk_signal 130' INT
-  trap 'handle_zw3rk_signal 143' TERM
-  trap 'handle_zw3rk_signal 129' HUP
   [[ ! -e "$ARG_ZW3RK_PRUNE" && ! -L "$ARG_ZW3RK_PRUNE" ]] \
     || fail "zw3rk prune staging collision appeared before promotion"
   if ! mv "$ZW3RK_ARCHIVE_STAGE" "$ARG_ZW3RK_PRUNE"; then
@@ -1625,11 +1886,44 @@ stage_zw3rk_prune() {
   check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
   check_artifact_tuple \
     "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
-  mv "$validation_capture" "$archive/evidence/downstream-validation.properties"
-  ZW3RK_VALIDATION_CAPTURE=
-  printf 'downstream_validation_sha256=%s\n' \
-    "$(sha256_file "$archive/evidence/downstream-validation.properties")" \
-    >"$archive/evidence/downstream-validation.sha256"
+  assert_archive_symlink_free "$archive"
+  [[ ! -e "$ZW3RK_VALIDATION_EVIDENCE" \
+    && ! -L "$ZW3RK_VALIDATION_EVIDENCE" \
+    && ! -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    && ! -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ]] \
+    || fail "downstream validation evidence destinations changed before promotion"
+  if ! mv "$ZW3RK_VALIDATION_CAPTURE" "$ZW3RK_VALIDATION_EVIDENCE"; then
+    fail "failed to promote downstream validation evidence"
+  fi
+  [[ $(path_identity "$ZW3RK_VALIDATION_EVIDENCE" file 2>/dev/null) == \
+    "$ZW3RK_VALIDATION_INODE" \
+    && $(sha256_file "$ZW3RK_VALIDATION_EVIDENCE") == \
+      "$ZW3RK_VALIDATION_SHA256" ]] \
+    || fail "promoted downstream validation evidence failed exact verification"
+  fixture_interrupt \
+    "$ARG_FIXTURE_MODE" after-downstream-validation-promotion
+  fixture_barrier \
+    "$ARG_FIXTURE_MODE" after-downstream-validation-promotion
+  (
+    umask 077
+    printf 'downstream_validation_sha256=%s\n' "$ZW3RK_VALIDATION_SHA256"
+  ) >"$ZW3RK_VALIDATION_SHA_CAPTURE"
+  ZW3RK_VALIDATION_SHA_INODE=$(
+    path_identity "$ZW3RK_VALIDATION_SHA_CAPTURE" file
+  )
+  ZW3RK_VALIDATION_SHA_SHA256=$(sha256_file "$ZW3RK_VALIDATION_SHA_CAPTURE")
+  [[ ! -e "$ZW3RK_VALIDATION_SHA_EVIDENCE" \
+    && ! -L "$ZW3RK_VALIDATION_SHA_EVIDENCE" ]] \
+    || fail "downstream validation SHA evidence destination changed before promotion"
+  if ! mv "$ZW3RK_VALIDATION_SHA_CAPTURE" "$ZW3RK_VALIDATION_SHA_EVIDENCE"; then
+    fail "failed to promote downstream validation SHA evidence"
+  fi
+  [[ $(path_identity "$ZW3RK_VALIDATION_SHA_EVIDENCE" file 2>/dev/null) == \
+    "$ZW3RK_VALIDATION_SHA_INODE" \
+    && $(sha256_file "$ZW3RK_VALIDATION_SHA_EVIDENCE") == \
+      "$ZW3RK_VALIDATION_SHA_SHA256" ]] \
+    || fail "promoted downstream validation SHA evidence failed exact verification"
+  assert_archive_symlink_free "$archive"
   write_state "$archive" ZW3RK_PRUNE_REHEARSAL_STAGED
   ZW3RK_STAGE_SUCCESS=1
   trap - EXIT INT TERM HUP
