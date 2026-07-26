@@ -163,6 +163,10 @@
               pkgs.gitleaks
               pkgs.gh
               pkgs.gnumake
+              # CUT-04 node distributions use the pinned GNU implementations for
+              # sorted, fixed-mtime/owner tar archives and header-free gzip streams.
+              pkgs.gnutar
+              pkgs.gzip
 
               # Formatting / linting, driven by `make format` / `make lint`.
               pkgs.google-java-format

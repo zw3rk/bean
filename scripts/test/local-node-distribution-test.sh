@@ -101,6 +101,10 @@ grep -Fxq "source_sha=$SOURCE_SHA" "$positive/provenance.properties" \
   || fail "provenance does not pin the full source SHA"
 grep -Fxq "version=$VERSION" "$positive/provenance.properties" \
   || fail "provenance does not pin the immutable version"
+grep -Fxq 'tar_tool=GNU tar 1.35' "$positive/provenance.properties" \
+  || fail "provenance does not pin GNU tar"
+grep -Fxq 'gzip_tool=gzip 1.14' "$positive/provenance.properties" \
+  || fail "provenance does not pin gzip"
 grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
 jq -e '

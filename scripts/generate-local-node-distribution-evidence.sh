@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# Generate or check one deterministic CUT-04 node archive plus provenance, SBOM, and checksums.
+set -euo pipefail
+
+MODE=
+SOURCE_SHA=
+OS=
+ARCH=
+BUNDLE=
+REPOSITORY=
+
+usage() {
+  printf '%s\n' \
+    'usage: scripts/generate-local-node-distribution-evidence.sh <--write|--check>' \
+    '       --source-sha COMMIT --os <darwin|linux> --arch <aarch64|x86_64>' \
+    '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY'
+}
+
+while (($#)); do
+  case "$1" in
+    --write|--check)
+      [[ -z "$MODE" ]] || {
+        printf '✗ choose exactly one of --write or --check\n' >&2
+        exit 2
+      }
+      MODE=${1#--}
+      ;;
+    --source-sha)
+      shift
+      SOURCE_SHA=${1-}
+      ;;
+    --os)
+      shift
+      OS=${1-}
+      ;;
+    --arch)
+      shift
+      ARCH=${1-}
+      ;;
+    --bundle)
+      shift
+      BUNDLE=${1-}
+      ;;
+    --repository)
+      shift
+      REPOSITORY=${1-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf '✗ unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+fail() {
+  printf '✗ %s\n' "$*" >&2
+  exit 1
+}
+
+sha256_file() {
+  perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' "$1"
+}
+
+TAR_VERSION=$(tar --version 2>/dev/null | sed -n '1s/^tar (GNU tar) /GNU tar /p')
+GZIP_VERSION=$(gzip --version 2>/dev/null | sed -n '1s/^gzip //p')
+[[ -n "$TAR_VERSION" ]] || fail "GNU tar is required for deterministic archives"
+[[ -n "$GZIP_VERSION" ]] || fail "gzip is required for deterministic archives"
+
+[[ "$MODE" == "write" || "$MODE" == "check" ]] || fail "--write or --check is required"
+[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+  || fail "--source-sha must be one exact lowercase 40-hex commit"
+[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "--os must be darwin or linux"
+[[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] \
+  || fail "--arch must be aarch64 or x86_64"
+[[ -n "$BUNDLE" && -d "$BUNDLE" ]] || fail "--bundle must name an existing directory"
+[[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
+  || fail "--repository must name an existing directory"
+BUNDLE=$(cd "$BUNDLE" && pwd -P)
+REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
+
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+NAME="cardano-bean-node-$VERSION-$OS-$ARCH"
+ARCHIVE="$NAME.tar.gz"
+EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
+
+if [[ "$MODE" == "check" ]]; then
+  TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
+  trap 'rm -rf "$TMP_CHECK"' EXIT
+  "$0" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+    --bundle "$BUNDLE" --repository "$TMP_CHECK" >/dev/null
+  if ! diff -r "$TMP_CHECK" "$REPOSITORY" >/dev/null; then
+    diff -r "$TMP_CHECK" "$REPOSITORY" >&2 || true
+    fail "node distribution evidence or archive is stale"
+  fi
+  printf 'PASS: deterministic node distribution evidence is fresh\n'
+  exit 0
+fi
+
+if find "$REPOSITORY" -mindepth 1 -print -quit | grep -q .; then
+  fail "--repository must be empty in --write mode"
+fi
+
+[[ -x "$BUNDLE/bin/cardano-bean" ]] || fail "missing executable node launcher"
+[[ -x "$BUNDLE/jdk/bin/java" ]] || fail "missing bundled JDK launcher"
+[[ -f "$BUNDLE/jdk/release" ]] || fail "missing bundled JDK release metadata"
+if ! find "$BUNDLE/lib" -maxdepth 1 -type f -name 'node-app*.jar' -print -quit \
+  | grep -q .; then
+  fail "missing node-app runtime jar"
+fi
+for native in "libsodium.$EXT" "libblst.$EXT" "libsecp256k1.$EXT"; do
+  [[ -f "$BUNDLE/lib-native/$native" ]] || fail "missing required native library: $native"
+done
+if find "$BUNDLE" -type l -print -quit | grep -q .; then
+  fail "distribution payload must not contain symlinks"
+fi
+if find "$BUNDLE" -print \
+  | grep -Ei '(^|/)(latest|[^/]*SNAPSHOT[^/]*|[^/]*[+][^/]*)($|/)' >/dev/null; then
+  fail "mutable distribution path is forbidden"
+fi
+
+perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA;
+use File::Find;
+
+my ($bundle) = @ARGV;
+my @paths;
+find(
+  {
+    no_chdir => 1,
+    wanted => sub {
+      push @paths, $File::Find::name if -f $_;
+    },
+  },
+  $bundle,
+);
+print "path\tsha256\tmode\tsize\n";
+for my $path (sort @paths) {
+  (my $relative = $path) =~ s{\A\Q$bundle/\E}{};
+  open my $fh, "<:raw", $path or die "cannot read $path: $!\n";
+  my $digest = Digest::SHA->new(256);
+  $digest->addfile($fh);
+  close $fh or die "cannot close $path: $!\n";
+  my @stat = stat $path;
+  printf "%s\t%s\t%04o\t%d\n", $relative, $digest->hexdigest, $stat[2] & 07777, $stat[7];
+}
+PERL
+
+JDK_RELEASE_SHA=$(sha256_file "$BUNDLE/jdk/release")
+LAUNCHER_SHA=$(sha256_file "$BUNDLE/bin/cardano-bean")
+JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d ' ')
+JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
+{
+  printf 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08\n'
+  printf 'source_sha=%s\n' "$SOURCE_SHA"
+  printf 'version=%s\n' "$VERSION"
+  printf 'os=%s\n' "$OS"
+  printf 'arch=%s\n' "$ARCH"
+  printf 'archive=%s\n' "$ARCHIVE"
+  printf 'archive_format=tar.gz:gnu-tar-ustar:gzip-n:mtime-0:uid-0:gid-0:sorted\n'
+  printf 'tar_tool=%s\n' "$TAR_VERSION"
+  printf 'gzip_tool=gzip %s\n' "$GZIP_VERSION"
+  printf 'jdk_release_sha256=%s\n' "$JDK_RELEASE_SHA"
+  printf 'jdk_file_count=%s\n' "$JDK_FILE_COUNT"
+  printf 'jar_count=%s\n' "$JAR_COUNT"
+  printf 'launcher_sha256=%s\n' "$LAUNCHER_SHA"
+  printf 'required_natives=libsodium.%s,libblst.%s,libsecp256k1.%s\n' "$EXT" "$EXT" "$EXT"
+  printf 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64\n'
+  printf 'network_startup_smoke=LOCAL_N2C_ONLY_NO_EXTERNAL_NETWORK\n'
+} >"$REPOSITORY/provenance.properties"
+
+perl - "$REPOSITORY/contents.sha256.tsv" "$SOURCE_SHA" "$VERSION" "$OS" "$ARCH" \
+  >"$REPOSITORY/sbom.cdx.json" <<'PERL'
+use strict;
+use warnings;
+
+my ($ledger_path, $source_sha, $version, $os, $arch) = @ARGV;
+open my $ledger, "<:raw", $ledger_path or die "cannot read $ledger_path: $!\n";
+<$ledger>;
+my @component;
+while (my $line = <$ledger>) {
+  chomp $line;
+  my ($path, $sha) = split /\t/, $line, 3;
+  my ($type, $name);
+  if ($path =~ m{\Alib/([^/]+[.]jar)\z}) {
+    ($type, $name) = ("library", $1);
+  } elsif ($path =~ m{\Alib-native/([^/]+)\z}) {
+    ($type, $name) = ("library", $1);
+  } else {
+    next;
+  }
+  push @component, [$type, $name, $sha];
+}
+close $ledger or die "cannot close $ledger_path: $!\n";
+
+open my $again, "<:raw", $ledger_path or die "cannot read $ledger_path: $!\n";
+<$again>;
+my ($jdk_sha);
+while (my $line = <$again>) {
+  chomp $line;
+  my ($path, $sha) = split /\t/, $line, 3;
+  $jdk_sha = $sha if $path eq "jdk/release";
+}
+close $again or die "cannot close $ledger_path: $!\n";
+die "JDK release is absent from contents ledger\n" unless defined $jdk_sha;
+push @component, ["framework", "jdk", $jdk_sha];
+
+sub json {
+  my ($value) = @_;
+  $value =~ s/\\/\\\\/g;
+  $value =~ s/"/\\"/g;
+  return qq{"$value"};
+}
+
+print '{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,';
+print '"metadata":{"component":{"type":"application","group":"com.zw3rk.bean",';
+print '"name":"cardano-bean-node","version":' . json($version) . ',';
+print '"properties":[{"name":"cardano-bean:source-sha","value":' . json($source_sha) . '},';
+print '{"name":"cardano-bean:platform","value":' . json("$os/$arch") . '}]}},';
+print '"components":[';
+my $comma = "";
+for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
+  my ($type, $name, $sha) = @$entry;
+  print $comma;
+  print '{"type":' . json($type) . ',"name":' . json($name);
+  print ',"version":' . json($version) if $name eq "jdk";
+  print ',"hashes":[{"alg":"SHA-256","content":' . json($sha) . '}]}';
+  $comma = ",";
+}
+print "]}\n";
+PERL
+
+TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
+trap 'rm -rf "$TMP_ARCHIVE"' EXIT
+mkdir "$TMP_ARCHIVE/$NAME"
+cp -R "$BUNDLE/." "$TMP_ARCHIVE/$NAME/"
+(
+  cd "$TMP_ARCHIVE"
+  LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
+    --numeric-owner -cf - "$NAME" | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
+)
+
+perl - "$REPOSITORY" "$ARCHIVE" >"$REPOSITORY/sha256sums.tsv" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA;
+
+my ($repository, $archive) = @ARGV;
+my @paths = ($archive, qw(contents.sha256.tsv provenance.properties sbom.cdx.json));
+print "path\tsha256\n";
+for my $relative (sort @paths) {
+  my $path = "$repository/$relative";
+  open my $fh, "<:raw", $path or die "cannot read $path: $!\n";
+  my $digest = Digest::SHA->new(256);
+  $digest->addfile($fh);
+  close $fh or die "cannot close $path: $!\n";
+  print "$relative\t" . $digest->hexdigest . "\n";
+}
+PERL
+
+printf 'PASS: generated deterministic local node distribution: %s/%s\n' \
+  "$REPOSITORY" "$ARCHIVE"

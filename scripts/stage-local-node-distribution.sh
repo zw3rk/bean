@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Build and atomically install one pinned node distribution repository outside the checkout.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+SOURCE_SHA=
+OUTPUT=
+GRADLE=gradle
+
+usage() {
+  printf '%s\n' \
+    'usage: scripts/stage-local-node-distribution.sh --source-sha COMMIT' \
+    '       --output NEW_EXTERNAL_DIRECTORY [--gradle GRADLE_EXECUTABLE]'
+}
+
+while (($#)); do
+  case "$1" in
+    --source-sha)
+      shift
+      SOURCE_SHA=${1-}
+      ;;
+    --output)
+      shift
+      OUTPUT=${1-}
+      ;;
+    --gradle)
+      shift
+      GRADLE=${1-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf '✗ unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+fail() {
+  printf '✗ %s\n' "$*" >&2
+  exit 1
+}
+
+[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+  || fail "--source-sha must be one exact lowercase 40-hex commit"
+[[ -n "$OUTPUT" ]] || fail "--output is required"
+[[ -n "$GRADLE" ]] || fail "--gradle must not be empty"
+case "$OUTPUT" in
+  */) OUTPUT=${OUTPUT%/} ;;
+esac
+if [[ "$OUTPUT" == /* ]]; then
+  lexical_output=$OUTPUT
+else
+  lexical_output=$PWD/$OUTPUT
+fi
+case "$lexical_output" in
+  "$ROOT"|"$ROOT"/*) fail "output target must be outside the source repository" ;;
+esac
+name=${OUTPUT##*/}
+parent=${OUTPUT%/*}
+[[ "$parent" != "$OUTPUT" ]] || parent=.
+[[ -n "$name" && "$name" != "." && "$name" != ".." ]] || fail "unsafe output target"
+[[ -d "$parent" ]] || fail "output parent does not exist: $parent"
+parent=$(cd "$parent" && pwd -P)
+OUTPUT="$parent/$name"
+[[ ! -e "$OUTPUT" ]] || fail "output target already exists: $OUTPUT"
+case "$OUTPUT" in
+  "$ROOT"|"$ROOT"/*) fail "output target must be outside the source repository" ;;
+esac
+
+HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
+[[ "$SOURCE_SHA" == "$HEAD" ]] || fail "source SHA does not equal checked-out HEAD"
+[[ -z "$(git -C "$ROOT" status --porcelain)" ]] \
+  || fail "source repository must be clean before node distribution staging"
+command -v "$GRADLE" >/dev/null 2>&1 || fail "Gradle is unavailable; run inside the Nix dev shell"
+[[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
+  || fail "JAVA_HOME is unavailable; run inside the Nix dev shell"
+
+case "$(uname -s)" in
+  Darwin) OS=darwin ;;
+  Linux) OS=linux ;;
+  *) fail "unsupported distribution OS: $(uname -s)" ;;
+esac
+case "$(uname -m)" in
+  arm64|aarch64) ARCH=aarch64 ;;
+  x86_64|amd64) ARCH=x86_64 ;;
+  *) fail "unsupported distribution architecture: $(uname -m)" ;;
+esac
+EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
+for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST CARDANO_BEAN_LIBSECP256K1; do
+  [[ -n "${!variable:-}" && -d "${!variable}" ]] \
+    || fail "$variable must name its pinned Nix library directory"
+done
+
+cd "$ROOT"
+"$GRADLE" --no-daemon :node-app:installDist --max-workers=1 --console=plain
+DISTLIB="$ROOT/node-app/build/install/node-app/lib"
+[[ -d "$DISTLIB" ]] || fail "node-app installDist produced no runtime lib directory"
+
+WORK=$(mktemp -d "$parent/.${name}.work.XXXXXX")
+STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
+installed=0
+cleanup() {
+  rm -rf "$WORK"
+  if [[ "$installed" -eq 0 && -d "$STAGING" ]]; then
+    rm -rf "$STAGING"
+  fi
+}
+trap cleanup EXIT
+BUNDLE="$WORK/bundle"
+mkdir -p "$BUNDLE/bin" "$BUNDLE/lib" "$BUNDLE/lib-native"
+
+while IFS= read -r jar; do
+  install -m 0444 "$jar" "$BUNDLE/lib/${jar##*/}"
+done < <(find "$DISTLIB" -maxdepth 1 -type f -name '*.jar' | sort)
+if ! find "$BUNDLE/lib" -maxdepth 1 -type f -name 'node-app*.jar' -print -quit | grep -q .; then
+  fail "node-app installDist omitted its application jar"
+fi
+
+copy_required_native() {
+  local directory=$1
+  local pattern=$2
+  local destination=$3
+  local source
+  source=$(find -L "$directory" -maxdepth 1 -type f -name "$pattern" | sort | head -n 1)
+  [[ -n "$source" ]] || fail "required native library is absent: $pattern in $directory"
+  install -m 0444 "$source" "$BUNDLE/lib-native/$destination"
+}
+copy_required_native "$CARDANO_BEAN_LIBSODIUM" "libsodium.$EXT" "libsodium.$EXT"
+copy_required_native "$CARDANO_BEAN_LIBBLST" "libblst.$EXT" "libblst.$EXT"
+copy_required_native "$CARDANO_BEAN_LIBSECP256K1" "libsecp256k1.$EXT" "libsecp256k1.$EXT"
+
+JDK_HOME=$(cd "$(dirname "$(readlink -f "$JAVA_HOME/bin/java")")/.." && pwd -P)
+cp -RL "$JDK_HOME" "$BUNDLE/jdk"
+
+cat >"$BUNDLE/bin/cardano-bean" <<'LAUNCH'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd -P)
+EXT=$([[ "$(uname -s)" == Darwin ]] && printf dylib || printf so)
+usage() {
+  cat <<'USAGE'
+cardano-bean node distribution
+usage:
+  cardano-bean --help
+  cardano-bean native-smoke
+  cardano-bean local-n2c [--socket PATH] [--magic N]
+  cardano-bean [run-node] <FullNodeMain arguments...>
+
+local-n2c starts only a temporary Unix-domain N2C server; it opens no external network connection.
+USAGE
+}
+case "${1-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  native-smoke)
+    shift
+    MAIN=com.zw3rk.bean.node.NodeDistributionNativeSmokeMain
+    ;;
+  local-n2c)
+    shift
+    MAIN=com.zw3rk.bean.node.localclient.LocalNodeMain
+    ;;
+  run-node)
+    shift
+    MAIN=com.zw3rk.bean.node.FullNodeMain
+    ;;
+  *)
+    MAIN=com.zw3rk.bean.node.FullNodeMain
+    ;;
+esac
+java_opts=()
+if [[ -n "${BEAN_JAVA_OPTS:-}" ]]; then
+  read -r -a java_opts <<<"$BEAN_JAVA_OPTS"
+fi
+exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
+  --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
+  "${java_opts[@]}" \
+  -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.$EXT" \
+  -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.$EXT" \
+  -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.$EXT" \
+  -cp "$HERE/lib/*" "$MAIN" "$@"
+LAUNCH
+chmod 0555 "$BUNDLE/bin/cardano-bean"
+
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+cat >"$BUNDLE/README.md" <<EOF
+# cardano-bean node $VERSION — $OS/$ARCH
+
+Pinned, self-contained local CUT-04 node distribution. It contains the exact runtime jars, Temurin
+JDK, libsodium-vrf, blst, libsecp256k1, and launcher recorded by the adjacent provenance, CycloneDX
+SBOM, and SHA-256 ledgers.
+
+Run \`bin/cardano-bean --help\` for the distribution modes. The \`local-n2c\` mode is a local-only
+Unix-socket harness and makes no external network connection.
+
+Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
+EOF
+
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$BUNDLE" --repository "$STAGING" >/dev/null
+"$VERIFIER" --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
+mv "$STAGING" "$OUTPUT"
+installed=1
+
+printf 'PASS: atomically staged pinned node distribution repository: %s\n' "$OUTPUT"

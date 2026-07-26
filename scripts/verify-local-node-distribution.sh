@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Verify one pinned CUT-04 node distribution repository without trusting its archive contents.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+SOURCE_SHA=
+REPOSITORY=
+
+usage() {
+  printf '%s\n' \
+    'usage: scripts/verify-local-node-distribution.sh --source-sha COMMIT REPOSITORY'
+}
+
+while (($#)); do
+  case "$1" in
+    --source-sha)
+      shift
+      SOURCE_SHA=${1-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      printf '✗ unknown argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      [[ -z "$REPOSITORY" ]] || {
+        printf '✗ only one repository path is allowed\n' >&2
+        exit 2
+      }
+      REPOSITORY=$1
+      ;;
+  esac
+  shift
+done
+
+fail() {
+  printf '✗ %s\n' "$*" >&2
+  exit 1
+}
+
+[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+  || fail "--source-sha must be one exact lowercase 40-hex commit"
+[[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
+  || fail "repository must be an existing directory"
+REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+
+for evidence in provenance.properties sbom.cdx.json contents.sha256.tsv sha256sums.tsv; do
+  [[ -f "$REPOSITORY/$evidence" ]] || fail "missing distribution evidence: $evidence"
+done
+grep -Fxq "source_sha=$SOURCE_SHA" "$REPOSITORY/provenance.properties" \
+  || fail "provenance source SHA mismatch"
+grep -Fxq "version=$VERSION" "$REPOSITORY/provenance.properties" \
+  || fail "provenance version mismatch"
+grep -Fxq 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08' \
+  "$REPOSITORY/provenance.properties" || fail "local-only authority marker missing"
+grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
+  "$REPOSITORY/provenance.properties" || fail "open D08 platform marker missing"
+
+OS=$(sed -n 's/^os=//p' "$REPOSITORY/provenance.properties")
+ARCH=$(sed -n 's/^arch=//p' "$REPOSITORY/provenance.properties")
+ARCHIVE=$(sed -n 's/^archive=//p' "$REPOSITORY/provenance.properties")
+[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "invalid provenance OS"
+[[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] || fail "invalid provenance architecture"
+EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.tar.gz"
+[[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
+[[ -f "$REPOSITORY/$ARCHIVE" ]] || fail "missing node distribution archive: $ARCHIVE"
+
+expected_files=$(
+  printf '%s\n' "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json sha256sums.tsv \
+    | sort
+)
+actual_files=$(find "$REPOSITORY" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)
+[[ "$actual_files" == "$expected_files" ]] \
+  || fail "distribution repository contains missing or unallowlisted files"
+if find "$REPOSITORY" -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
+  fail "distribution repository contains an unallowlisted non-file entry"
+fi
+
+declare -A CHECKED=()
+while IFS=$'\t' read -r relative expected; do
+  [[ "$relative" == "path" ]] && continue
+  [[ "$relative" =~ ^[A-Za-z0-9._-]+$ ]] || fail "unsafe checksum-ledger path"
+  [[ -f "$REPOSITORY/$relative" ]] \
+    || fail "distribution checksum mismatch: $relative is missing"
+  actual=$(perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' \
+    "$REPOSITORY/$relative")
+  [[ "$actual" == "$expected" ]] || fail "distribution checksum mismatch: $relative"
+  CHECKED["$relative"]=1
+done <"$REPOSITORY/sha256sums.tsv"
+for required in "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json; do
+  [[ -n "${CHECKED[$required]+x}" ]] \
+    || fail "distribution checksum ledger omits: $required"
+done
+[[ "${#CHECKED[@]}" -eq 4 ]] || fail "distribution checksum ledger contains extra rows"
+
+if ! gzip -t "$REPOSITORY/$ARCHIVE"; then
+  fail "node distribution archive is not valid gzip"
+fi
+if tar -tzf "$REPOSITORY/$ARCHIVE" \
+  | perl -ne '
+      chomp;
+      exit 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
+      END { exit 0 }
+    '; then
+  :
+else
+  fail "node distribution archive contains an unsafe path"
+fi
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+tar -xzf "$REPOSITORY/$ARCHIVE" -C "$TMP"
+BUNDLE="$TMP/${ARCHIVE%.tar.gz}"
+[[ -d "$BUNDLE" ]] || fail "archive lacks its exact immutable top-level directory"
+if find "$TMP" -mindepth 1 -maxdepth 1 ! -name "${ARCHIVE%.tar.gz}" -print -quit | grep -q .; then
+  fail "archive contains more than one top-level entry"
+fi
+if find "$BUNDLE" -type l -print -quit | grep -q .; then
+  fail "node distribution archive contains a symlink"
+fi
+
+"$GENERATOR" --check --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$BUNDLE" --repository "$REPOSITORY" >/dev/null
+
+printf 'PASS: verified pinned local node distribution (%s, %s/%s)\n' \
+  "$VERSION" "$OS" "$ARCH"
