@@ -345,15 +345,21 @@ final class LeiosVotingKeyTest {
         badEscape,
         text ->
             replaceFieldLine(
-                text, "description", "    \"description\": \"invalid \\\\q escape\",\n"));
+                text, "description", "    \"description\": \"invalid \\q escape\",\n"));
     Path unpairedSurrogate = writeKey(dir.resolve("unpaired-surrogate"), 37);
     rewriteSecret(
         unpairedSurrogate,
         text ->
             replaceFieldLine(
-                text, "description", "    \"description\": \"invalid \\\\uD800 value\",\n"));
+                text, "description", "    \"description\": \"invalid \\uD800 value\",\n"));
     Path invalidUtf8 = writeKey(dir.resolve("invalid-utf8"), 38);
     prependInvalidUtf8(invalidUtf8);
+    Path nonAsciiHex = writeKey(dir.resolve("non-ascii-hex"), 40);
+    rewriteSecret(
+        nonAsciiHex,
+        text ->
+            replaceFieldLine(
+                text, "description", "    \"description\": \"invalid \\u１041 value\",\n"));
 
     assertAll(
         () ->
@@ -370,7 +376,26 @@ final class LeiosVotingKeyTest {
             assertThrows(
                 IOException.class,
                 () -> LeiosVotingKey.loadFrom(invalidUtf8),
-                "malformed UTF-8 must be rejected"));
+                "malformed UTF-8 must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(nonAsciiHex),
+                "Unicode escapes accept ASCII hexadecimal digits only"));
+  }
+
+  @Test
+  void loadAcceptsJsonStringEscapesInDescription(@TempDir Path dir) throws Exception {
+    Path escaped = writeKey(dir.resolve("escaped"), 39);
+    rewriteSecret(
+        escaped,
+        text ->
+            replaceFieldLine(
+                text,
+                "description",
+                "    \"description\": \"line one\\nline two; unicode: \\u0041\",\n"));
+
+    assertDoesNotThrow(() -> LeiosVotingKey.loadFrom(escaped));
   }
 
   @Test

@@ -26,6 +26,8 @@ import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -37,11 +39,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * A Leios committee <b>BLS12-381 voting key</b> (CIP-0164). The Leios testnet signs committee votes
@@ -73,10 +74,9 @@ public record LeiosVotingKey(
   private static final String VKEY_TYPE = "LeiosVoteVerificationKey_bls12381";
   private static final String POP_TYPE = "LeiosVoteKeyProofOfPossession_bls12381";
   private static final int MAX_ENVELOPE_BYTES = 8_192;
+  private static final Set<String> ENVELOPE_FIELDS = Set.of("type", "description", "cborHex");
   private static final Set<PosixFilePermission> OWNER_ONLY =
       Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-  private static final Pattern TYPE = Pattern.compile("\"type\"\\s*:\\s*\"([^\"]+)\"");
-  private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
 
   public LeiosVotingKey {
     Objects.requireNonNull(seed, "seed");
@@ -279,13 +279,25 @@ public record LeiosVotingKey(
     if (encoded.length == 0 || encoded.length > MAX_ENVELOPE_BYTES) {
       throw new IOException("invalid or oversized TextEnvelope " + file);
     }
-    String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(encoded)).toString();
-    String type = uniqueField(TYPE, "type", text, file);
+    final String text;
+    try {
+      text =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT)
+              .decode(ByteBuffer.wrap(encoded))
+              .toString();
+    } catch (CharacterCodingException malformedUtf8) {
+      throw new IOException("invalid UTF-8 in TextEnvelope " + file, malformedUtf8);
+    }
+    TextEnvelopeJson envelope = parseTextEnvelopeJson(text, file);
+    String type = envelope.type();
     if (!expectedType.equals(type)) {
       throw new IOException(
           "wrong TextEnvelope type in " + file + ": expected " + expectedType + ", got " + type);
     }
-    String cborHex = uniqueField(CBOR_HEX, "cborHex", text, file);
+    String cborHex = envelope.cborHex();
     final byte[] cbor;
     try {
       cbor = HexFormat.of().parseHex(cborHex);
@@ -318,17 +330,202 @@ public record LeiosVotingKey(
     return payload;
   }
 
-  private static String uniqueField(Pattern pattern, String name, String text, Path file)
-      throws IOException {
-    Matcher matcher = pattern.matcher(text);
-    if (!matcher.find()) {
-      throw new IOException("no " + name + " in TextEnvelope " + file);
+  private static TextEnvelopeJson parseTextEnvelopeJson(String text, Path file) throws IOException {
+    try {
+      return new TextEnvelopeJsonParser(text).parse();
+    } catch (IllegalArgumentException malformedJson) {
+      throw new IOException(
+          "invalid TextEnvelope JSON " + file + ": " + malformedJson.getMessage(), malformedJson);
     }
-    String value = matcher.group(1);
-    if (matcher.find()) {
-      throw new IOException("duplicate " + name + " in TextEnvelope " + file);
+  }
+
+  private record TextEnvelopeJson(String type, String description, String cborHex) {}
+
+  /**
+   * A deliberately narrow JSON parser for the bounded three-string TextEnvelope schema.
+   *
+   * <p>It accepts one root object and JSON string escaping, but rejects duplicate or unknown
+   * fields, non-string values, invalid Unicode, and every non-whitespace byte after the object. The
+   * caller has already bounded the input to {@link #MAX_ENVELOPE_BYTES}.
+   */
+  private static final class TextEnvelopeJsonParser {
+    private final String text;
+    private final Set<String> seen = new HashSet<>();
+    private int offset;
+    private String type;
+    private String description;
+    private String cborHex;
+
+    private TextEnvelopeJsonParser(String text) {
+      this.text = text;
     }
-    return value;
+
+    private TextEnvelopeJson parse() {
+      whitespace();
+      expect('{');
+      whitespace();
+      if (!consume('}')) {
+        while (true) {
+          String name = string();
+          if (!ENVELOPE_FIELDS.contains(name)) {
+            throw failure("unknown field '" + name + "'");
+          }
+          if (!seen.add(name)) {
+            throw failure("duplicate field '" + name + "'");
+          }
+          whitespace();
+          expect(':');
+          whitespace();
+          String value = string();
+          switch (name) {
+            case "type" -> type = value;
+            case "description" -> description = value;
+            case "cborHex" -> cborHex = value;
+            default -> throw new IllegalStateException("unreachable TextEnvelope field " + name);
+          }
+          whitespace();
+          if (consume('}')) {
+            break;
+          }
+          expect(',');
+          whitespace();
+        }
+      }
+      whitespace();
+      if (offset != text.length()) {
+        throw failure("trailing content after root object");
+      }
+      if (type == null || description == null || cborHex == null) {
+        throw failure("required fields are exactly type, description, and cborHex");
+      }
+      return new TextEnvelopeJson(type, description, cborHex);
+    }
+
+    private String string() {
+      expect('"');
+      StringBuilder value = new StringBuilder();
+      while (offset < text.length()) {
+        char current = next();
+        if (current == '"') {
+          return value.toString();
+        }
+        if (current == '\\') {
+          char escaped = next();
+          switch (escaped) {
+            case '"' -> value.append('"');
+            case '\\' -> value.append('\\');
+            case '/' -> value.append('/');
+            case 'b' -> value.append('\b');
+            case 'f' -> value.append('\f');
+            case 'n' -> value.append('\n');
+            case 'r' -> value.append('\r');
+            case 't' -> value.append('\t');
+            case 'u' -> appendUnicodeEscape(value);
+            default -> throw failure("invalid string escape");
+          }
+          continue;
+        }
+        if (current < 0x20) {
+          throw failure("unescaped control character in string");
+        }
+        if (Character.isHighSurrogate(current)) {
+          if (offset >= text.length() || !Character.isLowSurrogate(text.charAt(offset))) {
+            throw failure("unpaired high surrogate in string");
+          }
+          value.append(current).append(text.charAt(offset++));
+        } else if (Character.isLowSurrogate(current)) {
+          throw failure("unpaired low surrogate in string");
+        } else {
+          value.append(current);
+        }
+      }
+      throw failure("unterminated string");
+    }
+
+    private void appendUnicodeEscape(StringBuilder value) {
+      char first = hexQuad();
+      if (Character.isHighSurrogate(first)) {
+        if (offset + 2 > text.length()
+            || text.charAt(offset) != '\\'
+            || text.charAt(offset + 1) != 'u') {
+          throw failure("unpaired escaped high surrogate");
+        }
+        offset += 2;
+        char second = hexQuad();
+        if (!Character.isLowSurrogate(second)) {
+          throw failure("escaped high surrogate without low surrogate");
+        }
+        value.append(first).append(second);
+      } else if (Character.isLowSurrogate(first)) {
+        throw failure("unpaired escaped low surrogate");
+      } else {
+        value.append(first);
+      }
+    }
+
+    private char hexQuad() {
+      if (offset + 4 > text.length()) {
+        throw failure("truncated Unicode escape");
+      }
+      int value = 0;
+      for (int i = 0; i < 4; i++) {
+        int digit = asciiHexDigit(text.charAt(offset++));
+        if (digit < 0) {
+          throw failure("invalid Unicode escape");
+        }
+        value = (value << 4) | digit;
+      }
+      return (char) value;
+    }
+
+    private int asciiHexDigit(char digit) {
+      if (digit >= '0' && digit <= '9') {
+        return digit - '0';
+      }
+      if (digit >= 'a' && digit <= 'f') {
+        return digit - 'a' + 10;
+      }
+      if (digit >= 'A' && digit <= 'F') {
+        return digit - 'A' + 10;
+      }
+      return -1;
+    }
+
+    private void whitespace() {
+      while (offset < text.length()) {
+        char current = text.charAt(offset);
+        if (current != ' ' && current != '\t' && current != '\n' && current != '\r') {
+          return;
+        }
+        offset++;
+      }
+    }
+
+    private boolean consume(char expected) {
+      if (offset < text.length() && text.charAt(offset) == expected) {
+        offset++;
+        return true;
+      }
+      return false;
+    }
+
+    private void expect(char expected) {
+      char actual = next();
+      if (actual != expected) {
+        throw failure("expected '" + expected + "', got '" + actual + "'");
+      }
+    }
+
+    private char next() {
+      if (offset >= text.length()) {
+        throw failure("unexpected end of input");
+      }
+      return text.charAt(offset++);
+    }
+
+    private IllegalArgumentException failure(String message) {
+      return new IllegalArgumentException(message + " at offset " + offset);
+    }
   }
 
   // Record's generated equals/hashCode compare byte[] by reference; provide value semantics.
