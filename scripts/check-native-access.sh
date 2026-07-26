@@ -17,7 +17,9 @@ cd "$(dirname "$0")/.."
 #   bean-index         off-heap mmap plus RocksDB JNI backend (ADR-0011)
 #   relay-runtime      exercises storage mmap and crypto native closures in standalone relay tests
 #   relay-app          deployable relay JVM loads relay-runtime's storage/native closure
-ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet bean-index relay-runtime relay-app"
+#   architecture-tests/external-consumer-{kalxas,bitgongjakso}
+#                      isolated CUT-04 smoke fixtures that invoke the published libsodium closure
+ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet bean-index relay-runtime relay-app architecture-tests/external-consumer-kalxas architecture-tests/external-consumer-bitgongjakso"
 
 fail=0
 
