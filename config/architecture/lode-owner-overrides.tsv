@@ -21,6 +21,8 @@ lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md	shared	
 lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	shared	cross-repository-split-scope-contract
 lode/reports/2026-07-26-authoritative-project-inventory.md	shared	generated-cross-repository-project-inventory
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	cross-repository-immutable-ledger-value-contract
+lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	cross-repository-api-remediation-contract
+lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	cross-repository-placeholder-retirement-contract
 lode/research/consensus/event-driven-forge-veto.md	zw3rk	active-node-forging-correctness
 lode/research/consensus/forge-fragility-rca.md	zw3rk	active-node-forging-correctness

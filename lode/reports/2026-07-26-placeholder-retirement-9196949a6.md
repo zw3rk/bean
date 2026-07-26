@@ -1,15 +1,16 @@
 ---
 type: Report
-title: "Accepted placeholder retirement at 9196949a6"
+title: "Accepted placeholder retirement rebased onto the R4 parent"
 date: 2026-07-26
 ---
 
-# Accepted placeholder retirement at `9196949a6`
+# Accepted placeholder retirement rebased onto the R4 parent
 
 ## Result and authority
 
-Commit `76694e78b0ff579ce0a6f793c795907d0de3fa96` implements the already accepted
-ADR-0041 §5 D-04B retirement and the zero-consumer `ledger-api` branch of LEAN-07:
+Commit `03ae4c51a5f95d766f289818b482b9bd5af975c9`, rebased onto exact R4 parent
+`653f6d4bde1aedcbdb6bade506510061fdaa7e69`, implements the already accepted ADR-0041 §5
+D-04B retirement and the zero-consumer `ledger-api` branch of LEAN-07:
 
 - the optional `from-genesis-indexer` application is deleted; and
 - the one-enum `ledger-api` placeholder and its `BootstrapMode` test are deleted.
@@ -17,6 +18,11 @@ ADR-0041 §5 D-04B retirement and the zero-consumer `ledger-api` branch of LEAN-
 This is local source and split-boundary evidence. It does not accept final API/artifact hashes,
 authorize a source cut, create remotes, publish artifacts, deploy, or mutate live systems.
 `bean-commons` is deliberately untouched.
+
+The filename preserves the original package-base identifier for navigation. Base `9196949a6` and
+implementation commit `76694e78b0ff579ce0a6f793c795907d0de3fa96` identify the pre-rebase
+historical branch only. Its 27-project/79-production-edge/9-test-edge figures were relative to the
+older R3 graph and are not current repository claims.
 
 ## Preserved history and supported path
 
@@ -38,18 +44,21 @@ composed six `node-app` implementation types is gone.
 
 ## Exact graph and manifest delta
 
-Relative to the package base, retirement removes:
+Relative to the exact R4 parent, retirement removes:
 
 - two Gradle projects;
 - three production edges from the from-genesis composition;
+- no test/integration edges;
 - two PKG-10B temporary exceptions;
 - one application distribution;
 - two D-10 rows; and
 - five tracked conditional paths represented by the two retired trees.
 
-The branch graph is therefore 27 projects, 79 direct production edges, nine test/integration edges,
-five live exceptions, and ten application distributions. The provisional three-owner frontier
-falls from 162 to 157 tracked conditional paths.
+The current post-relay graph is therefore 30 projects, 88 direct production edges, 16
+test/integration edges, five live exceptions, 11 application distributions, 18 unconditional
+libraries, and two conditional bridge/tool/library projects. The universal manifest has 29
+conditional classification rows expanding to 38 tracked unresolved paths; the retirement removes
+five paths from the R4 parent's 43-path frontier.
 
 The dependency checker now rejects reintroduction through settings, D-10/exception metadata,
 retired source trees, production declarations of `FromGenesisLiveMain` or `BootstrapMode`, and
@@ -58,44 +67,41 @@ that `ledger-api` cannot return through generated metadata.
 
 ## Verification
 
-Red-first commit `f21ae74ad257db92a01341f1619ef43559bf63e2` demonstrated that the old checker accepted a
-restored retired project before the guard landed. The implemented branch passed:
+Rebased red-first commit `08ee9ef1d` preserves the proof that the old checker accepted a restored
+retired project before the guard landed. The rebased graph and generated inventory pass:
 
 ```sh
 bash scripts/test/check-dependency-direction-test.sh
 bash scripts/check-dependency-direction.sh
 bash scripts/test/project-inventory-test.sh
 bash scripts/generate-project-inventory.sh --check
-bash scripts/check-helidon-confined.sh
 bash scripts/check-three-owner-extraction-manifests.sh
-nix develop -c gradle :bean-index:test \
-  --tests com.zw3rk.bean.index.ingest.ImmutableDbBackfillTest \
-  :node-app:compileJava --max-workers=1 --console=plain
 ```
 
-The source/reference audit found no stale current build, settings, generated inventory, D-10, or
-manifest claim. Old ADRs, plans, reports, presentation captures, API censuses, and coordination
-records retain their historical references rather than being rewritten to hide prior state.
+The full focused build, policy, documentation, and non-API metadata verification is recorded in the
+active split handoff. The source/reference audit preserves old ADRs, plans, reports, presentation
+captures, API censuses, and coordination records as historical evidence rather than rewriting them
+to hide prior state.
 
-## Post-relay deterministic metadata refresh
+## R4 API census remains deliberately stale
 
-Do not hand-edit the stale supported API table/checker on this branch. After relay and PKG-15
-integration, regenerate at the final code-only base. This retirement contributes the exact delta:
+The current API table and checker remain the accepted R4 artifacts at parent `1df6d5fb0`, carried
+unchanged through `653f6d4bd`. No R5 is minted by this retirement. The API checker is expected to
+fail only because the table still contains the now-absent consumer observations:
 
-- delete 19 `consumer_project=from-genesis-indexer` rows:
-  `API-1441` through `API-1455` plus the four
+- 19 `consumer_project=from-genesis-indexer` rows:
+  `API-R4-1390` through `API-R4-1404` plus the four
   `CONFIG-FROM.GENESIS.INDEXER-*` rows;
-- remove 15 type observations and four configuration observations;
-- remove five `adapter-needed`, four `overapproximation`, and ten `prohibited` rows;
-- remove all 19 `BLOCKED-D04B` statuses and their 15 `PKG-10B` plus four
-  `PKG-10B,PKG-16C` assignments; and
-- remove the checker branches that special-case the now-absent consumer, only as part of that
-  deterministic generated refresh.
+- those rows comprise 15 type observations and four configuration observations; and
+- their presence is the sole accepted API-checker red condition on this layer.
 
-Against the current 1,711-row D-02B table before any other integrated API delta, that yields 1,692
-rows, 1,587 production type rows, 695 proposed rows, and 997 non-proposed rows. Recompute rather
-than copying these absolute counts if relay integration changes the observation set.
+The normal checker fails closed before row comparison with
+`census-relevant drift from pinned base: config/architecture/module-layers.tsv`; its refresh
+fixture likewise stops at the two deliberately deleted main-source paths. Those fail-fast messages
+are the structural expression of the same authorized retirement. A direct table-to-tree audit
+confirms that all and only the 19 rows above name the absent consumer: 15 `type`, four
+`configuration`, and no surviving `from-genesis-indexer` or `ledger-api` tree.
 
-The combined post-relay graph expectation for PKG-15 plus this retirement is 28 projects, 80 direct
-production edges, nine test/integration edges, three live exceptions, ten application
-distributions, and two remaining conditional bridge/tool/library projects.
+A later explicit R5 refresh must remove those 19 stale observations and deterministically recompute
+all subtotals, hashes, pair rows, statuses, and package assignments from the then-final code-only
+base. This branch must not hand-edit the R4 table or checker to simulate that refresh.

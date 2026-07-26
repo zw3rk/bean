@@ -50,33 +50,35 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   - 66 generated/shared-contract;
   - 17 repository-global replacements; and
   - 49 excluded.
-- Supported API R3 state: 1,706 rows, 1,602 production type rows, 517 proposed rows, and 1,189
-  non-proposed rows assigned exactly once to 84 remediation cards.
+- Historical starting API state was R3. The current unchanged parent artifact is R4 at
+  `1df6d5fb0`: 1,699 table rows, including 1,574 production type observations split into 696
+  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement deliberately leaves the R4
+  table/checker stale by exactly 15 type and four configuration observations until an explicit R5.
 - Remote-only gates D-06, D-07, D-12 protected-check administration, and deployment trains remain
   explicitly out of scope. Their local build/provenance equivalents are required.
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
   identities, immutable local artifact scheme, projection/seam constraints, and final evidence
   threshold. It does not accept the final hashes before their tests pass.
-- D-04B and the accepted `ledger-api` branch of LEAN-07 are implemented by
-  `76694e78b0ff579ce0a6f793c795907d0de3fa96`: the optional from-genesis composition and the
-  zero-consumer placeholder module are absent. Normal Bean Index backfill/live-follow remain
-  supported; the retired source history remains navigable at `c6dda258c` and `f4699f321`.
-- CUT-02 resolves the 1,827-path pre-CUT-01 lode inventory plus CUT-01's generated project
-  inventory and D-02B's immutable-ledger-value contract report, for 1,829 exact assignments:
+- D-04B and the accepted `ledger-api` branch of LEAN-07 are implemented by rebased commit
+  `03ae4c51a5f95d766f289818b482b9bd5af975c9` on R4 parent `653f6d4bd`: the optional
+  from-genesis composition and the zero-consumer placeholder module are absent. Normal Bean Index
+  backfill/live-follow remain supported; the retired source history remains navigable at
+  `c6dda258c` and `f4699f321`.
+- CUT-02 plus the later D-02B, R4, and retirement reports now resolve 1,832 exact lode assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
   - 649 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
-  - 16 preserved cross-repository generated/shared contracts.
+  - 19 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `66d1325522889ca527e5ab9b4f4ec136e19831d544f52e13ecad6ce4c91dbce9`; the complete
+  `25787f0b06e76d2fdf2cc9734ae84ab00906a1e6ceb444153020f7e9d8b86b30`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `cd986264fe49b861f45b440d8d2ae46c52a8bb3fca150e8dd09c8ba20f3d943a`.
+  `ce9275aac5821b17d867d6c4e10f1326b4d6277713e69e9592ec3dbdc0c16124`.
 - The resolved manifest SHA-256 values are
-  `496f7a2f02e5fa46d2afc048ca7ae4b0129e796fe0c508959d9e4d0a19c2c64e` (universal),
-  `5db3ac278dbb8864327b7e7bc7f5434375925919191fefa0e122c1a3f6f10c13`
+  `9dbffe5e683b10b38eff14e35aeb842c75feb82c7f0bbddb29c4ea3469a08126` (universal),
+  `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
-  `054e5087751a01377459663394a22540924b57112d50534a0ad54cb3cc9515b8` (zw3rk).
+  `9b7456cbc5db6ee76dec14a03318eb6f2e50729bf92395d027f2aaac12d1f4f9` (zw3rk).
 
 ## Execution invariants
 
@@ -100,8 +102,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 27-project/10-distribution truth; stale/retired inventory negatives green |
-| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | `956978a85`; 1,829 exact assignments; zero lode conditionals |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 30-project/11-distribution post-relay truth; stale/retired inventory negatives green |
+| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,832 current exact assignments; zero lode conditionals |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | PENDING | standalone clean-cache consumers; digest ledger |
@@ -115,7 +117,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 ## Blockers and pickup points
 
 The current hard local blocker is not repository naming or lode ownership. The three-owner checker
-now reports 157 non-lode conditional paths plus the remaining cross-owner source/API graph. CUT-03K,
+now reports 38 non-lode conditional paths plus the remaining cross-owner source/API graph. CUT-03K,
 CUT-03B, and CUT-04 must convert that frontier into testable explicit outcomes before final
 materialization.
 
@@ -139,8 +141,13 @@ accepting any returned branch.
 | 2026-07-26 | `scripts/architecture/classify-lode-ownership.sh --check`; `scripts/architecture/resolve-lode-ownership.sh --check` | PASS: 1,829 fresh exact assignments; zero lode conditionals |
 | 2026-07-26 | `scripts/test/three-owner-extraction-manifests-test.sh`; `scripts/check-three-owner-extraction-manifests.sh` | PASS: all tracked paths classified; 162 remaining conditionals are non-lode |
 | 2026-07-26 | ShellCheck, Bash syntax, license, trailer, native-access, Helidon, relay-proxy, NUL, and lode content/link gates | PASS |
-| 2026-07-26 | `scripts/test/check-dependency-direction-test.sh`; generated inventory; focused Bean Index backfill/live-follow test | D-04B/LEAN-07 retirement PASS: 27 projects, 79 production edges, 9 test edges, 5 exceptions; retired settings/D-10/source/entrypoint/conditional negatives green |
-| 2026-07-26 | `scripts/check-three-owner-extraction-manifests.sh` at `76694e78b` | provisional PASS; retired trees absent; 157 remaining non-lode conditionals |
+| 2026-07-26 | `scripts/test/check-dependency-direction-test.sh`; generated inventory; focused Bean Index backfill/live-follow test | rebased D-04B/LEAN-07 retirement PASS: 30 projects, 88 production edges, 16 test edges, 5 exceptions, 11 applications, 18 unconditional libraries, 2 conditional projects; retired settings/D-10/source/entrypoint/conditional negatives green |
+| 2026-07-26 | `scripts/check-three-owner-extraction-manifests.sh` after `03ae4c51a` | provisional PASS; retired trees absent; 29 conditional rows expand to 38 remaining non-lode paths |
+| 2026-07-26 | lode ownership fixture/live generation and resolution; `lode-check.sh`; `lode-index.sh --check` | PASS: 1,832 exact paths, zero lode conditionals, 19 shared contracts; links, anchors, ADR numbering, OKF frontmatter, and 70 directory indexes fresh |
+| 2026-07-26 | `nix develop -c gradle :bean-index:test --tests com.zw3rk.bean.index.ingest.ImmutableDbBackfillTest :node-app:compileJava :relay-app:check --max-workers=1 --console=plain` | PASS: focused backfill test, retained node compilation, and standalone relay application check |
+| 2026-07-26 | unchanged R4 API checker/table audit | EXPECTED RED: fail-fast pinned drift names `module-layers.tsv`; refresh fixture names only the two deleted main-source paths; direct table/tree audit proves exactly 19 absent-consumer rows (15 type, 4 configuration), so no R5 was minted |
+| 2026-07-26 | license, trailer, native-access, dependency, Helidon, relay-proxy, NUL, ShellCheck, and documentation policy gates | PASS; relay R4's two explicit native-access grants are now represented in the ADR-0008 allow-list |
+| 2026-07-26 | aggregate `make verify-rules` | EXPECTED MAINTENANCE RED only: the repository-wide tech-debt ritual is due after crossing its 50-commit threshold; no baseline was advanced without performing that separate ritual |
 
 ## Next safe move
 

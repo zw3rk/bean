@@ -15,7 +15,9 @@ cd "$(dirname "$0")/.."
 #   benchmark          runs the node JVM
 #   bean-wallet        grandfathered — ADR-0008 item 6 flagged it for possible removal (no native dep)
 #   bean-index         off-heap mmap plus RocksDB JNI backend (ADR-0011)
-ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet bean-index"
+#   relay-runtime      exercises storage mmap and crypto native closures in standalone relay tests
+#   relay-app          deployable relay JVM loads relay-runtime's storage/native closure
+ALLOW="crypto-ffi-sodium plutus-uplc storage node-app benchmark bean-wallet bean-index relay-runtime relay-app"
 
 fail=0
 
