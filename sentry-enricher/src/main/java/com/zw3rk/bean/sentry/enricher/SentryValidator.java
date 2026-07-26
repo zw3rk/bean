@@ -20,7 +20,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
@@ -86,7 +86,7 @@ public final class SentryValidator {
     this.statePath = outDir.resolve(".validator-state");
     this.fetcher = fetcher;
     restore(); // resume from the last snapshot (offset + warm UTxO) rather than reprocessing
-               // genesis
+    // genesis
   }
 
   /**

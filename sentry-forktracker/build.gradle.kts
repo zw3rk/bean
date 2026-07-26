@@ -8,6 +8,7 @@ plugins {
 // logic over the shared event model — no ledger, no network. See
 // lode/plan/bean-sentry-infrastructure.md §2 + lode/plan/bean-sentry-design.md §9.
 dependencies {
+    implementation(project(":sentry-domain")) // BlockDag / ForkEvent neutral domain
     implementation(project(":sentry-event"))
 }
 

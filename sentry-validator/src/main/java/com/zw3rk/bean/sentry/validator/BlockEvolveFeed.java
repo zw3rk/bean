@@ -17,11 +17,11 @@
 package com.zw3rk.bean.sentry.validator;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
-import com.zw3rk.bean.sentry.forktracker.BlockDag;
+import com.zw3rk.bean.sentry.fork.BlockDag;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -170,9 +170,7 @@ public final class BlockEvolveFeed {
     return applied.size();
   }
 
-  /**
-   * {@code raw/<network>/<tx|block>/<64-lowercase-hex>} → the coordinator path suffix.
-   */
+  /** {@code raw/<network>/<tx|block>/<64-lowercase-hex>} → the coordinator path suffix. */
   private static Optional<String> keySuffix(String rawObjectKey) {
     return BodyKeys.publicSuffixForStoreKey(rawObjectKey);
   }

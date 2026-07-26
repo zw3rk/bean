@@ -17,8 +17,8 @@
 package com.zw3rk.bean.sentry.validator;
 
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
+import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
@@ -43,9 +43,8 @@ import java.util.Set;
  * validation.
  *
  * <p>It is the tx-level analogue of {@code sentry-enricher}'s {@code SentryValidator} block feed
- * and reuses its coordinator client ({@link BodyFetcher} / {@link CoordinatorEnricher#httpFetcher};
- * the {@code raw/} key suffix transform is mirrored locally). Two deliberate differences from the
- * block feed:
+ * and reuses its coordinator client ({@link BodyFetcher} / {@link HttpBodyFetcher}; the {@code
+ * raw/} key suffix transform is mirrored locally). Two deliberate differences from the block feed:
  *
  * <ul>
  *   <li><b>No ordering constraint.</b> A captured tx is judged independently against the tip, so an

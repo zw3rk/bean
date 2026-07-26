@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
+import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -55,7 +56,7 @@ public final class EnricherMain {
             : new CoordinatorEnricher(
                 config.dataDir(),
                 config.outDir(),
-                CoordinatorEnricher.httpFetcher(config.coordinatorUrl()),
+                new HttpBodyFetcher(config.coordinatorUrl()),
                 config.fetchConcurrency(),
                 java.time.Duration.ofMillis(config.fetchTimeoutMillis()));
     System.err.printf(

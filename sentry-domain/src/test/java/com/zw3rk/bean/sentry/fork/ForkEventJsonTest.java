@@ -45,8 +45,7 @@ final class ForkEventJsonTest {
         "{\"network\":\"preview\",\"kind\":\"fork_resolved\",\"anchor_hash\":\"aa\","
             + "\"related\":[\"winner\",\"loser-a\",\"loser-b\"],\"slot_no\":7,"
             + "\"settle_depth\":8}",
-        ForkEvent.forkResolved(
-                "preview", "aa", "winner", List.of("loser-a", "loser-b"), 7, 8)
+        ForkEvent.forkResolved("preview", "aa", "winner", List.of("loser-a", "loser-b"), 7, 8)
             .toJson());
   }
 }

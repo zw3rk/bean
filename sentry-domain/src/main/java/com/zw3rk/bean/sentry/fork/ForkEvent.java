@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.sentry.forktracker;
+package com.zw3rk.bean.sentry.fork;
 
 import java.util.List;
 
@@ -54,7 +54,7 @@ public record ForkEvent(
     long value,
     String valueName) {
 
-  static ForkEvent forkCreated(
+  public static ForkEvent forkCreated(
       String network,
       String commonAncestor,
       List<String> competingTips,
@@ -64,7 +64,7 @@ public record ForkEvent(
         network, "fork_created", commonAncestor, competingTips, slotNo, blockNo, "block_no");
   }
 
-  static ForkEvent rollbackObserved(
+  public static ForkEvent rollbackObserved(
       String network, String rollbackTo, String abandonedTip, long slotNo, long depthSlots) {
     return new ForkEvent(
         network,
@@ -80,7 +80,7 @@ public record ForkEvent(
    * One branch won past the settle-depth K. {@code related} leads with the winning tip, then the
    * loser tip(s); {@code slotNo} is the winning tip's slot; {@code value} is the settle depth K.
    */
-  static ForkEvent forkResolved(
+  public static ForkEvent forkResolved(
       String network,
       String forkAnchor,
       String winnerTip,

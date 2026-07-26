@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 30 |
-| Direct production edges | 88 |
+| Projects | 31 |
+| Direct production edges | 89 |
 | Direct test/integration edges | 16 |
-| Live temporary exceptions | 5 |
+| Live temporary exceptions | 3 |
 | Application distributions | 11 |
-| Unconditional libraries | 18 |
+| Unconditional libraries | 19 |
 | Conditional bridge/tool/library projects | 2 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
@@ -66,6 +66,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `relay-runtime` | 4 | bitgongjakso | relay-runtime | move | library | — |
 | `sentry-agent` | 4 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.agent.SentryMain` |
 | `sentry-coordinator` | 2 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.coordinator.CoordinatorMain` |
+| `sentry-domain` | 0 | kalxas | sentry-domain-library | move | library | — |
 | `sentry-enricher` | 4 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.enricher.EnricherMain` |
 | `sentry-event` | 1 | kalxas | sentry-contract | move | library | — |
 | `sentry-forktracker` | 3 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.forktracker.ForkTrackerMain` |
@@ -149,8 +150,10 @@ not transitive.
 | `sentry-coordinator` | `implementation` | `sentry-event` |
 | `sentry-enricher` | `implementation` | `ledger-conway` |
 | `sentry-enricher` | `implementation` | `network-protocols` |
+| `sentry-enricher` | `implementation` | `sentry-domain` |
 | `sentry-enricher` | `implementation` | `sentry-event` |
 | `sentry-event` | `api` | `cbor` |
+| `sentry-forktracker` | `implementation` | `sentry-domain` |
 | `sentry-forktracker` | `implementation` | `sentry-event` |
 | `sentry-ingest` | `implementation` | `bean-index` |
 | `sentry-ingest` | `implementation` | `ledger-conway` |
@@ -163,9 +166,8 @@ not transitive.
 | `sentry-validator` | `implementation` | `crypto` |
 | `sentry-validator` | `implementation` | `ledger-conway` |
 | `sentry-validator` | `implementation` | `network-protocols` |
-| `sentry-validator` | `implementation` | `sentry-enricher` |
+| `sentry-validator` | `implementation` | `sentry-domain` |
 | `sentry-validator` | `implementation` | `sentry-event` |
-| `sentry-validator` | `implementation` | `sentry-forktracker` |
 | `sentry-validator` | `implementation` | `storage` |
 | `testkit` | `implementation` | `cbor` |
 | `tx-fuzzer` | `implementation` | `cbor` |
@@ -203,8 +205,6 @@ These edges are reported separately and are never promoted to production depende
 | `ledger-conway` | `network-protocols` | zw3rk | `PKG-14` | ledger transaction references no longer depend on Leios wire types |
 | `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
 | `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
-| `sentry-validator` | `sentry-enricher` | kalxas | `PKG-15` | validator depends only on neutral sentry domain or contract libraries |
-| `sentry-validator` | `sentry-forktracker` | kalxas | `PKG-15` | validator depends only on neutral sentry domain or contract libraries |
 
 ## Production dependency diagram data
 
@@ -232,6 +232,7 @@ graph TD
   relay_runtime["relay-runtime<br/>bitgongjakso · relay-runtime · library"]
   sentry_agent["sentry-agent<br/>kalxas · sentry-application · application"]
   sentry_coordinator["sentry-coordinator<br/>kalxas · sentry-application · application"]
+  sentry_domain["sentry-domain<br/>kalxas · sentry-domain-library · library"]
   sentry_enricher["sentry-enricher<br/>kalxas · sentry-application · application"]
   sentry_event["sentry-event<br/>kalxas · sentry-contract · library"]
   sentry_forktracker["sentry-forktracker<br/>kalxas · sentry-application · application"]
@@ -307,8 +308,10 @@ graph TD
   sentry_coordinator -->|implementation| sentry_event
   sentry_enricher -->|implementation| ledger_conway
   sentry_enricher -->|implementation| network_protocols
+  sentry_enricher -->|implementation| sentry_domain
   sentry_enricher -->|implementation| sentry_event
   sentry_event -->|api| cbor
+  sentry_forktracker -->|implementation| sentry_domain
   sentry_forktracker -->|implementation| sentry_event
   sentry_ingest -->|implementation| bean_index
   sentry_ingest -->|implementation| ledger_conway
@@ -321,9 +324,8 @@ graph TD
   sentry_validator -->|implementation| crypto
   sentry_validator -->|implementation| ledger_conway
   sentry_validator -->|implementation| network_protocols
-  sentry_validator -->|implementation| sentry_enricher
+  sentry_validator -->|implementation| sentry_domain
   sentry_validator -->|implementation| sentry_event
-  sentry_validator -->|implementation| sentry_forktracker
   sentry_validator -->|implementation| storage
   testkit -->|implementation| cbor
   tx_fuzzer -->|implementation| cbor

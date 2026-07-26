@@ -17,8 +17,8 @@
 package com.zw3rk.bean.sentry.validator;
 
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
-import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher.BodyFetcher;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
+import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -66,7 +66,7 @@ public final class DryRunValidatorMain {
       return;
     }
 
-    BodyFetcher fetcher = CoordinatorEnricher.httpFetcher(coordinatorUrl);
+    BodyFetcher fetcher = new HttpBodyFetcher(coordinatorUrl);
     System.err.printf(
         "⚖️  bean-sentry deep dry-run validator: net=%s id=%d snapshot=%s lsm=%s out=%s"
             + " interval=%dms%n",

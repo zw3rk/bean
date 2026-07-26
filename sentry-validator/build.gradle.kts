@@ -20,8 +20,7 @@ dependencies {
     implementation(project(":ledger-conway")) // ConwayTx / SnapshotLoader / MemPackTxOut / validators
     implementation(project(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
     implementation(project(":sentry-event")) // CborEventLog / SentryPayload (the captured feed)
-    implementation(project(":sentry-enricher")) // CoordinatorEnricher.BodyFetcher (coordinator/R2 fetch)
-    implementation(project(":sentry-forktracker")) // BlockDag.canonicalChain (winning-chain order)
+    implementation(project(":sentry-domain")) // Body fetch contract + winning-chain domain
 }
 
 // DryRunValidatorMain assembles the components into the runnable per-network service (ADR-0025).

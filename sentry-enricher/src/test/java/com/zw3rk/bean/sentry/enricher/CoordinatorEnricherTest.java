@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryEventCodec;
@@ -112,7 +113,7 @@ final class CoordinatorEnricherTest {
     appendTxBody(data, idHex, rawKey);
 
     Map<String, byte[]> r2 = Map.of("preview/tx/" + idHex, body);
-    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+    BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     Path out = tmp.resolve("out");
     CoordinatorEnricher enricher = new CoordinatorEnricher(data, out, fetcher);
@@ -443,7 +444,7 @@ final class CoordinatorEnricherTest {
 
     String hungSuffix = "preview/tx/" + hungId;
     AtomicInteger hangEntries = new AtomicInteger();
-    CoordinatorEnricher.BodyFetcher fetcher =
+    BodyFetcher fetcher =
         suffix -> {
           if (suffix.equals(hungSuffix)) {
             hangEntries.incrementAndGet();

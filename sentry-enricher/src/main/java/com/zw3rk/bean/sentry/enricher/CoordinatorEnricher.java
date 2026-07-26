@@ -16,15 +16,12 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,7 +43,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
 
 /**
  * The GLOBAL_DEDUP enricher: in that profile the captured bodies live in R2 (not the ingest's local
@@ -130,11 +126,6 @@ public final class CoordinatorEnricher implements Enricher {
 
   /** Default per-fetch timeout — a hung/slow body is dropped, counted, and retried next pass. */
   public static final Duration DEFAULT_FETCH_TIMEOUT = Duration.ofSeconds(20);
-
-  /**
-   * Resolves a body by its {@code <network>/<kind>/<id>} key suffix; empty ⇒ not (yet) available.
-   */
-  public interface BodyFetcher extends Function<String, Optional<byte[]>> {}
 
   private final Path eventLog;
   private final Path blockOut;
@@ -462,30 +453,6 @@ public final class CoordinatorEnricher implements Enricher {
 
     /** Not (yet) available or an undecodable block (a future era) → retry next pass. */
     record Miss(BodyRef ref) implements Outcome {}
-  }
-
-  /**
-   * Production fetcher: GET {@code <coordinatorUrl>/v1/bodies/<suffix>} → bytes (404/err ⇒ empty).
-   */
-  public static BodyFetcher httpFetcher(String coordinatorUrl) {
-    String base = coordinatorUrl.endsWith("/") ? coordinatorUrl : coordinatorUrl + "/";
-    HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-    return suffix -> {
-      try {
-        HttpRequest req =
-            HttpRequest.newBuilder(URI.create(base + "v1/bodies/" + suffix))
-                .timeout(Duration.ofSeconds(20))
-                .GET()
-                .build();
-        HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
-        return resp.statusCode() == 200 ? Optional.of(resp.body()) : Optional.empty();
-      } catch (IOException | InterruptedException e) {
-        if (e instanceof InterruptedException) {
-          Thread.currentThread().interrupt();
-        }
-        return Optional.empty(); // transient — retried next pass
-      }
-    };
   }
 
   /**

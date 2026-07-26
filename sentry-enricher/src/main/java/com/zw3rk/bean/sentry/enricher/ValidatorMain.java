@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
+import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -59,7 +60,7 @@ public final class ValidatorMain {
     }
 
     SentryValidator validator =
-        new SentryValidator(dataDir, outDir, CoordinatorEnricher.httpFetcher(coordinatorUrl));
+        new SentryValidator(dataDir, outDir, new HttpBodyFetcher(coordinatorUrl));
     System.err.printf(
         "⚖️  bean-sentry-validator: data=%s out=%s interval=%dms coordinator=%s%n",
         dataDir, outDir, interval, coordinatorUrl);

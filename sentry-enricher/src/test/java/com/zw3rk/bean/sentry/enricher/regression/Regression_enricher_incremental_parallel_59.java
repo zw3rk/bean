@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.enricher.CoordinatorEnricher;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
@@ -79,7 +80,7 @@ final class Regression_enricher_incremental_parallel_59 {
     }
     byte[] block = blockFixture();
     r2.put("preview/block/" + realBlockHash(block), block);
-    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+    BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     // ── Incremental: append the events in batches, running a pass after each append. ─────────────
     CoordinatorEnricher incremental = new CoordinatorEnricher(data, incrementalOut, fetcher);

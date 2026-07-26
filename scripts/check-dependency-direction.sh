@@ -328,6 +328,17 @@ while IFS=$'\t' read -r depender configuration dependency; do
   key="$depender|$dependency"
   check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
 
+  if [[ "$depender" == "sentry-domain" ]]; then
+    printf 'sentry-domain must not declare project dependencies: %s (%s)\n' \
+      "$dependency" "$configuration" >>"$ERRORS"
+  fi
+
+  if [[ "$depender" == "sentry-validator" \
+    && "$dependency" =~ ^sentry-(enricher|forktracker)$ ]]; then
+    printf 'forbidden PKG-15 application dependency: %s -> %s\n' \
+      "$depender" "$dependency" >>"$ERRORS"
+  fi
+
   if [[ "$depender" == "ledger-conway" && "$dependency" == "crypto-ffi-sodium" ]]; then
     printf 'ledger-conway depends on crypto-ffi-sodium — the ledger must stay native-free (ADR-0009)\n' \
       >>"$ERRORS"
@@ -344,7 +355,52 @@ done <"$MAIN_EDGES"
 while IFS=$'\t' read -r depender configuration dependency; do
   [[ -n "$depender" ]] || continue
   check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
+  if [[ "$depender" == "sentry-domain" ]]; then
+    printf 'sentry-domain must not declare project dependencies: %s (%s)\n' \
+      "$dependency" "$configuration" >>"$ERRORS"
+  fi
 done <"$TEST_EDGES"
+
+validator_sources=sentry-validator/src/main/java
+if [[ -d "$validator_sources" ]]; then
+  while IFS= read -r application_import; do
+    [[ -n "$application_import" ]] || continue
+    printf 'forbidden PKG-15 application import in sentry-validator: %s\n' \
+      "$application_import" >>"$ERRORS"
+  done < <(
+    grep -R -nH -E \
+      '^import com[.]zw3rk[.]bean[.]sentry[.](enricher|forktracker)[.]' \
+      "$validator_sources" || true
+  )
+fi
+
+if [[ -n "${SETTINGS_PROJECT[sentry-domain]+x}" ]]; then
+  expected_domain_sources="$TMP/expected-domain-sources"
+  actual_domain_sources="$TMP/actual-domain-sources"
+  cat >"$expected_domain_sources" <<'EOF'
+sentry-domain/src/main/java/com/zw3rk/bean/sentry/body/BodyFetcher.java
+sentry-domain/src/main/java/com/zw3rk/bean/sentry/body/HttpBodyFetcher.java
+sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/BlockDag.java
+sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/ForkEvent.java
+EOF
+  if [[ -d sentry-domain/src/main/java ]]; then
+    find sentry-domain/src/main/java -type f -name '*.java' | sort >"$actual_domain_sources"
+  else
+    : >"$actual_domain_sources"
+  fi
+  if ! cmp -s "$expected_domain_sources" "$actual_domain_sources"; then
+    printf 'sentry-domain must contain exactly the four PKG-15 production Java sources\n' \
+      >>"$ERRORS"
+  fi
+
+  while IFS= read -r non_jdk_import; do
+    [[ -n "$non_jdk_import" ]] || continue
+    printf 'non-JDK import in sentry-domain: %s\n' "$non_jdk_import" >>"$ERRORS"
+  done < <(
+    grep -R -nH -E '^import ' sentry-domain/src/main/java 2>/dev/null \
+      | grep -v -E ':import (static )?java[.]' || true
+  )
+fi
 
 sort -u -o "$USED_EXCEPTIONS" "$USED_EXCEPTIONS"
 while IFS=$'\t' read -r depender dependency; do

@@ -18,6 +18,8 @@ package com.zw3rk.bean.sentry.forktracker;
 
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryPayload;
+import com.zw3rk.bean.sentry.fork.BlockDag;
+import com.zw3rk.bean.sentry.fork.ForkEvent;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;

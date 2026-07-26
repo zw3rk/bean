@@ -27,6 +27,6 @@ sentry-enricher	4	kalxas	sentry-application	move	-	-	-	-
 tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
 node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-05	remaining passive fork tooling and operator tools are absent from the retained node project
-sentry-validator	5	kalxas	sentry-application	move	sentry-enricher,sentry-forktracker	kalxas	PKG-15	validator depends only on neutral sentry domain or contract libraries
+sentry-validator	5	kalxas	sentry-application	move	-	-	-	-
 benchmark	6	zw3rk	mixed-benchmark	split-before-cut	-	-	-	-
 sentry-ingest	6	kalxas	sentry-application	move	bean-index	kalxas	PKG-08B	ingest consumes a narrow pending-order contract without the bean-index application

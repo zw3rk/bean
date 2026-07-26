@@ -18,6 +18,7 @@ package com.zw3rk.bean.sentry.enricher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryEventCodec;
@@ -93,7 +94,7 @@ final class SentryValidatorTest {
     // block 2 absent at first, so the pass must halt after block 1 (order preserved).
     Map<String, byte[]> r2 = new HashMap<>();
     r2.put(blockSuffix("preview", 1), new byte[] {1, 2, 3});
-    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+    BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     SentryValidator validator = new SentryValidator(data, tmp.resolve("out"), fetcher);
 
@@ -155,7 +156,7 @@ final class SentryValidatorTest {
     Map<String, byte[]> r2 = new HashMap<>();
     r2.put(blockSuffix("preview", 1), new byte[] {1, 2, 3});
     r2.put(blockSuffix("preview", 2), new byte[] {4, 5, 6});
-    CoordinatorEnricher.BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
+    BodyFetcher fetcher = s -> Optional.ofNullable(r2.get(s));
 
     SentryValidator v1 = new SentryValidator(data, out, fetcher);
     assertEquals(2, v1.validateOnce(), "processes both blocks + snapshots the offset");
