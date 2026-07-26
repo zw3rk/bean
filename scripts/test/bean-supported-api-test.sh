@@ -82,6 +82,17 @@ add_proposed_type() {
     "$provider_symbol" "$provider_source" >>"$directory/observations.tsv"
 }
 
+add_internal_node_closure() {
+  local directory=$1
+  local id=$2
+  local provider_symbol=$3
+  local provider_source=$4
+  printf '%s\tclosure\t%s\tzw3rk\tnode-diffusion\t%s\tnode-diffusion\t%s\t%s\tcurrent-closure\tapi-nested-internal\t-\tlockstep-0.x\tapi-only-jdeps-enforced\tnonpublic-generated-nested+jdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' \
+    "$id" "$BASE" "$provider_source" "$provider_symbol" "$provider_source" \
+    >>"$directory/api.tsv"
+  resort_table "$directory/api.tsv"
+}
+
 write_fixture "$TMP/positive"
 positive=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -177,6 +188,8 @@ PKG07R7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
 CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -239,8 +252,8 @@ R5_CUT04_MANIFEST_ADDITIONS=(
   $'classify\tzw3rk-retained\ttree\tbean-platform\t-\tzw3rk\t-\t-\t-'
 )
 APPROVED_MANIFEST_ADDITIONS=(
-  "$PKG07BR8_MANIFEST_ROW"
-  "$PKG07R8_MANIFEST_ROW"
+  "$PKG07BR9_MANIFEST_ROW"
+  "$PKG07R9_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -257,6 +270,8 @@ APPROVED_MANIFEST_ADDITIONS=(
     printf '%s\n' "$PKG07R6_MANIFEST_ROW"
     printf '%s\n' "$PKG07BR7_MANIFEST_ROW"
     printf '%s\n' "$PKG07R7_MANIFEST_ROW"
+    printf '%s\n' "$PKG07BR8_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R8_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -291,7 +306,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact approved R8 report rows"
+    "delta is not the exact approved R9 report rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -615,6 +630,80 @@ expect_failure "unapproved observability seam" \
   "$TMP/observability-unapproved/api.tsv" \
   "$TMP/observability-unapproved/observations.tsv"
 
+write_fixture "$TMP/n2n-follow-approved"
+add_proposed_type "$TMP/n2n-follow-approved" API-0003 bitgongjakso node-app \
+  node-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java \
+  node-diffusion com.zw3rk.bean.node.n2n.ChainSyncPipeline \
+  node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/ChainSyncPipeline.java
+BEAN_SUPPORTED_API_TABLE="$TMP/n2n-follow-approved/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/n2n-follow-approved/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+write_fixture "$TMP/n2n-follow-unapproved"
+add_proposed_type "$TMP/n2n-follow-unapproved" API-0003 bitgongjakso node-app \
+  node-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java \
+  node-diffusion com.zw3rk.bean.node.n2n.UnreviewedFollow \
+  node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/UnreviewedFollow.java
+expect_failure "unapproved N2N follow seam" \
+  "unapproved node-diffusion type is proposed-supported" \
+  "$TMP/n2n-follow-unapproved/api.tsv" \
+  "$TMP/n2n-follow-unapproved/observations.tsv"
+
+write_fixture "$TMP/consensus-operator-approved"
+add_proposed_type "$TMP/consensus-operator-approved" API-0003 bitgongjakso node-app \
+  node-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java \
+  consensus com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request \
+  consensus/src/main/java/com/zw3rk/bean/consensus/LeadershipScheduleProbe.java
+BEAN_SUPPORTED_API_TABLE="$TMP/consensus-operator-approved/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/consensus-operator-approved/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+cp -R "$TMP/consensus-operator-approved" "$TMP/consensus-operator-unapproved"
+perl -0pi -e 's/LeadershipScheduleProbe[.]Request/LeadershipScheduleProbe.Unreviewed/g' \
+  "$TMP/consensus-operator-unapproved/api.tsv" \
+  "$TMP/consensus-operator-unapproved/observations.tsv"
+expect_failure "unapproved consensus operator seam" \
+  "unapproved consensus operator type is proposed-supported" \
+  "$TMP/consensus-operator-unapproved/api.tsv" \
+  "$TMP/consensus-operator-unapproved/observations.tsv"
+
+write_fixture "$TMP/ledger-diagnostics-approved"
+add_proposed_type "$TMP/ledger-diagnostics-approved" API-0003 bitgongjakso node-app \
+  node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java \
+  ledger-conway com.zw3rk.bean.ledger.conway.PParamsScalars \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamsScalars.java
+BEAN_SUPPORTED_API_TABLE="$TMP/ledger-diagnostics-approved/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/ledger-diagnostics-approved/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+cp -R "$TMP/ledger-diagnostics-approved" "$TMP/ledger-diagnostics-unapproved"
+perl -0pi -e 's/PParamsScalars/PParamsScalars.Unreviewed/g' \
+  "$TMP/ledger-diagnostics-unapproved/api.tsv" \
+  "$TMP/ledger-diagnostics-unapproved/observations.tsv"
+expect_failure "unapproved ledger diagnostics seam" \
+  "unapproved ledger diagnostics type is proposed-supported" \
+  "$TMP/ledger-diagnostics-unapproved/api.tsv" \
+  "$TMP/ledger-diagnostics-unapproved/observations.tsv"
+
+write_fixture "$TMP/internal-node-approved"
+add_internal_node_closure "$TMP/internal-node-approved" CLOSURE-N2N.SESSIONS.1 \
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
+  node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/N2nFollowSessions.java
+add_internal_node_closure "$TMP/internal-node-approved" CLOSURE-N2N.DISCOVERY.QUERY \
+  com.zw3rk.bean.node.n2n.PeerDiscovery.Query \
+  node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/PeerDiscovery.java
+BEAN_SUPPORTED_API_TABLE="$TMP/internal-node-approved/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/internal-node-approved/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+cp -R "$TMP/internal-node-approved" "$TMP/internal-node-unapproved"
+perl -0pi -e 's/N2nFollowSessions[.]1/N2nFollowSessions.Hidden/g' \
+  "$TMP/internal-node-unapproved/api.tsv"
+expect_failure "unapproved internal node closure" \
+  "unapproved internal node-diffusion API closure" \
+  "$TMP/internal-node-unapproved/api.tsv" \
+  "$TMP/internal-node-unapproved/observations.tsv"
+
 write_fixture "$TMP/n2n-mux-allowed"
 add_proposed_type "$TMP/n2n-mux-allowed" API-0003 bitgongjakso benchmark \
   benchmark/src/main/java/com/zw3rk/bean/benchmark/N2nHarness.java network-mux \
@@ -779,31 +868,41 @@ assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{/\*.*?\*/}{ }sg'
 assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
-assert_contains "exact R7 service row" "$(<"$CHECKER")" \
+assert_contains "exact R9 service row" "$(<"$CHECKER")" \
   'SERVICE-TIP.EVENT.V1'
 assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
   'base-source-scan+service-descriptor+provider-classpath-smoke'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R8_BASE=4a764d1f08d696e45c2b5d5a0fc63c17cfd8b396
-assert_contains "checker exact R8 pin" "$(<"$CHECKER")" "$R8_BASE"
-assert_contains "refresh R8 nested-closure IDs" "$(<"$REFRESH")" \
-  'CLOSURE-R8-NODE-%03d'
-assert_contains "checker exact R8 declared graph" "$(<"$CHECKER")" \
+R9_BASE=f9b557f4bbda8c6ec6c3bcf6470800931af3cde1
+assert_contains "checker exact R9 pin" "$(<"$CHECKER")" "$R9_BASE"
+assert_contains "refresh R9 nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-R9-NODE-%03d'
+assert_contains "checker exact R9 declared graph" "$(<"$CHECKER")" \
   '36 projects; 96 direct main edges; 17 declared test/integration edges'
+for internal_node_symbol in \
+  com.zw3rk.bean.node.DiffusionObserver.1 \
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
+  com.zw3rk.bean.node.n2n.PeerDiscovery.Query \
+  com.zw3rk.bean.node.relay.N2nPeerHealth.Aggregation; do
+  assert_contains "checker exact internal node allowlist" "$(<"$CHECKER")" \
+    "$internal_node_symbol"
+  assert_contains "refresh exact internal node allowlist" "$(<"$REFRESH")" \
+    "$internal_node_symbol"
+done
 if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
 git -C "$ROOT" show \
-  "$R8_BASE:config/architecture/bean-supported-api.tsv" \
+  "$R9_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R8_BASE"
+    "$R9_BASE"
   printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R8_BASE"
+    "$R9_BASE"
   printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-    "$R8_BASE"
+    "$R9_BASE"
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
@@ -813,31 +912,40 @@ git -C "$ROOT" show \
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.TipEventSinkProviderV1\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java\tfixture-approved-observability-seam\n'
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.UnreviewedTipEventSinkProviderV2\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/UnreviewedTipEventSinkProviderV2.java\tfixture-unapproved-observability-seam\n'
   printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryCaptureMain.java\tproduction\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.n2c.StakingLsqQueries\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/n2c/StakingLsqQueries.java\tfixture-approved-n2c-staking-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.n2n.ChainSyncPipeline\tnode-diffusion/src/main/java/com/zw3rk/bean/node/n2n/ChainSyncPipeline.java\tfixture-approved-n2n-follow-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.n2n.N2nFollowSessions\tnode-diffusion/src/main/java/com/zw3rk/bean/node/n2n/N2nFollowSessions.java\tfixture-approved-n2n-follow-closure\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/sync/PeerDiscoveryMain.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.n2n.PeerDiscovery\tnode-diffusion/src/main/java/com/zw3rk/bean/node/n2n/PeerDiscovery.java\tfixture-approved-n2n-follow-closure\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java\tproduction\tconsensus\tcom.zw3rk.bean.consensus.LeadershipScheduleProbe.Request\tconsensus/src/main/java/com/zw3rk/bean/consensus/LeadershipScheduleProbe.java\tfixture-approved-consensus-operator-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java\tproduction\tconsensus\tcom.zw3rk.bean.consensus.LeadershipScheduleProbe.Unreviewed\tconsensus/src/main/java/com/zw3rk/bean/consensus/LeadershipScheduleProbe.java\tfixture-unapproved-consensus-operator-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.PParamsScalars\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamsScalars.java\tfixture-approved-ledger-diagnostics-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.PParamsScalars.Unreviewed\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamsScalars.java\tfixture-unapproved-ledger-diagnostics-seam\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R8_BASE" \
+"$REFRESH" --base "$R9_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R8_BASE" \
+"$REFRESH" --base "$R9_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
-if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R8-/ { found=1 } END { exit !found }' \
+if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R9-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh emitted a non-R8 type ID"
+  fail "refresh emitted a non-R9 type ID"
 fi
-if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R4-/ { found=1 } END { exit !found }' \
+if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R[0-8]-NODE-/ {
+    found=1
+  } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained an R4 generated-closure ID"
+  fail "refresh retained a pre-R9 generated-closure ID"
 fi
-if rg -q 'r[4567]-committed-application-plugin-inventory|from-genesis-indexer' \
+if rg -q 'r[45678]-committed-application-plugin-inventory|from-genesis-indexer' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained retired pre-R8/from-genesis evidence"
+  fail "refresh retained retired pre-R9/from-genesis evidence"
 fi
-rg -q 'r8-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
-  || fail "refresh lacks R8 application-inventory evidence"
+rg -q 'r9-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
+  || fail "refresh lacks R9 application-inventory evidence"
 bitgong_distribution_refresh_row=$(awk -F '\t' \
   '$1 == "DIST-BITGONG" { print $5 "\t" $16 }' "$TMP/refresh-1.tsv")
 [[ "$bitgong_distribution_refresh_row" == \
@@ -853,6 +961,57 @@ unapproved_refresh_row=$(awk -F '\t' \
 [[ "$unapproved_refresh_row" == \
   $'adapter-needed\tnew-unreviewed-node-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
   || fail "refresh promoted an unapproved node-diffusion seam: $unapproved_refresh_row"
+approved_n2n_follow_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.node.n2n.ChainSyncPipeline" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$approved_n2n_follow_refresh_row" == \
+  $'proposed-supported\tn2n-follow-seam\tproject::node-diffusion@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not promote the approved N2N follow seam: $approved_n2n_follow_refresh_row"
+approved_consensus_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$approved_consensus_refresh_row" == \
+  $'proposed-supported\tconsensus-operator-seam\tproject::consensus@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not promote the approved consensus seam: $approved_consensus_refresh_row"
+unapproved_consensus_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.consensus.LeadershipScheduleProbe.Unreviewed" {
+    print $10 "\t" $11 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$unapproved_consensus_refresh_row" == \
+  $'adapter-needed\tnew-unreviewed-consensus-operator-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "refresh promoted an unapproved consensus seam: $unapproved_consensus_refresh_row"
+approved_ledger_diagnostics_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.ledger.conway.PParamsScalars" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$approved_ledger_diagnostics_refresh_row" == \
+  $'proposed-supported\tledger-diagnostics-seam\tproject::ledger-conway@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not promote the approved ledger diagnostics seam: $approved_ledger_diagnostics_refresh_row"
+unapproved_ledger_diagnostics_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.ledger.conway.PParamsScalars.Unreviewed" {
+    print $10 "\t" $11 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$unapproved_ledger_diagnostics_refresh_row" == \
+  $'adapter-needed\tnew-unreviewed-ledger-diagnostics-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "refresh promoted unapproved ledger diagnostics: $unapproved_ledger_diagnostics_refresh_row"
+for generated_internal_symbol in \
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
+  com.zw3rk.bean.node.n2n.PeerDiscovery.Query; do
+  generated_internal_row=$(awk -F '\t' -v symbol="$generated_internal_symbol" \
+    '$2 == "closure" && $8 == symbol {
+      count += 1
+      row = ($1 ~ /^CLOSURE-R9-NODE-[0-9][0-9][0-9]$/ ? "r9-id" : $1) \
+        "\t" $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+    } END {
+      if (count == 1) print row
+      else print "count=" count
+    }' "$TMP/refresh-1.tsv")
+  [[ "$generated_internal_row" == \
+    $'r9-id\tcurrent-closure\tapi-nested-internal\t-\t-\tPROPOSED' ]] \
+    || fail "refresh did not classify internal N2N closure $generated_internal_symbol: $generated_internal_row"
+done
 approved_observability_refresh_row=$(awk -F '\t' \
   '$2 == "type" && $8 == "com.zw3rk.bean.observability.tip.TipEventSinkProviderV1" {
     print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
@@ -881,6 +1040,18 @@ artifact_observability_refresh_row=$(awk -F '\t' \
 [[ "$artifact_observability_refresh_row" == \
   $'proposed-supported\tproject::node-observability-api@0.0.1-SNAPSHOT\t-\tBLOCKED-D06' ]] \
   || fail "refresh did not emit supported observability artifact metadata: $artifact_observability_refresh_row"
+consensus_artifact_refresh_row=$(awk -F '\t' \
+  '$1 == "ARTIFACT-CONSENSUS" { print $10 "\t" $12 "\t" $16 "\t" $18 }' \
+  "$TMP/refresh-1.tsv")
+[[ "$consensus_artifact_refresh_row" == \
+  $'adapter-needed\tproject::consensus@0.0.1-SNAPSHOT\tPKG-07B,PKG-16B\tBLOCKED-D06' ]] \
+  || fail "refresh promoted the consensus artifact wholesale: $consensus_artifact_refresh_row"
+ledger_artifact_refresh_row=$(awk -F '\t' \
+  '$1 == "ARTIFACT-LEDGER.CONWAY" { print $10 "\t" $12 "\t" $16 "\t" $18 }' \
+  "$TMP/refresh-1.tsv")
+[[ "$ledger_artifact_refresh_row" == \
+  $'adapter-needed\tproject::ledger-conway@0.0.1-SNAPSHOT\tPKG-14,PKG-16B\tBLOCKED-D06' ]] \
+  || fail "refresh promoted the ledger artifact wholesale: $ledger_artifact_refresh_row"
 service_refresh_row=$(awk -F '\t' \
   '$2 == "service" { print $1 "\t" $8 "\t" $14 "\t" $15 }' \
   "$TMP/refresh-1.tsv")

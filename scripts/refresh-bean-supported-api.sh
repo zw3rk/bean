@@ -12,7 +12,7 @@ Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
   * carries classifications through exact and Git rename-mapped prior keys;
-  * applies the explicit R8 policy only to new/unmapped observations; and
+  * applies the explicit R9 policy only to new/unmapped observations; and
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
@@ -21,7 +21,7 @@ EOF
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
-R8_BASE=4a764d1f08d696e45c2b5d5a0fc63c17cfd8b396
+R9_BASE=f9b557f4bbda8c6ec6c3bcf6470800931af3cde1
 PREVIOUS=
 BASE=
 OUTPUT=
@@ -44,8 +44,8 @@ done
   printf '✗ --base must be a full lowercase commit SHA\n' >&2
   exit 2
 }
-[[ "$BASE" == "$R8_BASE" ]] || {
-  printf '✗ --base must be the exact R8 structural base: %s\n' "$R8_BASE" >&2
+[[ "$BASE" == "$R9_BASE" ]] || {
+  printf '✗ --base must be the exact R9 structural base: %s\n' "$R9_BASE" >&2
   exit 2
 }
 [[ -n "$OUTPUT" ]] || {
@@ -65,7 +65,7 @@ resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
   exit 1
 }
 approved_cut04_main_source_drift() {
-  # R8 starts from the exact post-N2C/post-DEX structural tree. There are no
+  # R9 starts from the exact post-N2N/post-consensus structural tree. There are no
   # approved production-source edits after that immutable source base.
   return 1
 }
@@ -80,7 +80,7 @@ if [[ -n "$changed" ]]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r8.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r9.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
@@ -196,6 +196,13 @@ my %approved_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.MetricsCsvPath
   com.zw3rk.bean.node.NetworkTarget
   com.zw3rk.bean.node.ProcessMemory
+  com.zw3rk.bean.node.n2n.ChainSyncPipeline
+  com.zw3rk.bean.node.n2n.N2nFollowSession
+  com.zw3rk.bean.node.n2n.N2nFollowSessionFactory
+  com.zw3rk.bean.node.n2n.N2nFollowSessions
+  com.zw3rk.bean.node.n2n.PeerDiscovery
+  com.zw3rk.bean.node.n2n.PeerEndpoint
+  com.zw3rk.bean.node.n2n.PipelinedFollow
   com.zw3rk.bean.node.relay.LoggingChainReader
   com.zw3rk.bean.node.relay.N2nPeerHealth
   com.zw3rk.bean.node.relay.N2nPeerHealth.Fork
@@ -223,7 +230,18 @@ my %approved_node_symbol = map { $_ => 1 } qw(
 );
 my %approved_internal_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.DiffusionObserver.1
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.1
+  com.zw3rk.bean.node.n2n.PeerDiscovery.Query
   com.zw3rk.bean.node.relay.N2nPeerHealth.Aggregation
+);
+my %approved_n2n_follow_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.node.n2n.ChainSyncPipeline
+  com.zw3rk.bean.node.n2n.N2nFollowSession
+  com.zw3rk.bean.node.n2n.N2nFollowSessionFactory
+  com.zw3rk.bean.node.n2n.N2nFollowSessions
+  com.zw3rk.bean.node.n2n.PeerDiscovery
+  com.zw3rk.bean.node.n2n.PeerEndpoint
+  com.zw3rk.bean.node.n2n.PipelinedFollow
 );
 my %approved_observability_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.observability.Cdf
@@ -237,6 +255,30 @@ my %approved_n2c_staking_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries
   com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries.Credential
 );
+my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Result
+  com.zw3rk.bean.consensus.leios.LeiosVotingKey
+  com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint
+);
+my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.ledger.conway.PParamsScalars
+);
+
+sub consensus_operator_family {
+  my ($symbol) = @_;
+  return $symbol =~ /\A(?:com[.]zw3rk[.]bean[.]consensus[.]LeadershipScheduleProbe
+    |com[.]zw3rk[.]bean[.]consensus[.]leios[.]LeiosVotingKey
+    |com[.]zw3rk[.]bean[.]consensus[.]praos[.]PraosNonceCheckpoint)
+    (?:[.]|\z)/x;
+}
+
+sub ledger_diagnostics_family {
+  my ($symbol) = @_;
+  return $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]PParamsScalars(?:[.]|\z)/;
+}
 
 my @old = parse_table(slurp($previous_path), $previous_path);
 my ($old_meta) = grep { $_->{kind} eq "meta" } @old;
@@ -322,6 +364,12 @@ for my $key (sort keys %observation) {
        "project::network-protocols\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
   } elsif ($provider_project eq "node-diffusion"
+      && $approved_n2n_follow_symbol{$provider_symbol}) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "n2n-follow-seam",
+       "project::node-diffusion\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+  } elsif ($provider_project eq "node-diffusion"
       && $approved_node_symbol{$provider_symbol}) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
       ("proposed-supported", "relay-neutral-supported-seam",
@@ -331,6 +379,32 @@ for my $key (sort keys %observation) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
       ("adapter-needed", "new-unreviewed-node-seam",
        "project::node-diffusion\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
+       "REMEDIATION-REQUIRED");
+  } elsif ($provider_project eq "consensus"
+      && $approved_consensus_operator_symbol{$provider_symbol}) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "consensus-operator-seam",
+       "project::consensus\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+  } elsif ($provider_project eq "consensus"
+      && consensus_operator_family($provider_symbol)) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("adapter-needed", "new-unreviewed-consensus-operator-seam",
+       "project::consensus\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
+       "REMEDIATION-REQUIRED");
+  } elsif ($provider_project eq "ledger-conway"
+      && $approved_ledger_diagnostics_symbol{$provider_symbol}) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "ledger-diagnostics-seam",
+       "project::ledger-conway\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+  } elsif ($provider_project eq "ledger-conway"
+      && ledger_diagnostics_family($provider_symbol)) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("adapter-needed", "new-unreviewed-ledger-diagnostics-seam",
+       "project::ledger-conway\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
        "REMEDIATION-REQUIRED");
   } elsif ($provider_project eq "node-app") {
@@ -379,7 +453,7 @@ for my $key (sort keys %observation) {
   }
   ++$type_index;
   push @type, {
-    id => sprintf("API-R8-%04d", $type_index), kind => "type", base => $base,
+    id => sprintf("API-R9-%04d", $type_index), kind => "type", base => $base,
     consumer_owner => $owner, consumer_project => $consumer_project,
     consumer_path => $consumer_path, provider_project => $provider_project,
     provider_symbol => $provider_symbol, provider_source => $provider_source,
@@ -586,7 +660,7 @@ for my $source (sort keys %node_source) {
       if !$public && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
-      id => sprintf("CLOSURE-R8-NODE-%03d", $closure_index),
+      id => sprintf("CLOSURE-R9-NODE-%03d", $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
       consumer_project => "node-diffusion", consumer_path => $source,
       provider_project => "node-diffusion", provider_symbol => $symbol,
@@ -651,7 +725,7 @@ push @rows, {
   purpose => "inventory-not-path-sliced-closure", artifact => "-",
   compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r8-committed-application-plugin-inventory",
+  evidence => "r9-committed-application-plugin-inventory",
   remediation => $bitgong_distribution_remediation,
   decision => "D-02A", status => "OVERAPPROXIMATION",
 };
@@ -664,7 +738,7 @@ push @rows, {
   classification => "overapproximation", purpose => "destination-closure-not-measured",
   artifact => "-", compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r8-committed-application-plugin-inventory",
+  evidence => "r9-committed-application-plugin-inventory",
   remediation => $kalxas_distribution_remediation,
   decision => "D-02A",
   status => "OVERAPPROXIMATION",
@@ -704,7 +778,7 @@ make_path(dirname($output_path));
 open my $out, ">:raw", $output_path or fail("cannot write $output_path: $!");
 print {$out} "$header\n", map { "$_\n" } @lines;
 close $out or fail("cannot close $output_path: $!");
-print "✓ refreshed proposal-only R8 table: types=" . scalar(@type)
+print "✓ refreshed proposal-only R9 table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL

@@ -83,7 +83,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
-my $r8_base = "4a764d1f08d696e45c2b5d5a0fc63c17cfd8b396";
+my $r9_base = "f9b557f4bbda8c6ec6c3bcf6470800931af3cde1";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -112,10 +112,10 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
-my $universal_manifest_delta_base = $r8_base;
+my $universal_manifest_delta_base = $r9_base;
 my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md",
-  "lode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md",
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md",
+  "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md",
 );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
@@ -191,13 +191,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R8 report rows")
+  fail("$universal_manifest delta is not the exact approved R9 report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R8 report rows")
+  fail("$universal_manifest delta is not the exact approved R9 report rows")
     unless $current_bytes eq $expected;
 }
 
@@ -230,6 +230,13 @@ my %approved_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.MetricsCsvPath
   com.zw3rk.bean.node.NetworkTarget
   com.zw3rk.bean.node.ProcessMemory
+  com.zw3rk.bean.node.n2n.ChainSyncPipeline
+  com.zw3rk.bean.node.n2n.N2nFollowSession
+  com.zw3rk.bean.node.n2n.N2nFollowSessionFactory
+  com.zw3rk.bean.node.n2n.N2nFollowSessions
+  com.zw3rk.bean.node.n2n.PeerDiscovery
+  com.zw3rk.bean.node.n2n.PeerEndpoint
+  com.zw3rk.bean.node.n2n.PipelinedFollow
   com.zw3rk.bean.node.relay.LoggingChainReader
   com.zw3rk.bean.node.relay.N2nPeerHealth
   com.zw3rk.bean.node.relay.N2nPeerHealth.Fork
@@ -255,6 +262,12 @@ my %approved_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.relay.RelayHealthCheck.Srv
   com.zw3rk.bean.node.relay.RelayUpstreamProtocols
 );
+my %approved_internal_node_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.node.DiffusionObserver.1
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.1
+  com.zw3rk.bean.node.n2n.PeerDiscovery.Query
+  com.zw3rk.bean.node.relay.N2nPeerHealth.Aggregation
+);
 my %approved_observability_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.observability.Cdf
   com.zw3rk.bean.observability.jfr.BeanEventNames
@@ -267,6 +280,30 @@ my %approved_n2c_staking_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries
   com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries.Credential
 );
+my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Result
+  com.zw3rk.bean.consensus.leios.LeiosVotingKey
+  com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint
+);
+my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.ledger.conway.PParamsScalars
+);
+
+sub consensus_operator_family {
+  my ($symbol) = @_;
+  return $symbol =~ /\A(?:com[.]zw3rk[.]bean[.]consensus[.]LeadershipScheduleProbe
+    |com[.]zw3rk[.]bean[.]consensus[.]leios[.]LeiosVotingKey
+    |com[.]zw3rk[.]bean[.]consensus[.]praos[.]PraosNonceCheckpoint)
+    (?:[.]|\z)/x;
+}
+
+sub ledger_diagnostics_family {
+  my ($symbol) = @_;
+  return $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]PParamsScalars(?:[.]|\z)/;
+}
 
 sub exact_class_for_symbol {
   my ($source, $symbol) = @_;
@@ -365,6 +402,16 @@ while (my $line = <$table_fh>) {
           && $provider_symbol =~
             /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]n2c[.]StakingLsqQueries(?:[.]|\z)/
           && !$approved_n2c_staking_symbol{$provider_symbol};
+      fail("$table_path:$line_number: unapproved consensus operator type is proposed-supported: "
+        . $provider_symbol)
+        if $observations_base eq ""
+          && consensus_operator_family($provider_symbol)
+          && !$approved_consensus_operator_symbol{$provider_symbol};
+      fail("$table_path:$line_number: unapproved ledger diagnostics type is proposed-supported: "
+        . $provider_symbol)
+        if $observations_base eq ""
+          && ledger_diagnostics_family($provider_symbol)
+          && !$approved_ledger_diagnostics_symbol{$provider_symbol};
       fail("$table_path:$line_number: proposed-supported row carries remediation")
         unless $remediation eq "-";
       fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
@@ -476,6 +523,10 @@ while (my $line = <$table_fh>) {
     } elsif ($purpose eq "api-nested-internal") {
       fail("$table_path:$line_number: nested API closure must identify a nested class")
         unless $is_nested;
+      fail("$table_path:$line_number: unapproved internal node-diffusion API closure: "
+        . $provider_symbol)
+        if $provider_project eq "node-diffusion"
+          && !$approved_internal_node_symbol{$provider_symbol};
       fail("$table_path:$line_number: internal nested API closure is malformed")
         unless $classification eq "current-closure"
           && $artifact eq "-"
@@ -507,7 +558,7 @@ for my $row (@rows) {
 }
 if ($observations_base eq "" && $fixture_base eq "") {
   my @service = grep { $_->{kind} eq "service" } @rows;
-  fail("R8 service closure must contain exactly the versioned tip provider row")
+  fail("R9 service closure must contain exactly the versioned tip provider row")
     unless @service == 1
       && $service[0]->{id} eq "SERVICE-TIP.EVENT.V1"
       && $service[0]->{consumer_owner} eq "zw3rk+bitgongjakso"
@@ -561,8 +612,8 @@ for my $row (grep {
 }
 
 if ($observations_base ne "") {
-  fail("observation extraction is not pinned to exact R8 base $r8_base")
-    unless $observations_base eq $r8_base;
+  fail("observation extraction is not pinned to exact R9 base $r9_base")
+    unless $observations_base eq $r9_base;
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
@@ -582,8 +633,8 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
-  fail("supported-API table is not pinned to exact R8 base $r8_base")
-    unless $base eq $r8_base;
+  fail("supported-API table is not pinned to exact R9 base $r9_base")
+    unless $base eq $r9_base;
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -614,8 +665,8 @@ if ($observations_base ne "") {
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md",
-    "lode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md",
+    "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -744,7 +795,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r8-committed-application-plugin-inventory";
+          eq "r9-committed-application-plugin-inventory";
   }
 }
 
