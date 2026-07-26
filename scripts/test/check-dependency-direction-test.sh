@@ -216,6 +216,39 @@ printf '\ndependencies { implementation(project(":app")) }\n' \
 expect_failure "same-or-up layer edge" "$forbidden" \
   "upward/same-layer dependency: mid (layer 1) -> app (layer 2)"
 
+add_pkg15_projects() {
+  local fixture_root=$1
+  printf '\ninclude("sentry-enricher", "sentry-forktracker", "sentry-validator")\n' \
+    >>"$fixture_root/settings.gradle.kts"
+  mkdir -p \
+    "$fixture_root/sentry-enricher" \
+    "$fixture_root/sentry-forktracker" \
+    "$fixture_root/sentry-validator"
+  printf 'plugins { java }\n' >"$fixture_root/sentry-enricher/build.gradle.kts"
+  printf 'plugins { java }\n' >"$fixture_root/sentry-forktracker/build.gradle.kts"
+  printf 'plugins { java }\n' >"$fixture_root/sentry-validator/build.gradle.kts"
+  {
+    printf 'sentry-enricher\t1\tkalxas\tsentry-application\tmove\t-\t-\t-\t-\n'
+    printf 'sentry-forktracker\t1\tkalxas\tsentry-application\tmove\t-\t-\t-\t-\n'
+    printf 'sentry-validator\t2\tkalxas\tsentry-application\tmove\t-\t-\t-\t-\n'
+  } >>"$fixture_root/config/architecture/module-layers.tsv"
+}
+
+pkg15_application_edge=$(fresh_fixture pkg15-application-edge)
+add_pkg15_projects "$pkg15_application_edge"
+printf '\ndependencies { implementation(project(":sentry-enricher")) }\n' \
+  >>"$pkg15_application_edge/sentry-validator/build.gradle.kts"
+expect_failure "PKG-15 application edge reintroduction" "$pkg15_application_edge" \
+  "forbidden PKG-15 application dependency: sentry-validator -> sentry-enricher"
+
+pkg15_application_import=$(fresh_fixture pkg15-application-import)
+add_pkg15_projects "$pkg15_application_import"
+mkdir -p "$pkg15_application_import/sentry-validator/src/main/java/example"
+printf 'package example;\nimport com.zw3rk.bean.sentry.forktracker.BlockDag;\n' \
+  >"$pkg15_application_import/sentry-validator/src/main/java/example/Use.java"
+expect_failure "PKG-15 application import reintroduction" "$pkg15_application_import" \
+  "forbidden PKG-15 application import in sentry-validator"
+
 stale=$(fresh_fixture stale)
 printf 'plugins { java }\n' >"$stale/exception-source/build.gradle.kts"
 expect_failure "stale exception" "$stale" \
