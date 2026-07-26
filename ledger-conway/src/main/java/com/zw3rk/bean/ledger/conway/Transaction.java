@@ -170,6 +170,11 @@ public record Transaction(
     public Withdrawal {
       rewardAccount = rewardAccount.clone();
     }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
+    }
   }
 
   /** Convenience for tests: a transaction with no withdrawals/donation/certs. */
@@ -273,6 +278,15 @@ public record Transaction(
 
   /** A transaction input: a reference to a prior output {@code (txId, index)}. */
   public record Input(byte[] txId, long index) {
+    public Input {
+      txId = txId.clone();
+    }
+
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof Input i && i.index == index && Arrays.equals(i.txId, txId);
@@ -313,13 +327,20 @@ public record Transaction(
       OutputDatum datum,
       int refScriptSize) {
 
-    /**
-     * Defensively copies the byte[] components ({@code address}, {@code referenceScriptHash}); the
-     * generated accessors return the internal arrays, which callers must treat as read-only.
-     */
+    /** Defensively copies the byte[] components at construction and exposure. */
     public Output {
       address = address == null ? null : address.clone();
       referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
+    }
+
+    @Override
+    public byte[] address() {
+      return address == null ? null : address.clone();
+    }
+
+    @Override
+    public byte[] referenceScriptHash() {
+      return referenceScriptHash == null ? null : referenceScriptHash.clone();
     }
 
     /**
@@ -375,10 +396,20 @@ public record Transaction(
      * .cbor plutus_data)]}, unwrapped to the inner plutus_data). Exactly one is non-null.
      */
     public record OutputDatum(byte[] hash, byte[] inline) {
-      /** Defensively copies both arrays (exactly one is non-null); accessors return references. */
+      /** Defensively copies both arrays (exactly one is non-null) at construction and exposure. */
       public OutputDatum {
         hash = hash == null ? null : hash.clone();
         inline = inline == null ? null : inline.clone();
+      }
+
+      @Override
+      public byte[] hash() {
+        return hash == null ? null : hash.clone();
+      }
+
+      @Override
+      public byte[] inline() {
+        return inline == null ? null : inline.clone();
       }
     }
   }

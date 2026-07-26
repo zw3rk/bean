@@ -29,6 +29,10 @@ import java.util.List;
  */
 public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
 
+  public PoolDistribution {
+    pools = List.copyOf(pools);
+  }
+
   /** The sum of the per-pool relative stakes (≈ 1.0 for a well-formed distribution). */
   public double totalRelativeStake() {
     return pools.stream().mapToDouble(PoolStake::relativeStake).sum();
@@ -45,10 +49,20 @@ public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
       long stakeDenominator,
       long totalStake) {
 
-    /** Defensively copies the hash arrays; the accessors return the internal (read-only) arrays. */
+    /** Defensively copies the hash arrays at construction and exposure. */
     public PoolStake {
       poolId = poolId == null ? null : poolId.clone();
       vrfKeyHash = vrfKeyHash == null ? null : vrfKeyHash.clone();
+    }
+
+    @Override
+    public byte[] poolId() {
+      return poolId == null ? null : poolId.clone();
+    }
+
+    @Override
+    public byte[] vrfKeyHash() {
+      return vrfKeyHash == null ? null : vrfKeyHash.clone();
     }
 
     public double relativeStake() {

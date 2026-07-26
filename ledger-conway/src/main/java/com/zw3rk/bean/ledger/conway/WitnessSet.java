@@ -123,11 +123,14 @@ public record WitnessSet(
    * address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
    */
   public record PlutusScript(Language language, byte[] cbor) {
-    /**
-     * Defensively copies the script bytes; {@link #cbor()} returns the internal (read-only) array.
-     */
+    /** Defensively copies the script bytes at construction and exposure. */
     public PlutusScript {
       cbor = cbor.clone();
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
     }
 
     public enum Language {

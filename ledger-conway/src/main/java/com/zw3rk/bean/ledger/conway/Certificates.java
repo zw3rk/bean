@@ -43,6 +43,10 @@ public record Certificates(
     long explicitRefunds,
     List<Cert> certs) {
 
+  public Certificates {
+    certs = List.copyOf(certs);
+  }
+
   public static final Certificates NONE = new Certificates(0, 0, false, 0, 0, List.of());
 
   /** The deposit summary without the modelled cert list (e.g. synthetic test certificates). */

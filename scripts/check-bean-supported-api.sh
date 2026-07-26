@@ -94,10 +94,9 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
+my $universal_manifest_delta_base =
+  "b3acb8fae738d23c82a07e0f0378cab2031fe963";
 my @allowed_universal_additions = (
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
-    "-", "split-coordinator", "-", "-", "-"),
   join("\t", qw(classify generated/shared-contract literal),
     "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md",
     "-", "split-coordinator", "-", "-", "-"),
@@ -105,6 +104,24 @@ my @allowed_universal_additions = (
     "lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md",
     "-", "split-coordinator", "PKG-06C",
     "subject-owner-and-single-authoritative-source-recorded", "before-PKG-20K"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/decisions/0041-local-three-repository-cut-contracts.md",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/handoff/2026-07-26-three-owner-full-local-split.md",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-26-authoritative-project-inventory.md",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "scripts/generate-project-inventory.sh",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "scripts/test/project-inventory-test.sh",
+    "-", "split-coordinator", "-", "-", "-"),
+  join("\t", qw(classify generated/shared-contract literal),
+    "lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md",
+    "-", "split-coordinator", "-", "-", "-"),
 );
 
 sub census_relevant_path {
@@ -123,13 +140,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact three approved rows")
+  fail("$universal_manifest delta is not the exact eight approved rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact three approved rows")
+  fail("$universal_manifest delta is not the exact eight approved rows")
     unless $current_bytes eq $expected;
 }
 
@@ -442,6 +459,15 @@ if ($fixture_base ne "") {
     "scripts/check-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
+    "lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/AssetId.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Cert.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Certificates.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Credential.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Nonce.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PoolDistribution.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java",
+    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/WitnessSet.java",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -451,7 +477,7 @@ if ($fixture_base ne "") {
       if census_relevant_path($path);
   }
   validate_universal_manifest_delta(
-    git_bytes("show", "$base:$universal_manifest"),
+    git_bytes("show", "$universal_manifest_delta_base:$universal_manifest"),
     slurp("$root/$universal_manifest"));
 
   my @closure = grep { $_->{id} eq "CLOSURE-CURRENT" } @rows;

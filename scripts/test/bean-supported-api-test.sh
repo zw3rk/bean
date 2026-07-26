@@ -126,6 +126,22 @@ PKG07BR2_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/repor
 PKG07R3_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR3_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md\t-\tsplit-coordinator\t-\t-\t-'
 CHECKPOINT_MANIFEST_ROW=$'classify\tconditional\tliteral\tlode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md\t-\tsplit-coordinator\tPKG-06C\tsubject-owner-and-single-authoritative-source-recorded\tbefore-PKG-20K'
+ADR0041_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/decisions/0041-local-three-repository-cut-contracts.md\t-\tsplit-coordinator\t-\t-\t-'
+SPLIT_HANDOFF_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/handoff/2026-07-26-three-owner-full-local-split.md\t-\tsplit-coordinator\t-\t-\t-'
+INVENTORY_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-authoritative-project-inventory.md\t-\tsplit-coordinator\t-\t-\t-'
+INVENTORY_GENERATOR_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/generate-project-inventory.sh\t-\tsplit-coordinator\t-\t-\t-'
+INVENTORY_TEST_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/test/project-inventory-test.sh\t-\tsplit-coordinator\t-\t-\t-'
+D02B_V1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md\t-\tsplit-coordinator\t-\t-\t-'
+APPROVED_MANIFEST_ADDITIONS=(
+  "$PKG07BR3_MANIFEST_ROW"
+  "$CHECKPOINT_MANIFEST_ROW"
+  "$ADR0041_MANIFEST_ROW"
+  "$SPLIT_HANDOFF_MANIFEST_ROW"
+  "$INVENTORY_MANIFEST_ROW"
+  "$INVENTORY_GENERATOR_MANIFEST_ROW"
+  "$INVENTORY_TEST_MANIFEST_ROW"
+  "$D02B_V1_MANIFEST_ROW"
+)
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
@@ -134,6 +150,7 @@ CHECKPOINT_MANIFEST_ROW=$'classify\tconditional\tliteral\tlode/reports/2026-07-2
     printf '%s\n' "$PKG07BR1_MANIFEST_ROW"
     printf '%s\n' "$PKG07R2_MANIFEST_ROW"
     printf '%s\n' "$PKG07BR2_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R3_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -168,11 +185,10 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact three approved rows"
+    "delta is not the exact eight approved rows"
 }
 
-write_manifest_from_base "$TMP/universal-current.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
+write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
 BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
@@ -184,25 +200,21 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
 expect_manifest_failure "missing all approved universal-manifest additions" \
   "$TMP/universal-base.paths"
 
-write_manifest_from_base "$TMP/universal-missing-census.paths" \
-  "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "missing R3 census universal-manifest addition" \
-  "$TMP/universal-missing-census.paths"
-
-write_manifest_from_base "$TMP/universal-missing-fanout.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "missing R3 fanout universal-manifest addition" \
-  "$TMP/universal-missing-fanout.paths"
-
-write_manifest_from_base "$TMP/universal-missing-checkpoint.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW"
-expect_manifest_failure "missing checkpoint universal-manifest addition" \
-  "$TMP/universal-missing-checkpoint.paths"
+manifest_case=0
+for omitted in "${APPROVED_MANIFEST_ADDITIONS[@]}"; do
+  ((manifest_case += 1))
+  remaining=()
+  for row in "${APPROVED_MANIFEST_ADDITIONS[@]}"; do
+    [[ "$row" == "$omitted" ]] || remaining+=("$row")
+  done
+  write_manifest_from_base "$TMP/universal-missing-$manifest_case.paths" "${remaining[@]}"
+  expect_manifest_failure "missing approved universal-manifest addition $manifest_case" \
+    "$TMP/universal-missing-$manifest_case.paths"
+done
 
 UNEXPECTED_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tunexpected.txt\t-\tsplit-coordinator\t-\t-\t-'
 write_manifest_from_base "$TMP/universal-unexpected.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW" \
-  "$UNEXPECTED_MANIFEST_ROW"
+  "${APPROVED_MANIFEST_ADDITIONS[@]}" "$UNEXPECTED_MANIFEST_ROW"
 expect_manifest_failure "unexpected universal-manifest delta" \
   "$TMP/universal-unexpected.paths"
 
@@ -227,29 +239,56 @@ perl -0pi -e \
 expect_manifest_failure "mutated checkpoint universal-manifest addition" \
   "$TMP/universal-mutated-checkpoint.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-census.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
-  "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "duplicate census universal-manifest addition" \
-  "$TMP/universal-duplicate-census.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-adr0041.paths"
+perl -0pi -e \
+  's/0041-local-three-repository-cut-contracts[.]md/0041-local-three-repository-cut-contracts-WRONG.md/' \
+  "$TMP/universal-mutated-adr0041.paths"
+expect_manifest_failure "mutated ADR-0041 universal-manifest addition" \
+  "$TMP/universal-mutated-adr0041.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-fanout.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
-  "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "duplicate fanout universal-manifest addition" \
-  "$TMP/universal-duplicate-fanout.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-handoff.paths"
+perl -0pi -e \
+  's/2026-07-26-three-owner-full-local-split[.]md/2026-07-26-three-owner-full-local-split-WRONG.md/' \
+  "$TMP/universal-mutated-handoff.paths"
+expect_manifest_failure "mutated split handoff universal-manifest addition" \
+  "$TMP/universal-mutated-handoff.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-both.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07R3_MANIFEST_ROW" \
-  "$PKG07BR3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "duplicate both R3 universal-manifest additions" \
-  "$TMP/universal-duplicate-both.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-inventory.paths"
+perl -0pi -e \
+  's/2026-07-26-authoritative-project-inventory[.]md/2026-07-26-authoritative-project-inventory-WRONG.md/' \
+  "$TMP/universal-mutated-inventory.paths"
+expect_manifest_failure "mutated inventory universal-manifest addition" \
+  "$TMP/universal-mutated-inventory.paths"
 
-write_manifest_from_base "$TMP/universal-duplicate-checkpoint.paths" \
-  "$PKG07R3_MANIFEST_ROW" "$PKG07BR3_MANIFEST_ROW" \
-  "$CHECKPOINT_MANIFEST_ROW" "$CHECKPOINT_MANIFEST_ROW"
-expect_manifest_failure "duplicate checkpoint universal-manifest addition" \
-  "$TMP/universal-duplicate-checkpoint.paths"
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-inventory-generator.paths"
+perl -0pi -e \
+  's/generate-project-inventory[.]sh/generate-project-inventory-WRONG.sh/' \
+  "$TMP/universal-mutated-inventory-generator.paths"
+expect_manifest_failure "mutated inventory generator universal-manifest addition" \
+  "$TMP/universal-mutated-inventory-generator.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-inventory-test.paths"
+perl -0pi -e \
+  's/project-inventory-test[.]sh/project-inventory-test-WRONG.sh/' \
+  "$TMP/universal-mutated-inventory-test.paths"
+expect_manifest_failure "mutated inventory test universal-manifest addition" \
+  "$TMP/universal-mutated-inventory-test.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-mutated-d02b-v1.paths"
+perl -0pi -e \
+  's/d02b-immutable-ledger-value-v1-a6a16b388[.]md/d02b-immutable-ledger-value-v1-WRONG.md/' \
+  "$TMP/universal-mutated-d02b-v1.paths"
+expect_manifest_failure "mutated D02B V1 universal-manifest addition" \
+  "$TMP/universal-mutated-d02b-v1.paths"
+
+manifest_case=0
+for duplicate in "${APPROVED_MANIFEST_ADDITIONS[@]}"; do
+  ((manifest_case += 1))
+  write_manifest_from_base "$TMP/universal-duplicate-$manifest_case.paths" \
+    "${APPROVED_MANIFEST_ADDITIONS[@]}" "$duplicate"
+  expect_manifest_failure "duplicate approved universal-manifest addition $manifest_case" \
+    "$TMP/universal-duplicate-$manifest_case.paths"
+done
 
 cp "$TMP/universal-current.paths" "$TMP/universal-mutated-r2-census.paths"
 perl -0pi -e \

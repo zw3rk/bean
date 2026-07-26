@@ -114,8 +114,28 @@ public sealed interface Cert {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
       rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
-      owners = owners == null ? List.of() : List.copyOf(owners);
+      owners = owners == null ? List.of() : owners.stream().map(owner -> owner.clone()).toList();
       relays = relays == null ? List.of() : List.copyOf(relays);
+    }
+
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+
+    @Override
+    public byte[] vrfKeyHash() {
+      return vrfKeyHash.clone();
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
+    }
+
+    @Override
+    public List<byte[]> owners() {
+      return owners.stream().map(owner -> owner.clone()).toList();
     }
 
     /** Back-compat: just the script-visible keys (on-chain params default to empty). */
@@ -153,6 +173,11 @@ public sealed interface Cert {
     public PoolRetire {
       poolId = poolId.clone();
     }
+
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
   }
 
   /** {@code TxCertAuthHotCommittee coldCred hotCred} — Plutus tag 9 (on-chain tag 14). */
@@ -173,6 +198,11 @@ public sealed interface Cert {
       public Stake {
         poolId = poolId.clone();
       }
+
+      @Override
+      public byte[] poolId() {
+        return poolId.clone();
+      }
     }
 
     /** Delegate voting power to a {@link DRep}. */
@@ -182,6 +212,11 @@ public sealed interface Cert {
     record StakeVote(byte[] poolId, DRep drep) implements Delegatee {
       public StakeVote {
         poolId = poolId.clone();
+      }
+
+      @Override
+      public byte[] poolId() {
+        return poolId.clone();
       }
     }
   }

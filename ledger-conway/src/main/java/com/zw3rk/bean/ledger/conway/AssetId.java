@@ -20,15 +20,25 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * Identifies a native asset: a {@code policyId} (a 28-byte minting-policy script
- * hash) and an {@code assetName} (0–32 raw bytes). Two assets are the same iff
- * both match, so this is the key for per-asset value conservation.
+ * Identifies a native asset: a {@code policyId} (a 28-byte minting-policy script hash) and an
+ * {@code assetName} (0–32 raw bytes). Two assets are the same iff both match, so this is the key
+ * for per-asset value conservation.
  */
 public record AssetId(byte[] policyId, byte[] assetName) {
 
   public AssetId {
     policyId = policyId.clone();
     assetName = assetName.clone();
+  }
+
+  @Override
+  public byte[] policyId() {
+    return policyId.clone();
+  }
+
+  @Override
+  public byte[] assetName() {
+    return assetName.clone();
   }
 
   @Override

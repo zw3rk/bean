@@ -53,6 +53,11 @@ public record Nonce(byte[] value) {
 
   private static final byte NONCE_PREFIX = 0x4E; // 'N'
 
+  @Override
+  public byte[] value() {
+    return value.clone();
+  }
+
   public boolean isNeutral() {
     return value.length == 0;
   }

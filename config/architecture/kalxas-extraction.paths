@@ -2125,6 +2125,7 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r2-supp
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-authoritative-project-inventory.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-

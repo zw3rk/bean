@@ -20,10 +20,9 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * A Cardano credential: a 28-byte Blake2b-224 hash that is either a key hash
- * (the hash of an Ed25519 verification key) or a script hash. Used as the
- * payment credential of an address and as the subject of certificates and
- * required signers.
+ * A Cardano credential: a 28-byte Blake2b-224 hash that is either a key hash (the hash of an
+ * Ed25519 verification key) or a script hash. Used as the payment credential of an address and as
+ * the subject of certificates and required signers.
  */
 public record Credential(boolean isScript, byte[] hash) {
 
@@ -40,6 +39,11 @@ public record Credential(boolean isScript, byte[] hash) {
 
   public static Credential scriptHash(byte[] hash) {
     return new Credential(true, hash);
+  }
+
+  @Override
+  public byte[] hash() {
+    return hash.clone();
   }
 
   @Override
