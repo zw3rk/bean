@@ -129,6 +129,72 @@ expect_failure "missing downstream readiness blocker" \
   "$CHECKER" "$fixture"
 restore_fixture
 
+printf '\nNOTICE readiness: READY.\n' \
+  >>"$fixture/config/architecture/zw3rk-root-template/README.md"
+expect_failure "README cannot promote NOTICE assembly" \
+  "zw3rk README.md contradicts exact legal blocker BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's/BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK/STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED/' \
+  "$fixture/config/architecture/bitgongjakso-root-template/AGENTS.md"
+expect_failure "policy root cannot contradict owner readiness" \
+  "bitgongjakso AGENTS.md lacks exact readiness marker BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's/BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY/READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY/' \
+  "$fixture/config/architecture/kalxas-root-template/CLAUDE.md"
+expect_failure "policy root cannot contradict legal blocker" \
+  "kalxas CLAUDE.md lacks exact legal blocker BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -pi -e \
+  'if (/^  workflow_dispatch:/) { $_ .= "  pull_request_target:\n" }' \
+  "$workflow"
+expect_failure "pull request target trigger" \
+  "zw3rk workflow trigger block must contain only workflow_dispatch" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -pi -e \
+  'if (/^  contents: read$/) { $_ .= "  actions: write\n" }' \
+  "$workflow"
+expect_failure "actions write permission" \
+  "zw3rk workflow permissions block must be exactly contents: read" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -0pi -e \
+  's/\n# NOT_D01B/\n  attacker:\n    uses: attacker\/repo\/.github\/workflows\/pwn.yml\@main\n    secrets: inherit\n\n# NOT_D01B/' \
+  "$workflow"
+expect_failure "attacker reusable workflow with inherited secrets" \
+  "zw3rk workflow may not declare or inherit secrets" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -pi -e 's#actions/checkout\@[0-9a-f]{40}#actions/checkout\@main#' "$workflow"
+expect_failure "unpinned action" \
+  "zw3rk workflow uses is not pinned and allowlisted" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -pi -e \
+  'if (/run: make policy-check/) { $_ .= "        run: echo attacker\n" }' \
+  "$workflow"
+expect_failure "extra workflow command" \
+  "zw3rk workflow must contain exactly two approved commands" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
 rm "$fixture/config/license-header.txt"
 expect_failure "missing shared legal input" \
   "required shared legal input is absent: config/license-header.txt" \
