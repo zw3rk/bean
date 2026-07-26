@@ -97,9 +97,11 @@ and its affected module gates. This report grants none of those leases.
 - R8 reports and evidence remain immutable historical artifacts.
 - N2N follow and peer discovery are proposed only through named `node-diffusion` symbols.
 - Signature-only implementation dependencies are separately classified as current closure.
-- The checkpoint decoder fails closed on malformed, unauthenticated, or semantically invalid state.
-- Leios key generation is bounded, uses IETF Ed25519 key generation, and does not expose raw secret
-  key material through the consumer seam.
+- The checkpoint decoder verifies its BLAKE2b-256 checksum and fails closed on malformed, corrupt,
+  or semantically invalid state.
+- Leios key generation is bounded and uses native blst BLS12-381 IETF BLS KeyGen. Its persisted
+  bundle is versioned and validated; the secret file uses atomic `CREATE_NEW` with POSIX `0600`
+  permissions or fails closed without writing secret bytes.
 - `node-app` remains prohibited as a downstream provider and has no publication coordinate.
 - Complete table and observation refreshes reproduced byte-identically before these counts or
   hashes were recorded.

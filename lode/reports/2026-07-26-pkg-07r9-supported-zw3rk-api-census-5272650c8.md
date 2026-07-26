@@ -68,9 +68,10 @@ edge. The legacy monolithic `MultiPeerFollower` agency surface is absent.
 The consensus packages replace owner consumption of `BlockForge`, node-local nonce checkpoints,
 node-local Leios key material, and a replay-only parameter record with narrow retained seams:
 `LeadershipScheduleProbe`, `PraosNonceCheckpoint`, `LeiosVotingKey`, and `PParamsScalars`.
-Checkpoint integrity is authenticated with BLAKE2b-256 and startup rejects corrupt or invalid
-checkpoint state. Leios key generation uses the IETF Ed25519 key generator and keeps raw secret
-material behind the bound envelope.
+Checkpoint integrity is checksummed with BLAKE2b-256 and startup rejects corrupt or invalid
+checkpoint state. Leios key generation uses native blst BLS12-381 IETF BLS KeyGen. Its persisted
+bundle is versioned and validated; the secret file uses atomic `CREATE_NEW` with POSIX `0600`
+permissions or fails closed without writing secret bytes.
 
 Exactly 14 prohibited production keys and one adapter-needed key disappear; the 19 replacement
 keys are proposed-supported. Kalxas production consumption is unchanged. The graph remains 36

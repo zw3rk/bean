@@ -234,8 +234,10 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - The successor consensus/N2N structural base is
   `5272650c8433a536c292f121025d187036027769`. It publishes narrow retained
   `LeadershipScheduleProbe`, `PraosNonceCheckpoint`, `LeiosVotingKey`, `PParamsScalars`,
-  N2N-follow, and peer-discovery seams; rejects corrupt or invalid checkpoint state; uses IETF
-  Ed25519 key generation; and removes the legacy monolithic follower agency surface.
+  N2N-follow, and peer-discovery seams; rejects corrupt or invalid checksummed checkpoint state;
+  uses native blst BLS12-381 IETF BLS KeyGen; persists versioned, validated key bundles with atomic
+  `CREATE_NEW`/POSIX `0600` secret-file creation or fail-closed behavior; and removes the legacy
+  monolithic follower agency surface.
 - The exact structural-base cold Bitgongjakso consumer passed at version
   `0.1.0-cut.5272650c8433`, with immutable artifact-ledger SHA-256
   `25d2968b44d1c09e6b9a5709cd2f889e5d320234a8459ad7e10c803917a08227`.
@@ -370,6 +372,9 @@ accepting any returned branch.
 | 2026-07-26 | `:bean-commons:check :node-ops-forge:check :node-app:check --max-workers=1` | PASS: 53 tasks in 1m34s; moved behavior and retained node compile/tests green |
 | 2026-07-26 | standalone Bitgongjakso clean-cache consumer at `5e2169f07` | PASS: exact owner-local `bean-commons`, 14 pinned staged zw3rk coordinates, compile/test/installDist/application/native smoke; ledger `db6e85f0…` |
 | 2026-07-26 | two complete exact-base R7 API refreshes plus byte comparison | PASS: 1,693-row table `82fba148…`; 2,477-row observations `eddb9c2d…`; five removed, five added, and 1,558 retained production keys |
+| 2026-07-26 | exact-base R9 cold Bitgongjakso consumer; two complete API refreshes plus byte comparison | PASS at `5272650c8`: version `0.1.0-cut.5272650c8433`; artifact ledger `25d2968b…`; 1,716-row table `2fad69e1…`; 2,511-row observations `e5b76fc2…` |
+| 2026-07-26 | R9 API fixtures/live/default and expected-strict gates; graph/inventory; manifest and lode fixtures/live/docs/index | PASS: `1,580/441/532`, 946 remediation rows; strict mode EXPECTED RED at 946; graph `36/96/17/0`, 12 applications; 8,489 manifest paths with 23 conditionals; 1,850 exact lode paths and 70 indexes |
+| 2026-07-26 | `:crypto-ffi-sodium:check :consensus:check :node-diffusion:check :node-app:check`, one worker; focused lock-free serve retry; full `:node-app:check` retry | crypto, consensus, and node-diffusion PASS; first 2,017-test node-app run hit one timing assertion in `MempoolTxProviderLockFreeServeTest`; focused retry PASS in 13s and full node-app retry PASS in 1m28s |
 
 ## Next safe move
 
