@@ -57,6 +57,7 @@ remove_tree() {
   || fail "--source-sha must be one exact lowercase 40-hex commit"
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
   || fail "--repository must name an existing directory"
+REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
 [[ -n "$OUTPUT" ]] || fail "--output is required"
 
 case "$OUTPUT" in
@@ -82,21 +83,59 @@ case "$OUTPUT" in
   "$ROOT"|"$ROOT"/*) fail "output target must be outside the source repository" ;;
 esac
 
-"$VERIFIER" --source-sha "$SOURCE_SHA" "$REPOSITORY" >/dev/null
-ARCHIVE=$(sed -n 's/^archive=//p' "$REPOSITORY/provenance.properties")
-STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
+SNAPSHOT=$(mktemp -d "$parent/.${name}.repository.XXXXXX")
+chmod 0700 "$SNAPSHOT"
+STAGING=
 installed=0
 cleanup() {
-  if [[ "$installed" -eq 0 && -d "$STAGING" ]]; then
+  remove_tree "$SNAPSHOT"
+  if [[ "$installed" -eq 0 && -n "$STAGING" && -d "$STAGING" ]]; then
     remove_tree "$STAGING"
   fi
 }
 trap cleanup EXIT
-tar -xzf "$REPOSITORY/$ARCHIVE" -C "$STAGING"
+
+copy_snapshot_file() {
+  local relative=$1
+  [[ -f "$REPOSITORY/$relative" && ! -L "$REPOSITORY/$relative" ]] \
+    || fail "distribution repository entry is not a regular file: $relative"
+  install -m 0400 "$REPOSITORY/$relative" "$SNAPSHOT/$relative"
+}
+
+copy_snapshot_file provenance.properties
+OS=$(sed -n 's/^os=//p' "$SNAPSHOT/provenance.properties")
+ARCH=$(sed -n 's/^arch=//p' "$SNAPSHOT/provenance.properties")
+ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
+[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "invalid provenance OS"
+[[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] \
+  || fail "invalid provenance architecture"
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.tar.gz"
+[[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
+
+expected_files=$(
+  printf '%s\n' "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json sha256sums.tsv \
+    | sort
+)
+actual_files=$(find "$REPOSITORY" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)
+[[ "$actual_files" == "$expected_files" ]] \
+  || fail "distribution repository contains missing or unallowlisted files"
+if find "$REPOSITORY" -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
+  fail "distribution repository contains an unallowlisted non-file entry"
+fi
+for relative in "$ARCHIVE" contents.sha256.tsv sbom.cdx.json sha256sums.tsv; do
+  copy_snapshot_file "$relative"
+done
+
+"$VERIFIER" --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
+ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
+STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
+tar -xzf "$SNAPSHOT/$ARCHIVE" -C "$STAGING"
 BUNDLE="$STAGING/${ARCHIVE%.tar.gz}"
 [[ -d "$BUNDLE" ]] || fail "verified archive lacks its immutable top-level directory"
 mv "$BUNDLE" "$OUTPUT"
 installed=1
 remove_tree "$STAGING"
+remove_tree "$SNAPSHOT"
 
 printf 'PASS: atomically extracted verified node distribution: %s\n' "$OUTPUT"
