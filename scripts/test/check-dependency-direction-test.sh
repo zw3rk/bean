@@ -234,6 +234,13 @@ expect_failure "hyphenated custom-configuration private testkit edge" \
   "$private_testkit_hyphen_custom" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
 
+private_testkit_unknown_scope=$(fresh_fixture private-testkit-unknown-scope)
+add_private_testkit_project "$private_testkit_unknown_scope"
+printf '\ndependencies { "custom-classpath"(project(":testkit")) }\n' \
+  >>"$private_testkit_unknown_scope/app/build.gradle.kts"
+expect_failure "unknown custom configuration scope" "$private_testkit_unknown_scope" \
+  "unsupported project dependency configuration: app -> testkit (custom-classpath)"
+
 private_testkit_variable=$(fresh_fixture private-testkit-variable)
 add_private_testkit_project "$private_testkit_variable"
 cat >>"$private_testkit_variable/app/build.gradle.kts" <<'EOF'
