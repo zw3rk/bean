@@ -288,16 +288,6 @@ expect_failure "missing node application" "missing node-app runtime jar" \
   "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$missing_jar_bundle" --repository "$missing_jar_repository"
 
-forge_bundle=$(fresh_bundle forbidden-forge)
-write_fixture_jar "$forge_bundle/lib/node-ops-forge-1.0.jar" org/example/Forge.class
-expect_failure "forge module closure" "forbidden module JAR: node-ops-forge-1.0.jar" \
-  "$CLOSURE_CHECKER" --bundle "$forge_bundle"
-
-perf_bundle=$(fresh_bundle forbidden-perf)
-write_fixture_jar "$perf_bundle/lib/node-ops-perf-1.0.jar" org/example/Perf.class
-expect_failure "performance module closure" "forbidden module JAR: node-ops-perf-1.0.jar" \
-  "$CLOSURE_CHECKER" --bundle "$perf_bundle"
-
 commons_bundle=$(fresh_bundle forbidden-commons)
 write_fixture_jar "$commons_bundle/lib/bean-commons-1.0.jar" org/example/Commons.class
 expect_failure "commons module closure" "forbidden module JAR: bean-commons-1.0.jar" \

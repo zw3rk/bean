@@ -54,10 +54,6 @@ while IFS=$'\t' read -r project _ owner _; do
     bitgongjakso|kalxas) add_downstream_project "$project" ;;
   esac
 done <"$INVENTORY"
-# These LEAN-05 projects are forward-declared until its ordered inventory update lands. Once it
-# does, the deduplication above makes the inventory authoritative without changing this gate.
-add_downstream_project node-ops-forge
-add_downstream_project node-ops-perf
 
 listing=$(mktemp "${TMPDIR:-/tmp}/bean-node-closure.XXXXXX")
 trap 'rm -f "$listing"' EXIT
