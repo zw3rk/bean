@@ -139,7 +139,7 @@ The current Kalxas/cardano-bean evidence used here:
   [Cip68.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip68.java),
   and [Cip26Registry.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/cnt/Cip26Registry.java).
 - DEX registry and trade tracking:
-  [Dex.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/Dex.java),
+  [Dex.java](../../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/Dex.java),
   [DexRegistry.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexRegistry.java),
   [DexTradeTracker.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexTradeTracker.java),
   and [DexCntEnricher.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java).
@@ -149,8 +149,8 @@ The current Kalxas/cardano-bean evidence used here:
 - NFT floor prototype:
   [NftMarketplace.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/defi/NftMarketplace.java).
 - Pending DEX order and mempool plumbing:
-  [PendingOrderDetector.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/PendingOrderDetector.java),
-  [PendingOrders.java](../../../bean-index/src/main/java/com/zw3rk/bean/index/dex/PendingOrders.java),
+  [PendingOrderDetector.java](../../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/PendingOrderDetector.java),
+  [PendingOrders.java](../../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/PendingOrders.java),
   [PendingDexOrderPushSink.java](../../../sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/PendingDexOrderPushSink.java),
   [LocalTxMonitorClient.java](../../../network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorClient.java),
   and [CapturingTxConsumer.java](../../../sentry-protocol/src/main/java/com/zw3rk/bean/sentry/protocol/CapturingTxConsumer.java).
