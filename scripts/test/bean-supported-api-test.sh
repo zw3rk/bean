@@ -171,6 +171,8 @@ PKG07BR4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/repor
 R4_REFRESH_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/refresh-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R6_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR6_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
 CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -198,7 +200,7 @@ PRIOR_MANIFEST_ADDITIONS=(
   "$PKG07R4_MANIFEST_ROW"
   "$R4_REFRESH_MANIFEST_ROW"
 )
-APPROVED_MANIFEST_ADDITIONS=(
+R5_CUT04_MANIFEST_ADDITIONS=(
   "$PKG07BR5_MANIFEST_ROW"
   "$PKG07R5_MANIFEST_ROW"
   "$CUT_MATERIALIZER_MANIFEST_ROW"
@@ -232,6 +234,10 @@ APPROVED_MANIFEST_ADDITIONS=(
   $'classify\tzw3rk-retained\ttree\tarchitecture-tests\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\ttree\tbean-platform\t-\tzw3rk\t-\t-\t-'
 )
+APPROVED_MANIFEST_ADDITIONS=(
+  "$PKG07BR6_MANIFEST_ROW"
+  "$PKG07R6_MANIFEST_ROW"
+)
 {
   printf '%s\n' "$MANIFEST_HEADER"
   {
@@ -242,6 +248,7 @@ APPROVED_MANIFEST_ADDITIONS=(
     printf '%s\n' "$PKG07BR2_MANIFEST_ROW"
     printf '%s\n' "$PKG07R3_MANIFEST_ROW"
     printf '%s\n' "${PRIOR_MANIFEST_ADDITIONS[@]}"
+    printf '%s\n' "${R5_CUT04_MANIFEST_ADDITIONS[@]}"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -276,7 +283,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact approved R5/CUT06/CUT04 rows"
+    "delta is not the exact approved R6 report rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -580,6 +587,26 @@ add_proposed_type "$TMP/node-app-blanket" API-0003 kalxas analytics \
 expect_failure "blanket node-app deny" "hard-denied type is proposed-supported" \
   "$TMP/node-app-blanket/api.tsv" "$TMP/node-app-blanket/observations.tsv"
 
+write_fixture "$TMP/observability-approved"
+add_proposed_type "$TMP/observability-approved" API-0003 bitgongjakso node-ops-forge \
+  node-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java \
+  node-observability-api \
+  com.zw3rk.bean.observability.tip.TipEventSinkProviderV1 \
+  node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java
+BEAN_SUPPORTED_API_TABLE="$TMP/observability-approved/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/observability-approved/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+
+cp -R "$TMP/observability-approved" "$TMP/observability-unapproved"
+perl -0pi -e \
+  's/TipEventSinkProviderV1/UnreviewedTipEventSinkProviderV2/g' \
+  "$TMP/observability-unapproved/api.tsv" \
+  "$TMP/observability-unapproved/observations.tsv"
+expect_failure "unapproved observability seam" \
+  "unapproved node-observability-api type is proposed-supported" \
+  "$TMP/observability-unapproved/api.tsv" \
+  "$TMP/observability-unapproved/observations.tsv"
+
 write_fixture "$TMP/n2n-mux-allowed"
 add_proposed_type "$TMP/n2n-mux-allowed" API-0003 bitgongjakso benchmark \
   benchmark/src/main/java/com/zw3rk/bean/benchmark/N2nHarness.java network-mux \
@@ -744,55 +771,61 @@ assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{/\*.*?\*/}{ }sg'
 assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
+assert_contains "exact R6 service row" "$(<"$CHECKER")" \
+  'SERVICE-TIP.EVENT.V1'
+assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
+  'base-source-scan+service-descriptor+provider-classpath-smoke'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R5_BASE=ee8ae316b44307e29931a23ec492e372970efc9a
-assert_contains "checker exact R5 pin" "$(<"$CHECKER")" "$R5_BASE"
-assert_contains "refresh R5 nested-closure IDs" "$(<"$REFRESH")" \
-  'CLOSURE-R5-NODE-%03d'
+R6_BASE=37f896dd3028466dca428a83cbb04fa2dab93c3b
+assert_contains "checker exact R6 pin" "$(<"$CHECKER")" "$R6_BASE"
+assert_contains "refresh R6 nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-R6-NODE-%03d'
 if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
 git -C "$ROOT" show \
-  "$R5_BASE:config/architecture/bean-supported-api.tsv" \
+  "$R6_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R5_BASE"
+    "$R6_BASE"
   printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R5_BASE"
+    "$R6_BASE"
   printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-    "$R5_BASE"
+    "$R6_BASE"
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.ProcessMemory\tnode-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java\tfixture-approved-node-seam\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'
+  printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.TipEventSinkProviderV1\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java\tfixture-approved-observability-seam\n'
+  printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.UnreviewedTipEventSinkProviderV2\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/UnreviewedTipEventSinkProviderV2.java\tfixture-unapproved-observability-seam\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R5_BASE" \
+"$REFRESH" --base "$R6_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R5_BASE" \
+"$REFRESH" --base "$R6_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
-if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R5-/ { found=1 } END { exit !found }' \
+if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R6-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh emitted a non-R5 type ID"
+  fail "refresh emitted a non-R6 type ID"
 fi
 if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R4-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
   fail "refresh retained an R4 generated-closure ID"
 fi
-if rg -q 'r4-committed-application-plugin-inventory|from-genesis-indexer' \
+if rg -q 'r[45]-committed-application-plugin-inventory|from-genesis-indexer' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained retired R4/from-genesis evidence"
+  fail "refresh retained retired pre-R6/from-genesis evidence"
 fi
-rg -q 'r5-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
-  || fail "refresh lacks R5 application-inventory evidence"
+rg -q 'r6-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
+  || fail "refresh lacks R6 application-inventory evidence"
 if rg -q 'retired-project' "$TMP/refresh-1.tsv"; then
   fail "refresh retained stale removed-project metadata"
 fi
@@ -803,6 +836,33 @@ unapproved_refresh_row=$(awk -F '\t' \
 [[ "$unapproved_refresh_row" == \
   $'adapter-needed\tnew-unreviewed-node-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
   || fail "refresh promoted an unapproved node-diffusion seam: $unapproved_refresh_row"
+approved_observability_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.observability.tip.TipEventSinkProviderV1" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$approved_observability_refresh_row" == \
+  $'proposed-supported\tneutral-observability-supported-seam\tproject::node-observability-api@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not promote the approved observability seam: $approved_observability_refresh_row"
+unapproved_observability_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.observability.tip.UnreviewedTipEventSinkProviderV2" {
+    print $10 "\t" $11 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$unapproved_observability_refresh_row" == \
+  $'adapter-needed\tnew-unreviewed-observability-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "refresh promoted an unapproved observability seam: $unapproved_observability_refresh_row"
+artifact_observability_refresh_row=$(awk -F '\t' \
+  '$2 == "artifact" && $7 == "node-observability-api" {
+    print $10 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$artifact_observability_refresh_row" == \
+  $'proposed-supported\tproject::node-observability-api@0.0.1-SNAPSHOT\t-\tBLOCKED-D06' ]] \
+  || fail "refresh did not emit supported observability artifact metadata: $artifact_observability_refresh_row"
+service_refresh_row=$(awk -F '\t' \
+  '$2 == "service" { print $1 "\t" $8 "\t" $14 "\t" $15 }' \
+  "$TMP/refresh-1.tsv")
+[[ "$service_refresh_row" == \
+  $'SERVICE-TIP.EVENT.V1\tcom.zw3rk.bean.observability.tip.TipEventSinkProviderV1\tMETA-INF/services+ServiceLoader\tbase-source-scan+service-descriptor+provider-classpath-smoke' ]] \
+  || fail "refresh did not replace the prior zero-service row exactly: $service_refresh_row"
 
 cp "$TMP/refresh-1.tsv" "$TMP/bad-hash.tsv"
 perl -0pi -e \
