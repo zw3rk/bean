@@ -198,7 +198,7 @@ final class Phase2DiagnosticsTest {
   @Test
   void immutableRcaFindsTargetAndProducerWithOneSharedTransactionBudget(@TempDir Path dir)
       throws Exception {
-    byte[] producerBody = transactionBody(fill(32, 1));
+    byte[] producerBody = transactionBodyWithOutputs(fill(32, 1), 2);
     byte[] producerId = transactionId(producerBody);
     byte[] targetBody = transactionBody(producerId);
     byte[] targetId = transactionId(targetBody);
@@ -213,7 +213,7 @@ final class Phase2DiagnosticsTest {
     assertTrue(report.found());
     assertTrue(report.complete());
     assertEquals(1, report.producerTransactionsFound());
-    assertEquals(1, report.producerOutputsResolved());
+    assertEquals(2, report.producerOutputsResolved());
     assertEquals(42, report.protocolMajor());
     assertTrue(report.analysis().contains("protocolMajor=42"));
     assertTrue(report.analysis().contains("-- resolved inputs (sorted TxIn order) --"));
@@ -775,6 +775,27 @@ final class Phase2DiagnosticsTest {
         .writeUInt(2)
         .writeUInt(170_000)
         .toByteArray();
+  }
+
+  private static byte[] transactionBodyWithOutputs(byte[] inputTxId, int outputCount) {
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputTxId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(outputCount);
+    for (int outputIndex = 0; outputIndex < outputCount; outputIndex++) {
+      body.writeMapHeader(2)
+          .writeUInt(0)
+          .writeBytes(fill(29, outputIndex))
+          .writeUInt(1)
+          .writeUInt(1);
+    }
+    return body.writeUInt(2).writeUInt(170_000).toByteArray();
   }
 
   private static byte[] transactionBodyWithCollateral(
