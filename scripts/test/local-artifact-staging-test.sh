@@ -46,8 +46,8 @@ write_pom() {
     printf '<artifactId>%s</artifactId><version>%s</version>' "$artifact" "$VERSION"
     if [[ "$platform" == 1 ]]; then
       printf '<dependencyManagement><dependencies>'
-      while IFS=$'\t' read -r _ dependency kind _; do
-        [[ "$kind" == "library" ]] || continue
+      while IFS=$'\t' read -r _ dependency dependency_kind _; do
+        [[ "$dependency_kind" == "library" ]] || continue
         printf '<dependency><groupId>com.zw3rk.bean</groupId>'
         printf '<artifactId>%s</artifactId><version>%s</version>' "$dependency" "$VERSION"
         printf '<scope>runtime</scope></dependency>'
@@ -69,8 +69,8 @@ write_module_metadata() {
     if [[ "$platform" == 1 ]]; then
       printf ',"variants":[{"name":"apiElements","dependencyConstraints":['
       local comma=
-      while IFS=$'\t' read -r _ dependency kind _; do
-        [[ "$kind" == "library" ]] || continue
+      while IFS=$'\t' read -r _ dependency dependency_kind _; do
+        [[ "$dependency_kind" == "library" ]] || continue
         printf '%s{"group":"com.zw3rk.bean","module":"%s","version":{"requires":"%s"}}' \
           "$comma" "$dependency" "$VERSION"
         comma=,

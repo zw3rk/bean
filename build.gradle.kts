@@ -27,3 +27,38 @@ subprojects {
         isReproducibleFileOrder = true
     }
 }
+
+val cut04FamilyProjects =
+    file("config/architecture/zw3rk-artifact-family.tsv")
+        .readLines()
+        .drop(1)
+        .filter(String::isNotBlank)
+        .map { line ->
+            val fields = line.split('\t')
+            require(fields.size == 5) { "malformed CUT-04 artifact-family row: $line" }
+            fields[0]
+        }
+val cleanCut04LocalArtifactStaging by tasks.registering(Delete::class) {
+    delete(layout.buildDirectory.dir("cut04/maven-staging"))
+}
+val cut04PublishLocalArtifacts by tasks.registering {
+    group = "publishing"
+    description = "Publish the checked provisional family to build/cut04/maven-staging only."
+}
+gradle.projectsEvaluated {
+    val publicationTasks =
+        cut04FamilyProjects.map { projectName ->
+            project(":$projectName")
+                .tasks
+                .named("publishBeanPublicationToCut04StagingRepository")
+        }
+    publicationTasks.forEach { publicationTask ->
+        publicationTask.configure {
+            mustRunAfter(cleanCut04LocalArtifactStaging)
+        }
+    }
+    cut04PublishLocalArtifacts.configure {
+        dependsOn(cleanCut04LocalArtifactStaging)
+        dependsOn(publicationTasks)
+    }
+}
