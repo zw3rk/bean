@@ -97,6 +97,11 @@ expect_failure "duplicate placement row" "records are not in deterministic byte 
   "$CHECKER" "$fixture"
 restore_fixture
 
+perl -pi -e 'if (/^LICENSE\t/) { s/LICENSE/LICE\x0BNSE/ }' "$catalog"
+expect_failure "literal control byte" "literal C0 or DEL byte is forbidden" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
 printf '%s\n' \
   $'not-tracked.txt\tsplit-coordinator-only\t-\t-\t-\tsplit-coordinator\t-\tREADY' \
   >>"$catalog"
@@ -111,6 +116,22 @@ perl -pi -e \
   "$catalog"
 expect_failure "legal file must reach every root" \
   "LICENSE must be copied byte-exactly to all three owner roots" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's#^config/architecture/bean-supported-api[.]tsv\towner-root-copy\tzw3rk\t#config/architecture/bean-supported-api.tsv\towner-root-copy\tkalxas\t#' \
+  "$catalog"
+expect_failure "owner authority must match destination root" \
+  "authority zw3rk is incompatible with destination roots kalxas" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's#^config/architecture/zw3rk-artifact-family[.]tsv\towner-root-copy\tzw3rk\tconfig/architecture/zw3rk-artifact-family[.]tsv\t#config/architecture/zw3rk-artifact-family.tsv\towner-root-copy\tzw3rk\tconfig/architecture/bean-supported-api.tsv\t#' \
+  "$catalog"
+expect_failure "owner destinations are injective" \
+  "duplicate owner-root destination zw3rk:config/architecture/bean-supported-api.tsv" \
   "$CHECKER" "$fixture"
 restore_fixture
 
