@@ -486,6 +486,33 @@ printf 'zw3rk\tcbor\tcom.zw3rk.bean.cbor.CborReader\tapi-signature\tnode-app\tco
 expect_failure "signature leak" "proposed-supported signature leaks" \
   "$TMP/signature/api.tsv" "$TMP/signature/observations.tsv"
 
+write_fixture "$TMP/api-edge-signature"
+add_proposed_type "$TMP/api-edge-signature" API-0003 bitgongjakso node-app \
+  node-app/src/main/java/b/ConsensusUse.java consensus \
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request \
+  consensus/src/main/java/com/zw3rk/bean/consensus/LeadershipScheduleProbe.java
+printf 'zw3rk\tconsensus\tcom.zw3rk.bean.consensus.LeadershipScheduleProbe.Request\tapi-signature\tledger-conway\tcom.zw3rk.bean.ledger.conway.Ratio\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Ratio.java\tjdeps-api-only-record-component\n' \
+  >>"$TMP/api-edge-signature/observations.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/api-edge-signature/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/api-edge-signature/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES=$'consensus\tledger-conway\tapi\nconsensus\tcrypto\timplementation' \
+  "$CHECKER" >/dev/null
+
+cp -R "$TMP/api-edge-signature" "$TMP/implementation-edge-signature"
+perl -0pi -e \
+  's#ledger-conway\tcom[.]zw3rk[.]bean[.]ledger[.]conway[.]Ratio\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Ratio[.]java#crypto\tcom.zw3rk.bean.crypto.Blake2b\tcrypto/src/main/java/com/zw3rk/bean/crypto/Blake2b.java#' \
+  "$TMP/implementation-edge-signature/observations.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/implementation-edge-signature/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/implementation-edge-signature/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES=$'consensus\tledger-conway\tapi\nconsensus\tcrypto\timplementation' \
+  "$CHECKER" 2>&1); then
+  fail "implementation-only signature leak unexpectedly passed"
+fi
+assert_contains "implementation-only signature leak" "$output" \
+  "signature leaks adapter/prohibited/unclassified type"
+
 write_fixture "$TMP/static"
 perl -0pi -e 's/explicit-import/static-import-declaring-type/' "$TMP/static/observations.tsv"
 BEAN_SUPPORTED_API_TABLE="$TMP/static/api.tsv" \
