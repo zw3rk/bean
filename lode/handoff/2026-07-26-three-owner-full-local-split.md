@@ -78,8 +78,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | Package | Scope | State | Acceptance |
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
-| CUT-00B | Accept local contract, artifact, and repository decisions | ACTIVE | ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | PENDING | stale inventory negative plus 29-project truth |
+| CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated 29-project/11-distribution truth; stale inventory negative green |
 | CUT-02 | Collapse documentation, root, shared-module, and exclusion conditionals | PENDING | explicit classification and zero ambiguous metadata |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
@@ -110,9 +110,13 @@ accepting any returned branch.
 | 2026-07-26 | `scripts/check-three-owner-extraction-manifests.sh` | provisional PASS; 1,975 conditionals |
 | 2026-07-26 | local sibling collision scan | target repository paths absent; existing website protected |
 | 2026-07-26 | read-only materialization audit | local targets collision-free; filter-repo 2.47.0 available through Nix; no LFS/submodule/symlink inputs |
+| 2026-07-26 | `scripts/test/project-inventory-test.sh` | CUT-01 PASS: deterministic positive plus stale handwritten, add, remove, reclassification, edge-kind, and missing-default-main negatives |
+| 2026-07-26 | `scripts/test/check-dependency-direction-test.sh`; `scripts/check-dependency-direction.sh` | PASS: 29 projects, 82 direct production edges, 9 test/integration edges, 7 live exceptions |
+| 2026-07-26 | `scripts/generate-project-inventory.sh --check` | PASS: generated report fresh with 11 application distributions and 4 conditional roots |
+| 2026-07-26 | ShellCheck, Bash syntax, license, trailer, native-access, Helidon, relay-proxy, NUL, and lode content/link gates | PASS |
 
 ## Next safe move
 
-Integrate CUT-00B, then execute CUT-01 and the independent CUT-02 classification audit while the
-build and API closure packages proceed. Do not create either final repository until CUT-05 passes
-in final mode at one committed SHA.
+Execute CUT-02 documentation and root classification while the relay and supported-value API
+closure packages proceed. Do not create either final repository until CUT-05 passes in final mode
+at one committed SHA.
