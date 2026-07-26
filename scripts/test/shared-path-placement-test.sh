@@ -63,7 +63,9 @@ git -C "$fixture" add \
   scripts/check-shared-path-placement.sh
 git -C "$fixture" config user.name "CUT-05A fixture"
 git -C "$fixture" config user.email "cut05a@example.invalid"
-git -C "$fixture" commit -qm "fixture: current shared placement"
+if ! git -C "$fixture" diff --cached --quiet; then
+  git -C "$fixture" commit -qm "fixture: current shared placement"
+fi
 cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
 
