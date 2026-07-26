@@ -147,3 +147,5 @@ title: "reports/ index"
 - [Repository boundary checkpoint after the consumer and R3 train](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 - [Authoritative project, module, and application inventory](2026-07-26-authoritative-project-inventory.md)
 - [D-02B immutable ledger value surface V1 at `a6a16b388`](2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md)
+- [PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`](2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md)
+- [PKG-07R4 proposed zw3rk API census at `1df6d5fb0`](2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md)

@@ -253,6 +253,8 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-07r3-supp
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-authoritative-project-inventory.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
@@ -274,6 +276,7 @@ classify	generated/shared-contract	literal	scripts/lode-frontmatter.sh	-	split-c
 classify	generated/shared-contract	literal	scripts/lode-index.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/prune-branches.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/prune-worktrees.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/refresh-bean-supported-api.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/repo-init.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/sync-master.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/bean-supported-api-test.sh	-	split-coordinator	-	-	-

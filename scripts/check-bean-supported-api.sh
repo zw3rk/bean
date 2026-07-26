@@ -4,21 +4,33 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: check-bean-supported-api.sh [--require-remediated] [--emit-observations] [REPOSITORY]
+usage: check-bean-supported-api.sh [--require-remediated] [--emit-observations]
+                                   [--observations-base COMMIT] [REPOSITORY]
 
 The default mode validates the exact proposal census and permits explicitly recorded remediation.
 --require-remediated rejects every adapter/prohibited/overapproximation row, but still grants no
 D-02B, publication, source-cut, remote, or deployment authority.
+--observations-base is a refresh-only input for --emit-observations. It extracts observations from
+the named committed tree without relaxing the default pinned-census validation path.
 EOF
 }
 
 REQUIRE_REMEDIATED=0
 EMIT_OBSERVATIONS=0
+OBSERVATIONS_BASE=
 ROOT_ARG=
 while (($#)); do
   case "$1" in
     --require-remediated) REQUIRE_REMEDIATED=1 ;;
     --emit-observations) EMIT_OBSERVATIONS=1 ;;
+    --observations-base)
+      shift
+      (($#)) || {
+        printf '✗ --observations-base requires a commit\n' >&2
+        exit 2
+      }
+      OBSERVATIONS_BASE=$1
+      ;;
     -h|--help) usage; exit 0 ;;
     -*) printf '✗ unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     *)
@@ -31,6 +43,11 @@ while (($#)); do
   esac
   shift
 done
+
+if [[ -n "$OBSERVATIONS_BASE" && "$EMIT_OBSERVATIONS" -ne 1 ]]; then
+  printf '✗ --observations-base requires --emit-observations\n' >&2
+  exit 2
+fi
 
 if [[ -z "$ROOT_ARG" ]]; then
   ROOT_ARG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -46,7 +63,7 @@ FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
-  "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" <<'PERL'
+  "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -56,7 +73,7 @@ $| = 1;
 
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
-    $fixture_universal_current) = @ARGV;
+    $fixture_universal_current, $observations_base) = @ARGV;
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -95,32 +112,16 @@ sub git_bytes {
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my $universal_manifest_delta_base =
-  "b3acb8fae738d23c82a07e0f0378cab2031fe963";
+  "1df6d5fb0fe0da7cabc1ea87496d75a2dece153a";
 my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify conditional literal),
-    "lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md",
-    "-", "split-coordinator", "PKG-06C",
-    "subject-owner-and-single-authoritative-source-recorded", "before-PKG-20K"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/decisions/0041-local-three-repository-cut-contracts.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md",
     "-", "split-coordinator", "-", "-", "-"),
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/handoff/2026-07-26-three-owner-full-local-split.md",
+    "lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md",
     "-", "split-coordinator", "-", "-", "-"),
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-authoritative-project-inventory.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "scripts/generate-project-inventory.sh",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "scripts/test/project-inventory-test.sh",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md",
+    "scripts/refresh-bean-supported-api.sh",
     "-", "split-coordinator", "-", "-", "-"),
 );
 
@@ -140,13 +141,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact eight approved rows")
+  fail("$universal_manifest delta is not the exact three approved R4 rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact eight approved rows")
+  fail("$universal_manifest delta is not the exact three approved R4 rows")
     unless $current_bytes eq $expected;
 }
 
@@ -172,6 +173,38 @@ sub hard_denied {
   return 1 if $symbol =~ /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.].*Producer/;
   return 0;
 }
+
+my %approved_node_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.node.DiffusionObserver
+  com.zw3rk.bean.node.DiffusionPath
+  com.zw3rk.bean.node.MetricsCsvPath
+  com.zw3rk.bean.node.NetworkTarget
+  com.zw3rk.bean.node.ProcessMemory
+  com.zw3rk.bean.node.relay.LoggingChainReader
+  com.zw3rk.bean.node.relay.N2nPeerHealth
+  com.zw3rk.bean.node.relay.N2nPeerHealth.Fork
+  com.zw3rk.bean.node.relay.N2nPeerHealth.HealthRow
+  com.zw3rk.bean.node.relay.N2nPeerHealth.Target
+  com.zw3rk.bean.node.relay.N2nResponders
+  com.zw3rk.bean.node.relay.RelayAuth
+  com.zw3rk.bean.node.relay.RelayAuth.Challenge
+  com.zw3rk.bean.node.relay.RelayAuth.Policy
+  com.zw3rk.bean.node.relay.RelayAuth.Response
+  com.zw3rk.bean.node.relay.RelayAuthCert
+  com.zw3rk.bean.node.relay.RelayAuthCert.Credential
+  com.zw3rk.bean.node.relay.RelayBackoff
+  com.zw3rk.bean.node.relay.RelayBlockPush
+  com.zw3rk.bean.node.relay.RelayBlockPush.Request
+  com.zw3rk.bean.node.relay.RelayBlockPush.Request.Done
+  com.zw3rk.bean.node.relay.RelayBlockPush.Request.Push
+  com.zw3rk.bean.node.relay.RelayHealthCheck
+  com.zw3rk.bean.node.relay.RelayHealthCheck.Address
+  com.zw3rk.bean.node.relay.RelayHealthCheck.Endpoint
+  com.zw3rk.bean.node.relay.RelayHealthCheck.Host
+  com.zw3rk.bean.node.relay.RelayHealthCheck.Result
+  com.zw3rk.bean.node.relay.RelayHealthCheck.Srv
+  com.zw3rk.bean.node.relay.RelayUpstreamProtocols
+);
 
 sub exact_class_for_symbol {
   my ($source, $symbol) = @_;
@@ -254,6 +287,11 @@ while (my $line = <$table_fh>) {
     if ($classification eq "proposed-supported") {
       fail("$table_path:$line_number: hard-denied type is proposed-supported: $provider_symbol")
         if hard_denied($provider_project, $provider_symbol);
+      fail("$table_path:$line_number: unapproved node-diffusion type is proposed-supported: "
+        . $provider_symbol)
+        if $observations_base eq ""
+          && $provider_project eq "node-diffusion"
+          && !$approved_node_symbol{$provider_symbol};
       fail("$table_path:$line_number: proposed-supported row carries remediation")
         unless $remediation eq "-";
       fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
@@ -266,6 +304,12 @@ while (my $line = <$table_fh>) {
     }
     fail("$table_path:$line_number: node-app cannot be an artifact")
       if $artifact =~ /(?:^|:)node-app(?:@|$)/;
+    fail("$table_path:$line_number: node-app type must be prohibited under LEAN-05")
+      if $observations_base eq ""
+        && $provider_project eq "node-app"
+        && !($classification eq "prohibited"
+          && $remediation eq "LEAN-05"
+          && $status eq "REMEDIATION-REQUIRED");
     if ($provider_symbol =~
         /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]handshake[.]NodeToClientHandshake(?:[.]|\z)/) {
       fail("$table_path:$line_number: raw N2C handshake must remain adapter-needed under PKG-13A")
@@ -289,11 +333,11 @@ while (my $line = <$table_fh>) {
           /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]demo[.]/) {
       fail("$table_path:$line_number: unfrozen Leios wire/client type must remain adapter-needed")
         unless $classification eq "adapter-needed"
-          && $remediation =~ /\A(?:PKG-07B|PKG-14|LEAN-01)\z/
+          && $remediation =~ /\A(?:PKG-07B|PKG-14|LEAN-05)\z/
           && $status eq "REMEDIATION-REQUIRED";
     }
   }
-  if ($kind eq "configuration") {
+  if ($observations_base eq "" && $kind eq "configuration") {
     fail("$table_path:$line_number: configuration closure must be explicit overapproximation")
       unless $classification eq "overapproximation"
         && $closure eq "declared-current;resolved-not-machine-verified"
@@ -307,7 +351,7 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: Bitgongjakso configuration must remediate through PKG-16D")
       if $consumer_owner eq "bitgongjakso"
         && $remediation !~
-          /\A(?:(?:PKG-07C2|LEAN-01,LEAN-05),)?PKG-16D\z/;
+          /\A(?:PKG-07C2,)?PKG-16D\z/;
   }
   if ($kind eq "artifact") {
     fail("$table_path:$line_number: node-app artifact must be prohibited and coordinate-free")
@@ -316,15 +360,15 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: artifact metadata must remain blocked by D-06")
       if $provider_project ne "node-app" && $status ne "BLOCKED-D06";
   }
-  if ($kind eq "distribution") {
+  if ($observations_base eq "" && $kind eq "distribution") {
     fail("$table_path:$line_number: Kalxas distribution must remediate through PKG-16C")
       if $row_id eq "DIST-KALXAS"
         && !($consumer_owner eq "kalxas"
-          && $remediation eq "PKG-10B,PKG-16C");
+          && $remediation =~ /\A(?:PKG-10B,)?PKG-16C\z/);
     fail("$table_path:$line_number: Bitgongjakso distribution must remediate through PKG-16D")
       if $row_id eq "DIST-BITGONG"
         && !($consumer_owner eq "bitgongjakso"
-          && $remediation eq "LEAN-01,LEAN-05,PKG-16D");
+          && $remediation =~ /\A(?:LEAN-05,)?PKG-16D\z/);
   }
   fail("$table_path:$line_number: global closure must name both PKG-16C and PKG-16D")
     if $row_id eq "CLOSURE-CURRENT"
@@ -348,6 +392,10 @@ while (my $line = <$table_fh>) {
     } elsif ($purpose eq "api-nested-signature") {
       fail("$table_path:$line_number: nested API closure must identify a nested class")
         unless $is_nested;
+      fail("$table_path:$line_number: unapproved node-diffusion nested API closure: "
+        . $provider_symbol)
+        if $provider_project eq "node-diffusion"
+          && !$approved_node_symbol{$provider_symbol};
       fail("$table_path:$line_number: supported nested API closure is malformed")
         unless $classification eq "proposed-supported"
           && $closure eq "api-only-jdeps-enforced"
@@ -415,7 +463,12 @@ for my $row (grep {
   $proposed_top_symbol{$top_class} = $top_symbol;
 }
 
-if ($fixture_base ne "") {
+if ($observations_base ne "") {
+  my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
+  $object =~ s/\n\z//;
+  fail("observation base is not a commit: $observations_base")
+    unless lc($object) eq lc($observations_base);
+} elsif ($fixture_base ne "") {
   fail("fixture base mismatch") unless $base eq $fixture_base;
   for my $path (split(/\n/, $fixture_changed_paths, -1)) {
     next if $path eq "" || $path eq $universal_manifest;
@@ -457,8 +510,11 @@ if ($fixture_base ne "") {
   my %census_package_path = map { $_ => 1 } (
     "config/architecture/bean-supported-api.tsv",
     "scripts/check-bean-supported-api.sh",
+    "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md",
+    "lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md",
     "lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md",
     "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/AssetId.java",
     "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Cert.java",
@@ -512,7 +568,7 @@ if ($fixture_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /29 projects; 82 direct main edges; 9 declared test\/integration edges/;
+      /32 projects; 91 direct main edges; 16 declared test\/integration edges/;
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -544,8 +600,15 @@ if ($fixture_base ne "") {
       if $field[2] eq "kalxas" || $field[2] eq "bitgongjakso";
   }
   close $layers;
-  $downstream_project{"node-app"} = "bitgongjakso";
-  $downstream_project{"benchmark"} = "bitgongjakso";
+  for my $row (grep { $_->{kind} eq "type" } @rows) {
+    my $owner = $row->{consumer_owner};
+    next unless $owner eq "kalxas" || $owner eq "bitgongjakso";
+    my $project = $row->{consumer_project};
+    fail("conflicting downstream owner for $project")
+      if defined($downstream_project{$project})
+        && $downstream_project{$project} ne $owner;
+    $downstream_project{$project} = $owner;
+  }
   my @configuration_name =
     qw(annotationProcessor compileClasspath runtimeClasspath test-family);
   my %configuration_row;
@@ -568,6 +631,27 @@ if ($fixture_base ne "") {
     scalar(keys %downstream_project) * scalar(@configuration_name);
   fail("stale or unknown configuration metadata")
     unless keys(%configuration_row) == $expected_configuration_count;
+
+  my %application;
+  for my $project (sort keys %downstream_project) {
+    my $build = git_bytes("show", "$base:$project/build.gradle.kts");
+    $application{$downstream_project{$project}}{$project} = 1
+      if $build =~ /(?:\A|\n)[ \t]*(?:application|id[ \t]*\([ \t]*["']application["'][ \t]*\))[ \t]*(?:\n|\z)/;
+  }
+  my %distribution_row =
+    map { $_->{consumer_owner} => $_ } grep { $_->{kind} eq "distribution" } @rows;
+  fail("distribution metadata must contain exactly Kalxas and Bitgongjakso")
+    unless keys(%distribution_row) == 2
+      && $distribution_row{kalxas}
+      && $distribution_row{bitgongjakso};
+  for my $owner (qw(kalxas bitgongjakso)) {
+    my $expected = join("+", sort keys %{$application{$owner} // {}});
+    fail("empty committed application inventory for $owner") if $expected eq "";
+    fail("distribution application inventory mismatch for $owner")
+      unless $distribution_row{$owner}->{consumer_project} eq $expected
+        && $distribution_row{$owner}->{evidence}
+          eq "r4-committed-application-plugin-inventory";
+  }
 }
 
 sub parse_observations {
@@ -710,7 +794,7 @@ sub generate_observations {
         && $crypto_native[0]->{provider_symbol}
           eq "libsodium+blst+ed25519batch+libsecp256k1"
         && $crypto_native[0]->{evidence} =~ /(?:\A|[+])flake-native-bundle(?:[+]|\z)/;
-    my $base_flake = git_bytes("show", "$base:flake.nix");
+    my $base_flake = git_bytes("show", "$base_sha:flake.nix");
     fail("base flake no longer evidences the libsecp256k1 runtime bundle")
       unless $base_flake =~ /libsecp256k1[.]so/
         && $base_flake =~ /cardano[.]bean[.]libsecp256k1[.]path/;
@@ -910,7 +994,8 @@ my @observations;
 if ($observation_path ne "") {
   @observations = parse_observations(slurp($observation_path), $observation_path);
 } else {
-  @observations = generate_observations($base);
+  @observations = generate_observations(
+    $observations_base ne "" ? $observations_base : $base);
 }
 
 if ($emit_observations) {

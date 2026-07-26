@@ -132,7 +132,10 @@ INVENTORY_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/repo
 INVENTORY_GENERATOR_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/generate-project-inventory.sh\t-\tsplit-coordinator\t-\t-\t-'
 INVENTORY_TEST_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/test/project-inventory-test.sh\t-\tsplit-coordinator\t-\t-\t-'
 D02B_V1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md\t-\tsplit-coordinator\t-\t-\t-'
-APPROVED_MANIFEST_ADDITIONS=(
+PKG07R4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md\t-\tsplit-coordinator\t-\t-\t-'
+R4_REFRESH_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/refresh-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-'
+PRIOR_MANIFEST_ADDITIONS=(
   "$PKG07BR3_MANIFEST_ROW"
   "$CHECKPOINT_MANIFEST_ROW"
   "$ADR0041_MANIFEST_ROW"
@@ -141,6 +144,11 @@ APPROVED_MANIFEST_ADDITIONS=(
   "$INVENTORY_GENERATOR_MANIFEST_ROW"
   "$INVENTORY_TEST_MANIFEST_ROW"
   "$D02B_V1_MANIFEST_ROW"
+)
+APPROVED_MANIFEST_ADDITIONS=(
+  "$PKG07BR4_MANIFEST_ROW"
+  "$PKG07R4_MANIFEST_ROW"
+  "$R4_REFRESH_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -151,6 +159,7 @@ APPROVED_MANIFEST_ADDITIONS=(
     printf '%s\n' "$PKG07R2_MANIFEST_ROW"
     printf '%s\n' "$PKG07BR2_MANIFEST_ROW"
     printf '%s\n' "$PKG07R3_MANIFEST_ROW"
+    printf '%s\n' "${PRIOR_MANIFEST_ADDITIONS[@]}"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -185,7 +194,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact eight approved rows"
+    "delta is not the exact three approved R4 rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -653,6 +662,42 @@ assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{/\*.*?\*/}{ }sg'
 assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
+
+REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
+R4_BASE=1df6d5fb0fe0da7cabc1ea87496d75a2dece153a
+git -C "$ROOT" show \
+  "$R4_BASE:config/architecture/bean-supported-api.tsv" \
+  >"$TMP/refresh-previous.tsv"
+printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
+printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
+printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
+  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'
+} >"$TMP/refresh-observations.tsv"
+"$REFRESH" --base "$R4_BASE" \
+  --previous "$TMP/refresh-previous.tsv" \
+  --observations-input "$TMP/refresh-observations.tsv" \
+  --output "$TMP/refresh-1.tsv" >/dev/null
+"$REFRESH" --base "$R4_BASE" \
+  --previous "$TMP/refresh-previous.tsv" \
+  --observations-input "$TMP/refresh-observations.tsv" \
+  --output "$TMP/refresh-2.tsv" >/dev/null
+cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
+  || fail "refresh output is not byte-identical"
+if rg -q 'retired-project' "$TMP/refresh-1.tsv"; then
+  fail "refresh retained stale removed-project metadata"
+fi
+unapproved_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved" {
+    print $10 "\t" $11 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$unapproved_refresh_row" == \
+  $'adapter-needed\tnew-unreviewed-node-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "refresh promoted an unapproved node-diffusion seam: $unapproved_refresh_row"
 
 cp "$ROOT/config/architecture/bean-supported-api.tsv" "$TMP/bad-hash.tsv"
 perl -0pi -e \
