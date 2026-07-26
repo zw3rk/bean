@@ -60,10 +60,12 @@ FIXTURE_BASE=${BEAN_SUPPORTED_API_FIXTURE_BASE:-}
 FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
+FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
 
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
-  "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" <<'PERL'
+  "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
+  "$FIXTURE_PROJECT_EDGES" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -73,7 +75,7 @@ $| = 1;
 
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
-    $fixture_universal_current, $observations_base) = @ARGV;
+    $fixture_universal_current, $observations_base, $fixture_project_edges) = @ARGV;
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -582,7 +584,7 @@ if ($observations_base eq "" && $fixture_base eq "") {
 }
 
 my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
-    %proposed_top_class, %proposed_top_symbol);
+    %proposed_top_class, %proposed_top_symbol, %proposed_symbol_project);
 for my $row (grep {
     $_->{kind} eq "type"
       || ($_->{kind} eq "closure"
@@ -606,9 +608,64 @@ for my $row (grep {
     if exists($proposed_exact_class{$row->{provider_symbol}})
       && $proposed_exact_class{$row->{provider_symbol}} ne $class_file;
   $proposed_exact_class{$row->{provider_symbol}} = $class_file;
+  $proposed_symbol_project{$row->{provider_symbol}} = $row->{provider_project};
   $proposed_nested{$row->{provider_symbol}} = 1 if $is_nested;
   $proposed_top_class{$top_class} = 1;
   $proposed_top_symbol{$top_class} = $top_symbol;
+}
+
+my %fixture_api_edge;
+if ($fixture_project_edges ne "") {
+  for my $line (split(/\n/, $fixture_project_edges)) {
+    my ($from, $to, $configuration) = split(/\t/, $line, -1);
+    fail("malformed fixture project edge: $line")
+      unless defined($configuration)
+        && $from =~ /\A[A-Za-z0-9_-]+\z/
+        && $to =~ /\A[A-Za-z0-9_-]+\z/
+        && ($configuration eq "api" || $configuration eq "implementation");
+    $fixture_api_edge{"$from\t$to"} = 1 if $configuration eq "api";
+  }
+}
+
+my %declared_api_edge;
+sub project_api_edge_declared {
+  my ($from, $to) = @_;
+  return $fixture_api_edge{"$from\t$to"} // 0 if $fixture_base ne "";
+  my $key = "$from\t$to";
+  return $declared_api_edge{$key} if exists $declared_api_edge{$key};
+  my $build = git_bytes("show", "$base:$from/build.gradle.kts");
+  $build =~ s{/\*.*?\*/}{ }sg;
+  $build =~ s{//[^\n]*}{ }g;
+  return $declared_api_edge{$key} =
+    $build =~ /\bapi\s*\(\s*project\s*\(\s*["']:\Q$to\E["']\s*\)\s*\)/ ? 1 : 0;
+}
+
+my %compiled_symbol_project;
+sub compiled_project_for_symbol {
+  my ($symbol) = @_;
+  return $compiled_symbol_project{$symbol}
+    if exists $compiled_symbol_project{$symbol};
+  my @part = split(/[.]/, $symbol);
+  for my $classes (sort glob("$root/*/build/classes/java/main")) {
+    next unless -d $classes;
+    for my $split (reverse 1 .. scalar(@part)) {
+      my $relative = join("/", @part[0 .. $split - 1]);
+      $relative .= "\$" . join("\$", @part[$split .. $#part])
+        if $split <= $#part;
+      next unless -f "$classes/$relative.class";
+      (my $project = $classes) =~ s{\A\Q$root/\E}{};
+      $project =~ s{/build/classes/java/main\z}{};
+      return $compiled_symbol_project{$symbol} = $project;
+    }
+  }
+  return $compiled_symbol_project{$symbol} = "";
+}
+
+sub signature_dependency_allowed_by_api_edge {
+  my ($exporting, $dependency_project) = @_;
+  my $exporting_project = $proposed_symbol_project{$exporting} // "";
+  return 0 if $exporting_project eq "" || $dependency_project eq "";
+  return project_api_edge_declared($exporting_project, $dependency_project);
 }
 
 if ($observations_base ne "") {
@@ -1141,6 +1198,8 @@ for my $observation (@observations) {
       fail("proposed-supported signature leaks hard-denied type: $exporting -> "
         . $dependency)
         if hard_denied($observation->{provider_project}, $dependency);
+      next if signature_dependency_allowed_by_api_edge(
+        $exporting, $observation->{provider_project});
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
         . "$exporting -> $dependency")
         unless exists $proposed_exact_class{$dependency};
@@ -1220,6 +1279,8 @@ if ($fixture_base eq "") {
       fail("proposed-supported signature leaks hard-denied type: "
         . "$exporter -> $dependency")
         if hard_denied("-", $dependency);
+      next if signature_dependency_allowed_by_api_edge(
+        $exporter, compiled_project_for_symbol($dependency));
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
         . "$exporter -> $dependency")
         unless $proposed_symbol{$dependency};
