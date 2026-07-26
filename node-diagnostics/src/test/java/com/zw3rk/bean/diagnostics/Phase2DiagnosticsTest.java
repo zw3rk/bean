@@ -699,6 +699,15 @@ final class Phase2DiagnosticsTest {
     exposed[0] ^= 1;
     assertArrayEquals(transaction(secondBody), report.captured().getFirst().bytes());
 
+    Phase2Diagnostics.CaptureReport scanOrdered =
+        Phase2Diagnostics.captureTransactionsInScanOrder(
+            request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+    assertEquals(
+        List.of(HexFormat.of().formatHex(firstId), secondHex),
+        scanOrdered.captured().stream()
+            .map(Phase2Diagnostics.TransactionArtifact::transactionId)
+            .toList());
+
     var exhausted =
         new Phase2Diagnostics.CaptureRequest(dir, List.of(secondId), 0, 0, 1024 * 1024, 1);
     assertThrows(

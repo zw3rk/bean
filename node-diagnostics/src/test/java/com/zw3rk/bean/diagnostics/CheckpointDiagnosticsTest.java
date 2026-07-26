@@ -148,8 +148,24 @@ final class CheckpointDiagnosticsTest {
     var result = CheckpointDiagnostics.runRealDbSoak(request, new PrintStream(output));
 
     assertFalse(result.clean());
+    assertEquals(CheckpointDiagnostics.RealDbSoakStatus.SETUP_ERROR, result.status());
+    assertEquals(2, result.legacyExitCode());
     assertTrue(result.detail().contains("missing"));
     assertEquals(0, result.blocksFolded());
+  }
+
+  @Test
+  void realDbSoakStatusDerivesCleanAndLegacyExitCode() {
+    var clean = result(CheckpointDiagnostics.RealDbSoakStatus.CLEAN);
+    var diverged = result(CheckpointDiagnostics.RealDbSoakStatus.DIVERGED);
+    var setupError = result(CheckpointDiagnostics.RealDbSoakStatus.SETUP_ERROR);
+
+    assertTrue(clean.clean());
+    assertEquals(0, clean.legacyExitCode());
+    assertFalse(diverged.clean());
+    assertEquals(1, diverged.legacyExitCode());
+    assertFalse(setupError.clean());
+    assertEquals(2, setupError.legacyExitCode());
   }
 
   @Test
@@ -326,6 +342,12 @@ final class CheckpointDiagnosticsTest {
       Path immutable, Path snapshot, Path work) {
     return new CheckpointDiagnostics.RealDbSoakRequest(
         immutable, snapshot, "preview", work, 1, 1024, 2048, 10, 4096, 100, 1, 1, 1, false);
+  }
+
+  private static CheckpointDiagnostics.RealDbSoakResult result(
+      CheckpointDiagnostics.RealDbSoakStatus status) {
+    return new CheckpointDiagnostics.RealDbSoakResult(
+        status, status.name(), -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
   }
 
   private static byte[] bytes(int size, int start) {

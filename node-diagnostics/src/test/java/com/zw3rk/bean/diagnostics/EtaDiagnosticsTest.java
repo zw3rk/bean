@@ -29,6 +29,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +106,40 @@ final class EtaDiagnosticsTest {
     assertEquals(42, result.tipSlot());
     assertArrayEquals(fill(32, 9), result.tipHash());
     assertNotEquals(0, header.previousHash()[0]);
+  }
+
+  @Test
+  void streamingRefoldReportsTheStoreBeforeOpeningAnO1PeerStream(@TempDir Path dir)
+      throws Exception {
+    List<String> events = new ArrayList<>();
+    var request = new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 10, List.of());
+    var header =
+        new EtaDiagnostics.HeaderContribution(7, 42, fill(32, 7), fill(64, 8), fill(32, 9));
+    var observer =
+        new EtaDiagnostics.RefoldObserver() {
+          @Override
+          public void onTransition(EtaDiagnostics.Transition transition) {
+            events.add("transition");
+          }
+
+          @Override
+          public void onStoreFolded(EtaDiagnostics.RefoldResult stored) {
+            events.add("store:" + stored.storedBlocksFolded());
+          }
+        };
+
+    EtaDiagnostics.RefoldResult result =
+        EtaDiagnostics.refoldStreaming(
+            request,
+            observer,
+            sink -> {
+              events.add("peer-open");
+              sink.accept(header);
+            });
+
+    assertEquals(List.of("store:0", "peer-open"), events);
+    assertEquals(1, result.continuationHeadersFolded());
+    assertArrayEquals(fill(32, 9), result.tipHash());
   }
 
   @Test
