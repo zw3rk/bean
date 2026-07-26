@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -106,12 +108,67 @@ final class PParamsScalarsTest {
 
   @Test
   void scalarMapIsAnImmutableDefensiveCopy() {
-    Map<String, Long> source = new LinkedHashMap<>(Map.of("txFeePerByte", 44L));
+    Map<String, Long> source = validScalars();
+    source.put("txFeePerByte", 44L);
     PParamsScalars fields = new PParamsScalars(source, 11, 0);
     source.put("govActionDeposit", 1L);
 
-    assertEquals(Map.of("txFeePerByte", 44L), fields.scalars());
+    assertEquals(44L, fields.scalars().get("txFeePerByte"));
+    assertEquals(27L, fields.scalars().get("govActionDeposit"));
     assertThrows(UnsupportedOperationException.class, () -> fields.scalars().put("blocked", 1L));
+  }
+
+  @Test
+  void constructorRequiresTheExactNonnegativeScalarProjectionAndProtocolVersion() {
+    Map<String, Long> missing = validScalars();
+    missing.remove("txFeePerByte");
+    assertThrows(IllegalArgumentException.class, () -> new PParamsScalars(missing, 11, 0));
+
+    Map<String, Long> extra = validScalars();
+    extra.put("unknown", 1L);
+    assertThrows(IllegalArgumentException.class, () -> new PParamsScalars(extra, 11, 0));
+
+    Map<String, Long> negative = validScalars();
+    negative.put("maxTxSize", -1L);
+    assertThrows(IllegalArgumentException.class, () -> new PParamsScalars(negative, 11, 0));
+
+    Map<String, Long> nullValue = new HashMap<>(validScalars());
+    nullValue.put("maxTxSize", null);
+    assertThrows(NullPointerException.class, () -> new PParamsScalars(nullValue, 11, 0));
+    assertThrows(NullPointerException.class, () -> new PParamsScalars(null, 11, 0));
+    assertThrows(IllegalArgumentException.class, () -> new PParamsScalars(validScalars(), -1, 0));
+    assertThrows(IllegalArgumentException.class, () -> new PParamsScalars(validScalars(), 11, -1));
+  }
+
+  @Test
+  void decoderRejectsUnsignedValuesOutsideSignedLongRange() {
+    byte[] overflowingUInt = new byte[] {0x1b, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0};
+    for (int field : new int[] {0, 12, 13}) {
+      CborWriter writer = new CborWriter().writeArrayHeader(30);
+      for (int index = 0; index < 30; index++) {
+        if (index == 12) {
+          writer.writeArrayHeader(2);
+          if (field == 12) {
+            writer.writeEncoded(overflowingUInt).writeUInt(0);
+          } else {
+            writer.writeUInt(11).writeUInt(0);
+          }
+        } else if (index == field) {
+          writer.writeEncoded(overflowingUInt);
+        } else {
+          writer.writeUInt(index);
+        }
+      }
+      assertThrows(CborException.class, () -> PParamsScalars.decode(writer.toByteArray()));
+    }
+  }
+
+  @Test
+  void decoderRejectsNullInputAndTrailingCborItems() {
+    assertThrows(NullPointerException.class, () -> PParamsScalars.decode(null));
+    byte[] valid = positionalPParams(30, 2).toByteArray();
+    byte[] trailing = Arrays.copyOf(valid, valid.length + 1);
+    assertThrows(CborException.class, () -> PParamsScalars.decode(trailing));
   }
 
   private static CborWriter positionalPParams(int fieldCount, int protocolVersionArity) {
@@ -127,5 +184,27 @@ final class PParamsScalarsTest {
       }
     }
     return writer;
+  }
+
+  private static Map<String, Long> validScalars() {
+    Map<String, Long> scalars = new LinkedHashMap<>();
+    scalars.put("txFeePerByte", 0L);
+    scalars.put("txFeeFixed", 1L);
+    scalars.put("maxBlockBodySize", 2L);
+    scalars.put("maxTxSize", 3L);
+    scalars.put("maxBlockHeaderSize", 4L);
+    scalars.put("stakeAddressDeposit", 5L);
+    scalars.put("stakePoolDeposit", 6L);
+    scalars.put("minPoolCost", 13L);
+    scalars.put("maxValueSize", 19L);
+    scalars.put("collateralPercentage", 20L);
+    scalars.put("maxCollateralInputs", 21L);
+    scalars.put("committeeMinSize", 24L);
+    scalars.put("committeeMaxTermLength", 25L);
+    scalars.put("govActionLifetime", 26L);
+    scalars.put("govActionDeposit", 27L);
+    scalars.put("dRepDeposit", 28L);
+    scalars.put("dRepActivity", 29L);
+    return scalars;
   }
 }

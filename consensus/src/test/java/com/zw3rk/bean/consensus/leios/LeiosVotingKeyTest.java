@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import java.math.BigInteger;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -152,6 +153,63 @@ final class LeiosVotingKeyTest {
     assertArrayEquals(expectedPublic, key.publicKey());
     assertArrayEquals(expectedPop, key.proofOfPossession());
     assertEquals(LeiosVotingKey.fromSeed(seed(6)), key, "accessor mutation cannot change value");
+  }
+
+  @Test
+  void publicConstructorRejectsInvalidOrInconsistentKeyMaterial() {
+    LeiosVotingKey valid = LeiosVotingKey.fromSeed(seed(8));
+    byte[] validSeed = valid.seed();
+    byte[] validPublic = valid.publicKey();
+    byte[] validPop = valid.proofOfPossession();
+
+    assertThrows(
+        NullPointerException.class,
+        () -> new LeiosVotingKey(null, valid.secretKey(), validPublic, validPop));
+    assertThrows(
+        NullPointerException.class,
+        () -> new LeiosVotingKey(validSeed, null, validPublic, validPop));
+    assertThrows(
+        NullPointerException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), null, validPop));
+    assertThrows(
+        NullPointerException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), validPublic, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(new byte[31], valid.secretKey(), validPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, BigInteger.ZERO, validPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey().negate(), validPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosVotingKey(
+                validSeed, valid.secretKey().add(BigInteger.ONE), validPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), new byte[95], validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), validPublic, new byte[95]));
+
+    byte[] wrongSeed = validSeed.clone();
+    wrongSeed[0] ^= 1;
+    byte[] wrongPublic = validPublic.clone();
+    wrongPublic[0] ^= 1;
+    byte[] wrongPop = validPop.clone();
+    wrongPop[0] ^= 1;
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(wrongSeed, valid.secretKey(), validPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), wrongPublic, validPop));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(validSeed, valid.secretKey(), validPublic, wrongPop));
   }
 
   @Test

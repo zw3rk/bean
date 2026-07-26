@@ -24,10 +24,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -35,42 +40,47 @@ import org.junit.jupiter.api.io.TempDir;
 /** Byte and failure contracts for the settled Praos nonce checkpoint. */
 final class PraosNonceCheckpointTest {
 
+  private static final byte[] HASH = bytes(0xaa);
+  private static final String ISSUER_A = "a1".repeat(28);
+  private static final String ISSUER_Z = "fe".repeat(28);
   private static final PraosNonces NONCES =
-      new PraosNonces(
-          new Nonce(new byte[] {1}),
-          Nonce.NEUTRAL,
-          new Nonce(new byte[] {2, 3}),
-          Nonce.NEUTRAL,
-          new Nonce(new byte[] {4}));
+      new PraosNonces(nonce(1), Nonce.NEUTRAL, nonce(2), Nonce.NEUTRAL, nonce(4));
 
   @Test
   void writesExactBnp1BytesWithDeterministicallySortedCounters(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("praos-nonce");
-    new PraosNonceCheckpoint(
-            1L, new byte[] {(byte) 0xaa, (byte) 0xbb}, 2L, NONCES, Map.of("z", 9L, "a", 7L))
+    new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(ISSUER_Z, 9L, ISSUER_A, 7L))
         .writeTo(file);
 
     assertEquals(
         "424e5031"
             + "0000000000000001"
-            + "00000002aabb"
+            + "00000020"
+            + "aa".repeat(32)
             + "0000000000000002"
-            + "0000000101"
+            + "00000020"
+            + "01".repeat(32)
             + "00000000"
-            + "000000020203"
+            + "00000020"
+            + "02".repeat(32)
             + "00000000"
-            + "0000000104"
+            + "00000020"
+            + "04".repeat(32)
             + "00000002"
-            + "0001610000000000000007"
-            + "00017a0000000000000009",
+            + "0038"
+            + HexFormat.of().formatHex(ISSUER_A.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            + "0000000000000007"
+            + "0038"
+            + HexFormat.of().formatHex(ISSUER_Z.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            + "0000000000000009",
         HexFormat.of().formatHex(Files.readAllBytes(file)));
     assertFalse(Files.exists(dir.resolve("praos-nonce.tmp")), "atomic temp was renamed away");
     PraosNonceCheckpoint loaded = PraosNonceCheckpoint.readFrom(file).orElseThrow();
     assertEquals(1L, loaded.slot());
-    assertArrayEquals(new byte[] {(byte) 0xaa, (byte) 0xbb}, loaded.hash());
+    assertArrayEquals(HASH, loaded.hash());
     assertEquals(2L, loaded.epoch());
     assertEquals(NONCES, loaded.nonces());
-    assertEquals(Map.of("a", 7L, "z", 9L), loaded.opcertCounters());
+    assertEquals(Map.of(ISSUER_A, 7L, ISSUER_Z, 9L), loaded.opcertCounters());
   }
 
   @Test
@@ -78,34 +88,105 @@ final class PraosNonceCheckpointTest {
     Path file = dir.resolve("praos-nonce");
     assertTrue(PraosNonceCheckpoint.readFrom(file).isEmpty());
 
-    new PraosNonceCheckpoint(1L, new byte[] {1}, 2L, NONCES, Map.of()).writeTo(file);
+    new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of()).writeTo(file);
     byte[] valid = Files.readAllBytes(file);
     valid[0] = 0;
     Files.write(file, valid);
     assertTrue(PraosNonceCheckpoint.readFrom(file).isEmpty());
 
-    new PraosNonceCheckpoint(1L, new byte[] {1}, 2L, NONCES, Map.of()).writeTo(file);
+    new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of()).writeTo(file);
     valid = Files.readAllBytes(file);
     for (int length = 0; length < valid.length; length++) {
-      Files.write(file, java.util.Arrays.copyOf(valid, length));
+      Files.write(file, Arrays.copyOf(valid, length));
       assertTrue(PraosNonceCheckpoint.readFrom(file).isEmpty(), "truncation length " + length);
     }
   }
 
   @Test
   void constructorAndAccessorsDoNotShareMutableState() {
-    byte[] hash = {1, 2};
-    Map<String, Long> counters = new HashMap<>(Map.of("issuer", 3L));
+    byte[] hash = HASH.clone();
+    Map<String, Long> counters = new HashMap<>(Map.of(ISSUER_A, 3L));
     PraosNonceCheckpoint checkpoint = new PraosNonceCheckpoint(1L, hash, 2L, NONCES, counters);
     hash[0] = 99;
-    counters.put("other", 4L);
+    counters.put(ISSUER_Z, 4L);
     byte[] returned = checkpoint.hash();
     returned[0] = 88;
 
-    assertArrayEquals(new byte[] {1, 2}, checkpoint.hash());
-    assertEquals(Map.of("issuer", 3L), checkpoint.opcertCounters());
+    assertArrayEquals(HASH, checkpoint.hash());
+    assertEquals(Map.of(ISSUER_A, 3L), checkpoint.opcertCounters());
     assertThrows(
-        UnsupportedOperationException.class, () -> checkpoint.opcertCounters().put("blocked", 5L));
+        UnsupportedOperationException.class, () -> checkpoint.opcertCounters().put(ISSUER_Z, 5L));
+  }
+
+  @Test
+  void constructorRejectsSemanticallyInvalidCheckpointState() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PraosNonceCheckpoint(-1L, HASH, 2L, NONCES, Map.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PraosNonceCheckpoint(1L, HASH, -1L, NONCES, Map.of()));
+    for (int length : new int[] {0, 31, 33}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> new PraosNonceCheckpoint(1L, new byte[length], 2L, NONCES, Map.of()));
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PraosNonceCheckpoint(
+                1L,
+                HASH,
+                2L,
+                new PraosNonces(
+                    new Nonce(new byte[31]), Nonce.NEUTRAL, nonce(2), nonce(3), nonce(4)),
+                Map.of()));
+    for (String invalidIssuer : List.of("a1".repeat(27), "A1".repeat(28), "g1".repeat(28), "")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(invalidIssuer, 1L)));
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(ISSUER_A, -1L)));
+    assertThrows(
+        NullPointerException.class, () -> new PraosNonceCheckpoint(1L, null, 2L, NONCES, Map.of()));
+    assertThrows(
+        NullPointerException.class, () -> new PraosNonceCheckpoint(1L, HASH, 2L, null, Map.of()));
+    assertThrows(
+        NullPointerException.class, () -> new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, null));
+  }
+
+  @Test
+  void corruptButSyntacticallyCompleteCorpusFailsClosed(@TempDir Path dir) throws Exception {
+    List<Map.Entry<String, Long>> validCounters = List.of(Map.entry(ISSUER_A, 7L));
+    List<byte[]> corpus = new ArrayList<>();
+    corpus.add(rawCheckpoint(-1L, HASH, 2L, nonceBytes(), 1, validCounters));
+    corpus.add(rawCheckpoint(1L, HASH, -1L, nonceBytes(), 1, validCounters));
+    corpus.add(rawCheckpoint(1L, new byte[31], 2L, nonceBytes(), 1, validCounters));
+    List<byte[]> shortNonce = nonceBytes();
+    shortNonce.set(2, new byte[31]);
+    corpus.add(rawCheckpoint(1L, HASH, 2L, shortNonce, 1, validCounters));
+    corpus.add(
+        rawCheckpoint(1L, HASH, 2L, nonceBytes(), 1, List.of(Map.entry("A1".repeat(28), 7L))));
+    corpus.add(rawCheckpoint(1L, HASH, 2L, nonceBytes(), 1, List.of(Map.entry(ISSUER_A, -1L))));
+    corpus.add(
+        rawCheckpoint(
+            1L,
+            HASH,
+            2L,
+            nonceBytes(),
+            2,
+            List.of(Map.entry(ISSUER_A, 7L), Map.entry(ISSUER_A, 8L))));
+    corpus.add(rawCheckpoint(1L, HASH, 2L, nonceBytes(), 20_001, List.of()));
+    byte[] trailing = rawCheckpoint(1L, HASH, 2L, nonceBytes(), 1, validCounters);
+    corpus.add(Arrays.copyOf(trailing, trailing.length + 1));
+
+    Path file = dir.resolve("praos-nonce");
+    for (int i = 0; i < corpus.size(); i++) {
+      Files.write(file, corpus.get(i));
+      assertTrue(PraosNonceCheckpoint.readFrom(file).isEmpty(), "corrupt corpus entry " + i);
+    }
   }
 
   @Test
@@ -113,5 +194,47 @@ final class PraosNonceCheckpointTest {
     assertEquals(
         Path.of("/srv/bean/preprod/praos-nonce"),
         PraosNonceCheckpoint.defaultPath(Path.of("/srv/bean/preprod")));
+  }
+
+  private static byte[] rawCheckpoint(
+      long slot,
+      byte[] hash,
+      long epoch,
+      List<byte[]> nonceValues,
+      int declaredCounterCount,
+      List<Map.Entry<String, Long>> counters)
+      throws Exception {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (DataOutputStream out = new DataOutputStream(bytes)) {
+      out.writeInt(0x424E5031);
+      out.writeLong(slot);
+      out.writeInt(hash.length);
+      out.write(hash);
+      out.writeLong(epoch);
+      for (byte[] nonce : nonceValues) {
+        out.writeInt(nonce.length);
+        out.write(nonce);
+      }
+      out.writeInt(declaredCounterCount);
+      for (Map.Entry<String, Long> counter : counters) {
+        out.writeUTF(counter.getKey());
+        out.writeLong(counter.getValue());
+      }
+    }
+    return bytes.toByteArray();
+  }
+
+  private static List<byte[]> nonceBytes() {
+    return new ArrayList<>(List.of(bytes(1), new byte[0], bytes(2), new byte[0], bytes(4)));
+  }
+
+  private static Nonce nonce(int value) {
+    return new Nonce(bytes(value));
+  }
+
+  private static byte[] bytes(int value) {
+    byte[] bytes = new byte[32];
+    Arrays.fill(bytes, (byte) value);
+    return bytes;
   }
 }
