@@ -41,7 +41,6 @@ import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import com.zw3rk.bean.node.n2n.PipelinedFollow;
 import com.zw3rk.bean.observability.tip.TipEventV1;
-import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -88,14 +87,14 @@ public final class BitgongjaksoConsumerMain {
     vrfSecret[0] = 99;
 
     byte[] seed = new byte[LeiosVotingKey.SEED_LENGTH];
-    BigInteger secretKey = new BigInteger("123456789012345678901234567890");
-    LeiosVotingKey votingKey =
-        new LeiosVotingKey(seed, secretKey, new byte[] {3, 4}, new byte[] {5, 6});
+    LeiosVotingKey votingKey = LeiosVotingKey.fromSeed(seed);
     PraosNonces neutralNonces =
         new PraosNonces(Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL);
-    byte[] checkpointHash = {7, 8};
+    byte[] checkpointHash = new byte[32];
+    checkpointHash[0] = 7;
+    String checkpointIssuer = "ab".repeat(28);
     PraosNonceCheckpoint checkpoint =
-        new PraosNonceCheckpoint(9, checkpointHash, 1, neutralNonces, Map.of("pool", 2L));
+        new PraosNonceCheckpoint(9, checkpointHash, 1, neutralNonces, Map.of(checkpointIssuer, 2L));
     PParamsScalars pparams = PParamsScalars.decode(positionalPParams());
 
     seed[0] = 99;
@@ -123,10 +122,10 @@ public final class BitgongjaksoConsumerMain {
         || leadershipRequest.vrfSecretKey()[0] != 0
         || votingKey.seed()[0] != 0
         || !votingKey.toString().contains("secret=redacted")
-        || votingKey.toString().contains(secretKey.toString())
+        || votingKey.toString().contains(votingKey.secretKey().toString())
         || !PraosNonceCheckpoint.defaultPath(Path.of("db")).equals(Path.of("db/praos-nonce"))
         || checkpoint.hash()[0] != 7
-        || checkpoint.opcertCounters().get("pool") != 2L
+        || checkpoint.opcertCounters().get(checkpointIssuer) != 2L
         || pparams.protocolMajor() != 11
         || pparams.protocolMinor() != 0
         || pparams.scalars().size() != 17
@@ -162,11 +161,6 @@ public final class BitgongjaksoConsumerMain {
     @Override
     public ChainSyncMessage findIntersect(List<Point> points) {
       return new ChainSyncMessage.IntersectFound(Point.ORIGIN, new Tip(Point.ORIGIN, 0));
-    }
-
-    @Override
-    public ChainSyncMessage requestNext() {
-      return new ChainSyncMessage.AwaitReply();
     }
 
     @Override

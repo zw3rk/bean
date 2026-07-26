@@ -79,3 +79,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "external-consumer-bitgongjakso"
+include("consensus-only")

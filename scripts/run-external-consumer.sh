@@ -187,11 +187,17 @@ export GRADLE_USER_HOME
   "-Pzw3rkCutRepository=$REPOSITORY" \
   "-Pzw3rkCutVersion=$VERSION" \
   "-Pzw3rkCutLedgerSha256=$LEDGER_SHA" \
-  clean compileJava test installDist
+  clean compileJava :consensus-only:compileJava test installDist
 
 case "$(uname -s)" in
-  Darwin) sodium_leaf=libsodium.dylib ;;
-  Linux) sodium_leaf=libsodium.so ;;
+  Darwin)
+    sodium_leaf=libsodium.dylib
+    blst_leaf=libblst.dylib
+    ;;
+  Linux)
+    sodium_leaf=libsodium.so
+    blst_leaf=libblst.so
+    ;;
   *) fail "unsupported native-smoke host: $(uname -s)" ;;
 esac
 sodium_path=
@@ -204,22 +210,35 @@ for directory in "${library_directories[@]}"; do
   fi
 done
 [[ -n "$sodium_path" ]] || fail "native smoke requires an explicit Nix-provided $sodium_leaf"
+blst_path=
+blst_library_path="${CARDANO_BEAN_LIBBLST-}:${DYLD_FALLBACK_LIBRARY_PATH-}:${DYLD_LIBRARY_PATH-}:${LD_LIBRARY_PATH-}"
+IFS=: read -r -a blst_library_directories <<<"$blst_library_path"
+for directory in "${blst_library_directories[@]}"; do
+  if [[ -n "$directory" && -f "$directory/$blst_leaf" ]]; then
+    blst_path="$directory/$blst_leaf"
+    break
+  fi
+done
+[[ -n "$blst_path" ]] || fail "native smoke requires an explicit Nix-provided $blst_leaf"
 
 distribution="$FIXTURE/build/install/external-consumer-$OWNER"
 launcher="$distribution/bin/external-consumer-$OWNER"
 [[ -x "$launcher" && -d "$distribution/lib" ]] || fail "installDist output is incomplete"
-first_main=$(JAVA_OPTS="-Dcardano.bean.libsodium.path=$sodium_path" "$launcher")
-second_main=$(JAVA_OPTS="-Dcardano.bean.libsodium.path=$sodium_path" "$launcher")
+native_java_opts="-Dcardano.bean.libsodium.path=$sodium_path -Dcardano.bean.libblst.path=$blst_path"
+first_main=$(JAVA_OPTS="$native_java_opts" "$launcher")
+second_main=$(JAVA_OPTS="$native_java_opts" "$launcher")
 [[ "$first_main" == "$main_output" && "$second_main" == "$first_main" ]] \
   || fail "application smoke output is not deterministic: $first_main / $second_main"
 first_native=$(
   java --enable-native-access=ALL-UNNAMED \
     "-Dcardano.bean.libsodium.path=$sodium_path" \
+    "-Dcardano.bean.libblst.path=$blst_path" \
     -cp "$distribution/lib/*" "$native_class"
 )
 second_native=$(
   java --enable-native-access=ALL-UNNAMED \
     "-Dcardano.bean.libsodium.path=$sodium_path" \
+    "-Dcardano.bean.libblst.path=$blst_path" \
     -cp "$distribution/lib/*" "$native_class"
 )
 [[ "$first_native" == "$native_output" && "$second_native" == "$first_native" ]] \

@@ -18,7 +18,6 @@ package kr.co.bitgongjakso.cut04;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -118,41 +117,45 @@ final class BitgongjaksoConsumerTest {
   }
 
   @Test
-  void publishedLeiosKeyDtoDoesNotExposeMutableOrSecretMaterial() {
-    byte[] seed = new byte[LeiosVotingKey.SEED_LENGTH];
-    byte[] publicKey = {1, 2};
-    byte[] proof = {3, 4};
-    BigInteger secretKey = new BigInteger("123456789012345678901234567890");
-    LeiosVotingKey key = new LeiosVotingKey(seed, secretKey, publicKey, proof);
-    seed[0] = 99;
-    publicKey[0] = 99;
-    proof[0] = 99;
-    key.seed()[1] = 88;
-    key.publicKey()[1] = 88;
-    key.proofOfPossession()[1] = 88;
+  void publishedLeiosKeyRejectsInvalidEnvelopeBeforeNativeWork() {
+    byte[] publicKey = new byte[96];
+    byte[] proof = new byte[96];
 
-    assertArrayEquals(new byte[LeiosVotingKey.SEED_LENGTH], key.seed());
-    assertArrayEquals(new byte[] {1, 2}, key.publicKey());
-    assertArrayEquals(new byte[] {3, 4}, key.proofOfPossession());
-    assertTrue(key.toString().contains("secret=redacted"));
-    assertFalse(key.toString().contains(secretKey.toString()));
+    assertEquals(32, LeiosVotingKey.SEED_LENGTH);
+    assertThrows(
+        NullPointerException.class,
+        () -> new LeiosVotingKey(null, BigInteger.ONE, publicKey, proof));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(new byte[31], BigInteger.ONE, publicKey, proof));
   }
 
   @Test
   void publishedPraosCheckpointPathAndDtoAreStateScopedAndDefensive() {
     PraosNonces neutral =
         new PraosNonces(Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL);
-    byte[] hash = {1, 2};
+    byte[] hash = new byte[32];
+    hash[0] = 1;
+    hash[1] = 2;
+    byte[] expectedHash = hash.clone();
+    String issuer = "cd".repeat(28);
     PraosNonceCheckpoint checkpoint =
-        new PraosNonceCheckpoint(3, hash, 4, neutral, Map.of("pool", 5L));
+        new PraosNonceCheckpoint(3, hash, 4, neutral, Map.of(issuer, 5L));
     hash[0] = 99;
     checkpoint.hash()[1] = 99;
 
     assertEquals(Path.of("state/praos-nonce"), PraosNonceCheckpoint.defaultPath(Path.of("state")));
-    assertArrayEquals(new byte[] {1, 2}, checkpoint.hash());
-    assertEquals(Map.of("pool", 5L), checkpoint.opcertCounters());
+    assertArrayEquals(expectedHash, checkpoint.hash());
+    assertEquals(Map.of(issuer, 5L), checkpoint.opcertCounters());
     assertThrows(
-        UnsupportedOperationException.class, () -> checkpoint.opcertCounters().put("other", 6L));
+        UnsupportedOperationException.class,
+        () -> checkpoint.opcertCounters().put("ef".repeat(28), 6L));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PraosNonceCheckpoint(3, new byte[31], 4, neutral, Map.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PraosNonceCheckpoint(3, expectedHash, 4, neutral, Map.of("pool", 5L)));
   }
 
   @Test
