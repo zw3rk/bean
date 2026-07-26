@@ -60,7 +60,13 @@ PERL_CLEANUP
       "$EVIDENCE_TMP" >&2
   fi
 }
-trap 'cleanup_status=$?; trap - EXIT; cleanup_evidence; exit "$cleanup_status"' EXIT
+cleanup_evidence_on_exit() {
+  local cleanup_status=$?
+  trap - EXIT
+  cleanup_evidence
+  exit "$cleanup_status"
+}
+trap cleanup_evidence_on_exit EXIT
 
 directory_identity() {
   perl -e '

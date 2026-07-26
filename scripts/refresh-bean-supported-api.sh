@@ -131,7 +131,13 @@ PERL
       "$TMP_ABSOLUTE" >&2
   fi
 }
-trap 'cleanup_status=$?; trap - EXIT; cleanup; exit "$cleanup_status"' EXIT
+cleanup_on_exit() {
+  local cleanup_status=$?
+  trap - EXIT
+  cleanup
+  exit "$cleanup_status"
+}
+trap cleanup_on_exit EXIT
 
 directory_identity() {
   perl -e '
