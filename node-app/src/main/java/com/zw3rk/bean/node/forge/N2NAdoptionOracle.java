@@ -17,9 +17,9 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.HealthRow;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
+import com.zw3rk.bean.node.relay.N2nPeerHealth;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.HealthRow;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Target;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -121,7 +121,7 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
 
   /**
    * The injectable probe seam: ask one peer whether it holds the given block point. Production
-   * wires this to {@link RelayFleetHealthMain#probe}; tests supply canned observations with no I/O.
+   * wires this to {@link N2nPeerHealth#probe}; tests supply canned observations with no I/O.
    */
   @FunctionalInterface
   public interface Prober {
@@ -282,8 +282,7 @@ public final class N2NAdoptionOracle implements ForgeAdoptionOracle {
   public static Prober wireProber(Duration timeout) {
     return (peer, point) -> {
       HealthRow row =
-          RelayFleetHealthMain.probe(
-              "adopt:" + peer.host() + ":" + peer.port(), peer, point, timeout);
+          N2nPeerHealth.probe("adopt:" + peer.host() + ":" + peer.port(), peer, point, timeout);
       return new PeerObservation(row.reachable(), row.carriesOurChain(), row.tipBlockNo());
     };
   }

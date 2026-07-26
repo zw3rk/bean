@@ -10,6 +10,9 @@ network-mux	1	zw3rk	core-library	retain	-	-	-	-
 sentry-event	1	kalxas	sentry-contract	move	-	-	-	-
 testkit	1	zw3rk	test-fixture-library	retain	-	-	-	-
 network-protocols	2	zw3rk	core-library	retain	-	-	-	-
+node-diffusion	3	zw3rk	node-network-runtime	retain	-	-	-	-
+relay-runtime	4	bitgongjakso	relay-runtime	move	-	-	-	-
+relay-app	5	bitgongjakso	relay-application	move	-	-	-	-
 plutus-uplc	2	zw3rk	core-library	retain	-	-	-	-
 sentry-coordinator	2	kalxas	sentry-application	move	-	-	-	-
 ledger-byron	3	zw3rk	core-library	retain	-	-	-	-

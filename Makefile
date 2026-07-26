@@ -128,11 +128,13 @@ dist-index: ## 📇 Build a self-contained, unzip-and-run bean-index bundle (jar
 dist-linux-aarch64: ## 🥧 Cross-build a Raspberry-Pi/RockPi (linux/aarch64) bundle from this host (needs an aarch64-linux nix builder)
 	$(NIX) bash scripts/make-dist-cross.sh
 
-dist-relay: ## 🛰  Build the crypto-free relay bundle (installDist) → cloud/relay-fly/node-app
-	$(GRADLE) :node-app:installDist
+dist-relay: ## 🛰  Build the crypto-free relay bundle (installDist) → cloud/relay-fly/relay-app
+	$(GRADLE) :relay-app:installDist :node-app:installDist
+	@rm -rf cloud/relay-fly/relay-app
+	@cp -r relay-app/build/install/relay-app cloud/relay-fly/relay-app
 	@rm -rf cloud/relay-fly/node-app
 	@cp -r node-app/build/install/node-app cloud/relay-fly/node-app
-	@printf "$(C_B)✓ relay bundle in cloud/relay-fly/node-app$(C_RST) — bin/node-app + lib/ (pure JDK; --relay-mode loads no native crypto)\n"
+	@printf "$(C_B)✓ relay bundle in cloud/relay-fly/relay-app$(C_RST) — bin/relay-app + lib/ (pure JDK)\n"
 
 #=== Tests (rules 0 / 4 / 8) ===================================================
 test: ## ✅ Run the full suite (unit + property) for all / one MODULE
@@ -372,11 +374,11 @@ relay-fly-status: ## ✈  Show the relay fleet's machines + regions
 
 relay-fly-health: ## ✈  Fleet-wide relay health: per-machine localhost probe → one-screen table (region|net|tip|lag)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
-	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+	  | $(GRADLE) -q --console=plain :relay-app:relayFleetHealth -PfleetArgs="--aggregate"
 
 relay-fork-check: ## ⑂  Fork check: same fleet probe + a ⑂ FORK section (same blockNo, different hash); exits 3 on a detected fork (#2)
 	@$(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-fly-health.sh"' \
-	  | $(GRADLE) -q --console=plain :node-app:relayFleetHealth -PfleetArgs="--aggregate"
+	  | $(GRADLE) -q --console=plain :relay-app:relayFleetHealth -PfleetArgs="--aggregate"
 
 net-fork-scan: ## ⑂  Scan arbitrary nodes for forks: NET_ARGS="preview:host1:3001:2 preview:host2:3001:2"
 	$(GRADLE) -q --console=plain :node-app:networkFork -PnetArgs="fork-scan $(NET_ARGS)"
@@ -396,7 +398,7 @@ WAVEFRONT_INTERVAL ?=
 relay-tip-wavefront: ## ✈  Tip-diffusion wavefront: how each block propagates through the swarm — per-machine arrival Δ + slowest hop (#173; WAVEFRONT_INTERVAL=<sec> loops)
 	@while :; do \
 	  $(NIX_FLY) sh -c 'cd cloud/relay-fly && bash "$(CURDIR)/scripts/relay-tip-wavefront.sh"' \
-	    | $(GRADLE) -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--aggregate --recent $(WAVEFRONT_RECENT)"; \
+	    | $(GRADLE) -q --console=plain :relay-app:relayTipWavefront -PwavefrontArgs="--aggregate --recent $(WAVEFRONT_RECENT)"; \
 	  [ -n "$(WAVEFRONT_INTERVAL)" ] || break; \
 	  sleep "$(WAVEFRONT_INTERVAL)"; \
 	done
@@ -447,7 +449,7 @@ node: ## 🌐 Run as a full node: follow $(NETWORK), diffuse the mempool over N2
 
 relay: ## 🛰  Run the light fan-out relay: follow RELAY_UPSTREAM, fan the $(NETWORK) chain out on :$(RELAY_LISTEN)
 	@test -n "$(strip $(RELAY_UPSTREAM))" || { echo "set RELAY_UPSTREAM=<bean-host:port> (the producer to fan out)"; exit 1; }
-	$(GRADLE) :node-app:relay -PrelayArgs="--network $(strip $(NETWORK)) --upstream $(strip $(RELAY_UPSTREAM)) --listen $(strip $(RELAY_LISTEN))"
+	$(GRADLE) :relay-app:relay -PrelayArgs="--network $(strip $(NETWORK)) --upstream $(strip $(RELAY_UPSTREAM)) --listen $(strip $(RELAY_LISTEN))"
 
 utxo-health: ## 🩺 Check the UTxO overlay point vs the durable chain-store tip (no-gap invariant #75; DB_DIR=<dir>)
 	$(GRADLE) :node-app:utxoHealth -PutxoHealthArgs="--db-dir $(strip $(DB_DIR))"

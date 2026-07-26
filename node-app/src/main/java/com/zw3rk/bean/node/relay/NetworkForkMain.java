@@ -24,9 +24,9 @@ import com.zw3rk.bean.node.forkoracle.Divergence;
 import com.zw3rk.bean.node.forkoracle.DivergenceAnalyzer;
 import com.zw3rk.bean.node.forkoracle.SentryChainClient;
 import com.zw3rk.bean.node.forkoracle.SentryChainException;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Fork;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.HealthRow;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Fork;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.HealthRow;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Target;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -265,7 +265,7 @@ public final class NetworkForkMain {
       switch (args[i]) {
         case "--timeout" -> timeout = Duration.ofMillis(Long.parseLong(args[++i]));
         case "--region" -> region = args[++i];
-        default -> targets.add(RelayFleetHealthMain.parseTarget(args[i]));
+        default -> targets.add(N2nPeerHealth.parseTarget(args[i]));
       }
     }
     if (targets.isEmpty()) {
@@ -276,9 +276,9 @@ public final class NetworkForkMain {
 
     List<HealthRow> rows = probeAll(region, targets, timeout);
     System.out.print(renderCompactTable(rows));
-    List<Fork> forks = RelayFleetHealthMain.detectForks(rows);
-    System.out.print(RelayFleetHealthMain.renderForkSection(forks));
-    return forks.isEmpty() ? 0 : RelayFleetHealthMain.FORK_EXIT_CODE;
+    List<Fork> forks = N2nPeerHealth.detectForks(rows);
+    System.out.print(N2nPeerHealth.renderForkSection(forks));
+    return forks.isEmpty() ? 0 : N2nPeerHealth.FORK_EXIT_CODE;
   }
 
   /**
@@ -295,8 +295,8 @@ public final class NetworkForkMain {
       switch (args[i]) {
         case "--timeout" -> timeout = Duration.ofMillis(Long.parseLong(args[++i]));
         case "--region" -> region = args[++i];
-        case "--producer" -> producerTarget = RelayFleetHealthMain.parseTarget(args[++i]);
-        default -> refTargets.add(RelayFleetHealthMain.parseTarget(args[i]));
+        case "--producer" -> producerTarget = N2nPeerHealth.parseTarget(args[++i]);
+        default -> refTargets.add(N2nPeerHealth.parseTarget(args[i]));
       }
     }
     if (producerTarget == null || refTargets.isEmpty()) {
@@ -307,7 +307,7 @@ public final class NetworkForkMain {
     }
 
     HealthRow producerRow =
-        RelayFleetHealthMain.probe(
+        N2nPeerHealth.probe(
             region + ":producer:" + producerTarget.host() + ":" + producerTarget.port(),
             producerTarget,
             Point.ORIGIN,
@@ -325,7 +325,7 @@ public final class NetworkForkMain {
 
     return switch (verdict.status()) {
       case AGREED, BEHIND -> 0;
-      case FORKED, AHEAD -> RelayFleetHealthMain.FORK_EXIT_CODE;
+      case FORKED, AHEAD -> N2nPeerHealth.FORK_EXIT_CODE;
       case UNKNOWN -> UNKNOWN_EXIT_CODE;
     };
   }
@@ -489,8 +489,7 @@ public final class NetworkForkMain {
     List<HealthRow> rows = new ArrayList<>(targets.size());
     for (Target t : targets) {
       rows.add(
-          RelayFleetHealthMain.probe(
-              region + ":" + t.host() + ":" + t.port(), t, Point.ORIGIN, timeout));
+          N2nPeerHealth.probe(region + ":" + t.host() + ":" + t.port(), t, Point.ORIGIN, timeout));
     }
     return rows;
   }

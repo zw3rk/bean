@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.forge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Target;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 

@@ -55,6 +55,8 @@ import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
+import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -384,7 +386,7 @@ public final class NodeFollower {
               mux,
               new LoggingChainReader(
                   new ChainDbChainReader(chainDb), "outbound:" + host + ":" + port),
-              mempool,
+              new N2nDuplex.TxSide(new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
               // Diffuse txs tagged with the live tip era (Dijkstra after the Conway→Dijkstra fork)
               // so
               // the upstream relay accepts an N2C-submitted tx instead of rejecting it as

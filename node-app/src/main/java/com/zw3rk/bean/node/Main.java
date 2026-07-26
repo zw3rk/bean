@@ -37,14 +37,8 @@ public final class Main {
   }
 
   public static void main(String[] args) throws Exception {
-    // Light fan-out relay mode (bean --relay-mode): follow ONE upstream and fan its chain out to
-    // public peers — no ledger, no validation, no block production, so NO native crypto is loaded
-    // (handled before requireLibsodiumEd25519). See RelayMain / light-relay-design.md.
-    if (java.util.Arrays.asList(args).contains("--relay-mode")) {
-      com.zw3rk.bean.node.relay.RelayMain.run(withoutFlag(args, "--relay-mode"));
-      return;
-    }
-    // Leios follower/relay mode (bean --leios-follow): follow the live Leios testnet's RB + EB layer
+    // Leios follower/relay mode (bean --leios-follow): follow the live Leios testnet's RB + EB
+    // layer
     // and optionally serve it (--listen PORT) / vote (--vote-key). Delegates to LeiosFollowMain
     // (which inits its own crypto), so route before requireLibsodiumEd25519 — the same shape as
     // --relay-mode. Lets the `make dist` bundle launch the :3003 leios relay via

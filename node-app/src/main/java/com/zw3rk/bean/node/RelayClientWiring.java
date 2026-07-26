@@ -19,6 +19,9 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.relay.MempoolTxProvider;
+import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.node.relay.RelayAuthCert;
 import com.zw3rk.bean.node.relay.RelayEgressAuth;
 import com.zw3rk.bean.node.relay.RelayEgressStatus;
@@ -111,7 +114,8 @@ final class RelayClientWiring {
                         authSecret,
                         cert,
                         backfillReader,
-                        mempool,
+                        new N2nDuplex.TxSide(
+                            new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
                         () -> true,
                         5_000,
                         // A2: instrument the relay egress so a relay pulling our forged block

@@ -6,8 +6,8 @@
 # Assemble the JVM tuning (JAVA_OPTS) + one --net spec PER NETWORK from 12-factor env vars (fly.toml
 # [env]) and exec the crypto-free MULTI-NETWORK light fan-out relay. ONE process serves every network
 # in RELAY_NETWORKS (preview + preprod + leios) on its own ports — mirroring how the bean-sentry runs
-# preview+preprod+mainnet on a single 256 MB box. NO native crypto is loaded — Main routes --relay-mode
-# to RelayMain before any libsodium downcall — so a plain headless JRE suffices.
+# preview+preprod+mainnet on a single 256 MB box. The dedicated relay-app distribution has no native
+# crypto dependency, so a plain headless JRE suffices.
 #
 # This is the sole `relays` fly process group (fly.toml [processes]). leios (magic 164, fan-out :3003,
 # upstream-listen :4003) is now the THIRD RELAY_NETWORKS entry served by this same JVM (#101) — the
@@ -190,7 +190,7 @@ if [ "${RELAY_DRY_RUN:-0}" = "1" ]; then
   for arg in "$@"; do
     printf 'ARG=%s\n' "$arg"
   done
-  printf '/opt/node-app/bin/node-app --relay-mode'
+  printf '/opt/relay-app/bin/relay-app'
   for arg in "$@"; do
     printf ' %s' "$arg"
   done
@@ -199,4 +199,4 @@ if [ "${RELAY_DRY_RUN:-0}" = "1" ]; then
 fi
 
 echo "🛰  bean multi-network light relay (256 MB): ${SUMMARY}"
-exec /opt/node-app/bin/node-app --relay-mode "$@"
+exec /opt/relay-app/bin/relay-app "$@"

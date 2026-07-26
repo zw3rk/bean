@@ -62,10 +62,10 @@ if [ -z "${RELAY_WAVEFRONT_CSV_PROVIDED:-}" ]; then
      "${FLY[@]}" sh -c "cd '$REPO/cloud/relay-fly' && bash '$REPO/scripts/relay-tip-wavefront.sh'" 2>/dev/null \
        > "$raw"; then
     # arrival wavefront CSV (OBS lines → aligned per-block rows + forge_ms_abs reference column)
-    if "${GRADLE[@]}" -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--csv" \
+    if "${GRADLE[@]}" -q --console=plain :relay-app:relayTipWavefront -PwavefrontArgs="--csv" \
          < "$raw" 2>/dev/null | sed -n '/^net,block_no/,$p' > "$CSV"; then :; else : > "$CSV"; fi
     # heartbeat convergence CSV (HB lines → per-region tip-over-time rows)
-    if "${GRADLE[@]}" -q --console=plain :node-app:relayTipWavefront -PwavefrontArgs="--hb-csv" \
+    if "${GRADLE[@]}" -q --console=plain :relay-app:relayTipWavefront -PwavefrontArgs="--hb-csv" \
          < "$raw" 2>/dev/null | sed -n '/^net,region,machine/,$p' > "$HB_CSV"; then :; else : > "$HB_CSV"; fi
   else
     : > "$CSV"; : > "$HB_CSV"  # collect failed (no fly, no data, or the emit isn't deployed) — empty-safe

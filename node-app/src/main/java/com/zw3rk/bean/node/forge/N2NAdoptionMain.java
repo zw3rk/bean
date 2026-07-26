@@ -19,8 +19,8 @@ package com.zw3rk.bean.node.forge;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import com.zw3rk.bean.node.forge.ForgeMetricsCsv.ForgedBlock;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
+import com.zw3rk.bean.node.relay.N2nPeerHealth;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Target;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -199,7 +199,7 @@ public final class N2NAdoptionMain {
     Target upstream = new Target(network, nt.host(), nt.port(), nt.magic());
     byEndpoint.put(upstream.host() + ":" + upstream.port(), upstream);
     for (String spec : extraSpecs) {
-      Target t = RelayFleetHealthMain.parseTarget(spec);
+      Target t = N2nPeerHealth.parseTarget(spec);
       byEndpoint.putIfAbsent(t.host() + ":" + t.port(), t);
     }
     return List.copyOf(byEndpoint.values());

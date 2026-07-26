@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.node.forge.N2NAdoptionOracle.PeerObservation;
 import com.zw3rk.bean.node.forge.N2NAdoptionOracle.Prober;
-import com.zw3rk.bean.node.relay.RelayFleetHealthMain.Target;
+import com.zw3rk.bean.node.relay.N2nPeerHealth.Target;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;

@@ -310,7 +310,13 @@ public final class MultiPeerFollower {
                     reader, peerId, diffusion, consumers)
                 : new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
         com.zw3rk.bean.node.relay.N2nDuplex.start(
-            mux, served, mempool, diffuseEraIndex, shedding);
+            mux,
+            served,
+            new com.zw3rk.bean.node.relay.N2nDuplex.TxSide(
+                new com.zw3rk.bean.node.relay.MempoolTxProvider(mempool, shedding),
+                new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
+            diffuseEraIndex,
+            shedding);
       }
       ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
       BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

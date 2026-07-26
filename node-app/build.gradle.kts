@@ -4,6 +4,7 @@ plugins {
 }
 
 dependencies {
+    implementation(project(":node-diffusion"))
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
     // Shared trust-boundary utility libraries (G2): BoundedJson parses the fork-oracle's
@@ -38,6 +39,11 @@ dependencies {
     // plutus-uplc is a leaf below ledger-conway (which already uses it at runtime); the
     // dependency-direction gate excludes testImplementation, so this is a test-classpath edge only.
     testImplementation(project(":plutus-uplc"))
+    // Relay subject/regression tests remain here until the source-cut materializer moves their
+    // historical test paths; production has no dependency on either Bitgongjakso project.
+    testImplementation(project(":relay-runtime"))
+    testImplementation(testFixtures(project(":relay-runtime")))
+    testImplementation(project(":relay-app"))
 }
 
 // node-app uses the Foreign Function & Memory API at runtime (VRF via crypto-ffi-sodium, mmap
@@ -265,35 +271,6 @@ tasks.register<JavaExec>("fullNode") {
     }
     if (project.hasProperty("nodeArgs")) {
         args((project.property("nodeArgs") as String).split(" "))
-    }
-}
-
-// Light fan-out relay (#58): follow ONE upstream (a NAT'd bean producer over its WireGuard link)
-// and fan its chain out to public peers — no ledger, no validation, no block production, so NO
-// native crypto. bean's datacenter amplifier, replacing the per-port socat/SSH forwarder.
-//   gradle :node-app:relay -PrelayArgs="--network preview --upstream 10.2.0.4:3001 --listen 3001"
-tasks.register<JavaExec>("relay") {
-    group = "application"
-    description = "Run the light fan-out relay: follow one upstream + fan its chain out to peers."
-    mainClass.set("com.zw3rk.bean.node.relay.RelayMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("relayArgs")) {
-        args((project.property("relayArgs") as String).split(" "))
-    }
-}
-
-// Topology-(i) offline ceremony (#58): mint a relay-auth key + cold-signed cert so a NAT'd producer
-// can authenticate to its relay's --upstream-listen port. Reads the pool cold key from a FILE; run
-// OFFLINE where the cold key lives. Full procedure: lode/runbooks/relay-auth-keygen.md
-//   gradle :node-app:relayAuthKeygen -PkeygenArgs="/path/to/cold.skey [counter]"
-tasks.register<JavaExec>("relayAuthKeygen") {
-    group = "application"
-    description = "Mint a relay-auth key + cold-signed cert (offline) for topology (i) producer auth."
-    mainClass.set("com.zw3rk.bean.node.relay.RelayAuthKeygen")
-    classpath = sourceSets["main"].runtimeClasspath
-    if (project.hasProperty("keygenArgs")) {
-        args((project.property("keygenArgs") as String).split(" "))
     }
 }
 
@@ -736,53 +713,6 @@ tasks.register<JavaExec>("genesisSyncProbe") {
     }
 }
 
-// Relay fan-out probe: the same check a real peer does — handshake + ChainSync findIntersect against
-// a relay's PUBLIC port — to confirm it serves a recent tip (reuses RelayHealthCheck). Run:
-//   gradle :node-app:relayProbe -PprobeArgs="<host> <port> <magic> [tipSlot tipHashHex]"
-tasks.register<JavaExec>("relayProbe") {
-    group = "verification"
-    description = "Probe a relay's public fan-out (handshake + ChainSync tip)."
-    mainClass.set("com.zw3rk.bean.node.relay.RelayProbeMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("probeArgs")) {
-        args((project.property("probeArgs") as String).split(" "))
-    }
-}
-
-// Phase-0 relay-freshness canary spike (2026-07-17 RCA): follow a network node into a fresh window
-// and log the served tip, to prove a network follow keeps a relay window fresh.
-//   gradle :node-app:relayFreshnessSpike -PspikeArgs="<host> <port> <magic> [seconds]"
-tasks.register<JavaExec>("relayFreshnessSpike") {
-    group = "verification"
-    description = "Spike: follow a network node into a fresh window; log served-tip freshness."
-    mainClass.set("com.zw3rk.bean.node.relay.RelayFreshnessSpikeMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("spikeArgs")) {
-        args((project.property("spikeArgs") as String).split(" "))
-    }
-}
-
-// Unified relay-fleet health probe (relay-metrics plan §C): the reusable, aggregating replacement
-// for the ad-hoc `RelayProbeMain` over `fly ssh`. In probe mode it emits per-machine TSV rows; in
-// `--aggregate` mode it reads those rows from stdin and renders the one-screen fleet table — so
-// `make relay-fly-health` collects each machine's localhost probe over fly ssh and pipes the lot
-// here. standardInput is wired to System.in so the aggregate side can read the piped rows.
-//   gradle :node-app:relayFleetHealth -PfleetArgs="preview:localhost:3001:2 preprod:localhost:3002:1"
-//   … | gradle -q :node-app:relayFleetHealth -PfleetArgs="--aggregate"
-tasks.register<JavaExec>("relayFleetHealth") {
-    group = "verification"
-    description = "Probe/aggregate relay-fleet health (reachability, tip, lag) into one table."
-    mainClass.set("com.zw3rk.bean.node.relay.RelayFleetHealthMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    standardInput = System.`in`
-    if (project.hasProperty("fleetArgs")) {
-        args((project.property("fleetArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
 // Self-contained network-fork CLI: `fork-scan` polls arbitrary nodes and reports same-height,
 // different-hash forks; `am-i-forked` classifies whether OUR producer's tip sits on the network's
 // branch or is forging ahead on a private fork (the leios-512 signature). Both reuse
@@ -797,24 +727,6 @@ tasks.register<JavaExec>("networkFork") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     if (project.hasProperty("netArgs")) {
         args((project.property("netArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
-// Tip-diffusion wavefront aggregator (TW-1 / #173). The `relay-tip-wavefront` make target's shell
-// collector (scripts/relay-tip-wavefront.sh, reusing the #157 fly-logs pull) scrapes each machine's
-// `📥 [tip-arrival]` lines into OBS-tagged TSV and pipes them here on stdin; `--aggregate` aligns them
-// by block hash across the fleet and renders the recent-block wavefront (per-machine arrival Δ +
-// slowest hop). Mirrors relayFleetHealth's collect/aggregate split. standardInput = System.in.
-//   … OBS-line collector … | gradle -q :node-app:relayTipWavefront -PwavefrontArgs="--aggregate [--recent N]"
-tasks.register<JavaExec>("relayTipWavefront") {
-    group = "verification"
-    description = "Aggregate scraped [tip-arrival] lines into the per-block diffusion wavefront."
-    mainClass.set("com.zw3rk.bean.node.relay.TipWavefrontMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    standardInput = System.`in`
-    if (project.hasProperty("wavefrontArgs")) {
-        args((project.property("wavefrontArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
     }
 }
 

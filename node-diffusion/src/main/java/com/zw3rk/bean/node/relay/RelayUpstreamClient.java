@@ -1,0 +1,420 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.relay;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.node.DiffusionObserver;
+import com.zw3rk.bean.node.DiffusionPath;
+import java.time.Duration;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The <b>producer side</b> of topology (i) (M58, W1d): the NAT'd bean producer DIALS its relay's
+ * {@code --upstream-listen} port (NAT-clean outbound), proves it is genuinely this pool's producer
+ * (signs the relay's {@link RelayAuth} challenge with its relay-auth key, presenting the
+ * cold-signed {@link RelayAuthCert}), then SERVES its chain back ({@link N2nDuplex}) — the
+ * serve-on-outbound inversion (ADR-0017): the dialer serves, the relay (accepter) follows.
+ * Reconnects with backoff on a drop.
+ *
+ * <p>This is the producer-side mirror of a relay upstream listener: it runs in the full node (which
+ * supplies the chain and neutral transaction endpoints), while the deployable relay depends only on
+ * this published diffusion runtime. The relay-auth key + cert are minted offline by the relay
+ * application's key-generation command (the pool cold key signs once, then stays offline).
+ */
+public final class RelayUpstreamClient {
+
+  private RelayUpstreamClient() {}
+
+  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  // Steady-state read backstop: the producer parks serving at the tip, so a silently-dead relay
+  // (no FIN/RST) must still trip a reconnect. Generously above the relay's KeepAlive cadence (20
+  // s). The sub-second prober below is the primary detector; this is the belt-and-suspenders floor.
+  private static final int READ_TIMEOUT_MILLIS = 135_000;
+  private static final long DROP_POLL_MILLIS = 1_000;
+  // #92: aggressive OS TCP keepalive on the (single, opaque) relay dial — idle 1 s, probe every 1
+  // s,
+  // drop after 2 unanswered (≈3 s), so a truly TCP-dead relay (mode A: the host vanished, no
+  // FIN/RST) is reaped in seconds instead of SO_KEEPALIVE's ≈2 h. Producer-only opt-in; the OS knob
+  // canNOT see an app-level black hole where the fly proxy still ACKs (mode B) — the app-level
+  // KeepAlive prober below is that detector.
+  private static final int AGGRESSIVE_KEEPALIVE_SECONDS = 1;
+  // #92: producer→relay app-level liveness prober. The producer already ANSWERS the relay's probes
+  // (the KeepAliveServer in N2nResponders); this is the reverse initiator — it PROBES the relay so
+  // a
+  // relay that app-level black-holes the backhaul (mode B, invisible to OS keepalive) is caught in
+  // ~1–2 s. A sub-second deadline (a nearby relay answers in <100 ms, a 10x margin) + a 1 s
+  // interval
+  // mirror the relay-side #90 prober (RelayUpstreamListener). On ANY miss/exit the prober closes
+  // the
+  // mux, which trips serve()'s park loop below into a re-dial. The cookie is arbitrary (its own
+  // sub-flow).
+  private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
+  private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
+  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+
+  /** Protocols admitted on the authenticated producer-to-relay duplex. */
+  public static final Set<Integer> UPSTREAM_PROTOCOLS =
+      Set.of(
+          MiniProtocolId.HANDSHAKE.number(),
+          MiniProtocolId.CHAIN_SYNC.number(),
+          MiniProtocolId.BLOCK_FETCH.number(),
+          MiniProtocolId.TX_SUBMISSION2.number(),
+          MiniProtocolId.KEEP_ALIVE.number(),
+          MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
+          MiniProtocolId.RELAY_BLOCK_PUSH.number());
+
+  // P3.2 (6.3): cadence of the relay-egress health heartbeat (📤), and the downtime past which a
+  // sustained DOWN egress raises a named ALARM (so a dead egress — e.g. the P0.2 v1-cert reject —
+  // is
+  // a self-announcing log line, not a netstat hunt). Only emitted when a RelayEgressStatus is
+  // wired.
+  private static final long EGRESS_HEARTBEAT_MILLIS = 30_000;
+  private static final long EGRESS_DOWN_ALARM_MILLIS = 60_000;
+
+  /**
+   * Back-compat overload with no diffusion tracking (the egress serves through the bare reader, as
+   * before A2). Prefer the overload accepting a {@link DiffusionObserver} so a relay pulling our
+   * forged block is recorded.
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      N2nDuplex.TxSide transactions,
+      BooleanSupplier running,
+      long reconnectBackoffMillis) {
+    serve(
+        relayHost,
+        relayPort,
+        networkMagic,
+        authSecret,
+        cert,
+        chainToServe,
+        transactions,
+        running,
+        reconnectBackoffMillis,
+        DiffusionObserver.NOOP);
+  }
+
+  /**
+   * Connect to {@code relayHost:relayPort}, authenticate, serve {@code chainToServe} (and, when
+   * present, diffuse through {@code transactions}), and reconnect on drop until {@code running}
+   * goes false. Blocking — run on a virtual thread (one per relay).
+   *
+   * <p>A2: {@code diffusion} (default {@link DiffusionObserver#NOOP}) closes the measured #88 blind
+   * spot — the served reader is wrapped in a {@link DiffusionPath#RELAY_EGRESS}-tagged {@link
+   * LoggingChainReader}, so a relay rolling our forged header (announce) and pulling our block
+   * (BlockFetch) populates the trailing {@code relay_announce_ms}/{@code relay_n_pulls} columns of
+   * {@code forge-diffusion-<net>.csv}. Without this a relay-only forge logged {@code
+   * announce=blank,n_pulls=0} while the block LANDED. The wrap is a transparent decorator (the
+   * relay follows identically); it is built once and reused across reconnects.
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      N2nDuplex.TxSide transactions,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      DiffusionObserver diffusion) {
+    // Back-compat: no relay-egress health status wired ⇒ no 📤 heartbeats (tests / legacy callers).
+    serve(
+        relayHost,
+        relayPort,
+        networkMagic,
+        authSecret,
+        cert,
+        chainToServe,
+        transactions,
+        running,
+        reconnectBackoffMillis,
+        diffusion,
+        null);
+  }
+
+  /**
+   * As the diffusion-observer overload above, but with P3.2 (6.3) relay-egress health wired: {@code
+   * status} (nullable) is the shared {@link RelayEgressStatus} the serve loop updates — UP on a
+   * live session, the served tip as it advances, DOWN on drop — and off which a 📤 heartbeat is
+   * emitted every {@value #EGRESS_HEARTBEAT_MILLIS} ms (with a named ALARM once the egress has been
+   * DOWN longer than {@value #EGRESS_DOWN_ALARM_MILLIS} ms). A {@code null} status keeps the legacy
+   * behaviour exactly (no status tracking, no heartbeat).
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      N2nDuplex.TxSide transactions,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      DiffusionObserver diffusion,
+      RelayEgressStatus status) {
+    // Back-compat: no block-push source wired ⇒ no SW-2 push (legacy callers / tests).
+    serve(
+        relayHost,
+        relayPort,
+        networkMagic,
+        authSecret,
+        cert,
+        chainToServe,
+        transactions,
+        running,
+        reconnectBackoffMillis,
+        diffusion,
+        status,
+        null);
+  }
+
+  /**
+   * As the egress-status overload above, plus the SW-2 (#172) trusted forge-time block PUSH: when
+   * {@code pushSource} is non-null AND the {@code bean.relay.blockPush} flag is on, a {@link
+   * RelayBlockPushClient} runs on this <em>authenticated</em> duplex and pushes each forged block
+   * to the relay the instant it is forged — cutting the producer→relay first hop from a
+   * RollForward-announce + BlockFetch pull to ~one-way. The push rides the same one opaque anycast
+   * connection (no fleet knowledge), and the relay's pull follow stays the correctness backstop. A
+   * {@code null} source (or the flag off) keeps the pure pull behaviour byte-for-byte.
+   */
+  public static void serve(
+      String relayHost,
+      int relayPort,
+      long networkMagic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainReader chainToServe,
+      N2nDuplex.TxSide transactions,
+      BooleanSupplier running,
+      long reconnectBackoffMillis,
+      DiffusionObserver diffusion,
+      RelayEgressStatus status,
+      RelayBlockPushClient.BlockSource pushSource) {
+    // A2: wrap the served reader so the relay egress feeds RELAY_EGRESS announce/pull timings. NOOP
+    // diffusion ⇒ the wrap is inert (no recording) but still transparent, so the legacy overload is
+    // byte-for-byte unchanged behaviour.
+    ChainReader served = egressReader(chainToServe, relayHost, relayPort, diffusion);
+    long lastBeatNanos = System.nanoTime();
+    while (running.getAsBoolean()) {
+      Mux mux = null;
+      try {
+        mux =
+            Mux.connectTcp(
+                relayHost,
+                relayPort,
+                CONNECT_TIMEOUT_MILLIS,
+                READ_TIMEOUT_MILLIS,
+                UPSTREAM_PROTOCOLS,
+                AGGRESSIVE_KEEPALIVE_SECONDS);
+        HandshakeResult handshake =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+        if (handshake instanceof HandshakeResult.Accepted) {
+          // Prove we are the genuine producer for this pool: sign the relay's fresh challenge.
+          RelayAuth.respond(
+              mux.responderChannel(MiniProtocolId.RELAY_UPSTREAM_AUTH),
+              authSecret,
+              cert,
+              networkMagic);
+          // Serve our chain and neutral transaction endpoints so the relay follows and fans out.
+          N2nDuplex.start(mux, served, transactions);
+          // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the fly
+          // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
+          // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
+          // the
+          // relay-side #90 prober; belt-and-suspenders with READ_TIMEOUT_MILLIS.
+          startBackhaulProber(mux, running);
+          // SW-2 (#172): when a push source is wired AND the flag is on, PUSH each forged block
+          // down
+          // this authenticated duplex the instant it forges, so the relay ingests it without a pull
+          // round trip. Its own virtual thread; it returns on a drop (send/receive throws) and the
+          // serve loop below re-dials, starting a fresh push client that resumes from the latest
+          // forge. Never closes the mux itself (the serve loop owns teardown).
+          if (pushSource != null && RelayBlockPush.enabled()) {
+            final Mux pushMux = mux;
+            Thread.ofVirtual()
+                .name("producer-block-push")
+                .start(
+                    () ->
+                        new RelayBlockPushClient(
+                                pushMux.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
+                                pushSource,
+                                running)
+                            .run());
+          }
+          markUp(status, chainToServe);
+          System.out.printf(
+              "🔗 producer: connected to relay %s:%d — serving our chain%n", relayHost, relayPort);
+          // Park until the connection drops (the relay drives the follow + KeepAlive, and our
+          // prober
+          // reaps a stall), then reconnect.
+          while (running.getAsBoolean() && !mux.isClosed()) {
+            Thread.sleep(DROP_POLL_MILLIS);
+            markServed(status, chainToServe);
+            lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
+          }
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        closeQuietly(mux);
+        return;
+      } catch (RuntimeException dropped) {
+        // connect failed or the connection dropped — fall through to the backoff + reconnect
+        markDown(status, dropped.toString());
+      } finally {
+        closeQuietly(mux);
+      }
+      // The session ended (dropped, or the park loop exited): reflect DOWN and keep the heartbeat
+      // beating through the downtime so a sustained-dead egress crosses into ALARM in the log.
+      markDown(status, "egress session ended");
+      lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
+      if (!sleep(running, reconnectBackoffMillis)) {
+        return; // interrupted during backoff
+      }
+    }
+  }
+
+  /** P3.2 (6.3): mark the egress UP and seed the served tip (no-op when no status is wired). */
+  private static void markUp(RelayEgressStatus status, ChainReader chainToServe) {
+    if (status == null) {
+      return;
+    }
+    long now = System.nanoTime();
+    status.markUp(now);
+    status.markServed(servedTipBlockNo(chainToServe), now);
+  }
+
+  /** P3.2 (6.3): refresh the served tip block number from the chain we are serving the relay. */
+  private static void markServed(RelayEgressStatus status, ChainReader chainToServe) {
+    if (status != null) {
+      status.markServed(servedTipBlockNo(chainToServe), System.nanoTime());
+    }
+  }
+
+  /** P3.2 (6.3): record the egress DOWN (no-op when no status is wired). */
+  private static void markDown(RelayEgressStatus status, String reason) {
+    if (status != null) {
+      status.markDown(reason, System.nanoTime());
+    }
+  }
+
+  /**
+   * P3.2 (6.3): emit the 📤 relay-egress heartbeat if at least {@value #EGRESS_HEARTBEAT_MILLIS} ms
+   * have elapsed since the previous one; returns the (possibly advanced) last-beat timestamp. No-op
+   * when no status is wired.
+   */
+  private static long maybeHeartbeat(RelayEgressStatus status, long lastBeatNanos) {
+    if (status == null) {
+      return lastBeatNanos;
+    }
+    long now = System.nanoTime();
+    if (now - lastBeatNanos >= EGRESS_HEARTBEAT_MILLIS * 1_000_000L) {
+      System.out.println(status.heartbeatLine(now, EGRESS_DOWN_ALARM_MILLIS));
+      return now;
+    }
+    return lastBeatNanos;
+  }
+
+  /** The block number of the tip we are currently serving the relay ({@code -1} on any failure). */
+  private static long servedTipBlockNo(ChainReader chainToServe) {
+    try {
+      return chainToServe.tip().blockNo();
+    } catch (RuntimeException e) {
+      return -1;
+    }
+  }
+
+  /**
+   * A2: the relay-egress reader wrap — the producer→relay serve path decorated so every announce
+   * (ChainSync RollForward) and pull (BlockFetch) is tagged {@link DiffusionPath#RELAY_EGRESS} and
+   * fed to {@code diffusion}. Extracted (and public) so the wiring is unit-testable without a live
+   * TCP round trip. The peer label ({@code relay-egress:<host>:<port>}) only names the link in the
+   * decorator's own throttled log; the tracker keys diffusion by block hash, not by peer. A {@link
+   * DiffusionObserver#NOOP} observer yields a transparent, non-recording decorator.
+   */
+  public static ChainReader egressReader(
+      ChainReader chainToServe, String relayHost, int relayPort, DiffusionObserver diffusion) {
+    return new LoggingChainReader(
+        chainToServe,
+        "relay-egress:" + relayHost + ":" + relayPort,
+        diffusion,
+        DiffusionPath.RELAY_EGRESS);
+  }
+
+  /**
+   * #92: start the producer→relay app-level KeepAlive prober on {@code mux}'s KeepAlive initiator
+   * channel, on its own virtual thread. It probes the relay every {@link
+   * #BACKHAUL_KEEPALIVE_INTERVAL_MILLIS} with a {@link #BACKHAUL_KEEPALIVE_DEADLINE_MILLIS}
+   * response deadline; when the relay stops answering (the backhaul stalled/black-holed) the probe
+   * throws and {@link KeepAliveRunner#runPeriodic} returns, so the {@code finally} closes the mux —
+   * which trips {@code serve}'s park loop into a re-dial. The prober is the KeepAlive
+   * <em>initiator</em>; the producer separately runs the KeepAlive <em>responder</em> (in {@link
+   * N2nResponders}) that answers the relay's own probes, so the two directions coexist on the one
+   * id-8 sub-flow pair (the mux keys initiator and responder channels apart). Extracted
+   * (package-private) so it is unit coverable. Mirrors {@link RelayUpstreamListener}'s #90 prober
+   * exactly.
+   */
+  static void startBackhaulProber(Mux mux, BooleanSupplier running) {
+    KeepAliveClient prober =
+        new KeepAliveClient(
+            mux.channel(MiniProtocolId.KEEP_ALIVE),
+            Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS));
+    Thread.ofVirtual()
+        .name("producer-upstream-keepalive")
+        .start(
+            () -> {
+              try {
+                KeepAliveRunner.runPeriodic(
+                    prober, KEEP_ALIVE_COOKIE, BACKHAUL_KEEPALIVE_INTERVAL_MILLIS, running);
+              } finally {
+                mux.close();
+              }
+            });
+  }
+
+  private static void closeQuietly(Mux mux) {
+    if (mux != null) {
+      mux.close();
+    }
+  }
+
+  /** Sleep {@code millis} unless interrupted; returns false if interrupted (stop the loop). */
+  private static boolean sleep(BooleanSupplier running, long millis) {
+    if (!running.getAsBoolean()) {
+      return false;
+    }
+    try {
+      Thread.sleep(millis);
+      return true;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+}

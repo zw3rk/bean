@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Entry point for the `leios` fly process group of the `bean-relays` app — the EB-CAPABLE Leios relay
-# on :3003. Unlike the light multi-network fan-out relay (entrypoint.sh → `--relay-mode` → RelayMain,
-# which serves RANKING blocks only and has NO EB/vote wire), this runs `bin/node-app --leios-follow`
+# on :3003. Unlike the light multi-network fan-out relay (entrypoint.sh → relay-app, which serves
+# RANKING blocks only and has NO EB/vote wire), this runs `bin/node-app --leios-follow`
 # → LeiosFollowMain: it follows the live Leios testnet's RB chain (chain-sync/block-fetch) AND its EB
 # layer (LeiosNotify(18) offers/votes + LeiosFetch(19) EB + tx bodies), verifies each body byte-exact,
 # and re-serves the whole followed layer to inbound peers via `--listen 3003` (participation Level 1 —

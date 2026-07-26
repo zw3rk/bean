@@ -2870,7 +2870,7 @@ public final class FullNodeMain {
                               RelayHealthCheck.probe(
                                       pool,
                                       poolId,
-                                      poolRelay,
+                                      relayHealthEndpoint(poolRelay),
                                       selfCheckMagic,
                                       tip,
                                       Duration.ofSeconds(8))
@@ -4040,5 +4040,13 @@ public final class FullNodeMain {
       System.err.println("live ledger-state tracker disabled: " + e);
       return null;
     }
+  }
+
+  private static RelayHealthCheck.Endpoint relayHealthEndpoint(Relay relay) {
+    return switch (relay) {
+      case Relay.Host host -> new RelayHealthCheck.Host(host.dnsName(), host.port());
+      case Relay.Address address -> new RelayHealthCheck.Address(address.ip(), address.port());
+      case Relay.Srv srv -> new RelayHealthCheck.Srv(srv.dnsName());
+    };
   }
 }
