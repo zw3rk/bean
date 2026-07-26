@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
-import com.zw3rk.bean.ledger.conway.Nonce;
-import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.diagnostics.EtaDiagnostics;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -36,21 +34,76 @@ import java.util.List;
  * Praos nonce continuation — finish a frozen-candidate computation when the settled store has not
  * yet crossed the stability point (the η(302) insurance check, #198 class).
  *
- * <p>Seeds {@link PraosNonces} from a copied {@link PraosNonceCheckpoint} (the settled-fold state
- * at its tip point), then streams headers from a peer via ChainSync starting at that exact point,
- * folding each with the <b>production</b> transition ({@link PraosNonces#applyBlock} with the lab
- * nonce = the header's prev-hash, exactly as {@code PeerHeaderValidator.foldBlock}). Every header
- * must hash-chain onto the previous one, so the streamed suffix is pinned to the checkpoint's
- * chain — the peer is untrusted plumbing. Stops at the first header at or past the freeze slot
- * (whose application leaves the candidate untouched), then prints the frozen candidate and the
- * projected next-epoch nonce {@code candidate ⭒ lastEpochBlock}.
+ * <p>Seeds from a copied settled-fold checkpoint through {@link EtaDiagnostics}, then streams
+ * headers from a peer via ChainSync starting at that exact point. Each contribution is folded
+ * through the published production diagnostic transition with the header's prev-hash as the lab
+ * nonce. Every header must hash-chain onto the previous one, so the streamed suffix is pinned to
+ * the checkpoint's chain — the peer is untrusted plumbing. Stops at the first header at or past
+ * the freeze slot (whose application leaves the candidate untouched), then prints the frozen
+ * candidate and projected next-epoch nonce {@code candidate ⭒ lastEpochBlock}.
  *
- * <p>Usage: {@code gradle :node-app:etaContinue -PetaContinueArgs="--checkpoint <praos-nonce-copy>
- * --peer host:port:magic --first-slot-next-epoch 128822400 --stability-window 172800"}
+ * <p>Usage: {@code gradle :node-ops-tools:etaContinue
+ * -PetaContinueArgs="--checkpoint <praos-nonce-copy> --peer host:port:magic
+ * --first-slot-next-epoch 128822400 --stability-window 172800"}
  */
 public final class EtaContinueMain {
 
   private EtaContinueMain() {}
+
+  record HeaderContribution(long slot, byte[] previousHash, byte[] headerHash, byte[] vrfOutput) {
+    HeaderContribution {
+      previousHash = previousHash.clone();
+      headerHash = headerHash.clone();
+      vrfOutput = vrfOutput.clone();
+    }
+
+    @Override
+    public byte[] previousHash() {
+      return previousHash.clone();
+    }
+
+    @Override
+    public byte[] headerHash() {
+      return headerHash.clone();
+    }
+
+    @Override
+    public byte[] vrfOutput() {
+      return vrfOutput.clone();
+    }
+  }
+
+  record FoldProgress(
+      EtaDiagnostics.NonceState nonces, byte[] lastHash, long lastSlot, long folded) {
+    FoldProgress {
+      lastHash = lastHash.clone();
+    }
+
+    @Override
+    public byte[] lastHash() {
+      return lastHash.clone();
+    }
+  }
+
+  static FoldProgress applyContribution(
+      FoldProgress progress,
+      HeaderContribution contribution,
+      long firstSlotNextEpoch,
+      long stabilityWindow) {
+    if (!Arrays.equals(contribution.previousHash(), progress.lastHash())) {
+      throw new IllegalArgumentException("header does not extend the checkpoint suffix");
+    }
+    EtaDiagnostics.NonceState advanced =
+        EtaDiagnostics.applyBlock(
+            progress.nonces(),
+            contribution.vrfOutput(),
+            contribution.previousHash(),
+            contribution.slot(),
+            firstSlotNextEpoch,
+            stabilityWindow);
+    return new FoldProgress(
+        advanced, contribution.headerHash(), contribution.slot(), progress.folded() + 1);
+  }
 
   public static void main(String[] args) throws Exception {
     Path checkpointFile = null;
@@ -75,26 +128,24 @@ public final class EtaContinueMain {
     long freezeSlot = firstSlotNextEpoch - stabilityWindow;
 
     final Path cpFile = checkpointFile;
-    PraosNonceCheckpoint cp =
-        PraosNonceCheckpoint.readFrom(cpFile)
+    EtaDiagnostics.Checkpoint cp =
+        EtaDiagnostics.readCheckpoint(cpFile)
             .orElseThrow(() -> new IllegalArgumentException("unreadable " + cpFile));
-    PraosNonces nonces = cp.nonces();
+    EtaDiagnostics.NonceState nonces = cp.nonces();
     System.out.printf(
         "seed: slot=%d epoch=%d tip=%s%n  candidate=%s%n  lastEpochBlock=%s%n",
         cp.slot(),
         cp.epoch(),
         HexFormat.of().formatHex(cp.hash()),
-        HexFormat.of().formatHex(nonces.candidate().value()),
-        HexFormat.of().formatHex(nonces.lastEpochBlock().value()));
+        HexFormat.of().formatHex(nonces.candidate()),
+        HexFormat.of().formatHex(nonces.lastEpochBlock()));
     if (cp.slot() >= freezeSlot) {
       System.out.println("checkpoint already past the freeze — candidate is final as-is");
     }
 
     String[] parts = peer.split(":");
     Point ourTip = Point.at(cp.slot(), cp.hash());
-    byte[] lastHash = cp.hash();
-    long lastSlot = cp.slot();
-    long folded = 0;
+    FoldProgress progress = new FoldProgress(nonces, cp.hash(), cp.slot(), 0);
     try (Mux mux = Mux.connectTcp(parts[0], Integer.parseInt(parts[1]), 10_000)) {
       HandshakeResult hs =
           HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), Long.parseLong(parts[2]));
@@ -138,21 +189,21 @@ public final class EtaContinueMain {
           System.exit(1);
         }
         // Hash-contiguity: pins the streamed suffix to the checkpoint's (settled, canonical) chain.
-        if (!Arrays.equals(h.prevHash(), lastHash)) {
+        if (!Arrays.equals(h.prevHash(), progress.lastHash())) {
           System.err.printf(
               "contiguity BREAK at slot %d: prev=%s != last=%s%n",
               h.slot(),
               HexFormat.of().formatHex(h.prevHash()),
-              HexFormat.of().formatHex(lastHash));
+              HexFormat.of().formatHex(progress.lastHash()));
           System.exit(1);
+          return;
         }
-        // Production fold semantics (PeerHeaderValidator.foldBlock): lab = prev-hash as nonce.
-        byte[] prev = h.prevHash();
-        Nonce labNonce = (prev == null || prev.length == 0) ? Nonce.NEUTRAL : new Nonce(prev);
-        nonces = nonces.applyBlock(h.vrfOutput(), labNonce, h.slot(), firstSlotNextEpoch, stabilityWindow);
-        folded++;
-        lastHash = h.headerHash();
-        lastSlot = h.slot();
+        progress =
+            applyContribution(
+                progress,
+                new HeaderContribution(h.slot(), h.prevHash(), h.headerHash(), h.vrfOutput()),
+                firstSlotNextEpoch,
+                stabilityWindow);
         if (h.slot() >= freezeSlot) {
           break; // this block leaves the candidate untouched — it is final now
         }
@@ -160,13 +211,17 @@ public final class EtaContinueMain {
     }
     System.out.printf(
         "folded %d header(s); last block slot=%d hash=%s (koios-checkable)%n",
-        folded, lastSlot, HexFormat.of().formatHex(lastHash));
+        progress.folded(),
+        progress.lastSlot(),
+        HexFormat.of().formatHex(progress.lastHash()));
     System.out.printf(
-        "frozen candidate = %s%n", HexFormat.of().formatHex(nonces.candidate().value()));
+        "frozen candidate = %s%n",
+        HexFormat.of().formatHex(progress.nonces().candidate()));
     System.out.printf(
-        "lastEpochBlock   = %s%n", HexFormat.of().formatHex(nonces.lastEpochBlock().value()));
+        "lastEpochBlock   = %s%n",
+        HexFormat.of().formatHex(progress.nonces().lastEpochBlock()));
     System.out.printf(
         "η(next epoch)    = candidate ⭒ lastEpochBlock = %s%n",
-        HexFormat.of().formatHex(nonces.nextEpochNonce().value()));
+        HexFormat.of().formatHex(EtaDiagnostics.nextEpochNonce(progress.nonces())));
   }
 }

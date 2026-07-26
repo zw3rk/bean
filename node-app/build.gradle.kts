@@ -379,23 +379,6 @@ tasks.register<JavaExec>("etaRefold") {
     }
 }
 
-// Praos nonce continuation: seed from a copied praos-nonce checkpoint and fold peer-streamed
-// headers to (and past) the stability point — finishes a frozen-candidate/next-η computation
-// when the settled store has not crossed the freeze yet (η insurance check).
-//   gradle :node-app:etaContinue -PetaContinueArgs="--checkpoint <copy> --peer host:port:magic
-//     --first-slot-next-epoch <slot> --stability-window <slots>"
-tasks.register<JavaExec>("etaContinue") {
-    group = "verification"
-    description = "Continue a praos-nonce checkpoint over peer headers to the freeze (η probe)."
-    mainClass.set("com.zw3rk.bean.node.replay.EtaContinueMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    workingDir = rootProject.projectDir
-    maxHeapSize = "2g"
-    if (project.hasProperty("etaContinueArgs")) {
-        args((project.property("etaContinueArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
 // RCA diagnostic (work/v2ctx-rca): drive ONE target Conway tx through the production phase-2
 // ScriptContext builder the way Phase2GenesisSoak does, dumping bean's built ScriptContext for a
 // field-level diff vs the node (ctxdump). Run:

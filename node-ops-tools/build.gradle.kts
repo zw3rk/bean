@@ -102,6 +102,22 @@ tasks.register<JavaExec>("etaScheduleProbe") {
     }
 }
 
+tasks.register<JavaExec>("etaContinue") {
+    group = "verification"
+    description = "Continue a praos-nonce checkpoint over peer headers to the freeze (η probe)."
+    mainClass.set("com.zw3rk.bean.node.replay.EtaContinueMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    maxHeapSize = "2g"
+    if (project.hasProperty("etaContinueArgs")) {
+        args(
+            (project.property("etaContinueArgs") as String)
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() })
+    }
+}
+
 tasks.register<JavaExec>("genesisRatifyCompare") {
     group = "application"
     description = "Diff bean's genesis-ratify per-boundary candidates vs a cardano-node oracle."
