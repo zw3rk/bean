@@ -283,10 +283,20 @@ write_fixture_jar "$forge_bundle/lib/node-ops-forge-1.0.jar" org/example/Forge.c
 expect_failure "forge module closure" "forbidden module JAR: node-ops-forge-1.0.jar" \
   "$CLOSURE_CHECKER" --bundle "$forge_bundle"
 
+perf_bundle=$(fresh_bundle forbidden-perf)
+write_fixture_jar "$perf_bundle/lib/node-ops-perf-1.0.jar" org/example/Perf.class
+expect_failure "performance module closure" "forbidden module JAR: node-ops-perf-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$perf_bundle"
+
 commons_bundle=$(fresh_bundle forbidden-commons)
 write_fixture_jar "$commons_bundle/lib/bean-commons-1.0.jar" org/example/Commons.class
 expect_failure "commons module closure" "forbidden module JAR: bean-commons-1.0.jar" \
   "$CLOSURE_CHECKER" --bundle "$commons_bundle"
+
+kalxas_bundle=$(fresh_bundle forbidden-kalxas)
+write_fixture_jar "$kalxas_bundle/lib/sentry-domain-1.0.jar" org/example/Sentry.class
+expect_failure "Kalxas module closure" "forbidden module JAR: sentry-domain-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$kalxas_bundle"
 
 forkoracle_bundle=$(fresh_bundle forbidden-forkoracle)
 write_fixture_jar "$forkoracle_bundle/lib/fork-utility.jar" \
