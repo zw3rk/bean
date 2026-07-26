@@ -167,7 +167,13 @@ public final class Phase2Diagnostics {
     }
   }
 
-  /** Bounded inputs for locating and reproducing one transaction from immutable chunks. */
+  /**
+   * Bounded inputs for locating and reproducing one transaction from immutable chunks.
+   *
+   * <p>{@code network} may be {@code null} to preserve the legacy RCA tool's default of expressing
+   * validity intervals in raw slots. Supplying a network enables that network's slot-to-POSIX
+   * conversion.
+   */
   public record RcaRequest(
       Path immutableDb,
       byte[] targetTransactionId,
@@ -182,7 +188,7 @@ public final class Phase2Diagnostics {
       Objects.requireNonNull(immutableDb, "immutableDb");
       targetTransactionId = exactCopy(targetTransactionId, 32, "targetTransactionId");
       requireScanBounds(firstChunk, lastChunk, maxChunkBytes, maxTransactions);
-      network = normalizeNetwork(network);
+      network = network == null ? null : normalizeNetwork(network);
       Objects.requireNonNull(protocolMajorOverride, "protocolMajorOverride");
       if (protocolMajorOverride.isPresent()
           && (protocolMajorOverride.getAsInt() < 0
@@ -361,8 +367,16 @@ public final class Phase2Diagnostics {
       if (producerTransactionsFound < 0) {
         throw new IllegalArgumentException("producerTransactionsFound must be non-negative");
       }
-      Objects.requireNonNull(targetTransactionId, "targetTransactionId");
-      missingProducerTransactionIds = List.copyOf(missingProducerTransactionIds);
+      targetTransactionId = requireTransactionId(targetTransactionId);
+      Objects.requireNonNull(missingProducerTransactionIds, "missingProducerTransactionIds");
+      if (missingProducerTransactionIds.size() > MAX_ARTIFACTS) {
+        throw new IllegalArgumentException(
+            "missingProducerTransactionIds exceeds " + MAX_ARTIFACTS + " entries");
+      }
+      missingProducerTransactionIds =
+          missingProducerTransactionIds.stream()
+              .map(Phase2Diagnostics::requireTransactionId)
+              .toList();
       Objects.requireNonNull(analysis, "analysis");
       Objects.requireNonNull(artifacts, "artifacts");
       if (!analysis.equals(artifacts.analysis())) {
@@ -370,6 +384,20 @@ public final class Phase2Diagnostics {
       }
       if (complete && !found) {
         throw new IllegalArgumentException("a complete RCA report must have found the target");
+      }
+      if (complete && !missingProducerTransactionIds.isEmpty()) {
+        throw new IllegalArgumentException("a complete RCA report cannot have missing producers");
+      }
+      if (!found && producerTransactionsFound != 0) {
+        throw new IllegalArgumentException("an absent target cannot have producer transactions");
+      }
+      if (artifacts.targetTransaction().length != 0 && !found) {
+        throw new IllegalArgumentException("target artifacts require a found target");
+      }
+      if (artifacts.targetTransaction().length != 0
+          && producerTransactionsFound != artifacts.producers().size()) {
+        throw new IllegalArgumentException(
+            "producerTransactionsFound must match retained producer artifacts");
       }
     }
 
@@ -766,6 +794,13 @@ public final class Phase2Diagnostics {
         wanted.stream().filter(id -> !producers.containsKey(id)).sorted().toList();
     byte[] targetTransaction = assembleTransaction(target.transaction());
     int protocolMajor = request.protocolMajorOverride().orElse(target.protocolMajor());
+    String legacyAnalysis =
+        legacyAnalysis(
+            targetTransaction,
+            new ArrayList<>(producers.values()),
+            wanted,
+            request.network(),
+            protocolMajor);
     if (!missing.isEmpty()) {
       String detail =
           "target found, but "
@@ -782,17 +817,10 @@ public final class Phase2Diagnostics {
           budget.used(),
           producers.size(),
           missing,
-          detail,
-          artifacts(targetTransaction, wanted, producers, detail));
+          legacyAnalysis,
+          artifacts(targetTransaction, wanted, producers, legacyAnalysis));
     }
 
-    String analysis =
-        evaluateTransaction(
-            targetTransaction,
-            new ArrayList<>(producers.values()),
-            request.network(),
-            target.slot(),
-            protocolMajor);
     return new RcaReport(
         true,
         true,
@@ -803,8 +831,8 @@ public final class Phase2Diagnostics {
         budget.used(),
         producers.size(),
         List.of(),
-        analysis,
-        artifacts(targetTransaction, wanted, producers, analysis));
+        legacyAnalysis,
+        artifacts(targetTransaction, wanted, producers, legacyAnalysis));
   }
 
   private static void requireLanguage(CostVector costVector, Language expected) {
@@ -822,6 +850,248 @@ public final class Phase2Diagnostics {
   private static void addVector(
       CostModels models, int languageId, Language language, List<CostVector> output) {
     models.forLanguage(languageId).ifPresent(v -> output.add(new CostVector(language, v)));
+  }
+
+  private static String legacyAnalysis(
+      byte[] targetTransaction,
+      List<byte[]> producerTransactions,
+      Set<String> producerIds,
+      String network,
+      int protocolMajor) {
+    Map<Transaction.Input, UtxoEntry> utxo = new java.util.HashMap<>();
+    for (byte[] producerBytes : producerTransactions) {
+      ConwayTx.DecodedTransaction producer = ConwayTx.decodeTransaction(producerBytes);
+      for (int outputIndex = 0; outputIndex < producer.body().outputs().size(); outputIndex++) {
+        utxo.put(
+            new Transaction.Input(producer.body().txId(), outputIndex),
+            LedgerValidator.entryOf(producer.body().outputs().get(outputIndex)));
+      }
+    }
+
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(targetTransaction);
+    Transaction tx = decoded.body();
+    WitnessSet witnesses = decoded.witnessSet();
+    HexFormat hex = HexFormat.of();
+    StringBuilder report = new StringBuilder();
+    report.append("txid=").append(hex.formatHex(tx.txId())).append('\n');
+    report.append("is_valid=").append(decoded.valid()).append('\n');
+    report.append("protocolMajor=").append(protocolMajor).append('\n');
+    report
+        .append("v1Scripts=")
+        .append(witnesses.plutusV1Scripts().size())
+        .append(" v2Scripts=")
+        .append(witnesses.plutusV2Scripts().size())
+        .append(" v3Scripts=")
+        .append(witnesses.plutusV3Scripts().size())
+        .append('\n');
+
+    report
+        .append("datums(plutusDatums.size=")
+        .append(witnesses.plutusDatums().size())
+        .append("):\n");
+    Map<String, Integer> datumHashCount = new LinkedHashMap<>();
+    for (byte[] datum : witnesses.plutusDatums()) {
+      datumHashCount.merge(hex.formatHex(Blake2b.hash256(datum)), 1, Integer::sum);
+    }
+    datumHashCount.forEach(
+        (hash, count) ->
+            report
+                .append("  datumHash=")
+                .append(hash)
+                .append(" count=")
+                .append(count)
+                .append('\n'));
+    for (byte[] datum : witnesses.plutusDatums()) {
+      report.append("  datumCbor=").append(hex.formatHex(datum)).append('\n');
+    }
+
+    report.append("\n-- resolved inputs (sorted TxIn order) --\n");
+    for (Transaction.Input input : ScriptContextBuilder.sortedInputs(tx.inputs())) {
+      UtxoEntry entry = utxo.get(input);
+      report
+          .append("  in=")
+          .append(hex.formatHex(input.txId()))
+          .append('#')
+          .append(input.index())
+          .append(" resolved=")
+          .append(entry != null);
+      if (entry != null) {
+        report
+            .append(" coin=")
+            .append(entry.coin())
+            .append(" payCred=")
+            .append(
+                entry.paymentCredential() == null
+                    ? "null"
+                    : (entry.paymentCredential().isScript() ? "script:" : "key:")
+                        + hex.formatHex(entry.paymentCredential().hash()))
+            .append(" assets=")
+            .append(entry.assets() == null ? "null" : "present")
+            .append(" datum=")
+            .append(
+                entry.datum() == null
+                    ? "none"
+                    : (entry.datum().inline() != null ? "inline" : "hash"))
+            .append(" refScript=")
+            .append(entry.referenceScriptHash() != null);
+      }
+      report.append('\n');
+    }
+
+    report.append("\n-- reference inputs --\n");
+    for (Transaction.Input input : ScriptContextBuilder.sortedInputs(tx.referenceInputs())) {
+      UtxoEntry entry = utxo.get(input);
+      report
+          .append("  refIn=")
+          .append(hex.formatHex(input.txId()))
+          .append('#')
+          .append(input.index())
+          .append(" resolved=")
+          .append(entry != null);
+      if (entry != null) {
+        report.append(" refScript=").append(entry.referenceScriptHash() != null);
+      }
+      report.append('\n');
+    }
+
+    report.append("\n-- mint policies (sorted, the Mint RdmrPtr order) --\n");
+    List<byte[]> policies = new ArrayList<>();
+    for (var assetId : tx.mint().quantities().keySet()) {
+      if (policies.stream()
+          .noneMatch(policy -> java.util.Arrays.equals(policy, assetId.policyId()))) {
+        policies.add(assetId.policyId());
+      }
+    }
+    policies.sort(java.util.Arrays::compareUnsigned);
+    for (int index = 0; index < policies.size(); index++) {
+      report
+          .append("  [")
+          .append(index)
+          .append("] policy=")
+          .append(hex.formatHex(policies.get(index)))
+          .append('\n');
+    }
+
+    report.append("\n-- redeemers --\n");
+    List<WitnessSet.Redeemer> redeemers = witnesses.redeemers();
+    for (int index = 0; index < redeemers.size(); index++) {
+      WitnessSet.Redeemer redeemer = redeemers.get(index);
+      report
+          .append("  redeemer[")
+          .append(index)
+          .append("] tag=")
+          .append(redeemer.tag())
+          .append(" index=")
+          .append(redeemer.index())
+          .append(" exUnits=(mem=")
+          .append(redeemer.exUnitsMem())
+          .append(",steps=")
+          .append(redeemer.exUnitsSteps())
+          .append(")\n");
+    }
+
+    SlotTime slotTime = network == null ? null : SlotTime.forNetwork(network);
+    for (int index = 0; index < redeemers.size(); index++) {
+      WitnessSet.Redeemer redeemer = redeemers.get(index);
+      WitnessSet.PlutusScript.Language language = legacyLanguageOf(witnesses, tx, utxo);
+      report
+          .append("\n==== redeemer[")
+          .append(index)
+          .append("] tag=")
+          .append(redeemer.tag())
+          .append(" lang=")
+          .append(language)
+          .append(" ====\n");
+      if (language == null) {
+        report.append("  (no resolvable Plutus script for this redeemer)\n");
+        continue;
+      }
+      try {
+        byte[] context =
+            ScriptContextBuilder.buildContext(
+                language, redeemer, tx, witnesses, utxo, slotTime, protocolMajor);
+        report.append("  scriptContext=").append(hex.formatHex(context)).append('\n');
+        report
+            .append("  redeemerData=")
+            .append(redeemer.redeemerCbor() == null ? "" : hex.formatHex(redeemer.redeemerCbor()))
+            .append('\n');
+        report
+            .append("  PRODUCTION EVAL: ")
+            .append(
+                ScriptDataBuilderBridge.evalRedeemerProduction(
+                    language, redeemer, tx, witnesses, utxo, protocolMajor))
+            .append('\n');
+      } catch (RuntimeException failure) {
+        report.append("  BUILD THREW: ").append(failure).append('\n');
+      }
+    }
+
+    report.append("\n-- witness scripts (all langs, peeled flat) --\n");
+    List<WitnessSet.PlutusScript> witnessScripts = new ArrayList<>();
+    witnessScripts.addAll(witnesses.plutusV1Scripts());
+    witnessScripts.addAll(witnesses.plutusV2Scripts());
+    witnessScripts.addAll(witnesses.plutusV3Scripts());
+    for (WitnessSet.PlutusScript script : witnessScripts) {
+      report
+          .append("  lang=")
+          .append(script.language())
+          .append(" hash=")
+          .append(hex.formatHex(script.scriptHash()))
+          .append(" flat=")
+          .append(hex.formatHex(Phase2Validator.peelToFlat(script.cbor())))
+          .append('\n');
+    }
+
+    report.append("\n-- reference scripts on resolved inputs/refInputs (peeled flat) --\n");
+    List<Transaction.Input> scriptInputs = new ArrayList<>(tx.inputs());
+    scriptInputs.addAll(tx.referenceInputs());
+    for (Transaction.Input input : scriptInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null || entry.referenceScript() == null) {
+        continue;
+      }
+      WitnessSet.PlutusScript script = entry.referenceScript();
+      report
+          .append("  in=")
+          .append(hex.formatHex(input.txId()))
+          .append('#')
+          .append(input.index())
+          .append(" lang=")
+          .append(script.language())
+          .append(" hash=")
+          .append(hex.formatHex(script.scriptHash()))
+          .append(" flat=")
+          .append(hex.formatHex(Phase2Validator.peelToFlat(script.cbor())))
+          .append('\n');
+    }
+
+    report
+        .append("\n-- producer txids (for ctxdump producers mode) --\n")
+        .append(String.join(",", producerIds))
+        .append('\n');
+    return report.toString();
+  }
+
+  private static WitnessSet.PlutusScript.Language legacyLanguageOf(
+      WitnessSet witnesses, Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    if (!witnesses.plutusV3Scripts().isEmpty()) {
+      return WitnessSet.PlutusScript.Language.V3;
+    }
+    if (!witnesses.plutusV2Scripts().isEmpty()) {
+      return WitnessSet.PlutusScript.Language.V2;
+    }
+    if (!witnesses.plutusV1Scripts().isEmpty()) {
+      return WitnessSet.PlutusScript.Language.V1;
+    }
+    List<Transaction.Input> inputs = new ArrayList<>(tx.inputs());
+    inputs.addAll(tx.referenceInputs());
+    for (Transaction.Input input : inputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null && entry.referenceScript() != null) {
+        return entry.referenceScript().language();
+      }
+    }
+    return null;
   }
 
   private static RcaArtifacts artifacts(
@@ -852,7 +1122,6 @@ public final class Phase2Diagnostics {
     addWitnessScripts(scripts, target.witnessSet().plutusV3Scripts());
     addReferenceScripts(scripts, target.body().inputs(), utxo);
     addReferenceScripts(scripts, target.body().referenceInputs(), utxo);
-    addReferenceScripts(scripts, target.body().collateral().inputs(), utxo);
     return new RcaArtifacts(
         targetTransaction, producerArtifacts, new ArrayList<>(scripts.values()), analysis);
   }

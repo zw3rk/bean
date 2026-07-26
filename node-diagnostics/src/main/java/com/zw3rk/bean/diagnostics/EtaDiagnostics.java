@@ -26,7 +26,6 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
@@ -42,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * Stable, JDK-shaped access to the node's epoch-nonce diagnostics. Operator tools can inspect a
@@ -201,6 +201,59 @@ public final class EtaDiagnostics {
     }
   }
 
+  /** Whether a transition was first observed in the settled store or a peer continuation. */
+  public enum TransitionSource {
+    STORE("store"),
+    PEER("peer");
+
+    private final String legacyLabel;
+
+    TransitionSource(String legacyLabel) {
+      this.legacyLabel = legacyLabel;
+    }
+  }
+
+  /** One structured epoch transition, including the exact legacy refold rendering inputs. */
+  public record Transition(
+      long epoch, byte[] nonce, long slot, OptionalLong blockNo, TransitionSource source) {
+    public Transition {
+      if (epoch < 0 || slot < 0) {
+        throw new IllegalArgumentException("transition epoch and slot must be non-negative");
+      }
+      nonce = exactCopy(nonce, 32, "nonce");
+      Objects.requireNonNull(blockNo, "blockNo");
+      if (blockNo.isPresent() && blockNo.getAsLong() < 0) {
+        throw new IllegalArgumentException("transition blockNo must be non-negative");
+      }
+      Objects.requireNonNull(source, "source");
+      if (source == TransitionSource.STORE && blockNo.isEmpty()) {
+        throw new IllegalArgumentException("store transition requires a block number");
+      }
+      if (source == TransitionSource.PEER && blockNo.isPresent()) {
+        throw new IllegalArgumentException("peer transition must not carry a block number");
+      }
+    }
+
+    @Override
+    public byte[] nonce() {
+      return nonce.clone();
+    }
+
+    /** Render the byte-identical line emitted by the legacy EtaRefold tool. */
+    public String legacyLine() {
+      return "epoch "
+          + epoch
+          + " → η="
+          + HexFormat.of().formatHex(nonce)
+          + " (first block: slot "
+          + slot
+          + (blockNo.isPresent() ? ", block " + blockNo.getAsLong() : "")
+          + ", "
+          + source.legacyLabel
+          + ")";
+    }
+  }
+
   /** Immutable outcome of a bounded refold, including the final tip and epoch transitions. */
   public record RefoldResult(
       long storedBlocksFolded,
@@ -211,7 +264,8 @@ public final class EtaDiagnostics {
       NonceState nonces,
       byte[] nextEpochNonce,
       boolean nextEpochNonceFrozen,
-      List<String> transitions) {
+      List<String> transitions,
+      List<Transition> transitionDetails) {
 
     public RefoldResult {
       if (storedBlocksFolded < 0 || continuationHeadersFolded < 0 || tipSlot < -1) {
@@ -225,6 +279,36 @@ public final class EtaDiagnostics {
       Objects.requireNonNull(nonces, "nonces");
       nextEpochNonce = exactCopy(nextEpochNonce, 32, "nextEpochNonce");
       transitions = List.copyOf(transitions);
+      transitionDetails = List.copyOf(transitionDetails);
+      if (!transitions.equals(transitionDetails.stream().map(Transition::legacyLine).toList())
+          && !transitionDetails.isEmpty()) {
+        throw new IllegalArgumentException(
+            "transition strings must exactly render transitionDetails");
+      }
+    }
+
+    /** Source-compatible result for callers that do not carry structured transition details. */
+    public RefoldResult(
+        long storedBlocksFolded,
+        long continuationHeadersFolded,
+        long tipSlot,
+        byte[] tipHash,
+        long currentEpoch,
+        NonceState nonces,
+        byte[] nextEpochNonce,
+        boolean nextEpochNonceFrozen,
+        List<String> transitions) {
+      this(
+          storedBlocksFolded,
+          continuationHeadersFolded,
+          tipSlot,
+          tipHash,
+          currentEpoch,
+          nonces,
+          nextEpochNonce,
+          nextEpochNonceFrozen,
+          transitions,
+          List.of());
     }
 
     @Override
@@ -270,12 +354,8 @@ public final class EtaDiagnostics {
       throw new IllegalArgumentException(
           "maxStoredBlocks must be in [1," + MAX_STORED_BLOCKS + "]");
     }
-    long maximumEntries =
-        maxStoredBlocks > (Long.MAX_VALUE - 1_024) / 4
-            ? Long.MAX_VALUE
-            : maxStoredBlocks * 4 + 1_024;
-    requireNoFollowTree(immutableDb, maximumEntries);
-    try (ImmutableDb db = new ImmutableDb(immutableDb)) {
+    requireBoundedImmutableTree(immutableDb, maxStoredBlocks);
+    try (ImmutableDb db = ImmutableDb.openReadOnly(immutableDb, maxStoredBlocks)) {
       long size = db.size();
       if (size > maxStoredBlocks) {
         throw new IllegalArgumentException(
@@ -287,7 +367,12 @@ public final class EtaDiagnostics {
     }
   }
 
-  private static void requireNoFollowTree(Path root, long maximumEntries) throws IOException {
+  private static void requireBoundedImmutableTree(Path root, long maxStoredBlocks)
+      throws IOException {
+    long maximumEntries =
+        maxStoredBlocks > (Long.MAX_VALUE - 1_024) / 4
+            ? Long.MAX_VALUE
+            : maxStoredBlocks * 4 + 1_024;
     if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalArgumentException("immutable-db is not a regular directory: " + root);
     }
@@ -319,6 +404,7 @@ public final class EtaDiagnostics {
    */
   public static RefoldResult refold(RefoldRequest request) throws IOException {
     Objects.requireNonNull(request, "request");
+    requireBoundedImmutableTree(request.immutableDb(), request.maxStoredBlocks());
     GenesisVrfReplay replay =
         new GenesisVrfReplay(
             request.initialNonce(),
@@ -326,6 +412,7 @@ public final class EtaDiagnostics {
             request.securityParameter(),
             request.activeSlotCoefficient());
     List<String> transitions = new ArrayList<>();
+    List<Transition> transitionDetails = new ArrayList<>();
     long stored = 0;
     long visited = 0;
     long continued = 0;
@@ -333,8 +420,9 @@ public final class EtaDiagnostics {
     byte[] tipHash = new byte[0];
     long lastEpoch = replay.currentEpoch();
 
-    try (ChainDb chainDb = new ChainDb(new ImmutableDb(request.immutableDb()), 1)) {
-      Optional<StoredBlock> cursor = chainDb.next(null);
+    try (ImmutableDb immutableDb =
+        ImmutableDb.openReadOnly(request.immutableDb(), request.maxStoredBlocks())) {
+      Optional<StoredBlock> cursor = immutableDb.next(null);
       while (cursor.isPresent()) {
         StoredBlock storedBlock = cursor.orElseThrow();
         if (visited >= request.maxStoredBlocks()) {
@@ -354,11 +442,19 @@ public final class EtaDiagnostics {
           replay.advanceTrustedPraos(
               block.eraIndex(), header.slot(), header.prevHash(), header.vrfOutput());
           stored++;
-          lastEpoch = addTransition(transitions, replay, lastEpoch, header.slot(), "immutable");
+          lastEpoch =
+              addTransition(
+                  transitions,
+                  transitionDetails,
+                  replay,
+                  lastEpoch,
+                  header.slot(),
+                  OptionalLong.of(storedBlock.blockNo()),
+                  TransitionSource.STORE);
         }
         tipSlot = storedBlock.slotNo();
         tipHash = storedBlock.hash();
-        cursor = chainDb.next(storedBlock.hash());
+        cursor = immutableDb.next(storedBlock.hash());
       }
     }
 
@@ -375,7 +471,15 @@ public final class EtaDiagnostics {
       continued++;
       tipSlot = header.slot();
       tipHash = header.headerHash();
-      lastEpoch = addTransition(transitions, replay, lastEpoch, header.slot(), "continuation");
+      lastEpoch =
+          addTransition(
+              transitions,
+              transitionDetails,
+              replay,
+              lastEpoch,
+              header.slot(),
+              OptionalLong.empty(),
+              TransitionSource.PEER);
     }
 
     return new RefoldResult(
@@ -387,7 +491,8 @@ public final class EtaDiagnostics {
         fromPraos(replay.nonces()),
         replay.nextEpochNonce().value(),
         replay.nextEpochNonceFrozen(),
-        transitions);
+        transitions,
+        transitionDetails);
   }
 
   /**
@@ -498,21 +603,18 @@ public final class EtaDiagnostics {
 
   private static long addTransition(
       List<String> transitions,
+      List<Transition> transitionDetails,
       GenesisVrfReplay replay,
       long previousEpoch,
       long slot,
-      String source) {
+      OptionalLong blockNo,
+      TransitionSource source) {
     long epoch = replay.currentEpoch();
     if (epoch != previousEpoch) {
-      transitions.add(
-          "epoch "
-              + epoch
-              + " eta="
-              + HexFormat.of().formatHex(replay.epochNonce().value())
-              + " slot="
-              + slot
-              + " source="
-              + source);
+      Transition transition =
+          new Transition(epoch, replay.epochNonce().value(), slot, blockNo, source);
+      transitionDetails.add(transition);
+      transitions.add(transition.legacyLine());
     }
     return epoch;
   }

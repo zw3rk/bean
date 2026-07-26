@@ -166,6 +166,9 @@ final class Phase2DiagnosticsTest {
     exposed[0] = 0;
     assertEquals(7, request.targetTransactionId()[0]);
 
+    var legacyDefault = new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 4, 1024, 100, null);
+    assertEquals(null, legacyDefault.network());
+
     assertThrows(
         IllegalArgumentException.class,
         () -> new Phase2Diagnostics.RcaRequest(dir, new byte[31], 0, 4, 1024, 100, "preprod"));
@@ -253,14 +256,7 @@ final class Phase2DiagnosticsTest {
     var report =
         Phase2Diagnostics.analyzeImmutable(
             new Phase2Diagnostics.RcaRequest(
-                dir,
-                targetId,
-                0,
-                0,
-                1024 * 1024,
-                10,
-                "preview",
-                OptionalInt.of(42)),
+                dir, targetId, 0, 0, 1024 * 1024, 10, "preview", OptionalInt.of(42)),
             new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
 
     String witnessHash =
@@ -329,6 +325,42 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void immutableRcaDoesNotEmitCollateralReferenceScriptArtifacts(@TempDir Path dir)
+      throws Exception {
+    byte[] collateralFlat = new byte[] {7, 8, 9};
+    byte[] regularProducerBody = transactionBody(fill(32, 1));
+    byte[] collateralProducerBody = transactionBody(fill(32, 2), collateralFlat);
+    byte[] regularProducerId = transactionId(regularProducerBody);
+    byte[] collateralProducerId = transactionId(collateralProducerBody);
+    byte[] targetBody = transactionBodyWithCollateral(regularProducerId, collateralProducerId);
+    byte[] targetId = transactionId(targetBody);
+    Files.write(
+        dir.resolve("00000.chunk"),
+        conwayBlock(regularProducerBody, collateralProducerBody, targetBody));
+
+    var report =
+        Phase2Diagnostics.analyzeImmutable(
+            new Phase2Diagnostics.RcaRequest(
+                dir, targetId, 0, 0, 1024 * 1024, 20, null, OptionalInt.of(42)),
+            new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+
+    String collateralHash =
+        HexFormat.of()
+            .formatHex(
+                new com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript(
+                        com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript.Language.V2,
+                        collateralFlat)
+                    .scriptHash());
+    assertTrue(report.complete());
+    assertEquals(2, report.producerTransactionsFound());
+    assertFalse(
+        report.artifacts().scripts().stream()
+            .anyMatch(script -> script.name().equals("refscript-" + collateralHash + ".flat")));
+    assertTrue(report.analysis().contains(HexFormat.of().formatHex(collateralProducerId)));
+    assertFalse(report.analysis().contains("hash=" + collateralHash + " flat=070809"));
+  }
+
+  @Test
   void rcaArtifactsDeeplyOwnTransactionsAndNamedScripts() {
     byte[] transaction = new byte[] {1, 2};
     byte[] script = new byte[] {3, 4};
@@ -394,17 +426,7 @@ final class Phase2DiagnosticsTest {
         IllegalArgumentException.class,
         () ->
             new Phase2Diagnostics.RcaReport(
-                true,
-                true,
-                0,
-                0,
-                9,
-                id,
-                1,
-                0,
-                List.of(),
-                "analysis",
-                artifacts));
+                true, true, 0, 0, 9, id, 1, 0, List.of(), "analysis", artifacts));
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -419,8 +441,7 @@ final class Phase2DiagnosticsTest {
                 1,
                 List.of(),
                 "analysis",
-                new Phase2Diagnostics.RcaArtifacts(
-                    new byte[0], List.of(), List.of(), "analysis")));
+                new Phase2Diagnostics.RcaArtifacts(new byte[0], List.of(), List.of(), "analysis")));
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -540,6 +561,32 @@ final class Phase2DiagnosticsTest {
         .writeEncoded(output.toByteArray())
         .writeUInt(2)
         .writeUInt(170_000)
+        .toByteArray();
+  }
+
+  private static byte[] transactionBodyWithCollateral(
+      byte[] inputTxId, byte[] collateralInputTxId) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(fill(29, 0))
+        .writeUInt(1)
+        .writeUInt(1_000_000)
+        .writeUInt(2)
+        .writeUInt(170_000)
+        .writeUInt(13)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(collateralInputTxId)
+        .writeUInt(0)
         .toByteArray();
   }
 

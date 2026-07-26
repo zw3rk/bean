@@ -54,6 +54,8 @@ com.zw3rk.bean.diagnostics.EtaDiagnostics.ImmutableTip
 com.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState
 com.zw3rk.bean.diagnostics.EtaDiagnostics.RefoldRequest
 com.zw3rk.bean.diagnostics.EtaDiagnostics.RefoldResult
+com.zw3rk.bean.diagnostics.EtaDiagnostics.Transition
+com.zw3rk.bean.diagnostics.EtaDiagnostics.TransitionSource
 com.zw3rk.bean.diagnostics.Phase2Diagnostics
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.CaptureReport
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.CaptureRequest

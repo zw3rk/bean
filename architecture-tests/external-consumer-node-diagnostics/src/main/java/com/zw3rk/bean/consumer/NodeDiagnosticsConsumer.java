@@ -67,6 +67,9 @@ public final class NodeDiagnosticsConsumer {
             Path.of("immutable"), new byte[32], 0, 10, 1024, 100, "preprod", OptionalInt.of(9));
     EtaDiagnostics.ImmutableTip immutableTip =
         EtaDiagnostics.inspectImmutable(Path.of("immutable"), 100).orElse(null);
+    EtaDiagnostics.Transition transition =
+        new EtaDiagnostics.Transition(
+            1, new byte[32], 100, OptionalLong.empty(), EtaDiagnostics.TransitionSource.PEER);
     byte[] eta0 = EtaDiagnostics.initialNonce(new byte[] {1});
     Phase2Diagnostics.CaptureRequest capture =
         new Phase2Diagnostics.CaptureRequest(
@@ -108,6 +111,8 @@ public final class NodeDiagnosticsConsumer {
         || soakResult.detail().isEmpty()
         || refold.continuation().isEmpty()
         || refoldResult.storedBlocksFolded() < 0
+        || transition.legacyLine().isEmpty()
+        || refoldResult.transitionDetails().size() < 0
         || eta0.length != 32
         || rca.maxTransactions() == 0
         || rcaReport.transactionsScanned() < 0

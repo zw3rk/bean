@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -68,6 +69,7 @@ final class Segment implements AutoCloseable {
   private final int id;
   private final Path file;
   private final FileChannel channel;
+  private final boolean readOnly;
   private final AtomicInteger inflight = new AtomicInteger();
 
   private long appendOffset;
@@ -80,12 +82,23 @@ final class Segment implements AutoCloseable {
 
   /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
   Segment(int id, Path file) {
+    this(id, file, false);
+  }
+
+  /** Open an existing segment without following links or acquiring write capability. */
+  Segment(int id, Path file, boolean readOnly) {
     this.id = id;
     this.file = file;
+    this.readOnly = readOnly;
     try {
       channel =
-          FileChannel.open(
-              file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+          readOnly
+              ? FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+              : FileChannel.open(
+                  file,
+                  StandardOpenOption.CREATE,
+                  StandardOpenOption.READ,
+                  StandardOpenOption.WRITE);
     } catch (IOException e) {
       throw new StorageException("opening segment " + file + " failed", e);
     }
@@ -158,11 +171,25 @@ final class Segment implements AutoCloseable {
    * to the end of the last intact record, so the next append overwrites the garbage tail.
    */
   List<Located> scan() {
+    return scan(Long.MAX_VALUE);
+  }
+
+  /**
+   * Bounded read-only-friendly scan. The first record beyond {@code maximumRecords} fails before
+   * allocating its prefix/hash or publishing it to the caller.
+   */
+  List<Located> scan(long maximumRecords) {
+    if (maximumRecords < 0) {
+      throw new IllegalArgumentException("maximumRecords must be non-negative");
+    }
     List<Located> out = new ArrayList<>();
     try {
       long fileSize = channel.size();
       long pos = 0;
       while (pos + RECORD_PREFIX <= fileSize) {
+        if (out.size() >= maximumRecords) {
+          throw new IllegalArgumentException("immutable store exceeds maxBlocks=" + maximumRecords);
+        }
         ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
         readFullyAt(prefix, pos);
         prefix.flip();
@@ -170,7 +197,7 @@ final class Segment implements AutoCloseable {
         long slotNo = prefix.getLong();
         int hashLen = prefix.getInt();
         long hashAt = pos + RECORD_PREFIX;
-        if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt + hashLen + Integer.BYTES > fileSize) {
+        if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt > fileSize - hashLen - Integer.BYTES) {
           break; // truncated or corrupt tail
         }
         ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
@@ -179,12 +206,12 @@ final class Segment implements AutoCloseable {
         long headerAt = hashAt + hashLen + Integer.BYTES;
         if (headerLen < 0
             || headerLen > MAX_BLOCK_LEN
-            || headerAt + headerLen + Integer.BYTES > fileSize) {
+            || headerAt > fileSize - headerLen - Integer.BYTES) {
           break;
         }
         int bodyLen = readInt(headerAt + headerLen);
         long bodyAt = headerAt + headerLen + Integer.BYTES;
-        if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt + bodyLen > fileSize) {
+        if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt > fileSize - bodyLen) {
           break;
         }
         out.add(
@@ -212,6 +239,9 @@ final class Segment implements AutoCloseable {
    */
   Located append(
       long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body, boolean fsync) {
+    if (readOnly) {
+      throw new IllegalStateException("read-only immutable segment cannot append");
+    }
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
@@ -240,6 +270,9 @@ final class Segment implements AutoCloseable {
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
   void sync() {
+    if (readOnly) {
+      throw new IllegalStateException("read-only immutable segment cannot sync");
+    }
     try {
       channel.force(false);
     } catch (IOException e) {
@@ -302,7 +335,9 @@ final class Segment implements AutoCloseable {
   @Override
   public void close() {
     try {
-      channel.force(true);
+      if (!readOnly) {
+        channel.force(true);
+      }
       channel.close();
     } catch (IOException e) {
       throw new StorageException("closing segment " + file + " failed", e);

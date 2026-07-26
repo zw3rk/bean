@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -134,12 +135,7 @@ final class EtaDiagnosticsTest {
     byte[] raw = Files.readAllBytes(blockFixture());
     BlockView block = BlockView.decode(raw);
     try (ImmutableDb db = new ImmutableDb(dir)) {
-      db.append(
-          0,
-          block.header().slot(),
-          block.headerHash(),
-          block.headerCbor(),
-          raw);
+      db.append(0, block.header().slot(), block.headerHash(), block.headerCbor(), raw);
     }
 
     var result =
@@ -162,8 +158,7 @@ final class EtaDiagnosticsTest {
 
     var stored =
         EtaDiagnostics.refold(
-            new EtaDiagnostics.RefoldRequest(
-                dir, fill(32, 1), 1, 10, 0.05, 10, List.of()));
+            new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 1, 10, 0.05, 10, List.of()));
     EtaDiagnostics.Transition storeTransition = stored.transitionDetails().getFirst();
     assertEquals(EtaDiagnostics.TransitionSource.STORE, storeTransition.source());
     assertEquals(4, storeTransition.blockNo().orElseThrow());
@@ -219,8 +214,7 @@ final class EtaDiagnosticsTest {
       db.append(5, 20, fill(32, 2), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
     }
 
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(dir, 1));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(dir, 1));
     EtaDiagnostics.ImmutableTip tip = EtaDiagnostics.inspectImmutable(dir, 2).orElseThrow();
     byte[] exposed = tip.hash();
     exposed[0] = 99;
@@ -236,8 +230,7 @@ final class EtaDiagnosticsTest {
     Path target = Files.createDirectory(dir.resolve("target"));
     Path alias = Files.createSymbolicLink(dir.resolve("alias"), target);
 
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(alias, 10));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(alias, 10));
   }
 
   @Test
@@ -249,14 +242,12 @@ final class EtaDiagnosticsTest {
     }
 
     Map<String, String> indexedBefore = fileSnapshot(store);
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
     assertEquals(indexedBefore, fileSnapshot(store));
 
     Files.delete(store.resolve("index"));
     Map<String, String> scanBefore = fileSnapshot(store);
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
     assertEquals(scanBefore, fileSnapshot(store));
     assertFalse(Files.exists(store.resolve("index")));
   }
@@ -279,8 +270,7 @@ final class EtaDiagnosticsTest {
     }
     byte[] before = Files.readAllBytes(index);
 
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
 
     assertArrayEquals(before, Files.readAllBytes(index));
     assertEquals(List.of("index"), fileSnapshot(store).keySet().stream().toList());
@@ -292,11 +282,9 @@ final class EtaDiagnosticsTest {
     Path outside = Files.write(dir.resolve("outside"), new byte[] {1});
     Files.createSymbolicLink(store.resolve("seg-00000000.dat"), outside);
     var request =
-        new EtaDiagnostics.RefoldRequest(
-            store, fill(32, 1), 100, 10, 0.05, 10, List.of());
+        new EtaDiagnostics.RefoldRequest(store, fill(32, 1), 100, 10, 0.05, 10, List.of());
 
-    assertThrows(
-        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 10));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 10));
     assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.refold(request));
     try (var paths = Files.list(store)) {
       assertEquals(
@@ -322,8 +310,7 @@ final class EtaDiagnosticsTest {
     try (var paths = Files.walk(root)) {
       for (Path path : paths.filter(Files::isRegularFile).toList()) {
         snapshot.put(
-            root.relativize(path).toString(),
-            HexFormat.of().formatHex(Files.readAllBytes(path)));
+            root.relativize(path).toString(), HexFormat.of().formatHex(Files.readAllBytes(path)));
       }
     }
     return snapshot;
