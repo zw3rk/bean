@@ -59,10 +59,10 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # its two temporary exceptions from the post-PKG-09 graph. PKG-15 then adds the neutral
 # sentry-domain leaf and replaces two application edges with three domain edges. PKG-14 finally
 # moves ledger-conway's network-protocols dependency from production to integration test.
-# LEAN-05 then adds the pure-JDK observability leaf and the Bitgongjakso performance tool; each
-# consumes the neutral leaf, while benchmark retains only the zw3rk core/JMH/mempool work.
-  assert_contains "current project count" "$actual_output" \
-    "33 projects; 90 direct main edges; 17 declared test/integration edges"
+# LEAN-05 then adds the pure-JDK observability leaf and two Bitgongjakso operator tools. The forge
+# tool consumes the neutral leaf plus the public zw3rk diffusion/protocol seams.
+assert_contains "current project count" "$actual_output" \
+  "34 projects; 93 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -103,6 +103,18 @@ assert_contains "node consumes the neutral observability API" "$actual_output" \
   $'MAIN\tnode-app\timplementation\tnode-observability-api'
 assert_contains "performance tool consumes the neutral observability API" "$actual_output" \
   $'MAIN\tnode-ops-perf\timplementation\tnode-observability-api'
+assert_contains "forge operations are Bitgongjakso-owned" "$actual_output" \
+  $'PROJECT\tnode-ops-forge\tlayer=4\towner=bitgongjakso\trole=forge-operations-application\tdisposition=move'
+assert_contains "forge operations consume the neutral tip seam" "$actual_output" \
+  $'MAIN\tnode-ops-forge\timplementation\tnode-observability-api'
+assert_contains "forge operations consume public diffusion" "$actual_output" \
+  $'MAIN\tnode-ops-forge\timplementation\tnode-diffusion'
+assert_contains "forge operations consume public network protocols" "$actual_output" \
+  $'MAIN\tnode-ops-forge\timplementation\tnetwork-protocols'
+assert_not_contains "retained node has no forge operations production edge" "$actual_output" \
+  $'MAIN\tnode-app\timplementation\tnode-ops-forge'
+assert_not_contains "retained node has no forge operations runtime edge" "$actual_output" \
+  $'MAIN\tnode-app\truntimeOnly\tnode-ops-forge'
 assert_not_contains "performance tool has no production node-app edge" "$actual_output" \
   $'MAIN\tnode-ops-perf\timplementation\tnode-app'
 assert_not_contains "performance tool has no test node-app edge" "$actual_output" \

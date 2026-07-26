@@ -19,8 +19,7 @@ package com.zw3rk.bean.node.forge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
-import com.zw3rk.bean.node.forkoracle.SentryChainClient;
-import com.zw3rk.bean.node.forkoracle.SentryChainClient.Transport;
+import com.zw3rk.bean.node.forge.SentryChainWindowClient.Transport;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -49,8 +48,8 @@ final class SentryAdoptionContractTest {
   }
 
   private static SentryAdoptionOracle oracle(String json) {
-    SentryChainClient client =
-        new SentryChainClient(
+    SentryChainWindowClient client =
+        new SentryChainWindowClient(
             "https://sentry-api.kalxas.com", "Basic fixture", (uri, headers) -> json);
     return new SentryAdoptionOracle("preview", client, 30);
   }
@@ -100,8 +99,8 @@ final class SentryAdoptionContractTest {
               throw new IOException(reason);
             }
           };
-      SentryChainClient client =
-          new SentryChainClient("https://sentry-api.kalxas.com", "Basic fixture", transport);
+      SentryChainWindowClient client =
+          new SentryChainWindowClient("https://sentry-api.kalxas.com", "Basic fixture", transport);
       SentryAdoptionOracle oracle = new SentryAdoptionOracle("preview", client, 30);
 
       assertEquals(AdoptionStatus.UNKNOWN, oracle.verdict(100, "0".repeat(64)));

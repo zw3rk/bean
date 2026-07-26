@@ -16,39 +16,37 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.node.pooltool.PoolToolReporter;
+import com.zw3rk.bean.observability.tip.TipEventSinkV1;
+import com.zw3rk.bean.observability.tip.TipEventV1;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
- * Bridges the {@link TipEvents} bus (#137 — the SAME event every adopted block publishes for the
- * producer's late-spin) to one or more {@link PoolToolReporter}s, so PoolTool's public tip/health
- * dashboard reflects bean's own adopted tip with no polling: no socket query, no external process.
+ * Bridges the retained {@link TipEvents} bus to optional, neutral {@link TipEventSinkV1}s.
  *
- * <p>{@link TipEvent}/{@link TipEvents} are package-confined to {@code com.zw3rk.bean.node}
- * (by design — see their javadoc), so this tiny glue class lives here too; {@link PoolToolReporter}
- * itself knows nothing about the event bus — it is a plain {@code (blockNo, slotNo, hash, at) ->
- * POST} reporter, fully testable without threads (see {@code PoolToolReporterTest}).
+ * <p>The running node knows only the zw3rk-owned versioned event contract. Destination-specific
+ * reporting lives in separately distributed service providers.
  */
-final class PoolToolWiring {
-
-  /** How long {@link TipEvents#awaitNext} blocks before re-checking {@code running} — a liveness
-   * bound, not a poll interval (a real adoption wakes the wait immediately via signalAll). */
-  private static final long AWAIT_TIMEOUT_MILLIS = 5_000L;
-
-  private PoolToolWiring() {}
+final class TipEventSinkWiring {
 
   /**
-   * Start the subscriber loop on a virtual thread. A no-op if {@code reporters} is empty. Every
-   * published tip is fanned out to every reporter (one per configured pool — see {@code
-   * NodeBootstrap#ownPoolIds}); each reporter dedups/rate-limits independently.
+   * How long {@link TipEvents#awaitNext} blocks before re-checking {@code running} — a liveness
+   * bound, not a poll interval (a real adoption wakes the wait immediately via signalAll).
    */
-  static void start(TipEvents tipEvents, List<PoolToolReporter> reporters, BooleanSupplier running) {
-    if (reporters.isEmpty()) {
+  private static final long AWAIT_TIMEOUT_MILLIS = 5_000L;
+
+  private TipEventSinkWiring() {}
+
+  /**
+   * Start the subscriber loop on a virtual thread. A no-op if {@code sinks} is empty. Every
+   * published tip is fanned out to every sink.
+   */
+  static void start(TipEvents tipEvents, List<TipEventSinkV1> sinks, BooleanSupplier running) {
+    if (sinks.isEmpty()) {
       return;
     }
     Thread.ofVirtual()
-        .name("pooltool-report")
+        .name("tip-event-sinks")
         .start(
             () -> {
               // #137/TipEvents' own contract: capture the generation BEFORE inspecting the tip,
@@ -56,13 +54,19 @@ final class PoolToolWiring {
               // FIRST (before the first awaitNext) matters: without it, a tip published before
               // this virtual thread got scheduled would only surface after the NEXT adoption (or
               // the AWAIT_TIMEOUT_MILLIS liveness-check wakeup) — a real, if usually harmless,
-              // reporting-latency bug caught by PoolToolWiringTest.
+              // reporting-latency bug caught by TipEventSinkWiringTest.
               long generation = tipEvents.generation();
               TipEvent tip = tipEvents.latest();
               while (running.getAsBoolean()) {
                 if (tip != null) {
-                  for (PoolToolReporter reporter : reporters) {
-                    reporter.report(tip.blockNo(), tip.slot(), tip.hash(), tip.adoptedAtMillis());
+                  TipEventV1 event =
+                      new TipEventV1(tip.slot(), tip.blockNo(), tip.hash(), tip.adoptedAtMillis());
+                  for (TipEventSinkV1 sink : sinks) {
+                    try {
+                      sink.accept(event);
+                    } catch (RuntimeException e) {
+                      System.err.println("tip-event sink failed softly: " + e);
+                    }
                   }
                 }
                 tip = tipEvents.awaitNext(generation, AWAIT_TIMEOUT_MILLIS);

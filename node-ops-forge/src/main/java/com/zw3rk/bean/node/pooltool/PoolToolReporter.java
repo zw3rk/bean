@@ -16,10 +16,12 @@
  */
 package com.zw3rk.bean.node.pooltool;
 
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle;
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Request;
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Response;
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Transport;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
@@ -30,9 +32,9 @@ import java.util.function.LongSupplier;
 /**
  * Reports this node's live tip to <a href="https://pooltool.io">PoolTool</a>'s public pool
  * tip/health dashboard — the native replacement for the external {@code cardano-cli}+{@code curl}
- * "sendmytip" systemd unit (zw3rk-bean-sendmytip). Bean already learns its own adopted tip on
- * every followed block (the {@code TipEvents} bus, #137); this reporter is fed that signal
- * directly — it never polls a socket or shells a CLI.
+ * "sendmytip" systemd unit (zw3rk-bean-sendmytip). Bean already learns its own adopted tip on every
+ * followed block (the {@code TipEvents} bus, #137); this reporter is fed that signal directly — it
+ * never polls a socket or shells a CLI.
  *
  * <p><b>Wire contract</b> (reverse-engineered from the reference {@code sendmytip.sh}, <a
  * href="https://github.com/papacarp/pooltool.io/blob/master/sendmytip/shell/sendmytip.sh">
@@ -46,27 +48,24 @@ import java.util.function.LongSupplier;
  *
  * {@code poolId} is the pool's hex Blake2b-224 cold-key hash — the same identity {@code
  * NodeBootstrap.ownPoolIds}/{@code LeadershipScheduleEmitter} derive from the loaded {@code
- * PoolKeys}; {@code nodeId} is documented upstream as "reserved for future use", so an empty
- * string is a valid value.
+ * PoolKeys}; {@code nodeId} is documented upstream as "reserved for future use", so an empty string
+ * is a valid value.
  *
- * <p><b>Dedup + rate limiting.</b> Only a block-number change triggers a POST (mirrors the
- * external script's "only send when blockNo changes" — the reporter is invoked on every adopted
- * tip, not on a timer, so without this it would re-send an unchanged tip on every wakeup). PoolTool
- * asks integrators not to post more than once every 20s; {@link #DEFAULT_MIN_INTERVAL_MILLIS}
- * enforces that floor, and a run of HTTP failures (e.g. an unclaimed/invalid API key, observed live
- * as {@code "Unauthorized. You must provide a valid API key"}) backs the floor off exponentially so
- * a persistently-broken key does not spam pooltool.io or the node's own log on every block.
+ * <p><b>Dedup + rate limiting.</b> Only a block-number change triggers a POST (mirrors the external
+ * script's "only send when blockNo changes" — the reporter is invoked on every adopted tip, not on
+ * a timer, so without this it would re-send an unchanged tip on every wakeup). PoolTool asks
+ * integrators not to post more than once every 20s; {@link #DEFAULT_MIN_INTERVAL_MILLIS} enforces
+ * that floor, and a run of HTTP failures (e.g. an unclaimed/invalid API key, observed live as
+ * {@code "Unauthorized. You must provide a valid API key"}) backs the floor off exponentially so a
+ * persistently-broken key does not spam pooltool.io or the node's own log on every block.
  *
  * <p><b>Fail-soft is the contract.</b> {@link #report} never throws — a transport error, timeout,
  * or non-2xx status is logged once and swallowed; the node/forge is never disrupted, and the very
  * next new block retries.
  *
  * <p><b>Thread-confinement, not synchronization.</b> A reporter is driven by exactly one consumer —
- * the pooltool tip-subscriber loop ({@code com.zw3rk.bean.node.PoolToolWiring}) awaits the
- * shared {@code TipEvents} bus and calls {@link #report} sequentially, never concurrently. The
- * dedup/backoff fields below are therefore plain (unsynchronized) instance state; this is
- * documented here rather than defended with a lock, per the codebase's "avoid synchronization,
- * document confinement" preference.
+ * the neutral tip-event subscriber loop calls {@link #report} sequentially, never concurrently. The
+ * dedup/backoff fields below are therefore plain (unsynchronized) instance state.
  */
 public final class PoolToolReporter {
 
@@ -103,11 +102,27 @@ public final class PoolToolReporter {
   private long lastAttemptMillis = Long.MIN_VALUE;
   private int consecutiveFailures = 0;
 
+  /** One immutable HTTP request. */
+  public record Request(String method, String url, Map<String, String> headers, String body) {
+    public Request {
+      Objects.requireNonNull(method, "method");
+      Objects.requireNonNull(url, "url");
+      headers = Map.copyOf(headers == null ? Map.of() : headers);
+    }
+  }
+
+  /** HTTP status and response body. */
+  public record Response(int statusCode, String body) {}
+
+  /** Injectable HTTP seam for deterministic tests. */
+  @FunctionalInterface
+  public interface Transport {
+    Response send(Request request) throws IOException, InterruptedException;
+  }
+
   /**
-   * The full-control constructor — public so both same-package tests and cross-package callers
-   * (e.g. {@code com.zw3rk.bean.node.PoolToolWiringTest}) can inject a fake {@link
-   * Transport}/clock without touching the network. Production wiring should normally prefer {@link
-   * #create}, which supplies the real JDK transport, endpoint, rate-limit floor, and wall clock.
+   * The full-control constructor lets tests inject a fake {@link Transport}/clock without touching
+   * the network. Production wiring should normally prefer {@link #create}.
    */
   public PoolToolReporter(
       Transport transport,
@@ -131,10 +146,7 @@ public final class PoolToolReporter {
   }
 
   /**
-   * Production factory: a real {@code api.pooltool.io} reporter over the JDK {@link
-   * java.net.http.HttpClient} (via {@link ForgeAdoptionOracle#jdkTransport}, so no new HTTP
-   * dependency is introduced — the codebase already carries this transport for the adoption
-   * oracles).
+   * Production factory over the JDK {@link java.net.http.HttpClient}.
    *
    * @param apiKey the operator's PoolTool API key (required; from the pooltool.io profile page)
    * @param poolIdHex this pool's hex Blake2b-224 cold-key hash (required)
@@ -145,7 +157,7 @@ public final class PoolToolReporter {
   public static PoolToolReporter create(
       String apiKey, String poolIdHex, String nodeId, String platform, String version) {
     return new PoolToolReporter(
-        ForgeAdoptionOracle.jdkTransport(DEFAULT_TIMEOUT),
+        jdkTransport(DEFAULT_TIMEOUT),
         DEFAULT_URL,
         apiKey,
         poolIdHex,
@@ -154,6 +166,27 @@ public final class PoolToolReporter {
         version,
         DEFAULT_MIN_INTERVAL_MILLIS,
         System::currentTimeMillis);
+  }
+
+  private static Transport jdkTransport(Duration timeout) {
+    HttpClient client =
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+    return request -> {
+      HttpRequest.Builder builder =
+          HttpRequest.newBuilder(URI.create(request.url())).timeout(timeout);
+      request.headers().forEach(builder::header);
+      HttpRequest.BodyPublisher body =
+          request.body() == null
+              ? HttpRequest.BodyPublishers.noBody()
+              : HttpRequest.BodyPublishers.ofString(request.body(), StandardCharsets.UTF_8);
+      builder.method(request.method(), body);
+      HttpResponse<String> response =
+          client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+      return new Response(response.statusCode(), response.body());
+    };
   }
 
   /** This reporter's pool id (hex) — for wiring/log lines, never sent anywhere but pooltool.io. */
@@ -183,8 +216,17 @@ public final class PoolToolReporter {
       return; // rate-limited / backing off from repeated failures — the next new block retries
     }
     lastAttemptMillis = now;
-    String json = buildPayload(apiKey, poolIdHex, nodeId, platform, version, blockNo, slotNo,
-        blockHash, adoptedAtMillis);
+    String json =
+        buildPayload(
+            apiKey,
+            poolIdHex,
+            nodeId,
+            platform,
+            version,
+            blockNo,
+            slotNo,
+            blockHash,
+            adoptedAtMillis);
     try {
       Response r = transport.send(new Request("POST", url, HEADERS, json));
       if (r != null && r.statusCode() / 100 == 2) {

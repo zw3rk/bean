@@ -53,6 +53,10 @@ trap 'rm -f "$expected_api_main" "$expected_perf_main" "$expected_perf_test"' EX
 cat >"$expected_api_main" <<'EOF'
 node-observability-api/src/main/java/com/zw3rk/bean/observability/Cdf.java
 node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkContextV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventV1.java
 EOF
 cat >"$expected_perf_main" <<'EOF'
 node-ops-perf/src/main/java/com/zw3rk/bean/benchmark/perf/BeanPerfMain.java

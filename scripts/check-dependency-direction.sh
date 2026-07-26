@@ -431,6 +431,10 @@ if [[ -n "${SETTINGS_PROJECT[node-observability-api]+x}" ]]; then
   cat >"$expected_observability_sources" <<'EOF'
 node-observability-api/src/main/java/com/zw3rk/bean/observability/Cdf.java
 node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkContextV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkV1.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventV1.java
 EOF
   if [[ -d node-observability-api/src/main/java ]]; then
     find node-observability-api/src/main/java -type f -name '*.java' \
@@ -439,7 +443,7 @@ EOF
     : >"$actual_observability_sources"
   fi
   if ! cmp -s "$expected_observability_sources" "$actual_observability_sources"; then
-    printf 'node-observability-api must contain exactly the two LEAN-05 production Java sources\n' \
+    printf 'node-observability-api source set differs from the versioned LEAN-05 API\n' \
       >>"$ERRORS"
   fi
 

@@ -22,8 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import com.zw3rk.bean.node.forge.ForgeAdoptionAuthoritative.SettlePredicate;
 import com.zw3rk.bean.node.forge.ForgeMetricsCsv.ForgedBlock;
-import com.zw3rk.bean.node.forkoracle.SentryChainClient;
-import com.zw3rk.bean.node.forkoracle.SentryChainClient.Transport;
+import com.zw3rk.bean.node.forge.SentryChainWindowClient.Transport;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
@@ -121,8 +120,8 @@ final class SentryAdoptionOracleTest {
   }
 
   private static SentryAdoptionOracle oracleOverFixture() {
-    SentryChainClient client =
-        new SentryChainClient(
+    SentryChainWindowClient client =
+        new SentryChainWindowClient(
             "https://sentry-api.kalxas.com", "Basic x", new CannedTransport(FIXTURE));
     return new SentryAdoptionOracle("preview", client, 30);
   }
@@ -199,8 +198,9 @@ final class SentryAdoptionOracleTest {
 
   @Test
   void deadTransportMakesEveryVerdictUnknown() {
-    SentryChainClient client =
-        new SentryChainClient("https://sentry-api.kalxas.com", "Basic x", new FailingTransport());
+    SentryChainWindowClient client =
+        new SentryChainWindowClient(
+            "https://sentry-api.kalxas.com", "Basic x", new FailingTransport());
     SentryAdoptionOracle oracle = new SentryAdoptionOracle("preview", client, 30);
 
     // Even a hash that WOULD be ADOPTED on a live fetch must fail soft when the fetch itself fails.
@@ -216,8 +216,8 @@ final class SentryAdoptionOracleTest {
   @Test
   void fetchesTheWindowOnceAndCachesItAcrossManyVerdictCalls() {
     CannedTransport transport = new CannedTransport(FIXTURE);
-    SentryChainClient client =
-        new SentryChainClient("https://sentry-api.kalxas.com", "Basic x", transport);
+    SentryChainWindowClient client =
+        new SentryChainWindowClient("https://sentry-api.kalxas.com", "Basic x", transport);
     SentryAdoptionOracle oracle = new SentryAdoptionOracle("preview", client, 30);
 
     oracle.verdict(104, "h104");
@@ -231,8 +231,8 @@ final class SentryAdoptionOracleTest {
   @Test
   void deadTransportIsAlsoOnlyHitOnce() {
     FailingTransport transport = new FailingTransport();
-    SentryChainClient client =
-        new SentryChainClient("https://sentry-api.kalxas.com", "Basic x", transport);
+    SentryChainWindowClient client =
+        new SentryChainWindowClient("https://sentry-api.kalxas.com", "Basic x", transport);
     SentryAdoptionOracle oracle = new SentryAdoptionOracle("preview", client, 30);
 
     oracle.verdict(104, "h104");

@@ -20,9 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Request;
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Response;
-import com.zw3rk.bean.node.forge.ForgeAdoptionOracle.Transport;
+import com.zw3rk.bean.node.pooltool.PoolToolReporter.Request;
+import com.zw3rk.bean.node.pooltool.PoolToolReporter.Response;
+import com.zw3rk.bean.node.pooltool.PoolToolReporter.Transport;
 import java.io.IOException;
 import java.util.HexFormat;
 import java.util.List;
@@ -31,10 +31,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * TDD for {@link PoolToolReporter} — the native replacement for the external
- * cardano-cli+curl "sendmytip" systemd unit. Every case drives {@link PoolToolReporter#report}
- * directly (the same call the {@code TipEvents}-subscriber loop makes on each adopted block); no
- * test touches the real network — a {@link Transport} fake records/controls every exchange.
+ * TDD for {@link PoolToolReporter} — the native replacement for the external cardano-cli+curl
+ * "sendmytip" systemd unit. Every case drives {@link PoolToolReporter#report} directly (the same
+ * call the {@code TipEvents}-subscriber loop makes on each adopted block); no test touches the real
+ * network — a {@link Transport} fake records/controls every exchange.
  */
 final class PoolToolReporterTest {
 

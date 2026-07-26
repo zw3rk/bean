@@ -66,11 +66,13 @@ import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
 import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
-import com.zw3rk.bean.node.pooltool.PoolToolReporter;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.RelayHealthCheck;
+import com.zw3rk.bean.observability.tip.TipEventSinkContextV1;
+import com.zw3rk.bean.observability.tip.TipEventSinkProviderV1;
+import com.zw3rk.bean.observability.tip.TipEventSinkV1;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -88,6 +90,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -2286,15 +2290,10 @@ public final class FullNodeMain {
       // main so it reaches both the producer wiring below and followMultiPeer; harmless on the
       // pure-relay path (it publishes with no awaiter).
       TipEvents tipEvents = new TipEvents();
-      // --pooltool-api-key: report this node's live tip to PoolTool's public tip/health dashboard
-      // for each configured pool, retiring the external cardano-cli+curl "sendmytip" systemd unit
-      // (zw3rk-bean-sendmytip) — bean already learns its own tip on every adopted block via
-      // tipEvents above, so it POSTs directly instead of an external process shelling cardano-cli
-      // against our own socket. One PoolToolReporter per pool id (NodeBootstrap.ownPoolIds — the
-      // same cold-vkey-hash derivation the self-exclusion / --leadership-ical paths already use),
-      // all fed by the SAME bus so every configured pool's dashboard reflects the SAME adopted
-      // tip. Producer-only (there is no pool id to report without --pool-keys); best-effort — a
-      // load failure disables reporting, never the node. Off by default (no flag ⇒ no traffic).
+      // --pooltool-api-key: ask an optional, separately distributed tip-event provider for sinks.
+      // The retained node knows only the zw3rk-owned versioned seam; no PoolTool/Bitgong class or
+      // artifact is a declared production dependency. Producer-only, best-effort, and off by
+      // default (no flag means no discovery and no traffic).
       if (cfg.pooltoolApiKey() != null && !cfg.pooltoolApiKey().isBlank()) {
         if (!producerMode) {
           System.err.println(
@@ -2305,21 +2304,26 @@ public final class FullNodeMain {
             System.err.println(
                 "--pooltool-api-key: no loadable pool id found — reporting disabled");
           } else {
-            List<PoolToolReporter> pooltoolReporters =
-                poolIds.stream()
-                    .map(
-                        id ->
-                            PoolToolReporter.create(
-                                cfg.pooltoolApiKey(),
-                                id,
-                                cfg.pooltoolNodeId(),
-                                cfg.pooltoolPlatform(),
-                                BuildVersion.gitShort()))
-                    .toList();
-            PoolToolWiring.start(tipEvents, pooltoolReporters, running::get);
-            System.out.printf(
-                "📡 pooltool: reporting tip health for %d pool(s) to api.pooltool.io%n",
-                poolIds.size());
+            TipEventSinkContextV1 context =
+                new TipEventSinkContextV1(
+                    Map.of(
+                        "pooltool.api-key",
+                        cfg.pooltoolApiKey(),
+                        "pooltool.node-id",
+                        cfg.pooltoolNodeId() == null ? "" : cfg.pooltoolNodeId(),
+                        "pooltool.platform",
+                        cfg.pooltoolPlatform() == null ? "bean" : cfg.pooltoolPlatform()),
+                    List.copyOf(poolIds),
+                    BuildVersion.gitShort());
+            List<TipEventSinkV1> sinks = loadTipEventSinks("pooltool", context);
+            TipEventSinkWiring.start(tipEvents, sinks, running::get);
+            if (sinks.isEmpty()) {
+              System.err.println(
+                  "--pooltool-api-key: no pooltool tip-event provider found — reporting disabled");
+            } else {
+              System.out.printf(
+                  "📡 pooltool: reporting tip health through %d external sink(s)%n", sinks.size());
+            }
           }
         }
       }
@@ -4050,5 +4054,25 @@ public final class FullNodeMain {
       case Relay.Address address -> new RelayHealthCheck.Address(address.ip(), address.port());
       case Relay.Srv srv -> new RelayHealthCheck.Srv(srv.dnsName());
     };
+  }
+
+  /** Discover one optional destination without coupling this node artifact to its provider. */
+  private static List<TipEventSinkV1> loadTipEventSinks(
+      String providerId, TipEventSinkContextV1 context) {
+    List<TipEventSinkV1> sinks = new java.util.ArrayList<>();
+    try {
+      for (TipEventSinkProviderV1 provider : ServiceLoader.load(TipEventSinkProviderV1.class)) {
+        if (providerId.equals(provider.id())) {
+          List<TipEventSinkV1> opened = provider.open(context);
+          if (opened != null) {
+            sinks.addAll(opened);
+          }
+        }
+      }
+    } catch (ServiceConfigurationError | RuntimeException e) {
+      System.err.println("tip-event provider failed softly: " + e);
+      return List.of();
+    }
+    return List.copyOf(sinks);
   }
 }

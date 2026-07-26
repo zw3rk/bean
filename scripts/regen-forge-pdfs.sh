@@ -278,7 +278,7 @@ for NET in preview preprod leios; do
     # the inherent(VRF)/fixable(propagation) split. Best-effort: a missing build or an unreachable
     # oracle simply leaves $A as-is (report falls back to forge-outcomes).
     nix develop --accept-flake-config -c \
-      gradle -q :node-app:forgeAdoptionAuthoritative \
+      gradle -q :node-ops-forge:forgeAdoptionAuthoritative \
         -PadoptionArgs="--network $NET --metrics $M --out $A --outcomes $O --settle-slots 120" \
         >/dev/null 2>&1 \
       || echo "  ($NET authoritative win-rate step skipped — build/oracle unavailable)" >&2
@@ -289,7 +289,7 @@ for NET in preview preprod leios; do
     # it into forge-plots.R. A sentry-oracle failure (beta gate closed, sentry-api down) must NEVER
     # break the authoritative regen above — logged and swallowed, never fatal (fail-soft spirit).
     nix develop --accept-flake-config -c \
-      gradle -q :node-app:forgeAdoptionSentry \
+      gradle -q :node-ops-forge:forgeAdoptionSentry \
         -PadoptionArgs="--network $NET --metrics $M --out $S" \
         >/dev/null 2>&1 \
       || echo "  ($NET sentry-shadow adoption step skipped — build/oracle unavailable)" >&2
@@ -315,7 +315,7 @@ for NET in preview preprod leios; do
     # and silently skips the whole step (the fly-overlay fix above uses the same inside-nix pattern).
     nix develop --accept-flake-config -c \
       timeout -k 10 "${N2N_ADOPTION_TIMEOUT:-300}" \
-        gradle -q :node-app:forgeAdoptionN2n \
+        gradle -q :node-ops-forge:forgeAdoptionN2n \
           -Pn2nArgs="--network $NET --metrics $Mn2n --out $N --timeout-ms 3000" \
           >/dev/null 2>&1 \
       || echo "  ($NET n2n-shadow adoption step skipped/bounded — upstream slow or build gap)" >&2

@@ -124,56 +124,6 @@ tasks.register<JavaExec>("forgeServe") {
     }
 }
 
-// #152 — authoritative on-chain win-rate generator: turn a forge-metrics-<net>.csv into
-// forge-adoption-authoritative-<net>.csv by asking the #150 ForgeAdoptionOracle (Koios/KleioScan)
-// the real fate of every settled forged block. The forge report reads that CSV as the HEADLINE win
-// rate (replacing the proven-broken follow-back tracker). Run:
-//   nix develop -c gradle :node-app:forgeAdoptionAuthoritative \
-//     -PadoptionArgs="--network preprod --metrics forge-metrics-preprod.csv"
-tasks.register<JavaExec>("forgeAdoptionAuthoritative") {
-    group = "verification"
-    description = "Generate the authoritative on-chain win-rate CSV from forge-metrics (#152)."
-    mainClass.set("com.zw3rk.bean.node.forge.ForgeAdoptionAuthoritativeMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    if (project.hasProperty("adoptionArgs")) {
-        args((project.property("adoptionArgs") as String).split(" "))
-    }
-}
-
-// Phase 3 consumer C — SHADOW ONLY: the sentry fleet's passive fork oracle (GET /v1/chain via
-// SentryAdoptionOracle) run into its OWN forge-adoption-sentry-<net>.csv, kept separate from the
-// authoritative forge-adoption-authoritative-<net>.csv above so its verdicts can be diffed against
-// Koios/KleioScan over an epoch before anyone trusts it. Does not touch forgeAdoptionAuthoritative
-// or its output. Run:
-//   nix develop -c gradle :node-app:forgeAdoptionSentry \
-//     -PadoptionArgs="--network preprod --metrics forge-metrics-preprod.csv"
-tasks.register<JavaExec>("forgeAdoptionSentry") {
-    group = "verification"
-    description = "Generate the SHADOW sentry-fork-oracle win-rate CSV from forge-metrics (Phase 3 consumer C)."
-    mainClass.set("com.zw3rk.bean.node.forge.SentryAdoptionMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    if (project.hasProperty("adoptionArgs")) {
-        args((project.property("adoptionArgs") as String).split(" "))
-    }
-}
-
-// SHADOW win-rate CSV sourced over N2N ChainSync (findIntersect membership) instead of any external
-// indexer — asks live network peers "is this forged block on your chain?". Writes a SEPARATE
-// forge-adoption-n2n-<net>.csv for diffing against Koios/KleioScan before anyone trusts it. Does not
-// touch forgeAdoptionAuthoritative or its output. Needs --enable-native-access (mux/crypto). Run:
-//   nix develop -c gradle :node-app:forgeAdoptionN2n \
-//     -Pn2nArgs="--network leios --peer leios:149.248.207.219:3003:164"
-tasks.register<JavaExec>("forgeAdoptionN2n") {
-    group = "verification"
-    description = "Generate the SHADOW N2N-wire win-rate CSV from forge-metrics (no external indexer)."
-    mainClass.set("com.zw3rk.bean.node.forge.N2NAdoptionMain")
-    classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    if (project.hasProperty("n2nArgs")) {
-        args((project.property("n2nArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
-    }
-}
-
 // M4.5 cross-check: serve the Node-to-Client socket so a stock cardano-cli can submit through us.
 //   nix develop -c gradle :node-app:localNode -PlocalNodeArgs="--socket <path> --magic <n>"
 tasks.register<JavaExec>("localNode") {

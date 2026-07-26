@@ -3,7 +3,7 @@
 #
 # One command, one screen: for each network (preview/preprod/leios) it (1) pulls the latest
 # forge-metrics-<net>.csv from the producer box (darwin-2, ssh), then (2) runs A4's generator
-# (`:node-app:forgeAdoptionAuthoritative`, #152) — which asks the #150 ForgeAdoptionOracle
+# (`:node-ops-forge:forgeAdoptionAuthoritative`, #152) — which asks the #150 ForgeAdoptionOracle
 # (Koios for preview/preprod, KleioScan for leios) the real on-chain fate of every SETTLED forged
 # block — and prints its rolling per-net summary: authoritative on-chain win rate, landed/orphaned/
 # pending, and the inherent(VRF)-vs-fixable(propagation) loss split.
@@ -104,7 +104,7 @@ for NET in "${NET_ARR[@]}"; do
   printf '\n'
   # A4's generator (#152) reusing the #150 oracle — the SINGLE source of truth. gradle -PadoptionArgs
   # is a space-joined string; the cache paths under reports/forge-csv contain no spaces.
-  if out="$("${GRADLE[@]}" -q --console=plain :node-app:forgeAdoptionAuthoritative \
+  if out="$("${GRADLE[@]}" -q --console=plain :node-ops-forge:forgeAdoptionAuthoritative \
     -PadoptionArgs="${args[*]}" 2>/dev/null)"; then
     printf '%s' "$out" | grep -E '^network=|^  landed=|^  losses:' \
       || { printf '  %s%s%s: generator produced no summary\n' "$B" "$NET" "$RST"; rc=1; }

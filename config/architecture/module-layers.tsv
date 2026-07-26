@@ -27,6 +27,7 @@ consensus	4	zw3rk	core-library	retain	-	-	-	-
 ledger-dijkstra	4	zw3rk	core-library	retain	-	-	-	-
 sentry-agent	4	kalxas	sentry-application	move	-	-	-	-
 sentry-enricher	4	kalxas	sentry-application	move	-	-	-	-
+node-ops-forge	4	bitgongjakso	forge-operations-application	move	-	-	-	-
 tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
 node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-05	remaining passive fork tooling and operator tools are absent from the retained node project

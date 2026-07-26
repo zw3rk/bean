@@ -18,7 +18,6 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.node.forge.AuthoritativeVerdictCsv.Verdict;
 import com.zw3rk.bean.node.forge.ForgeMetricsCsv.ForgedBlock;
-import com.zw3rk.bean.node.forkoracle.SentryChainClient;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -96,7 +95,7 @@ public final class SentryAdoptionMain {
 
     Map<String, Verdict> prior = AuthoritativeVerdictCsv.readByHash(out);
     SentryAdoptionOracle oracle =
-        new SentryAdoptionOracle(network, SentryChainClient.defaults(), minutes);
+        new SentryAdoptionOracle(network, SentryChainWindowClient.defaults(), minutes);
 
     List<Verdict> verdicts =
         ForgeAdoptionAuthoritative.refresh(
@@ -106,7 +105,7 @@ public final class SentryAdoptionMain {
             oracle,
             () -> Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
             () -> {}, // no per-call throttle: the oracle fetches /v1/chain ONCE total, not per
-                      // block
+            // block
             orphanConfirmGap);
 
     if (verbose) {
