@@ -16,47 +16,18 @@
  */
 package com.zw3rk.bean.node.n2n;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.List;
+import java.lang.reflect.Modifier;
 import org.junit.jupiter.api.Test;
 
 /** Structural split contract for the bounded N2N operator seams. */
 final class N2nSplitBoundaryTest {
 
   @Test
-  void conditionalOperatorMainsUseOnlyTheNeutralN2nSurface() throws IOException {
-    Path root = repositoryRoot();
-    for (String relative :
-        List.of(
-            "node-ops-tools/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java",
-            "node-ops-tools/src/main/java/com/zw3rk/bean/node/leios/BlockCaptureMain.java",
-            "node-ops-tools/src/main/java/com/zw3rk/bean/node/sync/PeerDiscoveryMain.java")) {
-      String source = Files.readString(root.resolve(relative));
-      assertFalse(source.contains("MultiPeerFollower"), relative);
-      assertFalse(source.contains("FromGenesisSync"), relative);
-      assertFalse(source.contains("com.zw3rk.bean.node.ChainSyncPipeline"), relative);
-    }
-    assertFalse(
-        Files.exists(
-            root.resolve(
-                "node-app/src/main/java/com/zw3rk/bean/node/ChainSyncPipeline.java")),
-        "the pipeline implementation belongs to node-diffusion");
-  }
-
-  private static Path repositoryRoot() {
-    Path cwd = Path.of("").toAbsolutePath().normalize();
-    if (Files.isDirectory(cwd.resolve("node-app"))) {
-      return cwd;
-    }
-    if (cwd.getFileName() != null
-        && cwd.getFileName().toString().equals("node-diffusion")
-        && Files.isDirectory(cwd.resolveSibling("node-app"))) {
-      return cwd.getParent();
-    }
-    throw new IllegalStateException("cannot locate repository root from " + cwd);
+  void pipelineProviderExposesTheNeutralN2nSurface() {
+    assertEquals("com.zw3rk.bean.node.n2n", ChainSyncPipeline.class.getPackageName());
+    assertTrue(Modifier.isPublic(ChainSyncPipeline.class.getModifiers()));
   }
 }

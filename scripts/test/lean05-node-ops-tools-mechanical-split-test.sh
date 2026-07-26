@@ -25,6 +25,10 @@ grep -Fqx \
   $'node-ops-tools\t6\tbitgongjakso\tnode-operations-application\tmove\t-\t-\t-\t-' \
   config/architecture/module-layers.tsv \
   || fail "node-ops-tools architecture row is absent or stale"
+grep -Fq \
+  'applicationDefaultJvmArgs = listOf("-Xmx2g", "--enable-native-access=ALL-UNNAMED")' \
+  node-ops-tools/build.gradle.kts \
+  || fail "installed node-ops-tools distribution must retain the historical 2 GiB heap ceiling"
 
 if grep -Eq \
   '(implementation|api|compileOnly|runtimeOnly|testImplementation|testFixtures)[^(]*[(]project[(]":(node-app|testkit)"[)]' \
@@ -118,5 +122,24 @@ done
 grep -Fq 'BoundedJson.parse' \
   node-ops-tools/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java \
   || fail "genesis compare does not use Bitgong-owned BoundedJson"
+
+if grep -Fq 'node-ops-tools/src/main' \
+  node-diffusion/src/test/java/com/zw3rk/bean/node/n2n/N2nSplitBoundaryTest.java; then
+  fail "retained node-diffusion tests must not inspect Bitgong-owned node-ops-tools sources"
+fi
+require_file \
+  node-ops-tools/src/test/java/com/zw3rk/bean/node/tools/NodeOpsSplitBoundaryTest.java
+
+for stale_task in \
+  ':node-app:captureStakingQueries' \
+  ':node-app:voteMisses'; do
+  if grep -Fq "$stale_task" USAGE.md lode/runbooks/staking-crosscheck.md; then
+    fail "live documentation retains deleted task $stale_task"
+  fi
+done
+grep -Fq 'caller working directory' USAGE.md \
+  || fail "USAGE omits installed relative-path semantics"
+grep -Fq 'rootProject.projectDir' USAGE.md \
+  || fail "USAGE omits preserved Gradle alias working-directory semantics"
 
 echo "PASS: LEAN-05 R11b mechanical node-ops-tools split contract"
