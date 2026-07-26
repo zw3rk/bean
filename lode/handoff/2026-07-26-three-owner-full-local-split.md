@@ -41,6 +41,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R8 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md)
 - [R9 supported zw3rk API census](../reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md)
 - [R9 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md)
+- [R10 supported zw3rk API census](../reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md)
+- [R10 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
@@ -258,6 +260,29 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   The provisional universal manifest classifies 8,489 tracked paths and leaves exactly 23
   explicit `node-app`/policy conditionals; resolved-set SHA-256
   `70c2d056874edfdd9b0f4f3e3e96a575cb98a34c71b4b2e63308db93c3e0e770`.
+- The successor node-diagnostics structural base is
+  `046d173cf97b72c10dcc4f87fc44eef93a166cfc`. It adds the zw3rk-owned `node-diagnostics`
+  project, moves reusable node runtime-state types into `consensus`, and leaves exactly 21
+  unresolved conditional paths. The graph is exactly 37 projects, 105 direct production edges,
+  19 declared test/integration edges, zero live exceptions, and 12 applications.
+- R10 is regenerated twice from that exact structural base. Its byte-identical 1,713-row table has
+  SHA-256 `19c60c50de347df81e71f141439027bf35fd4b282b9a2a06dc70ef3c92c686a2`;
+  its byte-identical 2,508-row observation stream has SHA-256
+  `d800ac87b9027cdbeb9a29d89c27d6c0d3832f51ed38274177093099b4eab2ec`.
+  The 1,576 production types contain 736 proposed-supported, 812 adapter-needed, and 28 prohibited
+  rows. Exactly 939 non-`PROPOSED` rows intentionally keep D-02B blocked. The global supported
+  node-diagnostics family is mechanically the four direct facade types plus only their public
+  nested declarations.
+- The R10 evidence documents bring the deterministic lode catalog to 1,852 exact paths with zero
+  lode conditionals: 1,031 Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk moves, 71 generated-index
+  replacements, and 36 shared contracts. Its canonical row-set SHA-256 is
+  `d5c27d66b0ae6145752d5938224513fd2b3cacee2033f0f90ecd5cf978e13123`;
+  the complete catalog SHA-256 is
+  `68af584582c4a9d20d65b76d2b8afbac9dccfa3a1c130dd28a1c602e6d10b83f`.
+  The universal, Bitgongjakso, and zw3rk manifest rows/SHA-256 values are respectively
+  `3031`/`b63100711c40d65b9f1fe6099a3e44933cea35067528dfdb1e852097ff9dd903`,
+  `234`/`d2ca67906130a0a355fbb58a84db15d2b747aaa4295c4cb886daf20781d45344`, and
+  `1421`/`2ce0b817d4fd77d2e68faefe9294ff32d37f7b456d086e93bfc4a2b777922cfd`.
 
 ## Execution invariants
 
@@ -299,10 +324,10 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 ## Blockers and pickup points
 
 The current hard local blocker is not repository naming, lode ownership, or materializer mechanics.
-The three-owner checker reports 29 conditional manifest rows expanding to 38 non-lode paths plus the
-remaining cross-owner source/API graph. CUT-03K and CUT-03B must convert that frontier into testable
-explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root
-templates before a live CUT-06 materialization can begin.
+The three-owner checker reports exactly 21 conditional paths plus the remaining cross-owner
+source/API graph. CUT-03K and CUT-03B must convert that frontier into testable explicit outcomes.
+CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root templates before a
+live CUT-06 materialization can begin.
 
 The CUT-04 artifact family now includes the explicit `node-observability-api` local-publication
 plugin and platform constraint. The Bitgongjakso external consumer compiles and tests the staged
@@ -376,11 +401,13 @@ accepting any returned branch.
 | 2026-07-26 | R9 API fixtures/live/default and expected-strict gates; graph/inventory; manifest and lode fixtures/live/docs/index | PASS: `1,580/441/532`, 946 remediation rows; strict mode EXPECTED RED at 946; graph `36/96/17/0`, 12 applications; 8,489 manifest paths with 23 conditionals; 1,850 exact lode paths and 70 indexes |
 | 2026-07-26 | `:crypto-ffi-sodium:check :consensus:check :node-diffusion:check :node-app:check`, one worker; focused lock-free serve retry; full `:node-app:check` retry | crypto, consensus, and node-diffusion PASS; first 2,017-test node-app run hit one timing assertion in `MempoolTxProviderLockFreeServeTest`; focused retry PASS in 13s and full node-app retry PASS in 1m28s |
 | 2026-07-26 | R9 independent-review Leios envelope fix; focused `LeiosVotingKeyTest`; `:consensus:check`; exact post-base API policy fixtures | PASS: bounded strict root-object/schema parsing rejects malformed wrappers, duplicate/unknown/missing/wrong-type fields, trailing content, malformed UTF-8/Unicode, and non-ASCII escape digits; 25 focused tests and full consensus green; no nested parser class added; exact file SHA-256 `40420319…` pinned while byte drift and an extra path remain red |
+| 2026-07-26 | two complete exact-base R10 API refreshes plus byte comparison | PASS: 1,713-row table `19c60c50…`; 2,508-row observations `d800ac87…`; 34 removed, 30 added, and 1,546 retained production keys |
+| 2026-07-26 | R10 API fixtures/live/default and expected-strict gates | PASS: 1,576 types, 445 distinct symbols, 533 owner/symbol pairs, 175 proposed API symbols, and 939 remediation rows; strict mode EXPECTED RED at 939 |
 
 ## Next safe move
 
-After integrating the verified FORK-COMMONS package, continue the remaining CUT-03K/CUT-03B
-cross-owner closure and the 23-path conditional `node-app` audit. Then complete CUT-05's final
+After integrating the verified node-diagnostics package, continue the remaining CUT-03K/CUT-03B
+cross-owner closure and the 21-path conditional audit. Then complete CUT-05's final
 manifests/root templates and rerun the immutable producer plus both cold owner consumers at the
 chosen cut tuple. Do not create either final repository until CUT-05 passes in final mode at one
 committed SHA.

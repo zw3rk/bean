@@ -412,12 +412,14 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md](reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md) — D-02B immutable ledger value surface V1 at `a6a16b388`
 - [reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md](reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md) — LEAN-05 forge adoption and PoolTool extraction at `e5ad10f9b`
 - [reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md](reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md) — LEAN-05 observability API and node-operations performance split at `ee8ae316b`
+- [reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md) — PKG-07B-R10 API-remediation fan-out at `046d173cf`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md) — PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md) — PKG-07B-R5 API-remediation fan-out at `ee8ae316b`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md) — PKG-07B-R6 API-remediation fan-out at `37f896dd3`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md) — PKG-07B-R7 API-remediation fan-out at `5e2169f07`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md) — PKG-07B-R8 API-remediation fan-out at `4a764d1f0`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md) — PKG-07B-R9 API-remediation fan-out at `5272650c8`
+- [reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md](reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md) — PKG-07R10 proposed zw3rk API census at `046d173cf`
 - [reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md](reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md) — PKG-07R4 proposed zw3rk API census at `1df6d5fb0`
 - [reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md](reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md) — PKG-07R5 proposed zw3rk API census at `ee8ae316b`
 - [reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md](reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md) — PKG-07R6 proposed zw3rk API census at `37f896dd3`

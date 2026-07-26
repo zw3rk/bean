@@ -25,12 +25,14 @@ lode/reports/2026-07-26-cut04-local-artifact-production.md	shared	provisional-cr
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	cross-repository-immutable-ledger-value-contract
 lode/reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md	shared	cross-repository-forge-pooltool-boundary-contract
 lode/reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md	shared	cross-repository-observability-performance-boundary-contract
+lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md	shared	cross-repository-api-remediation-contract
+lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md	shared	cross-repository-supported-api-contract
