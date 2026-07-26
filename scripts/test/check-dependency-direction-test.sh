@@ -202,6 +202,16 @@ EOF
 expect_failure "alias private testkit edge" "$private_testkit_alias" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
 
+private_testkit_typed_alias=$(fresh_fixture private-testkit-typed-alias)
+add_private_testkit_project "$private_testkit_typed_alias"
+cat >>"$private_testkit_typed_alias/app/build.gradle.kts" <<'EOF'
+
+val privateFixtures: Project = project(":testkit")
+dependencies { testImplementation(privateFixtures) }
+EOF
+expect_failure "typed Project alias private testkit edge" "$private_testkit_typed_alias" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
 private_testkit_add=$(fresh_fixture private-testkit-add)
 add_private_testkit_project "$private_testkit_add"
 printf '\ndependencies { add("testImplementation", project(":testkit")) }\n' \
@@ -215,6 +225,14 @@ printf '\ndependencies { "customTestClasspath"(project(":testkit")) }\n' \
   >>"$private_testkit_custom/app/build.gradle.kts"
 expect_failure "custom-configuration private testkit edge" "$private_testkit_custom" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (customTestClasspath)"
+
+private_testkit_hyphen_custom=$(fresh_fixture private-testkit-hyphen-custom)
+add_private_testkit_project "$private_testkit_hyphen_custom"
+printf '\ndependencies { "custom-test"(project(":testkit")) }\n' \
+  >>"$private_testkit_hyphen_custom/app/build.gradle.kts"
+expect_failure "hyphenated custom-configuration private testkit edge" \
+  "$private_testkit_hyphen_custom" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
 
 private_testkit_variable=$(fresh_fixture private-testkit-variable)
 add_private_testkit_project "$private_testkit_variable"
@@ -244,6 +262,17 @@ printf '\ndependencies { testImplementation(project(":" + "testkit")) }\n' \
 expect_failure "concatenated private testkit path fails closed" \
   "$private_testkit_concatenation" \
   "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_accounting=$(fresh_fixture private-testkit-accounting)
+add_private_testkit_project "$private_testkit_accounting"
+cat >>"$private_testkit_accounting/app/build.gradle.kts" <<'EOF'
+
+val privateFixturePath = ":testkit"
+dependencies { "custom-test"(project(privateFixturePath)) }
+EOF
+expect_failure "dependency project occurrence accounting fails closed" \
+  "$private_testkit_accounting" \
+  "dependency project occurrence accounting mismatch in app/build.gradle.kts: 1 occurrences, 0 parsed edges"
 
 private_testkit_groovy=$(fresh_fixture private-testkit-groovy)
 add_private_testkit_project "$private_testkit_groovy"
