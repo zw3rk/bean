@@ -85,7 +85,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
-my $r9_base = "f9b557f4bbda8c6ec6c3bcf6470800931af3cde1";
+my $r9_base = "5272650c8433a536c292f121025d187036027769";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -116,8 +116,8 @@ sub git_bytes {
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my $universal_manifest_delta_base = $r9_base;
 my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md",
-  "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md",
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md",
+  "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md",
 );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
@@ -722,8 +722,8 @@ if ($observations_base ne "") {
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md",
-    "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md",
+    "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {

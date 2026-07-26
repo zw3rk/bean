@@ -21,7 +21,7 @@ EOF
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
-R9_BASE=f9b557f4bbda8c6ec6c3bcf6470800931af3cde1
+R9_BASE=5272650c8433a536c292f121025d187036027769
 PREVIOUS=
 BASE=
 OUTPUT=

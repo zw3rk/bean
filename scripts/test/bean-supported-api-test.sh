@@ -188,8 +188,8 @@ PKG07R7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR7_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md\t-\tsplit-coordinator\t-\t-\t-'
-PKG07R9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-f9b557f4b.md\t-\tsplit-coordinator\t-\t-\t-'
-PKG07BR9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-f9b557f4b.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
 CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -901,7 +901,7 @@ assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
   'base-source-scan+service-descriptor+provider-classpath-smoke'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R9_BASE=f9b557f4bbda8c6ec6c3bcf6470800931af3cde1
+R9_BASE=5272650c8433a536c292f121025d187036027769
 assert_contains "checker exact R9 pin" "$(<"$CHECKER")" "$R9_BASE"
 assert_contains "refresh R9 nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-R9-NODE-%03d'

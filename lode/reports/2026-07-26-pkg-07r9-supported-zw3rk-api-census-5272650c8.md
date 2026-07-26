@@ -1,15 +1,15 @@
 ---
 type: Report
-title: "PKG-07R9 proposed zw3rk API census at f9b557f4b"
+title: "PKG-07R9 proposed zw3rk API census at 5272650c8"
 date: 2026-07-26
 ---
 
-# PKG-07R9 proposed zw3rk API census at `f9b557f4b`
+# PKG-07R9 proposed zw3rk API census at `5272650c8`
 
 ## Refresh pending
 
 This tracked report path authorizes the exact R9 observation refresh at immutable structural base
-`f9b557f4bbda8c6ec6c3bcf6470800931af3cde1`. Exact census counts and hashes will be filled only
+`5272650c8433a536c292f121025d187036027769`. Exact census counts and hashes will be filled only
 from two byte-identical refresh outputs.
 
 This is D-02A evidence only:
