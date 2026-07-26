@@ -33,6 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Mux-backed constructors for the neutral N2N follow surface. */
 public final class N2nFollowSessions {
 
+  static final boolean HANDSHAKE_INITIATOR_ONLY = true;
+  static final int HANDSHAKE_PEER_SHARING = 0;
+
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
   private static final int READ_TIMEOUT_MILLIS = 60_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
@@ -57,7 +60,11 @@ public final class N2nFollowSessions {
     HandshakeResult handshake;
     try {
       handshake =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, true);
+          HandshakeClient.negotiate(
+              mux.channel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              HANDSHAKE_INITIATOR_ONLY,
+              HANDSHAKE_PEER_SHARING);
     } catch (RuntimeException failed) {
       mux.close();
       throw failed;

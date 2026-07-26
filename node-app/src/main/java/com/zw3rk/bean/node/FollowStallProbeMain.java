@@ -43,10 +43,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * keepalives keep flowing on the same muxes and the network chain keeps advancing (thread-dump +
  * mux-termination evidence, 2026-07-17). To pin whether the wedge is a client-side pipelined-window
  * desync (requests believed in flight that the server does not owe) or a genuine server-side
- * silence, this probe drives the EXACT production pipelined consume path — {@link
- * N2nFollowSessions#initiatorOnly}, {@link ChainSyncPipeline}, and {@link PipelinedFollow#receive}
- * — against the same live peers, but logs EVERY protocol event with the window state, so a
- * reproduced freeze yields the message-level truth the node's logs lack.
+ * silence, this probe drives the exact production {@link ChainSyncPipeline} window and {@link
+ * PipelinedFollow#receive} consume semantics over the neutral pure-initiator transport from {@link
+ * N2nFollowSessions#initiatorOnly}. Unlike the retained active duplex transport, the neutral
+ * session advertises initiator-only and no peer sharing. It logs EVERY protocol event with the
+ * window state, so a reproduced freeze yields the message-level truth the node's logs lack.
  *
  * <p>Diagnostic-only: no chain state, no validation, no adoption — the per-peer mirror of the
  * candidate-fragment tip (what the active consume loop feeds {@link PipelinedFollow#receive} as
