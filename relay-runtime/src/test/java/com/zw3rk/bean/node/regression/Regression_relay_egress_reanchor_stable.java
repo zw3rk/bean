@@ -27,12 +27,12 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.N2nFollowEngine;
 import com.zw3rk.bean.node.relay.RelayChainFixtures;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,8 +88,8 @@ final class Regression_relay_egress_reanchor_stable {
 
   private static final int TIP = 120; // the shared tip block number of every fork's initial chain
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

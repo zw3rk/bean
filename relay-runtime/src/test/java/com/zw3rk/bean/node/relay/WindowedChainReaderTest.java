@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -76,9 +76,9 @@ final class WindowedChainReaderTest {
   }
 
   /** A block at height {@code i} that links the block at {@code i-1} (block 0 links the origin). */
-  private static ChainDb.Block block(int i) {
+  private static FollowBlock block(int i) {
     byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-    return new ChainDb.Block(i, slot(i), hash(i), prev, header(i), body(i));
+    return new FollowBlock(i, slot(i), hash(i), prev, header(i), body(i));
   }
 
   /** Append blocks {@code [from, to]} (inclusive) to the reader. */
@@ -274,8 +274,7 @@ final class WindowedChainReaderTest {
     assertTrue(reader.block(point(3)).isEmpty(), "rolled-back block dropped");
 
     // A fresh fork links the rollback point and is accepted.
-    ChainDb.Block fork3 =
-        new ChainDb.Block(3, slot(3) + 1, hash(33), hash(2), header(33), body(33));
+    FollowBlock fork3 = new FollowBlock(3, slot(3) + 1, hash(33), hash(2), header(33), body(33));
     assertTrue(reader.addBlock(fork3), "a new block on the fork extends the rolled-back tip");
     assertEquals(3L, reader.tip().blockNo());
     assertEquals(Point.at(slot(3) + 1, hash(33)), reader.tip().point());
@@ -345,7 +344,7 @@ final class WindowedChainReaderTest {
     // A window that starts above block 0 (e.g. it scrolled past genesis) cannot honestly serve from
     // the origin — its oldest block would be a block-after-origin with a broken prevHash link.
     WindowedChainReader reader = new WindowedChainReader(10, 10);
-    reader.addBlock(new ChainDb.Block(5, slot(5), hash(5), hash(4), header(5), body(5)));
+    reader.addBlock(new FollowBlock(5, slot(5), hash(5), hash(4), header(5), body(5)));
     reader.addBlock(block(6)); // links block 5 by construction
 
     assertFalse(reader.holdsGenesis());

@@ -147,7 +147,7 @@ final class RelayBlockPushTest {
       // PUSH path: the server re-derives (blockNo, slot, hash, prevHash) from the header alone.
       assertTrue(RelayBlockPushServer.ingest(pushWindow, blk.ns8Header(), blk.body()));
       // PULL path: exactly what N2nFollowEngine.flushBatch builds and window.addBlock stores.
-      assertTrue(pullWindow.addBlock(blk.stored()));
+      assertTrue(pullWindow.addBlock(blk.followBlock()));
     }
     // Whichever path filled the window, the served chain is byte-identical.
     assertEquals(pullWindow.tip().point(), pushWindow.tip().point());

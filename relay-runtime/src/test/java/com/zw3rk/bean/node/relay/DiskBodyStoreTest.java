@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -166,7 +166,7 @@ final class DiskBodyStoreTest {
         byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
         assertTrue(
             reader.addBlock(
-                new ChainDb.Block(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), body(i))));
+                new FollowBlock(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), body(i))));
       }
       for (int i = 0; i < 5; i++) {
         assertArrayEquals(

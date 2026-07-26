@@ -164,7 +164,7 @@ final class Regression_146_body_fetch_latency {
     List<Blk> chain = RelayChainFixtures.chain(3);
     WindowedChainReader producer = new WindowedChainReader(100, 100);
     for (Blk b : chain) {
-      assertTrue(producer.addBlock(b.stored()), "seed producer block " + b.blockNo());
+      assertTrue(producer.addBlock(b.followBlock()), "seed producer block " + b.blockNo());
     }
     try (RelayServer up = new RelayServer(0, MAGIC, producer);
         SwarmConnectionPool pool = new SwarmConnectionPool(up.port(), MAGIC)) {

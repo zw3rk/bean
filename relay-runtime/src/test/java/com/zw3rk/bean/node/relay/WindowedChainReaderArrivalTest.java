@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -43,10 +43,9 @@ final class WindowedChainReaderArrivalTest {
     return h;
   }
 
-  private static ChainDb.Block block(int i) {
+  private static FollowBlock block(int i) {
     byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-    return new ChainDb.Block(
-        i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
+    return new FollowBlock(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
   }
 
   private static WindowedChainReader windowWithSink(List<TipArrival> out) {

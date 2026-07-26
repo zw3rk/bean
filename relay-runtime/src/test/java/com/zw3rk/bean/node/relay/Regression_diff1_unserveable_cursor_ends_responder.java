@@ -26,8 +26,8 @@ import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
-import com.zw3rk.bean.storage.ChainDb;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.Arrays;
@@ -80,8 +80,8 @@ final class Regression_diff1_unserveable_cursor_ends_responder {
     return p;
   }
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

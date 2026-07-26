@@ -19,8 +19,8 @@ package com.zw3rk.bean.node.regression;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -55,10 +55,9 @@ final class Regression_58_relay_body_cache_consistent_with_window {
     return Point.at(100L * i, hash(i));
   }
 
-  private static ChainDb.Block block(int i) {
+  private static FollowBlock block(int i) {
     byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-    return new ChainDb.Block(
-        i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
+    return new FollowBlock(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
   }
 
   @Test

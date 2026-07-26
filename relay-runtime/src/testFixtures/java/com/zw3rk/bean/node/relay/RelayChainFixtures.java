@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -51,6 +52,10 @@ public final class RelayChainFixtures {
       long blockNo, long slot, byte[] headerHash, byte[] prevHash, byte[] ns8Header, byte[] body) {
     public Point point() {
       return Point.at(slot, headerHash);
+    }
+
+    public FollowBlock followBlock() {
+      return new FollowBlock(blockNo, slot, headerHash, prevHash, ns8Header, body);
     }
 
     ChainDb.Block stored() {

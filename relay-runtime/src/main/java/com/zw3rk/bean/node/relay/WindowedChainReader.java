@@ -23,7 +23,6 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowSink;
-import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -208,13 +207,8 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     return addBlock(block, VIA_PULL);
   }
 
-  /** Adapter for the retained node's current ChainDb-backed block source. */
-  public boolean addBlock(ChainDb.Block block) {
-    return addBlock(followBlock(block), VIA_PULL);
-  }
-
   /**
-   * As {@link #addBlock(ChainDb.Block)} but tagging the TW-1 (#173) arrival line with {@code via} —
+   * As {@link #addBlock(FollowBlock)} but tagging the TW-1 (#173) arrival line with {@code via} —
    * the ingest path the block arrived by. The RelayFollower pull path uses the default {@code
    * "pull"}; the SW-2 producer push ({@link RelayBlockPushServer}) passes {@code "push"}, so both
    * full-block ingest paths are measured in the wavefront and distinguishable.
@@ -257,11 +251,6 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     }
     emitArrival(arrival); // outside the lock — a stdout line must never stall a concurrent addBlock
     return true;
-  }
-
-  /** Adapter for the retained node's current ChainDb-backed block source. */
-  public boolean addBlock(ChainDb.Block block, String via) {
-    return addBlock(followBlock(block), via);
   }
 
   /**
@@ -382,21 +371,6 @@ public final class WindowedChainReader implements ChainReader, FollowSink, AutoC
     }
     emitArrival(arrival);
     return true;
-  }
-
-  /** Adapter for the retained node's current ChainDb-backed block source. */
-  public boolean reanchorTo(ChainDb.Block block) {
-    return reanchorTo(followBlock(block));
-  }
-
-  private static FollowBlock followBlock(ChainDb.Block block) {
-    return new FollowBlock(
-        block.blockNo(),
-        block.slotNo(),
-        block.hash(),
-        block.prevHash(),
-        block.header(),
-        block.body());
   }
 
   /**

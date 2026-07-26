@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -53,10 +53,9 @@ final class Regression_58_relay_close_releases_awaiters {
     return h;
   }
 
-  private static ChainDb.Block block(int i) {
+  private static FollowBlock block(int i) {
     byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-    return new ChainDb.Block(
-        i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
+    return new FollowBlock(i, 100L * i, hash(i), prev, ("h" + i).getBytes(), ("b" + i).getBytes());
   }
 
   @Test

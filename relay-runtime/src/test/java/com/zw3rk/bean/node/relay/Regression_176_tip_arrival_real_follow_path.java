@@ -244,7 +244,7 @@ final class Regression_176_tip_arrival_real_follow_path {
     // Machine A (ingress source): seeded with the chain, served by its relay fan-out listener.
     WindowedChainReader windowA = new WindowedChainReader(1000, 1000);
     for (Blk b : chain) {
-      assertTrue(windowA.addBlock(b.stored()), "seed A");
+      assertTrue(windowA.addBlock(b.followBlock()), "seed A");
     }
     AtomicBoolean running = new AtomicBoolean(true);
     try (RelayServer relayA = new RelayServer(0, MAGIC, windowA)) {

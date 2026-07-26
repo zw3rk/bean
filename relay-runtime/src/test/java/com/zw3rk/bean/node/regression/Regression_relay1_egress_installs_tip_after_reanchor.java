@@ -31,12 +31,12 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.N2nFollowEngine;
 import com.zw3rk.bean.node.relay.RelayChainFixtures;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -65,8 +65,8 @@ final class Regression_relay1_egress_installs_tip_after_reanchor {
   private static final long MAGIC = 2L; // Preview
   private static final int EGRESS_WINDOW = 32;
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

@@ -27,12 +27,12 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.N2nFollowEngine;
 import com.zw3rk.bean.node.relay.RelayChainFixtures;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -76,11 +76,9 @@ final class Regression_relay_swarm_reanchor_leading_tip {
     return p;
   }
 
-  /**
-   * Build a stored block from a fixture's public accessors ({@code Blk.stored()} is not public).
-   */
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  /** Build a neutral follow block from a fixture's public accessors. */
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

@@ -21,10 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.relay.RelayBlockPushFeed;
 import com.zw3rk.bean.node.relay.RelayTxForwarder;
 import com.zw3rk.bean.node.relay.WindowedChainReader;
-import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -40,8 +40,8 @@ import org.junit.jupiter.api.Timeout;
  *
  * <p>The #197 wedge-birth RCA (lode/reports/2026-07-18-197-wedge-birth-rca.md) proved a virtual
  * thread's {@code Object.wait} pins its <b>carrier</b> whenever the JEP 491 preempt-freeze fails
- * (an uncompensated VM-level park); enough simultaneous waiters capture the whole FJP scheduler
- * and every peer freezes at once. The Mempool.awaitChange fix ({@code 6ca149ab4}) removed the
+ * (an uncompensated VM-level park); enough simultaneous waiters capture the whole FJP scheduler and
+ * every peer freezes at once. The Mempool.awaitChange fix ({@code 6ca149ab4}) removed the
  * producer-side instance; the RCA flagged the relay-side waits as same-class candidates for the
  * residual stalls — all vthread-hot on the fly relays:
  *
@@ -49,15 +49,15 @@ import org.junit.jupiter.api.Timeout;
  *   <li>{@link RelayTxForwarder#awaitChange} — the relay's TxProvider poll, held open by the
  *       upstream TxSubmission2 initiator's {@code tx-diffuse} virtual thread in a 200 ms re-check
  *       loop (the EXACT shape of the Mempool wedge birth);
- *   <li>{@link RelayBlockPushFeed#awaitNext} — drained by every relay's push-client virtual
- *       thread ({@code RelayUpstreamClient} spawns them with {@code Thread.ofVirtual});
+ *   <li>{@link RelayBlockPushFeed#awaitNext} — drained by every relay's push-client virtual thread
+ *       ({@code RelayUpstreamClient} spawns them with {@code Thread.ofVirtual});
  *   <li>{@link WindowedChainReader#awaitNextHeader} (via its private {@code awaitTipChange}) —
- *       parked in by every downstream peer's {@code serve-chainsync} virtual thread on the
- *       fan-out relay, the highest-population wait in that JVM.
+ *       parked in by every downstream peer's {@code serve-chainsync} virtual thread on the fan-out
+ *       relay, the highest-population wait in that JVM.
  * </ul>
  *
- * <p>Each converted wait must park via LockSupport (Condition/sleep) — no {@code Object.wait}
- * frame — while preserving the wake-on-event, timeout and interrupt semantics.
+ * <p>Each converted wait must park via LockSupport (Condition/sleep) — no {@code Object.wait} frame
+ * — while preserving the wake-on-event, timeout and interrupt semantics.
  */
 final class Regression_197_relay_monitor_waits_carrier_pinning {
 
@@ -70,8 +70,8 @@ final class Regression_197_relay_monitor_waits_carrier_pinning {
     return h;
   }
 
-  private static ChainDb.Block block(int n) {
-    return new ChainDb.Block(
+  private static FollowBlock block(int n) {
+    return new FollowBlock(
         n,
         100L * n,
         hash(n),
@@ -141,7 +141,8 @@ final class Regression_197_relay_monitor_waits_carrier_pinning {
 
   @Test
   @Timeout(30)
-  @DisplayName("#197: interrupting a parked RelayTxForwarder waiter returns promptly, flag restored")
+  @DisplayName(
+      "#197: interrupting a parked RelayTxForwarder waiter returns promptly, flag restored")
   void relayTxForwarderInterrupt() throws Exception {
     RelayTxForwarder forwarder = new RelayTxForwarder(16);
     long v0 = forwarder.changeVersion();

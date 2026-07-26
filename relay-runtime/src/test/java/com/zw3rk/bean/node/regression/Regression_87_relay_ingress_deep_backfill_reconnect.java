@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.N2nFollowEngine;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.RelayChainFixtures;
@@ -54,8 +55,8 @@ final class Regression_87_relay_ingress_deep_backfill_reconnect {
     return p;
   }
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

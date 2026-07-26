@@ -33,7 +33,6 @@ import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.FollowSink;
 import com.zw3rk.bean.node.follow.N2nFollowEngine;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
-import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,8 +55,8 @@ final class Regression_relay3_nonlanding_appends_reconnect {
 
   private static final long MAGIC = 2L; // Preview
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

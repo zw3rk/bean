@@ -274,7 +274,7 @@ final class NonArchivalBackfillSwarmIT {
   private static WindowedChainReader backfilledWindow() {
     WindowedChainReader w = new WindowedChainReader(1000, 1000);
     for (Blk b : RelayChainFixtures.chainFrom(100, 6, nonGenesisPrev(), 5_000)) {
-      assertTrue(w.addBlock(b.stored()), "seed the backfilled window");
+      assertTrue(w.addBlock(b.followBlock()), "seed the backfilled window");
     }
     assertEquals(6, w.headerCount());
     assertEquals(105, w.tip().blockNo());
@@ -438,7 +438,7 @@ final class NonArchivalBackfillSwarmIT {
     WindowedChainReader follower = backfilledWindow(); // [100..105], tip 105 (producer-filled)
     WindowedChainReader aheadSibling = new WindowedChainReader(1000, 1000);
     for (Blk b : RelayChainFixtures.chainFrom(200, 6, nonGenesisPrev(), 9_000)) {
-      assertTrue(aheadSibling.addBlock(b.stored()), "seed the ahead, non-overlapping sibling");
+      assertTrue(aheadSibling.addBlock(b.followBlock()), "seed the ahead, non-overlapping sibling");
     }
     assertEquals(
         205,

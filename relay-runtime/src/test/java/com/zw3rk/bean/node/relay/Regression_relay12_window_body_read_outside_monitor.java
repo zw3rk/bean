@@ -55,7 +55,7 @@ final class Regression_relay12_window_body_read_outside_monitor {
     LatchBodyStore bodies = new LatchBodyStore(readerEntered, releaseReader);
     WindowedChainReader window = new WindowedChainReader(100, bodies, null);
 
-    assertTrue(window.addBlock(chain.get(0).stored()), "seed block 0 (stores its body)");
+    assertTrue(window.addBlock(chain.get(0).followBlock()), "seed block 0 (stores its body)");
 
     // A serve thread reads block 0's body — it blocks INSIDE the (off-monitor) read on
     // releaseReader.
@@ -77,7 +77,7 @@ final class Regression_relay12_window_body_read_outside_monitor {
             .name("relay12-ingest")
             .start(
                 () -> {
-                  window.addBlock(chain.get(1).stored());
+                  window.addBlock(chain.get(1).followBlock());
                   window
                       .tip(); // also a monitored read — must not be serialized behind the body read
                   ingestDone.countDown();

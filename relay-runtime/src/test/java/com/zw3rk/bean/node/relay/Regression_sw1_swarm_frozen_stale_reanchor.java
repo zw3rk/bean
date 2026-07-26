@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowDial;
 import com.zw3rk.bean.node.follow.FollowPolicy;
 import com.zw3rk.bean.node.follow.FollowSession;
 import com.zw3rk.bean.node.relay.RelayChainFixtures.Blk;
-import com.zw3rk.bean.storage.ChainDb;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -77,8 +77,8 @@ final class Regression_sw1_swarm_frozen_stale_reanchor {
     return p;
   }
 
-  private static ChainDb.Block stored(Blk b) {
-    return new ChainDb.Block(
+  private static FollowBlock stored(Blk b) {
+    return new FollowBlock(
         b.blockNo(), b.slot(), b.headerHash(), b.prevHash(), b.ns8Header(), b.body());
   }
 

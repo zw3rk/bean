@@ -131,7 +131,7 @@ final class Regression_172_trusted_block_push {
           push.receive(RelayBlockPush::decodeAck, Duration.ofSeconds(5).toNanos()),
           "the relay accepted the linking push");
       // The reference window is filled by the equivalent PULL ingest (what N2nFollowEngine builds).
-      assertTrue(pullReference.addBlock(blk.stored()));
+      assertTrue(pullReference.addBlock(blk.followBlock()));
     }
 
     assertEquals(3, relayWindow.headerCount(), "all three pushes ingested");
@@ -209,8 +209,8 @@ final class Regression_172_trusted_block_push {
     // the
     // pull path is entirely unchanged.
     assertTrue(
-        window.addBlock(chain.get(2).stored()), "pull addBlock links onto a push-filled tip");
-    assertTrue(window.addBlock(chain.get(3).stored()));
+        window.addBlock(chain.get(2).followBlock()), "pull addBlock links onto a push-filled tip");
+    assertTrue(window.addBlock(chain.get(3).followBlock()));
     assertEquals(4, window.headerCount());
 
     // The public fan-out / non-auth peer read surface (findIntersect / nextHeader / block — the
@@ -240,7 +240,7 @@ final class Regression_172_trusted_block_push {
     WindowedChainReader pullOnly = new WindowedChainReader(1024, 1024);
     WindowedChainReader pushFilled = new WindowedChainReader(1024, 1024);
     for (Blk blk : chain) {
-      assertTrue(pullOnly.addBlock(blk.stored())); // the flag-off path: pull only
+      assertTrue(pullOnly.addBlock(blk.followBlock())); // the flag-off path: pull only
       assertTrue(RelayBlockPushServer.ingest(pushFilled, blk.ns8Header(), blk.body()));
     }
     Point cursor = Point.ORIGIN;
