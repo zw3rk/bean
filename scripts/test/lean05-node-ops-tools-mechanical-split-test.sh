@@ -137,6 +137,14 @@ for stale_task in \
     fail "live documentation retains deleted task $stale_task"
   fi
 done
+if grep -Fq ':node-app:followStallProbe' \
+  lode/research/consensus/follow-stall-all-peers-wedge.md; then
+  fail "active follow-stall RCA retains the deleted node-app task"
+fi
+if grep -Fq ':node-app:blockCapture' \
+  lode/research/dijkstra/nonsegregated-bodyhash.md; then
+  fail "active Dijkstra capture procedure retains the deleted node-app task"
+fi
 grep -Fq 'caller working directory' USAGE.md \
   || fail "USAGE omits installed relative-path semantics"
 grep -Fq 'rootProject.projectDir' USAGE.md \
