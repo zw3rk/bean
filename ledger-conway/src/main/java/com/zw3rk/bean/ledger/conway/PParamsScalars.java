@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.LinkedHashMap;
@@ -66,6 +67,9 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
   public static PParamsScalars decode(byte[] pparamsCbor) {
     CborReader reader = new CborReader(MemorySegment.ofArray(pparamsCbor));
     long fieldCount = reader.readArrayHeader();
+    if (fieldCount < 30) {
+      throw new CborException("expected at least 30 Conway pparams fields, got " + fieldCount);
+    }
     Map<String, Long> scalars = new LinkedHashMap<>();
     long major = -1;
     long minor = -1;
@@ -74,7 +78,11 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
       if (key != null) {
         scalars.put(key, reader.readUInt());
       } else if (index == PROTOCOL_VERSION_INDEX) {
-        reader.readArrayHeader();
+        long protocolVersionArity = reader.readArrayHeader();
+        if (protocolVersionArity != 2) {
+          throw new CborException(
+              "expected protocol-version array of length 2, got " + protocolVersionArity);
+        }
         major = reader.readUInt();
         minor = reader.readUInt();
       } else {

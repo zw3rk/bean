@@ -130,22 +130,22 @@ public record LeiosVotingKey(
     return fromSeed(byteString(dir.resolve(SKEY)));
   }
 
-  /** WARNING: returns the internal array by reference; do not mutate. */
+  /** A fresh copy of the seed. */
   @Override
   public byte[] seed() {
-    return seed;
+    return seed.clone();
   }
 
-  /** WARNING: returns the internal array by reference; do not mutate. */
+  /** A fresh copy of the public key. */
   @Override
   public byte[] publicKey() {
-    return publicKey;
+    return publicKey.clone();
   }
 
-  /** WARNING: returns the internal array by reference; do not mutate. */
+  /** A fresh copy of the proof of possession. */
   @Override
   public byte[] proofOfPossession() {
-    return proofOfPossession;
+    return proofOfPossession.clone();
   }
 
   /** Redacts the secret material — the public key + PoP are safe to print. */
