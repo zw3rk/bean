@@ -13,7 +13,7 @@ against cardano-node's own on-disk ledger snapshot.
 Code:
 [`UtxoProjection`](../../../node-app/src/main/java/com/zw3rk/bean/node/replay/UtxoProjection.java)
 (replay), [`GenesisUtxo`](../../../node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisUtxo.java)
-(initial UTxO), [`SnapshotUtxoLsm`](../../../node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotUtxoLsm.java)
+(initial UTxO), [`SnapshotUtxoLsm`](../../../consensus/src/main/java/com/zw3rk/bean/consensus/utxo/SnapshotUtxoLsm.java)
 (`forEachLiveOutput` enumerates the snapshot's UTxO).
 
 ## Method
