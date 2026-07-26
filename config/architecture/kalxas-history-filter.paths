@@ -1116,6 +1116,7 @@ current	tree	cloud/sentry-fly	cloud/sentry-fly	cloud/sentry-fly	manifest
 current	tree	config/sentry-clickhouse	config/sentry-clickhouse	config/sentry-clickhouse	manifest
 current	tree	sentry-agent	sentry-agent	sentry-agent	manifest
 current	tree	sentry-coordinator	sentry-coordinator	sentry-coordinator	manifest
+current	tree	sentry-domain	sentry-domain	sentry-domain	manifest
 current	tree	sentry-enricher	sentry-enricher	sentry-enricher	manifest
 current	tree	sentry-event	sentry-event	sentry-event	manifest
 current	tree	sentry-forktracker	sentry-forktracker	sentry-forktracker	manifest
@@ -1268,3 +1269,7 @@ history	literal	lode/reports/cnt-dex-ops-20260701Tfull-index-audits/missing-inpu
 history	literal	lode/reports/cnt-dex-ops-20260701Tfull-index-audits/preflight-summary.properties	lode/reports/cnt-dex-ops/full-index-preflight/preflight-summary.properties	lode/reports/cnt-dex-ops/full-index-preflight/preflight-summary.properties	rename-detected
 history	literal	sentry-agent/src/main/java/com/zw3rk/bean/sentry/agent/SentryEventJson.java	sentry-event/src/main/java/com/zw3rk/bean/sentry/event/SentryEventJson.java	sentry-event/src/main/java/com/zw3rk/bean/sentry/event/SentryEventJson.java	rename-detected
 history	literal	sentry-coordinator/src/main/java/com/zw3rk/bean/sentry/coordinator/BodyKeys.java	sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java	sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java	rename-detected
+history	literal	sentry-forktracker/src/main/java/com/zw3rk/bean/sentry/forktracker/BlockDag.java	sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/BlockDag.java	sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/BlockDag.java	rename-detected
+history	literal	sentry-forktracker/src/main/java/com/zw3rk/bean/sentry/forktracker/ForkEvent.java	sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/ForkEvent.java	sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/ForkEvent.java	rename-detected
+history	literal	sentry-forktracker/src/test/java/com/zw3rk/bean/sentry/forktracker/BlockDagTest.java	sentry-domain/src/test/java/com/zw3rk/bean/sentry/fork/BlockDagTest.java	sentry-domain/src/test/java/com/zw3rk/bean/sentry/fork/BlockDagTest.java	rename-detected
+history	literal	sentry-forktracker/src/test/java/com/zw3rk/bean/sentry/forktracker/regression/Regression_fork_resolution_deep_chain_overflow.java	sentry-domain/src/test/java/com/zw3rk/bean/sentry/fork/regression/Regression_fork_resolution_deep_chain_overflow.java	sentry-domain/src/test/java/com/zw3rk/bean/sentry/fork/regression/Regression_fork_resolution_deep_chain_overflow.java	rename-detected
