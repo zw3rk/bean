@@ -17,9 +17,8 @@ artifact, claim a cross-host runtime cell, or authorize a release or deployment.
 
 The work is isolated on `split/cut04-node-distribution-d4fd7ea7b`, originally based on
 `d4fd7ea7b1202f993a6647ab873c8dd749a81e70`. The implementation series is currently through
-`4f61a88f18a0ae43e12b8820ada70d58c7f81c2c`; evidence commits and the ordered final rebase will
-necessarily change the exact tip. Nothing in this package has been merged, pushed, published, or
-deployed.
+`e5c7838e9710884d1e85274b8293327967d9bd0e`; this evidence commit necessarily changes the exact
+tip. Nothing in this package has been rebased, merged, pushed, published, or deployed.
 
 ## Distribution contract
 
@@ -32,6 +31,10 @@ deployed.
 - Gradle and the exact JDK from the Nix development shell;
 - the pinned Nix directories for libsodium-vrf, blst, and libsecp256k1; and
 - verification before one atomic output rename.
+
+The verifier independently requires the supplied source SHA to equal its own checkout's exact
+`HEAD`, and requires that checkout to be clean. A distribution repository cannot therefore be
+accepted by presenting self-consistent provenance for a different or dirty verifier source.
 
 The immutable version is `0.1.0-cut.<source-sha-12>`. The canonical archive is
 `cardano-bean-node-<version>-<os>-<arch>.tar.gz`. The payload contains:
@@ -59,15 +62,19 @@ Adjacent evidence is deterministic:
 The verifier fails closed before extraction on absolute or traversal paths and on symlink/hard-link
 or other non-regular/non-directory tar members. It then extracts into a temporary directory,
 regenerates the complete archive and evidence, and requires a byte-for-byte recursive match. The
-extractor verifies first and atomically installs only the immutable top-level directory into an
-absent external target.
+extractor copies exactly the archive plus the four adjacent evidence files into a mode-`0700`
+private snapshot. It verifies and extracts that same snapshot before atomically installing only the
+immutable top-level directory into an absent external target. A mutation fixture replaces the
+public repository while the private copy is being verified and proves that the extracted bytes
+still come from the verified snapshot.
 
 ## Retained-node closure
 
 `scripts/check-local-node-distribution-closure.sh` derives every downstream project from
 `config/architecture/module-layers.tsv` where `target_owner` is `bitgongjakso` or `kalxas`.
-`node-ops-forge` and `node-ops-perf` are forward-declared until the ordered LEAN-05 inventory update
-lands. Every matching project JAR is forbidden.
+There are no manual forward declarations. After the ordered LEAN-05 integration, `node-ops-forge`
+and `node-ops-perf` are covered by their authoritative inventory rows. Every matching project JAR
+is forbidden.
 
 Filename exclusion is insufficient for shaded code, so every runtime JAR is also scanned for:
 
@@ -85,7 +92,10 @@ forge/observability and then FORK-COMMONS to land.
 
 The former `tx-fuzzer` integration test imported `NodeToClientServer` from `node-app`. It has been
 deleted. A dedicated `distributionTest` suite now has no `node-app` project edge and launches the
-verified extracted distribution as an external process in `local-n2c` mode. The test uses only the
+verified extracted distribution as an external process in `local-n2c` mode. Ownership is explicit:
+the zw3rk runner stages, verifies, extracts, checks version/help, and performs the packaged-native
+smoke without invoking `tx-fuzzer`; the separate Bitgong runner accepts an already verified,
+extracted distribution and invokes only its wire-level `distributionTest`. The test uses only the
 public local Node-to-Client wire:
 
 - the fixed adversarial corpus must never hang, drop, or accept a fundamentally invalid
@@ -105,18 +115,21 @@ unsafe tar paths and link members, read-only copied Nix JDK cleanup, missing exa
 missing native-library execution. A verifier defect where a Perl `END` block masked an earlier
 failure was reproduced by the traversal fixture and corrected before integration.
 
-Current-base green evidence:
+Current-tip safe green evidence, with no launcher, staging, materializer, live action, or Gradle:
 
-- `scripts/test/local-node-distribution-test.sh` — deterministic positive plus checksum, provenance,
-  traversal, absolute path, symlink, hard-link, missing runtime/native/JDK, mutable path,
-  non-overwrite, source-tree output, downstream-project, shaded-fork, and provider negatives;
+- `scripts/test/local-node-distribution-hardening-test.sh` — safe, no-launcher fixtures for exact
+  verifier `HEAD`, dirty-checkout rejection, producer/consumer runner ownership, authoritative-only
+  node-ops inventory, exact private five-file snapshots, and public-repository mutation at the
+  verification boundary;
 - focused ShellCheck and `git diff --check`;
-- `:node-app:compileJava` and `:tx-fuzzer:compileDistributionTestJava`;
-- dependency direction: 32 projects, 88 production edges, 16 test/integration edges, two live
-  exceptions, with the former `tx-fuzzer -> node-app` test edge absent;
-- generated authoritative project inventory fresh at those counts; and
-- provisional three-owner extraction manifests complete after classifying the retained
-  distribution paths.
+- the lode documentation/link/frontmatter and generated-index checks; and
+- provisional three-owner extraction manifests complete after classifying the two new scripts
+  (`38` already-recorded conditionals remain provisional).
+
+The earlier full distribution fixture, `:node-app:compileJava`,
+`:tx-fuzzer:compileDistributionTestJava`, dependency-direction `32/88/16/2`, and generated project
+inventory passes remain recorded evidence from the prior implementation. They were deliberately not
+rerun in this no-launcher/no-Gradle hardening pass.
 
 A complete clean-tree same-host system proof passed at superseded implementation tip
 `fc30fd17e512`: atomic stage, semantic verification, atomic extraction, exact help/version,
@@ -129,7 +142,8 @@ invalidate that tuple for final identity, so it is behavioral evidence only.
 
 ## Open gates
 
-- Rebase only after forge/observability and then FORK-COMMONS land.
+- This held package was not rebased. The integration coordinator must preserve the audited commit
+  dispositions while replaying it onto the accepted combined base.
 - Rebuild `node-app:installDist` and require the complete inventory-derived runtime-closure gate to
   pass with no exception.
 - Run two clean-tip stages at one final SHA and compare the archive plus every adjacent evidence

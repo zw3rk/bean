@@ -181,6 +181,7 @@ classify	bitgongjakso-moved	literal	scripts/relay-tip-wavefront.sh	-	bitgongjaks
 classify	bitgongjakso-moved	literal	scripts/relay-wavefront-pdf.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/relay-wavefront-plot.R	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/rss-sample.sh	-	bitgongjakso	-	-	-
+classify	bitgongjakso-moved	literal	scripts/run-local-node-distribution-consumer-test.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/run-node.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/soak-crosscheck.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/test/darwin-bean-node-launcher-test.sh	-	bitgongjakso	-	-	-
@@ -1718,6 +1719,7 @@ classify	zw3rk-retained	literal	scripts/test/bench-compare-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/test/external-consumer-fixtures-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/test/local-artifact-publication-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/test/local-artifact-staging-test.sh	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	scripts/test/local-node-distribution-hardening-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/test/local-node-distribution-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/test/no-nul-bytes-test.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/verify-local-artifact-repository.sh	-	zw3rk	-	-	-

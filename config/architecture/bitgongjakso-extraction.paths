@@ -181,6 +181,7 @@ classify	bitgongjakso-moved	literal	scripts/relay-tip-wavefront.sh	scripts/relay
 classify	bitgongjakso-moved	literal	scripts/relay-wavefront-pdf.sh	scripts/relay-wavefront-pdf.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/relay-wavefront-plot.R	scripts/relay-wavefront-plot.R	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/rss-sample.sh	scripts/rss-sample.sh	bitgongjakso	-	-	-
+classify	bitgongjakso-moved	literal	scripts/run-local-node-distribution-consumer-test.sh	scripts/run-local-node-distribution-consumer-test.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/run-node.sh	scripts/run-node.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/soak-crosscheck.sh	scripts/soak-crosscheck.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/test/darwin-bean-node-launcher-test.sh	scripts/test/darwin-bean-node-launcher-test.sh	bitgongjakso	-	-	-

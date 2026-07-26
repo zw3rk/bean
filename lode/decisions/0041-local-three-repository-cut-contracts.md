@@ -79,13 +79,21 @@ CycloneDX, payload, and repository SHA-256 ledgers bind that complete closure. A
 uses the pinned GNU tar and gzip from the Nix development shell with sorted paths, fixed time,
 numeric ownership, hard-link dereferencing, and gzip timestamp/name suppression.
 
+Verification is valid only when the supplied source SHA equals the verifier checkout's exact
+`HEAD` and that checkout is clean. Extraction first copies the exact allowlisted five-file
+repository into a mode-`0700` private snapshot, verifies that snapshot, and extracts the archive
+from that same snapshot. It never verifies one mutable public path and later reopens it for
+extraction.
+
 The distribution is the only cross-repository node-execution boundary. It must exclude every
 project JAR whose authoritative module-layer owner is Bitgongjakso or Kalxas. It must also scan JAR
 entries for shaded fork-oracle utilities, `NetworkForkMain`, and optional operator-provider service
 descriptors. `node-app` remains forbidden from Maven publication. A downstream integration test may
 launch the verified extracted node and use a supported wire protocol; it may not regain a
-`node-app` project/source dependency. Cross-host runtime cells remain D-08 gates and are not implied
-by a same-host local smoke.
+`node-app` project/source dependency. The zw3rk producer/native-smoke runner must not invoke the
+Bitgongjakso `tx-fuzzer`; the Bitgongjakso consumer runner accepts an already verified and extracted
+distribution. Cross-host runtime cells remain D-08 gates and are not implied by a same-host local
+smoke.
 
 ### 3. Supported pre-1.0 surface
 
