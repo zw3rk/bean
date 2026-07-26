@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus.praos;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +35,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -134,6 +136,25 @@ final class PraosNonceCheckpointTest {
   }
 
   @Test
+  void strictResumeReadDistinguishesAbsentFromPresentInvalid(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    assertEquals(Optional.empty(), invokeStrictResumeRead(file));
+
+    Files.write(file, rawCheckpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
+    java.lang.reflect.InvocationTargetException failure =
+        assertThrows(
+            java.lang.reflect.InvocationTargetException.class,
+            () ->
+                PraosNonceCheckpoint.class
+                    .getMethod("readForResume", Path.class)
+                    .invoke(null, file));
+    assertInstanceOf(IllegalStateException.class, failure.getCause());
+    assertTrue(
+        failure.getCause().getMessage().contains("refold"),
+        "startup failure gives explicit safe recovery guidance");
+  }
+
+  @Test
   void constructorAndAccessorsDoNotShareMutableState() {
     byte[] hash = HASH.clone();
     Map<String, Long> counters = new HashMap<>(Map.of(ISSUER_A, 3L));
@@ -147,6 +168,20 @@ final class PraosNonceCheckpointTest {
     assertEquals(Map.of(ISSUER_A, 3L), checkpoint.opcertCounters());
     assertThrows(
         UnsupportedOperationException.class, () -> checkpoint.opcertCounters().put(ISSUER_Z, 5L));
+  }
+
+  @Test
+  void checkpointUsesHashArrayContentValueSemantics() {
+    PraosNonceCheckpoint left =
+        new PraosNonceCheckpoint(1L, HASH.clone(), 2L, NONCES, Map.of(ISSUER_A, 3L));
+    PraosNonceCheckpoint equal =
+        new PraosNonceCheckpoint(1L, HASH.clone(), 2L, NONCES, Map.of(ISSUER_A, 3L));
+    PraosNonceCheckpoint different =
+        new PraosNonceCheckpoint(1L, bytes(7), 2L, NONCES, Map.of(ISSUER_A, 3L));
+
+    assertEquals(left, equal);
+    assertEquals(left.hashCode(), equal.hashCode());
+    org.junit.jupiter.api.Assertions.assertNotEquals(left, different);
   }
 
   @Test
@@ -253,6 +288,12 @@ final class PraosNonceCheckpointTest {
       }
     }
     return bytes.toByteArray();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Optional<PraosNonceCheckpoint> invokeStrictResumeRead(Path file) throws Exception {
+    return (Optional<PraosNonceCheckpoint>)
+        PraosNonceCheckpoint.class.getMethod("readForResume", Path.class).invoke(null, file);
   }
 
   private static List<byte[]> nonceBytes() {

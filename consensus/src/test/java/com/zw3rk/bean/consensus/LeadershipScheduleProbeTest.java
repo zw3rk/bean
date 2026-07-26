@@ -88,6 +88,25 @@ final class LeadershipScheduleProbeTest {
   }
 
   @Test
+  void requestUsesArrayContentValueSemantics() {
+    byte[] eta = bytes(1, 32);
+    byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
+    LeadershipScheduleProbe.Request left =
+        new LeadershipScheduleProbe.Request(
+            1, 2, eta.clone(), sk.clone(), Ratio.ONE, Ratio.of(1, 20));
+    LeadershipScheduleProbe.Request equal =
+        new LeadershipScheduleProbe.Request(
+            1, 2, eta.clone(), sk.clone(), Ratio.ONE, Ratio.of(1, 20));
+    LeadershipScheduleProbe.Request different =
+        new LeadershipScheduleProbe.Request(
+            1, 2, bytes(9, 32), sk.clone(), Ratio.ONE, Ratio.of(1, 20));
+
+    assertEquals(left, equal);
+    assertEquals(left.hashCode(), equal.hashCode());
+    org.junit.jupiter.api.Assertions.assertNotEquals(left, different);
+  }
+
+  @Test
   void rejectsInvalidRangesKeyMaterialAndProbabilities() {
     byte[] eta = bytes(1, 32);
     byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
