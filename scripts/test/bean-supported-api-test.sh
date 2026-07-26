@@ -688,6 +688,7 @@ git -C "$ROOT" show \
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.ProcessMemory\tnode-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java\tfixture-approved-node-seam\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'
 } >"$TMP/refresh-observations.tsv"
 "$REFRESH" --base "$R5_BASE" \

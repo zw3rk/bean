@@ -449,6 +449,7 @@ for my $old_row (@old) {
     || ($old_row->{kind} eq "closure" && $old_row->{id} ne "CLOSURE-CURRENT");
   next if $old_row->{kind} eq "closure"
     && $old_row->{id} =~ /\ACLOSURE-R[0-9]+-NODE-/;
+  next if $old_row->{id} eq "NATIVE-NODE.DIFFUSION";
   my %row = %$old_row;
   $row{base} = $base;
   $row{consumer_path} = mapped_path($row{consumer_path});
