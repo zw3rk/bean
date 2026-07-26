@@ -238,6 +238,27 @@ expect_failure "top-level dependencies.add typed alias private testkit edge" \
   "$private_testkit_top_level_add_alias" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
 
+private_testkit_apply=$(fresh_fixture private-testkit-apply)
+add_private_testkit_project "$private_testkit_apply"
+printf '\ndependencies.apply { add("testImplementation", project(":testkit")) }\n' \
+  >>"$private_testkit_apply/app/build.gradle.kts"
+expect_failure "dependencies.apply private testkit edge" "$private_testkit_apply" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_run=$(fresh_fixture private-testkit-run)
+add_private_testkit_project "$private_testkit_run"
+printf '\ndependencies.run { add("testImplementation", project(":testkit")) }\n' \
+  >>"$private_testkit_run/app/build.gradle.kts"
+expect_failure "dependencies.run private testkit edge" "$private_testkit_run" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_with=$(fresh_fixture private-testkit-with)
+add_private_testkit_project "$private_testkit_with"
+printf '\nwith(dependencies) { add("testImplementation", project(":testkit")) }\n' \
+  >>"$private_testkit_with/app/build.gradle.kts"
+expect_failure "with(dependencies) private testkit edge" "$private_testkit_with" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
 private_testkit_delimiter_strings=$(fresh_fixture private-testkit-delimiter-strings)
 add_private_testkit_project "$private_testkit_delimiter_strings"
 cat >>"$private_testkit_delimiter_strings/app/build.gradle.kts" <<'EOF'
@@ -328,6 +349,61 @@ dependencies { testImplementation(project(""":${privateFixtureName}""")) }
 EOF
 expect_failure "interpolated triple-string project path fails closed" \
   "$triple_interpolated_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+existing_main_task_wiring=$(fresh_fixture existing-main-task-wiring)
+cat >>"$existing_main_task_wiring/app/build.gradle.kts" <<'EOF'
+
+tasks.register("wireMainProject") {
+    val directPath = project(":mid").file("marker")
+    val mainProject = project(":mid")
+    val aliasPath = mainProject.file("marker")
+    inputs.files(directPath, aliasPath)
+}
+EOF
+existing_main_task_wiring_output=$(
+  "$CHECKER" "$existing_main_task_wiring" 2>&1
+) || fail "existing MAIN task wiring failed: $existing_main_task_wiring_output"
+assert_contains "existing MAIN task wiring does not add an edge" \
+  "$existing_main_task_wiring_output" \
+  "5 projects; 6 direct main edges; 1 declared test/integration edges"
+
+existing_test_task_wiring=$(fresh_fixture existing-test-task-wiring)
+add_private_testkit_project "$existing_test_task_wiring"
+cat >>"$existing_test_task_wiring/mid/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(project(":testkit")) }
+tasks.register("wireTestProject") {
+    val testProject = project(":testkit")
+    inputs.file(testProject.file("marker"))
+}
+EOF
+expect_failure "existing TEST edge does not authorize task wiring" \
+  "$existing_test_task_wiring" \
+  "unsupported project dependency declaration in mid/build.gradle.kts"
+
+hidden_global_alias=$(fresh_fixture hidden-global-alias)
+add_private_testkit_project "$hidden_global_alias"
+cat >>"$hidden_global_alias/app/build.gradle.kts" <<'EOF'
+
+tasks.register("hideProject") {
+    val hiddenProject = project(":testkit")
+    println(hiddenProject)
+}
+EOF
+expect_failure "global project alias use fails closed" "$hidden_global_alias" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+hidden_global_dynamic=$(fresh_fixture hidden-global-dynamic)
+add_private_testkit_project "$hidden_global_dynamic"
+cat >>"$hidden_global_dynamic/app/build.gradle.kts" <<'EOF'
+
+val hiddenPath = ":testkit"
+tasks.register("hideDynamicProject") {
+    project(hiddenPath)
+}
+EOF
+expect_failure "global dynamic project call fails closed" "$hidden_global_dynamic" \
   "unsupported project dependency declaration in app/build.gradle.kts"
 
 unbalanced_string=$(fresh_fixture unbalanced-string)
