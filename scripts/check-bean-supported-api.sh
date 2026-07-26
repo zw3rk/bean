@@ -83,7 +83,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
-my $r6_base = "37f896dd3028466dca428a83cbb04fa2dab93c3b";
+my $r7_base = "5e2169f07e4e205d4d1c22e17b4725a725c8e32f";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -112,10 +112,10 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
-my $universal_manifest_delta_base = $r6_base;
+my $universal_manifest_delta_base = $r7_base;
 my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md",
-  "lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md",
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md",
+  "lode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md",
 );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
@@ -191,13 +191,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R6 report rows")
+  fail("$universal_manifest delta is not the exact approved R7 report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R6 report rows")
+  fail("$universal_manifest delta is not the exact approved R7 report rows")
     unless $current_bytes eq $expected;
 }
 
@@ -497,7 +497,7 @@ for my $row (@rows) {
 }
 if ($observations_base eq "" && $fixture_base eq "") {
   my @service = grep { $_->{kind} eq "service" } @rows;
-  fail("R6 service closure must contain exactly the versioned tip provider row")
+  fail("R7 service closure must contain exactly the versioned tip provider row")
     unless @service == 1
       && $service[0]->{id} eq "SERVICE-TIP.EVENT.V1"
       && $service[0]->{consumer_owner} eq "zw3rk+bitgongjakso"
@@ -551,8 +551,8 @@ for my $row (grep {
 }
 
 if ($observations_base ne "") {
-  fail("observation extraction is not pinned to exact R6 base $r6_base")
-    unless $observations_base eq $r6_base;
+  fail("observation extraction is not pinned to exact R7 base $r7_base")
+    unless $observations_base eq $r7_base;
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
@@ -572,8 +572,8 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
-  fail("supported-API table is not pinned to exact R6 base $r6_base")
-    unless $base eq $r6_base;
+  fail("supported-API table is not pinned to exact R7 base $r7_base")
+    unless $base eq $r7_base;
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -604,8 +604,8 @@ if ($observations_base ne "") {
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md",
-    "lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md",
+    "lode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -734,7 +734,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r6-committed-application-plugin-inventory";
+          eq "r7-committed-application-plugin-inventory";
   }
 }
 

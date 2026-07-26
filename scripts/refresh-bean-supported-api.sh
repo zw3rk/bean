@@ -12,7 +12,7 @@ Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
   * carries classifications through exact and Git rename-mapped prior keys;
-  * applies the explicit R6 policy only to new/unmapped observations; and
+  * applies the explicit R7 policy only to new/unmapped observations; and
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
@@ -21,7 +21,7 @@ EOF
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
-R6_BASE=37f896dd3028466dca428a83cbb04fa2dab93c3b
+R7_BASE=5e2169f07e4e205d4d1c22e17b4725a725c8e32f
 PREVIOUS=
 BASE=
 OUTPUT=
@@ -44,8 +44,8 @@ done
   printf '✗ --base must be a full lowercase commit SHA\n' >&2
   exit 2
 }
-[[ "$BASE" == "$R6_BASE" ]] || {
-  printf '✗ --base must be the exact R6 structural base: %s\n' "$R6_BASE" >&2
+[[ "$BASE" == "$R7_BASE" ]] || {
+  printf '✗ --base must be the exact R7 structural base: %s\n' "$R7_BASE" >&2
   exit 2
 }
 [[ -n "$OUTPUT" ]] || {
@@ -111,7 +111,7 @@ if [[ -n "$changed" ]]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r6.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r7.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
@@ -400,7 +400,7 @@ for my $key (sort keys %observation) {
   }
   ++$type_index;
   push @type, {
-    id => sprintf("API-R6-%04d", $type_index), kind => "type", base => $base,
+    id => sprintf("API-R7-%04d", $type_index), kind => "type", base => $base,
     consumer_owner => $owner, consumer_project => $consumer_project,
     consumer_path => $consumer_path, provider_project => $provider_project,
     provider_symbol => $provider_symbol, provider_source => $provider_source,
@@ -507,7 +507,7 @@ for my $project (sort keys %downstream) {
 }
 
 # Preserve exact API closure/native rows, mapped to the new tree. Service rows are regenerated
-# below because the R6 base introduces the exact versioned tip provider seam.
+# below because the R7 base introduces the exact versioned tip provider seam.
 my %classified_symbol = map { $_->{provider_symbol} => 1 } @type;
 for my $old_row (@old) {
   next unless $old_row->{kind} eq "native"
@@ -607,7 +607,7 @@ for my $source (sort keys %node_source) {
       if !$public && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
-      id => sprintf("CLOSURE-R6-NODE-%03d", $closure_index),
+      id => sprintf("CLOSURE-R7-NODE-%03d", $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
       consumer_project => "node-diffusion", consumer_path => $source,
       provider_project => "node-diffusion", provider_symbol => $symbol,
@@ -672,7 +672,7 @@ push @rows, {
   purpose => "inventory-not-path-sliced-closure", artifact => "-",
   compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r6-committed-application-plugin-inventory",
+  evidence => "r7-committed-application-plugin-inventory",
   remediation => $bitgong_distribution_remediation,
   decision => "D-02A", status => "OVERAPPROXIMATION",
 };
@@ -685,7 +685,7 @@ push @rows, {
   classification => "overapproximation", purpose => "destination-closure-not-measured",
   artifact => "-", compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r6-committed-application-plugin-inventory",
+  evidence => "r7-committed-application-plugin-inventory",
   remediation => $kalxas_distribution_remediation,
   decision => "D-02A",
   status => "OVERAPPROXIMATION",
@@ -725,7 +725,7 @@ make_path(dirname($output_path));
 open my $out, ">:raw", $output_path or fail("cannot write $output_path: $!");
 print {$out} "$header\n", map { "$_\n" } @lines;
 close $out or fail("cannot close $output_path: $!");
-print "✓ refreshed proposal-only R6 table: types=" . scalar(@type)
+print "✓ refreshed proposal-only R7 table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL
