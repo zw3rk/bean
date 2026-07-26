@@ -20,7 +20,6 @@ import com.zw3rk.bean.crypto.Ed25519;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
@@ -58,12 +57,9 @@ public final class RelayAuthKeygen {
    */
   public static Credential mint(
       byte[] coldSecret, long networkMagic, long counter, long expiresAtEpochSecond) {
-    byte[] authSecret = new byte[Ed25519.SECRET_KEY_SIZE];
-    new SecureRandom().nextBytes(authSecret);
-    byte[] authVKey = Ed25519.derivePublicKey(authSecret);
-    return new Credential(
-        authSecret,
-        RelayAuthCert.issue(coldSecret, authVKey, counter, networkMagic, expiresAtEpochSecond));
+    RelayAuthCert.Credential credential =
+        RelayAuthCert.mint(coldSecret, networkMagic, counter, expiresAtEpochSecond);
+    return new Credential(credential.authSecret(), credential.cert());
   }
 
   /**

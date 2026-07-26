@@ -78,7 +78,7 @@ final class RelayUpstreamClientTest {
     // The pool cold key (offline) authorizes a fresh relay-auth credential.
     byte[] coldSecret = seed(0x11);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
+    RelayAuthCert.Credential cred = RelayAuthCert.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     WindowedChainReader window = new WindowedChainReader(1000, 1000);
     AtomicBoolean running = new AtomicBoolean(true);
@@ -206,7 +206,7 @@ final class RelayUpstreamClientTest {
 
     byte[] coldSecret = seed(0x22);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
+    RelayAuthCert.Credential cred = RelayAuthCert.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     List<DiffusionPath> pullPaths = Collections.synchronizedList(new ArrayList<>());
     List<DiffusionPath> announcePaths = Collections.synchronizedList(new ArrayList<>());

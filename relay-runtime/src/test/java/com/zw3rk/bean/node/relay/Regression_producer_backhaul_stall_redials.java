@@ -191,7 +191,7 @@ final class Regression_producer_backhaul_stall_redials {
   void aSilentlyBlackHoledRelayMakesTheProducerReDial() throws Exception {
     byte[] coldSecret = seed(0x33);
     byte[] coldVKey = Ed25519.derivePublicKey(coldSecret);
-    RelayAuthKeygen.Credential cred = RelayAuthKeygen.mint(coldSecret, MAGIC, 0, EXPIRES);
+    RelayAuthCert.Credential cred = RelayAuthCert.mint(coldSecret, MAGIC, 0, EXPIRES);
 
     AtomicBoolean running = new AtomicBoolean(true);
     Thread producer = null;

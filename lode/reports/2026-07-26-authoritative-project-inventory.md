@@ -31,7 +31,7 @@ classification change, edge change, or application-root change makes verificatio
 |---|---:|
 | Projects | 32 |
 | Direct production edges | 91 |
-| Direct test/integration edges | 18 |
+| Direct test/integration edges | 16 |
 | Live temporary exceptions | 7 |
 | Application distributions | 12 |
 | Unconditional libraries | 18 |
@@ -197,8 +197,6 @@ These edges are reported separately and are never promoted to production depende
 | `relay-runtime` | `testImplementation` | `consensus` |
 | `relay-runtime` | `testImplementation` | `crypto-ffi-sodium` |
 | `relay-runtime` | `testImplementation` | `ledger-conway` |
-| `relay-runtime` | `testImplementation` | `node-app` |
-| `relay-runtime` | `testImplementation` | `relay-app` |
 | `sentry-coordinator` | `testImplementation` | `sentry-protocol` |
 | `storage` | `testImplementation` | `testkit` |
 | `tx-fuzzer` | `integrationTestImplementation` | `node-app` |
@@ -210,7 +208,7 @@ These edges are reported separately and are never promoted to production depende
 | `from-genesis-indexer` | `bean-index` | kalxas | `PKG-10B` | accepted D-04B design removes the node-app project edge and resolves the composition boundary |
 | `from-genesis-indexer` | `node-app` | kalxas | `PKG-10B` | accepted D-04B design removes the node-app project edge and resolves the composition boundary |
 | `ledger-conway` | `network-protocols` | zw3rk | `PKG-14` | ledger transaction references no longer depend on Leios wire types |
-| `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-01,LEAN-05` | passive fork tooling, relay application, and operator tools are absent from the retained node project |
+| `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
 | `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
 | `sentry-validator` | `sentry-enricher` | kalxas | `PKG-15` | validator depends only on neutral sentry domain or contract libraries |
 | `sentry-validator` | `sentry-forktracker` | kalxas | `PKG-15` | validator depends only on neutral sentry domain or contract libraries |

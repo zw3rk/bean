@@ -23,6 +23,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 
 /**
  * A light-relay <b>upstream-auth certificate</b> (the M58 topology-(i) auth, option 1): the pool's
@@ -53,6 +54,18 @@ public record RelayAuthCert(
     long expiresAtEpochSecond,
     byte[] coldSignature) {
 
+  /** A freshly minted online relay-auth secret and its cold-key-authorized certificate. */
+  public record Credential(byte[] authSecret, RelayAuthCert cert) {
+    public Credential {
+      authSecret = authSecret.clone();
+    }
+
+    @Override
+    public byte[] authSecret() {
+      return authSecret.clone();
+    }
+  }
+
   /**
    * Domain tag for the cold-key signature — separates this from a KES op-cert (and anything else).
    */
@@ -66,6 +79,16 @@ public record RelayAuthCert(
     }
     authVKey = authVKey.clone();
     coldSignature = coldSignature.clone();
+  }
+
+  @Override
+  public byte[] authVKey() {
+    return authVKey.clone();
+  }
+
+  @Override
+  public byte[] coldSignature() {
+    return coldSignature.clone();
   }
 
   /**
@@ -113,6 +136,21 @@ public record RelayAuthCert(
         networkMagic,
         expiresAtEpochSecond,
         Ed25519.sign(coldSecretKey, unsigned.signableBytes()));
+  }
+
+  /**
+   * Mint a fresh relay-auth keypair and authorize it with the offline pool cold key.
+   *
+   * <p>This cryptographic operation is the reusable auth seam. File parsing, output formatting, and
+   * the offline command-line ceremony remain in the Bitgong relay application.
+   */
+  public static Credential mint(
+      byte[] coldSecretKey, long networkMagic, long counter, long expiresAtEpochSecond) {
+    byte[] authSecret = new byte[Ed25519.SECRET_KEY_SIZE];
+    new SecureRandom().nextBytes(authSecret);
+    byte[] authVKey = Ed25519.derivePublicKey(authSecret);
+    return new Credential(
+        authSecret, issue(coldSecretKey, authVKey, counter, networkMagic, expiresAtEpochSecond));
   }
 
   /**

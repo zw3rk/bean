@@ -26,7 +26,7 @@ sentry-agent	4	kalxas	sentry-application	move	-	-	-	-
 sentry-enricher	4	kalxas	sentry-application	move	-	-	-	-
 tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
-node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-01,LEAN-05	passive fork tooling, relay application, and operator tools are absent from the retained node project
+node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-05	remaining passive fork tooling and operator tools are absent from the retained node project
 sentry-validator	5	kalxas	sentry-application	move	sentry-enricher,sentry-forktracker	kalxas	PKG-15	validator depends only on neutral sentry domain or contract libraries
 benchmark	6	zw3rk	mixed-benchmark	split-before-cut	-	-	-	-
 from-genesis-indexer	6	kalxas	index-composition	move-after-bridge	bean-index,node-app	kalxas	PKG-10B	accepted D-04B design removes the node-app project edge and resolves the composition boundary

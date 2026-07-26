@@ -113,6 +113,16 @@ public final class RelayBlockPushClient {
         header = header.clone();
         block = block.clone();
       }
+
+      @Override
+      public byte[] header() {
+        return header.clone();
+      }
+
+      @Override
+      public byte[] block() {
+        return block.clone();
+      }
     }
 
     /**

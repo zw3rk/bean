@@ -61,6 +61,11 @@ public final class RelayHealthCheck {
     public Address {
       ip = ip.clone();
     }
+
+    @Override
+    public byte[] ip() {
+      return ip.clone();
+    }
   }
 
   public record Srv(String dnsName) implements Endpoint {}

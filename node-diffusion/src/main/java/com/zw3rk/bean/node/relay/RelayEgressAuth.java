@@ -41,15 +41,19 @@ import java.util.Optional;
  * rejects-and-continues on a bad cert (making the producer side symmetric). See {@code
  * lode/reports/2026-07-13-node-relay-sentry-deep-review.md} (RELAY-4).
  *
- * <p>Note: {@code authSecret()} returns the internal array (defensively cloned on construction but
- * not on read); callers must not mutate it. This holds a secret key, so it is passed straight to
- * the egress serve path and never logged.
+ * <p>The secret is defensively copied on construction and access. It is passed only to the egress
+ * serve path and never logged.
  */
 public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
 
   /** Defensively copy the secret on the way in (the cert is already an immutable value type). */
   public RelayEgressAuth {
     authSecret = authSecret.clone();
+  }
+
+  @Override
+  public byte[] authSecret() {
+    return authSecret.clone();
   }
 
   /**

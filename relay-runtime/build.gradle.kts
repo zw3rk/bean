@@ -7,10 +7,8 @@ dependencies {
     api(project(":node-diffusion"))
     implementation(project(":crypto"))
     implementation(project(":storage"))
-    // Relay product integrations exercise the published zw3rk node adapters and validation
-    // artifacts from the Bitgongjakso side. The retained node never depends back on relay-runtime.
-    testImplementation(project(":node-app"))
-    testImplementation(project(":relay-app"))
+    // Relay product tests use test-only storage/forge fixtures and remain independent of both the
+    // retained zw3rk node application and the Bitgong application/CLI layer.
     testImplementation(project(":ledger-conway"))
     testImplementation(project(":consensus"))
     testImplementation(project(":crypto-ffi-sodium"))
@@ -21,4 +19,8 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty(
+        "bean.relay.diffusion.csv",
+        layout.buildDirectory.file("tmp/test-relay-diffusion.csv").get().asFile.absolutePath,
+    )
 }

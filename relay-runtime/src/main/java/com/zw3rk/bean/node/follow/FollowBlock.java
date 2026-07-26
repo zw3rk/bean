@@ -26,4 +26,24 @@ public record FollowBlock(
     header = header.clone();
     body = body.clone();
   }
+
+  @Override
+  public byte[] hash() {
+    return hash.clone();
+  }
+
+  @Override
+  public byte[] prevHash() {
+    return prevHash.clone();
+  }
+
+  @Override
+  public byte[] header() {
+    return header.clone();
+  }
+
+  @Override
+  public byte[] body() {
+    return body.clone();
+  }
 }

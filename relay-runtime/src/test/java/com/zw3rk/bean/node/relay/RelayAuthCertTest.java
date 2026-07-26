@@ -54,6 +54,34 @@ final class RelayAuthCertTest {
   }
 
   @Test
+  void certAndCredentialDefensivelyCopyConstructorInputsAndAccessorResults() {
+    byte[] certVKey = authVKey.clone();
+    byte[] signature = new byte[64];
+    Arrays.fill(signature, (byte) 0x44);
+    RelayAuthCert cert = new RelayAuthCert(certVKey, 1, MAGIC, EXPIRES, signature);
+    byte[] onlineSecret = seed(0x55);
+    RelayAuthCert.Credential credential = new RelayAuthCert.Credential(onlineSecret, cert);
+    byte originalVKeyByte = certVKey[0];
+
+    certVKey[0] ^= 0x7f;
+    signature[0] ^= 0x7f;
+    onlineSecret[0] ^= 0x7f;
+    assertEquals(originalVKeyByte, cert.authVKey()[0]);
+    assertEquals((byte) 0x44, cert.coldSignature()[0]);
+    assertEquals((byte) 0x55, credential.authSecret()[0]);
+
+    byte[] returnedVKey = cert.authVKey();
+    byte[] returnedSignature = cert.coldSignature();
+    byte[] returnedSecret = credential.authSecret();
+    returnedVKey[0] ^= 0x7f;
+    returnedSignature[0] ^= 0x7f;
+    returnedSecret[0] ^= 0x7f;
+    assertEquals(originalVKeyByte, cert.authVKey()[0]);
+    assertEquals((byte) 0x44, cert.coldSignature()[0]);
+    assertEquals((byte) 0x55, credential.authSecret()[0]);
+  }
+
+  @Test
   void aDifferentColdKeyDoesNotVerify() {
     RelayAuthCert cert = RelayAuthCert.issue(coldSecret, authVKey, 3, MAGIC, EXPIRES);
     byte[] otherCold = Ed25519.derivePublicKey(seed(0x99));

@@ -154,6 +154,11 @@ public final class RelayAuth {
       nonce = nonce.clone();
     }
 
+    @Override
+    public byte[] nonce() {
+      return nonce.clone();
+    }
+
     public byte[] encode() {
       return new CborWriter().writeBytes(nonce).toByteArray();
     }
@@ -172,6 +177,11 @@ public final class RelayAuth {
   public record Response(RelayAuthCert cert, byte[] challengeSignature) {
     public Response {
       challengeSignature = challengeSignature.clone();
+    }
+
+    @Override
+    public byte[] challengeSignature() {
+      return challengeSignature.clone();
     }
 
     public byte[] encode() {

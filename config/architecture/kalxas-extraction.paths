@@ -198,7 +198,7 @@ classify	bitgongjakso-moved	tree	relay-runtime	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	tree	tx-fuzzer	-	bitgongjakso	-	-	-
 classify	conditional	literal	benchmark/build.gradle.kts	-	split-coordinator	LEAN-05	operational-core-benchmark-build-split-landed	before-PKG-16D
 classify	conditional	literal	benchmark/src/test/java/com/zw3rk/bean/benchmark/BenchSmokeTest.java	-	split-coordinator	LEAN-05	operational-core-benchmark-smoke-test-split-landed	before-PKG-16D
-classify	conditional	literal	node-app/build.gradle.kts	-	split-coordinator	LEAN-01+LEAN-05	retained-node-and-destination-module-build-roots-separated	before-PKG-16D
+classify	conditional	literal	node-app/build.gradle.kts	-	split-coordinator	LEAN-05	remaining-operator-tool-build-roots-separated	before-PKG-16D
 classify	conditional	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/checkpoint/Regression_157_realdb_verify_soak.java	-	split-coordinator	LEAN-05	destination-tool-test-split-after-supported-zw3rk-seam	before-PKG-16D
 classify	conditional	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryGoldenCrossCheckIT.java	-	split-coordinator	LEAN-05	destination-tool-test-split-after-supported-zw3rk-seam	before-PKG-16D
 classify	conditional	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryLoopbackIT.java	-	split-coordinator	LEAN-05	destination-tool-test-split-after-supported-zw3rk-seam	before-PKG-16D
@@ -211,7 +211,6 @@ classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/leios/Le
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/leios/VoteMissReport.java	-	split-coordinator	LEAN-05	CP-SEAM+CP-B	before-PKG-16D-starts
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryCaptureMain.java	-	split-coordinator	PKG-13A;LEAN-05	CP-SEAM+CP-B	before-PKG-16D-starts
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolReporter.java	-	split-coordinator	LEAN-05	neutral-forge-event-sink-and-pooltool-extraction-landed	before-PKG-16D
-classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPushFeed.java	-	split-coordinator	LEAN-01	supported-follow-producer-seam-and-destination-module-landed	before-PKG-16D
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/EtaContinueMain.java	-	split-coordinator	LEAN-05	CP-SEAM+CP-B	before-PKG-16D-starts
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/EtaRefoldMain.java	-	split-coordinator	LEAN-05	CP-SEAM+CP-B	before-PKG-16D-starts
 classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java	-	split-coordinator	LEAN-05	CP-SEAM+CP-B	before-PKG-16D-starts
@@ -222,13 +221,6 @@ classify	conditional	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/Pee
 classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/checkpoint/LedgerCheckpointSoakEngineTest.java	-	split-coordinator	LEAN-05	destination-tool-test-split-after-supported-zw3rk-seam	before-PKG-16D
 classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/leios/VoteMissReportTest.java	-	split-coordinator	LEAN-05	destination-tool-test-split-after-supported-zw3rk-seam	before-PKG-16D
 classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/pooltool/PoolToolReporterTest.java	-	split-coordinator	LEAN-05	neutral-forge-event-sink-and-pooltool-extraction-landed	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/LeiosEbFetchDedicatedTcpTest.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/LivenessShedGateTest.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/Regression_diff3_public_origin_successor_refused.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/Regression_diff7_announced_set_bounded.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayLeiosTcpTest.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayLoopbackTest.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
-classify	conditional	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayTcpTest.java	-	split-coordinator	LEAN-01	relay-subject-test-split-after-supported-seam	before-PKG-16D
 classify	conditional	literal	scripts/check-helidon-confined.sh	-	split-coordinator	PKG-06C	subject-owner-and-supported-executable-root-recorded	before-PKG-20K
 classify	conditional	literal	scripts/check-relay-proxy-proto.sh	-	split-coordinator	PKG-06C	subject-owner-and-supported-executable-root-recorded	before-PKG-20K
 classify	conditional	literal	scripts/test/make-dist-index-test.sh	-	split-coordinator	PKG-06C	subject-owner-and-supported-executable-root-recorded	before-PKG-20K
@@ -1209,6 +1201,7 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/ChainDbChainReader.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/MempoolTxConsumer.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/MempoolTxProvider.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/RelayBlockPushFeed.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/AlonzoGenesisCostModels.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/AuthoritativeCostModels.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/replay/ChainDerivedCostModels.java	-	zw3rk	-	-	-
@@ -1636,11 +1629,18 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/regre
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/ChainDbChainReaderTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/ConsumerObservabilityTcpTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/ForgeDiffuseTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/LeiosEbFetchDedicatedTcpTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/LivenessShedGateTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/MempoolDiffusionTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/MempoolTxConsumerCapTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/MempoolTxProviderLockFreeServeTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/MempoolTxProviderTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/N2nDuplexTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/Regression_diff3_public_origin_successor_refused.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/Regression_diff7_announced_set_bounded.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayLeiosTcpTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayLoopbackTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/RelayTcpTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/replay/AlonzoGenesisCostModelsTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/replay/AuthoritativeCostModelsTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/replay/ChainDerivedCostModelsTest.java	-	zw3rk	-	-	-
@@ -1706,6 +1706,9 @@ classify	zw3rk-retained	literal	node-app/src/test/resources/cost-model/koios-ora
 classify	zw3rk-retained	literal	node-app/src/test/resources/genesis/preview-byron-genesis.json	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/genesis/preview-shelley-genesis.json	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/immutable/preview-alonzo-head.cbor	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/resources/leios/blk-17246-conway.cbor	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/resources/leios/rb-67555-dijkstra-nonseg-330tx.cbor	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/resources/leios/rb-81117-dijkstra.cbor	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/immutable/27201.chunk	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/immutable/27201.primary	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/immutable/27201.secondary	-	zw3rk	-	-	-
