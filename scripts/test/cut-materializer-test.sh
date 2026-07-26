@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=scripts/test/cut-materializer-fixture.sh
+source "$ROOT/scripts/test/cut-materializer-fixture.sh"
+
+RESOLVER="$ROOT/scripts/architecture/resolve-three-owner-cut.sh"
+MATERIALIZER="$ROOT/scripts/architecture/materialize-three-owner-rehearsal.sh"
+KALXAS="$ROOT/scripts/architecture/materialize-kalxas-rehearsal.sh"
+BITGONG="$ROOT/scripts/architecture/materialize-bitgongjakso-rehearsal.sh"
+zw3rk="$ROOT/scripts/architecture/materialize-zw3rk-rehearsal.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-cut-materializer-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected', got: $output"
+}
+
+for command in "$RESOLVER" "$MATERIALIZER" "$KALXAS" "$BITGONG" "$zw3rk"; do
+  [[ -x "$command" ]] || fail "missing executable $command"
+done
+
+fixture="$TMP/source"
+cut_fixture_new_repository "$fixture"
+cut_sha=$(git -C "$fixture" rev-parse HEAD)
+
+"$RESOLVER" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner kalxas \
+  --overlay config/architecture/kalxas-root-template \
+  --output "$TMP/kalxas-resolution-a.tsv"
+"$RESOLVER" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner kalxas \
+  --overlay config/architecture/kalxas-root-template \
+  --output "$TMP/kalxas-resolution-b.tsv"
+cmp "$TMP/kalxas-resolution-a.tsv" "$TMP/kalxas-resolution-b.tsv" \
+  || fail "resolver output is not deterministic"
+grep -F $'100755\tblob\towned/bin/run.sh\tkalxas-product/bin/run.sh' \
+  "$TMP/kalxas-resolution-a.tsv" >/dev/null \
+  || fail "resolver omitted executable mode"
+grep -F $'120000\tblob\towned/current-link\tkalxas-product/current-link' \
+  "$TMP/kalxas-resolution-a.tsv" >/dev/null \
+  || fail "resolver omitted symlink mode"
+grep -F $'100644\tblob\tconfig/architecture/kalxas-root-template/README.md\tREADME.md' \
+  "$TMP/kalxas-resolution-a.tsv" >/dev/null \
+  || fail "resolver omitted root overlay"
+
+printf 'dirty worktree content\n' >"$fixture/owned/current.txt"
+"$KALXAS" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/kalxas-a" \
+  --evidence "$TMP/kalxas-a.evidence"
+"$KALXAS" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/kalxas-b" \
+  --evidence "$TMP/kalxas-b.evidence"
+
+[[ $(<"$TMP/kalxas-a/kalxas-product/current.txt") == "first revision" ]] \
+  || fail "materializer read the dirty worktree instead of the committed CUT_SHA"
+[[ -x "$TMP/kalxas-a/kalxas-product/bin/run.sh" ]] \
+  || fail "materializer lost executable mode"
+[[ -L "$TMP/kalxas-a/kalxas-product/current-link" ]] \
+  || fail "materializer lost symlink"
+[[ $(readlink "$TMP/kalxas-a/kalxas-product/current-link") == current.txt ]] \
+  || fail "materializer changed symlink target"
+[[ $(<"$TMP/kalxas-a/README.md") == "kalxas root" ]] \
+  || fail "materializer did not apply committed overlay"
+cmp "$TMP/kalxas-a.evidence/tree.tsv" "$TMP/kalxas-b.evidence/tree.tsv" \
+  || fail "materialized tree ledgers differ"
+cmp "$TMP/kalxas-a.evidence/tuple.properties" "$TMP/kalxas-b.evidence/tuple.properties" \
+  || fail "materialized tuples differ"
+
+"$BITGONG" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/bitgong" \
+  --evidence "$TMP/bitgong.evidence"
+"$zw3rk" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/zw3rk" \
+  --evidence "$TMP/zw3rk.evidence"
+[[ $(<"$TMP/bitgong/bitgong-product/app.txt") == "bitgong source" ]] \
+  || fail "Bitgongjakso wrapper selected the wrong source"
+[[ $(<"$TMP/zw3rk/zw3rk-product/node.txt") == "zw3rk source" ]] \
+  || fail "zw3rk wrapper selected the wrong source"
+
+expect_failure "existing output" "output already exists" \
+  "$KALXAS" --repository "$fixture" --cut-sha "$cut_sha" \
+  --output "$TMP/kalxas-a" --evidence "$TMP/new-evidence"
+expect_failure "existing evidence" "evidence path already exists" \
+  "$KALXAS" --repository "$fixture" --cut-sha "$cut_sha" \
+  --output "$TMP/new-output" --evidence "$TMP/kalxas-a.evidence"
+expect_failure "relative output" "output path must be absolute" \
+  "$KALXAS" --repository "$fixture" --cut-sha "$cut_sha" \
+  --output relative-output --evidence "$TMP/relative-evidence"
+expect_failure "output inside source" "output path is inside the source repository" \
+  "$KALXAS" --repository "$fixture" --cut-sha "$cut_sha" \
+  --output "$fixture/rehearsal" --evidence "$TMP/source-evidence"
+expect_failure "short SHA" "CUT_SHA must be a full lowercase" \
+  "$KALXAS" --repository "$fixture" --cut-sha "${cut_sha:0:12}" \
+  --output "$TMP/short" --evidence "$TMP/short.evidence"
+expect_failure "missing overlay" "committed overlay is absent" \
+  "$MATERIALIZER" --repository "$fixture" --cut-sha "$cut_sha" \
+  --owner kalxas --overlay config/architecture/absent-root-template \
+  --output "$TMP/missing-overlay" --evidence "$TMP/missing-overlay.evidence"
+
+unsafe="$TMP/unsafe-source"
+git clone -q "$fixture" "$unsafe"
+git -C "$unsafe" config user.name "Unsafe fixture"
+git -C "$unsafe" config user.email "unsafe@example.invalid"
+rm "$unsafe/config/architecture/kalxas-root-template/README.md"
+ln -s /etc/passwd "$unsafe/config/architecture/kalxas-root-template/README.md"
+cut_fixture_commit "$unsafe" "fixture: add unsafe absolute symlink"
+unsafe_sha=$(git -C "$unsafe" rev-parse HEAD)
+expect_failure "unsafe symlink" "unsafe symlink target" \
+  "$KALXAS" --repository "$unsafe" --cut-sha "$unsafe_sha" \
+  --output "$TMP/unsafe" --evidence "$TMP/unsafe.evidence"
+
+collision="$TMP/collision-source"
+git clone -q "$fixture" "$collision"
+git -C "$collision" config user.name "Collision fixture"
+git -C "$collision" config user.email "collision@example.invalid"
+printf 'collision\n' >"$collision/owned/README.md"
+cut_fixture_commit "$collision" "fixture: add case-fold destination collision"
+perl -pi -e \
+  's/\tkalxas-product\tkalxas\t/\treadme.md\tkalxas\t/' \
+  "$collision/config/architecture/kalxas-extraction.paths"
+cut_fixture_commit "$collision" "fixture: map owner tree over root template"
+collision_sha=$(git -C "$collision" rev-parse HEAD)
+expect_failure "case-fold collision" "case-fold-equivalent destination" \
+  "$KALXAS" --repository "$collision" --cut-sha "$collision_sha" \
+  --output "$TMP/collision" --evidence "$TMP/collision.evidence"
+
+conditional="$TMP/conditional-source"
+git clone -q "$fixture" "$conditional"
+git -C "$conditional" config user.name "Conditional fixture"
+git -C "$conditional" config user.email "conditional@example.invalid"
+cut_fixture_make_conditional_commit "$conditional"
+conditional_sha=$(git -C "$conditional" rev-parse HEAD)
+expect_failure "conditional manifest" "unresolved conditional paths" \
+  "$KALXAS" --repository "$conditional" --cut-sha "$conditional_sha" \
+  --output "$TMP/conditional" --evidence "$TMP/conditional.evidence"
+
+printf 'PASS: deterministic three-owner snapshot materializers\n'
+

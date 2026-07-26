@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=scripts/test/cut-materializer-fixture.sh
+source "$ROOT/scripts/test/cut-materializer-fixture.sh"
+
+MAP_GENERATOR="$ROOT/scripts/architecture/generate-cut-history-map.sh"
+FILTER="$ROOT/scripts/architecture/filter-three-owner-history.sh"
+KALXAS_FILTER="$ROOT/scripts/architecture/filter-kalxas-history.sh"
+BITGONG_FILTER="$ROOT/scripts/architecture/filter-bitgongjakso-history.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-cut-history-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected', got: $output"
+}
+
+for command in \
+  "$MAP_GENERATOR" "$FILTER" "$KALXAS_FILTER" "$BITGONG_FILTER"; do
+  [[ -x "$command" ]] || fail "missing executable $command"
+done
+command -v git-filter-repo >/dev/null 2>&1 \
+  || fail "git-filter-repo is absent from the pinned development shell"
+command -v gitleaks >/dev/null 2>&1 \
+  || fail "gitleaks is absent from the pinned development shell"
+
+fixture="$TMP/source"
+cut_fixture_new_repository "$fixture"
+cut_sha=$(git -C "$fixture" rev-parse HEAD)
+map="$fixture/config/architecture/kalxas-history-filter.paths"
+
+"$MAP_GENERATOR" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner kalxas \
+  --output "$map"
+grep -F $'history\tliteral\told/name.txt\tkalxas-product/current.txt\towned/current.txt\trename-detected' \
+  "$map" >/dev/null || fail "history map omitted the pre-rename source"
+cut_fixture_commit "$fixture" "fixture: add checked Kalxas history map"
+cut_sha=$(git -C "$fixture" rev-parse HEAD)
+"$MAP_GENERATOR" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner kalxas \
+  --check "$map"
+
+"$KALXAS_FILTER" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/history-a" \
+  --evidence "$TMP/history-a.evidence"
+"$KALXAS_FILTER" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/history-b" \
+  --evidence "$TMP/history-b.evidence"
+
+cmp "$TMP/history-a.evidence/tree.tsv" "$TMP/history-b.evidence/tree.tsv" \
+  || fail "filtered tree ledgers differ"
+cmp "$TMP/history-a.evidence/commit-map" "$TMP/history-b.evidence/commit-map" \
+  || fail "filter-repo commit maps differ"
+cmp "$TMP/history-a.evidence/ref-map" "$TMP/history-b.evidence/ref-map" \
+  || fail "filter-repo ref maps differ"
+cmp "$TMP/history-a.evidence/tuple.properties" "$TMP/history-b.evidence/tuple.properties" \
+  || fail "filtered history tuples differ"
+
+[[ $(<"$TMP/history-a/README.md") == "kalxas root" ]] \
+  || fail "history filter did not add the root overlay"
+[[ $(git -C "$TMP/history-a" log -1 --format=%s) == \
+  "cut: apply kalxas root overlay at $cut_sha" ]] \
+  || fail "root overlay was not a separate deterministic commit"
+[[ $(git -C "$TMP/history-a" log --format=%s -- kalxas-product/current.txt | tail -1) == \
+  "fixture: add historical source" ]] \
+  || fail "pre-rename file history was not preserved"
+[[ $(git -C "$TMP/history-a" log --format=%an -- kalxas-product/current.txt | tail -1) == \
+  "Cut materializer fixture" ]] \
+  || fail "historical author metadata changed"
+git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
+  || fail "reachable historical tag was not retained"
+
+expect_failure "existing history output" "output already exists" \
+  "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$cut_sha" \
+  --output "$TMP/history-a" --evidence "$TMP/new-history-evidence"
+
+printf '# stale\n' >>"$map"
+cut_fixture_commit "$fixture" "fixture: stale checked map"
+stale_sha=$(git -C "$fixture" rev-parse HEAD)
+expect_failure "stale history map" "history path map is stale" \
+  "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$stale_sha" \
+  --output "$TMP/stale" --evidence "$TMP/stale.evidence"
+
+conditional="$TMP/conditional-source"
+git clone -q "$fixture" "$conditional"
+git -C "$conditional" config user.name "Conditional fixture"
+git -C "$conditional" config user.email "conditional@example.invalid"
+sed -i.bak '$d' "$conditional/config/architecture/kalxas-history-filter.paths"
+rm "$conditional/config/architecture/kalxas-history-filter.paths.bak"
+cut_fixture_write_manifests "$conditional" 1
+cut_fixture_commit "$conditional" "fixture: unresolved history input"
+conditional_sha=$(git -C "$conditional" rev-parse HEAD)
+expect_failure "conditional history filter" "unresolved conditional paths" \
+  "$KALXAS_FILTER" --repository "$conditional" --cut-sha "$conditional_sha" \
+  --output "$TMP/conditional" --evidence "$TMP/conditional.evidence"
+
+printf 'PASS: deterministic history-filter wrappers\n'
