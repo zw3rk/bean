@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -166,6 +167,27 @@ final class CheckpointDiagnosticsTest {
     assertEquals(1, diverged.legacyExitCode());
     assertFalse(setupError.clean());
     assertEquals(2, setupError.legacyExitCode());
+  }
+
+  @Test
+  void realDbSoakProgressEventsAreValidatedAndJdkShaped(@TempDir Path dir) {
+    var snapshot = new CheckpointDiagnostics.SnapshotLoaded(42, 7, dir.resolve("tables"));
+    var frontier = new CheckpointDiagnostics.ImmutableFrontier(3, OptionalLong.of(43), 99, 8);
+    var config = new CheckpointDiagnostics.SoakConfiguration(2, 6);
+    var completed = new CheckpointDiagnostics.FoldCompleted(123);
+    var unwritten =
+        new CheckpointDiagnostics.SettledWriter(OptionalLong.empty(), true, true, "", "");
+
+    assertEquals(dir.resolve("tables").toAbsolutePath(), snapshot.tablesFile());
+    assertEquals(43, frontier.earliestSlot().orElseThrow());
+    assertEquals(2, config.boundaryStride());
+    assertEquals(123, completed.elapsedNanos());
+    assertTrue(unwritten.writtenSlot().isEmpty());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.SettledWriter(
+                OptionalLong.empty(), false, true, "different", ""));
   }
 
   @Test
