@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.perf.jfr;
 
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import jdk.jfr.Category;
 import jdk.jfr.Event;
 import jdk.jfr.Label;
@@ -25,13 +26,14 @@ import jdk.jfr.Timespan;
 
 /**
  * One coarse adoption stage (DECODE / HEADER_VERIFY / WITNESS_VERIFY / APPLY / PERSIST / MEMPOOL)
- * and its measured duration. Emitted by {@link com.zw3rk.bean.node.perf.JfrStageTimer}, so the
- * <em>same</em> {@code StageTimer} seam that the replay harness reads from also feeds the live
+ * and its measured duration. Emitted by {@link com.zw3rk.bean.node.perf.JfrStageTimer}, so
+ * the <em>same</em> {@code StageTimer} seam that the replay harness reads from also feeds the live
  * recording — one substrate (lode/plan/live-performance-framework.md §3). The {@code bean-perf
  * machperf} analysis reduces these to per-stage CDFs.
  *
- * <p>The duration is carried as an explicit {@link Timespan} field rather than the event's intrinsic
- * begin/commit duration, because {@code StageTimer} already measured it with {@code nanoTime}.
+ * <p>The duration is carried as an explicit {@link Timespan} field rather than the event's
+ * intrinsic begin/commit duration, because {@code StageTimer} already measured it with {@code
+ * nanoTime}.
  */
 @Name(BeanEventNames.STAGE)
 @Label("Adoption Stage")

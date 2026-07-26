@@ -18,9 +18,7 @@ package com.zw3rk.bean.benchmark.perf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.zw3rk.bean.node.bench.StageTimer.Stage;
-import com.zw3rk.bean.node.perf.JfrStageTimer;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -41,11 +39,10 @@ final class MachPerfTest {
     try (Recording r = new Recording()) {
       r.enable(BeanEventNames.STAGE);
       r.start();
-      JfrStageTimer t = new JfrStageTimer();
-      t.record(Stage.DECODE, 100);
-      t.record(Stage.DECODE, 200);
-      t.record(Stage.DECODE, 300);
-      t.record(Stage.WITNESS_VERIFY, 5000);
+      stage("DECODE", 100);
+      stage("DECODE", 200);
+      stage("DECODE", 300);
+      stage("WITNESS_VERIFY", 5000);
       r.stop();
       r.dump(jfr);
       evs = RecordingFile.readAllEvents(jfr);
@@ -62,5 +59,12 @@ final class MachPerfTest {
     // No GC / pinning events were enabled in this recording.
     assertEquals(0, rep.gcPauses());
     assertEquals(0, rep.pinnedCount());
+  }
+
+  private static void stage(String name, long nanos) {
+    PerfTestEvents.Stage event = new PerfTestEvents.Stage();
+    event.stage = name;
+    event.nanos = nanos;
+    event.commit();
   }
 }

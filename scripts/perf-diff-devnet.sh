@@ -37,7 +37,7 @@ command -v gradle >/dev/null 2>&1 || die "gradle not found — run inside the ni
 # 1. bean side — reduce the recording to a blockprop JSON (same task `make perf-analyse` runs).
 echo "▶ analysing bean recording $BEAN_JFR → $OUT (blockprop)" >&2
 ( cd "$root" \
-    && gradle :benchmark:perfAnalyse \
+    && gradle :node-ops-perf:perfAnalyse \
          -Dbean.perf.rec="$BEAN_JFR" -Dbean.perf.mode=blockprop -Dbean.perf.out="$OUT" \
          --console=plain -q )
 [ -f "$root/$OUT" ] || [ -f "$OUT" ] || die "perfAnalyse produced no $OUT"

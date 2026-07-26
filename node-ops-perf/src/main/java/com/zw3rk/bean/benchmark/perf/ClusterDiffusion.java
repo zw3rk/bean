@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
-import com.zw3rk.bean.node.perf.Cdf;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.Cdf;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,8 +38,8 @@ import jdk.jfr.consumer.RecordedEvent;
  * fraction of the network adopted each block within Δt?" (lode/plan/live-performance-framework.md
  * §6 D10). It ingests one {@code .jfr} per node, groups the {@code bean.block.Adopted} events by
  * block hash, and — anchoring each block on its <b>earliest</b> adoption across the cluster (a
- * self-contained zero needing no slot-time, only loosely-synced clocks) — reports the per-block time
- * to reach 50% and 100% of the nodes, plus fork/slot-battle incidence.
+ * self-contained zero needing no slot-time, only loosely-synced clocks) — reports the per-block
+ * time to reach 50% and 100% of the nodes, plus fork/slot-battle incidence.
  */
 public final class ClusterDiffusion {
 
@@ -47,7 +47,9 @@ public final class ClusterDiffusion {
 
   static final String ADOPTED = BeanEventNames.BLOCK_ADOPTED;
 
-  /** One block's adoption times across the cluster (one {@link Instant} per node that adopted it). */
+  /**
+   * One block's adoption times across the cluster (one {@link Instant} per node that adopted it).
+   */
   public record BlockDiffusion(String hash, long slot, List<Instant> adoptions) {
 
     Instant anchor() {
@@ -94,11 +96,18 @@ public final class ClusterDiffusion {
               + "\"fullyReached\":%d,"
               + "\"timeToHalfMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f},"
               + "\"timeToFullMs\":{\"count\":%d,\"p50\":%.3f,\"p99\":%.3f,\"max\":%.3f}}",
-              nodes, blocks, forkSlots, fullyReached,
-              timeToHalfNs.count(), ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()),
-                  ms(timeToHalfNs.max()),
-              timeToFullNs.count(), ms(timeToFullNs.p50()), ms(timeToFullNs.p99()),
-                  ms(timeToFullNs.max()));
+          nodes,
+          blocks,
+          forkSlots,
+          fullyReached,
+          timeToHalfNs.count(),
+          ms(timeToHalfNs.p50()),
+          ms(timeToHalfNs.p99()),
+          ms(timeToHalfNs.max()),
+          timeToFullNs.count(),
+          ms(timeToFullNs.p50()),
+          ms(timeToFullNs.p99()),
+          ms(timeToFullNs.max()));
     }
 
     public String toText() {
@@ -107,9 +116,17 @@ public final class ClusterDiffusion {
           "cluster diffusion — %d node(s), %d block(s), %d fork-slot(s), %d/%d reached all nodes%n"
               + "  time to  50%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms%n"
               + "  time to 100%% of nodes: p50 %.1fms  p99 %.1fms  max %.1fms",
-              nodes, blocks, forkSlots, fullyReached, blocks,
-              ms(timeToHalfNs.p50()), ms(timeToHalfNs.p99()), ms(timeToHalfNs.max()),
-              ms(timeToFullNs.p50()), ms(timeToFullNs.p99()), ms(timeToFullNs.max()));
+          nodes,
+          blocks,
+          forkSlots,
+          fullyReached,
+          blocks,
+          ms(timeToHalfNs.p50()),
+          ms(timeToHalfNs.p99()),
+          ms(timeToHalfNs.max()),
+          ms(timeToFullNs.p50()),
+          ms(timeToFullNs.p99()),
+          ms(timeToFullNs.max()));
     }
 
     private static double ms(double nanos) {
@@ -121,7 +138,8 @@ public final class ClusterDiffusion {
    * Combine per-node recordings into per-block diffusion (keyed by hash). Each node contributes at
    * most ONE adoption time per block — its <b>earliest</b> — so a node that re-adopts after a reorg
    * (NodeFollower emits bean.block.Adopted again on re-application) does not inflate the adopter
-   * count past the distinct-node count, which would otherwise let {@link #reduce} over-report reach.
+   * count past the distinct-node count, which would otherwise let {@link #reduce} over-report
+   * reach.
    */
   public static Map<String, BlockDiffusion> ingest(Map<String, List<RecordedEvent>> byNode) {
     // hash → (node → earliest adoption instant)

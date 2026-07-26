@@ -14,17 +14,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.perf.jfr;
+package com.zw3rk.bean.observability.jfr;
 
 /**
  * The canonical {@code bean.*} JFR event names — the live-performance framework's "LogObject"
  * vocabulary (lode/plan/live-performance-framework.md §2). Used both as the {@code @Name} of the
  * event classes and by the offline {@code bean-perf} analyser, which selects events by name from a
- * {@code .jfr} recording (it never imports the event classes), so the names must agree on both ends.
+ * {@code .jfr} recording (it never imports the event classes), so the names must agree on both
+ * ends.
  *
- * <p>Events emitted from lower modules (mux in {@code network-mux}, mempool in {@code ledger-conway},
- * forge in {@code consensus}) define their own event classes there to avoid an upward dependency
- * edge, but reuse these same name strings.
+ * <p>Events emitted from lower modules (mux in {@code network-mux}, mempool in {@code
+ * ledger-conway}, forge in {@code consensus}) define their own event classes there to avoid an
+ * upward dependency edge, but reuse these same name strings.
  */
 public final class BeanEventNames {
 

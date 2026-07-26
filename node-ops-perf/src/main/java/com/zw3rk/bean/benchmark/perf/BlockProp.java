@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
-import com.zw3rk.bean.node.perf.Cdf;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.Cdf;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,15 +32,15 @@ import jdk.jfr.consumer.RecordedEvent;
 /**
  * {@code bean-perf blockprop} — the offline block-propagation analyser, bean's counterpart to IOG's
  * locli {@code BlockProp} (lode/plan/live-performance-framework.md §5;
- * lode/research/performance/iog-perf-frameworks.md). From a node's {@code bean.block.*} JFR events it
- * reconstructs each block's per-node timeline {@code Noticed → Requested → Fetched → Validated →
+ * lode/research/performance/iog-perf-frameworks.md). From a node's {@code bean.block.*} JFR events
+ * it reconstructs each block's per-node timeline {@code Noticed → Requested → Fetched → Validated →
  * Adopted (→ Announced)} and reduces the transition latencies to {@link Cdf}s, plus basic
  * chain-quality counters (distinct slots, slot-battles).
  *
  * <p>Split into a JFR-specific {@link #ingest(List)} and a pure {@link #reduce(Collection)} so the
  * statistics are unit-testable with hand-built timelines (no recording, exact durations), while
- * {@code ingest} is exercised against a real recording. The analyser reads events <b>by name</b> and
- * never imports the event classes, so it stays decoupled from the emitting modules.
+ * {@code ingest} is exercised against a real recording. The analyser reads events <b>by name</b>
+ * and never imports the event classes, so it stays decoupled from the emitting modules.
  */
 public final class BlockProp {
 
@@ -131,23 +131,36 @@ public final class BlockProp {
       return String.format(
           Locale.ROOT,
           """
-              blockprop — %d block(s), %d distinct slot(s), %d slot-battle(s)
-                transition           count    p50ms    p90ms    p99ms    maxms
-                noticed→fetched      %5d %8.3f %8.3f %8.3f %8.3f
-                requested→fetched    %5d %8.3f %8.3f %8.3f %8.3f
-                fetched→adopted      %5d %8.3f %8.3f %8.3f %8.3f
-                noticed→adopted      %5d %8.3f %8.3f %8.3f %8.3f""",
-              blocks,
-              distinctSlots,
-              slotBattles,
-              noticedToFetchedNs.count(), p50ms(noticedToFetchedNs), p90ms(noticedToFetchedNs),
-                  p99ms(noticedToFetchedNs), maxms(noticedToFetchedNs),
-              requestedToFetchedNs.count(), p50ms(requestedToFetchedNs), p90ms(requestedToFetchedNs),
-                  p99ms(requestedToFetchedNs), maxms(requestedToFetchedNs),
-              fetchedToAdoptedNs.count(), p50ms(fetchedToAdoptedNs), p90ms(fetchedToAdoptedNs),
-                  p99ms(fetchedToAdoptedNs), maxms(fetchedToAdoptedNs),
-              noticedToAdoptedNs.count(), p50ms(noticedToAdoptedNs), p90ms(noticedToAdoptedNs),
-                  p99ms(noticedToAdoptedNs), maxms(noticedToAdoptedNs));
+          blockprop — %d block(s), %d distinct slot(s), %d slot-battle(s)
+            transition           count    p50ms    p90ms    p99ms    maxms
+            noticed→fetched      %5d %8.3f %8.3f %8.3f %8.3f
+            requested→fetched    %5d %8.3f %8.3f %8.3f %8.3f
+            fetched→adopted      %5d %8.3f %8.3f %8.3f %8.3f
+            noticed→adopted      %5d %8.3f %8.3f %8.3f %8.3f\
+          """,
+          blocks,
+          distinctSlots,
+          slotBattles,
+          noticedToFetchedNs.count(),
+          p50ms(noticedToFetchedNs),
+          p90ms(noticedToFetchedNs),
+          p99ms(noticedToFetchedNs),
+          maxms(noticedToFetchedNs),
+          requestedToFetchedNs.count(),
+          p50ms(requestedToFetchedNs),
+          p90ms(requestedToFetchedNs),
+          p99ms(requestedToFetchedNs),
+          maxms(requestedToFetchedNs),
+          fetchedToAdoptedNs.count(),
+          p50ms(fetchedToAdoptedNs),
+          p90ms(fetchedToAdoptedNs),
+          p99ms(fetchedToAdoptedNs),
+          maxms(fetchedToAdoptedNs),
+          noticedToAdoptedNs.count(),
+          p50ms(noticedToAdoptedNs),
+          p90ms(noticedToAdoptedNs),
+          p99ms(noticedToAdoptedNs),
+          maxms(noticedToAdoptedNs));
     }
 
     private static double p50ms(Cdf c) {
@@ -167,7 +180,10 @@ public final class BlockProp {
     }
   }
 
-  /** Mutable per-block accumulator used while ingesting events; converted to a {@link BlockTimeline}. */
+  /**
+   * Mutable per-block accumulator used while ingesting events; converted to a {@link
+   * BlockTimeline}.
+   */
   private static final class Mark {
     final String hash;
     long slot = -1;
@@ -237,7 +253,14 @@ public final class BlockProp {
       out.put(
           m.hash,
           new BlockTimeline(
-              m.hash, m.slot, m.blockNo, m.noticed, m.requested, m.fetched, m.validated, m.adopted,
+              m.hash,
+              m.slot,
+              m.blockNo,
+              m.noticed,
+              m.requested,
+              m.fetched,
+              m.validated,
+              m.adopted,
               m.announced));
     }
     return out;

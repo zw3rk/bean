@@ -18,7 +18,6 @@ package com.zw3rk.bean.benchmark.perf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -40,7 +39,8 @@ final class ForgePerfTest {
       r.enable("bean.forge.Leadership");
       r.enable("bean.forge.Forged");
       r.start();
-      // 3 leadership outcomes (2 led, 1 not), 2 forged blocks: one prompt (100ms), one late (2000ms).
+      // 3 leadership outcomes (2 led, 1 not), 2 forged blocks: one prompt (100ms), one late
+      // (2000ms).
       leadership(1, true);
       leadership(2, false);
       leadership(3, true);
@@ -62,14 +62,14 @@ final class ForgePerfTest {
   }
 
   private static void leadership(long slot, boolean led) {
-    ForgeEvents.Leadership e = new ForgeEvents.Leadership();
+    PerfTestEvents.Leadership e = new PerfTestEvents.Leadership();
     e.slot = slot;
     e.forged = led;
     e.commit();
   }
 
   private static void forged(long slot, long blockNo, long delayMs) {
-    ForgeEvents.Forged e = new ForgeEvents.Forged();
+    PerfTestEvents.Forged e = new PerfTestEvents.Forged();
     e.slot = slot;
     e.blockNo = blockNo;
     e.firstByteDelayMs = delayMs;

@@ -25,8 +25,8 @@ import jdk.jfr.consumer.RecordedEvent;
  * same-named event from another producer, or a partial event. {@link RecordedEvent#getLong}/{@code
  * getString}/{@code getDuration} throw {@link IllegalArgumentException} on a missing (or, for
  * {@code getDuration}, non-{@code @Timespan}) field, which would otherwise abort the whole analysis
- * mid-reduce; these helpers return a default instead. For a normal same-version bean recording every
- * field is present, so behaviour is unchanged.
+ * mid-reduce; these helpers return a default instead. For a normal same-version bean recording
+ * every field is present, so behaviour is unchanged.
  */
 final class JfrFields {
 

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import com.zw3rk.bean.observability.Cdf;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;

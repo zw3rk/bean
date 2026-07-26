@@ -22,14 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.benchmark.perf.BlockProp.BlockTimeline;
 import com.zw3rk.bean.benchmark.perf.BlockProp.Report;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
-import com.zw3rk.bean.node.perf.jfr.BlockEvents;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
 import jdk.jfr.Recording;
+import jdk.jfr.StackTrace;
+import jdk.jfr.Timespan;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.Test;
@@ -39,7 +42,8 @@ final class BlockPropTest {
 
   private static final double EPS = 1.0; // nanoseconds; exact integer ms inputs
 
-  private static BlockTimeline tl(String hash, long slot, long noticedMs, long fetchedMs, long adoptedMs) {
+  private static BlockTimeline tl(
+      String hash, long slot, long noticedMs, long fetchedMs, long adoptedMs) {
     Instant base = Instant.ofEpochSecond(1_000_000);
     return new BlockTimeline(
         hash,
@@ -58,10 +62,7 @@ final class BlockPropTest {
     // 3 blocks: noticed→fetched = {10,20,30}ms, fetched→adopted = {15,30,45}ms, n→a = {25,50,75}ms.
     Report r =
         BlockProp.reduce(
-            List.of(
-                tl("a", 1, 0, 10, 25),
-                tl("b", 2, 0, 20, 50),
-                tl("c", 3, 0, 30, 75)));
+            List.of(tl("a", 1, 0, 10, 25), tl("b", 2, 0, 20, 50), tl("c", 3, 0, 30, 75)));
 
     assertEquals(3, r.blocks());
     assertEquals(3, r.distinctSlots());
@@ -94,18 +95,18 @@ final class BlockPropTest {
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
-      BlockEvents.Noticed n = new BlockEvents.Noticed();
+      PerfTestEvents.Noticed n = new PerfTestEvents.Noticed();
       n.blockHash = "aa";
       n.slot = 5;
       n.blockNo = 2;
       n.headerBytes = 600;
       n.commit();
-      BlockEvents.Fetched f = new BlockEvents.Fetched();
+      PerfTestEvents.Fetched f = new PerfTestEvents.Fetched();
       f.blockHash = "aa";
       f.slot = 5;
       f.blockBytes = 1024;
       f.commit();
-      BlockEvents.Adopted a = new BlockEvents.Adopted();
+      PerfTestEvents.Adopted a = new PerfTestEvents.Adopted();
       a.blockHash = "aa";
       a.slot = 5;
       a.blockNo = 2;
@@ -132,5 +133,60 @@ final class BlockPropTest {
     // And the full pipeline reduces without error.
     Report report = BlockProp.reduce(timelines.values());
     assertEquals(1, report.blocks());
+  }
+}
+
+/** Test-local JFR emitters keep the Bitgongjakso performance tool independent of node-app. */
+final class PerfTestEvents {
+
+  private PerfTestEvents() {}
+
+  @Name(BeanEventNames.BLOCK_NOTICED)
+  @StackTrace(false)
+  static final class Noticed extends Event {
+    public String blockHash;
+    public long slot;
+    public long blockNo;
+    public int headerBytes;
+  }
+
+  @Name(BeanEventNames.BLOCK_FETCHED)
+  @StackTrace(false)
+  static final class Fetched extends Event {
+    public String blockHash;
+    public long slot;
+    public int blockBytes;
+  }
+
+  @Name(BeanEventNames.BLOCK_ADOPTED)
+  @StackTrace(false)
+  static final class Adopted extends Event {
+    public String blockHash;
+    public long slot;
+    public long blockNo;
+  }
+
+  @Name(BeanEventNames.FORGE_LEADERSHIP)
+  @StackTrace(false)
+  static final class Leadership extends Event {
+    public long slot;
+    public boolean forged;
+  }
+
+  @Name(BeanEventNames.FORGE_FORGED)
+  @StackTrace(false)
+  static final class Forged extends Event {
+    public long slot;
+    public long blockNo;
+    public long firstByteDelayMs;
+  }
+
+  @Name(BeanEventNames.STAGE)
+  @StackTrace(false)
+  static final class Stage extends Event {
+    public String stage;
+
+    @Timespan(Timespan.NANOSECONDS)
+    public long nanos;
   }
 }

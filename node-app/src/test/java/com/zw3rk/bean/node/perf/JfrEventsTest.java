@@ -21,9 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.zw3rk.bean.node.bench.StageTimer.Stage;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import com.zw3rk.bean.node.perf.jfr.StageEvent;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -71,7 +71,10 @@ final class JfrEventsTest {
         evs.stream().filter(e -> e.getEventType().getName().equals(BeanEventNames.STAGE)).toList();
     assertEquals(2, stages.size());
     RecordedEvent decode =
-        stages.stream().filter(e -> e.getString("stage").equals("DECODE")).findFirst().orElseThrow();
+        stages.stream()
+            .filter(e -> e.getString("stage").equals("DECODE"))
+            .findFirst()
+            .orElseThrow();
     assertEquals(1234, decode.getDuration("nanos").toNanos());
     RecordedEvent witness =
         stages.stream()

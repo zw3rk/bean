@@ -19,7 +19,6 @@ package com.zw3rk.bean.benchmark.perf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -33,10 +32,10 @@ import org.junit.jupiter.api.Test;
 /**
  * Cluster closed-loop ground-truth (lode/plan/live-performance-framework.md; the "(a)" validation,
  * cluster variant): build one real {@code .jfr} per node with each node adopting the same blocks a
- * known stagger Δ after the previous, run the {@code perf-cluster} pipeline
- * ({@link ClusterDiffusion#ingest} → {@link ClusterDiffusion#reduce}), and confirm it recovers the
- * injected ordering — every block reaches all nodes ({@code fullyReached}), and the time-to-100% is
- * later than the time-to-50% and in the ballpark of the injected inter-node spread.
+ * known stagger Δ after the previous, run the {@code perf-cluster} pipeline ({@link
+ * ClusterDiffusion#ingest} → {@link ClusterDiffusion#reduce}), and confirm it recovers the injected
+ * ordering — every block reaches all nodes ({@code fullyReached}), and the time-to-100% is later
+ * than the time-to-50% and in the ballpark of the injected inter-node spread.
  */
 final class ClusterGroundTruthTest {
 
@@ -68,18 +67,24 @@ final class ClusterGroundTruthTest {
     // node record→dump→read cycle between sequential recordings adds unbounded extra wall-clock on
     // top, which is a test-harness artifact, not a framework property. Tight magnitude accuracy is
     // proven separately by the single-node PerfMeasurementGroundTruthTest (one clean recording).
-    assertTrue(fullMs > halfMs, "time-to-100% (" + fullMs + ") should exceed time-to-50% (" + halfMs + ")");
-    assertTrue(fullMs >= injectedFloor * 0.9, "time-to-100% " + fullMs + "ms below injected " + injectedFloor + "ms");
+    assertTrue(
+        fullMs > halfMs,
+        "time-to-100% (" + fullMs + ") should exceed time-to-50% (" + halfMs + ")");
+    assertTrue(
+        fullMs >= injectedFloor * 0.9,
+        "time-to-100% " + fullMs + "ms below injected " + injectedFloor + "ms");
   }
 
-  /** A per-node recording adopting {@code blocks} distinct hashes at (roughly) the current instant. */
+  /**
+   * A per-node recording adopting {@code blocks} distinct hashes at (roughly) the current instant.
+   */
   private static List<RecordedEvent> recordAdoptions(int blocks) throws Exception {
     Path jfr = Files.createTempFile("bean-clustergt", ".jfr");
     try (Recording r = new Recording()) {
       r.enable("bean.block.Adopted");
       r.start();
       for (int b = 0; b < blocks; b++) {
-        BlockEvents.Adopted a = new BlockEvents.Adopted();
+        PerfTestEvents.Adopted a = new PerfTestEvents.Adopted();
         a.blockHash = "blk" + b;
         a.slot = b;
         a.blockNo = b;

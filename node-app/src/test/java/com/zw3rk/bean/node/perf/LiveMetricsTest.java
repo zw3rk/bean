@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;

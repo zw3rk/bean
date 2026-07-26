@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.perf.jfr;
 
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import jdk.jfr.Category;
 import jdk.jfr.Event;
 import jdk.jfr.Label;
@@ -26,7 +27,8 @@ import jdk.jfr.StackTrace;
  * Forge-timeliness JFR events emitted by the block producer (node-app) — the data behind "am I
  * forging on time, am I losing slots I should win?" (lode/plan/live-performance-framework.md §0/§8
  * D9). Emitted from the producer driver (which holds the slot clock) rather than the consensus
- * forge loop, so {@code firstByteDelayMs} — the lag from slot start to a forged block — is available.
+ * forge loop, so {@code firstByteDelayMs} — the lag from slot start to a forged block — is
+ * available.
  */
 public final class ForgeEvents {
 

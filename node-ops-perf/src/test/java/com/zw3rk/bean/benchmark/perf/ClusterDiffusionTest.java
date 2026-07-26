@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.benchmark.perf.ClusterDiffusion.BlockDiffusion;
 import com.zw3rk.bean.benchmark.perf.ClusterDiffusion.Report;
-import com.zw3rk.bean.node.perf.jfr.BlockEvents;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -41,8 +40,7 @@ final class ClusterDiffusionTest {
   void perBlockTimeToHalfAndFullAcrossNodes() {
     Instant t = Instant.ofEpochSecond(1000);
     // 3 nodes adopt block "a" at +0/+20/+30ms → 50% reached at 20ms, 100% at 30ms.
-    BlockDiffusion a =
-        new BlockDiffusion("a", 5, List.of(t, t.plusMillis(20), t.plusMillis(30)));
+    BlockDiffusion a = new BlockDiffusion("a", 5, List.of(t, t.plusMillis(20), t.plusMillis(30)));
     Report r = ClusterDiffusion.reduce(List.of(a), 3);
     assertEquals(3, r.nodes());
     assertEquals(1, r.blocks());
@@ -85,7 +83,8 @@ final class ClusterDiffusionTest {
 
     Map<String, BlockDiffusion> blocks = ClusterDiffusion.ingest(byNode);
     assertEquals(1, blocks.size());
-    assertEquals(2, blocks.get("aa").adoptions().size(), "both nodes' adoptions of 'aa' are joined");
+    assertEquals(
+        2, blocks.get("aa").adoptions().size(), "both nodes' adoptions of 'aa' are joined");
 
     Report r = ClusterDiffusion.reduce(blocks.values(), byNode.size());
     assertEquals(2, r.nodes());
@@ -122,7 +121,7 @@ final class ClusterDiffusionTest {
       r.enable("bean.block.Adopted");
       r.start();
       for (int i = 0; i < times; i++) {
-        BlockEvents.Adopted a = new BlockEvents.Adopted();
+        PerfTestEvents.Adopted a = new PerfTestEvents.Adopted();
         a.blockHash = hash;
         a.slot = slot;
         a.blockNo = 1;

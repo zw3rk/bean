@@ -3,11 +3,13 @@ bean-commons	0	bitgongjakso	leaf-library	move-or-delete	-	-	-	-
 bean-platform	0	zw3rk	publication-platform	retain	-	-	-	-
 cbor	0	zw3rk	core-library	retain	-	-	-	-
 crypto	0	zw3rk	core-library	retain	-	-	-	-
+node-observability-api	0	zw3rk	observability-api-library	retain	-	-	-	-
 sentry-domain	0	kalxas	sentry-domain-library	move	-	-	-	-
 sentry-spool	0	kalxas	sentry-library	move	-	-	-	-
 storage	0	zw3rk	core-library	retain	-	-	-	-
 crypto-ffi-sodium	1	zw3rk	core-native-library	retain	-	-	-	-
 network-mux	1	zw3rk	core-library	retain	-	-	-	-
+node-ops-perf	1	bitgongjakso	performance-tool	move	-	-	-	-
 sentry-event	1	kalxas	sentry-contract	move	-	-	-	-
 testkit	1	zw3rk	test-fixture-library	retain	-	-	-	-
 network-protocols	2	zw3rk	core-library	retain	-	-	-	-
@@ -29,5 +31,5 @@ tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
 node-app	5	zw3rk	node-application	split-before-cut	bean-commons	zw3rk	PKG-06C,LEAN-05	remaining passive fork tooling and operator tools are absent from the retained node project
 sentry-validator	5	kalxas	sentry-application	move	-	-	-	-
-benchmark	6	zw3rk	mixed-benchmark	split-before-cut	-	-	-	-
+benchmark	6	zw3rk	core-benchmark	retain	-	-	-	-
 sentry-ingest	6	kalxas	sentry-application	move	bean-index	kalxas	PKG-08B	ingest consumes a narrow pending-order contract without the bean-index application

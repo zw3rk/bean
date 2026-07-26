@@ -14,16 +14,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.perf;
+package com.zw3rk.bean.observability;
 
 import java.util.Arrays;
 import java.util.Collection;
 
 /**
  * An immutable dispersion summary over a set of {@code long} samples (latencies, sizes, …) — the
- * shared statistics primitive for both the live-metrics aggregator and the offline {@code bean-perf}
- * analyser (lode/plan/live-performance-framework.md §1/§5/§7). A single number is never a
- * measurement; this carries count, min/max/mean, p50/p90/p99 and the median-absolute-deviation
+ * shared statistics primitive for both the live-metrics aggregator and the offline {@code
+ * bean-perf} analyser (lode/plan/live-performance-framework.md §1/§5/§7). A single number is never
+ * a measurement; this carries count, min/max/mean, p50/p90/p99 and the median-absolute-deviation
  * (MAD) so callers always report spread, matching the harness methodology
  * (lode/plan/sync-measurement-harness.md §6).
  *
@@ -88,7 +88,9 @@ public final class Cdf {
     return s[lo] + (h - lo) * (s[lo + 1] - s[lo]);
   }
 
-  /** Summarise {@code samples} (the array is copied and sorted; the caller's array is untouched). */
+  /**
+   * Summarise {@code samples} (the array is copied and sorted; the caller's array is untouched).
+   */
   public static Cdf of(long[] samples) {
     if (samples.length == 0) {
       return EMPTY;
@@ -109,8 +111,8 @@ public final class Cdf {
   }
 
   /**
-   * The {@code q}-quantile (0.0–1.0 inclusive) by R-7 linear interpolation. {@code 0.0}→min,
-   * {@code 1.0}→max. Returns 0 for an empty summary.
+   * The {@code q}-quantile (0.0–1.0 inclusive) by R-7 linear interpolation. {@code 0.0}→min, {@code
+   * 1.0}→max. Returns 0 for an empty summary.
    *
    * @throws IllegalArgumentException if {@code q} is outside [0, 1].
    */
@@ -186,6 +188,12 @@ public final class Cdf {
     return String.format(
         java.util.Locale.ROOT,
         "Cdf{n=%d min=%.1f p50=%.1f p90=%.1f p99=%.1f max=%.1f mad=%.1f}",
-        count, min, p50, p90, p99, max, mad);
+        count,
+        min,
+        p50,
+        p90,
+        p99,
+        max,
+        mad);
   }
 }

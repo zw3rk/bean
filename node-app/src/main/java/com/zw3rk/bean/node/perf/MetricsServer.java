@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -55,7 +56,8 @@ public final class MetricsServer implements AutoCloseable {
             }
           } catch (RuntimeException renderFailed) {
             try {
-              byte[] err = ("# bean metrics error: " + renderFailed).getBytes(StandardCharsets.UTF_8);
+              byte[] err =
+                  ("# bean metrics error: " + renderFailed).getBytes(StandardCharsets.UTF_8);
               exchange.sendResponseHeaders(500, err.length);
               try (OutputStream os = exchange.getResponseBody()) {
                 os.write(err);
@@ -89,7 +91,11 @@ public final class MetricsServer implements AutoCloseable {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
-    gauge(b, "bean_last_adopted_slot", "Slot of the most recently adopted block", s.lastAdoptedSlot());
+    gauge(
+        b,
+        "bean_last_adopted_slot",
+        "Slot of the most recently adopted block",
+        s.lastAdoptedSlot());
     summaryMs(b, "bean_noticed_to_adopted_ms", "Noticed→Adopted latency", s.noticedToAdoptedNs());
     summaryMs(b, "bean_fetched_to_adopted_ms", "Fetched→Adopted latency", s.fetchedToAdoptedNs());
     gauge(b, "bean_heap_used_bytes", "JVM heap in use", s.heapUsedBytes());

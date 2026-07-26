@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":node-diffusion"))
+    implementation(project(":node-observability-api"))
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor
     implementation(project(":storage"))
     // Shared trust-boundary utility libraries (G2): BoundedJson parses the fork-oracle's

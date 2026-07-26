@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.perf.jfr;
 
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import jdk.jfr.Category;
 import jdk.jfr.Event;
 import jdk.jfr.Label;
@@ -26,12 +27,12 @@ import jdk.jfr.StackTrace;
  * The block-lifecycle JFR events emitted on the live follow/adopt path (node-app). Each carries
  * {@code blockHash} (and where known {@code slot}/{@code blockNo}) so the offline {@code bean-perf}
  * analyser can join the per-block timeline {@code Noticed → Requested → Fetched → Validated →
- * Adopted (→ Announced)} and reduce it to propagation CDFs
- * (lode/plan/live-performance-framework.md §2/§5).
+ * Adopted (→ Announced)} and reduce it to propagation CDFs (lode/plan/live-performance-framework.md
+ * §2/§5).
  *
  * <p>{@code @StackTrace(false)} keeps emission cheap (no stack capture). When no recording enables
- * the event, {@link Event#shouldCommit()} is a cheap volatile read and the field writes are elided —
- * the live path is untaxed (the no-recording invariant, §9).
+ * the event, {@link Event#shouldCommit()} is a cheap volatile read and the field writes are elided
+ * — the live path is untaxed (the no-recording invariant, §9).
  */
 public final class BlockEvents {
 

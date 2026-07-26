@@ -23,7 +23,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.perf.LiveMetrics;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
@@ -36,10 +36,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Closed-loop ground-truth for the live-performance framework (lode/plan/live-performance-framework.md;
- * the "(a)" validation): inject a <b>known</b> delay into the REAL {@code emit → JFR → ingest → CDF}
- * path and confirm the framework recovers it — the test that turns "the reducer arithmetic is
- * correct" into "the framework measures the true latency".
+ * Closed-loop ground-truth for the live-performance framework
+ * (lode/plan/live-performance-framework.md; the "(a)" validation): inject a <b>known</b> delay into
+ * the REAL {@code emit → JFR → ingest → CDF} path and confirm the framework recovers it — the test
+ * that turns "the reducer arithmetic is correct" into "the framework measures the true latency".
  *
  * <p>It drives the production emit seams ({@link NodeFollower#validateFetchedBlock} → a deliberate
  * {@code Thread.sleep(D)} → {@link NodeFollower#adoptDecodedBlock}) over several distinct blocks
@@ -91,7 +91,9 @@ final class PerfMeasurementGroundTruthTest {
     double p50ms = s.fetchedToAdoptedNs().p50() / 1_000_000.0;
     // The pipeline must RECOVER the injected delay: the sleep is a hard floor (≥ D), and only the
     // tiny adopt-work + scheduling jitter sits on top. A broken pipeline would read ~0 or garbage.
-    assertTrue(p50ms >= DELAY_MS * 0.9, "measured p50 " + p50ms + "ms is below the injected " + DELAY_MS + "ms");
+    assertTrue(
+        p50ms >= DELAY_MS * 0.9,
+        "measured p50 " + p50ms + "ms is below the injected " + DELAY_MS + "ms");
     assertTrue(
         p50ms <= DELAY_MS + 120,
         "measured p50 " + p50ms + "ms is far above the injected " + DELAY_MS + "ms (mis-timed)");

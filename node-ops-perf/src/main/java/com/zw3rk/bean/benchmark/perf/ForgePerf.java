@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
-import com.zw3rk.bean.node.perf.Cdf;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.Cdf;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +27,8 @@ import jdk.jfr.consumer.RecordedEvent;
  * {@code bean-perf forge} — the forge-timeliness analysis (lode/plan/live-performance-framework.md
  * §0/§8 D9). From the {@code bean.forge.*} events it reports how many slots the node led, how many
  * blocks it forged, the distribution of the first-byte delay (slot start → forged bytes), and how
- * many forges were "late" (a proxy for blocks at risk of losing a slot battle by propagating slowly).
+ * many forges were "late" (a proxy for blocks at risk of losing a slot battle by propagating
+ * slowly).
  */
 public final class ForgePerf {
 

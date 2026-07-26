@@ -24,9 +24,10 @@ import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
 
 /**
- * {@code bean-perf} — the offline analyser CLI, bean's locli (lode/plan/live-performance-framework.md
- * §5). Reads a {@code .jfr} recording and prints the requested analysis (a human table on stdout and
- * a machine-parseable JSON line, optionally to {@code -Dbean.perf.out}).
+ * {@code bean-perf} — the offline analyser CLI, bean's locli
+ * (lode/plan/live-performance-framework.md §5). Reads a {@code .jfr} recording and prints the
+ * requested analysis (a human table on stdout and a machine-parseable JSON line, optionally to
+ * {@code -Dbean.perf.out}).
  *
  * <p>Driven by {@code make perf-analyse REC=run.jfr MODE=blockprop|machperf|all}. Parameters arrive
  * as system properties ({@code bean.perf.rec/mode/out}, forwarded by the build), with positional

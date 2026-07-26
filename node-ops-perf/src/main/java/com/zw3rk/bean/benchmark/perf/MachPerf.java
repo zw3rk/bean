@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.benchmark.perf;
 
-import com.zw3rk.bean.node.perf.Cdf;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.Cdf;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,13 +80,20 @@ public final class MachPerf {
             String.format(
                 Locale.ROOT,
                 "  %-16s %5d %8.3f %8.3f %8.3f%n",
-                e.getKey(), c.count(), ms(c.p50()), ms(c.p99()), ms(c.max())));
+                e.getKey(),
+                c.count(),
+                ms(c.p50()),
+                ms(c.p99()),
+                ms(c.max())));
       }
       b.append(
           String.format(
               Locale.ROOT,
               "  resources: gc-pauses=%d (p99 %.3f ms, max %.3f ms)  vthread-pinned=%d",
-              gcPauses, ms(gcPauseNs.p99()), ms(gcPauseNs.max()), pinnedCount));
+              gcPauses,
+              ms(gcPauseNs.p99()),
+              ms(gcPauseNs.max()),
+              pinnedCount));
       return b.toString();
     }
 
@@ -110,7 +117,8 @@ public final class MachPerf {
                 .add(JfrFields.durationNanosOr(e, "nanos", 0));
           }
         }
-        case GC_PAUSE -> gcPauses.add(e.getDuration().toNanos()); // event's own duration = the pause
+        case GC_PAUSE ->
+            gcPauses.add(e.getDuration().toNanos()); // event's own duration = the pause
         case VT_PINNED -> pinned++;
         default -> {
           /* not a machperf input */

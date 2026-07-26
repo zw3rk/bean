@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.bench.StageTimer;
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
@@ -46,7 +46,8 @@ final class BlockLifecycleEventsTest {
 
   @Test
   void fetchedThenAdoptedFireForOneBlockInOrder(@TempDir Path dir) throws Exception {
-    byte[] header = BlockFixtures.conwayHeader(7, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+    byte[] header =
+        BlockFixtures.conwayHeader(7, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
     byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
     BlockView view = BlockView.decode(raw);
     byte[] expectedHash = view.headerHash();
@@ -59,7 +60,8 @@ final class BlockLifecycleEventsTest {
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
-      NodeFollower.DecodedBlock decoded = NodeFollower.validateFetchedBlock(raw, expectedHash, point);
+      NodeFollower.DecodedBlock decoded =
+          NodeFollower.validateFetchedBlock(raw, expectedHash, point);
       NodeFollower.adoptDecodedBlock(chainDb, null, null, null, header, decoded, StageTimer.NOOP);
       r.stop();
       r.dump(jfr);

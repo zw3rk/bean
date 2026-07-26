@@ -16,7 +16,8 @@
  */
 package com.zw3rk.bean.node.perf;
 
-import com.zw3rk.bean.node.perf.jfr.BeanEventNames;
+import com.zw3rk.bean.observability.Cdf;
+import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -26,16 +27,16 @@ import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingStream;
 
 /**
- * In-process live aggregation of the {@code bean.block.*} JFR events via a {@link RecordingStream} —
- * the live counterpart to the offline {@code bean-perf} analyser (lode/plan/live-performance-framework.md
- * §4). It joins each block's {@code Noticed → Fetched → Adopted} timeline as the events arrive and
- * keeps rolling propagation-latency windows, which the {@code /metrics} endpoint and the periodic
- * log summary read via {@link #snapshot()}.
+ * In-process live aggregation of the {@code bean.block.*} JFR events via a {@link RecordingStream}
+ * — the live counterpart to the offline {@code bean-perf} analyser
+ * (lode/plan/live-performance-framework.md §4). It joins each block's {@code Noticed → Fetched →
+ * Adopted} timeline as the events arrive and keeps rolling propagation-latency windows, which the
+ * {@code /metrics} endpoint and the periodic log summary read via {@link #snapshot()}.
  *
- * <p>The event-handling math ({@link #onNoticed}/{@link #onFetched}/{@link #onAdopted}) is separated
- * from the JFR plumbing ({@link #accept}/{@link #start}) so it is unit-testable with exact
- * timestamps. All state is guarded by {@code this}: {@code accept} runs on the JFR stream thread,
- * {@code snapshot} on the HTTP/summary thread.
+ * <p>The event-handling math ({@link #onNoticed}/{@link #onFetched}/{@link #onAdopted}) is
+ * separated from the JFR plumbing ({@link #accept}/{@link #start}) so it is unit-testable with
+ * exact timestamps. All state is guarded by {@code this}: {@code accept} runs on the JFR stream
+ * thread, {@code snapshot} on the HTTP/summary thread.
  */
 public final class LiveMetrics implements AutoCloseable {
 
@@ -90,7 +91,8 @@ public final class LiveMetrics implements AutoCloseable {
 
   private void push(ArrayDeque<Long> ring, long v) {
     if (v < 0) {
-      return; // ignore a negative interval (clock step-back / out-of-order delivery) — not a latency
+      return; // ignore a negative interval (clock step-back / out-of-order delivery) — not a
+              // latency
     }
     ring.addLast(v);
     while (ring.size() > window) {

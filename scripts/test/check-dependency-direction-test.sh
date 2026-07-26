@@ -59,8 +59,10 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # its two temporary exceptions from the post-PKG-09 graph. PKG-15 then adds the neutral
 # sentry-domain leaf and replaces two application edges with three domain edges. PKG-14 finally
 # moves ledger-conway's network-protocols dependency from production to integration test.
-assert_contains "current project count" "$actual_output" \
-  "32 projects; 88 direct main edges; 17 declared test/integration edges"
+# LEAN-05 then adds the pure-JDK observability leaf and the Bitgongjakso performance tool; each
+# consumes the neutral leaf, while benchmark retains only the zw3rk core/JMH/mempool work.
+  assert_contains "current project count" "$actual_output" \
+    "33 projects; 90 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -93,6 +95,20 @@ assert_contains "PKG-14 retains the ledger integration-test network edge" "$actu
   $'TEST\tledger-conway\tintegrationTestImplementation\tnetwork-protocols'
 assert_not_contains "PKG-14 exception is discharged" "$actual_output" \
   $'EXCEPTION\tledger-conway\tnetwork-protocols\t'
+assert_contains "neutral observability API is an zw3rk leaf" "$actual_output" \
+  $'PROJECT\tnode-observability-api\tlayer=0\towner=zw3rk\trole=observability-api-library\tdisposition=retain'
+assert_contains "performance tool is Bitgongjakso-owned" "$actual_output" \
+  $'PROJECT\tnode-ops-perf\tlayer=1\towner=bitgongjakso\trole=performance-tool\tdisposition=move'
+assert_contains "node consumes the neutral observability API" "$actual_output" \
+  $'MAIN\tnode-app\timplementation\tnode-observability-api'
+assert_contains "performance tool consumes the neutral observability API" "$actual_output" \
+  $'MAIN\tnode-ops-perf\timplementation\tnode-observability-api'
+assert_not_contains "performance tool has no production node-app edge" "$actual_output" \
+  $'MAIN\tnode-ops-perf\timplementation\tnode-app'
+assert_not_contains "performance tool has no test node-app edge" "$actual_output" \
+  $'TEST\tnode-ops-perf\ttestImplementation\tnode-app'
+assert_contains "zw3rk benchmark retains its core node harness edge" "$actual_output" \
+  $'MAIN\tbenchmark\timplementation\tnode-app'
 
 positive=$(fresh_fixture positive)
 positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"

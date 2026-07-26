@@ -333,6 +333,16 @@ while IFS=$'\t' read -r depender configuration dependency; do
       "$dependency" "$configuration" >>"$ERRORS"
   fi
 
+  if [[ "$depender" == "node-observability-api" ]]; then
+    printf 'node-observability-api must not declare project dependencies: %s (%s)\n' \
+      "$dependency" "$configuration" >>"$ERRORS"
+  fi
+
+  if [[ "$depender" == "node-ops-perf" && "$dependency" == "node-app" ]]; then
+    printf 'forbidden LEAN-05 project dependency: node-ops-perf -> node-app (%s)\n' \
+      "$configuration" >>"$ERRORS"
+  fi
+
   if [[ "$depender" == "sentry-validator" \
     && "$dependency" =~ ^sentry-(enricher|forktracker)$ ]]; then
     printf 'forbidden PKG-15 application dependency: %s -> %s\n' \
@@ -363,6 +373,14 @@ while IFS=$'\t' read -r depender configuration dependency; do
   if [[ "$depender" == "sentry-domain" ]]; then
     printf 'sentry-domain must not declare project dependencies: %s (%s)\n' \
       "$dependency" "$configuration" >>"$ERRORS"
+  fi
+  if [[ "$depender" == "node-observability-api" ]]; then
+    printf 'node-observability-api must not declare project dependencies: %s (%s)\n' \
+      "$dependency" "$configuration" >>"$ERRORS"
+  fi
+  if [[ "$depender" == "node-ops-perf" && "$dependency" == "node-app" ]]; then
+    printf 'forbidden LEAN-05 project dependency: node-ops-perf -> node-app (%s)\n' \
+      "$configuration" >>"$ERRORS"
   fi
 done <"$TEST_EDGES"
 
@@ -403,6 +421,33 @@ EOF
     printf 'non-JDK import in sentry-domain: %s\n' "$non_jdk_import" >>"$ERRORS"
   done < <(
     grep -R -nH -E '^import ' sentry-domain/src/main/java 2>/dev/null \
+      | grep -v -E ':import (static )?java[.]' || true
+  )
+fi
+
+if [[ -n "${SETTINGS_PROJECT[node-observability-api]+x}" ]]; then
+  expected_observability_sources="$TMP/expected-observability-sources"
+  actual_observability_sources="$TMP/actual-observability-sources"
+  cat >"$expected_observability_sources" <<'EOF'
+node-observability-api/src/main/java/com/zw3rk/bean/observability/Cdf.java
+node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java
+EOF
+  if [[ -d node-observability-api/src/main/java ]]; then
+    find node-observability-api/src/main/java -type f -name '*.java' \
+      | sort >"$actual_observability_sources"
+  else
+    : >"$actual_observability_sources"
+  fi
+  if ! cmp -s "$expected_observability_sources" "$actual_observability_sources"; then
+    printf 'node-observability-api must contain exactly the two LEAN-05 production Java sources\n' \
+      >>"$ERRORS"
+  fi
+
+  while IFS= read -r non_jdk_import; do
+    [[ -n "$non_jdk_import" ]] || continue
+    printf 'non-JDK import in node-observability-api: %s\n' "$non_jdk_import" >>"$ERRORS"
+  done < <(
+    grep -R -nH -E '^import ' node-observability-api/src/main/java 2>/dev/null \
       | grep -v -E ':import (static )?java[.]' || true
   )
 fi

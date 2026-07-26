@@ -643,7 +643,7 @@ bench-compare: ## 📊 Gate a candidate replay vs a baseline, noise-aware (BASE=
 #=== Live performance framework (JFR) — lode/plan/live-performance-framework.md ===
 perf-analyse: ## 🔬 Analyse a .jfr → CDFs (REC=<file> [MODE=blockprop|machperf|forge|all] [OUT=<json>])
 	@test -n "$(strip $(REC))" || { printf "$(C_B)perf-analyse needs REC=<recording.jfr>$(C_RST)\n"; exit 2; }
-	$(GRADLE) :benchmark:perfAnalyse -Dbean.perf.rec="$(strip $(REC))" -Dbean.perf.mode="$(strip $(MODE))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
+	$(GRADLE) :node-ops-perf:perfAnalyse -Dbean.perf.rec="$(strip $(REC))" -Dbean.perf.mode="$(strip $(MODE))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
 
 perf-serve: ## 📈 Run the full node with the live metrics surface on /metrics (PORT=9191); scrape it or watch the 10s summary
 	$(NIX) ./scripts/fetch-network-config.sh $(NETWORK)
@@ -653,7 +653,7 @@ perf-serve: ## 📈 Run the full node with the live metrics surface on /metrics 
 
 perf-cluster: ## 🌐 Cross-host diffusion CDF from per-node .jfr recordings (RECS=<dir> [OUT=<json>])
 	@test -n "$(strip $(RECS))" || { printf "$(C_B)perf-cluster needs RECS=<dir of per-node .jfr>$(C_RST)\n"; exit 2; }
-	$(GRADLE) :benchmark:perfCluster -Dbean.perf.recs="$(strip $(RECS))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
+	$(GRADLE) :node-ops-perf:perfCluster -Dbean.perf.recs="$(strip $(RECS))"$(if $(strip $(OUT)), -Dbean.perf.out="$(strip $(OUT))",) --console=plain
 
 perf-diff: ## 🔀 Cross-check bean blockprop vs a cardano-node+locli reference (BEAN_JSON= REF_JSON=); devnet leg owner-gated
 	@test -n "$(strip $(BEAN_JSON))" -a -n "$(strip $(REF_JSON))" || { printf "$(C_B)perf-diff needs BEAN_JSON= and REF_JSON= (see scripts/perf-diff.sh for the gated devnet procedure)$(C_RST)\n"; exit 2; }
