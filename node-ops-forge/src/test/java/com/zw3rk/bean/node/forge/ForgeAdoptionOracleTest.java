@@ -199,8 +199,7 @@ final class ForgeAdoptionOracleTest {
     CannedTransport t =
         new CannedTransport(new Response(200, "{\"hash\":\"" + FORGED_HASH + "\"}"));
     ForgeAdoptionOracle.forNetwork("leios", t).verdict(51234, FORGED_HASH);
-    assertTrue(
-        t.lastRequest.url().contains("/api/musashi/blocks/51234"), t.lastRequest.url());
+    assertTrue(t.lastRequest.url().contains("/api/musashi/blocks/51234"), t.lastRequest.url());
   }
 
   @Test

@@ -70,8 +70,8 @@ final class JsonLite {
 
   /**
    * True if {@code body} has a {@code "key": "<any string>"} member — a presence probe, no value
-   * match. Lets an oracle tell "a canonical block with a DIFFERENT hash" (authoritative) apart
-   * from a hash-less error body like {@code {"error":"unknown_network"}} (inconclusive, WP13).
+   * match. Lets an oracle tell "a canonical block with a DIFFERENT hash" (authoritative) apart from
+   * a hash-less error body like {@code {"error":"unknown_network"}} (inconclusive, WP13).
    */
   static boolean hasStringKey(String body, String key) {
     if (body == null) {
