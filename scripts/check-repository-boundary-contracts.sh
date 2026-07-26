@@ -131,6 +131,66 @@ my @required_id = qw(
   WIRE-N2N-TXSUBMISSION2-V1
 );
 my %required_id = map { $_ => 1 } @required_id;
+my $expected_semantics_tsv = <<'SEMANTICS';
+API-JAVA-BITGONG-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	bitgongjakso	repo:bean-wallet	source:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted	D-02B	SOURCE-BLOCKED
+API-JAVA-KALXAS-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	kalxas	repo:bean-index	source:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted	D-02B	SOURCE-BLOCKED
+ARTIFACT-BOM-V0	source-artifact	zw3rk	repo:bean-platform	bitgongjakso	artifact:com.zw3rk.bean:bean-platform:cut	source:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted	D-02B	SOURCE-BLOCKED
+ARTIFACT-NATIVE-RUNTIME-V0	source-artifact	zw3rk	repo:crypto-ffi-sodium	bitgongjakso	artifact:native-runtime-closure	source:landed	ADR-0041	SOURCE-READY
+ARTIFACT-NIX-LOCK-V1	source-artifact	split-coordinator	repo:flake.lock	zw3rk	artifact:nix-development-inputs	source:landed	ADR-0041	SOURCE-READY
+ARTIFACT-NODE-DISTRIBUTION-V1	source-artifact	zw3rk	repo:scripts/stage-local-node-distribution.sh	bitgongjakso	artifact:cardano-bean-node-distribution	source:landed	ADR-0041	SOURCE-READY
+ARTIFACT-SENTRY-TAR-V1	source-artifact	kalxas	repo:.github/workflows/bean-sentry-release.yml	external	artifact:bean-sentry-release-tar	source:landed	D-05	SOURCE-READY
+ARTIFACT-TEST-FIXTURES-V0	source-artifact	zw3rk	repo:testkit	kalxas	artifact:accepted-test-fixtures	source:CUT-06:owner=zw3rk:predicate=accepted-test-fixture-family	D-02B	SOURCE-BLOCKED
+CLICKHOUSE-API-READER-V1	source-storage	kalxas	repo:cloud/sentry-api-cf/src/clickhouse.ts	external	http:kalxas-public-data-api	source:landed	D-01A	SOURCE-READY
+CLICKHOUSE-INDEX-ANCHOR-V1	source-storage	kalxas	repo:bean-index/src/main/java/com/zw3rk/bean/index/anchor/ClickHouseAnchorSink.java	kalxas	repo:config/sentry-clickhouse/schema.sql	source:landed	D-01A	SOURCE-READY
+CLICKHOUSE-INGEST-WRITER-V1	source-storage	kalxas	repo:sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/ClickHouseSink.java	kalxas	repo:config/sentry-clickhouse/schema.sql	source:landed	D-01A	SOURCE-READY
+CLICKHOUSE-SCHEMA-V1	source-storage	kalxas	repo:config/sentry-clickhouse/schema.sql	kalxas	repo:cloud/sentry-api-cf/src/clickhouse.ts	source:landed	D-01A	SOURCE-READY
+CONFIG-NODE-CLI-V1	source-config	zw3rk	repo:node-app	bitgongjakso	config:node-cli-env-and-flags	source:landed	D-01A	SOURCE-READY
+CONFIG-RELAY-FLEET-V1	source-config	bitgongjakso	repo:cloud/relay-fly/fly.toml	bitgongjakso	repo:relay-app	source:landed	D-01A	SOURCE-READY
+CONFIG-SENTRY-EXAMPLES-V1	source-config	kalxas	repo:config/sentry.properties.example	kalxas	repo:sentry-agent	source:landed	D-01A	SOURCE-READY
+DEPLOY-COORDINATOR-CF-V1	deploy-surface	kalxas	repo:cloud/coordinator-cf/wrangler.toml	external	infra:cloudflare-coordinator-worker	deploy:PKG-12B:owner=kalxas:predicate=coordinator-canary-green	DEP-02	DEPLOY-BLOCKED
+DEPLOY-EXTERNAL-INFRA-PINS-V1	deploy-infra	kalxas	repo:cloud/cf-terraform/providers.tf	external	infra:cloudflare-dns-rulesets	deploy:DEP-05:owner=kalxas:predicate=infra-plan-owner-approved	DEP-05	DEPLOY-BLOCKED
+DEPLOY-zw3rk-ARTIFACTS-V0	deploy-surface	zw3rk	repo:config/architecture/zw3rk-artifact-family.tsv	bitgongjakso	artifact:durable-zw3rk-repository	deploy:CUT-06:owner=zw3rk:predicate=durable-artifact-location-approved	D-02B	DEPLOY-BLOCKED
+DEPLOY-RELAY-FLY-V1	deploy-surface	bitgongjakso	repo:cloud/relay-fly/fly.toml	external	image:bean-relays	deploy:BDEP-02:owner=bitgongjakso:predicate=relay-canary-green	DEP-BDEP-02	DEPLOY-BLOCKED
+DEPLOY-SENTRY-API-CF-V1	deploy-surface	kalxas	repo:cloud/sentry-api-cf/wrangler.toml	external	public:kalxas-api-worker	deploy:PKG-12C:owner=kalxas:predicate=api-canary-green	DEP-03	DEPLOY-BLOCKED
+DEPLOY-SENTRY-FLY-V1	deploy-surface	kalxas	repo:cloud/sentry-fly/fly.toml	external	image:bean-sentry	deploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green	DEP-01	DEPLOY-BLOCKED
+zw3rk-HEALTH-V1	source-http	zw3rk	repo:node-app/src/main/java/com/zw3rk/bean/node/perf/MetricsServer.java	bitgongjakso	http:node-health	source:landed	D-01A	SOURCE-READY
+zw3rk-LOG-V1	source-observability	zw3rk	repo:node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java	bitgongjakso	public:node-log-events	source:landed	D-01A	SOURCE-READY
+zw3rk-METRICS-V1	source-observability	zw3rk	repo:node-app/src/main/java/com/zw3rk/bean/node/perf/LiveMetrics.java	bitgongjakso	http:node-metrics	source:landed	D-01A	SOURCE-READY
+LEDGER-CHECKPOINT-V1	source-storage	zw3rk	repo:ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerStateCheckpointCodec.java	kalxas	artifact:ledger-checkpoint-v1	source:landed	D-02A	SOURCE-READY
+LEDGER-CONWAY-CBOR-V1	source-wire	zw3rk	repo:ledger-conway	bitgongjakso	wire:conway-block-tx-value-cbor	source:landed	D-02A	SOURCE-READY
+PUBLIC-MCP-V1	source-http	kalxas	repo:cloud/sentry-api-cf/src/mcp.ts	external	http:mcp-endpoint	source:landed	D-01A	SOURCE-READY
+PUBLIC-REST-V1	source-http	kalxas	repo:cloud/sentry-api-cf/src/rest.ts	external	http:public-rest-api	source:landed	D-01A	SOURCE-READY
+PUBLIC-SSE-V1	source-http	kalxas	repo:cloud/sentry-api-cf/src/chain-hub-do.ts	external	http:public-sse-stream	source:landed	D-01A	SOURCE-READY
+RELAY-FOLLOW-V1	source-api	zw3rk	repo:node-diffusion	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+RELAY-N2N-SERVER-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+SENTRY-BLOOM-V1	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BloomFilter.java	kalxas	repo:cloud/coordinator-cf/src/bloom.ts	source:landed	D-06	SOURCE-READY
+SENTRY-BODY-IDENTITY-V1	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/RawObject.java	kalxas	repo:cloud/coordinator-cf/src/verify.ts	source:landed	D-06	SOURCE-READY
+SENTRY-BODYKEYS-V1	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java	kalxas	repo:cloud/coordinator-cf/src/worker.ts	source:landed	D-06	SOURCE-READY
+SENTRY-CLAIM-V1	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/ClaimCodec.java	kalxas	repo:cloud/coordinator-cf/src/claim.ts	source:landed	D-06	SOURCE-READY
+SENTRY-EVENT-V2	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/SentryEvent.java	kalxas	repo:sentry-ingest	source:landed	D-06	SOURCE-READY
+SENTRY-INGEST-BATCH-V1	source-wire	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/IngestBatch.java	kalxas	repo:sentry-ingest	source:landed	D-06	SOURCE-READY
+SENTRY-R2-KEY-V1	source-storage	kalxas	repo:sentry-event/src/main/java/com/zw3rk/bean/sentry/event/BodyKeys.java	external	infra:r2-raw-object-namespace	source:landed	D-06	SOURCE-READY
+SENTRY-SPOOL-V1	source-storage	kalxas	repo:sentry-spool	kalxas	repo:sentry-ingest	source:landed	D-06	SOURCE-READY
+WALLET-REST-CHAIN-V1	source-http	kalxas	repo:cloud/sentry-api-cf/src/chain-model.ts	bitgongjakso	repo:node-ops-forge	source:landed	D-07	SOURCE-READY
+WALLET-REST-HANDLE-V1	source-http	kalxas	repo:bean-index	bitgongjakso	repo:bean-wallet	source:landed	D-07	SOURCE-READY
+WALLET-REST-MATCHES-V1	source-http	kalxas	repo:bean-index	bitgongjakso	repo:bean-wallet	source:landed	D-07	SOURCE-READY
+WIRE-MUX-SDU-V1	source-wire	zw3rk	repo:network-mux	bitgongjakso	repo:relay-runtime	source:landed	D-02A	SOURCE-READY
+WIRE-N2C-SESSION-V1	source-wire	zw3rk	repo:network-protocols/src/main/java/com/zw3rk/bean/network/protocols/n2c/NodeToClientSession.java	bitgongjakso	repo:bean-wallet	source:landed	D-03	SOURCE-READY
+WIRE-N2N-BLOCKFETCH-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+WIRE-N2N-CHAINSYNC-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+WIRE-N2N-HANDSHAKE-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+WIRE-N2N-KEEPALIVE-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+WIRE-N2N-TXSUBMISSION2-V1	source-wire	zw3rk	repo:network-protocols	bitgongjakso	repo:relay-runtime	source:landed	D-03	SOURCE-READY
+SEMANTICS
+my %expected_semantics;
+for my $semantic_line (split(/\n/, $expected_semantics_tsv)) {
+  my ($id, @semantic_field) = split(/\t/, $semantic_line, -1);
+  die "duplicate embedded semantics for $id\n" if exists $expected_semantics{$id};
+  die "malformed embedded semantics for $id\n" unless @semantic_field == 8;
+  $expected_semantics{$id} = join("\t", @semantic_field);
+}
+die "embedded semantic scope does not match stable ID scope\n"
+  unless keys(%expected_semantics) == keys(%required_id);
 
 sub fail {
   print STDERR "repository contracts: $_[0]\n";
@@ -164,20 +224,117 @@ my %tracked = map { $_ => 1 } @tracked;
 
 sub tracked_reference_exists {
   my ($path) = @_;
-  return 1 if $tracked{$path};
+  my $absolute = "$root/$path";
+  if ($tracked{$path}) {
+    return -f $absolute && !-l $absolute;
+  }
+  return 0 unless -d $absolute && !-l $absolute;
   for my $tracked_path (@tracked) {
-    return 1 if index($tracked_path, "$path/") == 0;
+    return 1 if index($tracked_path, "$path/") == 0
+      && -f "$root/$tracked_path" && !-l "$root/$tracked_path";
   }
   return 0;
 }
 
+sub validate_repo_path {
+  my ($path, $line_number, $context) = @_;
+  fail("$catalog_path:$line_number malformed repository path '$path' in $context")
+    unless $path =~
+      /\A[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\z/;
+  for my $component (split(/\//, $path)) {
+    fail("$catalog_path:$line_number non-normalized repository path '$path' in $context")
+      if $component eq "." || $component eq "..";
+  }
+  fail("$catalog_path:$line_number repository path is not tracked: $path")
+    unless $tracked{$path}
+      || grep { index($_, "$path/") == 0 } @tracked;
+  fail("$catalog_path:$line_number repository path is absent from the current worktree: $path")
+    unless tracked_reference_exists($path);
+}
+
 sub validate_repo_references {
   my ($value, $line_number) = @_;
-  while ($value =~ /(?:^|[ ;])repo:([A-Za-z0-9_.\/-]+)/g) {
-    my $path = $1;
-    fail("$catalog_path:$line_number tracked repository reference is absent: $path")
-      unless tracked_reference_exists($path);
+  my $cursor = 0;
+  while ((my $offset = index($value, "repo:", $cursor)) >= 0) {
+    fail("$catalog_path:$line_number malformed repository token boundary in '$value'")
+      if $offset > 0 && substr($value, $offset - 1, 1) !~ /\s/;
+    my $tail = substr($value, $offset);
+    $tail =~ /\A(\S+)/ or fail(
+      "$catalog_path:$line_number malformed repository token in '$value'");
+    my $token = $1;
+    fail("$catalog_path:$line_number malformed repository token '$token'")
+      unless $token =~
+        /\Arepo:([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)\z/;
+    validate_repo_path($1, $line_number, "repository token");
+    $cursor = $offset + length($token);
   }
+}
+
+sub validate_endpoint_token {
+  my ($value, $line_number, $context) = @_;
+  if ($value =~ /\Arepo:(.*)\z/s) {
+    my $path = $1;
+    fail("$catalog_path:$line_number malformed repository token '$value'")
+      unless $path =~ /\A[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\z/;
+    validate_repo_path($path, $line_number, $context);
+    return;
+  }
+  fail("$catalog_path:$line_number malformed typed $context token '$value'")
+    unless $value =~
+      /\A(?:symbol|wire|http|artifact|config|infra|image|public):[a-z0-9][a-z0-9._+\/-]*(?::[a-z0-9][a-z0-9._+-]*)*\z/;
+}
+
+sub validate_command_path {
+  my ($path, $line_number) = @_;
+  validate_repo_path($path, $line_number, "command");
+  fail("$catalog_path:$line_number command repository path is not a regular current worktree file: $path")
+    unless $tracked{$path} && -f "$root/$path" && !-l "$root/$path";
+}
+
+sub validate_command {
+  my ($command, $line_number, $context) = @_;
+  fail("$catalog_path:$line_number unsafe or malformed $context command '$command'")
+    if $command =~ /[;&|`\x24<>\x5c]/ || $command =~ /\s{2,}/
+      || $command =~ /\A\s|\s\z/;
+  my @token = split(/ /, $command, -1);
+  if ($token[0] eq "bash") {
+    fail("$catalog_path:$line_number malformed bash $context command '$command'")
+      unless @token == 2
+        && $token[1] =~ /\A[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*[.]sh\z/;
+    my $path = $token[1];
+    fail("$catalog_path:$line_number command repository path is absent from the current worktree: $path")
+      unless $tracked{$path} && -f "$root/$path" && !-l "$root/$path";
+    validate_command_path($path, $line_number);
+    return;
+  }
+  if ($token[0] eq "make") {
+    fail("$catalog_path:$line_number malformed make $context command '$command'")
+      unless @token == 2 && $token[1] =~ /\A[a-z0-9][a-z0-9-]*\z/;
+    my $makefile = read_file("Makefile");
+    fail("$catalog_path:$line_number make target is absent from current Makefile: $token[1]")
+      unless $makefile =~ /^\Q$token[1]\E(?:\s[^:]*)?:/m;
+    return;
+  }
+  if ($command eq "nix flake check --no-build"
+      || $command eq "nix flake metadata --offline") {
+    validate_command_path("flake.nix", $line_number);
+    return;
+  }
+  if ($command =~
+      /\Anix develop -c gradle --max-workers=1 :([a-z0-9][a-z0-9-]*):test(?: --tests [A-Za-z0-9_.]+\z|\z)/) {
+    my $project = $1;
+    validate_repo_path($project, $line_number, "Gradle project");
+    fail("$catalog_path:$line_number Gradle project lacks a regular build file: $project")
+      unless -f "$root/$project/build.gradle.kts"
+        || -f "$root/$project/build.gradle";
+    return;
+  }
+  if ($command =~
+      /\Aterraform -chdir=([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*) validate\z/) {
+    validate_repo_path($1, $line_number, "Terraform working directory");
+    return;
+  }
+  fail("$catalog_path:$line_number unsupported or malformed $context command '$command'");
 }
 
 my $bytes = read_file($catalog_path);
@@ -226,10 +383,8 @@ for my $line (@line) {
     unless $valid_owner{$consumer_owner};
   fail("$catalog_path:$line_number invalid status '$status'")
     unless $valid_status{$status};
-  fail("$catalog_path:$line_number provider path lacks a typed prefix")
-    unless $provider_path =~ /\A(?:repo|symbol|wire|http|artifact|config|infra|image|public):/;
-  fail("$catalog_path:$line_number consumer path lacks a typed prefix")
-    unless $consumer_path =~ /\A(?:repo|symbol|wire|http|artifact|config|infra|image|public):/;
+  validate_endpoint_token($provider_path, $line_number, "provider");
+  validate_endpoint_token($consumer_path, $line_number, "consumer");
   fail("$catalog_path:$line_number compatibility window is missing")
     if $window eq "-";
   fail("$catalog_path:$line_number baseline fixture/artifact is missing")
@@ -241,6 +396,22 @@ for my $line (@line) {
     if $migration eq "-";
   fail("$catalog_path:$line_number decision ID is malformed")
     unless $decision =~ /\A(?:D-[0-9]{2}[A-Z]?|ADR-00(?:40|41)|DEP-[A-Z0-9-]+)\z/;
+  for my $metadata (
+    ["current identity", $identity],
+    ["compatibility window", $window],
+    ["baseline fixture/artifact", $baseline],
+    ["migration/rollback", $migration],
+  ) {
+    fail("$catalog_path:$line_number malformed $metadata->[0] token '$metadata->[1]'")
+      unless $metadata->[1] =~ /\A[A-Za-z0-9._+\/:-]+\z/;
+  }
+  if ($generator eq "manual-versioned") {
+    # An explicit manual generator is a closed token, not an arbitrary command.
+  } elsif ($generator =~ /\Arepo:/) {
+    validate_endpoint_token($generator, $line_number, "generator");
+  } else {
+    fail("$catalog_path:$line_number malformed generator token '$generator'");
+  }
 
   if ($category =~ /\Adeploy-/) {
     fail("$catalog_path:$line_number deploy category requires DEPLOY status")
@@ -267,11 +438,25 @@ for my $line (@line) {
       unless $gate eq "deploy:landed";
   }
 
-  for my $value (
-    $provider_path, $consumer_path, $baseline, $generator, $positive, $negative
-  ) {
+  my $actual_semantics = join(
+    "\t",
+    $category,
+    $provider_owner,
+    $provider_path,
+    $consumer_owner,
+    $consumer_path,
+    $gate,
+    $decision,
+    $status,
+  );
+  fail("$catalog_path:$line_number closed semantic mapping differs for $id")
+    unless $actual_semantics eq $expected_semantics{$id};
+
+  for my $value (@field) {
     validate_repo_references($value, $line_number);
   }
+  validate_command($positive, $line_number, "positive-test");
+  validate_command($negative, $line_number, "negative-test");
 
   $row{$id} = {
     status => $status,

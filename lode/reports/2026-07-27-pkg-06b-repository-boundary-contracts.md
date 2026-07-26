@@ -33,8 +33,12 @@ the PKG-06B inventory named in the
 
 Every row names provider and consumer accountability, current identity, compatibility window,
 baseline, generator, positive and negative commands, migration/rollback, gate, decision, and
-status. Tracked `repo:` references fail closed when absent. The checked stable-ID set prevents an
-interface from being silently added or removed.
+status. Repository tokens are normalized and must resolve to tracked files or trees that are
+actually present in the current worktree; command paths must be regular files, and the accepted
+command forms are parsed instead of treated as prose. The checked stable-ID set prevents an
+interface from being silently added or removed. A closed semantic mapping also pins every ID to
+its exact category, provider owner/path, consumer owner/path, gate, decision, and status, so
+count-preserving relabels or regex-valid fake producer predicates fail.
 
 ## Readiness
 
@@ -62,6 +66,10 @@ completion predicate. They do not block source characterization and grant no dep
 
 The source-ready gate is expected to stop on four unresolved hard-source rows. No live service,
 remote, artifact publication, materialization, or deployment is part of this package.
+
+The fixture gate includes negative cases for nonexistent positive/negative scripts, malformed
+`repo:` tokens, index-only paths deleted from the current worktree, unauthorized deployment
+producers, and category/status swaps that preserve aggregate counts.
 
 ## Next safe move
 

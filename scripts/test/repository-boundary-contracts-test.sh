@@ -102,7 +102,7 @@ perl -pi -e \
   'if (/^SENTRY-EVENT-V2\t/) { s#repo:sentry-event/src/test/resources/contracts/repository-boundary/jvm-sentry-event-v2[.]cbor#repo:missing/sentry-event.cbor# }' \
   "$catalog"
 expect_failure "missing ready fixture" \
-  "tracked repository reference is absent: missing/sentry-event.cbor" \
+  "repository path is not tracked: missing/sentry-event.cbor" \
   "$CHECKER" "$fixture"
 restore_catalog
 
@@ -110,7 +110,7 @@ perl -pi -e \
   'if (/^WIRE-MUX-SDU-V1\t/) { chomp; @f = split(/\t/, $_, -1); $f[10] = "bash repo:scripts/not-a-test.sh"; $_ = join("\t", @f) . "\n" }' \
   "$catalog"
 expect_failure "missing test command path" \
-  "tracked repository reference is absent: scripts/not-a-test.sh" \
+  "repository path is not tracked: scripts/not-a-test.sh" \
   "$CHECKER" "$fixture"
 restore_catalog
 
