@@ -65,7 +65,7 @@ tasks.test {
         "LD_LIBRARY_PATH",
     )
         .mapNotNull(System::getenv)
-        .flatMap { it.split(java.io.File.pathSeparator).asSequence() }
+        .flatMap { it.split(System.getProperty("path.separator")).asSequence() }
         .filter(String::isNotBlank)
         .map { file("$it/$sodiumLeaf") }
         .firstOrNull { it.isFile }
