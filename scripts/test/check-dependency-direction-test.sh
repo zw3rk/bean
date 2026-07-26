@@ -309,6 +309,16 @@ triple_diagnostic_output=$("$CHECKER" "$triple_diagnostic_string" 2>&1) \
 assert_not_contains "triple string does not emit a dependency edge" \
   "$triple_diagnostic_output" $'TEST\tapp\ttestImplementation\ttestkit'
 
+triple_literal_project=$(fresh_fixture triple-literal-project)
+add_private_testkit_project "$triple_literal_project"
+cat >>"$triple_literal_project/app/build.gradle.kts" <<'EOF'
+
+dependencies { "custom-test"(project(""":testkit""")) }
+EOF
+expect_failure "literal triple-string private testkit path" \
+  "$triple_literal_project" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
+
 triple_interpolated_project=$(fresh_fixture triple-interpolated-project)
 add_private_testkit_project "$triple_interpolated_project"
 cat >>"$triple_interpolated_project/app/build.gradle.kts" <<'EOF'
@@ -318,6 +328,21 @@ dependencies { testImplementation(project(""":${privateFixtureName}""")) }
 EOF
 expect_failure "interpolated triple-string project path fails closed" \
   "$triple_interpolated_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+unbalanced_string=$(fresh_fixture unbalanced-string)
+printf '\nval malformed = "unterminated\n' \
+  >>"$unbalanced_string/app/build.gradle.kts"
+expect_failure "unbalanced Kotlin string fails closed" "$unbalanced_string" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+unbalanced_nested_comment=$(fresh_fixture unbalanced-nested-comment)
+cat >>"$unbalanced_nested_comment/app/build.gradle.kts" <<'EOF'
+
+/* outer /* inner */ still open
+EOF
+expect_failure "unbalanced nested Kotlin comment fails closed" \
+  "$unbalanced_nested_comment" \
   "unsupported project dependency declaration in app/build.gradle.kts"
 
 private_testkit_custom=$(fresh_fixture private-testkit-custom)

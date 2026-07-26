@@ -234,12 +234,13 @@ if [[ -s "$ERRORS" ]]; then
   exit 1
 fi
 
-# Extract configuration/project pairs from balanced Kotlin dependencies blocks and top-level
-# dependencies.add(...) calls. Quoted custom configurations and typed/untyped one-level Project
-# aliases for literal project(...) calls are accepted. Every direct or expanded-alias dependency
-# project occurrence must emit exactly one edge; dynamic syntax and an occurrence/edge mismatch fail
-# rather than becoming a silent graph hole. Gradle resolution remains separate closure evidence for
-# dependencies injected by plugins or other dynamic build logic.
+# Tokenize Kotlin lexical states before extracting configuration/project pairs from balanced
+# dependencies blocks and top-level dependencies.add(...) calls. Quoted custom configurations and
+# typed/untyped one-level Project aliases for literal project(...) calls are accepted. Every direct
+# or expanded-alias dependency project occurrence must emit exactly one edge; dynamic syntax,
+# malformed lexical structure, and occurrence/edge mismatches fail rather than becoming silent graph
+# holes. Gradle resolution remains separate closure evidence for dependencies injected by plugins or
+# other dynamic build logic.
 while IFS= read -r project; do
   build_file="$project/build.gradle.kts"
   [[ -f "$build_file" ]] || {
@@ -286,200 +287,411 @@ while IFS= read -r project; do
     esac
   done < <(
     perl -0777 -ne '
-      my $text = $_;
-      $text =~ s{/\*.*?\*/}{}sg;
-      $text =~ s{//[^\n]*}{}g;
+      my $source = $_;
+      my @token;
+      my $length = length($source);
+      my $cursor = 0;
+      my $lexical_error = 0;
+      my $emit = sub {
+        my ($kind, $value, $start, $end, $dynamic) = @_;
+        push @token, {
+          kind => $kind,
+          value => $value,
+          start => $start,
+          end => $end,
+          dynamic => $dynamic || 0,
+        };
+      };
 
-      my %project_alias_candidate;
-      my %project_alias;
-      while (
-        $text =~
-          /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
-           (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
-           project\s*\(/sgx
-      ) {
-        $project_alias_candidate{$1} = 1;
-      }
-      while (
-        $text =~
-          /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
-           (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
-           project\s*\(\s*(?:path\s*=\s*)?
-           ":?([a-z0-9][a-z0-9-]*)"\s*\)/sgx
-      ) {
-        $project_alias{$1} = $2;
-      }
-
-      my @dependency_body;
-      my @dependency_body_range;
-      my $block_error = 0;
-      pos($text) = 0;
-      while ($text =~ /\bdependencies\s*\{/sg) {
-        my $start = pos($text);
-        my $depth = 1;
-        my $quote = 0;
-        my $escaped = 0;
-        my $index = $start;
-        for (; $index < length($text); ++$index) {
-          my $character = substr($text, $index, 1);
-          if ($quote) {
-            if ($escaped) {
-              $escaped = 0;
-            } elsif ($character eq "\\") {
-              $escaped = 1;
-            } elsif (($quote == 1 && $character eq "\"")
-              || ($quote == 2 && $character eq chr(39))) {
-              $quote = 0;
+      while ($cursor < $length) {
+        my $character = substr($source, $cursor, 1);
+        if ($character =~ /\s/) {
+          ++$cursor;
+          next;
+        }
+        if (substr($source, $cursor, 2) eq "//") {
+          $cursor += 2;
+          ++$cursor while $cursor < $length
+            && substr($source, $cursor, 1) ne "\n";
+          next;
+        }
+        if (substr($source, $cursor, 2) eq "/*") {
+          my $depth = 1;
+          $cursor += 2;
+          while ($cursor < $length && $depth > 0) {
+            if (substr($source, $cursor, 2) eq "/*") {
+              ++$depth;
+              $cursor += 2;
+            } elsif (substr($source, $cursor, 2) eq "*/") {
+              --$depth;
+              $cursor += 2;
+            } else {
+              ++$cursor;
             }
+          }
+          $lexical_error = 1 if $depth != 0;
+          last if $lexical_error;
+          next;
+        }
+        if (substr($source, $cursor, 3) eq "\"\"\"") {
+          my $start = $cursor;
+          my $value = "";
+          my $dynamic = 0;
+          my $closed = 0;
+          $cursor += 3;
+          while ($cursor < $length) {
+            if (substr($source, $cursor, 3) eq "\"\"\"") {
+              $cursor += 3;
+              $closed = 1;
+              last;
+            }
+            my $part = substr($source, $cursor, 1);
+            $dynamic = 1 if $part eq "\$";
+            $value .= $part;
+            ++$cursor;
+          }
+          if (!$closed) {
+            $lexical_error = 1;
+            last;
+          }
+          $emit->("STRING", $value, $start, $cursor, $dynamic);
+          next;
+        }
+        if ($character eq "\"") {
+          my $start = $cursor;
+          my $value = "";
+          my $dynamic = 0;
+          my $closed = 0;
+          ++$cursor;
+          while ($cursor < $length) {
+            my $part = substr($source, $cursor, 1);
+            if ($part eq "\\") {
+              if ($cursor + 1 >= $length) {
+                $lexical_error = 1;
+                last;
+              }
+              $value .= substr($source, $cursor + 1, 1);
+              $cursor += 2;
+              next;
+            }
+            if ($part eq "\"") {
+              ++$cursor;
+              $closed = 1;
+              last;
+            }
+            $dynamic = 1 if $part eq "\$";
+            $value .= $part;
+            ++$cursor;
+          }
+          if ($lexical_error || !$closed) {
+            $lexical_error = 1;
+            last;
+          }
+          $emit->("STRING", $value, $start, $cursor, $dynamic);
+          next;
+        }
+        if ($character eq chr(39)) {
+          my $start = $cursor;
+          my $closed = 0;
+          ++$cursor;
+          while ($cursor < $length) {
+            my $part = substr($source, $cursor, 1);
+            if ($part eq "\\") {
+              if ($cursor + 1 >= $length) {
+                $lexical_error = 1;
+                last;
+              }
+              $cursor += 2;
+              next;
+            }
+            if ($part eq chr(39)) {
+              ++$cursor;
+              $closed = 1;
+              last;
+            }
+            ++$cursor;
+          }
+          if ($lexical_error || !$closed) {
+            $lexical_error = 1;
+            last;
+          }
+          $emit->("CHAR", "", $start, $cursor, 0);
+          next;
+        }
+        if ($character =~ /[A-Za-z_]/) {
+          my $start = $cursor;
+          ++$cursor while $cursor < $length
+            && substr($source, $cursor, 1) =~ /[A-Za-z0-9_]/;
+          $emit->(
+            "IDENT",
+            substr($source, $start, $cursor - $start),
+            $start,
+            $cursor,
+            0
+          );
+          next;
+        }
+        $emit->("SYMBOL", $character, $cursor, $cursor + 1, 0);
+        ++$cursor;
+      }
+
+      if ($lexical_error) {
+        print "__UNSUPPORTED__\tlexical-state\n";
+        print "__ACCOUNT__\t0\t0\n";
+        next;
+      }
+
+      my %matching;
+      my @delimiter_stack;
+      my %opener_for = (")" => "(", "}" => "{", "]" => "[");
+      my %is_opener = ("(" => 1, "{" => 1, "[" => 1);
+      my $structure_error = 0;
+      for my $index (0 .. $#token) {
+        next unless $token[$index]{kind} eq "SYMBOL";
+        my $symbol = $token[$index]{value};
+        if ($is_opener{$symbol}) {
+          push @delimiter_stack, [$symbol, $index];
+        } elsif (exists $opener_for{$symbol}) {
+          if (!@delimiter_stack
+            || $delimiter_stack[-1][0] ne $opener_for{$symbol}) {
+            $structure_error = 1;
+            last;
+          }
+          my $open = pop @delimiter_stack;
+          $matching{$open->[1]} = $index;
+          $matching{$index} = $open->[1];
+        }
+      }
+      $structure_error = 1 if @delimiter_stack;
+      if ($structure_error) {
+        print "__UNSUPPORTED__\tstructural-state\n";
+        print "__ACCOUNT__\t0\t0\n";
+        next;
+      }
+
+      my $is_ident = sub {
+        my ($index, $value) = @_;
+        return 0 if $index < 0 || $index > $#token;
+        return $token[$index]{kind} eq "IDENT"
+          && (!defined($value) || $token[$index]{value} eq $value);
+      };
+      my $is_symbol = sub {
+        my ($index, $value) = @_;
+        return 0 if $index < 0 || $index > $#token;
+        return $token[$index]{kind} eq "SYMBOL"
+          && $token[$index]{value} eq $value;
+      };
+      my $literal_project_call = sub {
+        my ($index) = @_;
+        return if !$is_ident->($index, "project")
+          || $is_symbol->($index - 1, ".")
+          || !$is_symbol->($index + 1, "(");
+        my $close = $matching{$index + 1};
+        return if !defined($close);
+        my $argument = $index + 2;
+        if ($is_ident->($argument, "path")
+          && $is_symbol->($argument + 1, "=")) {
+          $argument += 2;
+        }
+        return if $argument >= $close
+          || $token[$argument]{kind} ne "STRING"
+          || $token[$argument]{dynamic}
+          || $argument + 1 != $close;
+        my $path = $token[$argument]{value};
+        return if $path !~ /^:?([a-z0-9][a-z0-9-]*)$/;
+        return [$1, $close];
+      };
+
+      my %alias_candidate;
+      my %alias_project;
+      my %alias_definition_name;
+      my %alias_definition_project;
+      for my $index (0 .. $#token) {
+        next unless $is_ident->($index, "val")
+          && $is_ident->($index + 1, undef);
+        my $name_index = $index + 1;
+        my $name = $token[$name_index]{value};
+        my $next = $index + 2;
+        if ($is_symbol->($next, ":")) {
+          ++$next;
+          if ($is_ident->($next, "Project")) {
+            ++$next;
+          } elsif (
+            $is_ident->($next, "org")
+            && $is_symbol->($next + 1, ".")
+            && $is_ident->($next + 2, "gradle")
+            && $is_symbol->($next + 3, ".")
+            && $is_ident->($next + 4, "api")
+            && $is_symbol->($next + 5, ".")
+            && $is_ident->($next + 6, "Project")
+          ) {
+            $next += 7;
+          } else {
             next;
           }
-          if ($character eq "\"") {
-            $quote = 1;
-          } elsif ($character eq chr(39)) {
-            $quote = 2;
-          } elsif ($character eq "{") {
-            ++$depth;
-          } elsif ($character eq "}") {
-            --$depth;
-            last if $depth == 0;
+        }
+        next unless $is_symbol->($next, "=")
+          && $is_ident->($next + 1, "project")
+          && $is_symbol->($next + 2, "(");
+        my $project_index = $next + 1;
+        $alias_candidate{$name} = 1;
+        $alias_definition_name{$name_index} = 1;
+        $alias_definition_project{$project_index} = 1;
+        my $literal = $literal_project_call->($project_index);
+        if ($literal) {
+          if (exists $alias_project{$name}
+            && $alias_project{$name} ne $literal->[0]) {
+            delete $alias_project{$name};
+            $alias_candidate{$name} = 2;
+          } elsif ($alias_candidate{$name} == 1) {
+            $alias_project{$name} = $literal->[0];
           }
+        } else {
+          delete $alias_project{$name};
+          $alias_candidate{$name} = 2;
         }
-        if ($depth != 0) {
-          $block_error = 1;
-          last;
-        }
-        push @dependency_body, substr($text, $start, $index - $start);
-        push @dependency_body_range, [$start, $index];
-        pos($text) = $index + 1;
       }
 
-      pos($text) = 0;
-      while ($text =~ /\bdependencies\s*[.]\s*(add)\s*\(/sg) {
-        my $start = $-[1];
-        my $arguments_start = pos($text);
+      my @dependency_context;
+      my @dependency_block;
+      for my $index (0 .. $#token) {
+        next unless $is_ident->($index, "dependencies")
+          && $is_symbol->($index + 1, "{");
+        my $close = $matching{$index + 1};
+        next if !defined($close);
+        my $inside_existing = 0;
+        for my $range (@dependency_block) {
+          if ($index > $range->[0] && $index < $range->[1]) {
+            $inside_existing = 1;
+            last;
+          }
+        }
+        next if $inside_existing;
+        push @dependency_block, [$index + 1, $close];
+        push @dependency_context, [$index + 2, $close - 1];
+      }
+      for my $index (0 .. $#token) {
+        next unless $is_ident->($index, "dependencies")
+          && $is_symbol->($index + 1, ".")
+          && $is_ident->($index + 2, "add")
+          && $is_symbol->($index + 3, "(");
+        my $add_index = $index + 2;
+        my $close = $matching{$index + 3};
+        next if !defined($close);
         my $inside_block = 0;
-        for my $range (@dependency_body_range) {
-          if ($start >= $range->[0] && $start < $range->[1]) {
+        for my $range (@dependency_block) {
+          if ($add_index > $range->[0] && $add_index < $range->[1]) {
             $inside_block = 1;
             last;
           }
         }
+        push @dependency_context, [$add_index, $close]
+          unless $inside_block;
+      }
 
-        my $depth = 1;
-        my $quote = 0;
-        my $escaped = 0;
-        my $index = $arguments_start;
-        for (; $index < length($text); ++$index) {
-          my $character = substr($text, $index, 1);
-          if ($quote) {
-            if ($escaped) {
-              $escaped = 0;
-            } elsif ($character eq "\\") {
-              $escaped = 1;
-            } elsif (($quote == 1 && $character eq "\"")
-              || ($quote == 2 && $character eq chr(39))) {
-              $quote = 0;
-            }
+      my %direct_occurrence;
+      my %alias_occurrence;
+      for my $range (@dependency_context) {
+        for my $index ($range->[0] .. $range->[1]) {
+          if (
+            $is_ident->($index, "project")
+            && $is_symbol->($index + 1, "(")
+            && !$alias_definition_project{$index}
+          ) {
+            $direct_occurrence{$index} = 1;
+          }
+          if (
+            $is_ident->($index, undef)
+            && $alias_candidate{$token[$index]{value}}
+            && !$alias_definition_name{$index}
+          ) {
+            $alias_occurrence{$index} = 1;
+          }
+        }
+      }
+
+      my %parsed_direct;
+      my %parsed_alias;
+      my $edges = 0;
+      my $emit_edge = sub {
+        my ($configuration, $operand_index) = @_;
+        my $dependency;
+        my $literal = $literal_project_call->($operand_index);
+        if ($literal) {
+          $dependency = $literal->[0];
+          $parsed_direct{$operand_index} = 1;
+        } elsif (
+          $is_ident->($operand_index, undef)
+          && $alias_candidate{$token[$operand_index]{value}}
+          && exists $alias_project{$token[$operand_index]{value}}
+        ) {
+          $dependency = $alias_project{$token[$operand_index]{value}};
+          $parsed_alias{$operand_index} = 1;
+        } else {
+          return;
+        }
+        ++$edges;
+        print "$configuration\t$dependency\n";
+      };
+
+      for my $range (@dependency_context) {
+        for my $index ($range->[0] .. $range->[1]) {
+          my $configuration;
+          my $operand;
+          if (
+            $is_ident->($index, "add")
+            && $is_symbol->($index + 1, "(")
+          ) {
+            my $close = $matching{$index + 1};
+            next if !defined($close) || $close > $range->[1];
+            my $config_index = $index + 2;
+            next if $token[$config_index]{kind} ne "STRING"
+              || $token[$config_index]{dynamic}
+              || $token[$config_index]{value}
+                !~ /^[A-Za-z][A-Za-z0-9_.-]*$/
+              || !$is_symbol->($config_index + 1, ",");
+            $configuration = $token[$config_index]{value};
+            $operand = $config_index + 2;
+            my $literal = $literal_project_call->($operand);
+            my $operand_end = $literal ? $literal->[1] : $operand;
+            next if !$is_symbol->($operand_end + 1, ")")
+              || $operand_end + 1 != $close;
+          } elsif (
+            (
+              $is_ident->($index, undef)
+              || (
+                $token[$index]{kind} eq "STRING"
+                && !$token[$index]{dynamic}
+                && $token[$index]{value} =~ /^[A-Za-z][A-Za-z0-9_.-]*$/
+              )
+            )
+            && $is_symbol->($index + 1, "(")
+          ) {
+            my $close = $matching{$index + 1};
+            next if !defined($close) || $close > $range->[1];
+            $configuration = $token[$index]{value};
+            $operand = $index + 2;
+            my $literal = $literal_project_call->($operand);
+            my $operand_end = $literal ? $literal->[1] : $operand;
+            next if !$is_symbol->($operand_end + 1, ")")
+              || $operand_end + 1 != $close;
+          } else {
             next;
           }
-          if ($character eq "\"") {
-            $quote = 1;
-          } elsif ($character eq chr(39)) {
-            $quote = 2;
-          } elsif ($character eq "(") {
-            ++$depth;
-          } elsif ($character eq ")") {
-            --$depth;
-            last if $depth == 0;
-          }
-        }
-        if ($depth != 0) {
-          $block_error = 1;
-          last;
-        }
-        push @dependency_body, substr($text, $start, $index - $start + 1)
-          unless $inside_block;
-        pos($text) = $index + 1;
-      }
-
-      my $occurrences = 0;
-      my $edges = 0;
-      for my $body (@dependency_body) {
-        my %alias_definition_position;
-        my %alias_definition_name_position;
-        while (
-          $body =~
-            /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
-             (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
-             (project\s*\()/sgx
-        ) {
-          $alias_definition_name_position{$-[1]} = 1;
-          $alias_definition_position{$-[2]} = 1;
-        }
-
-        my @direct_project_position;
-        while ($body =~ /\bproject\s*\(/sg) {
-          push @direct_project_position, $-[0]
-            unless $alias_definition_position{$-[0]};
-        }
-        $occurrences += scalar(@direct_project_position);
-
-        my %parsed_direct_position;
-        while (
-          $body =~
-            /(?:
-               \badd\s*\(\s*"([A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*
-              |
-               (?:(?:"([A-Za-z][A-Za-z0-9_.-]*)")
-                 |([A-Za-z][A-Za-z0-9]*))\s*\(\s*
-             )
-             (project\s*\(\s*(?:path\s*=\s*)?
-               ":?([a-z0-9][a-z0-9-]*)"\s*\))
-             \s*\)/sgx
-        ) {
-          my $configuration =
-            defined($1) ? $1 : defined($2) ? $2 : $3;
-          my $dependency = $5;
-          $parsed_direct_position{$-[4]} = 1;
-          ++$edges;
-          print "$configuration\t$dependency\n";
-        }
-
-        while (
-          $body =~
-            /(?:
-               \badd\s*\(\s*"([A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*
-              |
-               (?:(?:"([A-Za-z][A-Za-z0-9_.-]*)")
-                 |([A-Za-z][A-Za-z0-9]*))\s*\(\s*
-             )
-             ([A-Za-z_][A-Za-z0-9_]*)\s*\)/sgx
-        ) {
-          my $alias = $4;
-          next unless exists $project_alias_candidate{$alias};
-          my $configuration =
-            defined($1) ? $1 : defined($2) ? $2 : $3;
-          if (exists $project_alias{$alias}) {
-            ++$edges;
-            print "$configuration\t$project_alias{$alias}\n";
-          } else {
-            print "__UNSUPPORTED__\tproject-alias\n";
-          }
-        }
-
-        for my $alias (keys %project_alias_candidate) {
-          pos($body) = 0;
-          while ($body =~ /\b\Q$alias\E\b/sg) {
-            ++$occurrences unless $alias_definition_name_position{$-[0]};
-          }
-        }
-
-        for my $position (@direct_project_position) {
-          print "__UNSUPPORTED__\tproject-wrapper\n"
-            unless $parsed_direct_position{$position};
+          $emit_edge->($configuration, $operand);
         }
       }
-      print "__UNSUPPORTED__\tdependencies-block\n" if $block_error;
+
+      for my $position (keys %direct_occurrence) {
+        print "__UNSUPPORTED__\tproject-wrapper\n"
+          if !$parsed_direct{$position};
+      }
+      for my $position (keys %alias_occurrence) {
+        print "__UNSUPPORTED__\tproject-alias\n"
+          if !$parsed_alias{$position};
+      }
+      my $occurrences =
+        scalar(keys %direct_occurrence) + scalar(keys %alias_occurrence);
       print "__ACCOUNT__\t$occurrences\t$edges\n";
     ' "$build_file"
   )

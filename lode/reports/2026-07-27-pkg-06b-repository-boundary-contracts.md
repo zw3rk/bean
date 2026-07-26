@@ -59,12 +59,14 @@ project-edge parser: it rejects any Bitgongjakso or Kalxas edge to `testkit`, re
 scope, parses literal, named-path, alias, `add`, and custom test-configuration forms, and fails closed
 on variable, interpolated, concatenated, or Groovy declarations. Typed and untyped one-level
 `Project` aliases and hyphenated quoted configurations are covered. Per build file, the checker
-extracts balanced dependency blocks and top-level `dependencies.add(...)` calls, then requires every
-direct or expanded-alias project occurrence to produce exactly one graph edge; any occurrence/edge
-mismatch is a hard failure. A custom configuration counts as test/integration scope only when its
-name proves that scope. The publication checker separately continues to reject a `testkit` artifact
-coordinate; it does not duplicate project-graph parsing. No cross-repository fixture artifact is
-required by the current cut.
+first tokenizes Kotlin lexical states with source positions, including escaped and triple strings,
+character literals, line comments, and nested block comments. It rejects unbalanced lexical or
+delimiter states, then extracts balanced dependency blocks and top-level `dependencies.add(...)`
+calls and requires every direct or expanded-alias project occurrence to produce exactly one graph
+edge. Dynamic project paths and any occurrence/edge mismatch are hard failures. A custom
+configuration counts as test/integration scope only when its name proves that scope. The publication
+checker separately continues to reject a `testkit` artifact coordinate; it does not duplicate
+project-graph parsing. No cross-repository fixture artifact is required by the current cut.
 
 `--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
