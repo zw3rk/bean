@@ -62,9 +62,16 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # CUT-04 adds the zw3rk publication platform. LEAN-05 then adds the pure-JDK observability leaf and
 # two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
 # diffusion/protocol seams. PKG-08B adds the narrow Kalxas DEX leaf and replaces sentry-ingest's
-# application edge to Bean Index with that leaf.
+# application edge to Bean Index with that leaf. R10 adds the retained node-diagnostics library,
+# its eight production dependencies, the retained node edge, and two test edges.
 assert_contains "current project count" "$actual_output" \
-  "36 projects; 96 direct main edges; 17 declared test/integration edges"
+  "37 projects; 105 direct main edges; 19 declared test/integration edges"
+assert_contains "node diagnostics is retained" "$actual_output" \
+  $'PROJECT\tnode-diagnostics\tlayer=5\towner=zw3rk\trole=node-diagnostics-library\tdisposition=retain'
+assert_contains "retained node consumes diagnostics facade" "$actual_output" \
+  $'MAIN\tnode-app\timplementation\tnode-diagnostics'
+assert_not_contains "diagnostics has no reverse node application edge" "$actual_output" \
+  $'MAIN\tnode-diagnostics\timplementation\tnode-app'
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
