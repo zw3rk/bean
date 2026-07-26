@@ -84,6 +84,8 @@ public final class BitgongjaksoConsumerMain {
         new LeadershipScheduleProbe.Request(
             0, 0, epochNonce, vrfSecret, Ratio.ZERO, Ratio.of(1, 20));
     LeadershipScheduleProbe.Result leadership = LeadershipScheduleProbe.probe(leadershipRequest);
+    epochNonce[0] = 99;
+    vrfSecret[0] = 99;
 
     byte[] seed = new byte[LeiosVotingKey.SEED_LENGTH];
     BigInteger secretKey = new BigInteger("123456789012345678901234567890");
@@ -117,6 +119,8 @@ public final class BitgongjaksoConsumerMain {
         || !directDiscovery.isEmpty()
         || !transitiveDiscovery.isEmpty()
         || !leadership.leaderSlots().isEmpty()
+        || leadershipRequest.epochNonce()[0] != 0
+        || leadershipRequest.vrfSecretKey()[0] != 0
         || votingKey.seed()[0] != 0
         || !votingKey.toString().contains("secret=redacted")
         || votingKey.toString().contains(secretKey.toString())

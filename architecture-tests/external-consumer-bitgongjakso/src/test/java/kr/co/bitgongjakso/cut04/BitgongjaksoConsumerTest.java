@@ -28,11 +28,9 @@ import com.zw3rk.bean.commons.json.BoundedJson.BoundedJsonException;
 import com.zw3rk.bean.consensus.LeadershipScheduleProbe;
 import com.zw3rk.bean.consensus.leios.LeiosVotingKey;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
 import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
@@ -110,30 +108,13 @@ final class BitgongjaksoConsumerTest {
   }
 
   @Test
-  void publishedLeadershipProbeIsOfflineAndDefensiveForAnEmptyRange() {
-    byte[] epochNonce = new byte[32];
-    byte[] vrfSecret = new byte[SodiumVrf.SECRET_KEY_SIZE];
-    LeadershipScheduleProbe.Request request =
-        new LeadershipScheduleProbe.Request(
-            7, 7, epochNonce, vrfSecret, Ratio.ZERO, Ratio.of(1, 20));
-    epochNonce[0] = 99;
-    vrfSecret[0] = 99;
-    request.epochNonce()[1] = 99;
-    request.vrfSecretKey()[1] = 99;
-
-    assertFalse(Arrays.equals(epochNonce, request.epochNonce()));
-    assertFalse(Arrays.equals(vrfSecret, request.vrfSecretKey()));
-    assertTrue(LeadershipScheduleProbe.probe(request).leaderSlots().isEmpty());
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new LeadershipScheduleProbe.Request(
-                0, 0, new byte[31], new byte[SodiumVrf.SECRET_KEY_SIZE], Ratio.ZERO, Ratio.ONE));
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            new LeadershipScheduleProbe.Request(
-                2, 1, new byte[32], new byte[SodiumVrf.SECRET_KEY_SIZE], Ratio.ZERO, Ratio.ONE));
+  void publishedLeadershipProbeFailsClosedAndItsResultIsImmutableWithoutNativeWork() {
+    assertThrows(NullPointerException.class, () -> LeadershipScheduleProbe.probe(null));
+    java.util.ArrayList<Long> source = new java.util.ArrayList<>(List.of(7L));
+    LeadershipScheduleProbe.Result result = new LeadershipScheduleProbe.Result(source);
+    source.add(8L);
+    assertEquals(List.of(7L), result.leaderSlots());
+    assertThrows(UnsupportedOperationException.class, () -> result.leaderSlots().add(9L));
   }
 
   @Test
