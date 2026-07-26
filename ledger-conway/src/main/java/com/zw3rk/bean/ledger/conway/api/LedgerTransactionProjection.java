@@ -91,10 +91,9 @@ public final class LedgerTransactionProjection {
   /**
    * Project one exact standalone transaction envelope.
    *
-   * <p>Both the four-element Conway envelope and three-element Dijkstra envelope are supported.
-   * Definite arity, complete input consumption, and the transaction decoder all fail closed before
-   * a projection is returned. {@link TransactionView#standaloneCbor()} retains the caller's exact
-   * envelope bytes.
+   * <p>Only the four-element Conway envelope is supported. Exact definite arity, complete input
+   * consumption, and the transaction decoder all fail closed before a projection is returned.
+   * {@link TransactionView#standaloneCbor()} retains the caller's exact envelope bytes.
    *
    * @param standaloneCbor exact standalone transaction CBOR
    * @return its immutable projection
@@ -103,6 +102,11 @@ public final class LedgerTransactionProjection {
   public static TransactionView fromStandalone(byte[] standaloneCbor) {
     byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
     StrictTxArityCheck.inspect(snapshot);
+    long arity = new CborReader(MemorySegment.ofArray(snapshot)).readArrayHeader();
+    if (arity != 4) {
+      throw new IllegalArgumentException(
+          "a Conway standalone transaction requires exactly four elements, got " + arity);
+    }
     ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(snapshot);
     return project(
         decoded.body(),
