@@ -115,6 +115,8 @@ Adversarial red `8eb4b066d` added caller-file swaps, missing/replaced published 
 archive redirection, C0/DEL paths, a real `TERM` barrier, and `SIGKILL` replacement recovery.
 Green `0284ea837` binds every phase to original explicit inputs, captures legal/authority bytes,
 recomputes accepted roots, and restricts rollback/recovery to exact objects.
+Caller-capture follow-up `f908000a6` records each caller inode before opening the private capture
+and repeats the identity check after hashing.
 
 Verified:
 

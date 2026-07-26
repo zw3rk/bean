@@ -16,6 +16,7 @@ date: 2026-07-27
 - Implementation: `5e2756120`.
 - Exact-authority/recovery adversarial red: `8eb4b066d`.
 - Exact-authority/recovery green: `0284ea837`.
+- Caller-capture identity follow-up: `f908000a6`.
 - Merge, rebase, push, materialization, final-path creation, zw3rk prune, and deployment: not
   performed.
 
