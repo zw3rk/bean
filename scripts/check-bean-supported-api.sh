@@ -673,13 +673,15 @@ if ($observations_base ne "") {
     "$base:config/architecture/module-layers.tsv");
   open my $layers, "<", \$layer_bytes or fail("cannot parse module-layers.tsv");
   <$layers>;
-  my %downstream_project;
+  my (%downstream_project, %declared_downstream_project);
   while (my $line = <$layers>) {
     chomp $line;
     my @field = split(/\t/, $line, -1);
     next unless @field == 9;
-    $downstream_project{$field[0]} = $field[2]
-      if $field[2] eq "kalxas" || $field[2] eq "bitgongjakso";
+    if ($field[2] eq "kalxas" || $field[2] eq "bitgongjakso") {
+      $downstream_project{$field[0]} = $field[2];
+      $declared_downstream_project{$field[0]} = $field[2];
+    }
   }
   close $layers;
   for my $row (grep { $_->{kind} eq "type" } @rows) {
@@ -715,9 +717,9 @@ if ($observations_base ne "") {
     unless keys(%configuration_row) == $expected_configuration_count;
 
   my %application;
-  for my $project (sort keys %downstream_project) {
+  for my $project (sort keys %declared_downstream_project) {
     my $build = git_bytes("show", "$base:$project/build.gradle.kts");
-    $application{$downstream_project{$project}}{$project} = 1
+    $application{$declared_downstream_project{$project}}{$project} = 1
       if $build =~ /(?:\A|\n)[ \t]*(?:application|id[ \t]*\([ \t]*["']application["'][ \t]*\))[ \t]*(?:\n|\z)/;
   }
   my %distribution_row =

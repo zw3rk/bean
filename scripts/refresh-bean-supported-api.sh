@@ -450,12 +450,14 @@ for my $project (sort keys %provider_consumers) {
 my $layers = git_bytes("show", "$base:config/architecture/module-layers.tsv");
 open my $layer_fh, "<", \$layers or fail("cannot parse module layers");
 <$layer_fh>;
-my %downstream;
+my (%downstream, %declared_downstream);
 while (my $line = <$layer_fh>) {
   chomp $line;
   my @f = split(/\t/, $line, -1);
-  $downstream{$f[0]} = $f[2]
-    if @f == 9 && ($f[2] eq "kalxas" || $f[2] eq "bitgongjakso");
+  if (@f == 9 && ($f[2] eq "kalxas" || $f[2] eq "bitgongjakso")) {
+    $downstream{$f[0]} = $f[2];
+    $declared_downstream{$f[0]} = $f[2];
+  }
 }
 close $layer_fh;
 for my $row (@type) {
@@ -643,10 +645,10 @@ push @rows, {
 };
 
 my %application;
-for my $project (sort keys %downstream) {
+for my $project (sort keys %declared_downstream) {
   my $build_path = "$project/build.gradle.kts";
   my $build = git_bytes("show", "$base:$build_path");
-  $application{$downstream{$project}}{$project} = 1
+  $application{$declared_downstream{$project}}{$project} = 1
     if $build =~ /(?:\A|\n)[ \t]*(?:application|id[ \t]*\([ \t]*["']application["'][ \t]*\))[ \t]*(?:\n|\z)/;
 }
 my @bitgong_application = sort keys %{$application{bitgongjakso} // {}};
