@@ -10,5 +10,6 @@ ledger-dijkstra	ledger-dijkstra	library	provisional	R6
 network-mux	network-mux	library	provisional	R6
 network-protocols	network-protocols	library	provisional	R6
 node-diffusion	node-diffusion	library	provisional	LEAN05+R6
+node-observability-api	node-observability-api	library	provisional	LEAN05+R6
 plutus-uplc	plutus-uplc	library	provisional	R6
 storage	storage	library	provisional	LEAN05+R6

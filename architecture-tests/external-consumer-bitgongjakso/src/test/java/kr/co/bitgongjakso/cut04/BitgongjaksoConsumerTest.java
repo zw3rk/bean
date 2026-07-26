@@ -17,8 +17,10 @@
 package kr.co.bitgongjakso.cut04;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
+import com.zw3rk.bean.observability.tip.TipEventV1;
 import org.junit.jupiter.api.Test;
 
 final class BitgongjaksoConsumerTest {
@@ -26,5 +28,17 @@ final class BitgongjaksoConsumerTest {
   @Test
   void publishedLocalTxSubmissionApiEncodesDone() {
     assertArrayEquals(new byte[] {(byte) 0x81, 0x03}, LocalTxSubmission.done());
+  }
+
+  @Test
+  void publishedVersionedTipEventSeamIsUsable() {
+    byte[] hash = {1, 2, 3};
+    TipEventV1 event = new TipEventV1(101L, 7L, hash, 1_700_000_000_000L);
+    hash[0] = 9;
+
+    assertEquals("cardano-bean.tip-event.v1", TipEventV1.SCHEMA);
+    assertEquals(101L, event.slot());
+    assertEquals(7L, event.blockNo());
+    assertArrayEquals(new byte[] {1, 2, 3}, event.hash());
   }
 }

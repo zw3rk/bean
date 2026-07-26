@@ -32,6 +32,7 @@ dependencies {
     implementation("$cutGroup:cbor:$cutVersion")
     implementation("$cutGroup:network-protocols:$cutVersion")
     implementation("$cutGroup:node-diffusion:$cutVersion")
+    implementation("$cutGroup:node-observability-api:$cutVersion")
     implementation("$cutGroup:crypto:$cutVersion")
     implementation("$cutGroup:crypto-ffi-sodium:$cutVersion")
 

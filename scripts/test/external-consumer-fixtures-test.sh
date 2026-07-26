@@ -28,6 +28,7 @@ done
 bitgong_build="$ROOT/architecture-tests/external-consumer-bitgongjakso/build.gradle.kts"
 bitgong_main="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/main/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerMain.java"
 bitgong_test="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/test/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerTest.java"
+# shellcheck disable=SC2016
 grep -Fq '"$cutGroup:node-observability-api:$cutVersion"' "$bitgong_build" \
   || {
     printf 'FAIL: Bitgongjakso fixture does not resolve node-observability-api\n' >&2

@@ -57,6 +57,8 @@ require_file node-observability-api/src/main/java/com/zw3rk/bean/observability/t
 require_file node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkContextV1.java
 require_file node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java
 require_file node-ops-forge/src/main/resources/META-INF/services/com.zw3rk.bean.observability.tip.TipEventSinkProviderV1
+require_file node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolProviderClasspathSmokeMain.java
+require_file scripts/test/lean05-provider-classpath-smoke.sh
 
 for file in \
   node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java \

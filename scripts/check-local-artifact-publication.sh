@@ -79,7 +79,7 @@ done < <(
 
 ((${#FAMILY[@]} > 0)) || fail "artifact-family table has no rows"
 
-for required in bean-platform plutus-uplc; do
+for required in bean-platform node-observability-api plutus-uplc; do
   [[ -n "${FAMILY[$required]+x}" ]] \
     || fail "required publication project missing: $required"
 done
