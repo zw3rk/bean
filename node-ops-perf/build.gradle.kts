@@ -13,7 +13,6 @@ tasks.register<JavaExec>("perfAnalyse") {
     description = "Analyse a .jfr recording → blockprop / machperf CDFs (bean-perf)."
     mainClass.set("com.zw3rk.bean.benchmark.perf.BeanPerfMain")
     classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 tasks.register<JavaExec>("perfCluster") {
@@ -21,5 +20,4 @@ tasks.register<JavaExec>("perfCluster") {
     description = "Cross-host block-diffusion CDF from per-node .jfr recordings (bean-perf)."
     mainClass.set("com.zw3rk.bean.benchmark.perf.ClusterDiffusionMain")
     classpath = sourceSets["main"].runtimeClasspath
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }

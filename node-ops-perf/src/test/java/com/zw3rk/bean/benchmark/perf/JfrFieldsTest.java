@@ -23,8 +23,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import jdk.jfr.Event;
 import jdk.jfr.Name;
-import jdk.jfr.StackTrace;
 import jdk.jfr.Recording;
+import jdk.jfr.StackTrace;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.Test;
@@ -36,7 +36,9 @@ import org.junit.jupiter.api.Test;
  */
 final class JfrFieldsTest {
 
-  /** A foreign event standing in for "a bean.* event from another build" — only x + n, no slot etc. */
+  /**
+   * A foreign event standing in for "a bean.* event from another build" — only x + n, no slot etc.
+   */
   @Name("bean.test.Probe")
   @StackTrace(false)
   static final class Probe extends Event {

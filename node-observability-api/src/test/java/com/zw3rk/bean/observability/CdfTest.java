@@ -22,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 /**
- * The {@link Cdf} dispersion summary — the shared statistics primitive used by both the live metrics
- * aggregator and the offline {@code bean-perf} analyser (lode/plan/live-performance-framework.md
- * §8 A1). Percentiles use the standard R-7 / numpy linear-interpolation method so the values are
- * well-defined and machine-comparable.
+ * The {@link Cdf} dispersion summary — the shared statistics primitive used by both the live
+ * metrics aggregator and the offline {@code bean-perf} analyser
+ * (lode/plan/live-performance-framework.md §8 A1). Percentiles use the standard R-7 / numpy
+ * linear-interpolation method so the values are well-defined and machine-comparable.
  */
 final class CdfTest {
 

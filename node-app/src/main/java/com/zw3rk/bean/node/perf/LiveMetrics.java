@@ -92,7 +92,7 @@ public final class LiveMetrics implements AutoCloseable {
   private void push(ArrayDeque<Long> ring, long v) {
     if (v < 0) {
       return; // ignore a negative interval (clock step-back / out-of-order delivery) — not a
-              // latency
+      // latency
     }
     ring.addLast(v);
     while (ring.size() > window) {

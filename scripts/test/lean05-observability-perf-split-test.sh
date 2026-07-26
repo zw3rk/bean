@@ -116,6 +116,9 @@ grep -Fq 'implementation(project(":node-observability-api"))' \
 if grep -Fq 'project(":node-app")' node-ops-perf/build.gradle.kts; then
   fail "node-ops-perf must have no project edge to node-app"
 fi
+if grep -Fq -- '--enable-native-access' node-ops-perf/build.gradle.kts; then
+  fail "offline JFR analysis must not carry an unnecessary native-access grant"
+fi
 
 for task in perfAnalyse perfCluster; do
   grep -Fq "tasks.register<JavaExec>(\"$task\")" node-ops-perf/build.gradle.kts \

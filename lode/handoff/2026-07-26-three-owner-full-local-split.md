@@ -35,6 +35,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [PKG-14 wire-neutral transaction references](../reports/2026-07-26-pkg-14-txref-9196949a6.md)
 - [R5 supported zw3rk API census](../reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md)
 - [R5 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)
+- [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -84,6 +85,28 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   projects.
   `sentry-domain` contains exactly four pure-JDK production types; enricher, forktracker, and
   validator consume it without validator application edges.
+- A parallel, provisional LEAN-05 observability/performance package starts from exact historical
+  base `ee8ae316b44307e29931a23ec492e372970efc9a`. Red-first commit `453fc40ca` and implementation
+  commit `cc42599eb` introduce the pure-JDK zw3rk `node-observability-api` and the Bitgongjakso
+  `node-ops-perf` project. Its branch-local graph is 33 projects, 90 production edges, 17
+  test/integration edges, two exceptions, 11 applications, 22 unconditional libraries, and one
+  conditional project. These are not integration-authoritative counts; the package must be rebased
+  onto and reconciled with the accepted integration tip before merge.
+- On that provisional branch, the three-owner manifests classify 8,366 tracked paths:
+  5,436 zw3rk-retained, 2,194 Kalxas-moved, 478 Bitgongjakso-moved, 88 repository-global
+  replacements, 85 generated/shared contracts, 49 exclusions, and 36 remaining conditionals. The
+  resolved row-set SHA-256 is
+  `8006c900080cb295ef1393dce8d4d68b88d9d9bbcd918549767380fec9f39801`; the universal,
+  Bitgongjakso, and zw3rk manifest SHA-256 values are respectively
+  `ad55aa69ba1f9c5600acc2fbb344fd7667a9e2b9e7edf0d9c603623ae965b72a`,
+  `c06759017be2ef65c81534df3a5d18b7f9da44003dffcb235547ae775f2b469b`, and
+  `e9b4d8697b8835055be4e1dc47c5d25d8f078080bca243cbf1a1baebce5308bc`.
+- The provisional lode catalog resolves 1,835 exact paths with zero lode conditionals: 1,029
+  Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk-retained paths, 71 repository-local replacements,
+  and 21 shared contracts. Its canonical row-set SHA-256 is
+  `8a25fcadac52809c30d43fedf0de6b18803c41b5cf433d6f06e987dd96a61c82`; the complete
+  `config/architecture/lode-ownership.tsv` SHA-256 is
+  `610991265255ffd137c844bab84f953ee116fdecdf95650d0f46101e48b88f1b`.
 - The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
   five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
   Those values are not the current combined graph.
@@ -155,6 +178,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
 | CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 32-project/11-distribution truth including CUT-04's platform; stale/retired inventory negatives green |
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
+| LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | PROVISIONAL | `453fc40ca` red-first; `cc42599eb` implementation; rebase/reverify on accepted integration tip before merge |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
@@ -211,6 +235,15 @@ accepting any returned branch.
 | 2026-07-26 | CUT-06 R5 API fixture/live gate | PASS: exact CUT-06 non-census maps and 14 shared rows; R5 remains 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows |
 | 2026-07-26 | CUT-04 pre-rebase standalone Kalxas and Bitgongjakso runners | PASS at `b5adfaad89476c1b94edd6cc3e57fe30648182c0`: separate fresh artifact stages, empty Gradle caches, strict checksum verification, fail-closed negative corpus, compile/test/installDist, and deterministic application/native smoke |
 | 2026-07-26 | CUT-04 R5/CUT-06 integration at `cf19270930233a8c6fc10295e60b9a2353d6c5d5` | PASS: all-project classes; R5 fixture/live census unchanged at 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows; generated graph/inventory `32/88/17/2`, 11 applications |
+| 2026-07-26 | `scripts/test/lean05-observability-perf-split-test.sh`; `:node-ops-perf:tasks --all` | provisional LEAN-05 boundary PASS; exact source sets, task relocation, Make/script entrypoints, node-app-edge negative, and native-access negative pinned |
+| 2026-07-26 | `nix develop -c gradle :node-observability-api:test :node-ops-perf:test :benchmark:check --max-workers=1 --console=plain` | PASS: 51 tasks; neutral vocabulary, moved analysis behavior, and retained core/JMH/mempool benchmark compile/tests |
+| 2026-07-26 | focused `:node-app:test` for `LiveMetricsTest`, `MetricsServerTest`, `JfrEventsTest`, `BlockLifecycleEventsTest`, and `PerfMeasurementGroundTruthTest`; max workers 1 | PASS: node observability consumers and event recordings use the neutral API |
+| 2026-07-26 | dependency fixture/live checker; project-inventory fixture/live checker | PASS: provisional branch graph 33 projects, 90 production edges, 17 test/integration edges, two exceptions, 11 applications, 22 unconditional libraries, one conditional |
+| 2026-07-26 | Kalxas/three-owner manifest fixtures and live checker | PASS: 8,366 tracked paths, 36 non-lode conditionals; benchmark core rows resolved to zw3rk and operational performance rows to Bitgongjakso |
+| 2026-07-26 | lode classifier/resolver fixtures and live checks; `lode-check.sh`; `lode-index.sh --check` | PASS: 1,835 exact lode paths, zero lode conditionals, 21 shared contracts; links, anchors, ADR numbering, OKF frontmatter, and 70 directory indexes fresh |
+| 2026-07-26 | license, trailer, native-access, Helidon, relay-proxy, NUL, and repository-wide ShellCheck policy gates | PASS; offline JFR analyzers need and receive no native-access grant |
+| 2026-07-26 | changed-Java `google-java-format --dry-run --set-exit-if-changed`; `git diff --check` | PASS after formatting only the three reported changed files; no repository-wide format |
+| 2026-07-26 | supported-API path diff against `ee8ae316b`; `make tech-debt-check` | API table/checker/refresh/tests/reports unchanged by scope; EXPECTED MAINTENANCE RED remains: 67 commits since the last sweep versus threshold 50, with no baseline advanced |
 
 ## Next safe move
 

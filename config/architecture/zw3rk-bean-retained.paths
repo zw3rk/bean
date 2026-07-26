@@ -1,4 +1,5 @@
 record	disposition	match	source	destination	authority	resolver	predicate	deadline
+classify	zw3rk-retained	literal	benchmark/build.gradle.kts	benchmark/build.gradle.kts	zw3rk	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/BlockDecodeBench.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/BlockDecodeBench.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/Ed25519VerifyBench.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/Ed25519VerifyBench.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/MempoolBenchFixture.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/MempoolBenchFixture.java	zw3rk	-	-	-
@@ -8,6 +9,7 @@ classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/MempoolScalabilityMain.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/MempoolScalabilityMain.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/UtxoLookupBench.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/UtxoLookupBench.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	benchmark/src/main/java/com/zw3rk/bean/benchmark/WitnessVerifyBench.java	benchmark/src/main/java/com/zw3rk/bean/benchmark/WitnessVerifyBench.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	benchmark/src/test/java/com/zw3rk/bean/benchmark/BenchSmokeTest.java	benchmark/src/test/java/com/zw3rk/bean/benchmark/BenchSmokeTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/ards/README.md	lode/ards/README.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/audit-2026-06-10.md	lode/audit-2026-06-10.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/audit-2026-06-12-security.md	lode/audit-2026-06-12-security.md	zw3rk	-	-	-
@@ -900,11 +902,9 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/p2p/S
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/p2p/SharedPeerBlend.java	node-app/src/main/java/com/zw3rk/bean/node/p2p/SharedPeerBlend.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/p2p/StickyPeers.java	node-app/src/main/java/com/zw3rk/bean/node/p2p/StickyPeers.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/p2p/TipDeliveryTracker.java	node-app/src/main/java/com/zw3rk/bean/node/p2p/TipDeliveryTracker.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/Cdf.java	node-app/src/main/java/com/zw3rk/bean/node/perf/Cdf.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/JfrStageTimer.java	node-app/src/main/java/com/zw3rk/bean/node/perf/JfrStageTimer.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/LiveMetrics.java	node-app/src/main/java/com/zw3rk/bean/node/perf/LiveMetrics.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/MetricsServer.java	node-app/src/main/java/com/zw3rk/bean/node/perf/MetricsServer.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/BeanEventNames.java	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/BeanEventNames.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/BlockEvents.java	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/BlockEvents.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/ForgeEvents.java	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/ForgeEvents.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/StageEvent.java	node-app/src/main/java/com/zw3rk/bean/node/perf/jfr/StageEvent.java	zw3rk	-	-	-
@@ -1250,7 +1250,6 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/p2p/S
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/p2p/SharedPeerBlendTest.java	node-app/src/test/java/com/zw3rk/bean/node/p2p/SharedPeerBlendTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/p2p/StickyPeersTest.java	node-app/src/test/java/com/zw3rk/bean/node/p2p/StickyPeersTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/p2p/TipDeliveryTrackerTest.java	node-app/src/test/java/com/zw3rk/bean/node/p2p/TipDeliveryTrackerTest.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/perf/CdfTest.java	node-app/src/test/java/com/zw3rk/bean/node/perf/CdfTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/perf/JfcProfileTest.java	node-app/src/test/java/com/zw3rk/bean/node/perf/JfcProfileTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/perf/JfrEventsTest.java	node-app/src/test/java/com/zw3rk/bean/node/perf/JfrEventsTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/perf/JfrOverheadTest.java	node-app/src/test/java/com/zw3rk/bean/node/perf/JfrOverheadTest.java	zw3rk	-	-	-
@@ -1431,6 +1430,11 @@ classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis-certificate.json	node-app/src/test/resources/mithril/real-preview-genesis-certificate.json	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis.vkey	node-app/src/test/resources/mithril/real-preview-genesis.vkey	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-prev-certificate.json	node-app/src/test/resources/mithril/real-preview-prev-certificate.json	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-observability-api/build.gradle.kts	node-observability-api/build.gradle.kts	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-observability-api/src/main/java/com/zw3rk/bean/observability/Cdf.java	node-observability-api/src/main/java/com/zw3rk/bean/observability/Cdf.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java	node-observability-api/src/main/java/com/zw3rk/bean/observability/jfr/BeanEventNames.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-observability-api/src/test/java/com/zw3rk/bean/observability/CdfTest.java	node-observability-api/src/test/java/com/zw3rk/bean/observability/CdfTest.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-observability-api/src/test/java/com/zw3rk/bean/observability/jfr/BeanEventNamesTest.java	node-observability-api/src/test/java/com/zw3rk/bean/observability/jfr/BeanEventNamesTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/bench-compare.sh	scripts/bench-compare.sh	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-external-consumer-fixtures.sh	scripts/check-external-consumer-fixtures.sh	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-license-headers.sh	scripts/check-license-headers.sh	zw3rk	-	-	-
