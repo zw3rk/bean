@@ -46,8 +46,6 @@ my @policy_paths = qw(
   Makefile
   README.md
 );
-my $checkout_action =
-  "actions/checkout\@11bd71901bbe5b1630ceea73d27597364c9af683";
 my @template_paths = (
   ".github/workflows/ci.yml",
   ".gitignore",
@@ -94,6 +92,69 @@ my %group = (
   bitgongjakso => "kr.co.bitgongjakso.cardano",
   kalxas => "com.kalxas.cardano",
 );
+my %approved_policy_sha256 = (
+  zw3rk => {
+    "README.md" =>
+      "4f1251276017d74b51ffd1944e57c046bbc63bc157255dd58394a812784723e8",
+    "AGENTS.md" =>
+      "707812783720a1e90e8a9da717ae6d8497ce7088909a640e756c83f2e93655a2",
+    "CLAUDE.md" =>
+      "4bcbb72be02d21861589c5d2a4ed0c897d72a393cbd3f484b0e679483664a26a",
+    "Makefile" =>
+      "07f1a413d88cfa5efe91db54c7ac6cea557e1141796965b26e6f6e90c47a3985",
+  },
+  bitgongjakso => {
+    "README.md" =>
+      "08d899cac9b530dee1a0ec21f269fb2c2d7ac6e05250018274ef47fab33ba013",
+    "AGENTS.md" =>
+      "d705e52b01a98b4793e622e105718ff3671555f0a230f9fd66885e5c94431399",
+    "CLAUDE.md" =>
+      "399f27c8b71d5e86bd15b800fac8a6f992135989fdda1f831682bdace064ca90",
+    "Makefile" =>
+      "fcbf963436c9b1d842a8cea9a23785482ecf66386673d081eb5479f883eaeca4",
+  },
+  kalxas => {
+    "README.md" =>
+      "75973c3dd538215b1a46170b01ec216582f2918930e52da006053a597c2629d9",
+    "AGENTS.md" =>
+      "6076893cbd371e7688b03ce9e2bbfdb27851c9b69fd6fb11672c3dc8c8b266af",
+    "CLAUDE.md" =>
+      "9467990c3a4f068630156b79769b2d420e48bd4d8ef230cd3a91702318612a95",
+    "Makefile" =>
+      "fcbf963436c9b1d842a8cea9a23785482ecf66386673d081eb5479f883eaeca4",
+  },
+);
+my $canonical_workflow_template = <<'WORKFLOW';
+name: structural-boundary-static-policy
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check structural overlay policy
+        run: make policy-check
+      - name: Authority sentinel
+        run: test "NOT_D01B_NOT_CUT_AUTHORITY" = "NOT_D01B_NOT_CUT_AUTHORITY"
+
+# NOT_D01B_NOT_CUT_AUTHORITY. This manual structural workflow has no secrets, write permission,
+# artifact publication, deployment, product build, or live-system job.
+# Readiness: __OWNER_READINESS__.
+# Legal readiness: BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
+WORKFLOW
 
 sub fail {
   print STDERR "owner roots: $_[0]\n";
@@ -349,94 +410,17 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       || $makefile =~
         /^\t.*\b(?:fly|wrangler|kubectl|helm|scp|ssh|terraform\s+apply|curl)\b/im;
 
-  my $workflow = $content{".github/workflows/ci.yml"};
-  my @top_level = $workflow =~ /^([A-Za-z][A-Za-z0-9_-]*):/mg;
-  fail("$owner workflow top-level structure is not closed")
-    unless join("\0", @top_level)
-      eq join("\0", qw(name on concurrency permissions jobs));
-  fail("$owner workflow identity or concurrency policy differs from the closed structure")
-    unless $workflow =~ /^name:\s*structural-boundary-static-policy\s*$/m
-      && index(
-        $workflow,
-        '  group: ${{ github.workflow }}-${{ github.ref }}' . "\n",
-      ) >= 0
-      && $workflow =~ /^  cancel-in-progress:\s*true\s*$/m;
-
-  my ($trigger_block) =
-    $workflow =~ /^on:\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:)/ms;
-  my @trigger_line = grep { $_ ne "" }
-    map { my $line = $_; $line =~ s/\s+\z//; $line }
-    split(/\n/, $trigger_block // "", -1);
-  fail("$owner workflow trigger block must contain only workflow_dispatch")
-    unless @trigger_line == 1 && $trigger_line[0] eq "  workflow_dispatch:";
-
-  my ($permissions_block) =
-    $workflow =~ /^permissions:\n(.*?)(?=^[A-Za-z][A-Za-z0-9_-]*:)/ms;
-  my @permissions_line = grep { $_ ne "" }
-    map { my $line = $_; $line =~ s/\s+\z//; $line }
-    split(/\n/, $permissions_block // "", -1);
-  fail("$owner workflow permissions block must be exactly contents: read")
-    unless @permissions_line == 1 && $permissions_line[0] eq "  contents: read";
-
-  fail("$owner workflow may not declare or inherit secrets")
-    if $workflow =~ /\$\{\{\s*secrets\b/i
-      || $workflow =~ /^\s*secrets\s*:/mi;
-  fail("$owner workflow may not use reusable workflow jobs")
-    if $workflow =~ /^    uses\s*:/m;
-
-  my ($jobs_block) = $workflow =~ /^jobs:\n(.*)\z/ms;
-  my @job = ($jobs_block // "") =~ /^  ([A-Za-z][A-Za-z0-9_-]*):\s*$/mg;
-  fail("$owner workflow jobs must contain only policy")
-    unless @job == 1 && $job[0] eq "policy";
-
-  my @uses = $workflow =~
-    /^\s+(?:-\s+)?uses:\s*(\S+)\s*$/mg;
-  fail("$owner workflow uses is not pinned and allowlisted")
-    unless @uses == 1 && $uses[0] eq $checkout_action;
-  fail("$owner workflow checkout must discard credentials")
-    unless (() = $workflow =~
-      /^\s*persist-credentials\s*:\s*false\s*$/mg) == 1;
-  fail("$owner workflow runner and timeout policy differ from the closed structure")
-    unless (() = $workflow =~ /^\s*runs-on\s*:\s*ubuntu-latest\s*$/mg) == 1
-      && (() = $workflow =~ /^\s*timeout-minutes\s*:\s*10\s*$/mg) == 1;
-
-  my @command = $workflow =~ /^\s*run\s*:\s*(.*?)\s*$/mg;
-  my @expected_command = (
-    "make policy-check",
-    "test \"$sentinel\" = \"$sentinel\"",
-  );
-  fail("$owner workflow must contain exactly two approved commands")
-    unless join("\0", @command) eq join("\0", @expected_command);
-
-  my @actual_structure;
-  for my $line (split(/\n/, $workflow, -1)) {
-    next unless $line =~ /^(\s*)(?:-\s+)?([A-Za-z][A-Za-z0-9_-]*):/;
-    push @actual_structure, length($1) . ":" . $2;
+  for my $relative (sort keys %{$approved_policy_sha256{$owner}}) {
+    my $actual_sha256 = sha256_hex($content{$relative});
+    fail("$owner $relative differs from approved policy content")
+      unless $actual_sha256 eq $approved_policy_sha256{$owner}->{$relative};
   }
-  my @expected_structure = qw(
-    0:name
-    0:on
-    2:workflow_dispatch
-    0:concurrency
-    2:group
-    2:cancel-in-progress
-    0:permissions
-    2:contents
-    0:jobs
-    2:policy
-    4:runs-on
-    4:timeout-minutes
-    4:steps
-    6:uses
-    8:with
-    10:persist-credentials
-    6:name
-    8:run
-    6:name
-    8:run
-  );
-  fail("$owner workflow mapping structure differs from the closed allowlist")
-    unless join("\0", @actual_structure) eq join("\0", @expected_structure);
+
+  my $workflow = $content{".github/workflows/ci.yml"};
+  my $expected_workflow = $canonical_workflow_template;
+  $expected_workflow =~ s/__OWNER_READINESS__/$readiness{$owner}/g;
+  fail("$owner workflow differs byte-for-byte from canonical policy")
+    unless $workflow eq $expected_workflow;
 
   my $flake = $content{"flake.nix"};
   fail("$owner flake must expose a development shell only")

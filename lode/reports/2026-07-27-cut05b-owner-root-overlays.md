@@ -39,14 +39,18 @@ stale two-project claims, local/composite/sibling/file dependency fallbacks, sna
 versions, actionable publish/deploy/live targets, and absent shared legal inputs. Every owner
 README, `AGENTS.md`, `CLAUDE.md`, Makefile, and CI policy must contain exactly that owner's
 readiness marker plus `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`; explicit READY prose or another
-owner's marker is rejected.
+owner's marker is rejected. The four prose/Make policy roots are also pinned to their approved
+byte-content SHA-256 identities, so an unrecognized continuation, rewording, or appended authority
+claim fails even when it evades semantic phrase matching.
 
-The workflow grammar is closed: its only trigger is `workflow_dispatch`, permissions are exactly
-`contents: read`, its only job is `policy`, its sole action is the allowlisted checkout action at
-the pinned 40-hex identity, credentials are discarded, and its commands are exactly
-`make policy-check` plus the authority-sentinel comparison. Reusable workflow jobs, inherited or
-direct secrets, extra structure keys, commands, actions, jobs, triggers, and write permissions fail
-closed.
+Workflow acceptance is byte equality, not YAML-shaped regex inference. The checker embeds one
+canonical workflow literal and substitutes only the exact owner readiness marker. Consequently its
+only trigger is `workflow_dispatch`, permissions are exactly `contents: read`, its only job is
+`policy`, its sole action is the allowlisted checkout action at the pinned 40-hex identity,
+credentials are discarded, and its commands are exactly `make policy-check` plus the
+authority-sentinel comparison. Any other byte sequence fails, including reusable workflow jobs,
+inherited or direct secrets, scalar continuations, quoted keys, flow maps, extra commands, actions,
+jobs, triggers, or write permissions.
 
 ## Honest readiness
 
@@ -97,9 +101,11 @@ here.
 No Gradle execution is appropriate: downstream builds are intentionally blocked pending exact
 coordinate conversion and artifact lock.
 
-Negative fixtures include NOTICE/readiness promotion in policy prose, wrong owner and legal
-markers, `pull_request_target`, `actions: write`, an unpinned action, an extra command, and an
-attacker reusable workflow with `secrets: inherit`, plus direct secret interpolation.
+Negative fixtures include NOTICE/readiness promotion in policy prose, alternate legal-authorization
+language, wrong owner and legal markers, `pull_request_target`, `actions: write`, an unpinned
+action, an extra command, plain-scalar continuation, quoted `run` and permission keys, a flow-map
+step, a fully quoted attacker reusable workflow with `secrets: inherit`, and direct secret
+interpolation.
 
 ## Next safe move
 
