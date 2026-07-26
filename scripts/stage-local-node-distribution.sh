@@ -47,6 +47,13 @@ fail() {
   exit 1
 }
 
+remove_tree() {
+  local path=$1
+  [[ -d "$path" ]] || return 0
+  chmod -R u+w "$path" 2>/dev/null || true
+  rm -rf "$path"
+}
+
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
 [[ -n "$OUTPUT" ]] || fail "--output is required"
@@ -107,9 +114,9 @@ WORK=$(mktemp -d "$parent/.${name}.work.XXXXXX")
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
 installed=0
 cleanup() {
-  rm -rf "$WORK"
+  remove_tree "$WORK"
   if [[ "$installed" -eq 0 && -d "$STAGING" ]]; then
-    rm -rf "$STAGING"
+    remove_tree "$STAGING"
   fi
 }
 trap cleanup EXIT

@@ -46,6 +46,13 @@ fail() {
   exit 1
 }
 
+remove_tree() {
+  local path=$1
+  [[ -d "$path" ]] || return 0
+  chmod -R u+w "$path" 2>/dev/null || true
+  rm -rf "$path"
+}
+
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
@@ -81,7 +88,7 @@ STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
 installed=0
 cleanup() {
   if [[ "$installed" -eq 0 && -d "$STAGING" ]]; then
-    rm -rf "$STAGING"
+    remove_tree "$STAGING"
   fi
 }
 trap cleanup EXIT
@@ -90,6 +97,6 @@ BUNDLE="$STAGING/${ARCHIVE%.tar.gz}"
 [[ -d "$BUNDLE" ]] || fail "verified archive lacks its immutable top-level directory"
 mv "$BUNDLE" "$OUTPUT"
 installed=1
-rm -rf "$STAGING"
+remove_tree "$STAGING"
 
 printf 'PASS: atomically extracted verified node distribution: %s\n' "$OUTPUT"

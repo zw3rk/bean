@@ -42,6 +42,13 @@ fail() {
   exit 1
 }
 
+remove_tree() {
+  local path=$1
+  [[ -d "$path" ]] || return 0
+  chmod -R u+w "$path" 2>/dev/null || true
+  rm -rf "$path"
+}
+
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
@@ -115,7 +122,7 @@ if ! tar -tvzf "$REPOSITORY/$ARCHIVE" \
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+trap 'remove_tree "$TMP"' EXIT
 tar -xzf "$REPOSITORY/$ARCHIVE" -C "$TMP"
 BUNDLE="$TMP/${ARCHIVE%.tar.gz}"
 [[ -d "$BUNDLE" ]] || fail "archive lacks its exact immutable top-level directory"

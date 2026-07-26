@@ -9,9 +9,14 @@ EXTRACTOR="$ROOT/scripts/extract-local-node-distribution.sh"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-system-test.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
 REPOSITORY="$TMP/repository"
 EXTRACTED="$TMP/extracted"
+
+cleanup() {
+  chmod -R u+w "$TMP" 2>/dev/null || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 [[ -z "$(git -C "$ROOT" status --porcelain)" ]] || {
   printf '✗ source repository must be clean for the pinned distribution system test\n' >&2

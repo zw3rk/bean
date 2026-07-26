@@ -63,6 +63,13 @@ fail() {
   exit 1
 }
 
+remove_tree() {
+  local path=$1
+  [[ -d "$path" ]] || return 0
+  chmod -R u+w "$path" 2>/dev/null || true
+  rm -rf "$path"
+}
+
 sha256_file() {
   perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' "$1"
 }
@@ -91,7 +98,7 @@ EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
 
 if [[ "$MODE" == "check" ]]; then
   TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
-  trap 'rm -rf "$TMP_CHECK"' EXIT
+  trap 'remove_tree "$TMP_CHECK"' EXIT
   "$0" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$BUNDLE" --repository "$TMP_CHECK" >/dev/null
   if ! diff -r "$TMP_CHECK" "$REPOSITORY" >/dev/null; then
@@ -238,7 +245,7 @@ print "]}\n";
 PERL
 
 TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
-trap 'rm -rf "$TMP_ARCHIVE"' EXIT
+trap 'remove_tree "$TMP_ARCHIVE"' EXIT
 mkdir "$TMP_ARCHIVE/$NAME"
 cp -R "$BUNDLE/." "$TMP_ARCHIVE/$NAME/"
 (
