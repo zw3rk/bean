@@ -13,6 +13,10 @@ CUT-04 now has a fail-closed, local-only production path for one aligned zw3rk a
 does not publish to a durable repository and grants no source-cut, release, deployment, or supported
 API authority.
 
+This report covers only the Maven library family and BOM. The separately verified executable
+boundary is the [pinned local node distribution](2026-07-26-cut04-node-distribution.md);
+`node-app` remains forbidden from Maven publication.
+
 `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
 The implementation branch started from

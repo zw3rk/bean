@@ -147,6 +147,7 @@ title: "reports/ index"
 - [Repository boundary checkpoint after the consumer and R3 train](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 - [Authoritative project, module, and application inventory](2026-07-26-authoritative-project-inventory.md)
 - [CUT-04 — provisional local zw3rk artifact production](2026-07-26-cut04-local-artifact-production.md)
+- [CUT-04 — pinned local Bean node distribution](2026-07-26-cut04-node-distribution.md)
 - [D-02B immutable ledger value surface V1 at `a6a16b388`](2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md)
 - [LEAN-05 forge adoption and PoolTool extraction at `e5ad10f9b`](2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [LEAN-05 observability API and node-operations performance split at `ee8ae316b`](2026-07-26-lean-05-observability-perf-ee8ae316b.md)

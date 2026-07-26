@@ -71,6 +71,22 @@ when the exact repository or checksum is absent.
 This settles the local build equivalent of D-06. It makes no durable availability, signing-service,
 retention, or remote-publication claim.
 
+The runnable Bean node is a separate, non-Maven distribution. It is built only from a clean
+checkout at the exact source SHA and installed atomically into a new external directory. Its
+canonical `tar.gz` contains the `node-app` runtime closure, an exact JDK, the mandatory
+libsodium-vrf, blst, and libsecp256k1 native libraries, and a fixed launcher. Adjacent provenance,
+CycloneDX, payload, and repository SHA-256 ledgers bind that complete closure. Archive construction
+uses the pinned GNU tar and gzip from the Nix development shell with sorted paths, fixed time,
+numeric ownership, hard-link dereferencing, and gzip timestamp/name suppression.
+
+The distribution is the only cross-repository node-execution boundary. It must exclude every
+project JAR whose authoritative module-layer owner is Bitgongjakso or Kalxas. It must also scan JAR
+entries for shaded fork-oracle utilities, `NetworkForkMain`, and optional operator-provider service
+descriptors. `node-app` remains forbidden from Maven publication. A downstream integration test may
+launch the verified extracted node and use a supported wire protocol; it may not regain a
+`node-app` project/source dependency. Cross-host runtime cells remain D-08 gates and are not implied
+by a same-host local smoke.
+
 ### 3. Supported pre-1.0 surface
 
 D-02B is accepted as a generated exact allowlist, not as every `public` declaration. The final

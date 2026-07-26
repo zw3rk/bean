@@ -26,6 +26,7 @@ status: provisional
 ## Read first
 
 - [CUT-04 report](../reports/2026-07-26-cut04-local-artifact-production.md)
+- [Separate CUT-04 node-distribution report](../reports/2026-07-26-cut04-node-distribution.md)
 - [Local cut contract](../decisions/0041-local-three-repository-cut-contracts.md)
 - [Repository-boundary execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
 - `config/architecture/zw3rk-artifact-family.tsv`
