@@ -42,8 +42,20 @@ prepare_fixture() {
   local fixture="$TMP/$name/source"
   cut_fixture_new_repository "$fixture"
   printf 'Apache License fixture\n' >"$fixture/LICENSE"
+  printf 'bean-local-three-owner-split-fixture-v1\n' \
+    >"$fixture/.bean-split-runner-fixture"
   mkdir -p "$fixture/config"
   printf 'Copyright fixture\n' >"$fixture/config/license-header.txt"
+  for path in \
+    scripts/architecture/cut-materializer.pl \
+    scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/materialize-three-owner-rehearsal.sh \
+    scripts/architecture/materialize-kalxas-rehearsal.sh \
+    scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
+    scripts/architecture/materialize-zw3rk-rehearsal.sh; do
+    mkdir -p "$fixture/$(dirname "$path")"
+    cp "$ROOT/$path" "$fixture/$path"
+  done
 
   local owner
   for owner in kalxas bitgongjakso zw3rk; do
@@ -153,9 +165,9 @@ grep -Fxq 'state=DOWNSTREAM_PUBLISHED' "$base/coordinator/transaction/state.prop
   || fail "publish state is not DOWNSTREAM_PUBLISHED"
 
 kalxas_tree=$(sed -n 's/^tree_sha256=//p' \
-  "$base/coordinator/transaction/evidence/kalxas/tuple.properties")
+  "$base/coordinator/transaction/evidence/kalxas/final.properties")
 bitgong_tree=$(sed -n 's/^tree_sha256=//p' \
-  "$base/coordinator/transaction/evidence/bitgongjakso/tuple.properties")
+  "$base/coordinator/transaction/evidence/bitgongjakso/final.properties")
 {
   printf 'format=bean-split-downstream-validation-v1\n'
   printf 'cut_sha=%s\n' "$cut_sha"

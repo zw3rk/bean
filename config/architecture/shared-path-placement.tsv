@@ -114,6 +114,7 @@ scripts/architecture/materialize-kalxas-rehearsal.sh	split-coordinator-only	-	-	
 scripts/architecture/materialize-three-owner-rehearsal.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/architecture/resolve-lode-ownership.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/architecture/resolve-three-owner-cut.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
+scripts/architecture/run-local-three-owner-split.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-bean-supported-api.sh	owner-root-copy	zw3rk	scripts/check-bean-supported-api.sh	-	zw3rk	-	READY
 scripts/check-commit-trailers.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/check-commit-trailers.sh	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/check-dependency-direction.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/check-dependency-direction.sh	repository-root-template	all-owners	standalone-policy-checks	READY
@@ -142,7 +143,6 @@ scripts/test/classify-lode-ownership-test.sh	split-coordinator-only	-	-	-	split-
 scripts/test/cut-history-filter-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/cut-materializer-fixture.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/cut-materializer-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
-scripts/test/local-three-owner-split-runner-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	repository-root-template	all-owners	standalone-policy-checks	READY
@@ -159,6 +159,7 @@ scripts/test/lean05-node-diagnostics-split-test.sh	split-coordinator-only	-	-	-	
 scripts/test/lean05-node-ops-tools-mechanical-split-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/lean05-observability-perf-split-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/lean05-provider-classpath-smoke.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
+scripts/test/local-three-owner-split-runner-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/lode-index-check-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/node-diagnostics-supported-api-test.sh	owner-root-copy	zw3rk	scripts/test/node-diagnostics-supported-api-test.sh	-	zw3rk	-	READY
 scripts/test/owner-root-templates-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
