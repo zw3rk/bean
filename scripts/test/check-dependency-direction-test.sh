@@ -348,6 +348,50 @@ assert_contains "callable reference non-code preserves graph counts" \
   "$callable_project_non_code_output" \
   "5 projects; 6 direct main edges; 1 declared test/integration edges"
 
+private_testkit_find_project=$(fresh_fixture private-testkit-find-project)
+add_private_testkit_project "$private_testkit_find_project"
+cat >>"$private_testkit_find_project/app/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(findProject(":testkit")!!) }
+EOF
+expect_failure "dynamic findProject private testkit edge fails closed" \
+  "$private_testkit_find_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_qualified_find_project=$(fresh_fixture private-testkit-qualified-find-project)
+add_private_testkit_project "$private_testkit_qualified_find_project"
+cat >>"$private_testkit_qualified_find_project/app/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(rootProject.findProject(":testkit")!!) }
+EOF
+expect_failure "qualified findProject private testkit edge fails closed" \
+  "$private_testkit_qualified_find_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_backticked_find_project=$(fresh_fixture private-testkit-backticked-find-project)
+add_private_testkit_project "$private_testkit_backticked_find_project"
+cat >>"$private_testkit_backticked_find_project/app/build.gradle.kts" <<'EOF'
+
+dependencies { testImplementation(rootProject.`findProject`(":testkit")!!) }
+EOF
+expect_failure "backticked findProject private testkit edge fails closed" \
+  "$private_testkit_backticked_find_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+find_project_non_code=$(fresh_fixture find-project-non-code)
+cat >>"$find_project_non_code/app/build.gradle.kts" <<'EOF'
+
+val findProjectDiagnostic = """findProject(":testkit") and rootProject.`findProject`(":testkit")"""
+// findProject(":testkit")
+/* rootProject.findProject(":testkit") */
+EOF
+find_project_non_code_output=$(
+  "$CHECKER" "$find_project_non_code" 2>&1
+) || fail "findProject references in comments/strings failed: $find_project_non_code_output"
+assert_contains "findProject non-code preserves graph counts" \
+  "$find_project_non_code_output" \
+  "5 projects; 6 direct main edges; 1 declared test/integration edges"
+
 private_testkit_backticked_accessor=$(fresh_fixture private-testkit-backticked-accessor)
 add_private_testkit_project "$private_testkit_backticked_accessor"
 cat >>"$private_testkit_backticked_accessor/app/build.gradle.kts" <<'EOF'

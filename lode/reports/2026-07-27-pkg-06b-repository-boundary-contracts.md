@@ -68,9 +68,12 @@ classification emits a graph edge. The sole non-edge classification is a literal
 task-wiring reference whose target already has an emitted MAIN edge in the same build file; a
 TEST-only edge never authorizes it. Dynamic project paths, unmatched references, and accounting
 mismatches are hard failures. A code-visible canonical `::project` callable reference also fails
-closed, including when `project` is backticked; comments and strings remain inert. The repository
-root build is outside this per-settings-project scan. A custom configuration counts as
-test/integration scope only when its name proves that scope.
+closed, including when `project` is backticked. Code-visible canonical `findProject` identifiers
+also fail closed, whether direct, qualified, or backticked; comments and strings remain inert.
+Dynamic project discovery is outside the accepted source grammar and the final cut separately
+cross-checks the resolved Gradle graph. The repository root build is outside this
+per-settings-project scan. A custom configuration counts as test/integration scope only when its
+name proves that scope.
 Gradle type-safe project accessors are deliberately unsupported. Both settings and project-build
 lexers canonicalize backticked identifiers. Every code-visible canonical
 `enableFeaturePreview(...)` call in settings fails regardless of argument spelling or string
