@@ -660,7 +660,7 @@ if ($observations_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /35 projects; 93 direct main edges; 17 declared test\/integration edges/;
+      m{36 projects; 96 direct main edges; 17 declared test/integration edges};
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
