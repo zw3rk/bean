@@ -177,6 +177,38 @@ while IFS= read -r project; do
   fi
 done <"$TABLE_PROJECTS"
 
+for retired_project in from-genesis-indexer ledger-api; do
+  if [[ -n "${SETTINGS_PROJECT[$retired_project]+x}" ]]; then
+    printf 'retired project returned to settings: %s\n' "$retired_project" >>"$ERRORS"
+  fi
+  if [[ -n "${LAYER[$retired_project]+x}" ]]; then
+    printf 'retired project returned to D-10: %s\n' "$retired_project" >>"$ERRORS"
+  fi
+  if [[ -d "$retired_project" \
+    && -n "$(find "$retired_project" -type f -print -quit)" ]]; then
+    printf 'retired source path returned: %s\n' "$retired_project" >>"$ERRORS"
+  fi
+done
+
+while IFS= read -r -d '' production_source; do
+  if grep -Eq \
+    '\b(class|enum)[[:space:]]+(FromGenesisLiveMain|BootstrapMode)\b' \
+    "$production_source"; then
+    printf 'retired entrypoint/type returned in production source: %s\n' \
+      "${production_source#./}" >>"$ERRORS"
+  fi
+done < <(find . -type f -path '*/src/main/java/*' -name '*.java' -print0)
+
+MANIFEST=config/architecture/kalxas-extraction.paths
+if [[ -f "$MANIFEST" ]]; then
+  while IFS=$'\t' read -r record disposition match source _; do
+    if [[ "$record" == "classify" && "$disposition" == "conditional" \
+      && "$match" == "tree" && "$source" =~ ^(from-genesis-indexer|ledger-api)$ ]]; then
+      printf 'retired manifest conditional returned: %s\n' "$source" >>"$ERRORS"
+    fi
+  done <"$MANIFEST"
+fi
+
 if [[ -s "$ERRORS" ]]; then
   sort -u "$ERRORS" | sed 's/^/✗ /' >&2
   exit 1

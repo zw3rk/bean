@@ -29,13 +29,13 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 32 |
-| Direct production edges | 91 |
+| Projects | 30 |
+| Direct production edges | 88 |
 | Direct test/integration edges | 16 |
-| Live temporary exceptions | 7 |
-| Application distributions | 12 |
+| Live temporary exceptions | 5 |
+| Application distributions | 11 |
 | Unconditional libraries | 18 |
-| Conditional bridge/tool/library projects | 4 |
+| Conditional bridge/tool/library projects | 2 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
 roles are `conditional-bridge`; mixed benchmark and integration-application roles are
@@ -54,8 +54,6 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `consensus` | 4 | zw3rk | core-library | retain | library | — |
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
 | `crypto-ffi-sodium` | 1 | zw3rk | core-native-library | retain | library | — |
-| `from-genesis-indexer` | 6 | kalxas | index-composition | move-after-bridge | conditional-bridge | `com.zw3rk.bean.indexer.FromGenesisLiveMain` |
-| `ledger-api` | 0 | zw3rk | placeholder-library | complete-or-remove | conditional-library | — |
 | `ledger-byron` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-conway` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-dijkstra` | 4 | zw3rk | core-library | retain | library | — |
@@ -111,9 +109,6 @@ not transitive.
 | `consensus` | `implementation` | `network-protocols` |
 | `consensus` | `implementation` | `storage` |
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
-| `from-genesis-indexer` | `implementation` | `bean-index` |
-| `from-genesis-indexer` | `implementation` | `node-app` |
-| `from-genesis-indexer` | `implementation` | `storage` |
 | `ledger-byron` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `crypto` |
 | `ledger-conway` | `api` | `cbor` |
@@ -205,8 +200,6 @@ These edges are reported separately and are never promoted to production depende
 
 | Depender | Dependency | Exception owner | Removal package | Removal predicate |
 |---|---|---|---|---|
-| `from-genesis-indexer` | `bean-index` | kalxas | `PKG-10B` | accepted D-04B design removes the node-app project edge and resolves the composition boundary |
-| `from-genesis-indexer` | `node-app` | kalxas | `PKG-10B` | accepted D-04B design removes the node-app project edge and resolves the composition boundary |
 | `ledger-conway` | `network-protocols` | zw3rk | `PKG-14` | ledger transaction references no longer depend on Leios wire types |
 | `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
 | `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
@@ -227,8 +220,6 @@ graph TD
   consensus["consensus<br/>zw3rk · core-library · library"]
   crypto["crypto<br/>zw3rk · core-library · library"]
   crypto_ffi_sodium["crypto-ffi-sodium<br/>zw3rk · core-native-library · library"]
-  from_genesis_indexer["from-genesis-indexer<br/>kalxas · index-composition · conditional-bridge"]
-  ledger_api["ledger-api<br/>zw3rk · placeholder-library · conditional-library"]
   ledger_byron["ledger-byron<br/>zw3rk · core-library · library"]
   ledger_conway["ledger-conway<br/>zw3rk · core-library · library"]
   ledger_dijkstra["ledger-dijkstra<br/>zw3rk · core-library · library"]
@@ -276,9 +267,6 @@ graph TD
   consensus -->|implementation| network_protocols
   consensus -->|implementation| storage
   crypto_ffi_sodium -->|implementation| crypto
-  from_genesis_indexer -->|implementation| bean_index
-  from_genesis_indexer -->|implementation| node_app
-  from_genesis_indexer -->|implementation| storage
   ledger_byron -->|implementation| cbor
   ledger_byron -->|implementation| crypto
   ledger_conway -->|api| cbor

@@ -225,8 +225,6 @@ classify	conditional	literal	scripts/check-helidon-confined.sh	-	split-coordinat
 classify	conditional	literal	scripts/check-relay-proxy-proto.sh	-	split-coordinator	PKG-06C	subject-owner-and-supported-executable-root-recorded	before-PKG-20K
 classify	conditional	literal	scripts/test/make-dist-index-test.sh	-	split-coordinator	PKG-06C	subject-owner-and-supported-executable-root-recorded	before-PKG-20K
 classify	conditional	tree	bean-commons	-	split-coordinator	LEAN-07+PKG-06C	zero-consumer-delete-or-bitgongjakso-move-recorded	before-PKG-20B
-classify	conditional	tree	from-genesis-indexer	-	split-coordinator	PKG-10A+PKG-10B	supported-sync-seam-retain-composition-or-retirement-implemented	before-PKG-20K
-classify	conditional	tree	ledger-api	-	split-coordinator	LEAN-07+PKG-06C	supported-consumer-completed-or-project-removed	before-PKG-20K
 classify	excluded	literal	node-app/src/integrationTest/resources/devnet/dev2bean/pools-keys/pool1/kes.skey	-	split-coordinator	-	-	-
 classify	excluded	literal	node-app/src/integrationTest/resources/devnet/dev2bean/pools-keys/pool1/vrf.skey	-	split-coordinator	-	-	-
 classify	excluded	literal	node-app/src/integrationTest/resources/devnet/dev2bean/pools-keys/pool2/kes.skey	-	split-coordinator	-	-	-
@@ -2981,9 +2979,7 @@ deny	kalxas-moved	tree	consensus	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	crypto	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	crypto-ffi-sodium	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	dist	-	split-coordinator	-	-	-
-deny	kalxas-moved	tree	from-genesis-indexer	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	keys	-	split-coordinator	-	-	-
-deny	kalxas-moved	tree	ledger-api	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	ledger-byron	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	ledger-conway	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	ledger-dijkstra	-	split-coordinator	-	-	-

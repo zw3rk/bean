@@ -16,7 +16,6 @@ include(
     "node-diffusion",
     "relay-runtime",
     "relay-app",
-    "ledger-api",
     "ledger-byron",
     "ledger-conway",
     // Dijkstra-era transaction codec + (later) phase-1 validator. Depends downward on ledger-conway
@@ -32,10 +31,6 @@ include(
     // Standalone history/analytics indexer (ADR-0011): tiered, rollback-aware, native-asset aware.
     // Optional leaf consumer — the node never depends on it.
     "bean-index",
-    // from-genesis-indexer (#143): fold-during-sync — joins node-app (sync) + bean-index (index)
-    // above both; builds the off-heap index AS the chain syncs, in one process (no full chain on
-    // disk at once). See lode/research/genesis-sync/sync-and-fold-paths.md.
-    "from-genesis-indexer",
     // Adversarial transaction fuzzer: blasts the N2C/N2N tx-admission paths to prove a strict
     // mempool never admits a fundamentally invalid tx and the node never misbehaves. Leaf module.
     "tx-fuzzer",

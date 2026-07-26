@@ -53,13 +53,12 @@ expect_failure() {
   assert_contains "$label" "$output" "$expected"
 }
 
-# Regression: the former hand-written RANK loop returned success without ever naming or
-# inspecting from-genesis-indexer (or any sentry project).
+# Regression: the former hand-written RANK loop returned success without inspecting every project.
 actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
-# PKG-09 commit 45a451cd7 moved the Leios profile harness into bean-index and removed benchmark's
-# former implementation(project(":bean-index")) edge, so the historical PKG-01 count is now 82.
+# D-04B/LEAN-07 retire two projects, the from-genesis composition's three production edges, and
+# its two temporary exceptions from the post-PKG-09 graph.
 assert_contains "current project count" "$actual_output" \
-  "32 projects; 91 direct main edges; 16 declared test/integration edges"
+  "30 projects; 88 direct main edges; 16 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -76,9 +75,11 @@ assert_not_contains "standalone relay runtime tests do not consume retained node
   $'TEST\trelay-runtime\ttestImplementation\tnode-app'
 assert_not_contains "relay runtime tests do not consume the application layer" "$actual_output" \
   $'TEST\trelay-runtime\ttestImplementation\trelay-app'
-assert_contains "formerly omitted current project" "$actual_output" \
-  $'PROJECT\tfrom-genesis-indexer\tlayer=6'
-for moved_project in bean-index from-genesis-indexer sentry-protocol tx-fuzzer; do
+for retired_project in from-genesis-indexer ledger-api; do
+  assert_not_contains "$retired_project stays retired" "$actual_output" \
+    $'PROJECT\t'"$retired_project"$'\t'
+done
+for moved_project in bean-index sentry-protocol tx-fuzzer; do
   assert_not_contains "$moved_project does not declare retained testkit" "$actual_output" \
     $'TEST\t'"$moved_project"$'\ttestImplementation\ttestkit'
 done
@@ -167,11 +168,11 @@ expect_failure "indirect project wrapper fails closed" "$indirect_project_wrappe
   "cross-owner retained test-fixture dependency: app (bitgongjakso) -> mid (zw3rk) (testImplementation)"
 
 unknown=$(fresh_fixture unknown)
-printf '\ninclude("from-genesis-indexer")\n' >>"$unknown/settings.gradle.kts"
-mkdir -p "$unknown/from-genesis-indexer"
-printf 'plugins { java }\n' >"$unknown/from-genesis-indexer/build.gradle.kts"
+printf '\ninclude("ghost-project")\n' >>"$unknown/settings.gradle.kts"
+mkdir -p "$unknown/ghost-project"
+printf 'plugins { java }\n' >"$unknown/ghost-project/build.gradle.kts"
 expect_failure "unknown project" "$unknown" \
-  "unclassified settings project: from-genesis-indexer"
+  "unclassified settings project: ghost-project"
 
 retired_setting=$(fresh_fixture retired-setting)
 printf '\ninclude("from-genesis-indexer")\n' >>"$retired_setting/settings.gradle.kts"
