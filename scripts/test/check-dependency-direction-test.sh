@@ -310,6 +310,44 @@ expect_failure "backticked project function private testkit edge" \
   "$private_testkit_backticked_project" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
 
+private_testkit_callable_project=$(fresh_fixture private-testkit-callable-project)
+add_private_testkit_project "$private_testkit_callable_project"
+cat >>"$private_testkit_callable_project/app/build.gradle.kts" <<'EOF'
+
+val resolver: (String) -> Project = this::project
+dependencies { testImplementation(resolver(":testkit")) }
+EOF
+expect_failure "callable project reference fails closed" \
+  "$private_testkit_callable_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_backticked_callable_project=$(
+  fresh_fixture private-testkit-backticked-callable-project
+)
+add_private_testkit_project "$private_testkit_backticked_callable_project"
+cat >>"$private_testkit_backticked_callable_project/app/build.gradle.kts" <<'EOF'
+
+val resolver: (String) -> Project = this::`project`
+dependencies { testImplementation(resolver(":testkit")) }
+EOF
+expect_failure "backticked callable project reference fails closed" \
+  "$private_testkit_backticked_callable_project" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+callable_project_non_code=$(fresh_fixture callable-project-non-code)
+cat >>"$callable_project_non_code/app/build.gradle.kts" <<'EOF'
+
+val callableDiagnostic = """this::project and this::`project`"""
+// val resolver = this::project
+/* val resolver = this::`project` */
+EOF
+callable_project_non_code_output=$(
+  "$CHECKER" "$callable_project_non_code" 2>&1
+) || fail "callable project references in comments/strings failed: $callable_project_non_code_output"
+assert_contains "callable reference non-code preserves graph counts" \
+  "$callable_project_non_code_output" \
+  "5 projects; 6 direct main edges; 1 declared test/integration edges"
+
 private_testkit_backticked_accessor=$(fresh_fixture private-testkit-backticked-accessor)
 add_private_testkit_project "$private_testkit_backticked_accessor"
 cat >>"$private_testkit_backticked_accessor/app/build.gradle.kts" <<'EOF'
