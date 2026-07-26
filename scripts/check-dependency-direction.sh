@@ -91,12 +91,17 @@ declare -A REMOVAL_PREDICATE=()
 declare -A SETTINGS_PROJECT=()
 declare -A EXCEPTION=()
 
+is_test_or_integration_configuration() {
+  local configuration=$1
+  [[ "$configuration" =~ (^|[-_.])(test|integration)([-_.]|$) \
+    || "$configuration" =~ ^(test|integration)($|[A-Z]) \
+    || "$configuration" =~ (Test|Integration)($|[A-Z]) ]]
+}
+
 check_test_fixture_edge_policy() {
   local depender=$1
   local configuration=$2
   local dependency=$3
-  local lower_configuration
-  lower_configuration=$(printf '%s' "$configuration" | tr '[:upper:]' '[:lower:]')
   if [[ "$dependency" == "testkit" ]]; then
     if [[ "${OWNER[$dependency]}" != "zw3rk" \
       || "${ROLE[$dependency]}" != "test-fixture-library" ]]; then
@@ -104,8 +109,7 @@ check_test_fixture_edge_policy() {
     elif [[ "${OWNER[$depender]}" != "zw3rk" ]]; then
       printf 'non-zw3rk project depends on private zw3rk testkit: %s (%s) -> %s (%s)\n' \
         "$depender" "${OWNER[$depender]}" "$dependency" "$configuration" >>"$ERRORS"
-    elif [[ "$lower_configuration" != *test* \
-      && "$lower_configuration" != *integration* ]]; then
+    elif ! is_test_or_integration_configuration "$configuration"; then
       printf 'zw3rk private testkit dependency must use test/integration scope: %s -> %s (%s)\n' \
         "$depender" "$dependency" "$configuration" >>"$ERRORS"
     fi
@@ -230,11 +234,12 @@ if [[ -s "$ERRORS" ]]; then
   exit 1
 fi
 
-# Extract configuration/project pairs from supported Kotlin dependency declarations. Quoted custom
-# configurations (for example "integrationTestImplementation") and one-level val aliases for
-# literal project(...) calls are accepted. Any project(...) wrapper in an unclassified dependency
-# configuration fails rather than becoming another silent graph hole. Gradle resolution remains
-# separate closure evidence for dependencies injected by plugins or other dynamic build logic.
+# Extract configuration/project pairs from balanced Kotlin dependencies blocks and top-level
+# dependencies.add(...) calls. Quoted custom configurations and typed/untyped one-level Project
+# aliases for literal project(...) calls are accepted. Every direct or expanded-alias dependency
+# project occurrence must emit exactly one edge; dynamic syntax and an occurrence/edge mismatch fail
+# rather than becoming a silent graph hole. Gradle resolution remains separate closure evidence for
+# dependencies injected by plugins or other dynamic build logic.
 while IFS= read -r project; do
   build_file="$project/build.gradle.kts"
   [[ -f "$build_file" ]] || {
@@ -247,8 +252,15 @@ while IFS= read -r project; do
     continue
   }
 
-  while IFS=$'\t' read -r configuration dependency; do
+  while IFS=$'\t' read -r configuration dependency parsed_edges; do
     [[ -n "$configuration" && -n "$dependency" ]] || continue
+    if [[ "$configuration" == "__ACCOUNT__" ]]; then
+      if [[ "$dependency" != "$parsed_edges" ]]; then
+        printf 'dependency project occurrence accounting mismatch in %s: %s occurrences, %s parsed edges\n' \
+          "$build_file" "$dependency" "$parsed_edges" >>"$ERRORS"
+      fi
+      continue
+    fi
     if [[ "$configuration" == "__UNSUPPORTED__" ]]; then
       printf 'unsupported project dependency declaration in %s\n' "$build_file" >>"$ERRORS"
       continue
@@ -264,8 +276,7 @@ while IFS= read -r project; do
         printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$MAIN_EDGES"
         ;;
       *)
-        lower_configuration=$(printf '%s' "$configuration" | tr '[:upper:]' '[:lower:]')
-        if [[ "$lower_configuration" == *test* || "$lower_configuration" == *integration* ]]; then
+        if is_test_or_integration_configuration "$configuration"; then
           printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$TEST_EDGES"
         else
           printf 'unsupported project dependency configuration: %s -> %s (%s)\n' \
@@ -275,67 +286,201 @@ while IFS= read -r project; do
     esac
   done < <(
     perl -0777 -ne '
-      s{/\*.*?\*/}{}sg;
-      s{//[^\n]*}{}g;
+      my $text = $_;
+      $text =~ s{/\*.*?\*/}{}sg;
+      $text =~ s{//[^\n]*}{}g;
+
+      my %project_alias_candidate;
       my %project_alias;
       while (
-        /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*
-         project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)/sgx
+        $text =~
+          /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
+           (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
+           project\s*\(/sgx
+      ) {
+        $project_alias_candidate{$1} = 1;
+      }
+      while (
+        $text =~
+          /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
+           (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
+           project\s*\(\s*(?:path\s*=\s*)?
+           ":?([a-z0-9][a-z0-9-]*)"\s*\)/sgx
       ) {
         $project_alias{$1} = $2;
       }
-      s{
-        \badd\s*\(
-        \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
-        ([A-Za-z_][A-Za-z0-9_]*)\s*
-        \)
-      }{
-        if (exists $project_alias{$2}) {
-          print "$1\t$project_alias{$2}\n";
-          " " x length($&)
-        } else {
-          $&
+
+      my @dependency_body;
+      my @dependency_body_range;
+      my $block_error = 0;
+      pos($text) = 0;
+      while ($text =~ /\bdependencies\s*\{/sg) {
+        my $start = pos($text);
+        my $depth = 1;
+        my $quote = 0;
+        my $escaped = 0;
+        my $index = $start;
+        for (; $index < length($text); ++$index) {
+          my $character = substr($text, $index, 1);
+          if ($quote) {
+            if ($escaped) {
+              $escaped = 0;
+            } elsif ($character eq "\\") {
+              $escaped = 1;
+            } elsif (($quote == 1 && $character eq "\"")
+              || ($quote == 2 && $character eq chr(39))) {
+              $quote = 0;
+            }
+            next;
+          }
+          if ($character eq "\"") {
+            $quote = 1;
+          } elsif ($character eq chr(39)) {
+            $quote = 2;
+          } elsif ($character eq "{") {
+            ++$depth;
+          } elsif ($character eq "}") {
+            --$depth;
+            last if $depth == 0;
+          }
         }
-      }egx;
-      s{
-        (?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
-        \s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)
-      }{
-        my $configuration = defined($1) ? $1 : $2;
-        if (exists $project_alias{$3}) {
-          print "$configuration\t$project_alias{$3}\n";
-          " " x length($&)
-        } else {
-          $&
+        if ($depth != 0) {
+          $block_error = 1;
+          last;
         }
-      }egx;
-      s{
-        \badd\s*\(
-        \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
-        project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)
-        \s*\)
-      }{
-        print "$1\t$2\n";
-        " " x length($&)
-      }egx;
-      s{
-        (?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
-        \s*\(\s*project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)\s*\)
-      }{
-        my $configuration = defined($1) ? $1 : $2;
-        print "$configuration\t$3\n";
-        " " x length($&)
-      }egx;
-      while (
-        /(?:
-          \badd\s*\([^,]+,\s*project\s*\(
-          |
-          (?:(?:"[A-Za-z][A-Za-z0-9]*")|[A-Za-z][A-Za-z0-9]*)
-          \s*\(\s*project\s*\(
-        )/sgx
-      ) {
-        print "__UNSUPPORTED__\tproject-wrapper\n";
+        push @dependency_body, substr($text, $start, $index - $start);
+        push @dependency_body_range, [$start, $index];
+        pos($text) = $index + 1;
       }
+
+      pos($text) = 0;
+      while ($text =~ /\bdependencies\s*[.]\s*(add)\s*\(/sg) {
+        my $start = $-[1];
+        my $arguments_start = pos($text);
+        my $inside_block = 0;
+        for my $range (@dependency_body_range) {
+          if ($start >= $range->[0] && $start < $range->[1]) {
+            $inside_block = 1;
+            last;
+          }
+        }
+
+        my $depth = 1;
+        my $quote = 0;
+        my $escaped = 0;
+        my $index = $arguments_start;
+        for (; $index < length($text); ++$index) {
+          my $character = substr($text, $index, 1);
+          if ($quote) {
+            if ($escaped) {
+              $escaped = 0;
+            } elsif ($character eq "\\") {
+              $escaped = 1;
+            } elsif (($quote == 1 && $character eq "\"")
+              || ($quote == 2 && $character eq chr(39))) {
+              $quote = 0;
+            }
+            next;
+          }
+          if ($character eq "\"") {
+            $quote = 1;
+          } elsif ($character eq chr(39)) {
+            $quote = 2;
+          } elsif ($character eq "(") {
+            ++$depth;
+          } elsif ($character eq ")") {
+            --$depth;
+            last if $depth == 0;
+          }
+        }
+        if ($depth != 0) {
+          $block_error = 1;
+          last;
+        }
+        push @dependency_body, substr($text, $start, $index - $start + 1)
+          unless $inside_block;
+        pos($text) = $index + 1;
+      }
+
+      my $occurrences = 0;
+      my $edges = 0;
+      for my $body (@dependency_body) {
+        my %alias_definition_position;
+        my %alias_definition_name_position;
+        while (
+          $body =~
+            /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*
+             (?::\s*(?:org[.]gradle[.]api[.])?Project\s*)?=\s*
+             (project\s*\()/sgx
+        ) {
+          $alias_definition_name_position{$-[1]} = 1;
+          $alias_definition_position{$-[2]} = 1;
+        }
+
+        my @direct_project_position;
+        while ($body =~ /\bproject\s*\(/sg) {
+          push @direct_project_position, $-[0]
+            unless $alias_definition_position{$-[0]};
+        }
+        $occurrences += scalar(@direct_project_position);
+
+        my %parsed_direct_position;
+        while (
+          $body =~
+            /(?:
+               \badd\s*\(\s*"([A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*
+              |
+               (?:(?:"([A-Za-z][A-Za-z0-9_.-]*)")
+                 |([A-Za-z][A-Za-z0-9]*))\s*\(\s*
+             )
+             (project\s*\(\s*(?:path\s*=\s*)?
+               ":?([a-z0-9][a-z0-9-]*)"\s*\))
+             \s*\)/sgx
+        ) {
+          my $configuration =
+            defined($1) ? $1 : defined($2) ? $2 : $3;
+          my $dependency = $5;
+          $parsed_direct_position{$-[4]} = 1;
+          ++$edges;
+          print "$configuration\t$dependency\n";
+        }
+
+        while (
+          $body =~
+            /(?:
+               \badd\s*\(\s*"([A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*
+              |
+               (?:(?:"([A-Za-z][A-Za-z0-9_.-]*)")
+                 |([A-Za-z][A-Za-z0-9]*))\s*\(\s*
+             )
+             ([A-Za-z_][A-Za-z0-9_]*)\s*\)/sgx
+        ) {
+          my $alias = $4;
+          next unless exists $project_alias_candidate{$alias};
+          my $configuration =
+            defined($1) ? $1 : defined($2) ? $2 : $3;
+          if (exists $project_alias{$alias}) {
+            ++$edges;
+            print "$configuration\t$project_alias{$alias}\n";
+          } else {
+            print "__UNSUPPORTED__\tproject-alias\n";
+          }
+        }
+
+        for my $alias (keys %project_alias_candidate) {
+          pos($body) = 0;
+          while ($body =~ /\b\Q$alias\E\b/sg) {
+            ++$occurrences unless $alias_definition_name_position{$-[0]};
+          }
+        }
+
+        for my $position (@direct_project_position) {
+          print "__UNSUPPORTED__\tproject-wrapper\n"
+            unless $parsed_direct_position{$position};
+        }
+      }
+      print "__UNSUPPORTED__\tdependencies-block\n" if $block_error;
+      print "__ACCOUNT__\t$occurrences\t$edges\n";
     ' "$build_file"
   )
 done <"$PROJECTS"

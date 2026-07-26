@@ -57,9 +57,14 @@ non-zw3rk `testkit` edge, the current graph contains only zw3rk test-scope consu
 remains forbidden from the publication family. The dependency-direction checker is the authoritative
 project-edge parser: it rejects any Bitgongjakso or Kalxas edge to `testkit`, rejects zw3rk production
 scope, parses literal, named-path, alias, `add`, and custom test-configuration forms, and fails closed
-on variable, interpolated, concatenated, or Groovy declarations. The publication checker separately
-continues to reject a `testkit` artifact coordinate; it does not duplicate project-graph parsing. No
-cross-repository fixture artifact is required by the current cut.
+on variable, interpolated, concatenated, or Groovy declarations. Typed and untyped one-level
+`Project` aliases and hyphenated quoted configurations are covered. Per build file, the checker
+extracts balanced dependency blocks and top-level `dependencies.add(...)` calls, then requires every
+direct or expanded-alias project occurrence to produce exactly one graph edge; any occurrence/edge
+mismatch is a hard failure. A custom configuration counts as test/integration scope only when its
+name proves that scope. The publication checker separately continues to reject a `testkit` artifact
+coordinate; it does not duplicate project-graph parsing. No cross-repository fixture artifact is
+required by the current cut.
 
 `--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
