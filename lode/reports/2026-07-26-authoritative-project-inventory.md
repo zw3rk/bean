@@ -110,9 +110,9 @@ not transitive.
 | `benchmark` | `implementation` | `network-protocols` |
 | `benchmark` | `implementation` | `node-app` |
 | `benchmark` | `implementation` | `storage` |
+| `consensus` | `api` | `ledger-conway` |
 | `consensus` | `implementation` | `crypto` |
 | `consensus` | `implementation` | `crypto-ffi-sodium` |
-| `consensus` | `implementation` | `ledger-conway` |
 | `consensus` | `implementation` | `network-protocols` |
 | `consensus` | `implementation` | `storage` |
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
@@ -278,9 +278,9 @@ graph TD
   benchmark -->|implementation| network_protocols
   benchmark -->|implementation| node_app
   benchmark -->|implementation| storage
+  consensus -->|api| ledger_conway
   consensus -->|implementation| crypto
   consensus -->|implementation| crypto_ffi_sodium
-  consensus -->|implementation| ledger_conway
   consensus -->|implementation| network_protocols
   consensus -->|implementation| storage
   crypto_ffi_sodium -->|implementation| crypto
