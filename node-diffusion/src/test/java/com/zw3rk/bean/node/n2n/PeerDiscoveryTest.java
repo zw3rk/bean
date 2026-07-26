@@ -88,7 +88,7 @@ final class PeerDiscoveryTest {
 
     PeerDiscovery.discoverTransitive(List.of(seed), 42, 999, 3, 321, query);
 
-    assertEquals(List.of("seed:1|255|15000", "child:2|255|321"), calls);
+    assertEquals(List.of("seed:3001|255|15000", "child:3002|255|321"), calls);
   }
 
   @Test
@@ -96,6 +96,7 @@ final class PeerDiscoveryTest {
     PeerEndpoint seed = endpoint("seed", 1);
     PeerEndpoint child = endpoint("child", 2);
     CountDownLatch childStarted = new CountDownLatch(1);
+    CountDownLatch childStopped = new CountDownLatch(1);
     AtomicBoolean workerInterrupted = new AtomicBoolean();
     PeerDiscovery.Query query =
         (peer, magic, amount, timeout) -> {
@@ -108,6 +109,8 @@ final class PeerDiscoveryTest {
           } catch (InterruptedException e) {
             workerInterrupted.set(true);
             Thread.currentThread().interrupt();
+          } finally {
+            childStopped.countDown();
           }
           return List.of(endpoint("late", 3));
         };
@@ -130,6 +133,7 @@ final class PeerDiscoveryTest {
     assertFalse(caller.isAlive());
     assertEquals(List.of(seed, child), result.get());
     assertTrue(callerInterrupted.get());
+    assertTrue(childStopped.await(5, TimeUnit.SECONDS));
     assertTrue(workerInterrupted.get());
   }
 

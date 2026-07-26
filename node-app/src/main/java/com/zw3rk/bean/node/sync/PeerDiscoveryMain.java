@@ -16,7 +16,8 @@
  */
 package com.zw3rk.bean.node.sync;
 
-import java.util.ArrayList;
+import com.zw3rk.bean.node.n2n.PeerDiscovery;
+import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import java.util.List;
 
 /**
@@ -40,17 +41,14 @@ public final class PeerDiscoveryMain {
             ? args[3]
             : "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,"
                 + "backbone.mainnet.emurgornd.com:3001";
-    List<FromGenesisSync.Peer> seeds = new ArrayList<>();
-    for (String s : seedsArg.split(",")) {
-      String[] hp = s.trim().split(":");
-      seeds.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
-    }
+    List<PeerEndpoint> seeds =
+        java.util.Arrays.stream(seedsArg.split(",")).map(PeerEndpoint::parse).toList();
 
     System.out.printf(
         "[discovery] transitive BFS from %d seed(s), %d/peer, target %d…%n",
         seeds.size(), perSeed, target);
     long t0 = System.nanoTime();
-    List<FromGenesisSync.Peer> peers =
+    List<PeerEndpoint> peers =
         PeerDiscovery.discoverTransitive(seeds, magic, perSeed, target, 5_000);
     System.out.printf(
         "[discovery] pool of %d distinct peers in %.1fs (from %d seeds)%n",

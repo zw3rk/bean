@@ -28,6 +28,8 @@ import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.node.n2n.PeerDiscovery;
+import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -75,6 +77,14 @@ public final class FromGenesisSync {
 
   /** A peer to connect to. */
   public record Peer(String host, int port) {}
+
+  private static PeerEndpoint endpoint(Peer peer) {
+    return new PeerEndpoint(peer.host(), peer.port());
+  }
+
+  private static Peer peer(PeerEndpoint endpoint) {
+    return new Peer(endpoint.host(), endpoint.port());
+  }
 
   /** A unit of work: a contiguous run of points (a BlockFetch range), with its chain-order seq. */
   private record Unit(long seq, List<Point> points) {}
@@ -495,13 +505,20 @@ public final class FromGenesisSync {
                       int added = 0;
                       try {
                         List<Peer> seeds = pool.candidates();
+                        List<PeerEndpoint> seedEndpoints =
+                            seeds.subList(0, Math.min(seeds.size(), POOL_REFILL_SEEDS)).stream()
+                                .map(FromGenesisSync::endpoint)
+                                .toList();
                         List<Peer> fresh =
                             PeerDiscovery.discoverTransitive(
-                                seeds.subList(0, Math.min(seeds.size(), POOL_REFILL_SEEDS)),
-                                networkMagic,
-                                1,
-                                POOL_REFILL_TARGET,
-                                5_000);
+                                    seedEndpoints,
+                                    networkMagic,
+                                    1,
+                                    POOL_REFILL_TARGET,
+                                    5_000)
+                                .stream()
+                                .map(FromGenesisSync::peer)
+                                .toList();
                         added = pool.add(fresh);
                       } catch (RuntimeException refillFailed) {
                         // best-effort: a transient PeerSharing failure must not affect the sync

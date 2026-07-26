@@ -21,7 +21,11 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.node.MultiPeerFollower;
+import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
+import com.zw3rk.bean.node.n2n.N2nFollowSession;
+import com.zw3rk.bean.node.n2n.N2nFollowSessionFactory;
+import com.zw3rk.bean.node.n2n.N2nFollowSessions;
+import com.zw3rk.bean.node.n2n.PipelinedFollow;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -69,31 +73,20 @@ public final class BlockCaptureMain {
 
     System.out.println(
         "connecting to " + peer + " (magic " + magic + "), streaming to slot " + targetSlot);
-    MultiPeerFollower.PeerSessionFactory factory = MultiPeerFollower.tcpFactory(magic);
-    try (MultiPeerFollower.PeerSession session = factory.connect(peer)) {
+    N2nFollowSessionFactory factory = N2nFollowSessions.initiatorOnly(magic);
+    try (N2nFollowSession session = factory.connect(peer)) {
       ChainSyncMessage intersect = session.findIntersect(List.of(Point.ORIGIN));
       System.out.println("findIntersect(origin) -> " + intersect.getClass().getSimpleName());
 
-      // Prime the pipeline.
-      for (int i = 0; i < window; i++) {
-        session.sendRequestNext();
-      }
-      int inFlight = window;
-
+      ChainSyncPipeline pipeline = new ChainSyncPipeline(window);
       Point targetPoint = null;
       long seen = 0;
       long lastReport = System.currentTimeMillis();
       stream:
-      while (inFlight > 0) {
-        ChainSyncMessage msg = session.receiveNext();
-        inFlight--;
+      while (true) {
+        ChainSyncMessage msg = PipelinedFollow.receive(session, pipeline, Long.MIN_VALUE);
         switch (msg) {
-          case ChainSyncMessage.RollBackward rb -> {
-            // The first reply after findIntersect: cursor positioned at origin. Refill and
-            // continue.
-            session.sendRequestNext();
-            inFlight++;
-          }
+          case ChainSyncMessage.RollBackward ignored -> {}
           case ChainSyncMessage.RollForward rf -> {
             BlockHeader header = BlockHeader.decode(rf.header());
             seen++;
@@ -122,9 +115,6 @@ public final class BlockCaptureMain {
                       + header.slot()
                       + ") — no block at that exact slot on this peer's chain");
             }
-            // Refill to keep the window full.
-            session.sendRequestNext();
-            inFlight++;
             long now = System.currentTimeMillis();
             if (now - lastReport > 3000) {
               lastReport = now;

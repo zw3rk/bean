@@ -19,6 +19,11 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
+import com.zw3rk.bean.node.n2n.N2nFollowSession;
+import com.zw3rk.bean.node.n2n.N2nFollowSessionFactory;
+import com.zw3rk.bean.node.n2n.N2nFollowSessions;
+import com.zw3rk.bean.node.n2n.PipelinedFollow;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,13 +39,13 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Cause-B follow-stall reproduction probe (fix/follow-stall-stale-forge RCA). The live producers'
  * multi-peer follow freezes for 1–6.5 min: EVERY peer thread parks in {@code
- * MuxChannel.receive} via {@link MultiPeerFollower#pipelinedReceive} while the peers' ChainSync
+ * MuxChannel.receive} via {@link PipelinedFollow#receive} while the peers' ChainSync
  * servers go silent — although keepalives keep flowing on the same muxes and the network chain
  * keeps advancing (thread-dump + mux-termination evidence, 2026-07-17). To pin whether the wedge is
  * a client-side pipelined-window desync (requests believed in flight that the server does not owe)
  * or a genuine server-side silence, this probe drives the EXACT production pipelined consume path —
- * {@link MultiPeerFollower#tcpFactory}, {@link ChainSyncPipeline}, {@link
- * MultiPeerFollower#pipelinedReceive} — against the same live peers, but logs EVERY protocol event
+ * {@link N2nFollowSessions#initiatorOnly}, {@link ChainSyncPipeline}, and {@link
+ * PipelinedFollow#receive} — against the same live peers, but logs EVERY protocol event
  * with the window state, so a reproduced freeze yields the message-level truth the node's logs
  * lack.
  *
@@ -114,7 +119,7 @@ public final class FollowStallProbeMain {
     long deadline = System.currentTimeMillis() + minutes * 60_000;
     try (PrintWriter log =
         new PrintWriter(Files.newBufferedWriter(out), false)) { // manual flush per line batch
-      MultiPeerFollower.PeerSessionFactory factory = MultiPeerFollower.tcpFactory(magic);
+      N2nFollowSessionFactory factory = N2nFollowSessions.initiatorOnly(magic);
       List<Thread> threads = new ArrayList<>();
       for (String peer : peers) {
         threads.add(
@@ -184,14 +189,14 @@ public final class FollowStallProbeMain {
 
   /** The production consume loop, minus validation/selection: connect → intersect → pipeline. */
   private static void runPeer(
-      MultiPeerFollower.PeerSessionFactory factory,
+      N2nFollowSessionFactory factory,
       String peer,
       PrintWriter log,
       long deadline,
       Point warmAnchor) {
     boolean warmTried = false;
     while (System.currentTimeMillis() < deadline) {
-      try (MultiPeerFollower.PeerSession session = factory.connect(peer)) {
+      try (N2nFollowSession session = factory.connect(peer)) {
         logLine(log, peer + " CONNECT");
         // Warm anchor first (a recent point persisted by the previous run): intersecting BEHIND
         // the live edge lets the depth-16 fill drain instantly via catch-up, so the whole bounded
@@ -239,7 +244,7 @@ public final class FollowStallProbeMain {
 
   /** Mirror of serveWhileConnected's hot consume loop (pipeline depth 16, fragment tip mirror). */
   private static void consume(
-      MultiPeerFollower.PeerSession session, String peer, PrintWriter log, long deadline) {
+      N2nFollowSession session, String peer, PrintWriter log, long deadline) {
     ChainSyncPipeline pipe = new ChainSyncPipeline(16);
     // Fragment-tip mirror: (headerHash, blockNo) of every delivered header, bounded like the
     // fragment window. received = last entry's blockNo, MIN_VALUE while empty — the exact value
@@ -249,7 +254,7 @@ public final class FollowStallProbeMain {
     while (System.currentTimeMillis() < deadline) {
       long received = mirror.isEmpty() ? Long.MIN_VALUE : (long) mirror.peekLast()[1];
       long beforeInFlight = pipe.inFlight();
-      ChainSyncMessage reply = MultiPeerFollower.pipelinedReceive(session, pipe, received);
+      ChainSyncMessage reply = PipelinedFollow.receive(session, pipe, received);
       long sent = Math.max(0, pipe.inFlight() - beforeInFlight + (isFinal(reply) ? 1 : 0));
       long now = System.currentTimeMillis();
       String detail;

@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.node.NativeCrypto;
+import com.zw3rk.bean.node.n2n.PeerDiscovery;
+import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -102,7 +104,15 @@ public final class FromGenesisSyncMain {
       // Grow the peer pool to ~`discover` relays via transitive PeerSharing BFS (the fan-out
       // source).
       List<FromGenesisSync.Peer> pool =
-          PeerDiscovery.discoverTransitive(peers, magic, 30, discover, 5_000);
+          PeerDiscovery.discoverTransitive(
+                  peers.stream().map(p -> new PeerEndpoint(p.host(), p.port())).toList(),
+                  magic,
+                  30,
+                  discover,
+                  5_000)
+              .stream()
+              .map(p -> new FromGenesisSync.Peer(p.host(), p.port()))
+              .toList();
       System.out.printf(
           "[from-genesis] discovered %d peers via transitive PeerSharing (from %d seeds)%n",
           pool.size(), peers.size());
