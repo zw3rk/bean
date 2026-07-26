@@ -74,6 +74,9 @@ public record LeiosVotingKey(
   private static final String VKEY_TYPE = "LeiosVoteVerificationKey_bls12381";
   private static final String POP_TYPE = "LeiosVoteKeyProofOfPossession_bls12381";
   private static final int MAX_ENVELOPE_BYTES = 8_192;
+  private static final int TYPE_FIELD = 0;
+  private static final int DESCRIPTION_FIELD = 1;
+  private static final int CBOR_HEX_FIELD = 2;
   private static final Set<String> ENVELOPE_FIELDS = Set.of("type", "description", "cborHex");
   private static final Set<PosixFilePermission> OWNER_ONLY =
       Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
@@ -291,13 +294,13 @@ public record LeiosVotingKey(
     } catch (CharacterCodingException malformedUtf8) {
       throw new IOException("invalid UTF-8 in TextEnvelope " + file, malformedUtf8);
     }
-    TextEnvelopeJson envelope = parseTextEnvelopeJson(text, file);
-    String type = envelope.type();
+    String[] envelope = parseTextEnvelopeJson(text, file);
+    String type = envelope[TYPE_FIELD];
     if (!expectedType.equals(type)) {
       throw new IOException(
           "wrong TextEnvelope type in " + file + ": expected " + expectedType + ", got " + type);
     }
-    String cborHex = envelope.cborHex();
+    String cborHex = envelope[CBOR_HEX_FIELD];
     final byte[] cbor;
     try {
       cbor = HexFormat.of().parseHex(cborHex);
@@ -330,202 +333,185 @@ public record LeiosVotingKey(
     return payload;
   }
 
-  private static TextEnvelopeJson parseTextEnvelopeJson(String text, Path file) throws IOException {
+  /**
+   * Parse one bounded three-string TextEnvelope without adding generated nested classes to this
+   * proposed provider type's bytecode surface.
+   */
+  private static String[] parseTextEnvelopeJson(String text, Path file) throws IOException {
     try {
-      return new TextEnvelopeJsonParser(text).parse();
+      int[] offset = {0};
+      String[] value = new String[3];
+      Set<String> seen = new HashSet<>();
+      jsonWhitespace(text, offset);
+      jsonExpect(text, offset, '{');
+      jsonWhitespace(text, offset);
+      if (!jsonConsume(text, offset, '}')) {
+        while (true) {
+          String name = jsonString(text, offset);
+          if (!ENVELOPE_FIELDS.contains(name)) {
+            throw jsonFailure(offset, "unknown field '" + name + "'");
+          }
+          if (!seen.add(name)) {
+            throw jsonFailure(offset, "duplicate field '" + name + "'");
+          }
+          jsonWhitespace(text, offset);
+          jsonExpect(text, offset, ':');
+          jsonWhitespace(text, offset);
+          String fieldValue = jsonString(text, offset);
+          switch (name) {
+            case "type" -> value[TYPE_FIELD] = fieldValue;
+            case "description" -> value[DESCRIPTION_FIELD] = fieldValue;
+            case "cborHex" -> value[CBOR_HEX_FIELD] = fieldValue;
+            default -> throw new IllegalStateException("unreachable TextEnvelope field " + name);
+          }
+          jsonWhitespace(text, offset);
+          if (jsonConsume(text, offset, '}')) {
+            break;
+          }
+          jsonExpect(text, offset, ',');
+          jsonWhitespace(text, offset);
+        }
+      }
+      jsonWhitespace(text, offset);
+      if (offset[0] != text.length()) {
+        throw jsonFailure(offset, "trailing content after root object");
+      }
+      if (value[TYPE_FIELD] == null
+          || value[DESCRIPTION_FIELD] == null
+          || value[CBOR_HEX_FIELD] == null) {
+        throw jsonFailure(offset, "required fields are exactly type, description, and cborHex");
+      }
+      return value;
     } catch (IllegalArgumentException malformedJson) {
       throw new IOException(
           "invalid TextEnvelope JSON " + file + ": " + malformedJson.getMessage(), malformedJson);
     }
   }
 
-  private record TextEnvelopeJson(String type, String description, String cborHex) {}
-
-  /**
-   * A deliberately narrow JSON parser for the bounded three-string TextEnvelope schema.
-   *
-   * <p>It accepts one root object and JSON string escaping, but rejects duplicate or unknown
-   * fields, non-string values, invalid Unicode, and every non-whitespace byte after the object. The
-   * caller has already bounded the input to {@link #MAX_ENVELOPE_BYTES}.
-   */
-  private static final class TextEnvelopeJsonParser {
-    private final String text;
-    private final Set<String> seen = new HashSet<>();
-    private int offset;
-    private String type;
-    private String description;
-    private String cborHex;
-
-    private TextEnvelopeJsonParser(String text) {
-      this.text = text;
-    }
-
-    private TextEnvelopeJson parse() {
-      whitespace();
-      expect('{');
-      whitespace();
-      if (!consume('}')) {
-        while (true) {
-          String name = string();
-          if (!ENVELOPE_FIELDS.contains(name)) {
-            throw failure("unknown field '" + name + "'");
-          }
-          if (!seen.add(name)) {
-            throw failure("duplicate field '" + name + "'");
-          }
-          whitespace();
-          expect(':');
-          whitespace();
-          String value = string();
-          switch (name) {
-            case "type" -> type = value;
-            case "description" -> description = value;
-            case "cborHex" -> cborHex = value;
-            default -> throw new IllegalStateException("unreachable TextEnvelope field " + name);
-          }
-          whitespace();
-          if (consume('}')) {
-            break;
-          }
-          expect(',');
-          whitespace();
-        }
+  private static String jsonString(String text, int[] offset) {
+    jsonExpect(text, offset, '"');
+    StringBuilder value = new StringBuilder();
+    while (offset[0] < text.length()) {
+      char current = jsonNext(text, offset);
+      if (current == '"') {
+        return value.toString();
       }
-      whitespace();
-      if (offset != text.length()) {
-        throw failure("trailing content after root object");
+      if (current == '\\') {
+        char escaped = jsonNext(text, offset);
+        switch (escaped) {
+          case '"' -> value.append('"');
+          case '\\' -> value.append('\\');
+          case '/' -> value.append('/');
+          case 'b' -> value.append('\b');
+          case 'f' -> value.append('\f');
+          case 'n' -> value.append('\n');
+          case 'r' -> value.append('\r');
+          case 't' -> value.append('\t');
+          case 'u' -> jsonAppendUnicodeEscape(text, offset, value);
+          default -> throw jsonFailure(offset, "invalid string escape");
+        }
+        continue;
       }
-      if (type == null || description == null || cborHex == null) {
-        throw failure("required fields are exactly type, description, and cborHex");
+      if (current < 0x20) {
+        throw jsonFailure(offset, "unescaped control character in string");
       }
-      return new TextEnvelopeJson(type, description, cborHex);
-    }
-
-    private String string() {
-      expect('"');
-      StringBuilder value = new StringBuilder();
-      while (offset < text.length()) {
-        char current = next();
-        if (current == '"') {
-          return value.toString();
+      if (Character.isHighSurrogate(current)) {
+        if (offset[0] >= text.length() || !Character.isLowSurrogate(text.charAt(offset[0]))) {
+          throw jsonFailure(offset, "unpaired high surrogate in string");
         }
-        if (current == '\\') {
-          char escaped = next();
-          switch (escaped) {
-            case '"' -> value.append('"');
-            case '\\' -> value.append('\\');
-            case '/' -> value.append('/');
-            case 'b' -> value.append('\b');
-            case 'f' -> value.append('\f');
-            case 'n' -> value.append('\n');
-            case 'r' -> value.append('\r');
-            case 't' -> value.append('\t');
-            case 'u' -> appendUnicodeEscape(value);
-            default -> throw failure("invalid string escape");
-          }
-          continue;
-        }
-        if (current < 0x20) {
-          throw failure("unescaped control character in string");
-        }
-        if (Character.isHighSurrogate(current)) {
-          if (offset >= text.length() || !Character.isLowSurrogate(text.charAt(offset))) {
-            throw failure("unpaired high surrogate in string");
-          }
-          value.append(current).append(text.charAt(offset++));
-        } else if (Character.isLowSurrogate(current)) {
-          throw failure("unpaired low surrogate in string");
-        } else {
-          value.append(current);
-        }
-      }
-      throw failure("unterminated string");
-    }
-
-    private void appendUnicodeEscape(StringBuilder value) {
-      char first = hexQuad();
-      if (Character.isHighSurrogate(first)) {
-        if (offset + 2 > text.length()
-            || text.charAt(offset) != '\\'
-            || text.charAt(offset + 1) != 'u') {
-          throw failure("unpaired escaped high surrogate");
-        }
-        offset += 2;
-        char second = hexQuad();
-        if (!Character.isLowSurrogate(second)) {
-          throw failure("escaped high surrogate without low surrogate");
-        }
-        value.append(first).append(second);
-      } else if (Character.isLowSurrogate(first)) {
-        throw failure("unpaired escaped low surrogate");
+        value.append(current).append(text.charAt(offset[0]++));
+      } else if (Character.isLowSurrogate(current)) {
+        throw jsonFailure(offset, "unpaired low surrogate in string");
       } else {
-        value.append(first);
+        value.append(current);
       }
     }
+    throw jsonFailure(offset, "unterminated string");
+  }
 
-    private char hexQuad() {
-      if (offset + 4 > text.length()) {
-        throw failure("truncated Unicode escape");
+  private static void jsonAppendUnicodeEscape(String text, int[] offset, StringBuilder value) {
+    char first = jsonHexQuad(text, offset);
+    if (Character.isHighSurrogate(first)) {
+      if (offset[0] + 2 > text.length()
+          || text.charAt(offset[0]) != '\\'
+          || text.charAt(offset[0] + 1) != 'u') {
+        throw jsonFailure(offset, "unpaired escaped high surrogate");
       }
-      int value = 0;
-      for (int i = 0; i < 4; i++) {
-        int digit = asciiHexDigit(text.charAt(offset++));
-        if (digit < 0) {
-          throw failure("invalid Unicode escape");
-        }
-        value = (value << 4) | digit;
+      offset[0] += 2;
+      char second = jsonHexQuad(text, offset);
+      if (!Character.isLowSurrogate(second)) {
+        throw jsonFailure(offset, "escaped high surrogate without low surrogate");
       }
-      return (char) value;
+      value.append(first).append(second);
+    } else if (Character.isLowSurrogate(first)) {
+      throw jsonFailure(offset, "unpaired escaped low surrogate");
+    } else {
+      value.append(first);
     }
+  }
 
-    private int asciiHexDigit(char digit) {
-      if (digit >= '0' && digit <= '9') {
-        return digit - '0';
-      }
-      if (digit >= 'a' && digit <= 'f') {
-        return digit - 'a' + 10;
-      }
-      if (digit >= 'A' && digit <= 'F') {
-        return digit - 'A' + 10;
-      }
-      return -1;
+  private static char jsonHexQuad(String text, int[] offset) {
+    if (offset[0] + 4 > text.length()) {
+      throw jsonFailure(offset, "truncated Unicode escape");
     }
+    int value = 0;
+    for (int i = 0; i < 4; i++) {
+      int digit = jsonAsciiHexDigit(text.charAt(offset[0]++));
+      if (digit < 0) {
+        throw jsonFailure(offset, "invalid Unicode escape");
+      }
+      value = (value << 4) | digit;
+    }
+    return (char) value;
+  }
 
-    private void whitespace() {
-      while (offset < text.length()) {
-        char current = text.charAt(offset);
-        if (current != ' ' && current != '\t' && current != '\n' && current != '\r') {
-          return;
-        }
-        offset++;
-      }
+  private static int jsonAsciiHexDigit(char digit) {
+    if (digit >= '0' && digit <= '9') {
+      return digit - '0';
     }
+    if (digit >= 'a' && digit <= 'f') {
+      return digit - 'a' + 10;
+    }
+    if (digit >= 'A' && digit <= 'F') {
+      return digit - 'A' + 10;
+    }
+    return -1;
+  }
 
-    private boolean consume(char expected) {
-      if (offset < text.length() && text.charAt(offset) == expected) {
-        offset++;
-        return true;
+  private static void jsonWhitespace(String text, int[] offset) {
+    while (offset[0] < text.length()) {
+      char current = text.charAt(offset[0]);
+      if (current != ' ' && current != '\t' && current != '\n' && current != '\r') {
+        return;
       }
-      return false;
+      offset[0]++;
     }
+  }
 
-    private void expect(char expected) {
-      char actual = next();
-      if (actual != expected) {
-        throw failure("expected '" + expected + "', got '" + actual + "'");
-      }
+  private static boolean jsonConsume(String text, int[] offset, char expected) {
+    if (offset[0] < text.length() && text.charAt(offset[0]) == expected) {
+      offset[0]++;
+      return true;
     }
+    return false;
+  }
 
-    private char next() {
-      if (offset >= text.length()) {
-        throw failure("unexpected end of input");
-      }
-      return text.charAt(offset++);
+  private static void jsonExpect(String text, int[] offset, char expected) {
+    char actual = jsonNext(text, offset);
+    if (actual != expected) {
+      throw jsonFailure(offset, "expected '" + expected + "', got '" + actual + "'");
     }
+  }
 
-    private IllegalArgumentException failure(String message) {
-      return new IllegalArgumentException(message + " at offset " + offset);
+  private static char jsonNext(String text, int[] offset) {
+    if (offset[0] >= text.length()) {
+      throw jsonFailure(offset, "unexpected end of input");
     }
+    return text.charAt(offset[0]++);
+  }
+
+  private static IllegalArgumentException jsonFailure(int[] offset, String message) {
+    return new IllegalArgumentException(message + " at offset " + offset[0]);
   }
 
   // Record's generated equals/hashCode compare byte[] by reference; provide value semantics.
