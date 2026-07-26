@@ -26,6 +26,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -120,7 +121,14 @@ public final class RawUtxoStore implements AutoCloseable {
     // values stream straight to utxo.dat so build heap does not scale with the value bytes.
     List<Rec> index = new ArrayList<>();
     long offset = 0;
-    try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(datPath))) {
+    try (OutputStream out =
+        new BufferedOutputStream(
+            Files.newOutputStream(
+                datPath,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                LinkOption.NOFOLLOW_LINKS))) {
       while (entries.hasNext()) {
         Entry e = entries.next();
         byte[] value = e.value();
@@ -133,7 +141,14 @@ public final class RawUtxoStore implements AutoCloseable {
     index.sort(Comparator.comparing(r -> r.key, RawUtxoStore::compareKey));
 
     try (DataOutputStream out =
-        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(idxPath)))) {
+        new DataOutputStream(
+            new BufferedOutputStream(
+                Files.newOutputStream(
+                    idxPath,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    LinkOption.NOFOLLOW_LINKS)))) {
       out.writeInt(MAGIC);
       out.writeInt(VERSION);
       out.writeLong(index.size());
@@ -153,7 +168,8 @@ public final class RawUtxoStore implements AutoCloseable {
   }
 
   private static void fsync(Path file) throws IOException {
-    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+    try (FileChannel ch =
+        FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
       ch.force(true);
     }
   }
@@ -192,7 +208,8 @@ public final class RawUtxoStore implements AutoCloseable {
   }
 
   private static MemorySegment mapReadOnly(Arena arena, Path file) throws IOException {
-    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+    try (FileChannel ch =
+        FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
     }
   }
