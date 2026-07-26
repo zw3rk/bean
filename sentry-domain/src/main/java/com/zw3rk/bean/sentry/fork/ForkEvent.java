@@ -54,6 +54,10 @@ public record ForkEvent(
     long value,
     String valueName) {
 
+  public ForkEvent {
+    related = List.copyOf(related);
+  }
+
   public static ForkEvent forkCreated(
       String network,
       String commonAncestor,

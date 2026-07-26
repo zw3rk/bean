@@ -28,8 +28,7 @@ final class ForkEventJsonTest {
   @Test
   void publicValueBoundaryCopiesAndFreezesRelatedHashes() {
     List<String> callerOwned = new ArrayList<>(List.of("bb", "cc"));
-    ForkEvent event =
-        new ForkEvent("preview", "fork_created", "aa", callerOwned, 7, 8, "block_no");
+    ForkEvent event = new ForkEvent("preview", "fork_created", "aa", callerOwned, 7, 8, "block_no");
 
     callerOwned.set(0, "mutated");
     callerOwned.add("dd");
