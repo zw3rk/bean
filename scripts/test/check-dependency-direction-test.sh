@@ -65,9 +65,10 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # application edge to Bean Index with that leaf. R10 adds the retained node-diagnostics library,
 # its eight production dependencies, the retained node edge, and two test edges. R11 adds the
 # Bitgongjakso-owned node-ops-tools application, its seven supported production dependencies, and
-# the diagnostics facade's Byron dependency needed by the moved genesis-sync probe.
+# the diagnostics facade's Byron dependency needed by the moved genesis-sync probe. CUT-04 then
+# removes tx-fuzzer's in-process node integration edge in favor of its external distribution test.
 assert_contains "current project count" "$actual_output" \
-  "38 projects; 113 direct main edges; 19 declared test/integration edges"
+  "38 projects; 113 direct main edges; 18 declared test/integration edges"
 assert_contains "node diagnostics is retained" "$actual_output" \
   $'PROJECT\tnode-diagnostics\tlayer=5\towner=zw3rk\trole=node-diagnostics-library\tdisposition=retain'
 assert_contains "retained node consumes diagnostics facade" "$actual_output" \
@@ -106,7 +107,7 @@ for moved_project in bean-index sentry-protocol tx-fuzzer; do
   assert_not_contains "$moved_project does not declare retained testkit" "$actual_output" \
     $'TEST\t'"$moved_project"$'\ttestImplementation\ttestkit'
 done
-assert_contains "genuine tx-fuzzer node-app integration edge remains" "$actual_output" \
+assert_not_contains "tx-fuzzer consumes the node only through its distribution" "$actual_output" \
   $'TEST\ttx-fuzzer\tintegrationTestImplementation\tnode-app'
 assert_not_contains "PKG-14 removes the ledger production network edge" "$actual_output" \
   $'MAIN\tledger-conway\timplementation\tnetwork-protocols'

@@ -45,6 +45,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R10 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
+- [CUT-04 pinned local node distribution](../reports/2026-07-26-cut04-node-distribution.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -313,7 +314,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | LEAN-07-FORK-COMMONS | Move passive fork analysis and CLI ownership out of the node application | COMPLETE | structural base `5e2169f07`; exact moved closure, aliases, installed CLI, owner-local `bean-commons` consumer, history map, manifests, and R7 census |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
-| CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
+| CUT-04 | Build aligned immutable local zw3rk artifact family, BOM, and node distribution | IMPLEMENTED; POST-REBASE RUNTIME RERUN PENDING | producer ledger and cold owner consumers exist; the pinned zw3rk node archive plus separate Bitgong external-N2C consumer are rebased, with actual `installDist`/producer proofs still pending |
 | CUT-05 | Final zero-conditional manifests and root templates | PENDING | `--require-final` passes at one committed SHA |
 | CUT-06 | Deterministic history-preserving materializers and disposable rehearsal | ENGINE COMPLETE; LIVE REHEARSAL BLOCKED BY CUT-05 | repeated fixture output/path/history hashes match; final committed tuple still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
@@ -374,6 +375,7 @@ accepting any returned branch.
 | 2026-07-26 | CUT-06 R5 API fixture/live gate | PASS: exact CUT-06 non-census maps and 14 shared rows; R5 remains 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows |
 | 2026-07-26 | CUT-04 pre-rebase standalone Kalxas and Bitgongjakso runners | PASS at `b5adfaad89476c1b94edd6cc3e57fe30648182c0`: separate fresh artifact stages, empty Gradle caches, strict checksum verification, fail-closed negative corpus, compile/test/installDist, and deterministic application/native smoke |
 | 2026-07-26 | CUT-04 R5/CUT-06 integration at `cf19270930233a8c6fc10295e60b9a2353d6c5d5` | PASS: all-project classes; R5 fixture/live census unchanged at 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows; generated graph/inventory `32/88/17/2`, 11 applications |
+| 2026-07-27 | CUT-04 node distribution rebased onto `b81528168` | PASS: trust-boundary fixtures, exact private five-file snapshot, dependency graph/inventory `38/113/18/0` with 13 applications, and zero-conditional three-owner manifests; actual Gradle/producer/native/N2C proofs pending |
 | 2026-07-26 | `scripts/test/lean05-observability-perf-split-test.sh`; `:node-ops-perf:tasks --all` | provisional LEAN-05 boundary PASS; exact source sets, task relocation, Make/script entrypoints, node-app-edge negative, and native-access negative pinned |
 | 2026-07-26 | `nix develop -c gradle :node-observability-api:test :node-ops-perf:test :benchmark:check --max-workers=1 --console=plain` | PASS: 51 tasks; neutral vocabulary, moved analysis behavior, and retained core/JMH/mempool benchmark compile/tests |
 | 2026-07-26 | focused `:node-app:test` for `LiveMetricsTest`, `MetricsServerTest`, `JfrEventsTest`, `BlockLifecycleEventsTest`, and `PerfMeasurementGroundTruthTest`; max workers 1 | PASS: node observability consumers and event recordings use the neutral API |

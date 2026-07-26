@@ -89,6 +89,7 @@ lode/handoff/2026-07-23-repository-boundaries-execution-refresh.md	move	zw3rk	de
 lode/handoff/2026-07-23-repository-boundary-coordination.md	shared	split-coordinator	cross-repository-split-coordination
 lode/handoff/2026-07-23-three-owner-repository-boundary.md	move	zw3rk	default-node-or-split-provenance
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	shared	split-coordinator	provisional-cross-repository-artifact-contract
+lode/handoff/2026-07-26-cut04-node-distribution.md	shared	split-coordinator	provisional-cross-repository-node-distribution-contract
 lode/handoff/2026-07-26-pkg-08b-dex-pending.md	move	kalxas	path-subject-kalxas
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
 lode/handoff/index.md	replace	split-coordinator	repository-local-generated-index
@@ -378,6 +379,7 @@ lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	shared	split-co
 lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-authoritative-project-inventory.md	shared	split-coordinator	generated-cross-repository-project-inventory
 lode/reports/2026-07-26-cut04-local-artifact-production.md	shared	split-coordinator	provisional-cross-repository-artifact-contract
+lode/reports/2026-07-26-cut04-node-distribution.md	shared	split-coordinator	provisional-cross-repository-node-distribution-contract
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	split-coordinator	cross-repository-immutable-ledger-value-contract
 lode/reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md	shared	split-coordinator	cross-repository-forge-pooltool-boundary-contract
 lode/reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md	shared	split-coordinator	cross-repository-observability-performance-boundary-contract

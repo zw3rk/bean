@@ -12,11 +12,11 @@ status: active
 - Branch: `split/cut04-node-distribution-d4fd7ea7b`
 - Worktree: `/Users/angerman/Projects/iohk/cardano-bean-cut04-node-distribution`
 - Original base: `d4fd7ea7b1202f993a6647ab873c8dd749a81e70`
-- Hardened implementation series through the private-snapshot repair:
-  `e5c7838e9710884d1e85274b8293327967d9bd0e`
-- Safe fixture alignment through:
-  `48907fe2bc8fd9e6baf3f5fa28e493f4d620a312`
-- Merge/rebase/push/publication/deployment: not performed
+- Accepted rebase base: `b81528168a7d67a7b745f51e38e410175adf3263`
+- Rebased 23-commit implementation series through:
+  `cbcff86f2308e06029092db5a6811ca70501926d`
+- Rebase: complete; semantic inventory/document reconciliation is this handoff's commit
+- Merge/push/publication/deployment: not performed
 - Authority: `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
 ## Read first
@@ -50,16 +50,15 @@ status: active
 
 ## Blockers and pickup points
 
-- This held package was deliberately not rebased. The coordinator must preserve the audited commit
-  dispositions when integrating it onto the accepted combined base.
-- On the current base, the exact final closure gate correctly rejects
-  `bean-commons-*.jar`; `node-app-*.jar` also contains `forkoracle` and `NetworkForkMain`.
-- The held base predates the authoritative `node-ops-forge` and `node-ops-perf` inventory rows.
-  Their hardcoded forward declarations were removed; the combined base must supply those rows.
-- The supported-API census is intentionally not refreshed in this branch. Its exact combined delta
-  is the internal (non-API) native-smoke main, removal of tx-fuzzer's node-app test dependency,
-  `distributionTest` plus the 16-edge closure, the corrected Bitgong distribution closure, and the
-  new universal-manifest documents.
+- The held package is rebased. The coordinator must review the two semantic conflict resolutions
+  and exact range-diff before accepting the branch.
+- The accepted base supplies authoritative `node-ops-forge`, `node-ops-perf`, and
+  `node-ops-tools` rows and has removed the retained node's `bean-commons`, `forkoracle`, and
+  `NetworkForkMain` source closure. An actual rebuilt `node-app:installDist` closure check is still
+  required.
+- The supported-API census is intentionally not refreshed in this branch. Its combined delta is the
+  internal (non-API) native-smoke main, removal of tx-fuzzer's node-app test dependency,
+  `distributionTest`, the corrected Bitgong distribution closure, and the new shared documents.
 - D-08 is open. No same-host smoke authorizes another OS/architecture cell.
 - No final artifact repository, remote, publication, release, or deployment is authorized.
 
@@ -69,24 +68,22 @@ status: active
 - exact-HEAD and dirty-checkout verifier mutations: PASS
 - private five-file snapshot/public-repository mutation-at-verification fixture: PASS
 - separated zw3rk producer and Bitgong consumer ownership checks: PASS
-- provisional three-owner manifests after classifying the two new scripts: PASS with the existing
-  38 conditionals still provisional
-- focused ShellCheck and diff check: PASS
-- lode documentation and generated-index checks: PASS
-- full distribution fixture, Gradle compile, dependency-direction `32/88/16/2`, and generated
-  inventory: prior PASS evidence, deliberately not rerun under this pass's no-launcher/no-Gradle
-  constraint
+- current dependency graph/inventory: PASS at `38/113/18/0`, 13 applications, 25 unconditional
+  libraries, and one conditional project
+- provisional three-owner manifests: PASS for 8,555 tracked paths with zero conditionals
+- focused ShellCheck, Bash syntax, documentation/index, and diff checks: PASS
+- full distribution fixture and Gradle compile: prior behavioral evidence only, deliberately not
+  rerun under this pass's no-launcher/no-Gradle constraint
 - complete behavioral system proof: PASS at superseded clean tip `fc30fd17e512`, with archive
   `1c14f7beab6e1054fd8e967ea7530f0328fabfff5a6b93df65ba10f423c19d6a` and ledger
   `bdea9363f0abda4058ca023d4ebb9877eae306d4d1dd365fcfa671cd32fc636a`
-- final current-tip system/reproducibility proof: pending the ordered closure integrations
+- final current-tip system/reproducibility proof: pending safe post-rebase Gradle/producer execution
 
 ## Next safe move
 
-Keep the branch isolated and hand the reviewable commits to the integration coordinator without
-rebasing them here. On the accepted combined base, confirm the authoritative node-ops inventory
-rows, resolve manifest rows mechanically, and build `node-app:installDist`. The runtime-closure
-checker must state that all inventory-derived Bitgongjakso/Kalxas project JARs and shaded split
-utilities are absent. Then run two clean stages at the same commit, compare all bytes, run the
-separate zw3rk native and Bitgong N2C proofs, and hand the exact final tuple to the coordinator. Do
-not merge or create external state from this worktree.
+Keep the rebased branch isolated while the coordinator reviews the range-diff. In a safe Gradle
+window, build `node-app:installDist` and require the runtime-closure checker to state that all
+inventory-derived Bitgongjakso/Kalxas project JARs and shaded split utilities are absent. Then run
+two clean stages at the same commit, compare all bytes, run the separate zw3rk native and Bitgong N2C
+proofs, and hand the exact final tuple to the coordinator. Do not merge or create external state
+from this worktree.

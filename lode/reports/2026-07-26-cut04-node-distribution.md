@@ -15,11 +15,11 @@ artifact, claim a cross-host runtime cell, or authorize a release or deployment.
 
 `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
-The work is isolated on `split/cut04-node-distribution-d4fd7ea7b`, originally based on
-`d4fd7ea7b1202f993a6647ab873c8dd749a81e70`. The implementation series is currently through
-`e5c7838e9710884d1e85274b8293327967d9bd0e`, with safe fixture alignment through
-`48907fe2bc8fd9e6baf3f5fa28e493f4d620a312`; this evidence commit necessarily changes the exact tip.
-Nothing in this package has been rebased, merged, pushed, published, or deployed.
+The work remains isolated on `split/cut04-node-distribution-d4fd7ea7b`. Its 23-commit series was
+originally based on `d4fd7ea7b1202f993a6647ab873c8dd749a81e70` and is now rebased onto accepted
+split base `b81528168a7d67a7b745f51e38e410175adf3263`. The rebased series runs through
+`cbcff86f2308e06029092db5a6811ca70501926d`; this reconciliation commit necessarily changes the
+exact tip. Nothing in this package has been merged, pushed, published, or deployed.
 
 ## Distribution contract
 
@@ -84,10 +84,10 @@ Filename exclusion is insufficient for shaded code, so every runtime JAR is also
 - `META-INF/services/com.zw3rk.bean.observability.tip.TipEventSinkProviderV1`.
 
 The positive smoke states that all inventory-derived Bitgongjakso/Kalxas project JARs and shaded
-split utilities are absent. On the current pre-integration base this gate intentionally rejects
-`bean-commons-*.jar`, while `node-app-*.jar` still contains `forkoracle` and `NetworkForkMain`.
-That is accepted evidence of the ordered blocker, not a bypass: final staging waits for
-forge/observability and then FORK-COMMONS to land.
+split utilities are absent. The accepted base now contains the forge/observability, FORK-COMMONS,
+and node-diagnostics/operator-tool extractions that the held branch was waiting for. The
+inventory-derived fixture gate is therefore current; an actual rebuilt `node-app:installDist`
+closure check remains a post-rebase verification gate rather than a source-boundary blocker.
 
 ## External distribution consumer
 
@@ -116,21 +116,21 @@ unsafe tar paths and link members, read-only copied Nix JDK cleanup, missing exa
 missing native-library execution. A verifier defect where a Perl `END` block masked an earlier
 failure was reproduced by the traversal fixture and corrected before integration.
 
-Current-tip safe green evidence, with no launcher, staging, materializer, live action, or Gradle:
+Post-rebase safe green evidence, with no launcher, staging, materializer, live action, or Gradle:
 
 - `scripts/test/local-node-distribution-hardening-test.sh` — safe, no-launcher fixtures for exact
   verifier `HEAD`, dirty-checkout rejection, producer/consumer runner ownership, authoritative-only
   node-ops inventory, exact private five-file snapshots, and public-repository mutation at the
   verification boundary;
-- focused ShellCheck and `git diff --check`;
-- the lode documentation/link/frontmatter and generated-index checks; and
-- provisional three-owner extraction manifests complete after classifying the two new scripts
-  (`38` already-recorded conditionals remain provisional).
+- dependency direction and regenerated authoritative inventory: `38` projects, `113` production
+  edges, `18` test/integration edges, zero live exceptions, `13` applications, `25` unconditional
+  libraries, and one conditional project;
+- three-owner extraction manifests: `8,555` tracked paths and zero conditionals; and
+- focused ShellCheck, Bash syntax, documentation/index checks, and `git diff --check`.
 
-The earlier full distribution fixture, `:node-app:compileJava`,
-`:tx-fuzzer:compileDistributionTestJava`, dependency-direction `32/88/16/2`, and generated project
-inventory passes remain recorded evidence from the prior implementation. They were deliberately not
-rerun in this no-launcher/no-Gradle hardening pass.
+Earlier full distribution and external-process runs remain behavioral evidence from the held
+series, not current identity evidence. Gradle compile, actual `installDist` closure, producer,
+packaged-native, and external N2C checks were deliberately not run during the rebase.
 
 A complete clean-tree same-host system proof passed at superseded implementation tip
 `fc30fd17e512`: atomic stage, semantic verification, atomic extraction, exact help/version,
@@ -143,19 +143,17 @@ invalidate that tuple for final identity, so it is behavioral evidence only.
 
 ## Open gates
 
-- This held package was not rebased. The integration coordinator must preserve the audited commit
-  dispositions while replaying it onto the accepted combined base.
+- The integration coordinator must review the semantic conflict resolutions and exact range-diff,
+  then fast-forward only after the safe post-rebase verification is accepted.
 - Rebuild `node-app:installDist` and require the complete inventory-derived runtime-closure gate to
   pass with no exception.
 - Run two clean-tip stages at one final SHA and compare the archive plus every adjacent evidence
   file byte-for-byte.
 - Repeat the full external-process native and N2C system proof at that same SHA.
-- Reconcile the supported-API census only in the coordinator's combined authorized refresh; this
-  package does not independently mint a new R5 table. The expected delta is the internal
-  `NodeDistributionNativeSmokeMain` executable (not a supported Java API), removal of
-  `integrationTestImplementation:node-app` from `CONFIG-TX.FUZZER-TEST-FAMILY`, the 16-edge plus
-  `distributionTest` `CLOSURE-CURRENT`, the `DIST-BITGONG` distribution closure no longer consuming
-  `node-app`, and the new universal-manifest shared documents.
+- Reconcile the supported-API census only in the coordinator's combined authorized refresh. This
+  package adds the internal `NodeDistributionNativeSmokeMain` executable (not a supported Java API),
+  removes `integrationTestImplementation:node-app` from `CONFIG-TX.FUZZER-TEST-FAMILY`, adds the
+  external `distributionTest`, and updates the `DIST-BITGONG` distribution closure.
 - D-08 macOS/aarch64, Linux/x86_64, and Linux/aarch64 cells remain open.
 - D-06 durable publication/signing/retention and all remote/release/deployment authority remain
   open.

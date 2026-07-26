@@ -137,6 +137,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-23-repository-boundary-coordination.md](handoff/2026-07-23-repository-boundary-coordination.md) — Three-owner repository split — coordination ledger
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
 - [handoff/2026-07-26-cut04-local-artifact-production.md](handoff/2026-07-26-cut04-local-artifact-production.md) — CUT-04 provisional local artifact production — handoff
+- [handoff/2026-07-26-cut04-node-distribution.md](handoff/2026-07-26-cut04-node-distribution.md) — CUT-04 pinned local node distribution
 - [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
@@ -409,6 +410,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md](reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md) — Repository boundary checkpoint after the consumer and R3 train
 - [reports/2026-07-26-authoritative-project-inventory.md](reports/2026-07-26-authoritative-project-inventory.md) — Authoritative project, module, and application inventory
 - [reports/2026-07-26-cut04-local-artifact-production.md](reports/2026-07-26-cut04-local-artifact-production.md) — CUT-04 — provisional local zw3rk artifact production
+- [reports/2026-07-26-cut04-node-distribution.md](reports/2026-07-26-cut04-node-distribution.md) — CUT-04 — pinned local Bean node distribution
 - [reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md](reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md) — D-02B immutable ledger value surface V1 at `a6a16b388`
 - [reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md](reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md) — LEAN-05 forge adoption and PoolTool extraction at `e5ad10f9b`
 - [reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md](reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md) — LEAN-05 observability API and node-operations performance split at `ee8ae316b`
