@@ -91,7 +91,7 @@ refolds the *canonical* local chain, cleaning any accumulated misfolds. Timeline
   `rollbackToIsAForwardOnlyNoOp` pinned the defective no-op and was rewritten to the
   rollback-correct contract.
 - `d34075d58` — the `etaRefold` RCA harness
-  (`gradle :node-app:etaRefold -PetaRefoldArgs="--immutable <dirCopy> --shelley-genesis <file>"`).
+  (`gradle :node-ops-tools:etaRefold -PetaRefoldArgs="--immutable <dirCopy> --shelley-genesis <file>"`).
 - Green: `:node-app:test` (full, incl. the M9.2/#131/#197 suites), `:consensus:test`.
 
 ## Epoch-18 exposure

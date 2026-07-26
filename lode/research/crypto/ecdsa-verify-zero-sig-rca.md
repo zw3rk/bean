@@ -123,7 +123,7 @@ darwin-1 soak log `/tmp/genesis-phase2-d1.log`: 61/61 V2-SPEND VERIFY failures e
 
 ```
 # 1. Resolve + dump the tx and drive the FULL production 3-arg apply, capturing the ECDSA bytes:
-nix develop -c gradle --no-daemon :node-app:v2CtxRca -Pv2Heap=4g -PecdsaRca=true \
+nix develop -c gradle --no-daemon :node-ops-tools:v2CtxRca -Pv2Heap=4g -PecdsaRca=true \
   -Pv2Args="lean <preprod-immutable-dir> 97b31e354e1946203be90ae78cc1cba21a70a5cbd7b39b6b82d273a98e323531 /tmp/ecdsa-rca-out"
 #   → prints  [ecdsa-rca] pubKey(33)=… message(32)=… signature(64)=000…0
 #   → prints  PRODUCTION EVAL: ERROR — … r out of range  (redeemer 0)

@@ -302,6 +302,20 @@ their historical task behavior; aliases with
 The installed launcher also retains the operator tools' 2 GiB maximum heap and native-access JVM
 settings.
 
+The final facade-backed tools use these installed commands and preserved Gradle aliases:
+
+| Installed command | Gradle alias |
+|---|---|
+| `checkpoint-soak` | `:node-ops-tools:ledgerCheckpointRealDbSoak` |
+| `eta-refold` | `:node-ops-tools:etaRefold` |
+| `v2ctx-rca` | `:node-ops-tools:v2CtxRca` |
+| `genesis-sync-probe` | `:node-ops-tools:genesisSyncProbe` |
+
+For `eta-refold` and `v2ctx-rca`, the Gradle aliases explicitly retain
+`workingDir = rootProject.projectDir`; their relative paths therefore start at the repository root.
+The installed dispatcher does not impose that override: like every installed command above, it
+resolves relative paths from the caller working directory.
+
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
 Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.

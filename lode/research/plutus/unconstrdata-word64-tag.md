@@ -38,7 +38,7 @@ Two **distinct** root causes were behind the "Encountered error term" class:
 Representative: **V3 SPEND `2ed1a74a2c192ba725753aeec5434a2a412f2b9885845003817300882f11feeb`**
 (preprod, Conway, `is_valid=true`).
 
-Method: `gradle :node-app:v2CtxRca -Pv2Args="lean <immutableDir> <txid> <outDir>"` (dumps the
+Method: `gradle :node-ops-tools:v2CtxRca -Pv2Args="lean <immutableDir> <txid> <outDir>"` (dumps the
 resolved context + peeled flat), then `evalV3 <flat> <ctx.hex>` under bean's CEK, and
 `ctxdump eval <flat> <ctx.hex>` for the node's canonical evaluator — discriminating
 context-vs-eval.

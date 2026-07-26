@@ -42,10 +42,15 @@ final class NodeOpsToolsMainTest {
           "eta-schedule",
           "genesis-ratify-compare",
           "discover-peers",
-          "eta-continue");
+          "eta-continue",
+          "checkpoint-soak",
+          "eta-refold",
+          "v2ctx-rca",
+          "genesis-sync-probe");
 
   @Test
   void exposesExactlyTheMovedMechanicalTools() {
+    assertEquals(14, NodeOpsToolsMain.commands().size());
     assertEquals(MOVED_COMMANDS, List.copyOf(NodeOpsToolsMain.commands().keySet()));
   }
 

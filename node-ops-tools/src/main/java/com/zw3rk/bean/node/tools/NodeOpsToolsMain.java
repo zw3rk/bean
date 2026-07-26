@@ -17,14 +17,18 @@
 package com.zw3rk.bean.node.tools;
 
 import com.zw3rk.bean.node.FollowStallProbeMain;
+import com.zw3rk.bean.node.LedgerCheckpointRealDbSoak;
 import com.zw3rk.bean.node.UtxoHealthMain;
 import com.zw3rk.bean.node.leios.BlockCaptureMain;
 import com.zw3rk.bean.node.leios.LeiosKeyGenMain;
 import com.zw3rk.bean.node.leios.VoteMissReport;
 import com.zw3rk.bean.node.localclient.StakingQueryCaptureMain;
 import com.zw3rk.bean.node.replay.EtaContinueMain;
+import com.zw3rk.bean.node.replay.EtaRefoldMain;
 import com.zw3rk.bean.node.replay.EtaScheduleProbeMain;
 import com.zw3rk.bean.node.replay.GenesisRatifyCompareMain;
+import com.zw3rk.bean.node.replay.V2CtxRcaMain;
+import com.zw3rk.bean.node.sync.GenesisSyncProbe;
 import com.zw3rk.bean.node.sync.PeerDiscoveryMain;
 import java.io.PrintStream;
 import java.util.Arrays;
@@ -61,11 +65,14 @@ public final class NodeOpsToolsMain {
     commands.put("genesis-ratify-compare", GenesisRatifyCompareMain::main);
     commands.put("discover-peers", PeerDiscoveryMain::main);
     commands.put("eta-continue", EtaContinueMain::main);
+    commands.put("checkpoint-soak", LedgerCheckpointRealDbSoak::main);
+    commands.put("eta-refold", EtaRefoldMain::main);
+    commands.put("v2ctx-rca", V2CtxRcaMain::main);
+    commands.put("genesis-sync-probe", GenesisSyncProbe::main);
     return Collections.unmodifiableMap(commands);
   }
 
-  static int run(
-      String[] args, Map<String, Command> commands, PrintStream out, PrintStream err)
+  static int run(String[] args, Map<String, Command> commands, PrintStream out, PrintStream err)
       throws Exception {
     if (args.length == 1 && ("--help".equals(args[0]) || "-h".equals(args[0]))) {
       printHelp(out, commands);

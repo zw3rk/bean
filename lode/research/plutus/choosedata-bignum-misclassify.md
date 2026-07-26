@@ -66,7 +66,7 @@ with `chooseData`; on the bignum field bean takes the wrong branch.
 ## Evidence chain (all reproducible, files under `/tmp/v3rca`)
 
 1. **bean's V3 ScriptContext** (production builder, `ScriptContextBuilder`):
-   `gradle :node-app:v2CtxRca -Pv2Heap=4g -Pv2Args="lean <immutableDir> <txid> /tmp/v3rca"`
+   `gradle :node-ops-tools:v2CtxRca -Pv2Heap=4g -Pv2Args="lean <immutableDir> <txid> /tmp/v3rca"`
    → `scriptContext=` line in `v2ctx-rca-<txid>.txt` → `bean-ctx.hex` (2558 bytes).
 2. **bean reproduces the failure** single-tx / sequential / immutable-resolved:
    `evalV3 script.flat bean-ctx.hex` → `EVAL ERROR — Builtin UN_CONSTR_DATA failed:
