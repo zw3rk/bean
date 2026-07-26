@@ -63,15 +63,25 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
 # diffusion/protocol seams. PKG-08B adds the narrow Kalxas DEX leaf and replaces sentry-ingest's
 # application edge to Bean Index with that leaf. R10 adds the retained node-diagnostics library,
-# its eight production dependencies, the retained node edge, and two test edges.
+# its eight production dependencies, the retained node edge, and two test edges. R11 adds the
+# Bitgongjakso-owned node-ops-tools application, its seven supported production dependencies, and
+# the diagnostics facade's Byron dependency needed by the moved genesis-sync probe.
 assert_contains "current project count" "$actual_output" \
-  "37 projects; 105 direct main edges; 19 declared test/integration edges"
+  "38 projects; 113 direct main edges; 19 declared test/integration edges"
 assert_contains "node diagnostics is retained" "$actual_output" \
   $'PROJECT\tnode-diagnostics\tlayer=5\towner=zw3rk\trole=node-diagnostics-library\tdisposition=retain'
 assert_contains "retained node consumes diagnostics facade" "$actual_output" \
   $'MAIN\tnode-app\timplementation\tnode-diagnostics'
 assert_not_contains "diagnostics has no reverse node application edge" "$actual_output" \
   $'MAIN\tnode-diagnostics\timplementation\tnode-app'
+assert_contains "node operations tools are Bitgongjakso-owned" "$actual_output" \
+  $'PROJECT\tnode-ops-tools\tlayer=6\towner=bitgongjakso\trole=node-operations-application\tdisposition=move'
+assert_contains "node operations tools consume the supported diagnostics facade" "$actual_output" \
+  $'MAIN\tnode-ops-tools\timplementation\tnode-diagnostics'
+assert_contains "node operations tools consume public diffusion" "$actual_output" \
+  $'MAIN\tnode-ops-tools\timplementation\tnode-diffusion'
+assert_not_contains "node operations tools do not consume the retained node application" \
+  "$actual_output" $'MAIN\tnode-ops-tools\timplementation\tnode-app'
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
