@@ -54,6 +54,22 @@ expect_failure() {
   assert_contains "$label authority" "$output" "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
 }
 
+expect_r12_failure() {
+  local label=$1
+  local expected=$2
+  local table=$3
+  local observations=$4
+  local output
+  if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$observations" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    "$CHECKER" --epoch R12 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+  assert_contains "$label authority" "$output" "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
+}
+
 resort_table() {
   local table=$1
   {
@@ -602,20 +618,20 @@ expect_failure "Bitgongjakso configuration owner package" \
   "$TMP/bitgong-config-owner/observations.tsv"
 
 write_fixture "$TMP/tx-fuzzer-config"
-printf 'CONFIG-TX.FUZZER-TEST.FAMILY\tconfiguration\t%s\tbitgongjakso\ttx-fuzzer\ttx-fuzzer/build.gradle.kts\tgradle\ttest-family\ttx-fuzzer/build.gradle.kts\toverapproximation\ttest+propertyTest+integrationTest\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tintegrationTestImplementation:node-app\tPKG-07C2,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+printf 'CONFIG-TX.FUZZER-TEST.FAMILY\tconfiguration\t%s\tbitgongjakso\ttx-fuzzer\ttx-fuzzer/build.gradle.kts\tgradle\ttest-family\ttx-fuzzer/build.gradle.kts\toverapproximation\ttest+propertyTest+integrationTest\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\texternal-verified-node-distribution:distributionTest;no-declared-cross-owner-test-edge\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
   "$BASE" >>"$TMP/tx-fuzzer-config/api.tsv"
 resort_table "$TMP/tx-fuzzer-config/api.tsv"
 BEAN_SUPPORTED_API_TABLE="$TMP/tx-fuzzer-config/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/tx-fuzzer-config/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" --epoch R12 >/dev/null
 
-cp -R "$TMP/tx-fuzzer-config" "$TMP/stale-pkg07c-config"
-perl -0pi -e 's/PKG-07C2,PKG-16D/PKG-07C,PKG-16D/' \
-  "$TMP/stale-pkg07c-config/api.tsv"
-expect_failure "stale PKG-07C configuration remediation" \
+cp -R "$TMP/tx-fuzzer-config" "$TMP/retired-pkg07c2-config"
+perl -0pi -e 's/\tPKG-16D\tD-02A/\tPKG-07C2,PKG-16D\tD-02A/' \
+  "$TMP/retired-pkg07c2-config/api.tsv"
+expect_r12_failure "retired PKG-07C2 configuration remediation" \
   "Bitgongjakso configuration must remediate through PKG-16D" \
-  "$TMP/stale-pkg07c-config/api.tsv" \
-  "$TMP/stale-pkg07c-config/observations.tsv"
+  "$TMP/retired-pkg07c2-config/api.tsv" \
+  "$TMP/retired-pkg07c2-config/observations.tsv"
 
 write_fixture "$TMP/global-closure-owner"
 printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-07C2,PKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
@@ -625,6 +641,22 @@ expect_failure "global closure owner packages" \
   "global closure must name both PKG-16C and PKG-16D" \
   "$TMP/global-closure-owner/api.tsv" \
   "$TMP/global-closure-owner/observations.tsv"
+
+write_fixture "$TMP/global-closure-current"
+printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-16C,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+  "$BASE" >>"$TMP/global-closure-current/api.tsv"
+resort_table "$TMP/global-closure-current/api.tsv"
+BEAN_SUPPORTED_API_TABLE="$TMP/global-closure-current/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/global-closure-current/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" --epoch R12 >/dev/null
+
+cp -R "$TMP/global-closure-current" "$TMP/retired-pkg07c2-global-closure"
+perl -0pi -e 's/PKG-16C,PKG-16D/PKG-07C2,PKG-16C,PKG-16D/' \
+  "$TMP/retired-pkg07c2-global-closure/api.tsv"
+expect_r12_failure "retired PKG-07C2 global closure remediation" \
+  "global closure must name both PKG-16C and PKG-16D" \
+  "$TMP/retired-pkg07c2-global-closure/api.tsv" \
+  "$TMP/retired-pkg07c2-global-closure/observations.tsv"
 
 write_fixture "$TMP/deny"
 perl -0pi -e 's/proposed-supported\tcbor-codec/proposed-supported\tleios-producer/' \
@@ -1328,6 +1360,27 @@ awk -F '\t' '
 rg -q 'r12-committed-application-plugin-inventory' "$TMP/r12-table.tsv" \
   || fail "R12 refresh lacks epoch-scoped application evidence"
 
+tx_fuzzer_test_family=$(awk -F '\t' '
+  $1 == "CONFIG-TX.FUZZER-TEST-FAMILY" { print $15 "\t" $16 }
+' "$TMP/r12-table.tsv")
+[[ "$tx_fuzzer_test_family" == \
+    $'external-verified-node-distribution:distributionTest;no-declared-cross-owner-test-edge\tPKG-16D' ]] \
+  || fail "R12 tx-fuzzer test-family evidence is stale: $tx_fuzzer_test_family"
+relay_runtime_test_family=$(awk -F '\t' '
+  $1 == "CONFIG-RELAY.RUNTIME-TEST-FAMILY" { print $15 "\t" $16 }
+' "$TMP/r12-table.tsv")
+[[ "$relay_runtime_test_family" == \
+    $'declared-cross-owner-test-edges:testFixturesImplementation:crypto,testFixturesImplementation:network-protocols,testFixturesImplementation:storage,testImplementation:consensus,testImplementation:crypto-ffi-sodium,testImplementation:ledger-conway\tPKG-16D' ]] \
+  || fail "R12 relay-runtime test-family evidence is not exact: $relay_runtime_test_family"
+closure_current_remediation=$(awk -F '\t' '
+  $1 == "CLOSURE-CURRENT" { print $16 }
+' "$TMP/r12-table.tsv")
+[[ "$closure_current_remediation" == "PKG-16C,PKG-16D" ]] \
+  || fail "R12 global closure retains retired remediation: $closure_current_remediation"
+if rg -q 'PKG-07C2' "$TMP/r12-table.tsv"; then
+  fail "R12 refresh retained the retired PKG-07C2 label"
+fi
+
 r12_generated_manifest="$TMP/r12-generated-manifest.paths"
 {
   git -C "$R12_PRODUCTION_REPOSITORY" show \
@@ -1355,6 +1408,14 @@ expect_r12_generated_validation_failure() {
   assert_contains "$label authority" "$output" \
     "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
 }
+
+cp "$TMP/r12-table.tsv" "$TMP/r12-stale-test-family-evidence.tsv"
+perl -0pi -e \
+  's/declared-cross-owner-test-edges:testFixturesImplementation:crypto,testFixturesImplementation:network-protocols,testFixturesImplementation:storage,testImplementation:consensus,testImplementation:crypto-ffi-sodium,testImplementation:ledger-conway/no-declared-cross-owner-test-edge/' \
+  "$TMP/r12-stale-test-family-evidence.tsv"
+expect_r12_generated_validation_failure "R12 exact test-family evidence" \
+  "test-family evidence differs from exact declared graph/build" \
+  "$TMP/r12-stale-test-family-evidence.tsv"
 
 if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-observations.tsv" \
