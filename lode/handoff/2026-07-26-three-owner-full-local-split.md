@@ -171,6 +171,19 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `342d936b3799fb0e92fb0b10f362a4aa3ae15436e826be99d7f36fd05ea4c3d0`.
   Its 1,563 production types contain 710 proposed-supported, 786 adapter-needed, and 67 prohibited
   rows. The proposal remains D-02A only; 947 non-`PROPOSED` rows keep D-02B blocked.
+- The R6 evidence documents bring the lode catalog to 1,842 exact paths with zero lode
+  conditionals: 1,029 Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk moves, 71 generated-index
+  replacements, and 28 shared contracts. Its canonical row-set SHA-256 is
+  `befb22cda53efee450a454a313dc5e7b080b43b9b0291d73395edf5a47beac98`; the complete catalog file
+  SHA-256 is `52d7e98b57346d44e68cf358ca4a61a6ef5468bff147a8396ccbf69461aa900e`.
+  The universal, Bitgongjakso, and zw3rk manifest SHA-256 values are
+  `db2d06fd859a38df1f8bc6bb6fc5d3577f48238d793f8de089d7dc5229a00e88`,
+  `08fe32c323ad4a5d6c035a8cd61602235156f747dc356e78c0c00e78744371f1`, and
+  `17001f5634ff7290f512e1251c76104d40fb744dcda046493bab1708fc10bd63`.
+  The provisional universal manifest now covers 8,438 tracked paths: 5,463 zw3rk-retained, 2,194
+  Kalxas-moved, 499 Bitgongjakso-moved, 111 shared, 89 root replacements, 49 exclusions, and 33
+  unresolved conditionals; resolved-set SHA-256
+  `56b75547b5bc5de98b9e2b0d0ae17ab7bfc92ee21e7caa7984a27eb1045d28a7`.
 
 ## Execution invariants
 
