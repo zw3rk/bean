@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+EXTRACTOR="$ROOT/scripts/extract-local-node-distribution.sh"
+STAGER="$ROOT/scripts/stage-local-node-distribution.sh"
+SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+OS=darwin
+ARCH=aarch64
+NAME="cardano-bean-node-$VERSION-$OS-$ARCH"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-node-distribution-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local label=$1
+  local output=$2
+  local expected=$3
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected' in output: $output"
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+}
+
+fresh_bundle() {
+  local label=$1
+  local bundle="$TMP/$label-bundle"
+  mkdir -p "$bundle/bin" "$bundle/jdk/bin" "$bundle/jdk/lib" \
+    "$bundle/lib" "$bundle/lib-native"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    # The literal is source for the generated fixture launcher, not an expression in this test.
+    # shellcheck disable=SC2016
+    printf 'if [[ "${1-}" == "--help" ]]; then\n'
+    printf '  printf "cardano-bean node distribution %s\\\\n"\n' "$VERSION"
+    printf '  printf "local-n2c --socket PATH --magic N\\\\n"\n'
+    printf '  exit 0\n'
+    printf 'fi\n'
+    printf 'printf "fixture launcher\\\\n"\n'
+  } >"$bundle/bin/cardano-bean"
+  chmod 0555 "$bundle/bin/cardano-bean"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bundle/jdk/bin/java"
+  chmod 0555 "$bundle/jdk/bin/java"
+  printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
+    >"$bundle/jdk/release"
+  printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
+  printf 'node-app\n' >"$bundle/lib/node-app-$VERSION.jar"
+  printf 'dependency\n' >"$bundle/lib/dependency-1.0.jar"
+  printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
+  printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
+  printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
+  printf '# cardano-bean node distribution\n' >"$bundle/README.md"
+  printf '%s\n' "$bundle"
+}
+
+generate_repository() {
+  local label=$1
+  local bundle=$2
+  local repository="$TMP/$label-repository"
+  mkdir "$repository"
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+    --bundle "$bundle" --repository "$repository" >/dev/null
+  printf '%s\n' "$repository"
+}
+
+[[ -x "$GENERATOR" ]] || fail "missing node-distribution evidence generator: $GENERATOR"
+[[ -x "$VERIFIER" ]] || fail "missing node-distribution verifier: $VERIFIER"
+[[ -x "$EXTRACTOR" ]] || fail "missing node-distribution extractor: $EXTRACTOR"
+[[ -x "$STAGER" ]] || fail "missing node-distribution atomic staging wrapper: $STAGER"
+
+positive_bundle=$(fresh_bundle positive)
+positive=$(generate_repository positive "$positive_bundle")
+positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
+  || fail "positive distribution failed: $positive_output"
+assert_contains "positive distribution" "$positive_output" \
+  "PASS: verified pinned local node distribution"
+
+[[ -f "$positive/$NAME.tar.gz" ]] || fail "missing exact immutable archive name"
+[[ -f "$positive/provenance.properties" ]] || fail "missing provenance"
+[[ -f "$positive/sbom.cdx.json" ]] || fail "missing CycloneDX SBOM"
+[[ -f "$positive/contents.sha256.tsv" ]] || fail "missing payload checksum ledger"
+[[ -f "$positive/sha256sums.tsv" ]] || fail "missing repository checksum ledger"
+grep -Fxq "source_sha=$SOURCE_SHA" "$positive/provenance.properties" \
+  || fail "provenance does not pin the full source SHA"
+grep -Fxq "version=$VERSION" "$positive/provenance.properties" \
+  || fail "provenance does not pin the immutable version"
+grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
+  "$positive/provenance.properties" || fail "D08-open platform marker missing"
+jq -e '
+  .bomFormat == "CycloneDX"
+  and .specVersion == "1.5"
+  and ([.components[].name] | index("node-app-'"$VERSION"'.jar") != null)
+  and ([.components[].name] | index("libsodium.dylib") != null)
+  and ([.components[].name] | index("libblst.dylib") != null)
+  and ([.components[].name] | index("libsecp256k1.dylib") != null)
+  and ([.components[].name] | index("jdk") != null)
+' "$positive/sbom.cdx.json" >/dev/null || fail "SBOM omits an exact runtime component"
+
+second_bundle=$(fresh_bundle second)
+second=$(generate_repository second "$second_bundle")
+cmp -s "$positive/$NAME.tar.gz" "$second/$NAME.tar.gz" \
+  || fail "repeated host-stable archives are not byte-identical"
+cmp -s "$positive/provenance.properties" "$second/provenance.properties" \
+  || fail "repeated provenance is not byte-identical"
+cmp -s "$positive/sbom.cdx.json" "$second/sbom.cdx.json" \
+  || fail "repeated SBOM is not byte-identical"
+cmp -s "$positive/contents.sha256.tsv" "$second/contents.sha256.tsv" \
+  || fail "repeated payload ledgers are not byte-identical"
+cmp -s "$positive/sha256sums.tsv" "$second/sha256sums.tsv" \
+  || fail "repeated repository ledgers are not byte-identical"
+
+extracted="$TMP/extracted"
+"$EXTRACTOR" --source-sha "$SOURCE_SHA" --repository "$positive" \
+  --output "$extracted" >/dev/null
+[[ -x "$extracted/bin/cardano-bean" ]] || fail "extractor did not install the launcher"
+help_output=$("$extracted/bin/cardano-bean" --help)
+assert_contains "distribution help version" "$help_output" "$VERSION"
+assert_contains "distribution help local mode" "$help_output" "local-n2c"
+expect_failure "extract non-overwrite" "output target already exists" \
+  "$EXTRACTOR" --source-sha "$SOURCE_SHA" --repository "$positive" \
+  --output "$extracted"
+
+tampered_bundle=$(fresh_bundle tampered)
+tampered=$(generate_repository tampered "$tampered_bundle")
+printf 'tamper\n' >>"$tampered/$NAME.tar.gz"
+expect_failure "archive checksum tamper" "distribution checksum mismatch" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$tampered"
+
+stale_provenance_bundle=$(fresh_bundle stale-provenance)
+stale_provenance=$(generate_repository stale-provenance "$stale_provenance_bundle")
+printf 'tamper\n' >>"$stale_provenance/provenance.properties"
+expect_failure "stale provenance" "distribution checksum mismatch" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$stale_provenance"
+
+stale_contents_bundle=$(fresh_bundle stale-contents)
+stale_contents=$(generate_repository stale-contents "$stale_contents_bundle")
+printf 'bin/cardano-bean\t0000\n' >>"$stale_contents/contents.sha256.tsv"
+expect_failure "stale contents ledger" "distribution checksum mismatch" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$stale_contents"
+
+wrong_sha=0000000000000000000000000000000000000000
+expect_failure "wrong source SHA" "provenance source SHA mismatch" \
+  "$VERIFIER" --source-sha "$wrong_sha" "$positive"
+expect_failure "short source SHA" "must be one exact lowercase 40-hex commit" \
+  "$VERIFIER" --source-sha deadbeef "$positive"
+
+for native in libsodium.dylib libblst.dylib libsecp256k1.dylib; do
+  missing_bundle=$(fresh_bundle "missing-$native")
+  rm "$missing_bundle/lib-native/$native"
+  missing_repository="$TMP/missing-$native-repository"
+  mkdir "$missing_repository"
+  expect_failure "missing $native" "missing required native library: $native" \
+    "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+    --bundle "$missing_bundle" --repository "$missing_repository"
+done
+
+missing_jdk_bundle=$(fresh_bundle missing-jdk)
+rm "$missing_jdk_bundle/jdk/bin/java"
+missing_jdk_repository="$TMP/missing-jdk-repository"
+mkdir "$missing_jdk_repository"
+expect_failure "missing JDK" "missing bundled JDK launcher" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$missing_jdk_bundle" --repository "$missing_jdk_repository"
+
+missing_jar_bundle=$(fresh_bundle missing-jar)
+rm "$missing_jar_bundle/lib/node-app-$VERSION.jar"
+missing_jar_repository="$TMP/missing-jar-repository"
+mkdir "$missing_jar_repository"
+expect_failure "missing node application" "missing node-app runtime jar" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$missing_jar_bundle" --repository "$missing_jar_repository"
+
+mutable_bundle=$(fresh_bundle mutable)
+printf 'mutable\n' >"$mutable_bundle/lib/dependency-SNAPSHOT.jar"
+mutable_repository="$TMP/mutable-repository"
+mkdir "$mutable_repository"
+expect_failure "mutable payload" "mutable distribution path is forbidden" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$mutable_bundle" --repository "$mutable_repository"
+
+existing_target="$TMP/existing-stage-target"
+mkdir "$existing_target"
+expect_failure "stage non-overwrite" "output target already exists" \
+  "$STAGER" --source-sha "$SOURCE_SHA" --output "$existing_target"
+expect_failure "stage source-tree output" "output target must be outside the source repository" \
+  "$STAGER" --source-sha "$SOURCE_SHA" --output "$ROOT/build/forbidden-node-distribution"
+
+printf 'PASS: pinned local node distribution fixtures\n'
