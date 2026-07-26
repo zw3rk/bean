@@ -83,7 +83,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
-my $r5_base = "ee8ae316b44307e29931a23ec492e372970efc9a";
+my $r6_base = "37f896dd3028466dca428a83cbb04fa2dab93c3b";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -112,59 +112,15 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
-my $universal_manifest_delta_base = $r5_base;
+my $universal_manifest_delta_base = $r6_base;
 my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
-  "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
-  "scripts/architecture/check-cut-history-maps.sh",
-  "scripts/architecture/cut-materializer.pl",
-  "scripts/architecture/filter-bitgongjakso-history.sh",
-  "scripts/architecture/filter-kalxas-history.sh",
-  "scripts/architecture/filter-three-owner-history.sh",
-  "scripts/architecture/generate-cut-history-map.sh",
-  "scripts/architecture/materialize-bitgongjakso-rehearsal.sh",
-  "scripts/architecture/materialize-zw3rk-rehearsal.sh",
-  "scripts/architecture/materialize-kalxas-rehearsal.sh",
-  "scripts/architecture/materialize-three-owner-rehearsal.sh",
-  "scripts/architecture/resolve-three-owner-cut.sh",
-  "scripts/test/cut-history-filter-test.sh",
-  "scripts/test/cut-materializer-fixture.sh",
-  "scripts/test/cut-materializer-test.sh",
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md",
+  "lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md",
 );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
     $_, "-", "split-coordinator", "-", "-", "-")
 } @allowed_universal_addition_paths;
-push @allowed_universal_additions,
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/handoff/2026-07-26-cut04-local-artifact-production.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-cut04-local-artifact-production.md",
-    "-", "split-coordinator", "-", "-", "-");
-my @cut04_zw3rk_literal_paths = (
-  "scripts/check-external-consumer-fixtures.sh",
-  "scripts/check-local-artifact-publication.sh",
-  "scripts/generate-local-artifact-evidence.sh",
-  "scripts/materialize-external-consumer-verification.sh",
-  "scripts/run-external-consumer-bitgongjakso.sh",
-  "scripts/run-external-consumer-kalxas.sh",
-  "scripts/run-external-consumer.sh",
-  "scripts/stage-local-artifact-repository.sh",
-  "scripts/test/external-consumer-fixtures-test.sh",
-  "scripts/test/local-artifact-publication-test.sh",
-  "scripts/test/local-artifact-staging-test.sh",
-  "scripts/verify-local-artifact-repository.sh",
-);
-push @allowed_universal_additions, map {
-  join("\t", qw(classify zw3rk-retained literal),
-    $_, "-", "zw3rk", "-", "-", "-")
-} @cut04_zw3rk_literal_paths;
-push @allowed_universal_additions,
-  join("\t", qw(classify zw3rk-retained tree),
-    "architecture-tests", "-", "zw3rk", "-", "-", "-"),
-  join("\t", qw(classify zw3rk-retained tree),
-    "bean-platform", "-", "zw3rk", "-", "-", "-");
 my %non_census_architecture_paths = map { $_ => 1 } (
   "config/architecture/bitgongjakso-history-filter.paths",
   "config/architecture/kalxas-history-filter.paths",
@@ -235,13 +191,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R5/CUT06/CUT04 rows")
+  fail("$universal_manifest delta is not the exact approved R6 report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R5/CUT06/CUT04 rows")
+  fail("$universal_manifest delta is not the exact approved R6 report rows")
     unless $current_bytes eq $expected;
 }
 
@@ -298,6 +254,14 @@ my %approved_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.relay.RelayHealthCheck.Result
   com.zw3rk.bean.node.relay.RelayHealthCheck.Srv
   com.zw3rk.bean.node.relay.RelayUpstreamProtocols
+);
+my %approved_observability_symbol = map { $_ => 1 } qw(
+  com.zw3rk.bean.observability.Cdf
+  com.zw3rk.bean.observability.jfr.BeanEventNames
+  com.zw3rk.bean.observability.tip.TipEventSinkContextV1
+  com.zw3rk.bean.observability.tip.TipEventSinkProviderV1
+  com.zw3rk.bean.observability.tip.TipEventSinkV1
+  com.zw3rk.bean.observability.tip.TipEventV1
 );
 
 sub exact_class_for_symbol {
@@ -386,6 +350,11 @@ while (my $line = <$table_fh>) {
         if $observations_base eq ""
           && $provider_project eq "node-diffusion"
           && !$approved_node_symbol{$provider_symbol};
+      fail("$table_path:$line_number: unapproved node-observability-api type is proposed-supported: "
+        . $provider_symbol)
+        if $observations_base eq ""
+          && $provider_project eq "node-observability-api"
+          && !$approved_observability_symbol{$provider_symbol};
       fail("$table_path:$line_number: proposed-supported row carries remediation")
         unless $remediation eq "-";
       fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
@@ -526,6 +495,30 @@ for my $row (@rows) {
   fail("$table_path:$row->{line}: mixed base SHA")
     unless $row->{base} eq $base;
 }
+if ($observations_base eq "" && $fixture_base eq "") {
+  my @service = grep { $_->{kind} eq "service" } @rows;
+  fail("R6 service closure must contain exactly the versioned tip provider row")
+    unless @service == 1
+      && $service[0]->{id} eq "SERVICE-TIP.EVENT.V1"
+      && $service[0]->{consumer_owner} eq "zw3rk+bitgongjakso"
+      && $service[0]->{consumer_project} eq "node-app+node-ops-forge"
+      && $service[0]->{consumer_path}
+        eq "node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java"
+      && $service[0]->{provider_project} eq "node-observability-api"
+      && $service[0]->{provider_symbol}
+        eq "com.zw3rk.bean.observability.tip.TipEventSinkProviderV1"
+      && $service[0]->{provider_source}
+        eq "node-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java"
+      && $service[0]->{classification} eq "proposed-supported"
+      && $service[0]->{purpose} eq "versioned-tip-service-loader"
+      && $service[0]->{artifact}
+        eq "project::node-observability-api\@0.0.1-SNAPSHOT"
+      && $service[0]->{closure} eq "META-INF/services+ServiceLoader"
+      && $service[0]->{evidence}
+        eq "base-source-scan+service-descriptor+provider-classpath-smoke"
+      && $service[0]->{remediation} eq "-"
+      && $service[0]->{status} eq "PROPOSED";
+}
 
 my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
     %proposed_top_class, %proposed_top_symbol);
@@ -558,8 +551,8 @@ for my $row (grep {
 }
 
 if ($observations_base ne "") {
-  fail("observation extraction is not pinned to exact R5 base $r5_base")
-    unless $observations_base eq $r5_base;
+  fail("observation extraction is not pinned to exact R6 base $r6_base")
+    unless $observations_base eq $r6_base;
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
@@ -579,8 +572,8 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
-  fail("supported-API table is not pinned to exact R5 base $r5_base")
-    unless $base eq $r5_base;
+  fail("supported-API table is not pinned to exact R6 base $r6_base")
+    unless $base eq $r6_base;
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -611,8 +604,8 @@ if ($observations_base ne "") {
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
-    "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md",
+    "lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -657,7 +650,7 @@ if ($observations_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /32 projects; 88 direct main edges; 17 declared test\/integration edges/;
+      /35 projects; 93 direct main edges; 17 declared test\/integration edges/;
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -739,7 +732,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r5-committed-application-plugin-inventory";
+          eq "r6-committed-application-plugin-inventory";
   }
 }
 
@@ -848,7 +841,7 @@ sub generate_observations {
     $top_disposition{$fqcn} = $classification{$path};
   }
 
-  if ($fixture_base eq "") {
+  if ($fixture_base eq "" && $observations_base eq "") {
     my @service_resources = grep { m{/src/main/resources/META-INF/services/} } @paths;
     my @service_loaders = grep {
       index($source_bytes{$_} // "", "ServiceLoader") >= 0
