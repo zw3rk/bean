@@ -1010,7 +1010,9 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/Chain
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ChainSyncPipeline.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/CompositeBlockSink.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsensusScheduler.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsumerRegistry.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsumerSummaryLogger.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsumerTrackingChainReader.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConwayShapedBody.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/DeepReanchorRederive.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/DeferredRules.java	-	zw3rk	-	-	-
@@ -1284,6 +1286,7 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/Chain
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ChainSyncPipelineTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerRegistryTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerSummaryLoggerTest.java	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerTrackingChainReaderTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/DeferredRulesTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/DiffusionPathTest.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/DiffusionTrackerTest.java	-	zw3rk	-	-	-
