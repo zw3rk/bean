@@ -99,6 +99,13 @@ final class LeiosVotingKeyTest {
   }
 
   @Test
+  void generateRejectsNullRngAtTheBoundary() {
+    NullPointerException failure =
+        assertThrows(NullPointerException.class, () -> LeiosVotingKey.generate(null));
+    assertEquals("rng", failure.getMessage());
+  }
+
+  @Test
   void proofOfPossessionVerifies() {
     LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(7));
     assertTrue(key.verifiesPoP(), "the generated key's proof of possession must verify");
@@ -137,6 +144,19 @@ final class LeiosVotingKeyTest {
     // The original key is intact.
     assertEquals(
         LeiosVotingKey.fromSeed(seed(1)).secretKey(), LeiosVotingKey.loadFrom(keyDir).secretKey());
+  }
+
+  @Test
+  void aPreexistingPartialBundleIsLeftUntouched(@TempDir Path dir) throws Exception {
+    Path keyDir = dir.resolve("partial");
+    Files.createDirectories(keyDir);
+    Path publicKey = keyDir.resolve("leios-vote.vkey");
+    Files.writeString(publicKey, "operator-owned partial bundle");
+
+    assertThrows(
+        FileAlreadyExistsException.class, () -> LeiosVotingKey.fromSeed(seed(2)).writeTo(keyDir));
+    assertFalse(Files.exists(keyDir.resolve("leios-vote.skey")));
+    assertEquals("operator-owned partial bundle", Files.readString(publicKey));
   }
 
   @Test
@@ -226,6 +246,16 @@ final class LeiosVotingKeyTest {
       appendTrailingCbor(keyDir.resolve(file));
       assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(keyDir), file);
     }
+  }
+
+  @Test
+  void loadRejectsAnOversizedEnvelopeWithoutReadingPastTheBound(@TempDir Path dir)
+      throws Exception {
+    Path keyDir = writeKey(dir.resolve("oversized"), 27);
+    Path secret = keyDir.resolve("leios-vote.skey");
+    Files.writeString(secret, Files.readString(secret) + " ".repeat(8_192));
+
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(keyDir));
   }
 
   @Test
