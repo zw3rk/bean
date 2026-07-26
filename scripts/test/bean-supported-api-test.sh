@@ -1215,6 +1215,15 @@ assert_contains "R12 committed fixture authority" "$output" \
   "fixture observations require the committed synthetic-fixture marker"
 [[ ! -e "$TMP/r12-unmarked-output.tsv" ]] \
   || fail "R12 unmarked fixture rejection left an output"
+if output=$("$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$R12_PRODUCTION_BASE" \
+  --output "$TMP/r12-unpaired-production.tsv" 2>&1); then
+  fail "R12 normal refresh published a table without its observations"
+fi
+assert_contains "R12 production publication pair" "$output" \
+  "R12 production refresh requires --observations"
+[[ ! -e "$TMP/r12-unpaired-production.tsv" ]] \
+  || fail "R12 unpaired production rejection left an output"
 (cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --max-workers=1 \
   :bean-commons:classes \
   :bean-index:classes \
@@ -1244,6 +1253,26 @@ assert_contains "R12 committed fixture authority" "$output" \
     sed -n '1,240p' "$TMP/r12-classes.log" >&2
     fail "R12 fixture did not compile node-diagnostics"
   }
+git -C "$R12_PRODUCTION_REPOSITORY" show \
+  "$R12_PRODUCTION_BASE:config/architecture/bean-supported-api.tsv" \
+  >"$TMP/r12-caller-previous.tsv"
+printf 'attacker policy\n' >>"$TMP/r12-caller-previous.tsv"
+if output=$("$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$R12_PRODUCTION_BASE" \
+  --previous "$TMP/r12-caller-previous.tsv" \
+  --observations "$TMP/r12-caller-previous-observations.tsv" \
+  --output "$TMP/r12-caller-previous-output.tsv" 2>&1); then
+  fail "R12 normal refresh accepted caller-managed previous policy"
+fi
+assert_contains "R12 committed previous policy" "$output" \
+  "R12 production --previous is fixed to the committed base table"
+[[ ! -e "$TMP/r12-caller-previous-output.tsv" \
+    && ! -e "$TMP/r12-caller-previous-observations.tsv" ]] \
+  || fail "R12 caller previous rejection left a partial pair"
+poisoned_private_class="$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/Phase2Diagnostics\$HeaderMeta.class"
+[[ -f "$poisoned_private_class" ]] \
+  || fail "R12 stale-bytecode fixture lacks Phase2Diagnostics.HeaderMeta"
+rm "$poisoned_private_class"
 if ! "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
     --epoch R12 --base "$R12_PRODUCTION_BASE" \
     --observations "$TMP/r12-production-observations.tsv" \
@@ -1254,6 +1283,11 @@ if ! "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
 fi
 [[ -f "$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/CheckpointDiagnostics.class" ]] \
   || fail "R12 production refresh removed node-diagnostics classes"
+[[ ! -e "$poisoned_private_class" ]] \
+  || fail "R12 production refresh mutated its caller-managed build tree"
+rg -q $'\tcom.zw3rk.bean.diagnostics.Phase2Diagnostics.HeaderMeta\t' \
+  "$TMP/r12-table.tsv" \
+  || fail "R12 production refresh trusted stale caller bytecode and omitted a real closure"
 "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --fixture-observations-input "$TMP/r12-observations.tsv" \
@@ -1440,6 +1474,55 @@ wait_for_file() {
   done
   fail "$label did not reach its barrier"
 }
+
+cp "$TMP/r12-observations.tsv" "$TMP/r12-racing-observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-racing-observations.tsv" \
+  --output "$TMP/r12-racing-observations-output.tsv" \
+  --fixture-input-barrier \
+    "$TMP/r12-input-ready" "$TMP/r12-input-continue" \
+  >"$TMP/r12-input-race.log" 2>&1 &
+input_pid=$!
+wait_for_file "$TMP/r12-input-ready" "$input_pid" "R12 fixture input capture"
+mv "$TMP/r12-racing-observations.tsv" \
+  "$TMP/r12-racing-observations-original.tsv"
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tattacker-substitution\n'
+} >"$TMP/r12-racing-observations.tsv"
+touch "$TMP/r12-input-continue"
+wait "$input_pid" \
+  || {
+    sed -n '1,240p' "$TMP/r12-input-race.log" >&2
+    fail "R12 descriptor-bound fixture input failed after pathname substitution"
+  }
+rg -q $'\tcom.zw3rk.bean.cbor.CborReader\t' \
+  "$TMP/r12-racing-observations-output.tsv" \
+  || fail "R12 fixture input substitution lost the descriptor-captured observations"
+if rg -q 'attacker-substitution|com.zw3rk.bean.storage.ChainDb' \
+    "$TMP/r12-racing-observations-output.tsv"; then
+  fail "R12 fixture input substitution consumed attacker pathname content"
+fi
+
+mkdir "$TMP/r12-hidden-failure-parent"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-hidden-failure-parent/observations.tsv" \
+  --output "$TMP/r12-hidden-failure-parent/table.tsv" \
+  --fixture-hidden-copy-failure output 2>&1); then
+  fail "R12 refresh survived an injected hidden-copy failure"
+fi
+assert_contains "R12 hidden-copy injected failure" "$output" \
+  "injected output hidden-copy failure"
+[[ ! -e "$TMP/r12-hidden-failure-parent/table.tsv" \
+    && ! -e "$TMP/r12-hidden-failure-parent/observations.tsv" ]] \
+  || fail "R12 hidden-copy failure left a partial published pair"
+if find "$TMP/r12-hidden-failure-parent" -mindepth 1 -maxdepth 1 \
+    -name '.bean-census-*' -print -quit | grep -q .; then
+  fail "R12 hidden-copy failure left a partial hidden file"
+fi
 
 mkdir "$TMP/r12-parent-original"
 parent_output="$TMP/r12-parent-original/table.tsv"
