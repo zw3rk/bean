@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage, verify, extract, native-smoke, and N2C-fuzz the pinned node distribution without a network.
+# zw3rk producer proof: stage, verify, extract, and native-smoke the pinned node distribution.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -38,10 +38,6 @@ help_output=$("$EXTRACTED/bin/cardano-bean" --help)
 }
 "$EXTRACTED/bin/cardano-bean" native-smoke
 
-cd "$ROOT"
-gradle --no-daemon :tx-fuzzer:distributionTest \
-  -PnodeDistribution="$EXTRACTED" --max-workers=1 --console=plain
-
 archive=$(sed -n 's/^archive=//p' "$REPOSITORY/provenance.properties")
 archive_sha=$(
   perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' "$REPOSITORY/$archive"
@@ -50,5 +46,5 @@ ledger_sha=$(
   perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' \
     "$REPOSITORY/sha256sums.tsv"
 )
-printf 'PASS: pinned node distribution system test (%s; archive %s; ledger %s)\n' \
+printf 'PASS: pinned zw3rk node distribution producer/native smoke (%s; archive %s; ledger %s)\n' \
   "$VERSION" "$archive_sha" "$ledger_sha"

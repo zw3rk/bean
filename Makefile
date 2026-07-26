@@ -64,6 +64,7 @@ VERIFY        ?=                     # `sync-master` post-rebase gate (default "
 NODE_DIST_OUT ?=                     # new external directory for `make dist`
 NODE_DIST_REPOSITORY ?=              # verified distribution repository for `make dist-verify`/`dist-extract`
 NODE_DIST_EXTRACT_OUT ?=             # new external directory for `make dist-extract`
+NODE_DIST_EXTRACTED ?=               # verified extracted distribution for `make dist-consumer-test`
 REJECT_SOCKET ?=                     # `reject-diff` stock cardano-node N2C socket (HE-D6)
 REJECT_MAGIC  ?= 2                    # `reject-diff` network magic (Preview=2, Preprod=1, Mainnet=764824073)
 SCAN_BEAN_BASE ?= http://127.0.0.1:1444  # `scan-diff` bean CardanoscanHttpServer base (also $1 to the script)
@@ -90,7 +91,7 @@ C_CY  := \033[36m
         conformance-upstream conformance-ogmios \
         cut-materializer-check \
         lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
-        dist-verify dist-extract dist-test \
+        dist-verify dist-extract dist-test dist-consumer-test \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
@@ -141,8 +142,13 @@ dist-extract: ## 📤 Verify and atomically extract a node bundle outside this c
 		--source-sha "$$(git rev-parse HEAD)" \
 		--repository "$(NODE_DIST_REPOSITORY)" --output "$(NODE_DIST_EXTRACT_OUT)"
 
-dist-test: ## 🧪 Build, verify, extract, and exercise the pinned local node distribution
+dist-test: ## 🧪 Produce, verify, extract, and native-smoke the pinned zw3rk node distribution
 	$(NIX) bash scripts/run-local-node-distribution-test.sh
+
+dist-consumer-test: ## 🔌 Exercise an extracted node from the Bitgong wire-level consumer
+	@test -n "$(NODE_DIST_EXTRACTED)" || { printf 'NODE_DIST_EXTRACTED is required\n' >&2; exit 2; }
+	$(NIX) bash scripts/run-local-node-distribution-consumer-test.sh \
+		--distribution "$(NODE_DIST_EXTRACTED)"
 
 dist-index: ## 📇 Build a self-contained, unzip-and-run bean-index bundle (jars + native libs + JDK) → dist/
 	$(NIX) bash scripts/make-dist-index.sh
