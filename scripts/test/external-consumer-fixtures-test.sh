@@ -44,6 +44,56 @@ grep -Fq 'TipEventV1.SCHEMA' "$bitgong_test" \
     printf 'FAIL: Bitgongjakso test does not exercise the versioned tip seam\n' >&2
     exit 1
   }
+# shellcheck disable=SC2016
+grep -Fq '"$cutGroup:consensus:$cutVersion"' "$bitgong_build" \
+  || {
+    printf 'FAIL: Bitgongjakso fixture does not resolve the pinned consensus seam\n' >&2
+    exit 1
+  }
+# shellcheck disable=SC2016
+grep -Fq '"$cutGroup:ledger-conway:$cutVersion"' "$bitgong_build" \
+  || {
+    printf 'FAIL: Bitgongjakso fixture does not resolve the pinned ledger diagnostics seam\n' >&2
+    exit 1
+  }
+for seam in \
+  ChainSyncPipeline \
+  N2nFollowSession \
+  N2nFollowSessionFactory \
+  N2nFollowSessions \
+  PeerDiscovery \
+  PeerEndpoint \
+  PipelinedFollow; do
+  grep -Fq "com.zw3rk.bean.node.n2n.$seam" "$bitgong_main" \
+    || {
+      printf 'FAIL: Bitgongjakso application does not compile the pinned %s seam\n' "$seam" >&2
+      exit 1
+    }
+done
+for seam in \
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe \
+  com.zw3rk.bean.consensus.leios.LeiosVotingKey \
+  com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint \
+  com.zw3rk.bean.ledger.conway.PParamsScalars; do
+  grep -Fq "$seam" "$bitgong_main" \
+    || {
+      printf 'FAIL: Bitgongjakso application does not compile the pinned %s seam\n' "$seam" >&2
+      exit 1
+    }
+done
+for exercise in \
+  PeerEndpoint.parse \
+  PipelinedFollow.receive \
+  LeadershipScheduleProbe.probe \
+  LeiosVotingKey \
+  PraosNonceCheckpoint.defaultPath \
+  PParamsScalars.decode; do
+  grep -Fq "$exercise" "$bitgong_test" \
+    || {
+      printf 'FAIL: Bitgongjakso test does not exercise %s\n' "$exercise" >&2
+      exit 1
+    }
+done
 grep -Fq 'com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries' "$bitgong_main" \
   || {
     printf 'FAIL: Bitgongjakso application does not compile the pinned staking-query seam\n' >&2
