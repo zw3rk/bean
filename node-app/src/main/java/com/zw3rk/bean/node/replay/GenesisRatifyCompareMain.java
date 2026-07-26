@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -29,10 +29,11 @@ import java.util.regex.Pattern;
 /**
  * The oracle-compare harness of the from-genesis recurring-RATIFY certification (#47): read the
  * per-boundary RATIFY candidates {@link GenesisStakingReplayMain} logged, and for each epoch with a
- * captured oracle {@code query protocol-parameters} JSON ({@code <dir>/oracle-pparams-epoch<N>.json},
- * the same layout the Preview soak used), diff bean's candidate gov pparams against the node's. A
- * mismatch at a boundary that enacted a real change is the divergence to chase; a clean diff there
- * certifies the recurring enactment and unblocks the flip.
+ * captured oracle {@code query protocol-parameters} JSON ({@code
+ * <dir>/oracle-pparams-epoch<N>.json}, the same layout the Preview soak used), diff bean's
+ * candidate gov pparams against the node's. A mismatch at a boundary that enacted a real change is
+ * the divergence to chase; a clean diff there certifies the recurring enactment and unblocks the
+ * flip.
  *
  * <pre>
  *   --log &lt;file&gt;          the `make genesis-ratify` stdout (its RATIFY-candidate lines)
@@ -44,8 +45,7 @@ import java.util.regex.Pattern;
 public final class GenesisRatifyCompareMain {
 
   // `[genesis-ratify] epoch N: … | RATIFY enacted=X pparams=<hex>` — capture the epoch + the hex.
-  private static final Pattern CANDIDATE =
-      Pattern.compile("epoch (\\d+):.*pparams=([0-9a-fA-F]+)");
+  private static final Pattern CANDIDATE = Pattern.compile("epoch (\\d+):.*pparams=([0-9a-fA-F]+)");
 
   private GenesisRatifyCompareMain() {}
 
