@@ -261,6 +261,7 @@ classify	generated/shared-contract	literal	node-app/src/test/resources/contracts
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/linear.json	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/architecture/check-cut-history-maps.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/architecture/classify-lode-ownership.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/architecture/cut-materializer.pl	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/architecture/filter-bitgongjakso-history.sh	-	split-coordinator	-	-	-

@@ -156,6 +156,7 @@ test-watch: ## 👀 Continuously re-run tests on change (TDD loop)
 cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split materializers and maps
 	$(NIX) perl -c scripts/architecture/cut-materializer.pl
 	$(NIX) bash -n \
+		scripts/architecture/check-cut-history-maps.sh \
 		scripts/architecture/resolve-three-owner-cut.sh \
 		scripts/architecture/materialize-three-owner-rehearsal.sh \
 		scripts/architecture/materialize-kalxas-rehearsal.sh \
@@ -166,6 +167,7 @@ cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split m
 		scripts/architecture/filter-kalxas-history.sh \
 		scripts/architecture/filter-bitgongjakso-history.sh
 	$(NIX) shellcheck \
+		scripts/architecture/check-cut-history-maps.sh \
 		scripts/architecture/resolve-three-owner-cut.sh \
 		scripts/architecture/materialize-three-owner-rehearsal.sh \
 		scripts/architecture/materialize-kalxas-rehearsal.sh \
@@ -178,11 +180,7 @@ cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split m
 		scripts/test/cut-materializer-fixture.sh \
 		scripts/test/cut-materializer-test.sh \
 		scripts/test/cut-history-filter-test.sh
-	$(NIX) bash -c 'sha=$$(git rev-parse HEAD); \
-		scripts/architecture/generate-cut-history-map.sh --repository . --cut-sha "$$sha" \
-			--owner kalxas --check config/architecture/kalxas-history-filter.paths; \
-		scripts/architecture/generate-cut-history-map.sh --repository . --cut-sha "$$sha" \
-			--owner bitgongjakso --check config/architecture/bitgongjakso-history-filter.paths'
+	$(NIX) bash scripts/architecture/check-cut-history-maps.sh
 	$(NIX) bash scripts/test/cut-materializer-test.sh
 	$(NIX) bash scripts/test/cut-history-filter-test.sh
 

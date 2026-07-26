@@ -113,17 +113,36 @@ sub git_bytes {
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
 my $universal_manifest_delta_base = $r5_base;
-my @allowed_universal_additions = (
+my @allowed_universal_addition_paths = (
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
+  "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
+  "scripts/architecture/check-cut-history-maps.sh",
+  "scripts/architecture/cut-materializer.pl",
+  "scripts/architecture/filter-bitgongjakso-history.sh",
+  "scripts/architecture/filter-kalxas-history.sh",
+  "scripts/architecture/filter-three-owner-history.sh",
+  "scripts/architecture/generate-cut-history-map.sh",
+  "scripts/architecture/materialize-bitgongjakso-rehearsal.sh",
+  "scripts/architecture/materialize-zw3rk-rehearsal.sh",
+  "scripts/architecture/materialize-kalxas-rehearsal.sh",
+  "scripts/architecture/materialize-three-owner-rehearsal.sh",
+  "scripts/architecture/resolve-three-owner-cut.sh",
+  "scripts/test/cut-history-filter-test.sh",
+  "scripts/test/cut-materializer-fixture.sh",
+  "scripts/test/cut-materializer-test.sh",
+);
+my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
-    "-", "split-coordinator", "-", "-", "-"),
+    $_, "-", "split-coordinator", "-", "-", "-")
+} @allowed_universal_addition_paths;
+my %non_census_architecture_paths = map { $_ => 1 } (
+  "config/architecture/bitgongjakso-history-filter.paths",
+  "config/architecture/kalxas-history-filter.paths",
 );
 
 sub census_relevant_path {
   my ($path) = @_;
+  return 0 if $non_census_architecture_paths{$path};
   return 1 if $path =~ m{(?:\A|/)src/main/};
   return 1 if $path =~ m{(?:\A|/)(?:settings|build)[.]gradle(?:[.]kts)?\z};
   return 1 if $path =~ m{\AbuildSrc/};
@@ -138,13 +157,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact two approved R5 rows")
+  fail("$universal_manifest delta is not the exact approved R5/CUT06 rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact two approved R5 rows")
+  fail("$universal_manifest delta is not the exact approved R5/CUT06 rows")
     unless $current_bytes eq $expected;
 }
 
