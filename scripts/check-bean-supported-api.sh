@@ -624,6 +624,29 @@ for my $row (grep {
   $proposed_top_class{$top_class} = 1;
   $proposed_top_symbol{$top_class} = $top_symbol;
 }
+if ($fixture_base eq "") {
+  for my $symbol (sort keys %approved_node_diagnostics_symbol) {
+    my ($top_symbol) =
+      $symbol =~
+        /\A(com[.]zw3rk[.]bean[.]diagnostics[.][A-Z][A-Za-z0-9]*)/;
+    fail("cannot map approved node-diagnostics symbol to a direct facade: $symbol")
+      unless defined $top_symbol;
+    (my $simple = $top_symbol) =~ s/.*[.]//;
+    my $source =
+      "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$simple.java";
+    my ($class_file, $is_nested, $top_class, $resolved_top_symbol) =
+      exact_class_for_symbol($source, $symbol);
+    fail("approved node-diagnostics symbol maps to conflicting exact classes: $symbol")
+      if exists($proposed_exact_class{$symbol})
+        && $proposed_exact_class{$symbol} ne $class_file;
+    $classified_exact_symbol{$symbol} = 1;
+    $proposed_exact_class{$symbol} = $class_file;
+    $proposed_symbol_project{$symbol} = "node-diagnostics";
+    $proposed_nested{$symbol} = 1 if $is_nested;
+    $proposed_top_class{$top_class} = 1;
+    $proposed_top_symbol{$top_class} = $resolved_top_symbol;
+  }
+}
 
 my %fixture_api_edge;
 if ($fixture_project_edges ne "") {

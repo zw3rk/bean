@@ -912,6 +912,8 @@ assert_contains "refresh R10 nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-R10-NODE-%03d'
 assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
   '37 projects; 105 direct main edges; 19 declared test/integration edges'
+assert_contains "checker consumes complete node-diagnostics allowlist closure" "$(<"$CHECKER")" \
+  'for my $symbol (sort keys %approved_node_diagnostics_symbol)'
 for internal_node_symbol in \
   com.zw3rk.bean.node.DiffusionObserver.1 \
   com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
