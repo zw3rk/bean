@@ -22,9 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.sun.management.UnixOperatingSystemMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,6 +65,16 @@ final class ImmutableDbTest {
 
   private static byte[] header(int b) {
     return new byte[] {(byte) (b + 100)};
+  }
+
+  private static void writeSegment(
+      Path store, int segmentId, long blockNo, long slotNo, byte[] blockHash) throws Exception {
+    Files.createDirectories(store);
+    Path segment = store.resolve("seg-" + String.format("%08d", segmentId) + ".dat");
+    try (Segment writer = new Segment(segmentId, segment)) {
+      writer.scan();
+      writer.append(blockNo, slotNo, blockHash, header((int) blockNo), body((int) blockNo));
+    }
   }
 
   @Test
@@ -332,6 +347,68 @@ final class ImmutableDbTest {
       assertEquals(2, db.size(), "rebuilt, not loaded from the stale sidecar");
       assertEquals(1, db.tip().orElseThrow().blockNo());
     }
+  }
+
+  @Test
+  void boundedFallbackCountsAttemptedRecordsAndRejectsRepeatedHashesAcrossSegments(
+      @TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    writeSegment(store, 0, 0, 100, hash(7));
+    writeSegment(store, 1, 1, 200, hash(7));
+    writeSegment(store, 2, 2, 300, hash(7));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 2)) {
+            // A repeated hash must not keep blockCount below the global attempted-record bound.
+          }
+        });
+  }
+
+  @Test
+  void fallbackRejectsDuplicateBlockNumbersBeforePublishingEitherIndex(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("immutable");
+    writeSegment(store, 0, 0, 100, hash(0));
+    writeSegment(store, 1, 0, 200, hash(1));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 2)) {
+            // A block number is a unique chain position even when the hashes differ.
+          }
+        });
+  }
+
+  @Test
+  void readOnlyOpenRejectsNoncanonicalSegmentAliasesBeforeOpeningChannels(@TempDir Path dir)
+      throws Exception {
+    OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
+    assumeTrue(
+        osBean instanceof UnixOperatingSystemMXBean,
+        "open-fd counting needs a Unix OperatingSystemMXBean");
+    UnixOperatingSystemMXBean unix = (UnixOperatingSystemMXBean) osBean;
+
+    Path store = dir.resolve("immutable");
+    writeSegment(store, 1, 0, 100, hash(0));
+    Path canonical = store.resolve("seg-00000001.dat");
+    Files.copy(canonical, store.resolve("seg-01.dat"), StandardCopyOption.REPLACE_EXISTING);
+    Files.copy(canonical, store.resolve("seg-1.dat"), StandardCopyOption.REPLACE_EXISTING);
+
+    long before = unix.getOpenFileDescriptorCount();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 8)) {
+            // Alias rejection must happen while enumerating names, before any Segment is opened.
+          }
+        });
+    assertEquals(
+        before,
+        unix.getOpenFileDescriptorCount(),
+        "rejecting segment aliases must not leak canonical-segment channels");
   }
 
   // ---- chunked store: segment rollover, migration, prune (ADR-0020 S2/S3) ----------------------

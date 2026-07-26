@@ -17,6 +17,7 @@
 package com.zw3rk.bean.diagnostics;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -362,11 +363,13 @@ final class Phase2DiagnosticsTest {
 
   @Test
   void rcaArtifactsDeeplyOwnTransactionsAndNamedScripts() {
-    byte[] transaction = new byte[] {1, 2};
+    byte[] transactionBody = transactionBody(fill(32, 1));
+    byte[] transaction = transaction(transactionBody);
+    byte[] expectedTransaction = transaction.clone();
     byte[] script = new byte[] {3, 4};
     var producer =
         new Phase2Diagnostics.TransactionArtifact(
-            HexFormat.of().formatHex(fill(32, 7)), transaction);
+            HexFormat.of().formatHex(Blake2b.hash256(transactionBody)), transaction);
     var named = new Phase2Diagnostics.NamedArtifact("witscript-deadbeef.flat", script);
     var artifacts =
         new Phase2Diagnostics.RcaArtifacts(new byte[] {5, 6}, List.of(producer), List.of(named));
@@ -375,7 +378,7 @@ final class Phase2DiagnosticsTest {
     artifacts.producers().getFirst().bytes()[0] = 9;
     artifacts.scripts().getFirst().bytes()[0] = 9;
 
-    assertArrayEquals(new byte[] {1, 2}, artifacts.producers().getFirst().bytes());
+    assertArrayEquals(expectedTransaction, artifacts.producers().getFirst().bytes());
     assertArrayEquals(new byte[] {3, 4}, artifacts.scripts().getFirst().bytes());
     assertThrows(
         IllegalArgumentException.class,
@@ -383,12 +386,62 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void transactionArtifactsBindIdsToTheExactEraNeutralBodyBytes() {
+    byte[] preConwayBody =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(6)
+            .writeMapHeader(0)
+            .toByteArray();
+    byte[] assembled = transaction(preConwayBody);
+    byte[] expectedId = Blake2b.hash256(preConwayBody);
+    String expectedHex = HexFormat.of().formatHex(expectedId);
+    byte[] wrongId = expectedId.clone();
+    wrongId[0] ^= 1;
+
+    assertDoesNotThrow(
+        () -> new Phase2Diagnostics.TransactionArtifact(expectedHex, assembled),
+        "key 6 is valid before Conway, so artifact identity must not use the strict Conway decoder");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.TransactionArtifact(
+                HexFormat.of().formatHex(wrongId), assembled));
+  }
+
+  @Test
+  void rcaArtifactsRequireUniqueProducerIdsAndFilenames() {
+    byte[] body = transactionBody(fill(32, 1));
+    byte[] assembled = transaction(body);
+    String id = HexFormat.of().formatHex(Blake2b.hash256(body));
+    var producer = new Phase2Diagnostics.TransactionArtifact(id, assembled);
+    var script = new Phase2Diagnostics.NamedArtifact("witscript-deadbeef.flat", new byte[] {1});
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaArtifacts(
+                new byte[0], List.of(producer, producer), List.of(), "analysis"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaArtifacts(
+                new byte[0], List.of(), List.of(script, script), "analysis"));
+  }
+
+  @Test
   void rcaReportValidatesMissingIdsAndRepresentableArtifactConsistency() {
-    String id = HexFormat.of().formatHex(fill(32, 7));
-    var producer = new Phase2Diagnostics.TransactionArtifact(id, new byte[] {1});
+    byte[] targetBody = transactionBody(fill(32, 7));
+    byte[] targetTransaction = transaction(targetBody);
+    String id = HexFormat.of().formatHex(Blake2b.hash256(targetBody));
+    byte[] producerBody = transactionBody(fill(32, 8));
+    var producer =
+        new Phase2Diagnostics.TransactionArtifact(
+            HexFormat.of().formatHex(Blake2b.hash256(producerBody)),
+            transaction(producerBody));
     var artifacts =
         new Phase2Diagnostics.RcaArtifacts(
-            new byte[] {2}, List.of(producer), List.of(), "analysis");
+            targetTransaction, List.of(producer), List.of(), "analysis");
 
     assertThrows(
         IllegalArgumentException.class,
@@ -405,7 +458,7 @@ final class Phase2DiagnosticsTest {
                 List.of("not-a-txid"),
                 "analysis",
                 new Phase2Diagnostics.RcaArtifacts(
-                    new byte[] {2}, List.of(), List.of(), "analysis")));
+                    targetTransaction, List.of(), List.of(), "analysis")));
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -421,7 +474,7 @@ final class Phase2DiagnosticsTest {
                 List.of(id),
                 "analysis",
                 new Phase2Diagnostics.RcaArtifacts(
-                    new byte[] {2}, List.of(), List.of(), "analysis")));
+                    targetTransaction, List.of(), List.of(), "analysis")));
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -456,6 +509,117 @@ final class Phase2DiagnosticsTest {
                 0,
                 java.util.Collections.nCopies(1_000_001, id),
                 "analysis"));
+  }
+
+  @Test
+  void rcaReportBindsNonemptyTargetArtifactsButKeepsCompatibilityReports() {
+    byte[] body = transactionBody(fill(32, 7));
+    byte[] targetTransaction = transaction(body);
+    byte[] targetId = Blake2b.hash256(body);
+    String targetHex = HexFormat.of().formatHex(targetId);
+    byte[] wrongId = targetId.clone();
+    wrongId[0] ^= 1;
+    var artifacts =
+        new Phase2Diagnostics.RcaArtifacts(
+            targetTransaction, List.of(), List.of(), "analysis");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                HexFormat.of().formatHex(wrongId),
+                1,
+                0,
+                List.of(),
+                "analysis",
+                artifacts));
+    assertDoesNotThrow(
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                targetHex,
+                1,
+                0,
+                List.of(),
+                "analysis",
+                artifacts));
+    assertDoesNotThrow(
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true, false, 0, 0, 9, targetHex, 0, 0, List.of(), "analysis"),
+        "the source-compatible report constructor intentionally carries no target bytes");
+  }
+
+  @Test
+  void captureAndRcaReportsEnforceTheirPublicSetInvariants() {
+    byte[] firstBody = transactionBody(fill(32, 1));
+    byte[] secondBody = transactionBody(fill(32, 2));
+    String firstId = HexFormat.of().formatHex(Blake2b.hash256(firstBody));
+    String secondId = HexFormat.of().formatHex(Blake2b.hash256(secondBody));
+    var first =
+        new Phase2Diagnostics.TransactionArtifact(firstId, transaction(firstBody));
+    var second =
+        new Phase2Diagnostics.TransactionArtifact(secondId, transaction(secondBody));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.CaptureReport(2, List.of(first, first), List.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.CaptureReport(0, List.of(), List.of(firstId, firstId)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.CaptureReport(1, List.of(first), List.of(firstId)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.CaptureReport(1, List.of(first, second), List.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.CaptureReport(
+                1, List.of(first), java.util.Collections.nCopies(1_000_000, secondId)));
+
+    var retainedProducerArtifacts =
+        new Phase2Diagnostics.RcaArtifacts(
+            new byte[0], List.of(first), List.of(), "analysis");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                secondId,
+                1,
+                0,
+                List.of(secondId, secondId),
+                "analysis"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                secondId,
+                1,
+                1,
+                List.of(firstId),
+                "analysis",
+                retainedProducerArtifacts));
   }
 
   @Test
