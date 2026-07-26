@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;

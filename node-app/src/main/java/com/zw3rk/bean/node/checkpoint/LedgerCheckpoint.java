@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.checkpoint;
 
+
 import com.zw3rk.bean.network.protocols.Point;
 import java.util.Objects;
 

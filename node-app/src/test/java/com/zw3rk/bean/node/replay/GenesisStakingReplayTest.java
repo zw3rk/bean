@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
@@ -38,13 +39,13 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -137,7 +138,7 @@ final class GenesisStakingReplayTest {
 
     // The served pparams were DERIVED from genesis (no external --pparams): Shelley scalars + the
     // Alonzo/Conway hard-fork additions + the supplied Conway protocol version.
-    PParamsCompare.Fields f = PParamsCompare.decode(replay.currentPParams());
+    PParamsScalars f = PParamsScalars.decode(replay.currentPParams());
     assertEquals(44L, f.scalars().get("txFeePerByte"), "Shelley seed");
     assertEquals(5000L, f.scalars().get("maxValueSize"), "Alonzo hard-fork addition");
     assertEquals(100_000_000_000L, f.scalars().get("govActionDeposit"), "Conway hard-fork addition");

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -52,7 +53,7 @@ final class PParamsSerializerTest {
     PParamsState state = new PParamsState(scalars, 11, 0);
 
     byte[] array = PParamsSerializer.toConwayArray(state);
-    PParamsCompare.Fields decoded = PParamsCompare.decode(array);
+    PParamsScalars decoded = PParamsScalars.decode(array);
 
     scalars.forEach(
         (key, value) -> assertEquals(value, decoded.scalars().get(key), key + " round-trips"));
@@ -64,8 +65,8 @@ final class PParamsSerializerTest {
   void derivedScalarsOverrideTheBaseDefaults() {
     // A single scalar differing from the ConwayDefaults base is reflected after serialize+decode.
     PParamsState state = new PParamsState(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
-    PParamsCompare.Fields decoded =
-        PParamsCompare.decode(PParamsSerializer.toConwayArray(state));
+    PParamsScalars decoded =
+        PParamsScalars.decode(PParamsSerializer.toConwayArray(state));
     assertEquals(
         1_000_000_000L, decoded.scalars().get("govActionDeposit"), "overlaid over the base 1e11");
   }

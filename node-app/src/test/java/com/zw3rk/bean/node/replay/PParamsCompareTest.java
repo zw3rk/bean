@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +40,7 @@ final class PParamsCompareTest {
       }
     }
 
-    PParamsCompare.Fields f = PParamsCompare.decode(w.toByteArray());
+    PParamsScalars f = PParamsScalars.decode(w.toByteArray());
 
     assertEquals(17, f.scalars().size(), "the 17 scalar gov params (protocol version is separate)");
     assertEquals(0L, f.scalars().get("txFeePerByte"), "idx 0");
@@ -53,8 +54,8 @@ final class PParamsCompareTest {
 
   @Test
   void diffEmptyWhenEveryFieldMatches() {
-    PParamsCompare.Fields bean =
-        new PParamsCompare.Fields(Map.of("txFeePerByte", 44L, "govActionDeposit", 1_000_000_000L), 11, 0);
+    PParamsScalars bean =
+        new PParamsScalars(Map.of("txFeePerByte", 44L, "govActionDeposit", 1_000_000_000L), 11, 0);
     Map<String, Object> oracle =
         Map.of(
             "txFeePerByte", 44L,
@@ -65,8 +66,8 @@ final class PParamsCompareTest {
 
   @Test
   void diffReportsScalarAndProtocolVersionMismatches() {
-    PParamsCompare.Fields bean =
-        new PParamsCompare.Fields(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
+    PParamsScalars bean =
+        new PParamsScalars(Map.of("govActionDeposit", 1_000_000_000L), 11, 0);
     // Oracle differs on the scalar AND the protocol version.
     Map<String, Object> oracle =
         Map.of("govActionDeposit", 100_000_000_000L, "protocolVersion", Map.of("major", 10L, "minor", 0L));

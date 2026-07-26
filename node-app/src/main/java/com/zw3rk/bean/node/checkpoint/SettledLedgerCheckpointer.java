@@ -16,13 +16,13 @@
  */
 package com.zw3rk.bean.node.checkpoint;
 
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.LedgerStateTracker;
-import com.zw3rk.bean.node.PraosNonceCheckpoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;

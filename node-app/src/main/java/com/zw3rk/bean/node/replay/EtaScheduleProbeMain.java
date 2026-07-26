@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.LeadershipScheduleProbe;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -31,11 +31,10 @@ import java.util.regex.Pattern;
  *
  * <p>Given an independently computed epoch nonce η, one pool's VRF signing key, and its σ for the
  * epoch (from an external canonical source, e.g. the koios mark snapshot), sweep the epoch's slot
- * range through the <b>production</b> leadership predicate ({@link BlockForge#leadsSlot} — the
- * exact call {@code LeadershipScheduleEmitter} makes) and print the leader slots. Comparing the
- * printed list with the slots the live node logged at schedule-emission time proves (or refutes)
- * that the live node's projected η equals the independently computed one, without touching the
- * running producer.
+ * range through the published {@link LeadershipScheduleProbe}, which encapsulates the production
+ * forge predicate, and print the leader slots. Comparing the printed list with the slots the live
+ * node logged at schedule-emission time proves (or refutes) that the live node's projected η equals
+ * the independently computed one, without touching the running producer.
  *
  * <p>Usage: {@code gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex64>
  * --from <slot> --to <slot> --f 1/20 --vrf-skey <path/to/vrf.skey> --sigma <num>/<den>"}
@@ -99,18 +98,10 @@ public final class EtaScheduleProbeMain {
         f,
         sigma.numerator(),
         sigma.denominator());
-    long found = 0;
-    StringBuilder slots = new StringBuilder("[");
-    for (long slot = from; slot < to; slot++) {
-      if (BlockForge.leadsSlot(slot, eta, sk, sigma, f)) {
-        if (found > 0) {
-          slots.append(", ");
-        }
-        slots.append(slot);
-        found++;
-      }
-    }
-    slots.append("]");
-    System.out.printf("leader slots (%d): %s%n", found, slots);
+    LeadershipScheduleProbe.Result result =
+        LeadershipScheduleProbe.probe(
+            new LeadershipScheduleProbe.Request(from, to, eta, sk, sigma, f));
+    System.out.printf(
+        "leader slots (%d): %s%n", result.leaderSlots().size(), result.leaderSlots());
   }
 }

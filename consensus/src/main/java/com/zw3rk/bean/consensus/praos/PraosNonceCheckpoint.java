@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.praos;
 
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -34,21 +34,18 @@ import java.util.TreeMap;
 
 /**
  * The persisted Praos nonce state at a <b>settled</b> chain point — the #78 fix. bean's per-peer
- * header validators ({@link PeerHeaderValidator}) seed at the bootstrap snapshot's {@link
- * PraosNonces} and evolve η block-by-block. On a resume/restart a fresh validator re-derives η by
- * {@linkplain PeerHeaderValidator#fastForwardThrough fast-forwarding} the on-disk header chain from
- * the snapshot seed. That re-derivation is only correct when the retained chain is
- * <em>contiguous</em> with the snapshot: when the chain store's earliest retained block sits above
- * the snapshot (a stale db vs. a swapped-in older snapshot, or a multi-epoch gap), the fast-forward
- * silently <em>skips</em> the gap's blocks, evolves a wrong η, and VRF-false-rejects the canonical
- * next block — wedging the follow (the production outage this fixes; RCA: the chain store's first
- * block was ~10 epochs above the seed).
+ * header validators seed at the bootstrap snapshot's {@link PraosNonces} and evolve η
+ * block-by-block. On a resume/restart a fresh validator otherwise re-derives η by fast-forwarding
+ * the retained header chain from the snapshot seed. That re-derivation is only correct when the
+ * retained chain is <em>contiguous</em> with the snapshot: when its earliest block sits above the
+ * snapshot, the fast-forward silently skips the gap's blocks, evolves a wrong η, and
+ * VRF-false-rejects the canonical next block.
  *
  * <p>Checkpointing the settled-tip {@link PraosNonces} (with its epoch and the CONS-5 op-cert
  * counters, keyed by the settled point) decouples the resume η from the snapshot: a resume seeds
  * the validators at the checkpoint's <em>actual</em> η — no multi-epoch re-derivation, and no
- * dependence on the retained chain reaching all the way back to the snapshot. It is written as the
- * settled frontier advances and read on resume ({@link SettledNonceCheckpointer}).
+ * dependence on the retained chain reaching all the way back to the snapshot. Node-runtime wiring
+ * writes it as the settled frontier advances and reads it on resume.
  *
  * <p>Binary sidecar format (big-endian, atomic temp+rename), sibling to the chain store — magic
  * {@code "BNP1"}, then the point (slot + hash), epoch, the five nonces (each length-prefixed; empty
@@ -80,10 +77,9 @@ public record PraosNonceCheckpoint(
   }
 
   /**
-   * The canonical checkpoint file for a node's state directory: {@code <dbDir>/praos-nonce}. Callers
-   * MUST derive the path from the instance's {@code --db-dir} (FullNodeMain:339 — "the per-node
-   * state directory under which EVERYTHING this instance owns flows"), never from {@code
-   * db/<network>}: two co-located instances on the same network but different {@code --db-dir} would
+   * The canonical checkpoint file for a node's state directory: {@code <dbDir>/praos-nonce}.
+   * Callers MUST derive the path from the instance's state directory, never from a shared network
+   * default: two co-located instances on the same network but different state directories would
    * otherwise share one checkpoint and corrupt each other's η resume.
    */
   public static Path defaultPath(Path dbDir) {

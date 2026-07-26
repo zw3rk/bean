@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -186,7 +187,7 @@ public final class Phase2CostModelTracker implements Phase2GenesisSoak.PerEpochC
    * key off (the FIX-2 rationale).
    */
   public long enactedProtocolMajor() {
-    return PParamsCompare.decode(replay.currentPParams()).protocolMajor();
+    return PParamsScalars.decode(replay.currentPParams()).protocolMajor();
   }
 
   /** The epoch the given absolute slot falls in (for the soak's per-block selection). */

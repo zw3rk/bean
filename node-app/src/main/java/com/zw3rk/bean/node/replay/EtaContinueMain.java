@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
@@ -26,7 +27,6 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.node.PraosNonceCheckpoint;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;

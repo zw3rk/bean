@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+
 import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;

@@ -17,12 +17,12 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.HeaderMonitor;
-import com.zw3rk.bean.node.PraosNonceCheckpoint;
 import com.zw3rk.bean.node.TurboResidueNonceCheckpoint;
 import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;

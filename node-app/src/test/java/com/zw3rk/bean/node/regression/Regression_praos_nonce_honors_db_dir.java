@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.regression;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
-import com.zw3rk.bean.node.PraosNonceCheckpoint;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -38,7 +39,6 @@ import com.zw3rk.bean.node.CompositeBlockSink;
 import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.GovernanceTracker;
 import com.zw3rk.bean.node.LedgerStateTracker;
-import com.zw3rk.bean.node.PraosNonceCheckpoint;
 import com.zw3rk.bean.node.checkpoint.CheckpointVerifyingBlockSink.Verdict;
 import com.zw3rk.bean.node.checkpoint.LedgerCheckpointResume.Validated;
 import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;

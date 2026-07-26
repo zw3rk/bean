@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,7 +88,7 @@ public final class GenesisRatifyCompareMain {
       @SuppressWarnings("unchecked")
       Map<String, Object> oracle =
           (Map<String, Object>) MithrilJson.parse(Files.readString(oracleFile));
-      List<String> diffs = PParamsCompare.diff(PParamsCompare.decode(candidate), oracle);
+      List<String> diffs = PParamsCompare.diff(PParamsScalars.decode(candidate), oracle);
       compared++;
       if (diffs.isEmpty()) {
         System.out.printf("epoch %d: MATCH (all gov pparams agree with the oracle)%n", epoch);

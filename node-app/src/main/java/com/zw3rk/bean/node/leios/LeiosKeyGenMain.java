@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
-import com.zw3rk.bean.node.forge.LeiosVotingKey;
+import com.zw3rk.bean.consensus.leios.LeiosVotingKey;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;

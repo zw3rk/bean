@@ -65,10 +65,12 @@ final class PraosNonceCheckpointTest {
             + "00017a0000000000000009",
         HexFormat.of().formatHex(Files.readAllBytes(file)));
     assertFalse(Files.exists(dir.resolve("praos-nonce.tmp")), "atomic temp was renamed away");
-    assertEquals(
-        new PraosNonceCheckpoint(
-            1L, new byte[] {(byte) 0xaa, (byte) 0xbb}, 2L, NONCES, Map.of("a", 7L, "z", 9L)),
-        PraosNonceCheckpoint.readFrom(file).orElseThrow());
+    PraosNonceCheckpoint loaded = PraosNonceCheckpoint.readFrom(file).orElseThrow();
+    assertEquals(1L, loaded.slot());
+    assertArrayEquals(new byte[] {(byte) 0xaa, (byte) 0xbb}, loaded.hash());
+    assertEquals(2L, loaded.epoch());
+    assertEquals(NONCES, loaded.nonces());
+    assertEquals(Map.of("a", 7L, "z", 9L), loaded.opcertCounters());
   }
 
   @Test
