@@ -171,6 +171,27 @@ final class SnapshotUtxoStoresTest {
     }
   }
 
+  @Test
+  void separateRawBaseCacheRejectsUnexpectedChildren(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = Files.createDirectory(root.resolve("base-cache"));
+    Files.write(baseCache.resolve("unexpected"), new byte[] {9, 8, 7});
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run"),
+                baseCache,
+                tables,
+                0,
+                null,
+                base,
+                base,
+                new RejectingBaseFactory()));
+  }
+
   private static final class RejectingBaseFactory implements SnapshotUtxoStores.RawBaseFactory {
 
     @Override

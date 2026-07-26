@@ -235,6 +235,28 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void conwayRcaExcludesTargetsFromEarlierShelleyFamilyArms(@TempDir Path dir) throws Exception {
+    byte[] producerBody = transactionBody(fill(32, 1));
+    byte[] producerId = transactionId(producerBody);
+    byte[] targetBody = transactionBody(producerId);
+    byte[] targetId = transactionId(targetBody);
+    Files.write(dir.resolve("00000.chunk"), shelleyFamilyBlock(6, producerBody, targetBody));
+    var request =
+        new Phase2Diagnostics.RcaRequest(
+            dir, targetId, 0, 0, 1024 * 1024, 10, "preview", OptionalInt.of(42));
+
+    var allEra =
+        Phase2Diagnostics.analyzeImmutable(
+            request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+    var conwayOnly =
+        Phase2Diagnostics.analyzeImmutableConway(
+            request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+
+    assertTrue(allEra.found());
+    assertFalse(conwayOnly.found());
+  }
+
+  @Test
   void immutableRcaRetainsNamedWitnessAndReferenceScripts(@TempDir Path dir) throws Exception {
     byte[] referenceFlat = new byte[] {1, 2, 3};
     byte[] witnessFlat = new byte[] {4, 5, 6};
@@ -854,6 +876,18 @@ final class Phase2DiagnosticsTest {
   }
 
   private static byte[] conwayBlock(byte[][] bodies, byte[][] witnesses) throws Exception {
+    return shelleyFamilyBlock(7, bodies, witnesses);
+  }
+
+  private static byte[] shelleyFamilyBlock(int eraTag, byte[]... bodies) throws Exception {
+    byte[][] witnesses = new byte[bodies.length][];
+    byte[] emptyWitness = new CborWriter().writeMapHeader(0).toByteArray();
+    Arrays.fill(witnesses, emptyWitness);
+    return shelleyFamilyBlock(eraTag, bodies, witnesses);
+  }
+
+  private static byte[] shelleyFamilyBlock(int eraTag, byte[][] bodies, byte[][] witnesses)
+      throws Exception {
     if (bodies.length != witnesses.length) {
       throw new IllegalArgumentException("body and witness counts differ");
     }
@@ -866,7 +900,7 @@ final class Phase2DiagnosticsTest {
     }
     return new CborWriter()
         .writeArrayHeader(2)
-        .writeUInt(7)
+        .writeUInt(eraTag)
         .writeArrayHeader(5)
         .writeEncoded(fixture.headerCbor())
         .writeEncoded(bodySegment.toByteArray())
