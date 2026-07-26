@@ -1164,7 +1164,8 @@ r12_base=$(git -C "$TMP/r12-repository" rev-parse HEAD)
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
 } >"$TMP/r12-observations.tsv"
-"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --observations-input "$TMP/r12-observations.tsv" \
   --output "$TMP/r12-table.tsv" >/dev/null
@@ -1176,6 +1177,61 @@ awk -F '\t' '
 ' "$TMP/r12-table.tsv" || fail "R12 refresh emitted a non-R12 type ID"
 rg -q 'r12-committed-application-plugin-inventory' "$TMP/r12-table.tsv" \
   || fail "R12 refresh lacks epoch-scoped application evidence"
+
+r12_generated_manifest="$TMP/r12-generated-manifest.paths"
+{
+  git -C "$TMP/r12-repository" show \
+    "$r12_base:config/architecture/kalxas-extraction.paths" | sed -n '1p'
+  {
+    git -C "$TMP/r12-repository" show \
+      "$r12_base:config/architecture/kalxas-extraction.paths" | tail -n +2
+    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-\n'
+  } | LC_ALL=C sort
+} >"$r12_generated_manifest"
+
+expect_r12_generated_validation_failure() {
+  local label=$1
+  local expected=$2
+  local table=$3
+  local output
+  if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-observations.tsv" \
+    BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+    "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+    --epoch R12 --validate-generated "$r12_generated_manifest" \
+    "$TMP/r12-repository" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+  assert_contains "$label authority" "$output" \
+    "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
+}
+
+cp "$TMP/r12-table.tsv" "$TMP/r12-bad-epoch.tsv"
+perl -0pi -e 's/API-R12-/API-R11-/' "$TMP/r12-bad-epoch.tsv"
+expect_r12_generated_validation_failure "R12 generated epoch IDs" \
+  "type ID is not scoped to R12" "$TMP/r12-bad-epoch.tsv"
+
+cp "$TMP/r12-table.tsv" "$TMP/r12-stale-meta.tsv"
+perl -0pi -e \
+  's/kalxas-sha256:[0-9a-f]{64}/kalxas-sha256:0000000000000000000000000000000000000000000000000000000000000000/' \
+  "$TMP/r12-stale-meta.tsv"
+expect_r12_generated_validation_failure "R12 generated meta hashes" \
+  "missing or stale pinned hash kalxas-sha256" "$TMP/r12-stale-meta.tsv"
+
+cp "$TMP/r12-repository/scripts/check-dependency-direction.sh" \
+  "$TMP/r12-dependency-direction-original.sh"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf '"'"'✓ dependency direction: 38 projects; 113 direct main edges; 19 declared test/integration edges; 1 live declared exceptions; fixture\\n'"'"'\n'
+} >"$TMP/r12-repository/scripts/check-dependency-direction.sh"
+expect_r12_generated_validation_failure "R12 generated dependency graph" \
+  "R12 declared dependency graph is not a complete zero-exception graph" \
+  "$TMP/r12-table.tsv"
+cp "$TMP/r12-dependency-direction-original.sh" \
+  "$TMP/r12-repository/scripts/check-dependency-direction.sh"
+
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$R10_BASE" \
   --observations-input "$TMP/r12-observations.tsv" \
@@ -1221,6 +1277,82 @@ readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
 [[ "$readme_before" == "$readme_after" ]] \
   || fail "R12 observations symlink modified its in-tree target"
 
+mkdir "$TMP/r12-race-tmp"
+mkfifo "$TMP/r12-race-observations"
+raced_in_tree_output="$TMP/r12-repository/config/architecture/r12-raced-output.tsv"
+raced_output="$TMP/r12-raced-output.tsv"
+TMPDIR="$TMP/r12-race-tmp" BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-race-observations" \
+  --output "$raced_output" >"$TMP/r12-raced-output.log" 2>&1 &
+raced_pid=$!
+race_ready=0
+for _ in $(seq 1 1000); do
+  if find "$TMP/r12-race-tmp" -mindepth 1 -maxdepth 1 -type d \
+      -name 'bean-supported-api-r12.*' -print -quit | rg -q .; then
+    race_ready=1
+    break
+  fi
+  kill -0 "$raced_pid" 2>/dev/null \
+    || fail "R12 output substitution refresh exited before the barrier"
+  sleep 0.01
+done
+[[ "$race_ready" -eq 1 ]] || fail "R12 output substitution barrier was not reached"
+ln -s "$raced_in_tree_output" "$raced_output"
+(
+  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations"
+  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations"
+) &
+raced_writer_pid=$!
+if wait "$raced_pid"; then
+  fail "R12 refresh accepted final output substitution"
+fi
+wait "$raced_writer_pid"
+[[ ! -e "$raced_in_tree_output" ]] \
+  || fail "R12 final output substitution created an in-tree file"
+rm "$raced_output" "$TMP/r12-race-observations"
+
+mkfifo "$TMP/r12-race-observations-input"
+raced_observations="$TMP/r12-raced-observations.tsv"
+readme_before=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
+TMPDIR="$TMP/r12-race-tmp" BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-race-observations-input" \
+  --observations "$raced_observations" \
+  --output "$TMP/r12-raced-observations-output.tsv" \
+  >"$TMP/r12-raced-observations.log" 2>&1 &
+raced_pid=$!
+race_ready=0
+for _ in $(seq 1 1000); do
+  if find "$TMP/r12-race-tmp" -mindepth 1 -maxdepth 1 -type d \
+      -name 'bean-supported-api-r12.*' -print -quit | rg -q .; then
+    race_ready=1
+    break
+  fi
+  kill -0 "$raced_pid" 2>/dev/null \
+    || fail "R12 observations substitution refresh exited before the barrier"
+  sleep 0.01
+done
+[[ "$race_ready" -eq 1 ]] \
+  || fail "R12 observations substitution barrier was not reached"
+ln -s "$TMP/r12-repository/README.md" "$raced_observations"
+(
+  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations-input"
+  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations-input"
+) &
+raced_writer_pid=$!
+if wait "$raced_pid"; then
+  fail "R12 refresh accepted final observations substitution"
+fi
+wait "$raced_writer_pid"
+readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
+[[ "$readme_before" == "$readme_after" ]] \
+  || fail "R12 final observations substitution modified its in-tree target"
+rm -f "$TMP/r12-raced-observations-output.tsv"
+rm "$raced_observations" "$TMP/r12-race-observations-input"
+
 {
   printf '%s\n' "$HEADER"
   printf 'API-R11-0001\ttype\t%s\tbitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tproposed-supported\tmalicious-carried-policy\tproject::storage@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tfixture\t-\tD-02A\tPROPOSED\n' \
@@ -1232,7 +1364,8 @@ readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tfixture-carried-hard-deny\n'
 } >"$TMP/r12-hard-deny-observations.tsv"
-"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_base" \
   --previous "$TMP/r12-hard-deny-previous.tsv" \
   --observations-input "$TMP/r12-hard-deny-observations.tsv" \
