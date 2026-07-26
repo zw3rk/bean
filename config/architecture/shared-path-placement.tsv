@@ -32,6 +32,7 @@ lode/decisions/0040-three-owner-repository-boundary.md	split-coordinator-only	-	
 lode/decisions/0041-local-three-repository-cut-contracts.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-23-repository-boundary-coordination.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/handoff/2026-07-26-cut04-node-distribution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-three-owner-full-local-split.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
@@ -45,6 +46,7 @@ lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md	split-c
 lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-authoritative-project-inventory.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-cut04-local-artifact-production.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/reports/2026-07-26-cut04-node-distribution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
