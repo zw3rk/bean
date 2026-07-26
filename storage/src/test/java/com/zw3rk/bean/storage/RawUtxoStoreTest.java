@@ -18,6 +18,8 @@ package com.zw3rk.bean.storage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -87,6 +89,38 @@ class RawUtxoStoreTest {
     try (var store = RawUtxoStore.open(dir)) {
       assertEquals(1, store.size());
       assertArrayEquals(new byte[] {42}, store.get(txId(5), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void openRejectsLinkedStoreFiles(@TempDir Path root) throws Exception {
+    Path source = root.resolve("source");
+    try (var ignored = RawUtxoStore.build(source, List.of(entry(5, 0, (byte) 42)).iterator())) {
+      // Persist a valid non-empty source store for both link targets.
+    }
+
+    for (String linkedChild : List.of("utxo.idx", "utxo.dat")) {
+      Path store = Files.createDirectory(root.resolve("linked-" + linkedChild.replace('.', '-')));
+      String regularChild = linkedChild.equals("utxo.idx") ? "utxo.dat" : "utxo.idx";
+      Files.copy(source.resolve(regularChild), store.resolve(regularChild));
+      Files.createSymbolicLink(store.resolve(linkedChild), source.resolve(linkedChild));
+
+      assertThrows(IOException.class, () -> RawUtxoStore.open(store));
+    }
+  }
+
+  @Test
+  void buildRejectsLinkedStoreFilesWithoutTruncatingTargets(@TempDir Path root) throws Exception {
+    for (String linkedChild : List.of("utxo.idx", "utxo.dat")) {
+      Path fixture = Files.createDirectory(root.resolve("build-" + linkedChild.replace('.', '-')));
+      Path store = Files.createDirectory(fixture.resolve("store"));
+      Path outside = Files.write(fixture.resolve("outside"), new byte[] {9, 8, 7});
+      Files.createSymbolicLink(store.resolve(linkedChild), outside);
+
+      assertThrows(
+          IOException.class,
+          () -> RawUtxoStore.build(store, List.of(entry(5, 0, (byte) 42)).iterator()));
+      assertArrayEquals(new byte[] {9, 8, 7}, Files.readAllBytes(outside));
     }
   }
 
