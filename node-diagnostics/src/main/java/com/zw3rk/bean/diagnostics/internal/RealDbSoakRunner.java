@@ -408,7 +408,7 @@ public final class RealDbSoakRunner {
     boolean governanceMatch = Arrays.equals(loaded.governance(), expectedGovernance);
     observer.onEvent(
         new SettledWriter(
-            advance.writtenSlot(),
+            toOptionalLong(advance.writtenSlot()),
             sigmaMatch,
             governanceMatch,
             sigmaMatch
@@ -420,6 +420,10 @@ public final class RealDbSoakRunner {
                     expectedGovernance, loaded.governance())));
     return new SettledWriterResult(
         sigmaMatch && governanceMatch, advance.blocksScanned(), advance.immutableBytesScanned());
+  }
+
+  static OptionalLong toOptionalLong(Optional<Long> slot) {
+    return slot.isPresent() ? OptionalLong.of(slot.orElseThrow()) : OptionalLong.empty();
   }
 
   private static RealDbSoakResult failed(String detail) {
