@@ -30,10 +30,14 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
@@ -60,6 +64,21 @@ final class N2nRespondersTest {
     if (serverMux != null) {
       serverMux.close();
     }
+  }
+
+  @Test
+  void publicApiExposesOnlyTheNeutralThreeArgumentResponderSeam() {
+    List<Method> publicMethods =
+        Arrays.stream(N2nResponders.class.getDeclaredMethods())
+            .filter(method -> Modifier.isPublic(method.getModifiers()))
+            .toList();
+
+    assertEquals(1, publicMethods.size(), "node/internal behavior must not leak into the relay API");
+    Method start = publicMethods.get(0);
+    assertEquals("start", start.getName());
+    assertArrayEquals(
+        new Class<?>[] {Mux.class, ChainReader.class, TxConsumer.class},
+        start.getParameterTypes());
   }
 
   @Test
