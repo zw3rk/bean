@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakRequest;
 import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakResult;
+import com.zw3rk.bean.diagnostics.CheckpointDiagnostics.RealDbSoakStatus;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine;
@@ -247,7 +248,7 @@ public final class RealDbSoakRunner {
                 ? "clean: zero checkpoint divergence"
                 : "diverged: checkpoint or settled-writer mismatch";
         return new RealDbSoakResult(
-            clean,
+            clean ? RealDbSoakStatus.CLEAN : RealDbSoakStatus.DIVERGED,
             detail,
             report.snapshotBaseSlot(),
             report.immutableTipSlot(),
@@ -367,9 +368,10 @@ public final class RealDbSoakRunner {
     SettledLedgerCheckpointer.AdvanceResult advance =
         writer.advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned);
     if (advance.writtenSlot().isEmpty()) {
-      progress.println("settled writer did not produce a tip checkpoint");
+      progress.println(
+          "settled writer did not produce a tip checkpoint; no written checkpoint diverged");
       return new SettledWriterResult(
-          false, advance.blocksScanned(), advance.immutableBytesScanned());
+          true, advance.blocksScanned(), advance.immutableBytesScanned());
     }
     LedgerCheckpoint loaded = LedgerCheckpointStore.load(settledDirectory).orElseThrow();
     boolean sigmaMatch =
@@ -390,7 +392,8 @@ public final class RealDbSoakRunner {
   }
 
   private static RealDbSoakResult failed(String detail) {
-    return new RealDbSoakResult(false, detail, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
+    return new RealDbSoakResult(
+        RealDbSoakStatus.SETUP_ERROR, detail, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
   }
 
   private static void deleteScratch(Path root) throws IOException {

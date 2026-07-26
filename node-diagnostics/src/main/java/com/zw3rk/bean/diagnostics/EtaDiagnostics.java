@@ -322,6 +322,41 @@ public final class EtaDiagnostics {
     }
   }
 
+  /**
+   * Observer for a streaming refold. Store transitions arrive while the immutable copy is folded;
+   * {@link #onStoreFolded} is invoked exactly once before a peer stream is opened; peer transitions
+   * then arrive as their headers are consumed.
+   */
+  public interface RefoldObserver {
+    void onTransition(Transition transition);
+
+    void onStoreFolded(RefoldResult stored);
+  }
+
+  /** O(1)-space sink for one trusted peer header at a time. */
+  @FunctionalInterface
+  public interface PeerHeaderSink {
+    void accept(HeaderContribution header);
+  }
+
+  /**
+   * Caller-owned peer stream. Network transport stays outside this diagnostics boundary and feeds
+   * only immutable {@link HeaderContribution} values into the supplied sink.
+   */
+  @FunctionalInterface
+  public interface PeerHeaderStream {
+    void stream(PeerHeaderSink sink) throws IOException;
+  }
+
+  private static final RefoldObserver IGNORE_REFOLD_EVENTS =
+      new RefoldObserver() {
+        @Override
+        public void onTransition(Transition transition) {}
+
+        @Override
+        public void onStoreFolded(RefoldResult stored) {}
+      };
+
   /** Read a fail-closed settled nonce checkpoint. Corrupt or absent input returns empty. */
   public static Optional<Checkpoint> readCheckpoint(Path file) {
     return PraosNonceCheckpoint.readFrom(file).map(EtaDiagnostics::fromCheckpoint);
@@ -403,62 +438,97 @@ public final class EtaDiagnostics {
    * headers. Any malformed block or broken continuation link fails closed.
    */
   public static RefoldResult refold(RefoldRequest request) throws IOException {
-    Objects.requireNonNull(request, "request");
-    requireBoundedImmutableTree(request.immutableDb(), request.maxStoredBlocks());
-    GenesisVrfReplay replay =
-        new GenesisVrfReplay(
-            request.initialNonce(),
-            EpochSchedule.fromGenesis(request.epochLength()),
-            request.securityParameter(),
-            request.activeSlotCoefficient());
-    List<String> transitions = new ArrayList<>();
-    List<Transition> transitionDetails = new ArrayList<>();
-    long stored = 0;
-    long visited = 0;
-    long continued = 0;
-    long tipSlot = -1;
-    byte[] tipHash = new byte[0];
-    long lastEpoch = replay.currentEpoch();
+    return refoldStreaming(request, IGNORE_REFOLD_EVENTS, sink -> {});
+  }
 
-    try (ImmutableDb immutableDb =
-        ImmutableDb.openReadOnly(request.immutableDb(), request.maxStoredBlocks())) {
-      Optional<StoredBlock> cursor = immutableDb.next(null);
-      while (cursor.isPresent()) {
-        StoredBlock storedBlock = cursor.orElseThrow();
-        if (visited >= request.maxStoredBlocks()) {
-          throw new IllegalArgumentException(
-              "immutable store exceeds maxStoredBlocks=" + request.maxStoredBlocks());
+  /**
+   * Refold the immutable copy and then consume a caller-owned peer stream one header at a time.
+   *
+   * <p>The store observer fires before {@code peerHeaders.stream(...)} is invoked, so an operator
+   * tool can print its durable frontier before dialing. Neither network nor storage implementation
+   * types cross this supported boundary.
+   */
+  public static RefoldResult refoldStreaming(
+      RefoldRequest request, RefoldObserver observer, PeerHeaderStream peerHeaders)
+      throws IOException {
+    Objects.requireNonNull(request, "request");
+    Objects.requireNonNull(observer, "observer");
+    Objects.requireNonNull(peerHeaders, "peerHeaders");
+    requireBoundedImmutableTree(request.immutableDb(), request.maxStoredBlocks());
+    RefoldSession session = new RefoldSession(request, observer);
+    session.foldStore();
+    observer.onStoreFolded(session.result());
+    for (HeaderContribution header : request.continuation()) {
+      session.acceptPeerHeader(header);
+    }
+    peerHeaders.stream(session::acceptPeerHeader);
+    return session.result();
+  }
+
+  private static final class RefoldSession {
+    private final RefoldRequest request;
+    private final RefoldObserver observer;
+    private final GenesisVrfReplay replay;
+    private final List<String> transitions = new ArrayList<>();
+    private final List<Transition> transitionDetails = new ArrayList<>();
+    private long stored;
+    private long visited;
+    private long continued;
+    private long tipSlot = -1;
+    private byte[] tipHash = new byte[0];
+    private long lastEpoch;
+
+    private RefoldSession(RefoldRequest request, RefoldObserver observer) {
+      this.request = request;
+      this.observer = observer;
+      replay =
+          new GenesisVrfReplay(
+              request.initialNonce(),
+              EpochSchedule.fromGenesis(request.epochLength()),
+              request.securityParameter(),
+              request.activeSlotCoefficient());
+      lastEpoch = replay.currentEpoch();
+    }
+
+    private void foldStore() throws IOException {
+      try (ImmutableDb immutableDb =
+          ImmutableDb.openReadOnly(request.immutableDb(), request.maxStoredBlocks())) {
+        Optional<StoredBlock> cursor = immutableDb.next(null);
+        while (cursor.isPresent()) {
+          StoredBlock storedBlock = cursor.orElseThrow();
+          if (visited >= request.maxStoredBlocks()) {
+            throw new IllegalArgumentException(
+                "immutable store exceeds maxStoredBlocks=" + request.maxStoredBlocks());
+          }
+          visited++;
+          BlockView block;
+          try {
+            block = BlockView.decode(storedBlock.body());
+          } catch (RuntimeException malformed) {
+            throw new IllegalArgumentException(
+                "malformed immutable block at slot " + storedBlock.slotNo(), malformed);
+          }
+          if (block.isParsed()) {
+            BlockHeader header = block.header();
+            replay.advanceTrustedPraos(
+                block.eraIndex(), header.slot(), header.prevHash(), header.vrfOutput());
+            stored++;
+            recordTransition(
+                header.slot(), OptionalLong.of(storedBlock.blockNo()), TransitionSource.STORE);
+          }
+          tipSlot = storedBlock.slotNo();
+          tipHash = storedBlock.hash();
+          cursor = immutableDb.next(storedBlock.hash());
         }
-        visited++;
-        BlockView block;
-        try {
-          block = BlockView.decode(storedBlock.body());
-        } catch (RuntimeException malformed) {
-          throw new IllegalArgumentException(
-              "malformed immutable block at slot " + storedBlock.slotNo(), malformed);
-        }
-        if (block.isParsed()) {
-          BlockHeader header = block.header();
-          replay.advanceTrustedPraos(
-              block.eraIndex(), header.slot(), header.prevHash(), header.vrfOutput());
-          stored++;
-          lastEpoch =
-              addTransition(
-                  transitions,
-                  transitionDetails,
-                  replay,
-                  lastEpoch,
-                  header.slot(),
-                  OptionalLong.of(storedBlock.blockNo()),
-                  TransitionSource.STORE);
-        }
-        tipSlot = storedBlock.slotNo();
-        tipHash = storedBlock.hash();
-        cursor = immutableDb.next(storedBlock.hash());
       }
     }
 
-    for (HeaderContribution header : request.continuation()) {
+    private void acceptPeerHeader(HeaderContribution header) {
+      Objects.requireNonNull(header, "header");
+      if (continued >= RefoldRequest.MAX_CONTINUATION_HEADERS) {
+        throw new IllegalArgumentException(
+            "continuation exceeds " + RefoldRequest.MAX_CONTINUATION_HEADERS + " headers");
+      }
       if (tipHash.length != 0 && !Arrays.equals(tipHash, header.previousHash())) {
         throw new IllegalArgumentException(
             "continuation is not contiguous at slot " + header.slot());
@@ -471,28 +541,31 @@ public final class EtaDiagnostics {
       continued++;
       tipSlot = header.slot();
       tipHash = header.headerHash();
-      lastEpoch =
-          addTransition(
-              transitions,
-              transitionDetails,
-              replay,
-              lastEpoch,
-              header.slot(),
-              OptionalLong.empty(),
-              TransitionSource.PEER);
+      recordTransition(header.slot(), OptionalLong.empty(), TransitionSource.PEER);
     }
 
-    return new RefoldResult(
-        stored,
-        continued,
-        tipSlot,
-        tipHash,
-        replay.currentEpoch(),
-        fromPraos(replay.nonces()),
-        replay.nextEpochNonce().value(),
-        replay.nextEpochNonceFrozen(),
-        transitions,
-        transitionDetails);
+    private void recordTransition(long slot, OptionalLong blockNo, TransitionSource source) {
+      int before = transitionDetails.size();
+      lastEpoch =
+          addTransition(transitions, transitionDetails, replay, lastEpoch, slot, blockNo, source);
+      if (transitionDetails.size() != before) {
+        observer.onTransition(transitionDetails.getLast());
+      }
+    }
+
+    private RefoldResult result() {
+      return new RefoldResult(
+          stored,
+          continued,
+          tipSlot,
+          tipHash,
+          replay.currentEpoch(),
+          fromPraos(replay.nonces()),
+          replay.nextEpochNonce().value(),
+          replay.nextEpochNonceFrozen(),
+          transitions,
+          transitionDetails);
+    }
   }
 
   /**

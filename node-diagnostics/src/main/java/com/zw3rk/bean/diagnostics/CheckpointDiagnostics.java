@@ -159,12 +159,25 @@ public final class CheckpointDiagnostics {
     }
   }
 
+  /** Stable outcome classification preserving the legacy command's 0/1/2 exit contract. */
+  public enum RealDbSoakStatus {
+    CLEAN(0),
+    DIVERGED(1),
+    SETUP_ERROR(2);
+
+    private final int legacyExitCode;
+
+    RealDbSoakStatus(int legacyExitCode) {
+      this.legacyExitCode = legacyExitCode;
+    }
+  }
+
   /**
    * JDK-only outcome of a real-db checkpoint soak. Zero counters and {@code -1} slots denote a
    * setup failure before the fold began.
    */
   public record RealDbSoakResult(
-      boolean clean,
+      RealDbSoakStatus status,
       String detail,
       long snapshotBaseSlot,
       long immutableTipSlot,
@@ -180,6 +193,7 @@ public final class CheckpointDiagnostics {
       boolean settledWriterMatch) {
 
     public RealDbSoakResult {
+      Objects.requireNonNull(status, "status");
       Objects.requireNonNull(detail, "detail");
       if (snapshotBaseSlot < -1
           || immutableTipSlot < -1
@@ -193,6 +207,16 @@ public final class CheckpointDiagnostics {
           || shadowDivergences < 0) {
         throw new IllegalArgumentException("invalid negative real-db soak result field");
       }
+    }
+
+    /** Whether every completed checkpoint comparison was clean. */
+    public boolean clean() {
+      return status == RealDbSoakStatus.CLEAN;
+    }
+
+    /** The historical command exit code: 0 clean, 1 divergence, 2 setup/usage failure. */
+    public int legacyExitCode() {
+      return status.legacyExitCode;
     }
   }
 

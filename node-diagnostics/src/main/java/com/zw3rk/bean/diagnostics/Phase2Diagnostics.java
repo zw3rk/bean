@@ -716,6 +716,23 @@ public final class Phase2Diagnostics {
    */
   public static CaptureReport captureTransactions(CaptureRequest request, PrintStream progress)
       throws IOException {
+    return captureTransactions(request, progress, false);
+  }
+
+  /**
+   * Capture an arbitrary duplicate-free transaction-id set in physical immutable scan order.
+   *
+   * <p>This is additive to {@link #captureTransactions}: callers relying on request-order output
+   * retain that behavior, while legacy producer-artifact tooling can preserve the order in which
+   * matching transactions appeared on chain.
+   */
+  public static CaptureReport captureTransactionsInScanOrder(
+      CaptureRequest request, PrintStream progress) throws IOException {
+    return captureTransactions(request, progress, true);
+  }
+
+  private static CaptureReport captureTransactions(
+      CaptureRequest request, PrintStream progress, boolean scanOrder) throws IOException {
     Objects.requireNonNull(request, "request");
     Objects.requireNonNull(progress, "progress");
     HexFormat hex = HexFormat.of();
@@ -754,7 +771,9 @@ public final class Phase2Diagnostics {
     }
 
     List<TransactionArtifact> ordered =
-        requested.stream().filter(captured::containsKey).map(captured::get).toList();
+        scanOrder
+            ? List.copyOf(captured.values())
+            : requested.stream().filter(captured::containsKey).map(captured::get).toList();
     List<String> missing = requested.stream().filter(id -> !captured.containsKey(id)).toList();
     progress.printf(
         "captured %d/%d requested transaction(s); scanned %d transaction(s)%n",
