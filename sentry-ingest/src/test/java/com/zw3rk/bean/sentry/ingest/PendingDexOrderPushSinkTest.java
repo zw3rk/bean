@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
@@ -695,7 +694,7 @@ final class PendingDexOrderPushSinkTest {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeBytes(Bech32.decode(MINSWAP_V1_ORDER_ADDRESS).data())
+        .writeBytes(TestBech32.decode(MINSWAP_V1_ORDER_ADDRESS))
         .writeUInt(1)
         .writeUInt(9_000_000L)
         .writeUInt(2)
@@ -709,7 +708,7 @@ final class PendingDexOrderPushSinkTest {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeBytes(Bech32.decode(MINSWAP_V2_ORDER_ADDRESS).data())
+        .writeBytes(TestBech32.decode(MINSWAP_V2_ORDER_ADDRESS))
         .writeUInt(1)
         .writeArrayHeader(2)
         .writeUInt(2_700_000L)
@@ -729,7 +728,7 @@ final class PendingDexOrderPushSinkTest {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeBytes(Bech32.decode(order.address()).data())
+        .writeBytes(TestBech32.decode(order.address()))
         .writeUInt(1)
         .writeUInt(order.coin())
         .writeUInt(2)

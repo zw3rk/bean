@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -53,7 +53,7 @@ public final class SundaeSwapV3OrderDef implements DexOrderDef {
                         order.minimumReceived().asset(), order.minimumReceived().amount())));
   }
 
-  Optional<SwapOrder> decodeSwapOrder(byte[] inlineDatum) {
+  public Optional<SwapOrder> decodeSwapOrder(byte[] inlineDatum) {
     if (inlineDatum == null) {
       return Optional.empty();
     }
@@ -79,7 +79,7 @@ public final class SundaeSwapV3OrderDef implements DexOrderDef {
     }
   }
 
-  Optional<OrderKind> classifyOrder(byte[] inlineDatum) {
+  public Optional<OrderKind> classifyOrder(byte[] inlineDatum) {
     if (inlineDatum == null) {
       return Optional.empty();
     }
@@ -168,7 +168,7 @@ public final class SundaeSwapV3OrderDef implements DexOrderDef {
         : Optional.empty();
   }
 
-  enum OrderKind {
+  public enum OrderKind {
     STRATEGY,
     SWAP,
     DEPOSIT,
@@ -190,9 +190,9 @@ public final class SundaeSwapV3OrderDef implements DexOrderDef {
     }
   }
 
-  record SwapOrder(Optional<String> poolId, OrderAsset offer, OrderAsset minimumReceived) {}
+  public record SwapOrder(Optional<String> poolId, OrderAsset offer, OrderAsset minimumReceived) {}
 
-  record OrderAsset(Optional<AssetId> asset, BigInteger amount) {
+  public record OrderAsset(Optional<AssetId> asset, BigInteger amount) {
     boolean isAda() {
       return asset.isEmpty();
     }

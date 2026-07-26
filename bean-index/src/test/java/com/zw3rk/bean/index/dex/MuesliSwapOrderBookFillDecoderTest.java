@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;

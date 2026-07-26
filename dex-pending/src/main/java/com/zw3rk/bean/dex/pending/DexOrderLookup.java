@@ -14,24 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Optional;
 
-/** A protocol's owner-neutral pending-order address matcher and intent decoder. */
-public interface DexOrderDef {
+/** Resolves a raw output address to a supported pending-order definition. */
+@FunctionalInterface
+public interface DexOrderLookup {
 
-  Dex dex();
-
-  /** Whether the raw CIP-19 address belongs to this protocol's supported order script. */
-  boolean isOrderAddress(byte[] address);
-
-  /**
-   * Decode a normalized swap intent from the immutable output pieces.
-   *
-   * <p>Empty means the datum is absent/malformed, the order is not a supported swap, or required
-   * protocol context is not current and unambiguous.
-   */
-  Optional<DexOrderIntent> decodeOrderIntent(MultiAsset value, long coin, byte[] inlineDatum);
+  Optional<DexOrderDef> findOrder(byte[] address);
 }

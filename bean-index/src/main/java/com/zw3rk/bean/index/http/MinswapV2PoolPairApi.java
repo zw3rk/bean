@@ -16,11 +16,11 @@
  */
 package com.zw3rk.bean.index.http;
 
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPair;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPairContext;
 import com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolver;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.util.HexFormat;

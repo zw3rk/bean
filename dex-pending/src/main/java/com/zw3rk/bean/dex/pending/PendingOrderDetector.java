@@ -14,9 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
-import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -36,12 +35,6 @@ public final class PendingOrderDetector {
 
   public PendingOrderDetector() {
     this(DexOrderRegistry.mainnet());
-  }
-
-  /** Compatibility bridge for bean-index callers; removed with the atomic module cut. */
-  @Deprecated(forRemoval = true)
-  public PendingOrderDetector(DexRegistry registry) {
-    this((DexOrderLookup) registry);
   }
 
   public PendingOrderDetector(DexOrderLookup orderLookup) {
@@ -70,22 +63,5 @@ public final class PendingOrderDetector {
       }
     }
     return List.copyOf(orders);
-  }
-
-  /** Compatibility bridge from ledger transactions; removed with the atomic module cut. */
-  @Deprecated(forRemoval = true)
-  public List<PendingDexOrder> detect(Transaction tx, String txId) {
-    return detect(
-        tx.outputs().stream()
-            .map(
-                output ->
-                    new PendingOrderOutput(
-                        output.address(),
-                        output.value().multiAsset(),
-                        output.value().coin(),
-                        Optional.ofNullable(
-                            output.datum() == null ? null : output.datum().inline())))
-            .toList(),
-        txId);
   }
 }

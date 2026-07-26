@@ -22,9 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
+import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.Match;
@@ -516,7 +518,7 @@ final class MuesliSwapAmmPoolDecoderTest {
                 batchOrderOutput(SUNDAE_DEPOSIT_ORDER)));
 
     List<PendingDexOrder> orders =
-        new PendingOrderDetector(localRegistry).detect(tx, "tx-muesli-amm");
+        new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli-amm");
 
     assertEquals(2, orders.size());
     assertEquals(Dex.MUESLISWAP_AMM, orders.get(0).dex());
@@ -531,7 +533,7 @@ final class MuesliSwapAmmPoolDecoderTest {
     assertTrue(orders.get(1).datum().isPresent());
     assertTrue(orders.get(1).intent().isEmpty());
 
-    assertTrue(new PendingOrderDetector().detect(tx, "tx-muesli-amm").isEmpty());
+    assertTrue(new PendingOrderTransactionDetector().detect(tx, "tx-muesli-amm").isEmpty());
   }
 
   private static void assertBatchOrderDoesNotDecodeAsPool(BatchOrderFixture order, long slot) {

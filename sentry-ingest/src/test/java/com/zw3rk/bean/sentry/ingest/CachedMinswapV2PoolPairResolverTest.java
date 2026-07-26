@@ -16,17 +16,17 @@
  */
 package com.zw3rk.bean.sentry.ingest;
 
-import static com.zw3rk.bean.index.dex.MinswapV2PoolPairContext.Status.AMBIGUOUS;
-import static com.zw3rk.bean.index.dex.MinswapV2PoolPairContext.Status.CURRENT_UNAMBIGUOUS;
-import static com.zw3rk.bean.index.dex.MinswapV2PoolPairContext.Status.MISSING;
-import static com.zw3rk.bean.index.dex.MinswapV2PoolPairContext.Status.STALE;
+import static com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext.Status.AMBIGUOUS;
+import static com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext.Status.CURRENT_UNAMBIGUOUS;
+import static com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext.Status.MISSING;
+import static com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext.Status.STALE;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPairContext;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.io.IOException;
 import java.net.InetSocketAddress;

@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;

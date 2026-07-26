@@ -21,12 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.Transaction.Value;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -84,7 +86,7 @@ final class MuesliSwapOrderBookTest {
                 output(V1, null),
                 output(V11, new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null))));
 
-    List<PendingDexOrder> orders = new PendingOrderDetector(localRegistry).detect(tx, "tx-muesli");
+    List<PendingDexOrder> orders = new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli");
 
     assertEquals(2, orders.size());
     assertEquals(Dex.MUESLISWAP_ORDERBOOK, orders.get(0).dex());
@@ -120,8 +122,8 @@ final class MuesliSwapOrderBookTest {
                     new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null),
                     wrongV11)));
 
-    assertTrue(new PendingOrderDetector(localRegistry).detect(tx, "tx-muesli-wrong").isEmpty());
-    assertTrue(new PendingOrderDetector().detect(tx, "tx-muesli-wrong-mainnet").isEmpty());
+    assertTrue(new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli-wrong").isEmpty());
+    assertTrue(new PendingOrderTransactionDetector().detect(tx, "tx-muesli-wrong-mainnet").isEmpty());
 
     IngestBlock block = new IngestBlock(Fixtures.point(901, 0x70), 45, List.of(Fixtures.btx(tx)));
     DexCntEnricher.BlockDexRows rows = new DexCntEnricher(localRegistry).enrich(block);
@@ -140,7 +142,7 @@ final class MuesliSwapOrderBookTest {
 
     Transaction tx = Fixtures.tx(0x6E, List.of(), List.of(output(V11, null)));
 
-    assertTrue(new PendingOrderDetector().detect(tx, "tx-mainnet-default").isEmpty());
+    assertTrue(new PendingOrderTransactionDetector().detect(tx, "tx-mainnet-default").isEmpty());
   }
 
   @Test

@@ -16,11 +16,12 @@
  */
 package com.zw3rk.bean.sentry.ingest;
 
-import com.zw3rk.bean.index.dex.DexRegistry;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPairResolver;
-import com.zw3rk.bean.index.dex.PendingDexOrder;
-import com.zw3rk.bean.index.dex.PendingOrderDetector;
-import com.zw3rk.bean.index.dex.PendingOrders;
+import com.zw3rk.bean.dex.pending.DexOrderRegistry;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
+import com.zw3rk.bean.dex.pending.PendingOrderDetector;
+import com.zw3rk.bean.dex.pending.PendingOrderOutput;
+import com.zw3rk.bean.dex.pending.PendingOrders;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.sentry.event.BodyKeys;
@@ -49,7 +50,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
   private final String coordinatorUrl;
   private final String chainhubUrl;
   private final String bearer;
-  private final Function<String, DexRegistry> registryFactory;
+  private final Function<String, DexOrderRegistry> registryFactory;
   private final AutoCloseable registryCloseable;
   private final Map<String, Boolean> seen =
       new LinkedHashMap<>(1024, 0.75f, true) {
@@ -74,7 +75,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       };
 
   public PendingDexOrderPushSink(String coordinatorUrl, String chainhubUrl, String bearer) {
-    this(coordinatorUrl, chainhubUrl, bearer, DexRegistry::forNetwork, null);
+    this(coordinatorUrl, chainhubUrl, bearer, DexOrderRegistry::forNetwork, null);
   }
 
   public PendingDexOrderPushSink(
@@ -94,7 +95,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       String coordinatorUrl,
       String chainhubUrl,
       String bearer,
-      Function<String, DexRegistry> registryFactory) {
+      Function<String, DexOrderRegistry> registryFactory) {
     this(coordinatorUrl, chainhubUrl, bearer, registryFactory, null);
   }
 
@@ -102,7 +103,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       String coordinatorUrl,
       String chainhubUrl,
       String bearer,
-      Function<String, DexRegistry> registryFactory,
+      Function<String, DexOrderRegistry> registryFactory,
       AutoCloseable registryCloseable) {
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     this.coordinatorUrl = trimSlash(coordinatorUrl);
@@ -145,7 +146,19 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       }
       reconcileConsumed(network, decoded.body(), observedAtUnixNanos);
       for (var order :
-          new PendingOrderDetector(registryFactory.apply(network)).detect(decoded.body(), txId)) {
+          new PendingOrderDetector(registryFactory.apply(network))
+              .detect(
+                  decoded.body().outputs().stream()
+                      .map(
+                          output ->
+                              new PendingOrderOutput(
+                                  output.address(),
+                                  output.value().multiAsset(),
+                                  output.value().coin(),
+                                  Optional.ofNullable(
+                                      output.datum() == null ? null : output.datum().inline())))
+                      .toList(),
+                  txId)) {
         String key = network + ":" + PendingOrders.key(order);
         synchronized (seen) {
           if (seen.putIfAbsent(key, Boolean.TRUE) != null) {
@@ -159,9 +172,9 @@ public final class PendingDexOrderPushSink implements MetadataSink {
             pending.put(key, order);
           }
         }
-        post(network, PendingOrders.eventJson(network, order, observedAtUnixNanos));
+        post(network, PendingOrderEventJson.pending(network, order, observedAtUnixNanos));
         if (consumedAtUnixNanos != null) {
-          post(network, PendingOrders.eventJson(network, order, "filled", consumedAtUnixNanos));
+          post(network, PendingOrderEventJson.event(network, order, "filled", consumedAtUnixNanos));
         }
       }
     } catch (RuntimeException ignored) {
@@ -172,14 +185,14 @@ public final class PendingDexOrderPushSink implements MetadataSink {
 
   private void reconcileConsumed(String network, Transaction tx, long observedAtUnixNanos) {
     for (Transaction.Input input : tx.inputs()) {
-      String key = network + ":" + PendingOrders.key(input);
+      String key = network + ":" + PendingOrders.key(input.txId(), input.index());
       PendingDexOrder filled;
       synchronized (pending) {
         consumed.put(key, observedAtUnixNanos);
         filled = pending.remove(key);
       }
       if (filled != null) {
-        post(network, PendingOrders.eventJson(network, filled, "filled", observedAtUnixNanos));
+        post(network, PendingOrderEventJson.event(network, filled, "filled", observedAtUnixNanos));
       }
     }
   }
@@ -222,10 +235,10 @@ public final class PendingDexOrderPushSink implements MetadataSink {
     return Optional.ofNullable(s).orElse("").replaceAll("/+$", "");
   }
 
-  private static Function<String, DexRegistry> registryFactory(
+  private static Function<String, DexOrderRegistry> registryFactory(
       MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
     Objects.requireNonNull(minswapV2PoolPairResolver, "minswapV2PoolPairResolver");
-    return network -> DexRegistry.forNetwork(network, minswapV2PoolPairResolver);
+    return network -> DexOrderRegistry.forNetwork(network, minswapV2PoolPairResolver);
   }
 
   private static AutoCloseable closeable(MinswapV2PoolPairResolver minswapV2PoolPairResolver) {

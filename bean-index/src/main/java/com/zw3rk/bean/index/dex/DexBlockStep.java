@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;

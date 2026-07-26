@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
-import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexCntEnricher;
 import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.PoolState;

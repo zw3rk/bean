@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.MinswapV2OrderDef;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -37,7 +41,8 @@ import java.util.Optional;
  */
 public final class MinswapV2 implements DexDef {
 
-  static final byte[] AUTHEN_POLICY = MinswapV2OrderDef.AUTHEN_POLICY;
+  static final byte[] AUTHEN_POLICY =
+      HexFormat.of().parseHex("f5808c2c990d86da54bfc97d89cee6efa20cd8461616359478d96b4c");
   static final byte[] MSP = HexFormat.of().parseHex("4d5350"); // pool NFT
   static final byte[] MSF = HexFormat.of().parseHex("4d5346"); // factory
   static final byte[] MSGS = HexFormat.of().parseHex("4d534753"); // global setting
@@ -46,7 +51,7 @@ public final class MinswapV2 implements DexDef {
   static final String POOL_CRED_HEX = "ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b";
 
   /** Order/batcher script payment-credential hash (hex). */
-  static final String ORDER_CRED_HEX = MinswapV2OrderDef.ORDER_CRED_HEX;
+  static final String ORDER_CRED_HEX = "c3e28c36c3447315ba5a56f33da6a6ddc1770a876a8d9f0cb3a97c4c";
 
   public static final int FEE_DENOMINATOR = 10_000;
   static final int DEFAULT_FEE_NUMERATOR = 30; // 0.3% — used if the datum's fee can't be read

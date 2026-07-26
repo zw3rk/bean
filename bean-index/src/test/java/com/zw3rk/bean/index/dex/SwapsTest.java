@@ -20,6 +20,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
 import java.util.Optional;

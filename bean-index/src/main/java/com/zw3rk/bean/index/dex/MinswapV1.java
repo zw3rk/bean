@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.MinswapV1OrderDef;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.Arrays;
@@ -41,7 +44,7 @@ public final class MinswapV1 implements DexDef {
       HexFormat.of().parseHex("e4214b7cce62ac6fbba385d164df48e157eae5863521b4b67ca71d86");
   static final byte[] FACTORY_POLICY =
       HexFormat.of().parseHex("13aa2accf2e1561723aa26871e071fdf32c867cff7e7d50ad470d62f");
-  static final String ORDER_CRED_HEX = MinswapV1OrderDef.ORDER_CRED_HEX;
+  static final String ORDER_CRED_HEX = "a65ca58a4e9c755fa830173d2a5caed458ac0c73f97db7faae2e7e3b";
   public static final int FEE_NUMERATOR = 3;
   public static final int FEE_DENOMINATOR = 1000;
   private final MinswapV1OrderDef orderDef = new MinswapV1OrderDef();

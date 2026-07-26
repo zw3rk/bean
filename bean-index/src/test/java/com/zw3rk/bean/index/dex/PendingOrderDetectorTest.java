@@ -21,6 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
+import com.zw3rk.bean.dex.pending.PendingOrderDetector;
+import com.zw3rk.bean.dex.pending.PendingOrderOutput;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -81,7 +85,7 @@ final class PendingOrderDetectorTest {
                     null,
                     new Transaction.Output.OutputDatum(null, inlineDatum))));
 
-    PendingDexOrder order = new PendingOrderDetector().detect(tx, "tx-v2-inline").get(0);
+    PendingDexOrder order = new PendingOrderTransactionDetector().detect(tx, "tx-v2-inline").get(0);
 
     assertEquals(Dex.MINSWAP_V2, order.dex());
     assertEquals(BigInteger.valueOf(99_000L), order.value().quantities().get(tradedAsset()));
@@ -98,7 +102,7 @@ final class PendingOrderDetectorTest {
             0x20,
             List.of(),
             List.of(Fixtures.adaOut(Fixtures.baseAddress(0x01, 0x02), 1_000_000L)));
-    assertTrue(new PendingOrderDetector().detect(tx, "tx2").isEmpty());
+    assertTrue(new PendingOrderTransactionDetector().detect(tx, "tx2").isEmpty());
   }
 
   private static byte[] v2OrderDatum(AssetId lpAsset) {

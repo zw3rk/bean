@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -182,7 +185,7 @@ final class SundaeSwapV3OrderDecoderTest {
                 Fixtures.datumOut(
                     orderAddress, 7_000_000L, new Transaction.Output.OutputDatum(null, datum))));
 
-    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx-sundae");
+    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-sundae");
 
     assertEquals(1, orders.size());
     assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());
@@ -219,7 +222,7 @@ final class SundaeSwapV3OrderDecoderTest {
                 orderOutput(REAL_DONATION_ORDER)));
 
     List<PendingDexOrder> orders =
-        new PendingOrderDetector().detect(tx, "tx-sundae-real-addresses");
+        new PendingOrderTransactionDetector().detect(tx, "tx-sundae-real-addresses");
 
     assertEquals(5, orders.size());
     assertEquals(Dex.SUNDAESWAP_V3, orders.get(0).dex());
@@ -251,7 +254,7 @@ final class SundaeSwapV3OrderDecoderTest {
         Fixtures.tx(0x56, List.of(), List.of(Fixtures.adaOut(scriptAddr(wrong), 7_000_000L)));
 
     assertTrue(
-        new PendingOrderDetector(new DexRegistry(List.of(new SundaeSwapV3())))
+        new PendingOrderTransactionDetector(new DexRegistry(List.of(new SundaeSwapV3())))
             .detect(tx, "tx-wrong")
             .isEmpty());
   }

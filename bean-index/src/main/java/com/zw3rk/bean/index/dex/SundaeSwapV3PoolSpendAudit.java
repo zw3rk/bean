@@ -17,6 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;

@@ -17,6 +17,9 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;

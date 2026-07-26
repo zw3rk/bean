@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
 import java.util.List;
 import java.util.Objects;

@@ -16,10 +16,9 @@
  */
 package com.zw3rk.bean.sentry.ingest;
 
-import com.zw3rk.bean.index.dex.MinswapV2PoolPair;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPairContext;
-import com.zw3rk.bean.index.dex.MinswapV2PoolPairResolver;
-import com.zw3rk.bean.index.http.JsonParser;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.io.IOException;
 import java.net.URI;
@@ -200,7 +199,7 @@ public final class CachedMinswapV2PoolPairResolver
   }
 
   private static Snapshot parseSnapshot(String json, Instant refreshedAt) {
-    if (!(JsonParser.parse(json) instanceof Map<?, ?> root)) {
+    if (!(PoolPairSnapshotJson.parse(json) instanceof Map<?, ?> root)) {
       throw new IllegalArgumentException("Minswap V2 pool-pairs snapshot must be a JSON object");
     }
     Object pairsValue = root.get("pairs");

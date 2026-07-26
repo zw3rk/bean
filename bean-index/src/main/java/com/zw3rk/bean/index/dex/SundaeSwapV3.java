@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.SundaeSwapV3OrderDef;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -42,7 +45,7 @@ public final class SundaeSwapV3 implements DexDef {
   static final byte[] POOL_NFT_LABEL = HexFormat.of().parseHex("000de140"); // CIP-67 label 222
   static final int POOL_ID_BYTES = 28;
   static final int POOL_NFT_NAME_BYTES = POOL_NFT_LABEL.length + POOL_ID_BYTES;
-  static final String ORDER_CRED_HEX = SundaeSwapV3OrderDef.ORDER_CRED_HEX;
+  static final String ORDER_CRED_HEX = "fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077";
 
   private static final int FEE_DENOMINATOR = 10_000;
   private static final int FIELD_IDENTIFIER = 0;

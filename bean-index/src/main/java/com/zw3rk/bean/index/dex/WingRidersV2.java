@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.WingRidersV2OrderDef;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -39,7 +42,7 @@ public final class WingRidersV2 implements DexDef {
       HexFormat.of().parseHex("026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570");
   static final byte[] VALIDITY_TOKEN_NAME = HexFormat.of().parseHex("4c");
   static final String POOL_CRED_HEX = "e6c90a5923713af5786963dee0fdffd830ca7e0c86a041d9e5833e91";
-  static final String REQUEST_CRED_HEX = WingRidersV2OrderDef.REQUEST_CRED_HEX;
+  static final String REQUEST_CRED_HEX = "86ae9eebd8b97944a45201e4aec1330a72291af2d071644bba015959";
 
   public static final int SWAP_FEE_NUMERATOR = 35;
   public static final int FEE_DENOMINATOR = 10_000;

@@ -9,6 +9,7 @@ plugins {
 // storage's off-heap segments, plutus-uplc Data decoding (CIP-68 + DEX datums), and the N2C client.
 // The node (node-app) never depends on it — it stays a pure leaf consumer.
 dependencies {
+    implementation(project(":dex-pending"))
     implementation(project(":cbor"))
     implementation(project(":crypto"))
     implementation(project(":ledger-byron"))

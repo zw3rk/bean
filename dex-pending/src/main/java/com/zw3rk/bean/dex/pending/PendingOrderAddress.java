@@ -14,13 +14,25 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
-import java.util.Optional;
+import java.util.Arrays;
+import java.util.HexFormat;
 
-/** Resolves a raw output address to a supported pending-order definition. */
-@FunctionalInterface
-public interface DexOrderLookup {
+/** Minimal CIP-19 payment-credential matching needed by pending-order definitions. */
+final class PendingOrderAddress {
 
-  Optional<DexOrderDef> findOrder(byte[] address);
+  private PendingOrderAddress() {}
+
+  static boolean hasPaymentCredential(byte[] address, String credentialHex) {
+    if (address == null || address.length < 29) {
+      return false;
+    }
+    int type = (address[0] & 0xFF) >>> 4;
+    if (type > 7) {
+      return false;
+    }
+    return Arrays.equals(
+        Arrays.copyOfRange(address, 1, 29), HexFormat.of().parseHex(credentialHex));
+  }
 }

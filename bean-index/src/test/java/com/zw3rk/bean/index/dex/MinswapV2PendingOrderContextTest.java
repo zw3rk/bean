@@ -21,6 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.DexOrderRegistry;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
+import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -50,7 +56,7 @@ final class MinswapV2PendingOrderContextTest {
     OrderFixture order = orderFixture();
     Transaction tx = transactionWithOrder(order, orderOutput(order));
 
-    List<PendingDexOrder> detected = new PendingOrderDetector().detect(tx, order.txId());
+    List<PendingDexOrder> detected = new PendingOrderTransactionDetector().detect(tx, order.txId());
 
     assertEquals(1, detected.size());
     assertEquals(Dex.MINSWAP_V2, detected.getFirst().dex());
@@ -71,7 +77,7 @@ final class MinswapV2PendingOrderContextTest {
     Transaction tx = transactionWithOrder(order, orderOutput(order));
 
     List<PendingDexOrder> detected =
-        new PendingOrderDetector(
+        new PendingOrderTransactionDetector(
                 DexOrderRegistry.mainnet(
                     lpAsset -> {
                       assertEquals(order.lpAsset(), lpAsset);
@@ -92,9 +98,6 @@ final class MinswapV2PendingOrderContextTest {
     assertEquals(order.minimumReceiveAsset(), assetLabel(intent.minimumReceive()));
     assertEquals(order.minimumReceiveAmount(), intent.minimumReceive().amount());
 
-    String event = PendingOrders.eventJson("mainnet", detected.getFirst());
-    assertTrue(event.contains("\"offer\":{\"asset\":\"" + order.offerAsset() + "\""));
-    assertTrue(event.contains("\"minimum_receive\":{\"asset\":\"lovelace\""));
   }
 
   @Test
@@ -106,13 +109,13 @@ final class MinswapV2PendingOrderContextTest {
     DexRegistry mainnet =
         DexRegistry.forNetwork("mainnet", ignored -> MinswapV2PoolPairContext.current(pair));
     List<PendingDexOrder> mainnetOrders =
-        new PendingOrderDetector(mainnet).detect(tx, order.txId());
+        new PendingOrderTransactionDetector(mainnet).detect(tx, order.txId());
     assertEquals(1, mainnetOrders.size());
     assertTrue(mainnetOrders.getFirst().intent().isPresent());
 
     DexRegistry preview =
         DexRegistry.forNetwork("preview", ignored -> MinswapV2PoolPairContext.current(pair));
-    assertTrue(new PendingOrderDetector(preview).detect(tx, order.txId()).isEmpty());
+    assertTrue(new PendingOrderTransactionDetector(preview).detect(tx, order.txId()).isEmpty());
   }
 
   @Test
@@ -133,7 +136,7 @@ final class MinswapV2PendingOrderContextTest {
 
     for (Map.Entry<String, MinswapV2PoolPairContext> entry : contexts.entrySet()) {
       List<PendingDexOrder> detected =
-          new PendingOrderDetector(DexOrderRegistry.mainnet(ignored -> entry.getValue()))
+          new PendingOrderTransactionDetector(DexOrderRegistry.mainnet(ignored -> entry.getValue()))
               .detect(tx, order.txId());
 
       assertEquals(1, detected.size(), entry.getKey());
@@ -153,7 +156,7 @@ final class MinswapV2PendingOrderContextTest {
             order, orderOutput(order, new Transaction.Output.OutputDatum(order.datumHash(), null)));
 
     List<PendingDexOrder> detected =
-        new PendingOrderDetector(
+        new PendingOrderTransactionDetector(
                 DexOrderRegistry.mainnet(ignored -> MinswapV2PoolPairContext.current(pair)))
             .detect(tx, order.txId());
 

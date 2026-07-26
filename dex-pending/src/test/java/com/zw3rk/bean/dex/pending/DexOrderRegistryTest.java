@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.index.dex;
+package com.zw3rk.bean.dex.pending;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,7 +35,9 @@ final class DexOrderRegistryTest {
 
   @Test
   void matchesPaymentCredentialsAndLeavesUnresearchedNetworksEmpty() {
-    byte[] address = scriptAddress(HexFormat.of().parseHex(MinswapV2.ORDER_CRED_HEX));
+    byte[] address =
+        scriptAddress(
+            HexFormat.of().parseHex("c3e28c36c3447315ba5a56f33da6a6ddc1770a876a8d9f0cb3a97c4c"));
 
     assertEquals(Dex.MINSWAP_V2, DexOrderRegistry.mainnet().findOrder(address).orElseThrow().dex());
     assertTrue(DexOrderRegistry.forNetwork("preview").findOrder(address).isEmpty());

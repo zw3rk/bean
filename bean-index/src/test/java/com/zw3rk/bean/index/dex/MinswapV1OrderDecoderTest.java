@@ -20,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.dex.pending.Dex;
+import com.zw3rk.bean.dex.pending.DexOrderIntent;
+import com.zw3rk.bean.dex.pending.MinswapV1OrderDef;
+import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -128,7 +132,7 @@ final class MinswapV1OrderDecoderTest {
                 Fixtures.datumOut(
                     orderAddr, 9_000_000L, new Transaction.Output.OutputDatum(null, datum))));
 
-    PendingDexOrder order = new PendingOrderDetector().detect(tx, "tx-minswap").get(0);
+    PendingDexOrder order = new PendingOrderTransactionDetector().detect(tx, "tx-minswap").get(0);
 
     assertEquals(Dex.MINSWAP_V1, order.dex());
     assertTrue(order.intent().isPresent());

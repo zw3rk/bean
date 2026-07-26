@@ -18,10 +18,10 @@ package com.zw3rk.bean.index.backend;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.index.dex.Dex;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
