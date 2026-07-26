@@ -41,6 +41,8 @@ dependencies {
     implementation("$cutGroup:network-protocols:$cutVersion")
     implementation("$cutGroup:node-diffusion:$cutVersion")
     implementation("$cutGroup:node-observability-api:$cutVersion")
+    implementation("$cutGroup:consensus:$cutVersion")
+    implementation("$cutGroup:ledger-conway:$cutVersion")
     implementation("$cutGroup:crypto:$cutVersion")
     implementation("$cutGroup:crypto-ffi-sodium:$cutVersion")
 
