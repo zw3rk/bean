@@ -57,18 +57,18 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   identities, immutable local artifact scheme, projection/seam constraints, and final evidence
   threshold. It does not accept the final hashes before their tests pass.
 - CUT-02 resolves the 1,827-path pre-CUT-01 lode inventory plus CUT-01's generated project
-  inventory, for 1,828 exact assignments:
+  inventory and D-02B's immutable-ledger-value contract report, for 1,829 exact assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
   - 649 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
-  - 15 preserved cross-repository generated/shared contracts.
+  - 16 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `31eea46c33604aa485a0ee12715c52f5f2029da8f61f51c8365213e89f7a3d02`; the complete
+  `66d1325522889ca527e5ab9b4f4ec136e19831d544f52e13ecad6ce4c91dbce9`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `60e3fb1adbac0c34b6c5111117129f68f6f7d9d8959737491ae1a192e210df50`.
+  `cd986264fe49b861f45b440d8d2ae46c52a8bb3fca150e8dd09c8ba20f3d943a`.
 - The resolved manifest SHA-256 values are
-  `3d3d9d667f6da44a3b41c4363973fd299289c82cb661f8d7b7c05a2c94df308c` (universal),
+  `496f7a2f02e5fa46d2afc048ca7ae4b0129e796fe0c508959d9e4d0a19c2c64e` (universal),
   `5db3ac278dbb8864327b7e7bc7f5434375925919191fefa0e122c1a3f6f10c13`
   (Bitgongjakso), and
   `054e5087751a01377459663394a22540924b57112d50534a0ad54cb3cc9515b8` (zw3rk).
@@ -96,7 +96,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
 | CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated 29-project/11-distribution truth; stale inventory negative green |
-| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | `956978a85`; 1,828 exact assignments; zero lode conditionals |
+| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | `956978a85`; 1,829 exact assignments; zero lode conditionals |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | PENDING | standalone clean-cache consumers; digest ledger |
@@ -131,7 +131,7 @@ accepting any returned branch.
 | 2026-07-26 | `scripts/test/check-dependency-direction-test.sh`; `scripts/check-dependency-direction.sh` | PASS: 29 projects, 82 direct production edges, 9 test/integration edges, 7 live exceptions |
 | 2026-07-26 | `scripts/generate-project-inventory.sh --check` | PASS: generated report fresh with 11 application distributions and 4 conditional roots |
 | 2026-07-26 | `scripts/test/classify-lode-ownership-test.sh`; `scripts/test/resolve-lode-ownership-test.sh` | PASS: deterministic catalog/resolution positives plus stale catalog, mixed subject, and silent shared-contract re-ownership negatives |
-| 2026-07-26 | `scripts/architecture/classify-lode-ownership.sh --check`; `scripts/architecture/resolve-lode-ownership.sh --check` | PASS: 1,828 fresh exact assignments; zero lode conditionals |
+| 2026-07-26 | `scripts/architecture/classify-lode-ownership.sh --check`; `scripts/architecture/resolve-lode-ownership.sh --check` | PASS: 1,829 fresh exact assignments; zero lode conditionals |
 | 2026-07-26 | `scripts/test/three-owner-extraction-manifests-test.sh`; `scripts/check-three-owner-extraction-manifests.sh` | PASS: all tracked paths classified; 162 remaining conditionals are non-lode |
 | 2026-07-26 | ShellCheck, Bash syntax, license, trailer, native-access, Helidon, relay-proxy, NUL, and lode content/link gates | PASS |
 

@@ -375,6 +375,7 @@ lode/reports/2026-07-23-three-owner-repository-boundary.md	move	zw3rk	default-no
 lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	shared	split-coordinator	cross-repository-split-scope-contract
 lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-authoritative-project-inventory.md	shared	split-coordinator	generated-cross-repository-project-inventory
+lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	split-coordinator	cross-repository-immutable-ledger-value-contract
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	move	kalxas	path-subject-kalxas
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	move	kalxas	path-subject-kalxas
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/disk-footprint.tsv	move	kalxas	path-subject-kalxas
