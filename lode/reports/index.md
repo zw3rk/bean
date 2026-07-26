@@ -158,6 +158,7 @@ title: "reports/ index"
 - [PKG-07R5 proposed zw3rk API census at `ee8ae316b`](2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md)
 - [PKG-07R6 proposed zw3rk API census at `37f896dd3`](2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md)
 - [PKG-07R7 proposed zw3rk API census at `5e2169f07`](2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md)
+- [PKG-08B pending-DEX extraction at `b9de906ab`](2026-07-26-pkg-08b-dex-pending-b9de906ab.md)
 - [PKG-14 wire-neutral transaction references at `9196949a6`](2026-07-26-pkg-14-txref-9196949a6.md)
 - [PKG-15 neutral Kalxas sentry domain at `9196949a6`](2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)

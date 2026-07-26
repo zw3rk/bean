@@ -137,6 +137,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-23-repository-boundary-coordination.md](handoff/2026-07-23-repository-boundary-coordination.md) — Three-owner repository split — coordination ledger
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
 - [handoff/2026-07-26-cut04-local-artifact-production.md](handoff/2026-07-26-cut04-local-artifact-production.md) — CUT-04 provisional local artifact production — handoff
+- [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
@@ -419,6 +420,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md](reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md) — PKG-07R5 proposed zw3rk API census at `ee8ae316b`
 - [reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md](reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md) — PKG-07R6 proposed zw3rk API census at `37f896dd3`
 - [reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md](reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md) — PKG-07R7 proposed zw3rk API census at `5e2169f07`
+- [reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md](reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md) — PKG-08B pending-DEX extraction at `b9de906ab`
 - [reports/2026-07-26-pkg-14-txref-9196949a6.md](reports/2026-07-26-pkg-14-txref-9196949a6.md) — PKG-14 wire-neutral transaction references at `9196949a6`
 - [reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md](reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md) — PKG-15 neutral Kalxas sentry domain at `9196949a6`
 - [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement rebased onto the R4 parent
