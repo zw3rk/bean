@@ -81,6 +81,7 @@ my @entry = grep { $_ ne "." && $_ ne ".." } readdir $directory;
 closedir $directory;
 my %owned = map { $_ => 1 } qw(
   base-kalxas-extraction.paths
+  dependency-direction.tsv
   generated-kalxas-extraction.paths
   observations-1.tsv
   observations-2.tsv
@@ -876,6 +877,9 @@ if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
   EVIDENCE_ROOT=.
   EVIDENCE_CHECKER=./scripts/check-bean-supported-api.sh
 fi
+DEPENDENCY_GRAPH="$TMP/dependency-direction.tsv"
+bash "$EVIDENCE_ROOT/scripts/check-dependency-direction.sh" "$EVIDENCE_ROOT" \
+  >"$DEPENDENCY_GRAPH"
 NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
   "$EVIDENCE_ROOT/scripts/check-node-diagnostics-supported-api.sh" \
     --emit-symbol-closure "$EVIDENCE_ROOT"
@@ -930,7 +934,7 @@ generate_table() {
   local observations_path=$2
   local output_path=$3
   perl - "$EVIDENCE_ROOT" "$BASE" "$previous_path" "$observations_path" \
-    "$output_path" \
+    "$DEPENDENCY_GRAPH" "$output_path" \
     "$EPOCH" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$FIXTURE_MODE" <<'PERL'
 use strict;
 use warnings;
@@ -939,8 +943,9 @@ use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
 
-my ($root, $base, $previous_path, $observations_path, $output_path, $epoch,
-    $node_diagnostics_supported_symbols, $fixture_mode) = @ARGV;
+my ($root, $base, $previous_path, $observations_path, $dependency_graph_path,
+    $output_path, $epoch, $node_diagnostics_supported_symbols, $fixture_mode) =
+  @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -1353,10 +1358,11 @@ for my $project (sort keys %provider_consumers) {
 my $layers = git_bytes("show", "$base:config/architecture/module-layers.tsv");
 open my $layer_fh, "<", \$layers or fail("cannot parse module layers");
 <$layer_fh>;
-my (%downstream, %declared_downstream);
+my (%downstream, %declared_downstream, %project_owner);
 while (my $line = <$layer_fh>) {
   chomp $line;
   my @f = split(/\t/, $line, -1);
+  $project_owner{$f[0]} = $f[2] if @f == 9;
   if (@f == 9 && ($f[2] eq "kalxas" || $f[2] eq "bitgongjakso")) {
     $downstream{$f[0]} = $f[2];
     $declared_downstream{$f[0]} = $f[2];
@@ -1371,6 +1377,37 @@ for my $row (@type) {
     if defined($downstream{$project}) && $downstream{$project} ne $owner;
   $downstream{$project} = $owner;
 }
+my %cross_owner_test_edge;
+my $dependency_graph = slurp($dependency_graph_path);
+for my $line (split(/\n/, $dependency_graph)) {
+  next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
+  my ($consumer, $configuration, $provider) = ($1, $2, $3);
+  fail("declared test edge names an unclassified consumer: $consumer")
+    unless defined $project_owner{$consumer};
+  fail("declared test edge names an unclassified provider: $provider")
+    unless defined $project_owner{$provider};
+  next if $project_owner{$consumer} eq $project_owner{$provider};
+  $cross_owner_test_edge{$consumer}{"$configuration:$provider"} = 1;
+}
+my $pkg07c2_live =
+  $cross_owner_test_edge{"tx-fuzzer"}{
+    "integrationTestImplementation:node-app"
+  } // 0;
+
+sub has_verified_external_node_distribution {
+  my ($project) = @_;
+  my $build = git_bytes("show", "$base:$project/build.gradle.kts");
+  return $build =~
+      /register\s*<\s*JvmTestSuite\s*>\s*\(\s*"distributionTest"\s*\)/
+    && $build =~
+      /tasks[.]named\s*<\s*Test\s*>\s*\(\s*"distributionTest"\s*\)/
+    && $build =~
+      /providers[.]gradleProperty\s*\(\s*"nodeDistribution"\s*\)/
+    && $build =~
+      /systemProperty\s*\(\s*"cardano[.]bean[.]node[.]distribution"\s*,/
+    && $build =~ /resolve\s*\(\s*"bin\/cardano-bean"\s*\)[.]isFile/;
+}
+
 my %configuration_purpose = (
   annotationProcessor => "production-annotation-processor",
   compileClasspath => "production-compile",
@@ -1383,14 +1420,22 @@ for my $project (sort keys %downstream) {
     my $owner = $downstream{$project};
     my $evidence =
       $configuration eq "test-family"
-        ? ($project eq "tx-fuzzer"
-          ? "integrationTestImplementation:node-app"
-          : "no-declared-cross-owner-test-edge")
+        ? do {
+          my @edge =
+            sort keys %{$cross_owner_test_edge{$project} // {}};
+          @edge
+            ? "declared-cross-owner-test-edges:" . join(",", @edge)
+            : has_verified_external_node_distribution($project)
+              ? "external-verified-node-distribution:distributionTest;"
+                . "no-declared-cross-owner-test-edge"
+              : "no-declared-cross-owner-test-edge";
+        }
         : "build-script+java-conventions";
     my $remediation =
       $owner eq "kalxas"
         ? "PKG-16C"
         : ($project eq "tx-fuzzer" && $configuration eq "test-family"
+            && $pkg07c2_live
           ? "PKG-07C2,PKG-16D" : "PKG-16D");
     push @rows, {
       id => "CONFIG-" . uc($project =~ s/-/./gr) . "-"
@@ -1565,7 +1610,10 @@ push @rows, {
   compatibility => "lockstep-0.x",
   closure => "compile+runtime+compileOnly+runtimeOnly+annotationProcessor+test+propertyTest+integrationTest",
   evidence => "settings-sha256:$settings_hash;build-tree-sha256:$build_hash",
-  remediation => "PKG-07C2,PKG-16C,PKG-16D", decision => "D-02A",
+  remediation => $pkg07c2_live
+    ? "PKG-07C2,PKG-16C,PKG-16D"
+    : "PKG-16C,PKG-16D",
+  decision => "D-02A",
   status => "OVERAPPROXIMATION",
 };
 
