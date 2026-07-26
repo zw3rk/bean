@@ -139,6 +139,45 @@ runner_prepare() {
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
 
+runner_publish() {
+  local fixture=$1
+  local cut_sha=$2
+  local base=$3
+  "$RUNNER" publish-downstream --fixture-mode \
+    --source-repository "$fixture" \
+    --cut-sha "$cut_sha" \
+    --artifact-repository "$base/artifacts" \
+    --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$base/coordinator/transaction" \
+    --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
+}
+
+runner_stage_zw3rk() {
+  local fixture=$1
+  local cut_sha=$2
+  local base=$3
+  "$RUNNER" stage-zw3rk-prune --fixture-mode \
+    --source-repository "$fixture" \
+    --cut-sha "$cut_sha" \
+    --artifact-repository "$base/artifacts" \
+    --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$base/coordinator/transaction" \
+    --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
+    --downstream-validation "$base/inputs/downstream-validation.properties"
+}
+
 [[ -x "$RUNNER" ]] || fail "missing executable runner: $RUNNER"
 
 fixture=$(prepare_fixture positive)
@@ -158,7 +197,13 @@ grep -Fxq 'state=PREPARED' "$base/coordinator/transaction/state.properties" \
 [[ $(<"$base/coordinator/transaction/staged/bitgongjakso/NOTICE") == \
   "Bitgongjakso owner-specific notice" ]] || fail "Bitgongjakso NOTICE bytes changed"
 
-"$RUNNER" publish-downstream --coordinator-archive "$base/coordinator/transaction"
+mv "$base/inputs/kalxas.NOTICE" "$base/inputs/kalxas.NOTICE.accepted"
+printf 'swapped notice\n' >"$base/inputs/kalxas.NOTICE"
+expect_failure "NOTICE swap" "Kalxas NOTICE caller identity changed after prepare" \
+  runner_publish "$fixture" "$cut_sha" "$base"
+rm "$base/inputs/kalxas.NOTICE"
+mv "$base/inputs/kalxas.NOTICE.accepted" "$base/inputs/kalxas.NOTICE"
+runner_publish "$fixture" "$cut_sha" "$base"
 [[ -d "$base/kalxas/cardano-bean" && -d "$base/bitgongjakso/cardano-bean" ]] \
   || fail "publish-downstream did not publish both repositories"
 grep -Fxq 'state=DOWNSTREAM_PUBLISHED' "$base/coordinator/transaction/state.properties" \
@@ -175,20 +220,52 @@ bitgong_tree=$(sed -n 's/^tree_sha256=//p' \
   printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree"
   printf 'status=ACCEPTED\n'
 } >"$base/inputs/downstream-validation.properties"
+mv "$base/kalxas/cardano-bean" "$base/kalxas/cardano-bean.accepted"
+expect_failure "missing downstream before zw3rk stage" \
+  "Kalxas target must be an existing regular directory" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+mv "$base/kalxas/cardano-bean.accepted" "$base/kalxas/cardano-bean"
+
+mv "$base/bitgongjakso/cardano-bean" "$base/bitgongjakso/cardano-bean.accepted"
+mkdir "$base/bitgongjakso/cardano-bean"
+git -C "$base/bitgongjakso/cardano-bean" init -q
+git -C "$base/bitgongjakso/cardano-bean" config user.name "Replacement fixture"
+git -C "$base/bitgongjakso/cardano-bean" config user.email replacement@example.invalid
+printf 'replacement\n' >"$base/bitgongjakso/cardano-bean/README.md"
+git -C "$base/bitgongjakso/cardano-bean" add README.md
+git -C "$base/bitgongjakso/cardano-bean" commit -qm "fixture: replacement target"
+expect_failure "replaced downstream before zw3rk stage" \
+  "Bitgongjakso target HEAD differs from accepted evidence" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+[[ $(<"$base/bitgongjakso/cardano-bean/README.md") == replacement ]] \
+  || fail "replaced downstream target was not preserved"
+mv "$base/bitgongjakso/cardano-bean" \
+  "$base/bitgongjakso/cardano-bean.replacement-preserved"
+mv "$base/bitgongjakso/cardano-bean.accepted" \
+  "$base/bitgongjakso/cardano-bean"
+
 expect_failure "zw3rk staging interruption" \
   "injected fixture interruption after zw3rk rehearsal promotion" \
   env BEAN_SPLIT_RUNNER_TEST_INTERRUPT=after-zw3rk-stage \
-  "$RUNNER" stage-zw3rk-prune \
-  --coordinator-archive "$base/coordinator/transaction" \
-  --downstream-validation "$base/inputs/downstream-validation.properties"
+  bash -c '"$@"' _ "$RUNNER" stage-zw3rk-prune --fixture-mode \
+    --source-repository "$fixture" --cut-sha "$cut_sha" \
+    --artifact-repository "$base/artifacts" \
+    --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$base/coordinator/transaction" \
+    --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
+    --downstream-validation "$base/inputs/downstream-validation.properties"
 [[ ! -e "$base/zw3rk-prune-rehearsal" ]] \
   || fail "zw3rk interruption left the rehearsal path"
 grep -Fxq 'state=DOWNSTREAM_PUBLISHED' \
   "$base/coordinator/transaction/state.properties" \
   || fail "zw3rk interruption did not restore DOWNSTREAM_PUBLISHED"
-"$RUNNER" stage-zw3rk-prune \
-  --coordinator-archive "$base/coordinator/transaction" \
-  --downstream-validation "$base/inputs/downstream-validation.properties"
+runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
 [[ -d "$base/zw3rk-prune-rehearsal" ]] || fail "zw3rk prune rehearsal was not staged"
 [[ -f "$fixture/zw3rk/node.txt" ]] || fail "source repository was pruned"
 grep -Fxq 'state=ZW3RK_PRUNE_REHEARSAL_STAGED' \
@@ -234,6 +311,32 @@ expect_failure "path collision" "split output paths collide" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
+expect_failure "vertical-tab path" "contains a C0 or DEL byte" \
+  "$RUNNER" prepare --fixture-mode \
+    --source-repository "$collision_fixture" --cut-sha "$collision_sha" \
+    --artifact-repository "$collision_base/artifacts" \
+    --artifact-tuple "$collision_base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$collision_base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$collision_base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$collision_base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$collision_base/kalxas/cardano"$'\v'"bean" \
+    --bitgongjakso-target "$collision_base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$collision_base/coordinator/transaction" \
+    --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
+expect_failure "DEL path" "contains a C0 or DEL byte" \
+  "$RUNNER" prepare --fixture-mode \
+    --source-repository "$collision_fixture" --cut-sha "$collision_sha" \
+    --artifact-repository "$collision_base/artifacts" \
+    --artifact-tuple "$collision_base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$collision_base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$collision_base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$collision_base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$collision_base/kalxas/cardano"$'\177'"bean" \
+    --bitgongjakso-target "$collision_base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$collision_base/coordinator/transaction" \
+    --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 
 interrupt_fixture=$(prepare_fixture interrupt)
 interrupt_sha=$(git -C "$interrupt_fixture" rev-parse HEAD)
@@ -270,25 +373,127 @@ cp "$publish_base/coordinator/transaction/plan.properties" \
   "$publish_base/coordinator/transaction/plan.properties.saved"
 printf 'tampered=1\n' >>"$publish_base/coordinator/transaction/plan.properties"
 expect_failure "tampered plan" "coordinator archive plan/state integrity mismatch" \
-  "$RUNNER" publish-downstream \
-  --coordinator-archive "$publish_base/coordinator/transaction"
+  runner_publish "$publish_fixture" "$publish_sha" "$publish_base"
 mv "$publish_base/coordinator/transaction/plan.properties.saved" \
   "$publish_base/coordinator/transaction/plan.properties"
+plan="$publish_base/coordinator/transaction/plan.properties"
+state="$publish_base/coordinator/transaction/state.properties"
+cp "$plan" "$plan.accepted"
+cp "$state" "$state.accepted"
+perl -pi -e \
+  "s#^kalxas_target=.*#kalxas_target=$publish_base/kalxas/attacker-target#" \
+  "$plan"
+plan_sha=$(shasum -a 256 "$plan" | awk '{print $1}')
+perl -pi -e "s/^plan_sha256=.*/plan_sha256=$plan_sha/" "$state"
+expect_failure "coherent archive path edit" \
+  "explicit Kalxas target differs from prepared authority" \
+  runner_publish "$publish_fixture" "$publish_sha" "$publish_base"
+[[ ! -e "$publish_base/kalxas/attacker-target" ]] \
+  || fail "coherent archive edit redirected publication"
+mv "$plan.accepted" "$plan"
+mv "$state.accepted" "$state"
 mkdir "$publish_base/bitgongjakso/cardano-bean"
 expect_failure "partial publish collision" "must be absent and not a symlink" \
-  "$RUNNER" publish-downstream \
-  --coordinator-archive "$publish_base/coordinator/transaction"
+  runner_publish "$publish_fixture" "$publish_sha" "$publish_base"
 [[ ! -e "$publish_base/kalxas/cardano-bean" ]] \
   || fail "publish collision left the Kalxas target"
 rmdir "$publish_base/bitgongjakso/cardano-bean"
 expect_failure "publish interruption" "injected fixture interruption after Kalxas publish" \
   env BEAN_SPLIT_RUNNER_TEST_INTERRUPT=after-kalxas-publish \
-  "$RUNNER" publish-downstream \
-  --coordinator-archive "$publish_base/coordinator/transaction"
+  bash -c '"$@"' _ "$RUNNER" publish-downstream --fixture-mode \
+    --source-repository "$publish_fixture" --cut-sha "$publish_sha" \
+    --artifact-repository "$publish_base/artifacts" \
+    --artifact-tuple "$publish_base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$publish_base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$publish_base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$publish_base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$publish_base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$publish_base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$publish_base/coordinator/transaction" \
+    --zw3rk-prune-staging "$publish_base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority \
+      "$publish_base/inputs/zw3rk-prune-authority.properties"
 [[ ! -e "$publish_base/kalxas/cardano-bean" \
   && ! -e "$publish_base/bitgongjakso/cardano-bean" ]] \
   || fail "publish interruption left a partial target"
 grep -Fxq 'state=PREPARED' "$publish_base/coordinator/transaction/state.properties" \
   || fail "publish interruption did not restore PREPARED state"
+
+signal_fixture=$(prepare_fixture signal)
+signal_sha=$(git -C "$signal_fixture" rev-parse HEAD)
+signal_base="$TMP/signal/run"
+mkdir -p "$signal_base/kalxas" "$signal_base/bitgongjakso" "$signal_base/coordinator"
+write_external_inputs "$signal_base" "$signal_sha" "$signal_fixture"
+runner_prepare "$signal_fixture" "$signal_sha" "$signal_base"
+signal_ready="$signal_base/inputs/publish.ready"
+BEAN_SPLIT_RUNNER_TEST_BARRIER=after-kalxas-publish \
+BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$signal_ready" \
+  runner_publish "$signal_fixture" "$signal_sha" "$signal_base" \
+  >"$signal_base/publish.log" 2>&1 &
+signal_pid=$!
+for _ in {1..100}; do
+  [[ -f "$signal_ready" ]] && break
+  sleep 0.05
+done
+[[ -f "$signal_ready" ]] || fail "real signal barrier was not reached"
+kill -TERM "$signal_pid"
+set +e
+wait "$signal_pid"
+signal_status=$?
+set -e
+[[ "$signal_status" == 143 ]] \
+  || fail "TERM publish exited $signal_status instead of 143"
+[[ ! -e "$signal_base/kalxas/cardano-bean" \
+  && ! -e "$signal_base/bitgongjakso/cardano-bean" ]] \
+  || fail "TERM left a partial downstream target"
+grep -Fxq 'state=PREPARED' "$signal_base/coordinator/transaction/state.properties" \
+  || fail "TERM did not restore PREPARED"
+
+recovery_fixture=$(prepare_fixture recovery)
+recovery_sha=$(git -C "$recovery_fixture" rev-parse HEAD)
+recovery_base="$TMP/recovery/run"
+mkdir -p "$recovery_base/kalxas" "$recovery_base/bitgongjakso" \
+  "$recovery_base/coordinator"
+write_external_inputs "$recovery_base" "$recovery_sha" "$recovery_fixture"
+runner_prepare "$recovery_fixture" "$recovery_sha" "$recovery_base"
+recovery_ready="$recovery_base/inputs/publish.ready"
+BEAN_SPLIT_RUNNER_TEST_BARRIER=after-kalxas-publish \
+BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$recovery_ready" \
+  runner_publish "$recovery_fixture" "$recovery_sha" "$recovery_base" \
+  >"$recovery_base/publish.log" 2>&1 &
+recovery_pid=$!
+for _ in {1..100}; do
+  [[ -f "$recovery_ready" ]] && break
+  sleep 0.05
+done
+[[ -f "$recovery_ready" ]] || fail "replacement recovery barrier was not reached"
+mv "$recovery_base/kalxas/cardano-bean" \
+  "$recovery_base/kalxas/cardano-bean.original"
+mkdir "$recovery_base/kalxas/cardano-bean"
+printf 'unexpected replacement\n' >"$recovery_base/kalxas/cardano-bean/PRESERVE"
+kill -KILL "$recovery_pid"
+set +e
+wait "$recovery_pid" 2>/dev/null
+set -e
+expect_failure "replacement target recovery" \
+  "unexpected replacement Kalxas target; preserved in place" \
+  runner_publish "$recovery_fixture" "$recovery_sha" "$recovery_base"
+[[ $(<"$recovery_base/kalxas/cardano-bean/PRESERVE") == \
+  "unexpected replacement" ]] || fail "recovery moved an unexpected replacement"
+grep -Fxq 'state=PUBLISHING' \
+  "$recovery_base/coordinator/transaction/state.properties" \
+  || fail "unsafe replacement recovery claimed PREPARED"
+mv "$recovery_base/kalxas/cardano-bean" \
+  "$recovery_base/kalxas/cardano-bean.replacement-preserved"
+mv "$recovery_base/kalxas/cardano-bean.original" \
+  "$recovery_base/kalxas/cardano-bean"
+expect_failure "exact recovery stop" \
+  "recovered interrupted publication to PREPARED; rerun after inspection" \
+  runner_publish "$recovery_fixture" "$recovery_sha" "$recovery_base"
+[[ ! -e "$recovery_base/kalxas/cardano-bean" ]] \
+  || fail "exact recovery did not move the accepted target back to staging"
+grep -Fxq 'state=PREPARED' \
+  "$recovery_base/coordinator/transaction/state.properties" \
+  || fail "exact recovery did not restore PREPARED"
 
 printf 'PASS: fail-closed two-phase local split runner\n'
