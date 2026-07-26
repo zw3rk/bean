@@ -71,7 +71,7 @@ final class TipEventsTest {
     TipEvent a = tip(100, 1);
     bus.publish(a); // publish happens between capture and await
     long t0 = System.nanoTime();
-    TipEvent r = bus.awaitNext(g0, 5_000); // must return at once — generation already > g0
+    TipEvent r = bus.awaitNext(g0, 5_000).event(); // must return at once — generation already > g0
     long ms = (System.nanoTime() - t0) / 1_000_000;
     assertSame(a, r, "returns the freshly published tip");
     assertTrue(ms < 1_000, "no lost wakeup — returned immediately, was " + ms + "ms");
@@ -84,7 +84,7 @@ final class TipEventsTest {
     bus.publish(tip(100, 1));
     long g = bus.generation();
     long t0 = System.nanoTime();
-    TipEvent r = bus.awaitNext(g, 150); // nothing newer than g ⇒ wait the full window
+    TipEvent r = bus.awaitNext(g, 150).event(); // nothing newer than g ⇒ wait the full window
     long ms = (System.nanoTime() - t0) / 1_000_000;
     assertEquals(100, r.slot(), "returns the (unchanged) latest");
     assertTrue(ms >= 120 && ms < 3_000, "waited ~the timeout, was " + ms + "ms");
@@ -123,7 +123,7 @@ final class TipEventsTest {
         exec.submit(
             () -> {
               ready.countDown();
-              got.add(bus.awaitNext(g0, 10_000));
+              got.add(bus.awaitNext(g0, 10_000).event());
             });
       }
       ready.await(5, TimeUnit.SECONDS);
@@ -169,7 +169,7 @@ final class TipEventsTest {
             exec.submit(
                 () -> {
                   parked.countDown();
-                  return bus.awaitNext(g, 5_000);
+                  return bus.awaitNext(g, 5_000).event();
                 });
         parked.await(2, TimeUnit.SECONDS);
         TipEvent published = tip(1_000 + r, r);

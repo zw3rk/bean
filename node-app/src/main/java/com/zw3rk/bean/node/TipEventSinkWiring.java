@@ -42,23 +42,29 @@ final class TipEventSinkWiring {
    * published tip is fanned out to every sink.
    */
   static void start(TipEvents tipEvents, List<TipEventSinkV1> sinks, BooleanSupplier running) {
+    start(tipEvents, sinks, running, AWAIT_TIMEOUT_MILLIS);
+  }
+
+  static void start(
+      TipEvents tipEvents,
+      List<TipEventSinkV1> sinks,
+      BooleanSupplier running,
+      long awaitTimeoutMillis) {
     if (sinks.isEmpty()) {
       return;
+    }
+    if (awaitTimeoutMillis <= 0L) {
+      throw new IllegalArgumentException("awaitTimeoutMillis must be positive");
     }
     Thread.ofVirtual()
         .name("tip-event-sinks")
         .start(
             () -> {
-              // #137/TipEvents' own contract: capture the generation BEFORE inspecting the tip,
-              // so a publish racing with subscriber startup is never missed. Reading latest()
-              // FIRST (before the first awaitNext) matters: without it, a tip published before
-              // this virtual thread got scheduled would only surface after the NEXT adoption (or
-              // the AWAIT_TIMEOUT_MILLIS liveness-check wakeup) — a real, if usually harmless,
-              // reporting-latency bug caught by TipEventSinkWiringTest.
-              long generation = tipEvents.generation();
-              TipEvent tip = tipEvents.latest();
+              TipEvents.Snapshot observed = tipEvents.snapshot();
+              long dispatchedGeneration = 0L;
               while (running.getAsBoolean()) {
-                if (tip != null) {
+                TipEvent tip = observed.event();
+                if (tip != null && observed.generation() > dispatchedGeneration) {
                   TipEventV1 event =
                       new TipEventV1(tip.slot(), tip.blockNo(), tip.hash(), tip.adoptedAtMillis());
                   for (TipEventSinkV1 sink : sinks) {
@@ -68,9 +74,9 @@ final class TipEventSinkWiring {
                       System.err.println("tip-event sink failed softly: " + e);
                     }
                   }
+                  dispatchedGeneration = observed.generation();
                 }
-                tip = tipEvents.awaitNext(generation, AWAIT_TIMEOUT_MILLIS);
-                generation = tipEvents.generation();
+                observed = tipEvents.awaitNext(dispatchedGeneration, awaitTimeoutMillis);
               }
             });
   }

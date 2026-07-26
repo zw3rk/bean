@@ -36,6 +36,9 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 final class TipEvents {
 
+  /** One lock-consistent view of the generation and its corresponding latest event. */
+  record Snapshot(long generation, TipEvent event) {}
+
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition advanced = lock.newCondition();
   private volatile TipEvent latest; // nullable until the first publish
@@ -68,13 +71,24 @@ final class TipEvents {
     }
   }
 
+  /** Return the current generation and latest event from one critical section. */
+  Snapshot snapshot() {
+    lock.lock();
+    try {
+      return new Snapshot(generation, latest);
+    } finally {
+      lock.unlock();
+    }
+  }
+
   /**
    * Block until a tip is published <em>after</em> {@code afterGeneration}, or until {@code
-   * timeoutMillis} elapses, whichever first. Returns {@link #latest} either way (so the caller
-   * re-evaluates with the freshest tip). Interrupt is swallowed (restoring the flag) and returns
-   * the current latest — the late-spin treats it as "no fresher tip", i.e. a timeout.
+   * timeoutMillis} elapses, whichever first. Returns the generation and latest event from the same
+   * critical section. A timeout therefore returns the unchanged generation/event pair rather than
+   * making an unchanged event look new. Interrupt is swallowed (restoring the flag) and returns the
+   * current snapshot — the late-spin treats it as "no fresher tip", i.e. a timeout.
    */
-  TipEvent awaitNext(long afterGeneration, long timeoutMillis) {
+  Snapshot awaitNext(long afterGeneration, long timeoutMillis) {
     lock.lock();
     try {
       long deadlineNanos = System.nanoTime() + timeoutMillis * 1_000_000L;
@@ -90,7 +104,7 @@ final class TipEvents {
           break;
         }
       }
-      return latest;
+      return new Snapshot(generation, latest);
     } finally {
       lock.unlock();
     }
