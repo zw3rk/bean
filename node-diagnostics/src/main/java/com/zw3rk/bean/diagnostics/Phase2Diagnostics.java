@@ -72,6 +72,7 @@ public final class Phase2Diagnostics {
   private static final int MAX_CAPTURE_IDS = 1_000_000;
   private static final int MAX_PROTOCOL_MAJOR = 65_535;
   private static final int MAX_ARTIFACTS = 1_000_000;
+  private static final int CONWAY_ARM = 7;
 
   private Phase2Diagnostics() {}
 
@@ -799,6 +800,23 @@ public final class Phase2Diagnostics {
    */
   public static RcaReport analyzeImmutable(RcaRequest request, PrintStream progress)
       throws IOException {
+    return analyzeImmutable(request, progress, false);
+  }
+
+  /**
+   * Conway-target-only counterpart retained for the legacy default V2 RCA mode.
+   *
+   * <p>Producer resolution still scans every Shelley-family era, because a Conway transaction may
+   * spend an older output. Lean and probe callers should use {@link #analyzeImmutable}; those modes
+   * also accept a target from every Shelley-family era.
+   */
+  public static RcaReport analyzeImmutableConway(RcaRequest request, PrintStream progress)
+      throws IOException {
+    return analyzeImmutable(request, progress, true);
+  }
+
+  private static RcaReport analyzeImmutable(
+      RcaRequest request, PrintStream progress, boolean conwayTargetsOnly) throws IOException {
     Objects.requireNonNull(request, "request");
     Objects.requireNonNull(progress, "progress");
     HexFormat hex = HexFormat.of();
@@ -817,7 +835,7 @@ public final class Phase2Diagnostics {
       for (ImmutableChunk.BlockSlice slice :
           ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
         int arm = slice.eraTag();
-        if (arm < 2) {
+        if (arm < 2 || (conwayTargetsOnly && arm != CONWAY_ARM)) {
           continue;
         }
         byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);

@@ -162,7 +162,7 @@ public final class V2CtxRcaMain {
         countChunks(immutableDirectory), args[1], requestedStop);
 
     Phase2Diagnostics.RcaReport report =
-        analyze(
+        analyzeConway(
             immutableDirectory,
             targetTransactionId,
             0,
@@ -322,6 +322,22 @@ public final class V2CtxRcaMain {
   private static Phase2Diagnostics.RcaReport analyze(
       Path immutableDirectory, byte[] targetTransactionId, int firstChunk, int lastChunk)
       throws IOException {
+    return analyze(immutableDirectory, targetTransactionId, firstChunk, lastChunk, false);
+  }
+
+  private static Phase2Diagnostics.RcaReport analyzeConway(
+      Path immutableDirectory, byte[] targetTransactionId, int firstChunk, int lastChunk)
+      throws IOException {
+    return analyze(immutableDirectory, targetTransactionId, firstChunk, lastChunk, true);
+  }
+
+  private static Phase2Diagnostics.RcaReport analyze(
+      Path immutableDirectory,
+      byte[] targetTransactionId,
+      int firstChunk,
+      int lastChunk,
+      boolean conwayTargetOnly)
+      throws IOException {
     String network = System.getProperty("cardano.bean.rca.network");
     String override = System.getProperty("cardano.bean.rca.pvOverride");
     OptionalInt protocolMajor =
@@ -336,7 +352,9 @@ public final class V2CtxRcaMain {
             MAX_TRANSACTIONS,
             network,
             protocolMajor);
-    return Phase2Diagnostics.analyzeImmutable(request, QUIET);
+    return conwayTargetOnly
+        ? Phase2Diagnostics.analyzeImmutableConway(request, QUIET)
+        : Phase2Diagnostics.analyzeImmutable(request, QUIET);
   }
 
   private static int scanLast(Path immutableDirectory, int firstChunk, int requestedStop)

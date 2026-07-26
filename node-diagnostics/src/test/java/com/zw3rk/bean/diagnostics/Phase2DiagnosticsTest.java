@@ -254,6 +254,20 @@ final class Phase2DiagnosticsTest {
 
     assertTrue(allEra.found());
     assertFalse(conwayOnly.found());
+
+    Path mixedEras = Files.createDirectory(dir.resolve("mixed-eras"));
+    Files.write(mixedEras.resolve("00000.chunk"), shelleyFamilyBlock(6, producerBody));
+    Files.write(mixedEras.resolve("00001.chunk"), shelleyFamilyBlock(7, targetBody));
+    var mixedRequest =
+        new Phase2Diagnostics.RcaRequest(
+            mixedEras, targetId, 0, 1, 1024 * 1024, 10, "preview", OptionalInt.of(42));
+
+    var conwayTargetWithEarlierProducer =
+        Phase2Diagnostics.analyzeImmutableConway(
+            mixedRequest, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+
+    assertTrue(conwayTargetWithEarlierProducer.complete());
+    assertEquals(1, conwayTargetWithEarlierProducer.producerTransactionsFound());
   }
 
   @Test
