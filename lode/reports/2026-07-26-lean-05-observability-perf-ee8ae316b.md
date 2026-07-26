@@ -22,10 +22,15 @@ mutate a live system. Before integration it must be rebased onto the accepted in
 
 ## Exact source boundary
 
-zw3rk retains the new pure-JDK `node-observability-api` project. Its production surface is exactly:
+zw3rk retains the new pure-JDK `node-observability-api` project. After the bounded forge/PoolTool
+continuation, its production surface is exactly:
 
 - `com.zw3rk.bean.observability.Cdf`; and
-- `com.zw3rk.bean.observability.jfr.BeanEventNames`.
+- `com.zw3rk.bean.observability.jfr.BeanEventNames`;
+- `com.zw3rk.bean.observability.tip.TipEventV1`;
+- `com.zw3rk.bean.observability.tip.TipEventSinkV1`;
+- `com.zw3rk.bean.observability.tip.TipEventSinkContextV1`; and
+- `com.zw3rk.bean.observability.tip.TipEventSinkProviderV1`.
 
 The project has no project or external production dependency. `node-app` depends on it and all
 node-side metrics and JFR event users import the neutral packages. The old `node-app` copies and old
@@ -54,20 +59,20 @@ entrypoints and `scripts/perf-diff-devnet.sh` target the new project.
 
 ## Graph and inventory
 
-On this parallel package the generated graph contains:
+After the forge/PoolTool continuation, the generated graph contains:
 
-- 33 projects;
-- 90 direct production edges;
+- 34 projects;
+- 93 direct production edges;
 - 17 direct test/integration edges;
 - two live temporary exceptions;
-- 11 application distributions;
+- 12 application distributions;
 - 22 unconditional libraries; and
 - one conditional tool project.
 
-The two new production edges are `node-app -> node-observability-api` and
-`node-ops-perf -> node-observability-api`. The dependency-direction checker additionally pins the
-observability project's pure-JDK surface, rejects any observability project edge, and rejects any
-scope of `node-ops-perf -> node-app`.
+The continuation adds `node-ops-forge -> node-observability-api`,
+`node-ops-forge -> node-diffusion`, and `node-ops-forge -> network-protocols`. The
+dependency-direction checker pins the observability project's pure-JDK surface, rejects any
+observability project edge, and rejects a retained-node edge to either moved operations project.
 
 These counts are branch-local and provisional. They are not the integration chain's authoritative
 graph until the package is rebased and reconciled on the accepted integration tip.
@@ -99,4 +104,5 @@ evidence after this package and all prerequisite branches are present.
 ## Verification
 
 The exact structural, build, graph, inventory, manifest, lode, documentation, policy, shell, and
-changed-Java formatting commands and their results are recorded in the shared split handoff.
+changed-Java formatting commands and their results are recorded in the shared split handoff and
+the [forge/PoolTool continuation report](2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md).

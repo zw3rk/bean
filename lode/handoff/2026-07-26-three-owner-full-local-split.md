@@ -36,6 +36,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R5 supported zw3rk API census](../reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md)
 - [R5 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
+- [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -92,15 +93,21 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   test/integration edges, two exceptions, 11 applications, 22 unconditional libraries, and one
   conditional project. These are not integration-authoritative counts; the package must be rebased
   onto and reconciled with the accepted integration tip before merge.
-- On that provisional branch, the three-owner manifests classify 8,366 tracked paths:
-  5,436 zw3rk-retained, 2,194 Kalxas-moved, 478 Bitgongjakso-moved, 88 repository-global
-  replacements, 85 generated/shared contracts, 49 exclusions, and 36 remaining conditionals. The
+- The bounded forge/PoolTool continuation starts from accepted checkpoint `e5ad10f9b`. Red-first
+  `7ef51a451`, implementation `ec4731b07`, and manifest/graph `4afe8dd98` add the
+  Bitgongjakso `node-ops-forge` distribution and the versioned zw3rk `TipEventV1` service seam.
+  The branch-local graph is now 34 projects, 93 production edges, 17 test/integration edges, two
+  exceptions, 12 applications, 22 unconditional libraries, and one conditional project.
+  `node-app` has no declared edge to the moved application.
+- On that provisional branch, the three-owner manifests classify 8,384 tracked paths:
+  5,436 zw3rk-retained, 2,194 Kalxas-moved, 498 Bitgongjakso-moved, 88 repository-global
+  replacements, 86 generated/shared contracts, 49 exclusions, and 33 remaining conditionals. The
   resolved row-set SHA-256 is
-  `8006c900080cb295ef1393dce8d4d68b88d9d9bbcd918549767380fec9f39801`; the universal,
+  `e0f82de8222abb0b6992527992866799d10c7fed86c753858b25d20aea320f0c`; the universal,
   Bitgongjakso, and zw3rk manifest SHA-256 values are respectively
-  `ad55aa69ba1f9c5600acc2fbb344fd7667a9e2b9e7edf0d9c603623ae965b72a`,
-  `c06759017be2ef65c81534df3a5d18b7f9da44003dffcb235547ae775f2b469b`, and
-  `e9b4d8697b8835055be4e1dc47c5d25d8f078080bca243cbf1a1baebce5308bc`.
+  `e04d995a4debd121684fad385b094d80e5f9dbcff8db4e6cb0a268607a96a141`,
+  `30442d2cd21e520d28af445bd0d76a490043cf74ba0b70adb48b2f7e3bd17fdf`, and
+  `5448a6f5b570afabf5367d2a88f8a27bb0db95e3ce2a62d9d52f39be8e7e3de0`.
 - The provisional lode catalog resolves 1,835 exact paths with zero lode conditionals: 1,029
   Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk-retained paths, 71 repository-local replacements,
   and 21 shared contracts. Its canonical row-set SHA-256 is
@@ -179,6 +186,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 32-project/11-distribution truth including CUT-04's platform; stale/retired inventory negatives green |
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
 | LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | PROVISIONAL | `453fc40ca` red-first; `cc42599eb` implementation; rebase/reverify on accepted integration tip before merge |
+| LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | PROVISIONAL | `7ef51a451` red-first; `ec4731b07` implementation; `4afe8dd98` manifests/graph; pinned artifact-family follow-up required after rebase |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
@@ -196,6 +204,11 @@ The three-owner checker reports 29 conditional manifest rows expanding to 38 non
 remaining cross-owner source/API graph. CUT-03K and CUT-03B must convert that frontier into testable
 explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root
 templates before a live CUT-06 materialization can begin.
+
+The current CUT-04 artifact family predates `node-observability-api`. After this package is rebased,
+that zw3rk seam must be added to the pinned family and consumed by a clean Bitgongjakso build. The
+optional PoolTool provider must likewise have an explicit provider-JAR/runtime-classpath assembly
+test. Until those gates pass, no destination-independence or deploy claim is accepted.
 
 If work pauses, resume from the first non-complete package above. Reproduce `git status`,
 `git worktree list`, the three-owner checker, supported-API checker, and dependency graph before
@@ -244,11 +257,15 @@ accepting any returned branch.
 | 2026-07-26 | license, trailer, native-access, Helidon, relay-proxy, NUL, and repository-wide ShellCheck policy gates | PASS; offline JFR analyzers need and receive no native-access grant |
 | 2026-07-26 | changed-Java `google-java-format --dry-run --set-exit-if-changed`; `git diff --check` | PASS after formatting only the three reported changed files; no repository-wide format |
 | 2026-07-26 | supported-API path diff against `ee8ae316b`; `make tech-debt-check` | API table/checker/refresh/tests/reports unchanged by scope; EXPECTED MAINTENANCE RED remains: 67 commits since the last sweep versus threshold 50, with no baseline advanced |
+| 2026-07-26 | red `:node-observability-api:test`; red `scripts/test/lean05-forge-pooltool-split-test.sh` | EXPECTED RED: versioned tip API absent; node-app still owned forge-adoption tasks and PoolTool implementation |
+| 2026-07-26 | `nix develop -c gradle :node-observability-api:test :node-ops-forge:test :node-app:test --max-workers=1 --console=plain` | PASS: 51 tasks; neutral seam, 20-source/16-test moved closure, retained node behavior, bounded Sentry consumer, and PoolTool provider discovery |
+| 2026-07-26 | LEAN-05 forge/PoolTool and observability/performance structural contracts; dependency fixtures | PASS: task/script aliases preserved; moved roots absent from node-app; retained active forge roots present; no reverse node-app edge/import |
+| 2026-07-26 | project inventory and provisional manifest checks at `4afe8dd98` | PASS: 34 projects, 93 production edges, 17 test edges, 12 applications; 8,384 tracked paths and 33 conditionals |
 
 ## Next safe move
 
-Rerun both CUT-04 owner consumers and the producer/publication gates at the clean documentation tip,
-then integrate CUT-04 by verified fast-forward. Execute CUT-03K and CUT-03B boundary closure, then
-complete CUT-05's final manifest and root templates. Do not create either final repository until
-CUT-05 passes in final mode at one committed SHA; rerun both CUT-06 map checks and disposable
-materializations from that exact SHA.
+Complete the `node-observability-api` CUT-04 artifact-family and clean-consumer integration, prove
+the optional provider-JAR runtime-classpath assembly, and rerun both owner consumers plus
+producer/publication gates at one committed tip. Then continue CUT-03K/CUT-03B closure and CUT-05's
+final manifests/root templates. Do not create either final repository until CUT-05 passes in final
+mode at one committed SHA.

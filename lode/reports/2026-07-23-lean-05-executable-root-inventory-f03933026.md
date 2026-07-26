@@ -255,42 +255,43 @@ node-app/src/main/java/com/zw3rk/bean/node/forge/PoolKeys.java
 node-app/src/main/java/com/zw3rk/bean/node/forge/ProducerService.java
 ```
 
-The external classification, HTTP oracle, CSV/reporting, and command closure moves to
-Bitgongjakso:
+The external classification, HTTP oracle, CSV/reporting, command, and PoolTool closure moved to
+the Bitgongjakso `node-ops-forge` application in the 2026-07-26 re-audit:
 
 ```text
-node-app/src/main/java/com/zw3rk/bean/node/forge/AdoptionStatus.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/AuthoritativeVerdictCsv.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionAuthoritative.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionAuthoritativeMain.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeMetricsCsv.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeOutcomesCsv.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeWinRateSummary.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/HttpAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/JsonLite.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/KleioScanAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/KoiosAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/N2NAdoptionMain.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/N2NAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionMain.java
-node-app/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionOracle.java
-node-app/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolReporter.java
-node-app/src/main/java/com/zw3rk/bean/node/PoolToolWiring.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/AdoptionStatus.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/AuthoritativeVerdictCsv.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionAuthoritative.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionAuthoritativeMain.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeMetricsCsv.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeOpsMain.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeOutcomesCsv.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/ForgeWinRateSummary.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/HttpAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/JsonLite.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/KleioScanAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/KoiosAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/N2NAdoptionMain.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/N2NAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionMain.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryAdoptionOracle.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/forge/SentryChainWindowClient.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolReporter.java
+node-ops-forge/src/main/java/com/zw3rk/bean/node/pooltool/PoolToolTipEventSinkProvider.java
 ```
 
-The relevant literal tests are
-`ForgeAdoptionAuthoritativeTest.java`, `ForgeAdoptionOracleTest.java`,
-`N2NAdoptionMainTest.java`, `N2NAdoptionOracleTest.java`,
-`SentryAdoptionContractTest.java`, and `SentryAdoptionOracleTest.java` under
-`node-app/src/test/java/com/zw3rk/bean/node/forge/`, plus
-`node-app/src/test/java/com/zw3rk/bean/node/pooltool/PoolToolReporterTest.java`.
+The exact moved test closure is all 16 Java tests under `node-ops-forge/src/test/java`: the six CSV
+and authoritative behavior tests, the two N2N tests, the two Sentry tests, three forge-adoption
+regressions, `PoolToolReporterTest`, `PoolToolTipEventSinkProviderTest`, and `ForgeOpsMainTest`.
+The four deterministic Kalxas chain contract resources moved with their Sentry consumer.
 
-This split exposes one real current coupling: `FullNodeMain` constructs `PoolToolReporter`, and
-`PoolToolReporter` imports `ForgeAdoptionOracle`. LEAN-05 must replace that with a neutral,
-versioned zw3rk event/sink contract before moving the reporter. Until then those rows are
-`MOVE_AFTER_ZW3RK_SEAM`, not a permissible zw3rk-to-Bitgong runtime edge. The post-split negative check
-is:
+The coupling is now discharged through the pure-JDK, versioned zw3rk
+`node-observability-api/.../tip/` seam. `FullNodeMain` loads
+`TipEventSinkProviderV1` with `ServiceLoader`; retained `TipEventSinkWiring` fans the existing
+package-private `TipEvents` bus into neutral `TipEventV1` values. `node-app` has no compile or
+runtime project edge to `node-ops-forge`. The Bitgong distribution owns the service descriptor and
+PoolTool provider. The post-split negative check is:
 
 ```sh
 rg -n 'bean\\.node\\.(relay|forkoracle|pooltool)|bean\\.node\\.forge\\.(ForgeAdoption|N2NAdoption|SentryAdoption|.*Csv|.*Summary|.*Oracle)' \
@@ -298,8 +299,11 @@ rg -n 'bean\\.node\\.(relay|forkoracle|pooltool)|bean\\.node\\.forge\\.(ForgeAdo
   node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java
 ```
 
-It must return no destination-application import. Retained `ForgeAdoptionLedger` and
-`ForgeAdoptionTracker` are explicitly allowed active-node state, not external-oracle code.
+It returns no destination-application import. Retained `ForgeAdoptionLedger` and
+`ForgeAdoptionTracker` remain explicitly allowed active-node state, not external-oracle code.
+Passive `forkoracle` and `bean-commons` were not widened into this package: the moved Sentry
+consumer instead has a narrow, bounded pure-JDK window client for its exact external-response
+fields.
 
 ### 5.3 Obsolete-root proof
 
@@ -575,10 +579,9 @@ bash scripts/lode-check.sh
 git diff --check
 ```
 
-The forbidden-edge command is expected to expose the current `PoolToolReporter` coupling before
-LEAN-05 implementation. Its acceptance result after extraction is empty, apart from explicitly
-reviewed retained active-state names. Characterization records the blocker; it does not disguise it
-as an already-clean edge.
+The forbidden-edge command exposed the `PoolToolReporter` coupling at the inventory base. Its
+2026-07-26 acceptance result after extraction is empty. The implementation and verification record
+is [the LEAN-05 forge/PoolTool report](2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md).
 
 `scripts/lode-index.sh --check` is intentionally not an allowlisted acceptance check for this isolated
 report lease: adding a report makes the generated report index stale, while the lease explicitly
