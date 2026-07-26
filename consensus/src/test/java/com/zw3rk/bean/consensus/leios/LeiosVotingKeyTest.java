@@ -17,19 +17,29 @@
 package com.zw3rk.bean.consensus.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import java.io.IOException;
 import java.math.BigInteger;
+import java.net.URI;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileStore;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -40,6 +50,37 @@ import org.junit.jupiter.api.io.TempDir;
  * round-trips through TextEnvelope files <b>without ever clobbering existing keys</b>.
  */
 final class LeiosVotingKeyTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final byte[] IETF_IKM =
+      HEX.parseHex("76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7");
+  private static final BigInteger IETF_SECRET =
+      new BigInteger("408157791befddd702672dcfcfc99da3512f9c0ea818890fcb6ab749580ef2cf", 16);
+
+  @Test
+  void fromSeedAndPublicConstructorUsePinnedIetfKeygen() {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(IETF_IKM);
+
+    assertEquals(IETF_SECRET, key.secretKey(), "must match the mithril-stm blst KeyGen golden");
+    assertNotEquals(
+        BlsVote.secretKeyFromSeed(IETF_IKM),
+        key.secretKey(),
+        "the legacy Blake2b-reduce devnet helper is not production BLS KeyGen");
+
+    byte[] ietfPublic = BlsVote.publicKey(IETF_SECRET);
+    byte[] ietfPop = BlsVote.makeLeiosPop(IETF_SECRET, ietfPublic);
+    assertDoesNotThrow(
+        () -> new LeiosVotingKey(IETF_IKM, IETF_SECRET, ietfPublic, ietfPop),
+        "the public constructor must validate against IETF KeyGen");
+
+    BigInteger legacySecret = BlsVote.secretKeyFromSeed(IETF_IKM);
+    byte[] legacyPublic = BlsVote.publicKey(legacySecret);
+    byte[] legacyPop = BlsVote.makeLeiosPop(legacySecret, legacyPublic);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LeiosVotingKey(IETF_IKM, legacySecret, legacyPublic, legacyPop),
+        "an ambiguous legacy devnet derivation must not enter the production key DTO");
+  }
 
   @Test
   void fromSeedIsDeterministic() {
@@ -107,6 +148,9 @@ final class LeiosVotingKeyTest {
         Files.readString(dir.resolve("leios-vote.skey"))
             .contains("\"cborHex\": \"5820" + "13".repeat(32) + "\""));
     assertTrue(
+        Files.readString(dir.resolve("leios-vote.skey"))
+            .contains("\"type\": \"LeiosVoteSigningKey_bls12381_ietf_v1\""));
+    assertTrue(
         Files.readString(dir.resolve("leios-vote.vkey"))
             .contains("\"type\": \"LeiosVoteVerificationKey_bls12381\""));
     assertTrue(
@@ -123,6 +167,64 @@ final class LeiosVotingKeyTest {
       assertEquals(
           EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
           Files.getPosixFilePermissions(secret));
+    }
+  }
+
+  @Test
+  void secretEnvelopeFailsClosedWhenAtomicOwnerOnlyCreationIsUnsupported(@TempDir Path dir)
+      throws Exception {
+    URI zipUri = URI.create("jar:" + dir.resolve("keys.zip").toUri());
+    try (FileSystem zip = FileSystems.newFileSystem(zipUri, Map.of("create", "true"))) {
+      Path keyDir = zip.getPath("/leios-keys");
+
+      assertThrows(IOException.class, () -> LeiosVotingKey.fromSeed(seed(3)).writeTo(keyDir));
+      assertFalse(
+          Files.exists(keyDir.resolve("leios-vote.skey")),
+          "an unsupported filesystem must not receive a best-effort secret");
+    }
+  }
+
+  @Test
+  void loadRejectsWrongEnvelopeTypes(@TempDir Path dir) throws Exception {
+    Path wrongSecret = writeKey(dir.resolve("wrong-secret"), 21);
+    replaceRequired(
+        wrongSecret.resolve("leios-vote.skey"),
+        "LeiosVoteSigningKey_bls12381_ietf_v1",
+        "LeiosVoteSigningKey_bls12381");
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(wrongSecret));
+
+    Path wrongPublic = writeKey(dir.resolve("wrong-public"), 22);
+    replaceRequired(
+        wrongPublic.resolve("leios-vote.vkey"),
+        "LeiosVoteVerificationKey_bls12381",
+        "WrongVerificationKey");
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(wrongPublic));
+
+    Path wrongPop = writeKey(dir.resolve("wrong-pop"), 23);
+    replaceRequired(
+        wrongPop.resolve("leios-vote.pop"),
+        "LeiosVoteKeyProofOfPossession_bls12381",
+        "WrongProofOfPossession");
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(wrongPop));
+  }
+
+  @Test
+  void loadRejectsTamperedPublicKeyAndProofOfPossession(@TempDir Path dir) throws Exception {
+    Path wrongPublic = writeKey(dir.resolve("wrong-public"), 24);
+    flipFirstPayloadNibble(wrongPublic.resolve("leios-vote.vkey"));
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(wrongPublic));
+
+    Path wrongPop = writeKey(dir.resolve("wrong-pop"), 25);
+    flipFirstPayloadNibble(wrongPop.resolve("leios-vote.pop"));
+    assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(wrongPop));
+  }
+
+  @Test
+  void loadRejectsTrailingCborInsideEveryEnvelope(@TempDir Path dir) throws Exception {
+    for (String file : List.of("leios-vote.skey", "leios-vote.vkey", "leios-vote.pop")) {
+      Path keyDir = writeKey(dir.resolve(file), 26);
+      appendTrailingCbor(keyDir.resolve(file));
+      assertThrows(IOException.class, () -> LeiosVotingKey.loadFrom(keyDir), file);
     }
   }
 
@@ -229,5 +331,37 @@ final class LeiosVotingKeyTest {
     byte[] s = new byte[32];
     java.util.Arrays.fill(s, (byte) n);
     return s;
+  }
+
+  private static Path writeKey(Path dir, int seedByte) throws Exception {
+    LeiosVotingKey.fromSeed(seed(seedByte)).writeTo(dir);
+    return dir;
+  }
+
+  private static void replaceRequired(Path file, String expected, String replacement)
+      throws IOException {
+    String text = Files.readString(file);
+    assertTrue(text.contains(expected), "test fixture must contain " + expected);
+    Files.writeString(file, text.replace(expected, replacement));
+  }
+
+  private static void flipFirstPayloadNibble(Path file) throws IOException {
+    String text = Files.readString(file);
+    String marker = "\"cborHex\": \"";
+    int markerStart = text.indexOf(marker);
+    assertTrue(markerStart >= 0, "test fixture must contain cborHex");
+    int payload = markerStart + marker.length() + 4;
+    char original = text.charAt(payload);
+    char replacement = original == '0' ? '1' : '0';
+    Files.writeString(file, text.substring(0, payload) + replacement + text.substring(payload + 1));
+  }
+
+  private static void appendTrailingCbor(Path file) throws IOException {
+    String text = Files.readString(file);
+    String marker = "\"cborHex\": \"";
+    int valueStart = text.indexOf(marker) + marker.length();
+    int valueEnd = text.indexOf('"', valueStart);
+    assertTrue(valueStart >= marker.length() && valueEnd > valueStart, "invalid cborHex fixture");
+    Files.writeString(file, text.substring(0, valueEnd) + "00" + text.substring(valueEnd));
   }
 }
