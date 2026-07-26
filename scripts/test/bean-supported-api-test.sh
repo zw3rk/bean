@@ -967,13 +967,11 @@ R10_REFRESH="$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/EtaDiagnostics.java\tfixture-approved-node-diagnostics-facade\n'
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/SnapshotBundleLoader.java\tfixture-unapproved-node-diagnostics-internal\n'
 } >"$TMP/refresh-observations.tsv"
-BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$R10_REFRESH" --base "$R10_BASE" \
+"$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
-  "$R10_REFRESH" --base "$R10_BASE" \
+"$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
@@ -1413,6 +1411,33 @@ fi
   || fail "R12 parent substitution left a partial artifact"
 [[ "$(cat "$TMP/r12-parent-original/attacker-marker")" == attacker ]] \
   || fail "R12 parent substitution cleanup deleted attacker content"
+
+mkdir "$TMP/r12-temp-parent" "$TMP/r12-temp-publish"
+TMPDIR="$TMP/r12-temp-parent" \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --fixture-observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-temp-publish/observations.tsv" \
+  --output "$TMP/r12-temp-publish/table.tsv" \
+  --fixture-publication-barrier "$TMP/r12-temp-ready" "$TMP/r12-temp-continue" \
+  >"$TMP/r12-temp-substitution.log" 2>&1 &
+temp_pid=$!
+wait_for_file "$TMP/r12-temp-ready" "$temp_pid" "R12 temp substitution"
+internal_temp=$(find "$TMP/r12-temp-parent" -mindepth 1 -maxdepth 1 \
+  -type d -name 'bean-supported-api-r12.*' -print -quit)
+[[ -n "$internal_temp" ]] || fail "R12 temp substitution found no private temp"
+mv "$internal_temp" "$internal_temp.displaced"
+mkdir "$internal_temp"
+printf 'attacker temp\n' >"$internal_temp/attacker-marker"
+touch "$TMP/r12-temp-continue"
+if wait "$temp_pid"; then
+  fail "R12 refresh accepted private temp substitution"
+fi
+[[ "$(cat "$internal_temp/attacker-marker")" == "attacker temp" ]] \
+  || fail "R12 private-temp cleanup deleted attacker content"
+[[ ! -e "$TMP/r12-temp-publish/table.tsv" \
+    && ! -e "$TMP/r12-temp-publish/observations.tsv" ]] \
+  || fail "R12 private temp substitution left a partial publication"
 
 mkdir "$TMP/r12-pair-parent"
 pair_output="$TMP/r12-pair-parent/table.tsv"
