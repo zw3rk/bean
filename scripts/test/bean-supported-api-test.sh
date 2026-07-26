@@ -1400,6 +1400,149 @@ if rg -q 'PKG-07C2' "$TMP/r12-table.tsv"; then
   fail "R12 refresh retained the retired PKG-07C2 label"
 fi
 
+# A table is published after the structural commit it records, so the next refresh has to reconcile
+# against a prior-table base that differs from its current HEAD. Exercise that lifecycle through the
+# production path while copying the already-verified caller bytecode into each private clone. The
+# caller's configured origin is deliberately unusable: every required object must come from the
+# explicitly trusted local caller repository.
+(cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --no-build-cache \
+  --rerun-tasks --max-workers=1 :node-diagnostics:classes) \
+  >"$TMP/r12-committed-base-classes.log"
+git clone -q --no-hardlinks \
+  "$R12_PRODUCTION_REPOSITORY" "$TMP/r12-committed-repository"
+cp "$TMP/r12-table.tsv" \
+  "$TMP/r12-committed-repository/config/architecture/bean-supported-api.tsv"
+git -C "$TMP/r12-committed-repository" add \
+  config/architecture/bean-supported-api.tsv
+git -C "$TMP/r12-committed-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: commit R12 evidence after its structural base'
+r12_committed_base=$(git -C "$TMP/r12-committed-repository" rev-parse HEAD)
+git -C "$TMP/r12-committed-repository" remote set-url origin \
+  https://network-access.invalid/cardano-bean.git
+mkdir "$TMP/r12-copy-build-bin"
+# shellcheck disable=SC2016
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf 'for source_build in "${BEAN_TEST_COPY_BUILD_FROM:?}"/*/build; do\n'
+  printf '  project=$(basename "$(dirname "$source_build")")\n'
+  printf '  mkdir -p "$project"\n'
+  printf '  cp -R "$source_build" "$project/"\n'
+  printf 'done\n'
+} >"$TMP/r12-copy-build-bin/gradle"
+chmod +x "$TMP/r12-copy-build-bin/gradle"
+if ! PATH="$TMP/r12-copy-build-bin:$PATH" \
+    BEAN_TEST_COPY_BUILD_FROM="$R12_PRODUCTION_REPOSITORY" \
+    GIT_TERMINAL_PROMPT=0 \
+    "$TMP/r12-committed-repository/scripts/refresh-bean-supported-api.sh" \
+    --epoch R12 --base "$r12_committed_base" \
+    --observations "$TMP/r12-committed-base-observations.tsv" \
+    --output "$TMP/r12-committed-base-table.tsv" \
+    >"$TMP/r12-committed-base-refresh.log" 2>&1; then
+  sed -n '1,240p' "$TMP/r12-committed-base-refresh.log" >&2
+  fail "R12 refresh could not reconcile a committed table with its recorded base"
+fi
+committed_refresh_meta_base=$(awk -F '\t' '$2 == "meta" { print $3 }' \
+  "$TMP/r12-committed-base-table.tsv")
+[[ "$committed_refresh_meta_base" == "$r12_committed_base" ]] \
+  || fail "R12 committed-table refresh did not advance its exact base"
+git init -q "$TMP/r12-missing-recorded-base-repository"
+git -C "$TMP/r12-missing-recorded-base-repository" \
+  -c protocol.file.allow=always fetch -q --depth=1 --no-tags \
+  "file://$TMP/r12-committed-repository" "$r12_committed_base"
+git -C "$TMP/r12-missing-recorded-base-repository" \
+  update-ref refs/fixture/base FETCH_HEAD
+git -C "$TMP/r12-missing-recorded-base-repository" \
+  -c protocol.file.allow=always fetch -q --depth=1 --no-tags \
+  "file://$TMP/r12-committed-repository" "$R10_BASE"
+git -C "$TMP/r12-missing-recorded-base-repository" \
+  update-ref refs/fixture/r10 FETCH_HEAD
+git -C "$TMP/r12-missing-recorded-base-repository" \
+  checkout -q --detach refs/fixture/base
+git -C "$TMP/r12-missing-recorded-base-repository" remote add origin \
+  https://network-access.invalid/cardano-bean.git
+if output=$(PATH="$TMP/r12-copy-build-bin:$PATH" \
+  BEAN_TEST_COPY_BUILD_FROM="$R12_PRODUCTION_REPOSITORY" \
+  GIT_TERMINAL_PROMPT=0 \
+  "$TMP/r12-missing-recorded-base-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_committed_base" \
+  --observations "$TMP/r12-missing-recorded-base-observations.tsv" \
+  --output "$TMP/r12-missing-recorded-base-table.tsv" 2>&1); then
+  fail "R12 refresh fetched a missing recorded table base from an untrusted remote"
+fi
+assert_contains "R12 trusted recorded-table base" "$output" \
+  "recorded previous-table base is not a commit in the trusted caller repository"
+[[ ! -e "$TMP/r12-missing-recorded-base-observations.tsv" \
+    && ! -e "$TMP/r12-missing-recorded-base-table.tsv" ]] \
+  || fail "R12 missing recorded-table base left a partial pair"
+
+git clone -q --no-hardlinks \
+  "$TMP/r12-committed-repository" "$TMP/r12-mixed-recorded-base-repository"
+awk -F '\t' -v OFS='\t' -v other="$R10_BASE" '
+  NR > 1 && !changed++ { $3 = other }
+  { print }
+' "$TMP/r12-mixed-recorded-base-repository/config/architecture/bean-supported-api.tsv" \
+  >"$TMP/r12-mixed-recorded-base.tsv"
+mv "$TMP/r12-mixed-recorded-base.tsv" \
+  "$TMP/r12-mixed-recorded-base-repository/config/architecture/bean-supported-api.tsv"
+git -C "$TMP/r12-mixed-recorded-base-repository" add \
+  config/architecture/bean-supported-api.tsv
+git -C "$TMP/r12-mixed-recorded-base-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: poison one recorded table base'
+r12_mixed_recorded_base=$(
+  git -C "$TMP/r12-mixed-recorded-base-repository" rev-parse HEAD
+)
+if output=$(PATH="$TMP/r12-copy-build-bin:$PATH" \
+  BEAN_TEST_COPY_BUILD_FROM="$R12_PRODUCTION_REPOSITORY" \
+  "$TMP/r12-mixed-recorded-base-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_mixed_recorded_base" \
+  --observations "$TMP/r12-mixed-recorded-base-observations.tsv" \
+  --output "$TMP/r12-mixed-recorded-base-table.tsv" 2>&1); then
+  fail "R12 refresh accepted mixed recorded table bases"
+fi
+assert_contains "R12 one recorded-table base" "$output" \
+  "committed previous table has mixed base SHAs"
+
+git clone -q --no-hardlinks \
+  "$TMP/r12-committed-repository" "$TMP/r12-side-recorded-base-repository"
+r12_side_tree=$(
+  git -C "$TMP/r12-side-recorded-base-repository" rev-parse 'HEAD^{tree}'
+)
+r12_side_base=$(
+  git -C "$TMP/r12-side-recorded-base-repository" \
+    -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+    commit-tree "$r12_side_tree" -m 'test: unrelated recorded base'
+)
+git -C "$TMP/r12-side-recorded-base-repository" \
+  update-ref refs/fixture/unrelated "$r12_side_base"
+awk -F '\t' -v OFS='\t' -v base="$r12_side_base" '
+  NR > 1 { $3 = base }
+  { print }
+' "$TMP/r12-side-recorded-base-repository/config/architecture/bean-supported-api.tsv" \
+  >"$TMP/r12-side-recorded-base.tsv"
+mv "$TMP/r12-side-recorded-base.tsv" \
+  "$TMP/r12-side-recorded-base-repository/config/architecture/bean-supported-api.tsv"
+git -C "$TMP/r12-side-recorded-base-repository" add \
+  config/architecture/bean-supported-api.tsv
+git -C "$TMP/r12-side-recorded-base-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: point table at unrelated commit'
+r12_side_recorded_head=$(
+  git -C "$TMP/r12-side-recorded-base-repository" rev-parse HEAD
+)
+if output=$(PATH="$TMP/r12-copy-build-bin:$PATH" \
+  BEAN_TEST_COPY_BUILD_FROM="$R12_PRODUCTION_REPOSITORY" \
+  "$TMP/r12-side-recorded-base-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_side_recorded_head" \
+  --observations "$TMP/r12-side-recorded-base-observations.tsv" \
+  --output "$TMP/r12-side-recorded-base-table.tsv" 2>&1); then
+  fail "R12 refresh accepted an unrelated recorded table base"
+fi
+assert_contains "R12 recorded-table ancestry" "$output" \
+  "recorded previous-table base is not an ancestor of the refresh base"
+
 r12_generated_manifest="$TMP/r12-generated-manifest.paths"
 {
   git -C "$R12_PRODUCTION_REPOSITORY" show \
