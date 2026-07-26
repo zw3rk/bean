@@ -15,7 +15,7 @@ dependencies {
 
 application {
     mainClass.set("com.zw3rk.bean.node.tools.NodeOpsToolsMain")
-    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs = listOf("-Xmx2g", "--enable-native-access=ALL-UNNAMED")
 }
 
 // Preserve the historical Gradle entrypoints while the installed dispatcher provides one

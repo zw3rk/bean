@@ -83,7 +83,7 @@ opening Ledger DB` → `Opened lgr db` and then follows). Note the exact snapsho
 #   --creds K:<hex28>,S:<hex28>          (K: key-hash, S: script-hash; bare hex = key-hash)
 # pool ids for the pool-filtered queries default to the first 8 GetStakePools reports.
 
-nix develop -c gradle --no-daemon :node-app:captureStakingQueries \
+nix develop -c gradle --no-daemon :node-ops-tools:captureStakingQueries \
   -PcaptureArgs="--socket /tmp/oracle.socket --out /tmp/staking-goldens --magic 2 --era 6 \
                  --creds K:<hex28>,..."
 ```

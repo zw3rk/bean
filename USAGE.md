@@ -288,6 +288,20 @@ settled blocks → `ADOPTED`, a bogus hash → provisional orphan, against the I
 `N2NAdoptionOracle.classify` + `resolvePeers` are unit-tested (`N2NAdoptionOracleTest` 15,
 `N2NAdoptionMainTest` 3), no network I/O.
 
+## Standalone node operator tools
+
+The Bitgongjakso-owned operator utilities are available through the `node-ops-tools` Gradle aliases
+and the installed `node-ops-tools <command> [args]` dispatcher. Build the standalone distribution
+with `nix develop -c gradle :node-ops-tools:installDist`; run its generated launcher with `--help` to
+list the available commands.
+
+An installed launcher resolves every relative input or output path from the caller working directory.
+Run it from the intended data directory or pass absolute paths. The preserved Gradle aliases keep
+their historical task behavior; aliases with
+`workingDir = rootProject.projectDir` continue to resolve relative paths from the repository root.
+The installed launcher also retains the operator tools' 2 GiB maximum heap and native-access JVM
+settings.
+
 ## N2C staking-query byte-exact cross-check (#98 / I6)
 
 Prove bean's nine N2C LocalStateQuery staking encoders are byte-identical to a stock cardano-node.
@@ -303,7 +317,7 @@ nix develop -c gradle --no-daemon :node-app:integrationTest \
 # Capture goldens from a node socket (a stock cardano-node oracle, OR a running bean):
 #   --socket <path>  --out <dir>  [--magic 2] [--era 6] [--creds K:hex,S:hex,…] [--pools hex,…] [--max-pools 8]
 # Pool ids default to the first --max-pools from GetStakePools; creds default to the empty set.
-nix develop -c gradle --no-daemon :node-app:captureStakingQueries \
+nix develop -c gradle --no-daemon :node-ops-tools:captureStakingQueries \
   -PcaptureArgs="--socket /tmp/oracle.socket --out /tmp/staking-goldens --magic 2 --creds K:<hex28>"
 # Output: getStakePools.cbor/.hex, getFilteredDelegationsAndRewardAccounts.*, getStakeDelegDeposits.*,
 #         getFilteredVoteDelegatees.*, getStakePoolParams.*, getPoolState.*, getStakeSnapshots.*,
@@ -571,8 +585,8 @@ voted (closure path + seats signed) or a classified miss
 
 ```sh
 # Print every NON-catch-up miss with its full RCA context + the headline metric.
-nix develop -c gradle :node-app:voteMisses                       # vote-ledger-leios.csv (repo root)
-nix develop -c gradle :node-app:voteMisses -Pcsv=path/to/vote-ledger-leios.csv
+nix develop -c gradle :node-ops-tools:voteMisses                 # vote-ledger-leios.csv (repo root)
+nix develop -c gradle :node-ops-tools:voteMisses -Pcsv=path/to/vote-ledger-leios.csv
 ```
 
 ### Run bean as the magic-164 node.socket (query utxo + submit) — from-genesis
