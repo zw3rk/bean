@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -304,11 +305,11 @@ public final class MultiPeerFollower {
         if (consumers != null) {
           consumers.register(peerId);
         }
-        com.zw3rk.bean.node.relay.LoggingChainReader served =
-            consumers != null
-                ? new com.zw3rk.bean.node.relay.LoggingChainReader(
-                    reader, peerId, diffusion, consumers)
-                : new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
+        ChainReader served =
+            new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
+        if (consumers != null) {
+          served = new ConsumerTrackingChainReader(served, peerId, consumers);
+        }
         com.zw3rk.bean.node.relay.N2nDuplex.start(
             mux,
             served,

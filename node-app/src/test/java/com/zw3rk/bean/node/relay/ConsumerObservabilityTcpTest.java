@@ -31,6 +31,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.ConsumerRegistry;
+import com.zw3rk.bean.node.ConsumerTrackingChainReader;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -47,10 +48,10 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * End-to-end consumer observability (#48): a peer connects to our {@link RelayServer} over real
  * loopback TCP, catches up to our tip and parks, then disconnects. The {@link ConsumerRegistry}
- * (driven via the per-connection {@link LoggingChainReader}) must show the consumer appear, record
- * its RequestNext cadence and blocks served, mark it parked-at-tip once caught up, then drop it on
- * disconnect — all keyed by the connection id, the only thing that distinguishes our tunnelled peers
- * (everything arrives as 127.0.0.1).
+ * (driven via the per-connection {@link ConsumerTrackingChainReader}) must show the consumer
+ * appear, record its RequestNext cadence and blocks served, mark it parked-at-tip once caught up,
+ * then drop it on disconnect — all keyed by the connection id, the only thing that distinguishes
+ * our tunnelled peers (everything arrives as 127.0.0.1).
  */
 final class ConsumerObservabilityTcpTest {
 
@@ -70,7 +71,8 @@ final class ConsumerObservabilityTcpTest {
     return Point.at(100L * i, hash(i));
   }
 
-  private static void awaitTrue(java.util.function.BooleanSupplier cond) throws InterruptedException {
+  private static void awaitTrue(java.util.function.BooleanSupplier cond)
+      throws InterruptedException {
     long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
     while (!cond.getAsBoolean() && System.nanoTime() < deadline) {
       Thread.sleep(20);
@@ -85,7 +87,8 @@ final class ConsumerObservabilityTcpTest {
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     for (int i = 0; i < n; i++) {
       byte[] prev = i == 0 ? new byte[0] : hash(i - 1);
-      chainDb.addBlock(new ChainDb.Block(i, 100L * i, hash(i), prev, header(i), new byte[] {(byte) i}));
+      chainDb.addBlock(
+          new ChainDb.Block(i, 100L * i, hash(i), prev, header(i), new byte[] {(byte) i}));
     }
 
     ConsumerRegistry registry = new ConsumerRegistry();
@@ -97,7 +100,9 @@ final class ConsumerObservabilityTcpTest {
             MAGIC,
             new ChainDbChainReader(chainDb),
             null,
-            (base, peer) -> new LoggingChainReader(base, peer, DiffusionObserver.NOOP, registry),
+            (base, peer) ->
+                new ConsumerTrackingChainReader(
+                    new LoggingChainReader(base, peer, DiffusionObserver.NOOP), peer, registry),
             registry::register,
             registry::unregister)) {
       relay.start();
@@ -121,7 +126,8 @@ final class ConsumerObservabilityTcpTest {
         for (int i = 0; i < n; i++) {
           assertInstanceOf(ChainSyncMessage.RollForward.class, chainSync.requestNext());
         }
-        // One more RequestNext: the peer is now caught up to our tip, so the server sends AwaitReply
+        // One more RequestNext: the peer is now caught up to our tip, so the server sends
+        // AwaitReply
         // and parks — the consumer should show parked-at-tip. Fire it without waiting (the final
         // Roll* would only follow once our chain grows); we just observe the registry flip parked.
         chainSync.sendRequestNext();

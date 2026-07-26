@@ -20,7 +20,6 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.util.List;
@@ -61,29 +60,17 @@ public final class LoggingChainReader implements ChainReader {
   private final Consumer<String> log;
   private final DiffusionObserver diffusion;
   private final DiffusionPath path;
-  // Consumer observability (#48): when present, the ChainReader hooks (fired by ChainSyncResponder)
-  // become per-consumer updates keyed by `peer` — the connection/session id, NOT the source IP
-  // (every reverse-SSH-tunnelled peer looks like 127.0.0.1). The connection lifecycle
-  // (register/unregister) is driven by the wiring root; this only reports activity. Empty ⇒ no
-  // registry wired (the sentry / pre-#48 callers), so the hooks are cheap no-ops.
-  private final Optional<ConsumerRegistry> consumers;
   private final AtomicLong served = new AtomicLong();
   private final AtomicLong lastLogMs = new AtomicLong();
 
   /** Log block-fetch activity by {@code peer} to stdout (no diffusion timing). */
   public LoggingChainReader(ChainReader delegate, String peer) {
-    this(
-        delegate,
-        peer,
-        System.out::println,
-        DiffusionObserver.NOOP,
-        Optional.empty(),
-        DEFAULT_PATH);
+    this(delegate, peer, System.out::println, DiffusionObserver.NOOP, DEFAULT_PATH);
   }
 
   /** As above, plus a {@link DiffusionObserver} fed forge-relative announce/pull timings. */
   public LoggingChainReader(ChainReader delegate, String peer, DiffusionObserver diffusion) {
-    this(delegate, peer, System.out::println, diffusion, Optional.empty(), DEFAULT_PATH);
+    this(delegate, peer, System.out::println, diffusion, DEFAULT_PATH);
   }
 
   /**
@@ -93,47 +80,17 @@ public final class LoggingChainReader implements ChainReader {
    */
   public LoggingChainReader(
       ChainReader delegate, String peer, DiffusionObserver diffusion, DiffusionPath path) {
-    this(delegate, peer, System.out::println, diffusion, Optional.empty(), path);
-  }
-
-  /**
-   * As above, plus a {@link ConsumerRegistry}: the per-connection reader drives the consumer's
-   * RequestNext cadence, park-at-tip and blocks-served into the registry (consumer observability,
-   * #48), in addition to the diffusion timing.
-   */
-  public LoggingChainReader(
-      ChainReader delegate, String peer, DiffusionObserver diffusion, ConsumerRegistry consumers) {
-    this(delegate, peer, System.out::println, diffusion, Optional.of(consumers), DEFAULT_PATH);
-  }
-
-  /** A1: registry-wired reader with an explicit serve {@link DiffusionPath}. */
-  public LoggingChainReader(
-      ChainReader delegate,
-      String peer,
-      DiffusionObserver diffusion,
-      ConsumerRegistry consumers,
-      DiffusionPath path) {
-    this(delegate, peer, System.out::println, diffusion, Optional.of(consumers), path);
+    this(delegate, peer, System.out::println, diffusion, path);
   }
 
   /** As above, with an injectable log sink (for tests). */
   LoggingChainReader(ChainReader delegate, String peer, Consumer<String> log) {
-    this(delegate, peer, log, DiffusionObserver.NOOP, Optional.empty(), DEFAULT_PATH);
+    this(delegate, peer, log, DiffusionObserver.NOOP, DEFAULT_PATH);
   }
 
   LoggingChainReader(
       ChainReader delegate, String peer, Consumer<String> log, DiffusionObserver diffusion) {
-    this(delegate, peer, log, diffusion, Optional.empty(), DEFAULT_PATH);
-  }
-
-  /** Test seam: injectable log sink, diffusion observer, and consumer registry. */
-  LoggingChainReader(
-      ChainReader delegate,
-      String peer,
-      Consumer<String> log,
-      DiffusionObserver diffusion,
-      ConsumerRegistry consumers) {
-    this(delegate, peer, log, diffusion, Optional.of(consumers), DEFAULT_PATH);
+    this(delegate, peer, log, diffusion, DEFAULT_PATH);
   }
 
   private LoggingChainReader(
@@ -141,13 +98,11 @@ public final class LoggingChainReader implements ChainReader {
       String peer,
       Consumer<String> log,
       DiffusionObserver diffusion,
-      Optional<ConsumerRegistry> consumers,
       DiffusionPath path) {
     this.delegate = delegate;
     this.peer = peer;
     this.log = log;
     this.diffusion = diffusion;
-    this.consumers = consumers;
     this.path = path;
   }
 
@@ -201,29 +156,6 @@ public final class LoggingChainReader implements ChainReader {
     // hook).
     diffusion.onAnnounce(
         point.hash(), point.slotNo(), peer, path); // A1: tagged with the serve path
-    // #48 step 5: also record the announce against this consumer so a later pull of the same slot
-    // yields a per-consumer announce→pull latency.
-    consumers.ifPresent(c -> c.markAnnounced(peer, point.slotNo()));
-  }
-
-  @Override
-  public void onRequestNext() {
-    // Consumer observability (#48): this peer just polled us for the next header — record its
-    // cadence keyed by the connection id. Fires for every RequestNext (incl. the rollback one).
-    consumers.ifPresent(c -> c.markRequestNext(peer));
-  }
-
-  @Override
-  public void onAwaitTip() {
-    // The peer has caught up to our tip and is parked waiting for our chain to grow — it is "ready"
-    // to receive a block we forge the instant we forge it. The forge-time readiness signal (#48).
-    consumers.ifPresent(c -> c.setParked(peer, true));
-  }
-
-  @Override
-  public void onTipAvailable() {
-    // The wait ended (chain grew / peer disconnected) — no longer parked.
-    consumers.ifPresent(c -> c.setParked(peer, false));
   }
 
   @Override
@@ -273,10 +205,6 @@ public final class LoggingChainReader implements ChainReader {
    * Record {@code count} blocks served (latest at {@code latestSlot}); log the first + throttled.
    */
   private void note(int count, long latestSlot) {
-    // Consumer observability (#48): attribute the blocks served to this consumer (keyed by the
-    // connection id), carrying the latest slot — a latest slot at our tip means it pulled a freshly
-    // forged block.
-    consumers.ifPresent(c -> c.recordServed(peer, latestSlot, count));
     long total = served.addAndGet(count);
     long now = System.currentTimeMillis();
     long last = lastLogMs.get();

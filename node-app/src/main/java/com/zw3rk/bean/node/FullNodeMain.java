@@ -916,7 +916,9 @@ public final class FullNodeMain {
                     target.magic(),
                     reader,
                     mempool != null ? new MempoolTxConsumer(mempool) : null,
-                    (base, peer) -> new LoggingChainReader(base, peer, diffusion, consumers),
+                    (base, peer) ->
+                        new ConsumerTrackingChainReader(
+                            new LoggingChainReader(base, peer, diffusion), peer, consumers),
                     consumers::register,
                     consumers::unregister,
                     // #63: scale the global inbound cap with the pool count so a multi-pool

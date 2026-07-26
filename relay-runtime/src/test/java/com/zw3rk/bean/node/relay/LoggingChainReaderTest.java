@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.util.ArrayList;
@@ -252,8 +251,7 @@ final class LoggingChainReaderTest {
     assertEquals(
         chain.stream().map(b -> HexFormat.of().formatHex(b.headerHash())).toList(), hashes);
     assertEquals(
-        List.of(
-            DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS),
+        List.of(DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS, DiffusionPath.RELAY_EGRESS),
         paths);
   }
 
@@ -277,48 +275,5 @@ final class LoggingChainReaderTest {
 
     assertEquals(1, paths.size());
     assertTrue(!paths.get(0).isRelayEgress(), "default path must not be the relay-egress bucket");
-  }
-
-  @Test
-  void drivesConsumerRegistryRequestNextParkAndServed() {
-    // Consumer observability (#48): the per-connection reader is the node-app seam that turns the
-    // ChainReader hooks (driven by ChainSyncResponder) into ConsumerRegistry updates keyed by the
-    // connection id (the peer label) — RequestNext cadence, park-at-tip, and blocks served.
-    FakeReader delegate = new FakeReader();
-    ConsumerRegistry registry = new ConsumerRegistry();
-    String peer = "inbound:/127.0.0.1:55123";
-    registry.register(peer); // the connection registers it; the reader drives per-activity updates
-    LoggingChainReader reader =
-        new LoggingChainReader(delegate, peer, msg -> {}, DiffusionObserver.NOOP, registry);
-
-    reader.onRequestNext(); // a ChainSync RequestNext
-    reader.onRequestNext();
-    reader.onAwaitTip(); // peer caught up to our tip → parked
-    assertEquals(1, registry.parkedAtTipCount(), "onAwaitTip marks the consumer parked at our tip");
-
-    reader.onTipAvailable(); // chain grew / peer left → unparked
-    assertEquals(0, registry.parkedAtTipCount(), "onTipAvailable clears parked");
-
-    reader.block(Point.at(115230955L, new byte[32])); // BlockFetch pull → recordServed
-    reader.blockRange(Point.at(200, new byte[32]), Point.at(202, new byte[32])); // +3 served
-
-    ConsumerRegistry.ConsumerSnapshot s = registry.snapshot().get(0);
-    assertEquals(peer, s.id());
-    assertEquals(2, s.requestNextCount(), "each onRequestNext recorded the poll cadence");
-    assertEquals(4, s.blocksServed(), "block()=1 + blockRange()=3 served");
-    assertEquals(202L, s.lastServedSlot().orElseThrow(), "latest served slot tracked");
-  }
-
-  @Test
-  void registryUpdatesAreSilentWhenNoRegistryWired() {
-    // The registry is optional — a reader wired without one (the sentry / pre-#48 callers) must not
-    // throw on the hook calls; they are simply no-ops beyond the existing diffusion/log behaviour.
-    FakeReader delegate = new FakeReader();
-    LoggingChainReader reader = new LoggingChainReader(delegate, "peer", msg -> {});
-    reader.onRequestNext();
-    reader.onAwaitTip();
-    reader.onTipAvailable();
-    reader.block(Point.at(1, new byte[32]));
-    // no exception ⇒ pass
   }
 }

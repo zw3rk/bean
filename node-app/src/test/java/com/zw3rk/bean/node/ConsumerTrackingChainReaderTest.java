@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -25,6 +26,7 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -35,7 +37,7 @@ final class ConsumerTrackingChainReaderTest {
   void tracksOnlySuccessfullyServedBlocksAndForwardsEveryHook() {
     Point point = Point.at(42, new byte[32]);
     FakeReader delegate = new FakeReader(point);
-    ConsumerRegistry registry = new ConsumerRegistry();
+    ConsumerRegistry registry = new ConsumerRegistry(() -> Instant.EPOCH);
     String peer = "inbound:/127.0.0.1:55123";
     registry.register(peer);
     ChainReader reader = new ConsumerTrackingChainReader(delegate, peer, registry);
@@ -44,12 +46,11 @@ final class ConsumerTrackingChainReaderTest {
     assertEquals(Optional.of(Point.ORIGIN), reader.findIntersect(List.of(Point.ORIGIN)));
     assertEquals(Optional.of(delegate.header), reader.nextHeader(Point.ORIGIN));
     assertEquals(
-        Optional.of(delegate.header),
-        reader.awaitNextHeader(Point.ORIGIN, Duration.ofMillis(1)));
+        Optional.of(delegate.header), reader.awaitNextHeader(Point.ORIGIN, Duration.ofMillis(1)));
     assertEquals(Optional.of(Point.ORIGIN), reader.rollbackPoint(point));
     assertFalse(reader.servesCursor(point));
     reader.onUnserveableCursor(point);
-    assertEquals(Optional.of(new byte[] {9}), reader.peekBlock(point));
+    assertArrayEquals(new byte[] {9}, reader.peekBlock(point).orElseThrow());
 
     reader.onRequestNext();
     reader.onRequestNext();
@@ -58,9 +59,12 @@ final class ConsumerTrackingChainReaderTest {
     reader.onTipAvailable();
     assertEquals(0, registry.parkedAtTipCount());
     reader.onServedForward(point);
-    assertEquals(Optional.of(new byte[] {1}), reader.block(point));
-    assertEquals(List.of(new byte[] {2}, new byte[] {3}, new byte[] {4}),
-        reader.blockRange(point, point));
+    assertArrayEquals(new byte[] {1}, reader.block(point).orElseThrow());
+    List<byte[]> range = reader.blockRange(point, point);
+    assertEquals(3, range.size());
+    assertArrayEquals(new byte[] {2}, range.get(0));
+    assertArrayEquals(new byte[] {3}, range.get(1));
+    assertArrayEquals(new byte[] {4}, range.get(2));
     delegate.serve = false;
     assertEquals(Optional.empty(), reader.block(point));
     assertEquals(List.of(), reader.blockRange(point, point));
@@ -70,7 +74,7 @@ final class ConsumerTrackingChainReaderTest {
     assertEquals(4, snapshot.blocksServed());
     assertEquals(Optional.of(42L), snapshot.lastServedSlot());
     assertEquals(Optional.of(0L), snapshot.lastAnnounceToPullMillis());
-    assertEquals(1, delegate.requestNextCalls);
+    assertEquals(2, delegate.requestNextCalls);
     assertEquals(1, delegate.awaitTipCalls);
     assertEquals(1, delegate.tipAvailableCalls);
     assertEquals(1, delegate.servedForwardCalls);
@@ -83,7 +87,7 @@ final class ConsumerTrackingChainReaderTest {
   void doesNotRecordSuccessWhenTheDelegateFails() {
     Point point = Point.at(42, new byte[32]);
     FakeReader delegate = new FakeReader(point);
-    ConsumerRegistry registry = new ConsumerRegistry();
+    ConsumerRegistry registry = new ConsumerRegistry(() -> Instant.EPOCH);
     String peer = "outbound:relay.example:3001";
     registry.register(peer);
     ChainReader reader = new ConsumerTrackingChainReader(delegate, peer, registry);
