@@ -44,7 +44,6 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
 import com.zw3rk.bean.node.n2n.N2nFollowSession;
-import com.zw3rk.bean.node.n2n.N2nFollowSessions;
 import com.zw3rk.bean.node.n2n.PipelinedFollow;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
@@ -148,42 +147,7 @@ public final class MultiPeerFollower {
    * single-direction follow.
    */
   public static PeerSessionFactory tcpFactory(long networkMagic) {
-    var neutralFactory = N2nFollowSessions.initiatorOnly(networkMagic);
-    return address -> adapt(neutralFactory.connect(address));
-  }
-
-  private static PeerSession adapt(N2nFollowSession session) {
-    return new PeerSession() {
-      @Override
-      public ChainSyncMessage findIntersect(List<Point> points) {
-        return session.findIntersect(points);
-      }
-
-      @Override
-      public ChainSyncMessage requestNext() {
-        return session.requestNext();
-      }
-
-      @Override
-      public void sendRequestNext() {
-        session.sendRequestNext();
-      }
-
-      @Override
-      public ChainSyncMessage receiveNext() {
-        return session.receiveNext();
-      }
-
-      @Override
-      public List<byte[]> fetchRange(Point from, Point to) {
-        return session.fetchRange(from, to);
-      }
-
-      @Override
-      public void close() {
-        session.close();
-      }
-    };
+    return tcpFactory(networkMagic, null, null, DiffusionObserver.NOOP);
   }
 
   /**
