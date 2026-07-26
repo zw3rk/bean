@@ -26,6 +26,7 @@ config/architecture/lode-owner-overrides.tsv	split-coordinator-only	-	-	-	split-
 config/architecture/lode-ownership.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/module-layers.tsv	owner-root-generated	bitgongjakso,zw3rk,kalxas	config/architecture/module-layers.tsv	repository-root-template	all-owners	standalone-dependency-direction	READY
 config/architecture/node-diagnostics-supported-api.txt	owner-root-copy	zw3rk	config/architecture/node-diagnostics-supported-api.txt	-	zw3rk	-	READY
+config/architecture/repository-boundary-contracts.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/shared-path-placement.tsv	split-coordinator-only	-	-	-	split-coordinator	durable-coordinator-archive-path	BLOCKED
 config/license-header.txt	owner-root-copy	bitgongjakso,zw3rk,kalxas	config/license-header.txt	-	split-coordinator	-	READY
 lode/decisions/0040-three-owner-repository-boundary.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
@@ -66,6 +67,7 @@ lode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md	split-c
 lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 node-app/src/test/resources/contracts/kalxas-chain/contract.properties	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY
 node-app/src/test/resources/contracts/kalxas-chain/empty.json	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY
 node-app/src/test/resources/contracts/kalxas-chain/forked.json	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY
@@ -88,6 +90,7 @@ scripts/check-commit-trailers.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	
 scripts/check-dependency-direction.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/check-dependency-direction.sh	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/check-kalxas-extraction-manifest.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-node-diagnostics-supported-api.sh	owner-root-copy	zw3rk	scripts/check-node-diagnostics-supported-api.sh	-	zw3rk	-	READY
+scripts/check-repository-boundary-contracts.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-shared-path-placement.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-three-owner-extraction-manifests.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/generate-project-inventory.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/generate-project-inventory.sh	repository-root-template	all-owners	standalone-project-inventory	READY
@@ -128,6 +131,7 @@ scripts/test/lean05-provider-classpath-smoke.sh	split-coordinator-only	-	-	-	spl
 scripts/test/lode-index-check-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/node-diagnostics-supported-api-test.sh	owner-root-copy	zw3rk	scripts/test/node-diagnostics-supported-api-test.sh	-	zw3rk	-	READY
 scripts/test/project-inventory-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
+scripts/test/repository-boundary-contracts-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/resolve-lode-ownership-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/shared-path-placement-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/three-owner-extraction-manifests-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY

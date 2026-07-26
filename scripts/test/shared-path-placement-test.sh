@@ -40,8 +40,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=129\tsha256=428a5fc8e683d5420e6f1f926da036fdd584416395a1ad7b25113b2835407f0a'
-assert_contains "current expanded set" "$output" $'SHARED_SET\tpaths=132\tsha256='
+  $'BASE_SHARED_SET\tpaths=133\tsha256=5ad5252784a4233433ab157699754b4ec26cf35a283f5dd375a45ffed14d9aed'
+assert_contains "current expanded set" "$output" \
+  $'SHARED_SET\tpaths=136\tsha256=6fcb93fa8b01ce501ab4c4d662a39f055b718d919669989388cf59c8a9695836'
+assert_contains "current placement catalog" "$output" \
+  $'PLACEMENT_CATALOG\tsha256=23a6c498aa47883d48a477e4ab92657561dcf6ae7b0cc61bb88a1cabbbfea9ce\trows=136'
 assert_contains "notice authority remains explicit" "$output" \
   $'BLOCKED\tNOTICE\towner-specific-notice-wording'
 assert_contains "coordinator archive remains explicit" "$output" \
