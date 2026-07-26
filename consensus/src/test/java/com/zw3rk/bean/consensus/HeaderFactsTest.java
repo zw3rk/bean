@@ -53,8 +53,12 @@ final class HeaderFactsTest {
     PraosHeader legacy = PraosHeader.decode(raw);
 
     HeaderFacts facts = HeaderFacts.decode(HeaderFacts.Era.CONWAY, raw);
+    HeaderFacts byBlockArm = HeaderFacts.decodeBlockArm(7, raw);
+    HeaderFacts byTelescopeIndex = HeaderFacts.decodeTelescopeIndex(6, raw);
 
     assertEquals(HeaderFacts.Era.CONWAY, facts.era());
+    assertEquals(HeaderFacts.Era.CONWAY, byBlockArm.era());
+    assertEquals(HeaderFacts.Era.CONWAY, byTelescopeIndex.era());
     assertEquals(4_288_243L, facts.blockNo());
     assertEquals(112_320_105L, facts.slot());
     assertEquals(legacy.protocolMajor(), facts.protocolMajor());
@@ -67,8 +71,7 @@ final class HeaderFactsTest {
     HeaderFacts.PraosCrypto crypto = facts.praosCrypto().orElseThrow();
     assertArrayEquals(legacy.vrfVkey(), crypto.vrfVkey());
     assertArrayEquals(legacy.vrfResult().proof(), crypto.vrfProof());
-    assertEquals(
-        LeaderElection.leaderValue(legacy.vrfResult().output()), crypto.leaderNatural());
+    assertEquals(LeaderElection.leaderValue(legacy.vrfResult().output()), crypto.leaderNatural());
     assertEquals(
         new java.math.BigInteger(1, Nonce.fromVrfOutput(legacy.vrfResult().output()).value()),
         crypto.nonceNatural());
@@ -93,6 +96,7 @@ final class HeaderFactsTest {
     assertArrayEquals(Blake2b.hash256(raw), facts.headerHash());
     assertArrayEquals(legacy.blockBodyHash(), facts.blockBodyHash());
     assertArrayEquals(Blake2b.hash224(legacy.issuerVkey()), facts.issuerPoolId());
+    assertArrayEquals(Blake2b.hash224(legacy.issuerVkey()), HeaderFacts.issuerPoolId(5, raw));
     assertTrue(facts.praosCrypto().isEmpty(), "TPraos does not expose the Praos-only crypto view");
   }
 
@@ -102,29 +106,26 @@ final class HeaderFactsTest {
     byte[] alonzo = fixture("preview-alonzo-header.cbor");
 
     assertThrows(
-        IllegalArgumentException.class,
-        () -> HeaderFacts.decode(HeaderFacts.Era.ALONZO, conway));
+        IllegalArgumentException.class, () -> HeaderFacts.decode(HeaderFacts.Era.ALONZO, conway));
     assertThrows(
-        IllegalArgumentException.class,
-        () -> HeaderFacts.decode(HeaderFacts.Era.CONWAY, alonzo));
+        IllegalArgumentException.class, () -> HeaderFacts.decode(HeaderFacts.Era.CONWAY, alonzo));
     assertThrows(
         IllegalArgumentException.class,
         () -> HeaderFacts.decode(HeaderFacts.Era.CONWAY, new byte[] {0x01}));
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            HeaderFacts.decode(
-                HeaderFacts.Era.CONWAY, Arrays.copyOf(conway, conway.length - 1)));
+        () -> HeaderFacts.decode(HeaderFacts.Era.CONWAY, Arrays.copyOf(conway, conway.length - 1)));
+    byte[] trailing = Arrays.copyOf(conway, conway.length + 1);
+    trailing[trailing.length - 1] = 0x00;
+    assertThrows(
+        IllegalArgumentException.class, () -> HeaderFacts.decode(HeaderFacts.Era.CONWAY, trailing));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> HeaderFacts.decode(HeaderFacts.Era.ALONZO, Arrays.copyOf(alonzo, alonzo.length / 2)));
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            HeaderFacts.decode(
-                HeaderFacts.Era.ALONZO, Arrays.copyOf(alonzo, alonzo.length / 2)));
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            HeaderFacts.decode(
-                HeaderFacts.Era.CONWAY, new byte[HeaderFacts.MAX_HEADER_BYTES + 1]));
+            HeaderFacts.decode(HeaderFacts.Era.CONWAY, new byte[HeaderFacts.MAX_HEADER_BYTES + 1]));
   }
 
   @Test
@@ -139,13 +140,7 @@ final class HeaderFactsTest {
     byte[] sigma = filled(64, 0x78);
     HeaderFacts.PraosCrypto crypto =
         new HeaderFacts.PraosCrypto(
-            vrfVkey,
-            proof,
-            java.math.BigInteger.ONE,
-            java.math.BigInteger.TWO,
-            hotVkey,
-            9L,
-            sigma);
+            vrfVkey, proof, java.math.BigInteger.ONE, java.math.BigInteger.TWO, hotVkey, 9L, sigma);
     HeaderFacts facts =
         new HeaderFacts(
             HeaderFacts.Era.CONWAY,
@@ -182,9 +177,19 @@ final class HeaderFactsTest {
     leakedPrevious[0] = 0;
     byte[] leakedProof = facts.praosCrypto().orElseThrow().vrfProof();
     leakedProof[0] = 0;
+    facts.blockBodyHash()[0] = 0;
+    facts.issuerPoolId()[0] = 0;
+    facts.praosCrypto().orElseThrow().vrfVkey()[0] = 0;
+    facts.praosCrypto().orElseThrow().ocertHotVkey()[0] = 0;
+    facts.praosCrypto().orElseThrow().ocertSigma()[0] = 0;
     assertNotEquals(0, facts.headerHash()[0]);
     assertNotEquals(0, facts.previousHash().orElseThrow()[0]);
+    assertNotEquals(0, facts.blockBodyHash()[0]);
+    assertNotEquals(0, facts.issuerPoolId()[0]);
+    assertNotEquals(0, facts.praosCrypto().orElseThrow().vrfVkey()[0]);
     assertNotEquals(0, facts.praosCrypto().orElseThrow().vrfProof()[0]);
+    assertNotEquals(0, facts.praosCrypto().orElseThrow().ocertHotVkey()[0]);
+    assertNotEquals(0, facts.praosCrypto().orElseThrow().ocertSigma()[0]);
   }
 
   private static byte[] filled(int length, int value) {
