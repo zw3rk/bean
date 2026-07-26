@@ -160,6 +160,7 @@ public final class RealDbSoakRunner {
       try (SnapshotUtxoStores.Stores stores =
           SnapshotUtxoStores.build(
               runDirectory,
+              request.workDirectory().resolve("utxo"),
               snapshot.tablesFile(),
               networkId,
               null,

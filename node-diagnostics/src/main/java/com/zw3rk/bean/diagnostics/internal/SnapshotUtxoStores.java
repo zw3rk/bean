@@ -121,8 +121,36 @@ public final class SnapshotUtxoStores {
       LedgerPoint genesisPoint,
       RawBaseFactory rawBaseFactory)
       throws IOException {
+    return build(
+        dbDir,
+        dbDir.resolve("utxo"),
+        tablesFile,
+        networkId,
+        shelleyGenesisFile,
+        basePoint,
+        genesisPoint,
+        rawBaseFactory);
+  }
+
+  /**
+   * Build a fresh overlay in {@code dbDir} while retaining the immutable raw-base cache at an
+   * independently owned location.
+   *
+   * <p>This package-local seam lets bounded diagnostic runs discard all per-run overlay and
+   * checkpoint state without rebuilding a multi-gigabyte snapshot base on every invocation.
+   */
+  static Stores build(
+      Path dbDir,
+      Path rawBaseDirectory,
+      Path tablesFile,
+      int networkId,
+      Path shelleyGenesisFile,
+      LedgerPoint basePoint,
+      LedgerPoint genesisPoint,
+      RawBaseFactory rawBaseFactory)
+      throws IOException {
     final RawUtxoStore rawUtxo;
-    Path utxoDir = dbDir.resolve("utxo");
+    Path utxoDir = rawBaseDirectory;
     if (tablesFile != null) {
       Path idxFile = utxoDir.resolve("utxo.idx");
       boolean fresh =

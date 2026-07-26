@@ -346,21 +346,17 @@ public final class V2CtxRcaMain {
   }
 
   private static int lastNumericChunk(Path immutableDirectory) throws IOException {
-    int maximum = 0;
     if (!Files.isDirectory(immutableDirectory)) {
-      return maximum;
+      return 0;
     }
     try (var files = Files.list(immutableDirectory)) {
-      for (Path path : files.toList()) {
-        String name = path.getFileName().toString();
-        if (name.matches("[0-9]+\\.chunk")) {
-          maximum =
-              Math.max(
-                  maximum, Integer.parseInt(name.substring(0, name.length() - ".chunk".length())));
-        }
-      }
+      return files
+          .map(path -> path.getFileName().toString())
+          .filter(name -> name.matches("[0-9]+\\.chunk"))
+          .mapToInt(name -> Integer.parseInt(name.substring(0, name.length() - ".chunk".length())))
+          .max()
+          .orElse(0);
     }
-    return maximum;
   }
 
   private static long countChunks(Path immutableDirectory) throws IOException {

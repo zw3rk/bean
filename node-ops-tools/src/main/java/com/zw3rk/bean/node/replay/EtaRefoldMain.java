@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,6 +45,7 @@ import java.util.Optional;
  */
 public final class EtaRefoldMain {
 
+  private static final int MAX_GENESIS_BYTES = 16 * 1024 * 1024;
   private static final long MAX_STORED_BLOCKS = 100_000_000L;
 
   private EtaRefoldMain() {}
@@ -69,7 +71,7 @@ public final class EtaRefoldMain {
       System.exit(2);
     }
 
-    byte[] genesisBytes = Files.readAllBytes(genesisFile);
+    byte[] genesisBytes = readGenesis(genesisFile);
     GenesisParameters genesis = parseGenesis(genesisBytes);
     byte[] eta0 = EtaDiagnostics.initialNonce(genesisBytes);
     System.out.printf(
@@ -240,6 +242,22 @@ public final class EtaRefoldMain {
         number(root, "epochLength").longValueExact(),
         number(root, "securityParam").longValueExact(),
         number(root, "activeSlotsCoeff").doubleValue());
+  }
+
+  static byte[] readGenesis(Path genesisFile) throws java.io.IOException {
+    long declaredSize = Files.size(genesisFile);
+    if (declaredSize < 1 || declaredSize > MAX_GENESIS_BYTES) {
+      throw new IllegalArgumentException(
+          "raw Shelley genesis length must be in [1," + MAX_GENESIS_BYTES + "]");
+    }
+    try (InputStream input = Files.newInputStream(genesisFile)) {
+      byte[] bytes = input.readNBytes(MAX_GENESIS_BYTES + 1);
+      if (bytes.length == 0 || bytes.length > MAX_GENESIS_BYTES) {
+        throw new IllegalArgumentException(
+            "raw Shelley genesis length must be in [1," + MAX_GENESIS_BYTES + "]");
+      }
+      return bytes;
+    }
   }
 
   private static java.math.BigDecimal number(Map<?, ?> object, String field) {
