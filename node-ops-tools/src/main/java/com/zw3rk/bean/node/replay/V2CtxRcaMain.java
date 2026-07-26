@@ -205,7 +205,7 @@ public final class V2CtxRcaMain {
     System.out.printf(
         "FOUND target in chunk %d, valid=%s, %d producer txids%n",
         report.targetChunk(), validity(report.analysis()), producerCount);
-    System.out.printf("resolved %d producer transactions%n", report.producerTransactionsFound());
+    printResolvedOutputs(System.out, report.producerOutputsResolved());
     writeRcaArtifacts(outputDirectory, report);
     System.out.print(report.analysis());
     System.out.println("done — dumped to " + outputDirectory);
@@ -234,7 +234,7 @@ public final class V2CtxRcaMain {
         validity(report.analysis()),
         producerCount,
         report.transactionsScanned());
-    System.out.printf("resolved %d producer transactions%n", report.producerTransactionsFound());
+    printResolvedOutputs(System.out, report.producerOutputsResolved());
     writeRcaArtifacts(outputDirectory, report);
     System.out.print(report.analysis());
     System.out.println("done — dumped to " + outputDirectory);
@@ -266,6 +266,10 @@ public final class V2CtxRcaMain {
     Files.writeString(outputFile, encoded, StandardCharsets.UTF_8);
     System.out.printf(
         "producers: captured %d/%d → %s%n", report.captured().size(), wanted.size(), outputFile);
+  }
+
+  static void printResolvedOutputs(PrintStream out, long outputCount) {
+    out.printf("resolved %d producer outputs%n", outputCount);
   }
 
   private static void evalTxMode(String[] args) throws IOException {

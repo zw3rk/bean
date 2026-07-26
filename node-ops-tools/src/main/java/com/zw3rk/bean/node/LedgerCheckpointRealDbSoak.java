@@ -94,7 +94,7 @@ public final class LedgerCheckpointRealDbSoak {
             Integer.getInteger("soak.shadow.max", 6),
             Integer.getInteger("soak.shadow.retire-after", 3),
             Boolean.parseBoolean(System.getProperty("soak.settled-checkpointer", "true")));
-    LegacyProgress legacy = new LegacyProgress(out, workDirectory);
+    LegacyProgress legacy = new LegacyProgress(out, err, workDirectory);
     RealDbSoakResult result = CheckpointDiagnostics.runRealDbSoak(request, out, legacy);
     if (result.status() == RealDbSoakStatus.SETUP_ERROR) {
       err.println("✗ " + result.detail());
@@ -154,13 +154,15 @@ public final class LedgerCheckpointRealDbSoak {
 
   private static final class LegacyProgress implements RealDbSoakObserver {
     private final PrintStream out;
+    private final PrintStream err;
     private final Path workDirectory;
     private long snapshotBaseSlot = -1;
     private long snapshotBaseEpoch = -1;
     private long foldNanos;
 
-    private LegacyProgress(PrintStream out, Path workDirectory) {
+    private LegacyProgress(PrintStream out, PrintStream err, Path workDirectory) {
       this.out = out;
+      this.err = err;
       this.workDirectory = workDirectory;
     }
 
@@ -186,13 +188,8 @@ public final class LedgerCheckpointRealDbSoak {
               immutable.tipEpoch());
           if (immutable.earliestSlot().isPresent()
               && immutable.earliestSlot().orElseThrow() <= snapshotBaseSlot) {
-            out.printf(
-                "⚠ the ImmutableDb's earliest block (slot %d) is at or below the snapshot base"
-                    + " (slot %d). The off-heap overlay's resume-slot guard skips blocks at/below"
-                    + " the base, so the incremental-stake re-derivation would see no post-base"
-                    + " outputs. Point --snapshot at a snapshot STRICTLY BELOW the db's first"
-                    + " block.%n",
-                immutable.earliestSlot().orElseThrow(), snapshotBaseSlot);
+            printEarliestImmutableWarning(
+                err, immutable.earliestSlot().orElseThrow(), snapshotBaseSlot);
           }
         }
         case SoakConfiguration config ->
@@ -230,6 +227,17 @@ public final class LedgerCheckpointRealDbSoak {
             slot, settled.governanceDifference());
       }
     }
+  }
+
+  static void printEarliestImmutableWarning(
+      PrintStream err, long earliestImmutableSlot, long snapshotBaseSlot) {
+    err.printf(
+        "⚠ the ImmutableDb's earliest block (slot %d) is at or below the snapshot base"
+            + " (slot %d). The off-heap overlay's resume-slot guard skips blocks at/below"
+            + " the base, so the incremental-stake re-derivation would see no post-base"
+            + " outputs. Point --snapshot at a snapshot STRICTLY BELOW the db's first"
+            + " block.%n",
+        earliestImmutableSlot, snapshotBaseSlot);
   }
 
   private record Args(

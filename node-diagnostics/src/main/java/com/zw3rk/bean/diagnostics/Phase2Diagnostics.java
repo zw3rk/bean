@@ -493,6 +493,17 @@ public final class Phase2Diagnostics {
           analysis,
           RcaArtifacts.empty(analysis));
     }
+
+    /** Total output entries supplied by the retained producer transactions. */
+    public long producerOutputsResolved() {
+      long outputs = 0;
+      for (TransactionArtifact producer : artifacts.producers()) {
+        outputs =
+            Math.addExact(
+                outputs, ConwayTx.decodeTransaction(producer.bytes()).body().outputs().size());
+      }
+      return outputs;
+    }
   }
 
   /** Whether this distribution carries an exact historical table for {@code network}. */

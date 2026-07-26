@@ -24,7 +24,10 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Set;
 
 /**
  * Shared off-heap live-UTxO composition for snapshot and snapshot-less node boots.
@@ -151,11 +154,13 @@ public final class SnapshotUtxoStores {
       throws IOException {
     final RawUtxoStore rawUtxo;
     Path utxoDir = rawBaseDirectory;
+    prepareRawBaseDirectory(utxoDir);
     if (tablesFile != null) {
       Path idxFile = utxoDir.resolve("utxo.idx");
       boolean fresh =
-          Files.isRegularFile(idxFile)
-              && Files.getLastModifiedTime(idxFile).compareTo(Files.getLastModifiedTime(tablesFile))
+          Files.isRegularFile(idxFile, LinkOption.NOFOLLOW_LINKS)
+              && Files.getLastModifiedTime(idxFile, LinkOption.NOFOLLOW_LINKS)
+                      .compareTo(Files.getLastModifiedTime(tablesFile))
                   >= 0;
       rawUtxo =
           fresh
@@ -204,6 +209,48 @@ public final class SnapshotUtxoStores {
         failure.addSuppressed(cleanupFailure);
       }
       throw failure;
+    }
+  }
+
+  private static void prepareRawBaseDirectory(Path rawBaseDirectory) throws IOException {
+    Path normalized = rawBaseDirectory.toAbsolutePath().normalize();
+    if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+      BasicFileAttributes attributes =
+          Files.readAttributes(normalized, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      if (!attributes.isDirectory() || attributes.isSymbolicLink()) {
+        throw new IllegalArgumentException(
+            "raw UTxO base cache is a symbolic link or non-directory: " + rawBaseDirectory);
+      }
+    } else {
+      Files.createDirectories(normalized);
+    }
+    if (!Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException(
+          "raw UTxO base cache is a symbolic link or non-directory: " + rawBaseDirectory);
+    }
+
+    Path realDirectory = normalized.toRealPath();
+    Path realParent = normalized.getParent().toRealPath();
+    if (!realDirectory.getParent().equals(realParent)) {
+      throw new IllegalArgumentException(
+          "raw UTxO base cache escapes its declared parent: " + rawBaseDirectory);
+    }
+    Set<String> expected = Set.of("utxo.idx", "utxo.dat");
+    try (var entries = Files.list(normalized)) {
+      var iterator = entries.iterator();
+      while (iterator.hasNext()) {
+        Path entry = iterator.next();
+        String name = entry.getFileName().toString();
+        BasicFileAttributes attributes =
+            Files.readAttributes(entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!expected.contains(name)
+            || !attributes.isRegularFile()
+            || attributes.isSymbolicLink()
+            || !entry.toRealPath().getParent().equals(realDirectory)) {
+          throw new IllegalArgumentException(
+              "raw UTxO base cache contains an unsafe entry: " + entry);
+        }
+      }
     }
   }
 }
