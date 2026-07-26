@@ -32,8 +32,8 @@ import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -194,9 +194,7 @@ final class Phase2DiagnosticsTest {
     byte[] targetId = transactionId(targetBody);
     Files.write(dir.resolve("00000.chunk"), conwayBlock(producerBody, targetBody));
 
-    var roomy =
-        new Phase2Diagnostics.RcaRequest(
-            dir, targetId, 0, 0, 1024 * 1024, 10, "preview");
+    var roomy = new Phase2Diagnostics.RcaRequest(dir, targetId, 0, 0, 1024 * 1024, 10, "preview");
     var report =
         Phase2Diagnostics.analyzeImmutable(
             roomy, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
@@ -207,8 +205,7 @@ final class Phase2DiagnosticsTest {
     assertTrue(report.transactionsScanned() <= roomy.maxTransactions());
 
     var exhausted =
-        new Phase2Diagnostics.RcaRequest(
-            dir, targetId, 0, 0, 1024 * 1024, 2, "preview");
+        new Phase2Diagnostics.RcaRequest(dir, targetId, 0, 0, 1024 * 1024, 2, "preview");
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -223,6 +220,20 @@ final class Phase2DiagnosticsTest {
         () ->
             new Phase2Diagnostics.RcaRequest(
                 dir, new byte[32], 0, 1_000_000, 1024, 100, "preview"));
+  }
+
+  @Test
+  void immutableRcaRejectsSymbolicLinkChunks(@TempDir Path dir) throws Exception {
+    Path target = Files.write(dir.resolve("target"), new byte[] {(byte) 0x80});
+    Files.createSymbolicLink(dir.resolve("00000.chunk"), target);
+    var request =
+        new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 0, 1024, 100, "preview");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            Phase2Diagnostics.analyzeImmutable(
+                request, new java.io.PrintStream(new java.io.ByteArrayOutputStream())));
   }
 
   private static byte[] transactionBody(byte[] inputTxId) {

@@ -22,8 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.math.BigInteger;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -119,10 +121,39 @@ final class EtaDiagnosticsTest {
       db.append(0, 10, fill(32, 1), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
       db.append(1, 20, fill(32, 2), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
     }
-    var request =
-        new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 1, List.of());
+    var request = new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 1, List.of());
 
     assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.refold(request));
+  }
+
+  @Test
+  void refoldAdvancesAcrossAStoredPraosBlock(@TempDir Path dir) throws Exception {
+    byte[] raw = Files.readAllBytes(blockFixture());
+    BlockView block = BlockView.decode(raw);
+    try (ImmutableDb db = new ImmutableDb(dir)) {
+      db.append(
+          0,
+          block.header().slot(),
+          block.headerHash(),
+          block.headerCbor(),
+          raw);
+    }
+
+    var result =
+        EtaDiagnostics.refold(
+            new EtaDiagnostics.RefoldRequest(
+                dir, fill(32, 1), 100_000_000, 10, 0.05, 10, List.of()));
+
+    assertEquals(1, result.storedBlocksFolded());
+    assertEquals(block.header().slot(), result.tipSlot());
+    assertArrayEquals(block.headerHash(), result.tipHash());
+  }
+
+  private static Path blockFixture() {
+    Path root = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+    return Files.isRegularFile(root)
+        ? root
+        : Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
   }
 
   private static byte[] fill(int size, int value) {

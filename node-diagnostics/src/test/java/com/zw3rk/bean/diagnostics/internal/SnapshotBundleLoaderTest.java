@@ -74,8 +74,18 @@ final class SnapshotBundleLoaderTest {
     Files.write(dir.resolve("state"), new byte[33]);
 
     assertThrows(
-        IllegalArgumentException.class,
-        () -> SnapshotBundleLoader.load(dir, ignored -> {}, 32));
+        IllegalArgumentException.class, () -> SnapshotBundleLoader.load(dir, ignored -> {}, 32));
+  }
+
+  @Test
+  void ignoresSymbolicLinkTables(@TempDir Path dir) throws Exception {
+    Files.write(dir.resolve("state"), headerState(12_345L, new byte[] {1, 2, 3, 4}));
+    Path target = Files.write(dir.resolve("real-tables"), new byte[] {1});
+    Files.createSymbolicLink(dir.resolve("tables"), target);
+
+    SnapshotBundleLoader.Bundle bundle = SnapshotBundleLoader.load(dir, ignored -> {}, 1024);
+
+    assertNull(bundle.tablesFile());
   }
 
   private static byte[] headerState(long slot, byte[] hash) {

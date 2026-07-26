@@ -49,8 +49,7 @@ final class SnapshotUtxoStoresTest {
   }
 
   @Test
-  void closingTheAggregateReleasesRawMappingsAndOverlayLocks(@TempDir Path dbDir)
-      throws Exception {
+  void closingTheAggregateReleasesRawMappingsAndOverlayLocks(@TempDir Path dbDir) throws Exception {
     Path tables = Files.write(dbDir.resolve("tables"), new byte[] {1});
     LedgerPoint base = new LedgerPoint(1, new byte[32]);
     SnapshotUtxoStores.RawBaseFactory factory =
@@ -80,8 +79,7 @@ final class SnapshotUtxoStoresTest {
     }
   }
 
-  private static final class RejectingBaseFactory
-      implements SnapshotUtxoStores.RawBaseFactory {
+  private static final class RejectingBaseFactory implements SnapshotUtxoStores.RawBaseFactory {
 
     @Override
     public RawUtxoStore fromTables(Path tablesFile, int networkId, Path utxoDir)

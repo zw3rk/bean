@@ -51,6 +51,7 @@ public final class NodeDiagnosticsConsumer {
             1024 * 1024,
             100,
             1024 * 1024,
+            10_000,
             1,
             2,
             3,
@@ -66,8 +67,7 @@ public final class NodeDiagnosticsConsumer {
     CheckpointDiagnostics.RealDbSoakResult soakResult =
         CheckpointDiagnostics.runRealDbSoak(soak, System.out);
     EtaDiagnostics.RefoldResult refoldResult = EtaDiagnostics.refold(refold);
-    Phase2Diagnostics.RcaReport rcaReport =
-        Phase2Diagnostics.analyzeImmutable(rca, System.out);
+    Phase2Diagnostics.RcaReport rcaReport = Phase2Diagnostics.analyzeImmutable(rca, System.out);
     byte[] byronHash =
         BlockDiagnostics.byronBlockHash(
             java.util.HexFormat.of()

@@ -26,6 +26,10 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.Config;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackersFactory;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.SoakReport;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -35,10 +39,6 @@ import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.Config;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackersFactory;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.SoakReport;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -142,13 +142,11 @@ final class LedgerCheckpointSoakEngineTest {
   /** The report/verdict plumbing: divergence counting + clean() compose. */
   @Test
   void reportAggregatesDivergences() {
-    SoakReport clean =
-        new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 0, 4, 0, true, List.of());
+    SoakReport clean = new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 0, 4, 0, true, List.of());
     assertTrue(clean.clean());
     assertEquals(0, clean.totalDivergences());
 
-    SoakReport dirty =
-        new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 1, 4, 2, false, List.of());
+    SoakReport dirty = new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 1, 4, 2, false, List.of());
     assertFalse(dirty.clean());
     assertEquals(1 + 2 + 1, dirty.totalDivergences());
   }
@@ -172,6 +170,31 @@ final class LedgerCheckpointSoakEngineTest {
                     dir.resolve("work"),
                     correctFactory(),
                     new Config(1, 6, 3, 1, Long.MAX_VALUE),
+                    quiet()));
+      } finally {
+        stores.close();
+      }
+    }
+  }
+
+  @Test
+  void immutableByteLimitIsEnforcedDuringTheScan(@TempDir Path dir) throws Exception {
+    try (Chain chain = buildChain(dir.resolve("chain"))) {
+      Stores stores = newStores(dir.resolve("overlay"), chain);
+      try {
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                LedgerCheckpointSoakEngine.run(
+                    chain.db,
+                    stores.utxo,
+                    seededTracker(),
+                    seededGov(),
+                    PREVIEW,
+                    chain.snapshot,
+                    dir.resolve("work"),
+                    correctFactory(),
+                    new Config(1, 6, 3, Long.MAX_VALUE, 1),
                     quiet()));
       } finally {
         stores.close();
