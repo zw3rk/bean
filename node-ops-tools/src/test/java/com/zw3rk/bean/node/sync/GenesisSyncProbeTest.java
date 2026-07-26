@@ -137,6 +137,27 @@ final class GenesisSyncProbeTest {
     assertTrue(transport.closed);
   }
 
+  @Test
+  void requestsSixUpdatesByDefault() throws Exception {
+    ChainSyncMessage done = new ChainSyncMessage.Done();
+    FakeTransport transport =
+        new FakeTransport(
+            new HandshakeResult.Accepted(13, VersionData.client(764824073L)),
+            List.of(done, done, done, done, done, done),
+            List.of());
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+    GenesisSyncProbe.run(
+        new String[0],
+        (host, port, timeout) -> transport,
+        new PrintStream(bytes, true, StandardCharsets.UTF_8));
+
+    String output = bytes.toString(StandardCharsets.UTF_8);
+    assertTrue(output.contains("update[5]: Done[]"), output);
+    assertTrue(output.contains("verified 0/6 points (fetched + chain-linked)"), output);
+    assertTrue(transport.closed);
+  }
+
   private static byte[] byronNs8Header(byte[] bareBlock) {
     CborReader outer = new CborReader(MemorySegment.ofArray(bareBlock));
     outer.readArrayHeader();
