@@ -163,6 +163,42 @@ for relevant_path in \
     "census-relevant drift from pinned base: $relevant_path"
 done
 
+R9_LEIOS_REVIEW_FIX_PATH=consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java
+if command -v sha256sum >/dev/null 2>&1; then
+  R9_LEIOS_REVIEW_FIX_SHA256=$(sha256sum "$ROOT/$R9_LEIOS_REVIEW_FIX_PATH" | awk '{print $1}')
+else
+  R9_LEIOS_REVIEW_FIX_SHA256=$(shasum -a 256 "$ROOT/$R9_LEIOS_REVIEW_FIX_PATH" | awk '{print $1}')
+fi
+R9_LEIOS_REVIEW_FIX_FIXTURE=$R9_LEIOS_REVIEW_FIX_PATH$'\t'$R9_LEIOS_REVIEW_FIX_SHA256
+BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH" \
+  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_FIXTURE" \
+  "$CHECKER" >/dev/null
+
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH" \
+  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_PATH"$'\t'"$(printf '0%.0s' {1..64})" \
+  "$CHECKER" 2>&1); then
+  fail "byte-drifted R9 review fix unexpectedly passed"
+fi
+assert_contains "R9 review-fix byte drift" "$output" \
+  "post-base review-fix content drift: $R9_LEIOS_REVIEW_FIX_PATH"
+
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH"$'\n'"wallet/src/main/java/b/Extra.java" \
+  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_FIXTURE" \
+  "$CHECKER" 2>&1); then
+  fail "R9 review fix plus an extra census path unexpectedly passed"
+fi
+assert_contains "R9 review-fix extra path" "$output" \
+  "census-relevant drift from pinned base: wallet/src/main/java/b/Extra.java"
+
 MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tresolver\tpredicate\tdeadline'
 PKG07R1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07b-api-remediation-fanout-2b7b5ca21.md\t-\tsplit-coordinator\t-\t-\t-'
@@ -903,6 +939,10 @@ assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
 R9_BASE=5272650c8433a536c292f121025d187036027769
 assert_contains "checker exact R9 pin" "$(<"$CHECKER")" "$R9_BASE"
+assert_contains "checker exact R9 Leios review-fix path" "$(<"$CHECKER")" \
+  "$R9_LEIOS_REVIEW_FIX_PATH"
+assert_contains "checker exact R9 Leios review-fix SHA-256" "$(<"$CHECKER")" \
+  "$R9_LEIOS_REVIEW_FIX_SHA256"
 assert_contains "refresh R9 nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-R9-NODE-%03d'
 assert_contains "checker exact R9 declared graph" "$(<"$CHECKER")" \
