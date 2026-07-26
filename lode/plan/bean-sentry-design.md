@@ -24,8 +24,8 @@ and all deployment economics are deliberately split out into the companion
 
 > One-line thesis, grounded in the code below: **a bean-sentry edge agent is a
 > capturing *subset* of the diffusion bundle bean already runs on every outbound
-> connection** ([`N2nDuplex`](../../node-app/src/main/java/com/zw3rk/bean/node/relay/N2nDuplex.java) /
-> [`N2nResponders`](../../node-app/src/main/java/com/zw3rk/bean/node/relay/N2nResponders.java)) —
+> connection** ([`N2nDuplex`](../../node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nDuplex.java) /
+> [`N2nResponders`](../../node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nResponders.java)) —
 > swap the mempool-backed consumer for a *capturing* one, drop the mempool *provider*
 > (so it never propagates), drop the ledger/chain-DB, and ship timestamped
 > observations instead of admitting state.
@@ -98,12 +98,12 @@ producer behind NAT diffuses blocks over an *outbound* connection with no inboun
 listener. The same property is what lets a sentry **capture** over outbound
 connections:
 
-- [`N2nDuplex.start(mux, reader, mempool)`](../../node-app/src/main/java/com/zw3rk/bean/node/relay/N2nDuplex.java)
+- [`N2nDuplex.start(mux, reader, transactions)`](../../node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nDuplex.java)
   — "Direction-agnostic: started identically on an **outbound** connection we dialed
   (the peer pulls our chain over the same TCP connection — NAT-friendly, no inbound
   listener needed)." It starts (a) a mempool **provider** initiator that *pushes* our
   txs, and (b) the **responder bundle**.
-- [`N2nResponders.start(...)`](../../node-app/src/main/java/com/zw3rk/bean/node/relay/N2nResponders.java)
+- [`N2nResponders.start(...)`](../../node-diffusion/src/main/java/com/zw3rk/bean/node/relay/N2nResponders.java)
   starts `ChainSyncServer` + `BlockFetchServer` (serve our chain), `KeepAliveServer`,
   and **`TxSubmission2Server` + `MempoolTxConsumer`** — the half that *pulls the peer's
   txs into our mempool*.

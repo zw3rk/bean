@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 29 |
-| Direct production edges | 82 |
-| Direct test/integration edges | 9 |
+| Projects | 32 |
+| Direct production edges | 91 |
+| Direct test/integration edges | 18 |
 | Live temporary exceptions | 7 |
-| Application distributions | 11 |
-| Unconditional libraries | 16 |
+| Application distributions | 12 |
+| Unconditional libraries | 18 |
 | Conditional bridge/tool/library projects | 4 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
@@ -62,7 +62,10 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `network-mux` | 1 | zw3rk | core-library | retain | library | — |
 | `network-protocols` | 2 | zw3rk | core-library | retain | library | — |
 | `node-app` | 5 | zw3rk | node-application | split-before-cut | application | `com.zw3rk.bean.node.Main` |
+| `node-diffusion` | 3 | zw3rk | node-network-runtime | retain | library | — |
 | `plutus-uplc` | 2 | zw3rk | core-library | retain | library | — |
+| `relay-app` | 5 | bitgongjakso | relay-application | move | application | `com.zw3rk.bean.node.relay.RelayMain` |
+| `relay-runtime` | 4 | bitgongjakso | relay-runtime | move | library | — |
 | `sentry-agent` | 4 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.agent.SentryMain` |
 | `sentry-coordinator` | 2 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.coordinator.CoordinatorMain` |
 | `sentry-enricher` | 4 | kalxas | sentry-application | move | application | `com.zw3rk.bean.sentry.enricher.EnricherMain` |
@@ -133,11 +136,20 @@ not transitive.
 | `node-app` | `implementation` | `ledger-conway` |
 | `node-app` | `implementation` | `ledger-dijkstra` |
 | `node-app` | `implementation` | `network-protocols` |
+| `node-app` | `implementation` | `node-diffusion` |
 | `node-app` | `implementation` | `plutus-uplc` |
 | `node-app` | `implementation` | `storage` |
+| `node-diffusion` | `api` | `network-protocols` |
+| `node-diffusion` | `implementation` | `crypto` |
 | `plutus-uplc` | `implementation` | `cbor` |
 | `plutus-uplc` | `implementation` | `crypto` |
 | `plutus-uplc` | `implementation` | `crypto-ffi-sodium` |
+| `relay-app` | `implementation` | `crypto` |
+| `relay-app` | `implementation` | `node-diffusion` |
+| `relay-app` | `implementation` | `relay-runtime` |
+| `relay-runtime` | `api` | `node-diffusion` |
+| `relay-runtime` | `implementation` | `crypto` |
+| `relay-runtime` | `implementation` | `storage` |
 | `sentry-agent` | `implementation` | `sentry-protocol` |
 | `sentry-coordinator` | `implementation` | `sentry-event` |
 | `sentry-enricher` | `implementation` | `ledger-conway` |
@@ -177,7 +189,16 @@ These edges are reported separately and are never promoted to production depende
 | `ledger-dijkstra` | `testImplementation` | `testkit` |
 | `network-protocols` | `testImplementation` | `testkit` |
 | `node-app` | `testImplementation` | `plutus-uplc` |
+| `node-diffusion` | `testImplementation` | `testkit` |
 | `plutus-uplc` | `testImplementation` | `testkit` |
+| `relay-runtime` | `testFixturesImplementation` | `crypto` |
+| `relay-runtime` | `testFixturesImplementation` | `network-protocols` |
+| `relay-runtime` | `testFixturesImplementation` | `storage` |
+| `relay-runtime` | `testImplementation` | `consensus` |
+| `relay-runtime` | `testImplementation` | `crypto-ffi-sodium` |
+| `relay-runtime` | `testImplementation` | `ledger-conway` |
+| `relay-runtime` | `testImplementation` | `node-app` |
+| `relay-runtime` | `testImplementation` | `relay-app` |
 | `sentry-coordinator` | `testImplementation` | `sentry-protocol` |
 | `storage` | `testImplementation` | `testkit` |
 | `tx-fuzzer` | `integrationTestImplementation` | `node-app` |
@@ -216,7 +237,10 @@ graph TD
   network_mux["network-mux<br/>zw3rk · core-library · library"]
   network_protocols["network-protocols<br/>zw3rk · core-library · library"]
   node_app["node-app<br/>zw3rk · node-application · application"]
+  node_diffusion["node-diffusion<br/>zw3rk · node-network-runtime · library"]
   plutus_uplc["plutus-uplc<br/>zw3rk · core-library · library"]
+  relay_app["relay-app<br/>bitgongjakso · relay-application · application"]
+  relay_runtime["relay-runtime<br/>bitgongjakso · relay-runtime · library"]
   sentry_agent["sentry-agent<br/>kalxas · sentry-application · application"]
   sentry_coordinator["sentry-coordinator<br/>kalxas · sentry-application · application"]
   sentry_enricher["sentry-enricher<br/>kalxas · sentry-application · application"]
@@ -279,11 +303,20 @@ graph TD
   node_app -->|implementation| ledger_conway
   node_app -->|implementation| ledger_dijkstra
   node_app -->|implementation| network_protocols
+  node_app -->|implementation| node_diffusion
   node_app -->|implementation| plutus_uplc
   node_app -->|implementation| storage
+  node_diffusion -->|api| network_protocols
+  node_diffusion -->|implementation| crypto
   plutus_uplc -->|implementation| cbor
   plutus_uplc -->|implementation| crypto
   plutus_uplc -->|implementation| crypto_ffi_sodium
+  relay_app -->|implementation| crypto
+  relay_app -->|implementation| node_diffusion
+  relay_app -->|implementation| relay_runtime
+  relay_runtime -->|api| node_diffusion
+  relay_runtime -->|implementation| crypto
+  relay_runtime -->|implementation| storage
   sentry_agent -->|implementation| sentry_protocol
   sentry_coordinator -->|implementation| sentry_event
   sentry_enricher -->|implementation| ledger_conway

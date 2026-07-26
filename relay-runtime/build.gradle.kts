@@ -7,6 +7,8 @@ dependencies {
     api(project(":node-diffusion"))
     implementation(project(":crypto"))
     implementation(project(":storage"))
+    // Relay product integrations exercise the published zw3rk node adapters and validation
+    // artifacts from the Bitgongjakso side. The retained node never depends back on relay-runtime.
     testImplementation(project(":node-app"))
     testImplementation(project(":relay-app"))
     testImplementation(project(":ledger-conway"))

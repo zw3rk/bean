@@ -59,13 +59,19 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # PKG-09 commit 45a451cd7 moved the Leios profile harness into bean-index and removed benchmark's
 # former implementation(project(":bean-index")) edge, so the historical PKG-01 count is now 82.
 assert_contains "current project count" "$actual_output" \
-  "32 projects; 91 direct main edges; 21 declared test/integration edges"
+  "32 projects; 91 direct main edges; 18 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
   $'MAIN\tnode-app\timplementation\tnode-diffusion'
 assert_contains "relay app consumes the Bitgongjakso runtime" "$actual_output" \
   $'MAIN\trelay-app\timplementation\trelay-runtime'
+assert_not_contains "retained node has no relay-runtime test edge" "$actual_output" \
+  $'TEST\tnode-app\ttestImplementation\trelay-runtime'
+assert_not_contains "retained node has no relay-app test edge" "$actual_output" \
+  $'TEST\tnode-app\ttestImplementation\trelay-app'
+assert_not_contains "retained node has no relay-runtime fixtures edge" "$actual_output" \
+  $'TEST\tnode-app\ttestFixtures\trelay-runtime'
 assert_contains "formerly omitted current project" "$actual_output" \
   $'PROJECT\tfrom-genesis-indexer\tlayer=6'
 for moved_project in bean-index from-genesis-indexer sentry-protocol tx-fuzzer; do

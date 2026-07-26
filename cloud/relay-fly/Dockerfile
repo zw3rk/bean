@@ -16,6 +16,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY relay-app /opt/relay-app
+# CUT-04 boundary: entrypoint-leios.sh still stages the zw3rk /opt/node-app distribution beside the
+# Bitgongjakso relay. Treat it as a separately pinned node-distribution input, not a relay source
+# dependency. The monorepo dist-relay target still assembles both inputs locally; CUT-04 converts
+# that staging step to the external pinned artifact before claiming a standalone Bitgongjakso
+# packaging closure.
 COPY node-app /opt/node-app
 COPY entrypoint.sh /entrypoint.sh
 COPY entrypoint-leios.sh /entrypoint-leios.sh

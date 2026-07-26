@@ -39,11 +39,6 @@ dependencies {
     // plutus-uplc is a leaf below ledger-conway (which already uses it at runtime); the
     // dependency-direction gate excludes testImplementation, so this is a test-classpath edge only.
     testImplementation(project(":plutus-uplc"))
-    // Relay subject/regression tests remain here until the source-cut materializer moves their
-    // historical test paths; production has no dependency on either Bitgongjakso project.
-    testImplementation(project(":relay-runtime"))
-    testImplementation(testFixtures(project(":relay-runtime")))
-    testImplementation(project(":relay-app"))
 }
 
 // node-app uses the Foreign Function & Memory API at runtime (VRF via crypto-ffi-sodium, mmap
