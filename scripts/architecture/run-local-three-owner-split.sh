@@ -4,26 +4,59 @@ set -euo pipefail
 
 COMMAND=${1-}
 [[ -n "$COMMAND" ]] && shift
+
 PREPARE_STAGE=
 PREPARE_CLEANUP=0
+
 PUBLISH_ARCHIVE=
+PUBLISH_SOURCE=
 PUBLISH_KALXAS_TARGET=
 PUBLISH_BITGONG_TARGET=
 PUBLISH_KALXAS_STAGE=
 PUBLISH_BITGONG_STAGE=
+PUBLISH_KALXAS_INODE=
+PUBLISH_BITGONG_INODE=
+PUBLISH_KALXAS_HEAD=
+PUBLISH_BITGONG_HEAD=
+PUBLISH_KALXAS_TREE=
+PUBLISH_BITGONG_TREE=
 PUBLISH_KALXAS_MOVED=0
 PUBLISH_BITGONG_MOVED=0
 PUBLISH_SUCCESS=0
+PUBLISH_MOVE_FAILED=0
+
+ZW3RK_ARCHIVE=
+ZW3RK_SOURCE=
 ZW3RK_ARCHIVE_STAGE=
 ZW3RK_PRUNE_TARGET=
+ZW3RK_EXPECTED_INODE=
+ZW3RK_EXPECTED_HEAD=
+ZW3RK_EXPECTED_TREE=
 ZW3RK_STAGE_MOVED=0
 ZW3RK_STAGE_SUCCESS=0
+ZW3RK_MOVE_FAILED=0
+ZW3RK_VALIDATION_CAPTURE=
+
+ARG_FIXTURE_MODE=0
+ARG_SOURCE=
+ARG_CUT_SHA=
+ARG_ARTIFACT_REPOSITORY=
+ARG_ARTIFACT_TUPLE=
+ARG_ZW3RK_NOTICE=
+ARG_BITGONG_NOTICE=
+ARG_KALXAS_NOTICE=
+ARG_KALXAS_TARGET=
+ARG_BITGONG_TARGET=
+ARG_ARCHIVE=
+ARG_ZW3RK_PRUNE=
+ARG_PRUNE_AUTHORITY=
+ARG_DOWNSTREAM_VALIDATION=
 
 usage() {
   cat <<'EOF'
 usage:
   run-local-three-owner-split.sh prepare [--fixture-mode]
-    --source-repository ABSENTLY_CLEAN_GIT_DIR --cut-sha FULL_SHA
+    --source-repository ABSOLUTELY_CLEAN_GIT_DIR --cut-sha FULL_SHA
     --artifact-repository ABSOLUTE_DIR --artifact-tuple ABSOLUTE_FILE
     --zw3rk-notice ABSOLUTE_FILE --bitgongjakso-notice ABSOLUTE_FILE
     --kalxas-notice ABSOLUTE_FILE
@@ -33,11 +66,11 @@ usage:
     --zw3rk-prune-staging ABSENT_ABSOLUTE_PATH
     --zw3rk-prune-authority ABSOLUTE_FILE
 
-  run-local-three-owner-split.sh publish-downstream
-    --coordinator-archive ABSOLUTE_PATH
+  run-local-three-owner-split.sh publish-downstream [--fixture-mode]
+    (the same explicit authority options as prepare)
 
-  run-local-three-owner-split.sh stage-zw3rk-prune
-    --coordinator-archive ABSOLUTE_PATH
+  run-local-three-owner-split.sh stage-zw3rk-prune [--fixture-mode]
+    (the same explicit authority options as prepare)
     --downstream-validation ABSOLUTE_FILE
 
 prepare creates one private coordinator archive and no final owner path. publish-downstream promotes
@@ -45,9 +78,9 @@ Kalxas then Bitgongjakso with catchable-failure rollback. stage-zw3rk-prune acce
 downstream-validation record and publishes only an zw3rk prune REHEARSAL. It never edits or prunes
 the source repository, creates remotes, pushes, deploys, publishes artifacts, or moves credentials.
 
-Cross-directory promotion cannot be one filesystem transaction. The durable state machine and
-restart recovery make ordinary, TERM/INT, and injected failures rollback-safe; SIGKILL or power
-loss can require rerunning publish-downstream to recover a PUBLISHING journal.
+Cross-directory promotion is not one filesystem transaction and this runner does not fsync its
+journal. Catchable failures and signals attempt exact-identity rollback. An interrupted journal
+requires explicit-input revalidation and may require operator recovery.
 EOF
 }
 
@@ -56,68 +89,57 @@ fail() {
   exit 1
 }
 
-cleanup_prepare_global() {
-  if [[ "$PREPARE_CLEANUP" == 1 && -n "$PREPARE_STAGE" ]]; then
-    rm -rf "$PREPARE_STAGE"
-  fi
-}
-
-rollback_publish_global() {
-  if [[ "$PUBLISH_SUCCESS" == 0 && -n "$PUBLISH_ARCHIVE" ]]; then
-    if [[ "$PUBLISH_BITGONG_MOVED" == 1 \
-      && -d "$PUBLISH_BITGONG_TARGET" \
-      && ! -e "$PUBLISH_BITGONG_STAGE" ]]; then
-      mv "$PUBLISH_BITGONG_TARGET" "$PUBLISH_BITGONG_STAGE" || true
-    fi
-    if [[ "$PUBLISH_KALXAS_MOVED" == 1 \
-      && -d "$PUBLISH_KALXAS_TARGET" \
-      && ! -e "$PUBLISH_KALXAS_STAGE" ]]; then
-      mv "$PUBLISH_KALXAS_TARGET" "$PUBLISH_KALXAS_STAGE" || true
-    fi
-    write_state "$PUBLISH_ARCHIVE" PREPARED || true
-  fi
-}
-
-rollback_zw3rk_stage_global() {
-  if [[ "$ZW3RK_STAGE_SUCCESS" == 0 && "$ZW3RK_STAGE_MOVED" == 1 \
-    && -d "$ZW3RK_PRUNE_TARGET" && ! -e "$ZW3RK_ARCHIVE_STAGE" ]]; then
-    mv "$ZW3RK_PRUNE_TARGET" "$ZW3RK_ARCHIVE_STAGE" || true
-  fi
-  if [[ "$ZW3RK_STAGE_SUCCESS" == 0 && -n "$PUBLISH_ARCHIVE" ]]; then
-    rm -f "$PUBLISH_ARCHIVE/evidence/downstream-validation.properties" \
-      "$PUBLISH_ARCHIVE/evidence/downstream-validation.sha256"
-    write_state "$PUBLISH_ARCHIVE" DOWNSTREAM_PUBLISHED || true
-  fi
-}
-
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
+}
+
+contains_c0_or_del() {
+  LC_ALL=C perl -e 'exit((shift // q{}) =~ /[\x00-\x1f\x7f]/ ? 0 : 1)' "$1"
+}
+
+reject_control_value() {
+  local value=$1
+  local label=$2
+  if contains_c0_or_del "$value"; then
+    fail "$label contains a C0 or DEL byte"
+  fi
+}
+
+reject_recorded_path() {
+  local path=$1
+  local label=$2
+  reject_control_value "$path" "$label"
+  [[ "$path" != *"="* ]] \
+    || fail "$label contains '=' and cannot be recorded canonically"
 }
 
 require_regular_file() {
   local path=$1
   local label=$2
   [[ "$path" == /* ]] || fail "$label must be an absolute path"
+  reject_recorded_path "$path" "$label"
   [[ ! -L "$path" ]] || fail "$label must not be a symlink"
   [[ -f "$path" ]] || fail "$label must be a regular file"
   [[ -s "$path" ]] || fail "$label must not be empty"
-}
-
-reject_control_path() {
-  local path=$1
-  local label=$2
-  [[ "$path" != *$'\n'* && "$path" != *$'\r'* && "$path" != *$'\t'* ]] \
-    || fail "$label contains a control byte"
-  [[ "$path" != *"="* ]] || fail "$label contains '=' and cannot be recorded canonically"
 }
 
 canonical_existing_dir() {
   local path=$1
   local label=$2
   [[ "$path" == /* ]] || fail "$label must be an absolute path"
-  reject_control_path "$path" "$label"
+  reject_recorded_path "$path" "$label"
   [[ ! -L "$path" ]] || fail "$label must not be a symlink"
   [[ -d "$path" ]] || fail "$label must be an existing directory"
+  (cd "$path" && pwd -P)
+}
+
+canonical_existing_regular_directory() {
+  local path=$1
+  local label=$2
+  [[ "$path" == /* ]] || fail "$label must be an absolute path"
+  reject_recorded_path "$path" "$label"
+  [[ ! -L "$path" && -d "$path" ]] \
+    || fail "$label must be an existing regular directory"
   (cd "$path" && pwd -P)
 }
 
@@ -125,19 +147,16 @@ canonical_file() {
   local path=$1
   local label=$2
   require_regular_file "$path" "$label"
-  reject_control_path "$path" "$label"
   local parent
   parent=$(cd "$(dirname "$path")" && pwd -P)
   printf '%s/%s\n' "$parent" "$(basename "$path")"
 }
 
-canonical_absent_path() {
+canonical_destination_path() {
   local path=$1
   local label=$2
   [[ "$path" == /* ]] || fail "$label must be an absolute path"
-  reject_control_path "$path" "$label"
-  [[ ! -e "$path" && ! -L "$path" ]] \
-    || fail "$label must be absent and not a symlink: $path"
+  reject_recorded_path "$path" "$label"
   local parent basename
   parent=$(cd "$(dirname "$path")" && pwd -P) \
     || fail "$label parent must exist"
@@ -145,6 +164,16 @@ canonical_absent_path() {
   [[ "$basename" != "." && "$basename" != ".." && -n "$basename" ]] \
     || fail "$label has an invalid basename"
   printf '%s/%s\n' "$parent" "$basename"
+}
+
+canonical_absent_path() {
+  local path label canonical
+  path=$1
+  label=$2
+  canonical=$(canonical_destination_path "$path" "$label")
+  [[ ! -e "$canonical" && ! -L "$canonical" ]] \
+    || fail "$label must be absent and not a symlink: $canonical"
+  printf '%s\n' "$canonical"
 }
 
 path_contains() {
@@ -179,11 +208,17 @@ property() {
   local file=$1
   local key=$2
   local count value
+  if ! LC_ALL=C perl -e '
+    local $/;
+    my $bytes = <>;
+    exit($bytes =~ /[\x00-\x09\x0b\x0c\x0d\x0e-\x1f\x7f]/ ? 1 : 0);
+  ' "$file"; then
+    fail "$file contains a C0 or DEL byte"
+  fi
   count=$(awk -F= -v key="$key" '$1 == key { count++ } END { print count + 0 }' "$file")
   [[ "$count" == 1 ]] || fail "$file must contain exactly one '$key' property"
   value=$(awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); print }' "$file")
-  [[ "$value" != *$'\n'* && "$value" != *$'\r'* && "$value" != *$'\t'* ]] \
-    || fail "$file property '$key' contains a control byte"
+  reject_control_value "$value" "$file property '$key'"
   printf '%s\n' "$value"
 }
 
@@ -191,13 +226,91 @@ write_state() {
   local archive=$1
   local state=$2
   local temporary="$archive/.state.properties.tmp.$$"
-  [[ -f "$archive/plan.properties" ]] || fail "cannot write state without a plan"
+  [[ -f "$archive/plan.properties" && ! -L "$archive/plan.properties" ]] \
+    || fail "cannot write state without a regular plan"
   (
     umask 077
     printf 'state=%s\n' "$state"
     printf 'plan_sha256=%s\n' "$(sha256_file "$archive/plan.properties")"
   ) >"$temporary"
   mv "$temporary" "$archive/state.properties"
+}
+
+path_identity() {
+  local path=$1
+  local kind=$2
+  perl -e '
+    my ($path, $kind) = @ARGV;
+    my @s = lstat($path);
+    exit 1 unless @s && !-l _;
+    exit 1 if $kind eq "file" && !-f _;
+    exit 1 if $kind eq "directory" && !-d _;
+    print "$s[0]:$s[1]\n";
+  ' "$path" "$kind"
+}
+
+capture_regular_file() {
+  local source=$1
+  local destination=$2
+  local label=$3
+  local error
+  error=$(
+    perl -MFcntl=:DEFAULT -e '
+      use strict;
+      use warnings;
+      my ($source, $destination) = @ARGV;
+      my @before = lstat($source);
+      my $before_is_link = @before ? -l _ : 0;
+      my $before_is_file = @before ? -f _ : 0;
+      die "caller is not a regular non-symlink file\n"
+        unless @before && $before_is_file && !$before_is_link;
+      sysopen(my $in, $source, O_RDONLY)
+        or die "cannot open caller file: $!\n";
+      my @opened = stat($in);
+      die "caller identity changed while opening\n"
+        unless @opened && $before[0] == $opened[0] && $before[1] == $opened[1];
+      sysopen(my $out, $destination, O_WRONLY | O_CREAT | O_EXCL, 0600)
+        or die "cannot create private capture: $!\n";
+      my $buffer;
+      while (1) {
+        my $read = sysread($in, $buffer, 65536);
+        die "cannot read caller file: $!\n" unless defined $read;
+        last if $read == 0;
+        my $offset = 0;
+        while ($offset < $read) {
+          my $written = syswrite($out, $buffer, $read - $offset, $offset);
+          die "cannot write private capture: $!\n" unless defined $written;
+          $offset += $written;
+        }
+      }
+      close($out) or die "cannot close private capture: $!\n";
+      my @after = lstat($source);
+      my $after_is_link = @after ? -l _ : 0;
+      my @opened_after = stat($in);
+      die "caller identity changed during capture\n"
+        unless @after && @opened_after && !$after_is_link
+          && $before[0] == $after[0] && $before[1] == $after[1]
+          && $before[0] == $opened_after[0] && $before[1] == $opened_after[1]
+          && $before[7] == $after[7] && $before[9] == $after[9]
+          && $before[7] == $opened_after[7] && $before[9] == $opened_after[9];
+      close($in) or die "cannot close caller file: $!\n";
+    ' "$source" "$destination" 2>&1
+  ) || fail "$label could not be captured safely: $error"
+  [[ -s "$destination" ]] || fail "$label capture must not be empty"
+}
+
+assert_caller_file_unchanged() {
+  local path=$1
+  local expected_identity=$2
+  local expected_sha=$3
+  local label=$4
+  local actual_identity
+  actual_identity=$(path_identity "$path" file 2>/dev/null) \
+    || fail "$label caller identity changed after prepare"
+  [[ "$actual_identity" == "$expected_identity" ]] \
+    || fail "$label caller identity changed after prepare"
+  [[ $(sha256_file "$path") == "$expected_sha" ]] \
+    || fail "$label caller bytes changed after prepare"
 }
 
 device_id() {
@@ -250,8 +363,9 @@ check_artifact_tuple() {
     || fail "artifact tuple version mismatch"
   [[ "$ledger_sha" =~ ^[0-9a-f]{64}$ && "$tree_sha" =~ ^[0-9a-f]{64}$ ]] \
     || fail "artifact tuple contains a malformed SHA-256"
-  [[ -f "$repository/.bean-evidence/sha256sums.tsv" ]] \
-    || fail "artifact repository lacks .bean-evidence/sha256sums.tsv"
+  [[ -f "$repository/.bean-evidence/sha256sums.tsv" \
+    && ! -L "$repository/.bean-evidence/sha256sums.tsv" ]] \
+    || fail "artifact repository lacks regular .bean-evidence/sha256sums.tsv"
   actual=$(sha256_file "$repository/.bean-evidence/sha256sums.tsv")
   [[ "$actual" == "$ledger_sha" ]] || fail "artifact tuple ledger SHA-256 mismatch"
   actual=$(artifact_tree_sha256 "$repository")
@@ -295,6 +409,21 @@ check_exact_tools() {
     || fail "Perl must be exactly v5.34.1 from the pinned development shell"
 }
 
+require_committed_helpers() {
+  local checkout=$1
+  local path
+  for path in \
+    scripts/architecture/cut-materializer.pl \
+    scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/materialize-three-owner-rehearsal.sh \
+    scripts/architecture/materialize-kalxas-rehearsal.sh \
+    scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
+    scripts/architecture/materialize-zw3rk-rehearsal.sh; do
+    [[ -f "$checkout/$path" && ! -L "$checkout/$path" ]] \
+      || fail "committed materializer is absent, non-regular, or a symlink: $path"
+  done
+}
+
 run_committed_gates() {
   local checkout=$1
   local cut_sha=$2
@@ -328,10 +457,20 @@ run_committed_gates() {
     --source-sha "$cut_sha" "$artifact_repository"
 }
 
+assert_no_internal_symlinks() {
+  local repository=$1
+  local owner=$2
+  local found
+  found=$(
+    find "$repository" -path "$repository/.git" -prune -o -type l -print -quit
+  )
+  [[ -z "$found" ]] || fail "$owner repository contains an internal symlink: $found"
+}
+
 copy_legal_inputs() {
   local repository=$1
   local source=$2
-  local notice=$3
+  local captured_notice=$3
   [[ ! -e "$repository/LICENSE" && ! -L "$repository/LICENSE" ]] \
     || fail "materialized owner root unexpectedly contains LICENSE"
   [[ ! -e "$repository/NOTICE" && ! -L "$repository/NOTICE" ]] \
@@ -341,7 +480,7 @@ copy_legal_inputs() {
     && ! -L "$repository/config/license-header.txt" ]] \
     || fail "materialized owner root unexpectedly contains config/license-header.txt"
   cp "$source/LICENSE" "$repository/LICENSE"
-  cp "$notice" "$repository/NOTICE"
+  cp "$captured_notice" "$repository/NOTICE"
   cp "$source/config/license-header.txt" "$repository/config/license-header.txt"
   chmod 0644 "$repository/LICENSE" "$repository/NOTICE" \
     "$repository/config/license-header.txt"
@@ -375,9 +514,12 @@ verify_materialized_repository() {
   local artifact_repository=$3
   local version=$4
   local fixture_mode=$5
-  [[ -f "$repository/LICENSE" && -f "$repository/NOTICE" \
-    && -f "$repository/config/license-header.txt" ]] \
-    || fail "$owner materialization lacks assembled legal inputs"
+  [[ -f "$repository/LICENSE" && ! -L "$repository/LICENSE" \
+    && -f "$repository/NOTICE" && ! -L "$repository/NOTICE" \
+    && -f "$repository/config/license-header.txt" \
+    && ! -L "$repository/config/license-header.txt" ]] \
+    || fail "$owner materialization lacks regular assembled legal inputs"
+  assert_no_internal_symlinks "$repository" "$owner"
   [[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "$owner materialized repository is dirty"
   [[ -z $(git -C "$repository" remote) ]] \
@@ -391,14 +533,24 @@ verify_materialized_repository() {
     make -C "$repository" cut-cold-check >/dev/null
 }
 
+generate_tree_ledger() {
+  local source=$1
+  local repository=$2
+  local output=$3
+  [[ -f "$source/scripts/architecture/cut-materializer.pl" \
+    && ! -L "$source/scripts/architecture/cut-materializer.pl" ]] \
+    || fail "current source lacks regular cut-materializer.pl"
+  perl "$source/scripts/architecture/cut-materializer.pl" git-tree-ledger \
+    --repository "$repository" --commit HEAD --output "$output"
+}
+
 write_final_tree_evidence() {
-  local checkout=$1
+  local source=$1
   local repository=$2
   local evidence=$3
   local owner=$4
   local output="$evidence/final-tree.tsv"
-  perl "$checkout/scripts/architecture/cut-materializer.pl" git-tree-ledger \
-    --repository "$repository" --commit HEAD --output "$output"
+  generate_tree_ledger "$source" "$repository" "$output"
   local tree_sha head
   tree_sha=$(sha256_file "$output")
   head=$(git -C "$repository" rev-parse HEAD)
@@ -408,6 +560,57 @@ write_final_tree_evidence() {
     printf 'head=%s\n' "$head"
     printf 'tree_sha256=%s\n' "$tree_sha"
   } >"$evidence/final.properties"
+}
+
+verify_owner_against_evidence() {
+  local repository=$1
+  local owner=$2
+  local label=$3
+  local source=$4
+  local evidence=$5
+  local expected_head=$6
+  local expected_tree=$7
+  local artifact_repository=$8
+  local version=$9
+  local fixture_mode=${10}
+  canonical_existing_regular_directory "$repository" "$label target" >/dev/null
+  [[ -f "$evidence/final.properties" && ! -L "$evidence/final.properties" \
+    && -f "$evidence/final-tree.tsv" && ! -L "$evidence/final-tree.tsv" ]] \
+    || fail "$label accepted evidence is absent, non-regular, or a symlink"
+  local actual_head evidence_head evidence_tree evidence_owner temporary actual_tree
+  actual_head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+    || fail "$label target is not a valid Git repository"
+  [[ "$actual_head" == "$expected_head" ]] \
+    || fail "$label target HEAD differs from accepted evidence"
+  evidence_head=$(property "$evidence/final.properties" head)
+  evidence_tree=$(property "$evidence/final.properties" tree_sha256)
+  evidence_owner=$(property "$evidence/final.properties" owner)
+  [[ $(property "$evidence/final.properties" format) == \
+    bean-local-split-owner-final-v1 ]] \
+    || fail "$label evidence has the wrong format"
+  [[ "$evidence_owner" == "$owner" ]] || fail "$label evidence owner mismatch"
+  [[ "$evidence_head" == "$expected_head" ]] \
+    || fail "$label plan HEAD differs from final evidence"
+  [[ "$evidence_tree" == "$expected_tree" ]] \
+    || fail "$label plan tree differs from final evidence"
+  [[ $(sha256_file "$evidence/final-tree.tsv") == "$expected_tree" ]] \
+    || fail "$label final tree evidence SHA-256 mismatch"
+  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-owner-tree.XXXXXX")
+  rm -f "$temporary"
+  if ! generate_tree_ledger "$source" "$repository" "$temporary"; then
+    rm -f "$temporary"
+    fail "$label target tree could not be recomputed"
+  fi
+  actual_tree=$(sha256_file "$temporary")
+  if ! cmp -s "$temporary" "$evidence/final-tree.tsv"; then
+    rm -f "$temporary"
+    fail "$label target tree differs from accepted evidence"
+  fi
+  rm -f "$temporary"
+  [[ "$actual_tree" == "$expected_tree" ]] \
+    || fail "$label recomputed target tree SHA-256 mismatch"
+  verify_materialized_repository \
+    "$repository" "$owner" "$artifact_repository" "$version" "$fixture_mode"
 }
 
 fixture_interrupt() {
@@ -429,116 +632,515 @@ fixture_interrupt() {
   fi
 }
 
-prepare_split() {
-  local fixture_mode=0 source='' cut_sha='' artifact_repository='' artifact_tuple=''
-  local zw3rk_notice='' bitgong_notice='' kalxas_notice=''
-  local kalxas_target='' bitgong_target='' archive='' zw3rk_prune=''
-  local prune_authority=''
+fixture_barrier() {
+  local fixture_mode=$1
+  local point=$2
+  [[ "$fixture_mode" == 1 ]] || return 0
+  [[ "${BEAN_SPLIT_RUNNER_TEST_BARRIER:-}" == "$point" ]] || return 0
+  local ready=${BEAN_SPLIT_RUNNER_TEST_BARRIER_READY:-}
+  [[ -n "$ready" && "$ready" == /* ]] \
+    || fail "fixture barrier requires an absolute ready path"
+  reject_recorded_path "$ready" "fixture barrier ready path"
+  [[ ! -e "$ready" && ! -L "$ready" ]] \
+    || fail "fixture barrier ready path must be absent"
+  (umask 077; printf 'ready\n' >"$ready")
+  while [[ ! -e "$ready.release" ]]; do
+    sleep 0.05
+  done
+}
+
+reset_common_args() {
+  ARG_FIXTURE_MODE=0
+  ARG_SOURCE=
+  ARG_CUT_SHA=
+  ARG_ARTIFACT_REPOSITORY=
+  ARG_ARTIFACT_TUPLE=
+  ARG_ZW3RK_NOTICE=
+  ARG_BITGONG_NOTICE=
+  ARG_KALXAS_NOTICE=
+  ARG_KALXAS_TARGET=
+  ARG_BITGONG_TARGET=
+  ARG_ARCHIVE=
+  ARG_ZW3RK_PRUNE=
+  ARG_PRUNE_AUTHORITY=
+  ARG_DOWNSTREAM_VALIDATION=
+}
+
+parse_common_args() {
+  local phase=$1
+  shift
+  reset_common_args
   while (($#)); do
     case "$1" in
-      --fixture-mode) fixture_mode=1 ;;
-      --source-repository) shift; source=${1-} ;;
-      --cut-sha) shift; cut_sha=${1-} ;;
-      --artifact-repository) shift; artifact_repository=${1-} ;;
-      --artifact-tuple) shift; artifact_tuple=${1-} ;;
-      --zw3rk-notice) shift; zw3rk_notice=${1-} ;;
-      --bitgongjakso-notice) shift; bitgong_notice=${1-} ;;
-      --kalxas-notice) shift; kalxas_notice=${1-} ;;
-      --kalxas-target) shift; kalxas_target=${1-} ;;
-      --bitgongjakso-target) shift; bitgong_target=${1-} ;;
-      --coordinator-archive) shift; archive=${1-} ;;
-      --zw3rk-prune-staging) shift; zw3rk_prune=${1-} ;;
-      --zw3rk-prune-authority) shift; prune_authority=${1-} ;;
+      --fixture-mode) ARG_FIXTURE_MODE=1 ;;
+      --source-repository) shift; ARG_SOURCE=${1-} ;;
+      --cut-sha) shift; ARG_CUT_SHA=${1-} ;;
+      --artifact-repository) shift; ARG_ARTIFACT_REPOSITORY=${1-} ;;
+      --artifact-tuple) shift; ARG_ARTIFACT_TUPLE=${1-} ;;
+      --zw3rk-notice) shift; ARG_ZW3RK_NOTICE=${1-} ;;
+      --bitgongjakso-notice) shift; ARG_BITGONG_NOTICE=${1-} ;;
+      --kalxas-notice) shift; ARG_KALXAS_NOTICE=${1-} ;;
+      --kalxas-target) shift; ARG_KALXAS_TARGET=${1-} ;;
+      --bitgongjakso-target) shift; ARG_BITGONG_TARGET=${1-} ;;
+      --coordinator-archive) shift; ARG_ARCHIVE=${1-} ;;
+      --zw3rk-prune-staging) shift; ARG_ZW3RK_PRUNE=${1-} ;;
+      --zw3rk-prune-authority) shift; ARG_PRUNE_AUTHORITY=${1-} ;;
+      --downstream-validation)
+        [[ "$phase" == stage-zw3rk-prune ]] \
+          || fail "unknown $phase argument: $1"
+        shift
+        ARG_DOWNSTREAM_VALIDATION=${1-}
+        ;;
       -h|--help) usage; exit 0 ;;
-      *) fail "unknown prepare argument: $1" ;;
+      *) fail "unknown $phase argument: $1" ;;
     esac
     shift
   done
-  local binding
-  for binding in source cut_sha artifact_repository artifact_tuple zw3rk_notice \
-    bitgong_notice kalxas_notice kalxas_target bitgong_target archive \
-    zw3rk_prune prune_authority; do
-    [[ -n "${!binding}" ]] || fail "prepare is missing --${binding//_/-}"
-  done
-  [[ "$cut_sha" =~ ^[0-9a-f]{40}$ ]] \
-    || fail "CUT_SHA must be a full lowercase 40-hex commit"
+  [[ -n "$ARG_SOURCE" ]] || fail "$phase is missing --source-repository"
+  [[ -n "$ARG_CUT_SHA" ]] || fail "$phase is missing --cut-sha"
+  [[ -n "$ARG_ARTIFACT_REPOSITORY" ]] \
+    || fail "$phase is missing --artifact-repository"
+  [[ -n "$ARG_ARTIFACT_TUPLE" ]] || fail "$phase is missing --artifact-tuple"
+  [[ -n "$ARG_ZW3RK_NOTICE" ]] || fail "$phase is missing --zw3rk-notice"
+  [[ -n "$ARG_BITGONG_NOTICE" ]] \
+    || fail "$phase is missing --bitgongjakso-notice"
+  [[ -n "$ARG_KALXAS_NOTICE" ]] || fail "$phase is missing --kalxas-notice"
+  [[ -n "$ARG_KALXAS_TARGET" ]] || fail "$phase is missing --kalxas-target"
+  [[ -n "$ARG_BITGONG_TARGET" ]] \
+    || fail "$phase is missing --bitgongjakso-target"
+  [[ -n "$ARG_ARCHIVE" ]] || fail "$phase is missing --coordinator-archive"
+  [[ -n "$ARG_ZW3RK_PRUNE" ]] || fail "$phase is missing --zw3rk-prune-staging"
+  [[ -n "$ARG_PRUNE_AUTHORITY" ]] \
+    || fail "$phase is missing --zw3rk-prune-authority"
+  if [[ "$phase" == stage-zw3rk-prune ]]; then
+    [[ -n "$ARG_DOWNSTREAM_VALIDATION" ]] \
+      || fail "stage-zw3rk-prune is missing --downstream-validation"
+  fi
+}
 
-  source=$(canonical_existing_dir "$source" "source repository")
-  artifact_repository=$(
-    canonical_existing_dir "$artifact_repository" "artifact repository"
+validate_common_inputs() {
+  local phase=$1
+  [[ "$ARG_CUT_SHA" =~ ^[0-9a-f]{40}$ ]] \
+    || fail "CUT_SHA must be a full lowercase 40-hex commit"
+  ARG_SOURCE=$(canonical_existing_dir "$ARG_SOURCE" "source repository")
+  ARG_ARTIFACT_REPOSITORY=$(
+    canonical_existing_dir "$ARG_ARTIFACT_REPOSITORY" "artifact repository"
   )
-  artifact_tuple=$(canonical_file "$artifact_tuple" "artifact tuple")
-  zw3rk_notice=$(canonical_file "$zw3rk_notice" "zw3rk NOTICE")
-  bitgong_notice=$(canonical_file "$bitgong_notice" "Bitgongjakso NOTICE")
-  kalxas_notice=$(canonical_file "$kalxas_notice" "Kalxas NOTICE")
-  prune_authority=$(canonical_file "$prune_authority" "zw3rk prune authority")
-  kalxas_target=$(canonical_absent_path "$kalxas_target" "Kalxas target")
-  bitgong_target=$(canonical_absent_path "$bitgong_target" "Bitgongjakso target")
-  archive=$(canonical_absent_path "$archive" "coordinator archive")
-  zw3rk_prune=$(canonical_absent_path "$zw3rk_prune" "zw3rk prune staging")
-  assert_distinct_paths "$kalxas_target" "$bitgong_target" "$archive" "$zw3rk_prune"
+  ARG_ARTIFACT_TUPLE=$(canonical_file "$ARG_ARTIFACT_TUPLE" "artifact tuple")
+  ARG_ZW3RK_NOTICE=$(canonical_file "$ARG_ZW3RK_NOTICE" "zw3rk NOTICE")
+  ARG_BITGONG_NOTICE=$(
+    canonical_file "$ARG_BITGONG_NOTICE" "Bitgongjakso NOTICE"
+  )
+  ARG_KALXAS_NOTICE=$(canonical_file "$ARG_KALXAS_NOTICE" "Kalxas NOTICE")
+  ARG_PRUNE_AUTHORITY=$(
+    canonical_file "$ARG_PRUNE_AUTHORITY" "zw3rk prune authority"
+  )
+  ARG_KALXAS_TARGET=$(
+    canonical_destination_path "$ARG_KALXAS_TARGET" "Kalxas target"
+  )
+  ARG_BITGONG_TARGET=$(
+    canonical_destination_path "$ARG_BITGONG_TARGET" "Bitgongjakso target"
+  )
+  ARG_ZW3RK_PRUNE=$(
+    canonical_destination_path "$ARG_ZW3RK_PRUNE" "zw3rk prune staging"
+  )
+  if [[ "$phase" == prepare ]]; then
+    ARG_ARCHIVE=$(canonical_absent_path "$ARG_ARCHIVE" "coordinator archive")
+    [[ ! -e "$ARG_KALXAS_TARGET" && ! -L "$ARG_KALXAS_TARGET" ]] \
+      || fail "Kalxas target must be absent and not a symlink: $ARG_KALXAS_TARGET"
+    [[ ! -e "$ARG_BITGONG_TARGET" && ! -L "$ARG_BITGONG_TARGET" ]] \
+      || fail "Bitgongjakso target must be absent and not a symlink: $ARG_BITGONG_TARGET"
+    [[ ! -e "$ARG_ZW3RK_PRUNE" && ! -L "$ARG_ZW3RK_PRUNE" ]] \
+      || fail "zw3rk prune staging must be absent and not a symlink: $ARG_ZW3RK_PRUNE"
+  else
+    ARG_ARCHIVE=$(canonical_existing_dir "$ARG_ARCHIVE" "coordinator archive")
+  fi
+  if [[ "$phase" == stage-zw3rk-prune ]]; then
+    ARG_DOWNSTREAM_VALIDATION=$(
+      canonical_file "$ARG_DOWNSTREAM_VALIDATION" "downstream validation"
+    )
+  fi
   assert_distinct_paths \
-    "$artifact_repository" "$kalxas_target" "$bitgong_target" "$archive" "$zw3rk_prune"
+    "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
+  assert_distinct_paths \
+    "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
+    "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
   local output
-  for output in "$artifact_repository" "$kalxas_target" "$bitgong_target" \
-    "$archive" "$zw3rk_prune"; do
-    assert_outside_source "$source" "$output" "split output"
+  for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
+    "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
+    assert_outside_source "$ARG_SOURCE" "$output" "split output"
   done
-  [[ ! -L "$source/LICENSE" && -f "$source/LICENSE" ]] \
+  [[ ! -L "$ARG_SOURCE/LICENSE" && -f "$ARG_SOURCE/LICENSE" ]] \
     || fail "source LICENSE is absent or a symlink"
-  [[ ! -L "$source/config/license-header.txt" \
-    && -f "$source/config/license-header.txt" ]] \
+  [[ ! -L "$ARG_SOURCE/config/license-header.txt" \
+    && -f "$ARG_SOURCE/config/license-header.txt" ]] \
     || fail "source license header is absent or a symlink"
-  check_source_identity "$source" "$cut_sha"
-  check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
-  if [[ "$fixture_mode" == 1 ]]; then
-    [[ -f "$source/.bean-split-runner-fixture" \
-      && ! -L "$source/.bean-split-runner-fixture" \
-      && $(<"$source/.bean-split-runner-fixture") == \
+  require_committed_helpers "$ARG_SOURCE"
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    [[ -f "$ARG_SOURCE/.bean-split-runner-fixture" \
+      && ! -L "$ARG_SOURCE/.bean-split-runner-fixture" \
+      && $(<"$ARG_SOURCE/.bean-split-runner-fixture") == \
         bean-local-three-owner-split-fixture-v1 ]] \
       || fail "--fixture-mode requires the committed split-runner fixture marker"
     local fixture_root
-    fixture_root=$(dirname "$source")
-    for output in "$artifact_repository" "$kalxas_target" "$bitgong_target" \
-      "$archive" "$zw3rk_prune"; do
+    fixture_root=$(dirname "$ARG_SOURCE")
+    for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
+      "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
       path_contains "$fixture_root" "$output" \
         || fail "--fixture-mode output escapes the fixture sandbox: $output"
     done
+  else
+    check_no_active_forge_or_gradle
+    check_exact_tools
   fi
-  [[ $(property "$prune_authority" format) == \
+}
+
+validate_prune_authority() {
+  local authority=$1
+  local source=$2
+  local cut_sha=$3
+  [[ $(property "$authority" format) == \
     bean-zw3rk-prune-rehearsal-authority-v1 ]] \
     || fail "zw3rk prune authority has the wrong format"
-  [[ $(property "$prune_authority" cut_sha) == "$cut_sha" ]] \
+  [[ $(property "$authority" cut_sha) == "$cut_sha" ]] \
     || fail "zw3rk prune authority CUT_SHA mismatch"
-  [[ $(property "$prune_authority" scope) == ZW3RK_PRUNE_REHEARSAL_ONLY ]] \
+  [[ $(property "$authority" scope) == ZW3RK_PRUNE_REHEARSAL_ONLY ]] \
     || fail "zw3rk prune authority must be rehearsal-only"
   local authority_source
   authority_source=$(
-    canonical_existing_dir "$(property "$prune_authority" source_repository)" \
+    canonical_existing_dir "$(property "$authority" source_repository)" \
       "zw3rk prune authority source repository"
   )
   [[ "$authority_source" == "$source" ]] \
     || fail "zw3rk prune authority source repository mismatch"
+}
 
-  if [[ "$fixture_mode" == 0 ]]; then
-    check_no_active_forge_or_gradle
-    check_exact_tools
+validate_archive() {
+  local archive=$1
+  [[ -f "$archive/plan.properties" && ! -L "$archive/plan.properties" \
+    && -f "$archive/state.properties" && ! -L "$archive/state.properties" ]] \
+    || fail "coordinator archive lacks regular plan/state"
+  [[ $(property "$archive/plan.properties" format) == \
+    bean-local-three-owner-split-plan-v1 ]] \
+    || fail "coordinator archive plan has the wrong format"
+  [[ $(property "$archive/state.properties" plan_sha256) == \
+    "$(sha256_file "$archive/plan.properties")" ]] \
+    || fail "coordinator archive plan/state integrity mismatch"
+}
+
+assert_plan_binding() {
+  local plan=$1
+  [[ $(property "$plan" fixture_mode) == "$ARG_FIXTURE_MODE" ]] \
+    || fail "explicit fixture mode differs from prepared authority"
+  [[ $(property "$plan" cut_sha) == "$ARG_CUT_SHA" ]] \
+    || fail "explicit CUT_SHA differs from prepared authority"
+  [[ $(property "$plan" source_repository) == "$ARG_SOURCE" ]] \
+    || fail "explicit source repository differs from prepared authority"
+  [[ $(property "$plan" artifact_repository) == "$ARG_ARTIFACT_REPOSITORY" ]] \
+    || fail "explicit artifact repository differs from prepared authority"
+  [[ $(property "$plan" artifact_tuple) == "$ARG_ARTIFACT_TUPLE" ]] \
+    || fail "explicit artifact tuple differs from prepared authority"
+  [[ $(property "$plan" zw3rk_notice) == "$ARG_ZW3RK_NOTICE" ]] \
+    || fail "explicit zw3rk NOTICE differs from prepared authority"
+  [[ $(property "$plan" bitgongjakso_notice) == "$ARG_BITGONG_NOTICE" ]] \
+    || fail "explicit Bitgongjakso NOTICE differs from prepared authority"
+  [[ $(property "$plan" kalxas_notice) == "$ARG_KALXAS_NOTICE" ]] \
+    || fail "explicit Kalxas NOTICE differs from prepared authority"
+  [[ $(property "$plan" kalxas_target) == "$ARG_KALXAS_TARGET" ]] \
+    || fail "explicit Kalxas target differs from prepared authority"
+  [[ $(property "$plan" bitgongjakso_target) == "$ARG_BITGONG_TARGET" ]] \
+    || fail "explicit Bitgongjakso target differs from prepared authority"
+  [[ $(property "$plan" coordinator_archive) == "$ARG_ARCHIVE" ]] \
+    || fail "explicit coordinator archive differs from prepared authority"
+  [[ $(property "$plan" zw3rk_prune_staging) == "$ARG_ZW3RK_PRUNE" ]] \
+    || fail "explicit zw3rk prune staging differs from prepared authority"
+  [[ $(property "$plan" zw3rk_prune_authority) == "$ARG_PRUNE_AUTHORITY" ]] \
+    || fail "explicit zw3rk prune authority differs from prepared authority"
+}
+
+check_bound_inputs() {
+  local archive=$1
+  local plan="$archive/plan.properties"
+  assert_caller_file_unchanged \
+    "$ARG_ARTIFACT_TUPLE" "$(property "$plan" artifact_tuple_identity)" \
+    "$(property "$plan" artifact_tuple_sha256)" "artifact tuple"
+  assert_caller_file_unchanged \
+    "$ARG_ZW3RK_NOTICE" "$(property "$plan" zw3rk_notice_identity)" \
+    "$(property "$plan" zw3rk_notice_sha256)" "zw3rk NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_BITGONG_NOTICE" "$(property "$plan" bitgongjakso_notice_identity)" \
+    "$(property "$plan" bitgongjakso_notice_sha256)" "Bitgongjakso NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_KALXAS_NOTICE" "$(property "$plan" kalxas_notice_identity)" \
+    "$(property "$plan" kalxas_notice_sha256)" "Kalxas NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_PRUNE_AUTHORITY" "$(property "$plan" zw3rk_prune_authority_identity)" \
+    "$(property "$plan" zw3rk_prune_authority_sha256)" "zw3rk prune authority"
+  local captured key expected label
+  for key in artifact_tuple zw3rk_notice bitgongjakso_notice kalxas_notice \
+    zw3rk_prune_authority; do
+    case "$key" in
+      artifact_tuple)
+        captured="$archive/inputs/artifact-tuple.properties"
+        label="artifact tuple"
+        ;;
+      zw3rk_notice) captured="$archive/inputs/zw3rk.NOTICE"; label="zw3rk NOTICE" ;;
+      bitgongjakso_notice)
+        captured="$archive/inputs/bitgongjakso.NOTICE"
+        label="Bitgongjakso NOTICE"
+        ;;
+      kalxas_notice) captured="$archive/inputs/kalxas.NOTICE"; label="Kalxas NOTICE" ;;
+      zw3rk_prune_authority)
+        captured="$archive/inputs/zw3rk-prune-authority.properties"
+        label="zw3rk prune authority"
+        ;;
+    esac
+    [[ -f "$captured" && ! -L "$captured" && -O "$captured" ]] \
+      || fail "captured $label is absent, non-regular, or a symlink"
+    expected=$(property "$plan" "${key}_sha256")
+    [[ $(sha256_file "$captured") == "$expected" ]] \
+      || fail "captured $label bytes differ from prepared authority"
+  done
+  validate_prune_authority \
+    "$archive/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$archive/inputs/artifact-tuple.properties" "$ARG_ARTIFACT_REPOSITORY" \
+    "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+}
+
+cleanup_prepare_global() {
+  if [[ "$PREPARE_CLEANUP" == 1 && -n "$PREPARE_STAGE" ]]; then
+    rm -rf "$PREPARE_STAGE"
   fi
+}
+
+handle_prepare_exit() {
+  local exit_code=$1
+  trap - EXIT
+  cleanup_prepare_global
+  exit "$exit_code"
+}
+
+handle_prepare_signal() {
+  local exit_code=$1
+  trap - EXIT INT TERM HUP
+  cleanup_prepare_global
+  exit "$exit_code"
+}
+
+candidate_exact() {
+  local repository=$1
+  local expected_inode=$2
+  local expected_head=$3
+  local expected_tree=$4
+  local source=$5
+  local identity head temporary actual_tree
+  [[ ! -L "$repository" && -d "$repository" ]] || return 1
+  identity=$(path_identity "$repository" directory 2>/dev/null) || return 1
+  [[ "$identity" == "$expected_inode" ]] || return 1
+  head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+    || return 1
+  [[ "$head" == "$expected_head" ]] || return 1
+  [[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
+    || return 1
+  [[ -z $(git -C "$repository" remote) ]] || return 1
+  [[ -z $(find "$repository" -path "$repository/.git" -prune -o \
+    -type l -print -quit) ]] || return 1
+  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-recovery-tree.XXXXXX")
+  rm -f "$temporary"
+  if ! generate_tree_ledger "$source" "$repository" "$temporary" >/dev/null 2>&1; then
+    rm -f "$temporary"
+    return 1
+  fi
+  actual_tree=$(sha256_file "$temporary")
+  rm -f "$temporary"
+  [[ "$actual_tree" == "$expected_tree" ]]
+}
+
+safe_move_back() {
+  local label=$1
+  local target=$2
+  local stage=$3
+  local inode=$4
+  local head=$5
+  local tree=$6
+  local source=$7
+  [[ ! -e "$stage" && ! -L "$stage" ]] || {
+    printf 'local split runner: %s stage unexpectedly exists; recovery stopped\n' \
+      "$label" >&2
+    return 1
+  }
+  if ! candidate_exact "$target" "$inode" "$head" "$tree" "$source"; then
+    printf 'local split runner: unexpected replacement %s target; preserved in place\n' \
+      "$label" >&2
+    return 1
+  fi
+  if ! mv "$target" "$stage"; then
+    printf 'local split runner: failed to move exact %s target back to staging\n' \
+      "$label" >&2
+    return 1
+  fi
+  if ! candidate_exact "$stage" "$inode" "$head" "$tree" "$source"; then
+    printf 'local split runner: %s rollback destination failed exact verification\n' \
+      "$label" >&2
+    return 1
+  fi
+}
+
+publish_prepared_exact() {
+  [[ ! -e "$PUBLISH_KALXAS_TARGET" && ! -L "$PUBLISH_KALXAS_TARGET" \
+    && ! -e "$PUBLISH_BITGONG_TARGET" && ! -L "$PUBLISH_BITGONG_TARGET" ]] \
+    || return 1
+  candidate_exact \
+    "$PUBLISH_KALXAS_STAGE" "$PUBLISH_KALXAS_INODE" "$PUBLISH_KALXAS_HEAD" \
+    "$PUBLISH_KALXAS_TREE" "$PUBLISH_SOURCE" \
+    && candidate_exact \
+      "$PUBLISH_BITGONG_STAGE" "$PUBLISH_BITGONG_INODE" "$PUBLISH_BITGONG_HEAD" \
+      "$PUBLISH_BITGONG_TREE" "$PUBLISH_SOURCE"
+}
+
+rollback_publish_global() {
+  local failed=0
+  if [[ "$PUBLISH_BITGONG_MOVED" == 1 \
+    || ( ! -e "$PUBLISH_BITGONG_STAGE" \
+      && ( -e "$PUBLISH_BITGONG_TARGET" || -L "$PUBLISH_BITGONG_TARGET" ) ) ]]; then
+    safe_move_back \
+      Bitgongjakso "$PUBLISH_BITGONG_TARGET" "$PUBLISH_BITGONG_STAGE" \
+      "$PUBLISH_BITGONG_INODE" "$PUBLISH_BITGONG_HEAD" "$PUBLISH_BITGONG_TREE" \
+      "$PUBLISH_SOURCE" || failed=1
+  fi
+  if [[ "$PUBLISH_KALXAS_MOVED" == 1 \
+    || ( ! -e "$PUBLISH_KALXAS_STAGE" \
+      && ( -e "$PUBLISH_KALXAS_TARGET" || -L "$PUBLISH_KALXAS_TARGET" ) ) ]]; then
+    safe_move_back \
+      Kalxas "$PUBLISH_KALXAS_TARGET" "$PUBLISH_KALXAS_STAGE" \
+      "$PUBLISH_KALXAS_INODE" "$PUBLISH_KALXAS_HEAD" "$PUBLISH_KALXAS_TREE" \
+      "$PUBLISH_SOURCE" || failed=1
+  fi
+  if [[ "$failed" == 0 && "$PUBLISH_MOVE_FAILED" == 0 ]] \
+    && publish_prepared_exact; then
+    write_state "$PUBLISH_ARCHIVE" PREPARED
+    return 0
+  fi
+  printf '%s\n' \
+    'local split runner: publication rollback incomplete; journal remains PUBLISHING' \
+    >&2
+  return 1
+}
+
+handle_publish_exit() {
+  local exit_code=$1
+  trap - EXIT INT TERM HUP
+  if [[ "$PUBLISH_SUCCESS" == 0 ]]; then
+    rollback_publish_global || true
+  fi
+  exit "$exit_code"
+}
+
+handle_publish_signal() {
+  local exit_code=$1
+  trap - EXIT INT TERM HUP
+  rollback_publish_global || true
+  exit "$exit_code"
+}
+
+zw3rk_downstream_exact() {
+  [[ ! -e "$ZW3RK_PRUNE_TARGET" && ! -L "$ZW3RK_PRUNE_TARGET" ]] || return 1
+  candidate_exact \
+    "$ZW3RK_ARCHIVE_STAGE" "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" \
+    "$ZW3RK_EXPECTED_TREE" "$ZW3RK_SOURCE"
+}
+
+rollback_zw3rk_global() {
+  local failed=0
+  if [[ "$ZW3RK_STAGE_MOVED" == 1 \
+    || ( ! -e "$ZW3RK_ARCHIVE_STAGE" \
+      && ( -e "$ZW3RK_PRUNE_TARGET" || -L "$ZW3RK_PRUNE_TARGET" ) ) ]]; then
+    safe_move_back \
+      zw3rk "$ZW3RK_PRUNE_TARGET" "$ZW3RK_ARCHIVE_STAGE" \
+      "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" "$ZW3RK_EXPECTED_TREE" \
+      "$ZW3RK_SOURCE" || failed=1
+  fi
+  [[ -z "$ZW3RK_VALIDATION_CAPTURE" ]] || rm -f "$ZW3RK_VALIDATION_CAPTURE"
+  if [[ "$failed" == 0 && "$ZW3RK_MOVE_FAILED" == 0 ]] && zw3rk_downstream_exact; then
+    write_state "$ZW3RK_ARCHIVE" DOWNSTREAM_PUBLISHED
+    return 0
+  fi
+  printf '%s\n' \
+    'local split runner: zw3rk rollback incomplete; journal remains ZW3RK_REHEARSAL_STAGING' \
+    >&2
+  return 1
+}
+
+handle_zw3rk_exit() {
+  local exit_code=$1
+  trap - EXIT INT TERM HUP
+  if [[ "$ZW3RK_STAGE_SUCCESS" == 0 ]]; then
+    rollback_zw3rk_global || true
+  fi
+  exit "$exit_code"
+}
+
+handle_zw3rk_signal() {
+  local exit_code=$1
+  trap - EXIT INT TERM HUP
+  rollback_zw3rk_global || true
+  exit "$exit_code"
+}
+
+prepare_split() {
+  parse_common_args prepare "$@"
+  validate_common_inputs prepare
 
   local archive_parent archive_name stage
-  archive_parent=$(dirname "$archive")
-  archive_name=$(basename "$archive")
+  archive_parent=$(dirname "$ARG_ARCHIVE")
+  archive_name=$(basename "$ARG_ARCHIVE")
   umask 077
   stage=$(mktemp -d "$archive_parent/.$archive_name.staging.XXXXXX")
   PREPARE_STAGE=$stage
   PREPARE_CLEANUP=1
-  trap cleanup_prepare_global EXIT INT TERM HUP
-  mkdir -p "$stage/private" "$stage/staged" "$stage/evidence"
+  trap 'handle_prepare_exit $?' EXIT
+  trap 'handle_prepare_signal 130' INT
+  trap 'handle_prepare_signal 143' TERM
+  trap 'handle_prepare_signal 129' HUP
+  mkdir -p "$stage/private" "$stage/inputs" "$stage/staged" "$stage/evidence"
+  capture_regular_file \
+    "$ARG_ARTIFACT_TUPLE" "$stage/inputs/artifact-tuple.properties" \
+    "artifact tuple"
+  capture_regular_file \
+    "$ARG_ZW3RK_NOTICE" "$stage/inputs/zw3rk.NOTICE" "zw3rk NOTICE"
+  capture_regular_file \
+    "$ARG_BITGONG_NOTICE" "$stage/inputs/bitgongjakso.NOTICE" \
+    "Bitgongjakso NOTICE"
+  capture_regular_file \
+    "$ARG_KALXAS_NOTICE" "$stage/inputs/kalxas.NOTICE" "Kalxas NOTICE"
+  capture_regular_file \
+    "$ARG_PRUNE_AUTHORITY" \
+    "$stage/inputs/zw3rk-prune-authority.properties" "zw3rk prune authority"
+  validate_prune_authority \
+    "$stage/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$stage/inputs/artifact-tuple.properties" "$ARG_ARTIFACT_REPOSITORY" \
+    "$ARG_CUT_SHA"
+
+  local artifact_identity zw3rk_notice_identity bitgong_notice_identity
+  local kalxas_notice_identity authority_identity
+  artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
+  zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
+  bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
+  kalxas_notice_identity=$(path_identity "$ARG_KALXAS_NOTICE" file)
+  authority_identity=$(path_identity "$ARG_PRUNE_AUTHORITY" file)
+
   local checkout="$stage/private/source"
-  git clone --quiet --shared --no-checkout "$source" "$checkout"
-  git -C "$checkout" checkout --quiet --detach "$cut_sha"
-  check_source_identity "$checkout" "$cut_sha"
-  run_committed_gates "$checkout" "$cut_sha" "$artifact_repository"
+  git clone --quiet --shared --no-checkout "$ARG_SOURCE" "$checkout"
+  git -C "$checkout" checkout --quiet --detach "$ARG_CUT_SHA"
+  check_source_identity "$checkout" "$ARG_CUT_SHA"
+  run_committed_gates "$checkout" "$ARG_CUT_SHA" "$ARG_ARTIFACT_REPOSITORY"
 
   local kalxas="$stage/staged/kalxas"
   local bitgong="$stage/staged/bitgongjakso"
@@ -555,7 +1157,7 @@ prepare_split() {
     scripts/architecture/generate-cut-history-map.sh \
     scripts/architecture/filter-kalxas-history.sh \
     scripts/architecture/filter-bitgongjakso-history.sh; do
-    if [[ "$fixture_mode" == 1 \
+    if [[ "$ARG_FIXTURE_MODE" == 1 \
       && ( "$materializer_path" == *"/filter-"* \
         || "$materializer_path" == *"/generate-cut-history-map.sh" ) ]]; then
       continue
@@ -563,54 +1165,74 @@ prepare_split() {
     [[ -f "$checkout/$materializer_path" && ! -L "$checkout/$materializer_path" ]] \
       || fail "committed materializer is absent, non-regular, or a symlink: $materializer_path"
   done
-  if [[ "$fixture_mode" == 1 ]]; then
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
     bash "$checkout/scripts/architecture/materialize-kalxas-rehearsal.sh" \
-      --repository "$checkout" --cut-sha "$cut_sha" \
+      --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$kalxas" --evidence "$stage/evidence/kalxas"
   else
     bash "$checkout/scripts/architecture/filter-kalxas-history.sh" \
-      --repository "$checkout" --cut-sha "$cut_sha" \
+      --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$kalxas" --evidence "$stage/evidence/kalxas"
   fi
-  fixture_interrupt "$fixture_mode" after-kalxas
-  if [[ "$fixture_mode" == 1 ]]; then
+  fixture_interrupt "$ARG_FIXTURE_MODE" after-kalxas
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
     bash "$checkout/scripts/architecture/materialize-bitgongjakso-rehearsal.sh" \
-      --repository "$checkout" --cut-sha "$cut_sha" \
+      --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$bitgong" --evidence "$stage/evidence/bitgongjakso"
   else
     bash "$checkout/scripts/architecture/filter-bitgongjakso-history.sh" \
-      --repository "$checkout" --cut-sha "$cut_sha" \
+      --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$bitgong" --evidence "$stage/evidence/bitgongjakso"
   fi
   bash "$checkout/scripts/architecture/materialize-zw3rk-rehearsal.sh" \
-    --repository "$checkout" --cut-sha "$cut_sha" \
+    --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
     --output "$zw3rk" --evidence "$stage/evidence/zw3rk"
 
-  copy_legal_inputs "$kalxas" "$checkout" "$kalxas_notice"
-  copy_legal_inputs "$bitgong" "$checkout" "$bitgong_notice"
-  copy_legal_inputs "$zw3rk" "$checkout" "$zw3rk_notice"
-  commit_assembled_root "$kalxas" "$cut_sha" kalxas "$checkout"
-  commit_assembled_root "$bitgong" "$cut_sha" bitgongjakso "$checkout"
-  commit_assembled_root "$zw3rk" "$cut_sha" zw3rk-prune-rehearsal "$checkout"
+  copy_legal_inputs "$kalxas" "$checkout" "$stage/inputs/kalxas.NOTICE"
+  copy_legal_inputs \
+    "$bitgong" "$checkout" "$stage/inputs/bitgongjakso.NOTICE"
+  copy_legal_inputs "$zw3rk" "$checkout" "$stage/inputs/zw3rk.NOTICE"
+  commit_assembled_root "$kalxas" "$ARG_CUT_SHA" kalxas "$checkout"
+  commit_assembled_root "$bitgong" "$ARG_CUT_SHA" bitgongjakso "$checkout"
+  commit_assembled_root "$zw3rk" "$ARG_CUT_SHA" zw3rk-prune-rehearsal "$checkout"
 
-  local version="0.1.0-cut.${cut_sha:0:12}"
+  local version="0.1.0-cut.${ARG_CUT_SHA:0:12}"
   verify_materialized_repository \
-    "$kalxas" kalxas "$artifact_repository" "$version" "$fixture_mode"
+    "$kalxas" kalxas "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
   verify_materialized_repository \
-    "$bitgong" bitgongjakso "$artifact_repository" "$version" "$fixture_mode"
+    "$bitgong" bitgongjakso "$ARG_ARTIFACT_REPOSITORY" "$version" \
+    "$ARG_FIXTURE_MODE"
   verify_materialized_repository \
-    "$zw3rk" zw3rk "$artifact_repository" "$version" "$fixture_mode"
+    "$zw3rk" zw3rk "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
   write_final_tree_evidence \
     "$checkout" "$kalxas" "$stage/evidence/kalxas" kalxas
   write_final_tree_evidence \
     "$checkout" "$bitgong" "$stage/evidence/bitgongjakso" bitgongjakso
-  write_final_tree_evidence \
-    "$checkout" "$zw3rk" "$stage/evidence/zw3rk" zw3rk
-  check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
+  write_final_tree_evidence "$checkout" "$zw3rk" "$stage/evidence/zw3rk" zw3rk
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  assert_caller_file_unchanged \
+    "$ARG_ARTIFACT_TUPLE" "$artifact_identity" \
+    "$(sha256_file "$stage/inputs/artifact-tuple.properties")" "artifact tuple"
+  assert_caller_file_unchanged \
+    "$ARG_ZW3RK_NOTICE" "$zw3rk_notice_identity" \
+    "$(sha256_file "$stage/inputs/zw3rk.NOTICE")" "zw3rk NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_BITGONG_NOTICE" "$bitgong_notice_identity" \
+    "$(sha256_file "$stage/inputs/bitgongjakso.NOTICE")" "Bitgongjakso NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_KALXAS_NOTICE" "$kalxas_notice_identity" \
+    "$(sha256_file "$stage/inputs/kalxas.NOTICE")" "Kalxas NOTICE"
+  assert_caller_file_unchanged \
+    "$ARG_PRUNE_AUTHORITY" "$authority_identity" \
+    "$(sha256_file "$stage/inputs/zw3rk-prune-authority.properties")" \
+    "zw3rk prune authority"
 
   local git_version filter_version gitleaks_version perl_version
+  local kalxas_tree bitgong_tree zw3rk_tree
   git_version=$(git --version | sed 's/^git version //')
-  if [[ "$fixture_mode" == 1 ]]; then
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
     filter_version=FIXTURE_SNAPSHOT_NOT_HISTORY
     gitleaks_version=FIXTURE_STATIC_NO_SCAN
   else
@@ -618,29 +1240,50 @@ prepare_split() {
     gitleaks_version=8.30.1
   fi
   perl_version=$(perl -e 'print $^V')
+  kalxas_tree=$(property "$stage/evidence/kalxas/final.properties" tree_sha256)
+  bitgong_tree=$(
+    property "$stage/evidence/bitgongjakso/final.properties" tree_sha256
+  )
+  zw3rk_tree=$(property "$stage/evidence/zw3rk/final.properties" tree_sha256)
   {
     printf 'format=bean-local-three-owner-split-plan-v1\n'
-    printf 'fixture_mode=%s\n' "$fixture_mode"
-    printf 'cut_sha=%s\n' "$cut_sha"
-    printf 'source_repository=%s\n' "$source"
-    printf 'artifact_repository=%s\n' "$artifact_repository"
-    printf 'artifact_tuple=%s\n' "$artifact_tuple"
-    printf 'artifact_tuple_sha256=%s\n' "$(sha256_file "$artifact_tuple")"
+    printf 'fixture_mode=%s\n' "$ARG_FIXTURE_MODE"
+    printf 'cut_sha=%s\n' "$ARG_CUT_SHA"
+    printf 'source_repository=%s\n' "$ARG_SOURCE"
+    printf 'artifact_repository=%s\n' "$ARG_ARTIFACT_REPOSITORY"
+    printf 'artifact_tuple=%s\n' "$ARG_ARTIFACT_TUPLE"
+    printf 'artifact_tuple_identity=%s\n' "$artifact_identity"
+    printf 'artifact_tuple_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/artifact-tuple.properties")"
     printf 'artifact_version=%s\n' "$version"
-    printf 'zw3rk_notice=%s\n' "$zw3rk_notice"
-    printf 'zw3rk_notice_sha256=%s\n' "$(sha256_file "$zw3rk_notice")"
-    printf 'bitgongjakso_notice=%s\n' "$bitgong_notice"
-    printf 'bitgongjakso_notice_sha256=%s\n' "$(sha256_file "$bitgong_notice")"
-    printf 'kalxas_notice=%s\n' "$kalxas_notice"
-    printf 'kalxas_notice_sha256=%s\n' "$(sha256_file "$kalxas_notice")"
-    printf 'kalxas_target=%s\n' "$kalxas_target"
-    printf 'bitgongjakso_target=%s\n' "$bitgong_target"
-    printf 'zw3rk_prune_staging=%s\n' "$zw3rk_prune"
-    printf 'zw3rk_prune_authority=%s\n' "$prune_authority"
-    printf 'zw3rk_prune_authority_sha256=%s\n' "$(sha256_file "$prune_authority")"
+    printf 'zw3rk_notice=%s\n' "$ARG_ZW3RK_NOTICE"
+    printf 'zw3rk_notice_identity=%s\n' "$zw3rk_notice_identity"
+    printf 'zw3rk_notice_sha256=%s\n' "$(sha256_file "$stage/inputs/zw3rk.NOTICE")"
+    printf 'bitgongjakso_notice=%s\n' "$ARG_BITGONG_NOTICE"
+    printf 'bitgongjakso_notice_identity=%s\n' "$bitgong_notice_identity"
+    printf 'bitgongjakso_notice_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/bitgongjakso.NOTICE")"
+    printf 'kalxas_notice=%s\n' "$ARG_KALXAS_NOTICE"
+    printf 'kalxas_notice_identity=%s\n' "$kalxas_notice_identity"
+    printf 'kalxas_notice_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/kalxas.NOTICE")"
+    printf 'kalxas_target=%s\n' "$ARG_KALXAS_TARGET"
+    printf 'bitgongjakso_target=%s\n' "$ARG_BITGONG_TARGET"
+    printf 'coordinator_archive=%s\n' "$ARG_ARCHIVE"
+    printf 'zw3rk_prune_staging=%s\n' "$ARG_ZW3RK_PRUNE"
+    printf 'zw3rk_prune_authority=%s\n' "$ARG_PRUNE_AUTHORITY"
+    printf 'zw3rk_prune_authority_identity=%s\n' "$authority_identity"
+    printf 'zw3rk_prune_authority_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/zw3rk-prune-authority.properties")"
+    printf 'kalxas_inode=%s\n' "$(path_identity "$kalxas" directory)"
+    printf 'bitgongjakso_inode=%s\n' "$(path_identity "$bitgong" directory)"
+    printf 'zw3rk_rehearsal_inode=%s\n' "$(path_identity "$zw3rk" directory)"
     printf 'kalxas_head=%s\n' "$(git -C "$kalxas" rev-parse HEAD)"
     printf 'bitgongjakso_head=%s\n' "$(git -C "$bitgong" rev-parse HEAD)"
     printf 'zw3rk_rehearsal_head=%s\n' "$(git -C "$zw3rk" rev-parse HEAD)"
+    printf 'kalxas_tree_sha256=%s\n' "$kalxas_tree"
+    printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree"
+    printf 'zw3rk_rehearsal_tree_sha256=%s\n' "$zw3rk_tree"
     printf 'git=%s\n' "$git_version"
     printf 'git_filter_repo=%s\n' "$filter_version"
     printf 'gitleaks=%s\n' "$gitleaks_version"
@@ -649,117 +1292,189 @@ prepare_split() {
   rm -rf "$stage/private"
   write_state "$stage" PREPARED
   chmod 0700 "$stage"
-  mv "$stage" "$archive"
+  [[ ! -e "$ARG_ARCHIVE" && ! -L "$ARG_ARCHIVE" ]] \
+    || fail "coordinator archive collision appeared before promotion"
+  local archive_inode
+  archive_inode=$(path_identity "$stage" directory)
+  if ! mv "$stage" "$ARG_ARCHIVE"; then
+    fail "failed to publish coordinator archive"
+  fi
+  [[ $(path_identity "$ARG_ARCHIVE" directory 2>/dev/null) == "$archive_inode" ]] \
+    || fail "published coordinator archive failed exact verification"
   PREPARE_CLEANUP=0
   PREPARE_STAGE=
   trap - EXIT INT TERM HUP
-  printf 'PASS prepared local split transaction at CUT_SHA %s\n' "$cut_sha"
-  printf 'NEXT publish-downstream --coordinator-archive %s\n' "$archive"
+  printf 'PASS prepared local split transaction at CUT_SHA %s\n' "$ARG_CUT_SHA"
+  printf 'NEXT publish-downstream --coordinator-archive %s\n' "$ARG_ARCHIVE"
 }
 
-validate_archive() {
+load_publish_globals() {
   local archive=$1
-  archive=$(canonical_existing_dir "$archive" "coordinator archive")
-  [[ -f "$archive/plan.properties" && -f "$archive/state.properties" ]] \
-    || fail "coordinator archive lacks plan/state"
-  [[ $(property "$archive/plan.properties" format) == \
-    bean-local-three-owner-split-plan-v1 ]] \
-    || fail "coordinator archive plan has the wrong format"
-  [[ $(property "$archive/state.properties" plan_sha256) == \
-    "$(sha256_file "$archive/plan.properties")" ]] \
-    || fail "coordinator archive plan/state integrity mismatch"
-  printf '%s\n' "$archive"
-}
-
-recover_interrupted_publish() {
-  local archive=$1
-  local kalxas_target=$2
-  local bitgong_target=$3
-  local kalxas_stage="$archive/staged/kalxas"
-  local bitgong_stage="$archive/staged/bitgongjakso"
-  local recovered=0
-  if [[ -d "$bitgong_target" && ! -e "$bitgong_stage" ]]; then
-    mv "$bitgong_target" "$bitgong_stage"
-    recovered=1
-  fi
-  if [[ -d "$kalxas_target" && ! -e "$kalxas_stage" ]]; then
-    mv "$kalxas_target" "$kalxas_stage"
-    recovered=1
-  fi
-  [[ -d "$kalxas_stage" && -d "$bitgong_stage" ]] \
-    || fail "PUBLISHING journal cannot be recovered automatically"
-  write_state "$archive" PREPARED
-  [[ "$recovered" == 1 ]] \
-    || fail "PUBLISHING journal had no recognizable promoted owner path"
-}
-
-publish_downstream() {
-  local archive=''
-  while (($#)); do
-    case "$1" in
-      --coordinator-archive) shift; archive=${1-} ;;
-      -h|--help) usage; exit 0 ;;
-      *) fail "unknown publish-downstream argument: $1" ;;
-    esac
-    shift
-  done
-  [[ -n "$archive" ]] || fail "publish-downstream is missing --coordinator-archive"
-  archive=$(validate_archive "$archive")
   local plan="$archive/plan.properties"
-  local fixture_mode source cut_sha artifact_repository version
-  local kalxas_target bitgong_target state
-  fixture_mode=$(property "$plan" fixture_mode)
-  source=$(property "$plan" source_repository)
-  cut_sha=$(property "$plan" cut_sha)
-  artifact_repository=$(property "$plan" artifact_repository)
-  version=$(property "$plan" artifact_version)
-  kalxas_target=$(property "$plan" kalxas_target)
-  bitgong_target=$(property "$plan" bitgongjakso_target)
-  state=$(property "$archive/state.properties" state)
-  if [[ "$state" == PUBLISHING ]]; then
-    recover_interrupted_publish "$archive" "$kalxas_target" "$bitgong_target"
-    fail "recovered interrupted publication to PREPARED; rerun after inspection"
-  fi
-  [[ "$state" == PREPARED ]] \
-    || fail "publish-downstream requires PREPARED state, found $state"
-  check_source_identity "$source" "$cut_sha"
-  [[ $(sha256_file "$(property "$plan" artifact_tuple)") == \
-    "$(property "$plan" artifact_tuple_sha256)" ]] \
-    || fail "artifact tuple changed after prepare"
-  check_artifact_tuple \
-    "$(property "$plan" artifact_tuple)" "$artifact_repository" "$cut_sha"
-  kalxas_target=$(canonical_absent_path "$kalxas_target" "Kalxas target")
-  bitgong_target=$(canonical_absent_path "$bitgong_target" "Bitgongjakso target")
-  local kalxas_stage="$archive/staged/kalxas"
-  local bitgong_stage="$archive/staged/bitgongjakso"
-  [[ -d "$kalxas_stage" && -d "$bitgong_stage" ]] \
-    || fail "prepared downstream stages are absent"
-  [[ $(git -C "$kalxas_stage" rev-parse HEAD) == "$(property "$plan" kalxas_head)" ]] \
-    || fail "prepared Kalxas head differs from the bound plan"
-  [[ $(git -C "$bitgong_stage" rev-parse HEAD) == \
-    "$(property "$plan" bitgongjakso_head)" ]] \
-    || fail "prepared Bitgongjakso head differs from the bound plan"
-  assert_same_device "$archive" \
-    "$(dirname "$kalxas_target")" "$(dirname "$bitgong_target")"
-  write_state "$archive" PUBLISHING
   PUBLISH_ARCHIVE=$archive
-  PUBLISH_KALXAS_TARGET=$kalxas_target
-  PUBLISH_BITGONG_TARGET=$bitgong_target
-  PUBLISH_KALXAS_STAGE=$kalxas_stage
-  PUBLISH_BITGONG_STAGE=$bitgong_stage
+  PUBLISH_SOURCE=$ARG_SOURCE
+  PUBLISH_KALXAS_TARGET=$ARG_KALXAS_TARGET
+  PUBLISH_BITGONG_TARGET=$ARG_BITGONG_TARGET
+  PUBLISH_KALXAS_STAGE="$archive/staged/kalxas"
+  PUBLISH_BITGONG_STAGE="$archive/staged/bitgongjakso"
+  PUBLISH_KALXAS_INODE=$(property "$plan" kalxas_inode)
+  PUBLISH_BITGONG_INODE=$(property "$plan" bitgongjakso_inode)
+  PUBLISH_KALXAS_HEAD=$(property "$plan" kalxas_head)
+  PUBLISH_BITGONG_HEAD=$(property "$plan" bitgongjakso_head)
+  PUBLISH_KALXAS_TREE=$(property "$plan" kalxas_tree_sha256)
+  PUBLISH_BITGONG_TREE=$(property "$plan" bitgongjakso_tree_sha256)
   PUBLISH_KALXAS_MOVED=0
   PUBLISH_BITGONG_MOVED=0
   PUBLISH_SUCCESS=0
-  trap rollback_publish_global EXIT INT TERM HUP
-  mv "$kalxas_stage" "$kalxas_target"
+  PUBLISH_MOVE_FAILED=0
+}
+
+recover_interrupted_publish() {
+  local recovered=0
+  local failed=0
+  if [[ ! -e "$PUBLISH_BITGONG_STAGE" && ! -L "$PUBLISH_BITGONG_STAGE" ]]; then
+    if [[ -e "$PUBLISH_BITGONG_TARGET" || -L "$PUBLISH_BITGONG_TARGET" ]]; then
+      safe_move_back \
+        Bitgongjakso "$PUBLISH_BITGONG_TARGET" "$PUBLISH_BITGONG_STAGE" \
+        "$PUBLISH_BITGONG_INODE" "$PUBLISH_BITGONG_HEAD" \
+        "$PUBLISH_BITGONG_TREE" "$PUBLISH_SOURCE" \
+        && recovered=1 || failed=1
+    else
+      printf '%s\n' \
+        'local split runner: Bitgongjakso stage and target are both absent' >&2
+      failed=1
+    fi
+  elif ! candidate_exact \
+    "$PUBLISH_BITGONG_STAGE" "$PUBLISH_BITGONG_INODE" "$PUBLISH_BITGONG_HEAD" \
+    "$PUBLISH_BITGONG_TREE" "$PUBLISH_SOURCE"; then
+    printf '%s\n' \
+      'local split runner: prepared Bitgongjakso stage failed exact recovery verification' \
+      >&2
+    failed=1
+  elif [[ -e "$PUBLISH_BITGONG_TARGET" || -L "$PUBLISH_BITGONG_TARGET" ]]; then
+    printf '%s\n' \
+      'local split runner: unexpected replacement Bitgongjakso target; preserved in place' \
+      >&2
+    failed=1
+  fi
+  if [[ ! -e "$PUBLISH_KALXAS_STAGE" && ! -L "$PUBLISH_KALXAS_STAGE" ]]; then
+    if [[ -e "$PUBLISH_KALXAS_TARGET" || -L "$PUBLISH_KALXAS_TARGET" ]]; then
+      safe_move_back \
+        Kalxas "$PUBLISH_KALXAS_TARGET" "$PUBLISH_KALXAS_STAGE" \
+        "$PUBLISH_KALXAS_INODE" "$PUBLISH_KALXAS_HEAD" \
+        "$PUBLISH_KALXAS_TREE" "$PUBLISH_SOURCE" \
+        && recovered=1 || failed=1
+    else
+      printf '%s\n' 'local split runner: Kalxas stage and target are both absent' >&2
+      failed=1
+    fi
+  elif ! candidate_exact \
+    "$PUBLISH_KALXAS_STAGE" "$PUBLISH_KALXAS_INODE" "$PUBLISH_KALXAS_HEAD" \
+    "$PUBLISH_KALXAS_TREE" "$PUBLISH_SOURCE"; then
+    printf '%s\n' \
+      'local split runner: prepared Kalxas stage failed exact recovery verification' >&2
+    failed=1
+  elif [[ -e "$PUBLISH_KALXAS_TARGET" || -L "$PUBLISH_KALXAS_TARGET" ]]; then
+    printf '%s\n' \
+      'local split runner: unexpected replacement Kalxas target; preserved in place' >&2
+    failed=1
+  fi
+  [[ "$failed" == 0 ]] || return 1
+  publish_prepared_exact || return 1
+  write_state "$PUBLISH_ARCHIVE" PREPARED
+  [[ "$recovered" == 1 ]] \
+    || fail "PUBLISHING journal had no recognizable promoted owner path"
+  return 0
+}
+
+publish_downstream() {
+  parse_common_args publish-downstream "$@"
+  validate_common_inputs publish-downstream
+  validate_archive "$ARG_ARCHIVE"
+  local archive=$ARG_ARCHIVE
+  local plan="$archive/plan.properties"
+  assert_plan_binding "$plan"
+  check_bound_inputs "$archive"
+  load_publish_globals "$archive"
+  local state version
+  state=$(property "$archive/state.properties" state)
+  if [[ "$state" == PUBLISHING ]]; then
+    if recover_interrupted_publish; then
+      fail "recovered interrupted publication to PREPARED; rerun after inspection"
+    fi
+    fail "PUBLISHING journal cannot be recovered automatically"
+  fi
+  [[ "$state" == PREPARED ]] \
+    || fail "publish-downstream requires PREPARED state, found $state"
+  [[ ! -e "$ARG_KALXAS_TARGET" && ! -L "$ARG_KALXAS_TARGET" ]] \
+    || fail "Kalxas target must be absent and not a symlink: $ARG_KALXAS_TARGET"
+  [[ ! -e "$ARG_BITGONG_TARGET" && ! -L "$ARG_BITGONG_TARGET" ]] \
+    || fail "Bitgongjakso target must be absent and not a symlink: $ARG_BITGONG_TARGET"
+  [[ ! -e "$ARG_ZW3RK_PRUNE" && ! -L "$ARG_ZW3RK_PRUNE" ]] \
+    || fail "zw3rk prune staging must be absent and not a symlink: $ARG_ZW3RK_PRUNE"
+  version=$(property "$plan" artifact_version)
+  verify_owner_against_evidence \
+    "$PUBLISH_KALXAS_STAGE" kalxas Kalxas "$ARG_SOURCE" \
+    "$archive/evidence/kalxas" "$PUBLISH_KALXAS_HEAD" "$PUBLISH_KALXAS_TREE" \
+    "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
+  verify_owner_against_evidence \
+    "$PUBLISH_BITGONG_STAGE" bitgongjakso Bitgongjakso "$ARG_SOURCE" \
+    "$archive/evidence/bitgongjakso" "$PUBLISH_BITGONG_HEAD" \
+    "$PUBLISH_BITGONG_TREE" "$ARG_ARTIFACT_REPOSITORY" "$version" \
+    "$ARG_FIXTURE_MODE"
+  [[ $(path_identity "$PUBLISH_KALXAS_STAGE" directory) == \
+    "$PUBLISH_KALXAS_INODE" ]] \
+    || fail "prepared Kalxas inode differs from the bound plan"
+  [[ $(path_identity "$PUBLISH_BITGONG_STAGE" directory) == \
+    "$PUBLISH_BITGONG_INODE" ]] \
+    || fail "prepared Bitgongjakso inode differs from the bound plan"
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  assert_same_device "$archive" \
+    "$(dirname "$ARG_KALXAS_TARGET")" "$(dirname "$ARG_BITGONG_TARGET")"
+
+  write_state "$archive" PUBLISHING
+  trap 'handle_publish_exit $?' EXIT
+  trap 'handle_publish_signal 130' INT
+  trap 'handle_publish_signal 143' TERM
+  trap 'handle_publish_signal 129' HUP
+  [[ ! -e "$ARG_KALXAS_TARGET" && ! -L "$ARG_KALXAS_TARGET" ]] \
+    || fail "Kalxas target collision appeared before promotion"
+  if ! mv "$PUBLISH_KALXAS_STAGE" "$ARG_KALXAS_TARGET"; then
+    PUBLISH_MOVE_FAILED=1
+    fail "failed to promote Kalxas target"
+  fi
   PUBLISH_KALXAS_MOVED=1
-  fixture_interrupt "$fixture_mode" after-kalxas-publish
-  mv "$bitgong_stage" "$bitgong_target"
+  candidate_exact \
+    "$ARG_KALXAS_TARGET" "$PUBLISH_KALXAS_INODE" "$PUBLISH_KALXAS_HEAD" \
+    "$PUBLISH_KALXAS_TREE" "$PUBLISH_SOURCE" \
+    || fail "promoted Kalxas target failed exact verification"
+  fixture_interrupt "$ARG_FIXTURE_MODE" after-kalxas-publish
+  fixture_barrier "$ARG_FIXTURE_MODE" after-kalxas-publish
+  [[ ! -e "$ARG_BITGONG_TARGET" && ! -L "$ARG_BITGONG_TARGET" ]] \
+    || fail "Bitgongjakso target collision appeared before promotion"
+  if ! mv "$PUBLISH_BITGONG_STAGE" "$ARG_BITGONG_TARGET"; then
+    PUBLISH_MOVE_FAILED=1
+    fail "failed to promote Bitgongjakso target"
+  fi
   PUBLISH_BITGONG_MOVED=1
-  verify_materialized_repository \
-    "$kalxas_target" kalxas "$artifact_repository" "$version" "$fixture_mode"
-  verify_materialized_repository \
-    "$bitgong_target" bitgongjakso "$artifact_repository" "$version" "$fixture_mode"
+  candidate_exact \
+    "$ARG_BITGONG_TARGET" "$PUBLISH_BITGONG_INODE" "$PUBLISH_BITGONG_HEAD" \
+    "$PUBLISH_BITGONG_TREE" "$PUBLISH_SOURCE" \
+    || fail "promoted Bitgongjakso target failed exact verification"
+  verify_owner_against_evidence \
+    "$ARG_KALXAS_TARGET" kalxas Kalxas "$ARG_SOURCE" \
+    "$archive/evidence/kalxas" "$PUBLISH_KALXAS_HEAD" "$PUBLISH_KALXAS_TREE" \
+    "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
+  verify_owner_against_evidence \
+    "$ARG_BITGONG_TARGET" bitgongjakso Bitgongjakso "$ARG_SOURCE" \
+    "$archive/evidence/bitgongjakso" "$PUBLISH_BITGONG_HEAD" \
+    "$PUBLISH_BITGONG_TREE" "$ARG_ARTIFACT_REPOSITORY" "$version" \
+    "$ARG_FIXTURE_MODE"
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
   write_state "$archive" DOWNSTREAM_PUBLISHED
   PUBLISH_SUCCESS=1
   trap - EXIT INT TERM HUP
@@ -767,68 +1482,150 @@ publish_downstream() {
   printf 'STOP external owners must validate before stage-zw3rk-prune\n'
 }
 
-stage_zw3rk_prune() {
-  local archive='' validation=''
-  while (($#)); do
-    case "$1" in
-      --coordinator-archive) shift; archive=${1-} ;;
-      --downstream-validation) shift; validation=${1-} ;;
-      -h|--help) usage; exit 0 ;;
-      *) fail "unknown stage-zw3rk-prune argument: $1" ;;
-    esac
-    shift
-  done
-  [[ -n "$archive" && -n "$validation" ]] \
-    || fail "stage-zw3rk-prune requires archive and downstream validation"
-  archive=$(validate_archive "$archive")
-  validation=$(canonical_file "$validation" "downstream validation")
+load_zw3rk_globals() {
+  local archive=$1
   local plan="$archive/plan.properties"
-  local state cut_sha kalxas_tree bitgong_tree prune_target authority
+  ZW3RK_ARCHIVE=$archive
+  ZW3RK_SOURCE=$ARG_SOURCE
+  ZW3RK_ARCHIVE_STAGE="$archive/staged/zw3rk-prune-rehearsal"
+  ZW3RK_PRUNE_TARGET=$ARG_ZW3RK_PRUNE
+  ZW3RK_EXPECTED_INODE=$(property "$plan" zw3rk_rehearsal_inode)
+  ZW3RK_EXPECTED_HEAD=$(property "$plan" zw3rk_rehearsal_head)
+  ZW3RK_EXPECTED_TREE=$(property "$plan" zw3rk_rehearsal_tree_sha256)
+  ZW3RK_STAGE_MOVED=0
+  ZW3RK_STAGE_SUCCESS=0
+  ZW3RK_MOVE_FAILED=0
+  ZW3RK_VALIDATION_CAPTURE=
+}
+
+recover_interrupted_zw3rk() {
+  if [[ ! -e "$ZW3RK_ARCHIVE_STAGE" && ! -L "$ZW3RK_ARCHIVE_STAGE" \
+    && ( -e "$ZW3RK_PRUNE_TARGET" || -L "$ZW3RK_PRUNE_TARGET" ) ]]; then
+    safe_move_back \
+      zw3rk "$ZW3RK_PRUNE_TARGET" "$ZW3RK_ARCHIVE_STAGE" \
+      "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" "$ZW3RK_EXPECTED_TREE" \
+      "$ZW3RK_SOURCE" || return 1
+  elif [[ -e "$ZW3RK_ARCHIVE_STAGE" || -L "$ZW3RK_ARCHIVE_STAGE" ]]; then
+    candidate_exact \
+      "$ZW3RK_ARCHIVE_STAGE" "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" \
+      "$ZW3RK_EXPECTED_TREE" "$ZW3RK_SOURCE" || return 1
+    [[ ! -e "$ZW3RK_PRUNE_TARGET" && ! -L "$ZW3RK_PRUNE_TARGET" ]] || return 1
+  else
+    return 1
+  fi
+  zw3rk_downstream_exact || return 1
+  write_state "$ZW3RK_ARCHIVE" DOWNSTREAM_PUBLISHED
+}
+
+stage_zw3rk_prune() {
+  parse_common_args stage-zw3rk-prune "$@"
+  validate_common_inputs stage-zw3rk-prune
+  validate_archive "$ARG_ARCHIVE"
+  local archive=$ARG_ARCHIVE
+  local plan="$archive/plan.properties"
+  assert_plan_binding "$plan"
+  check_bound_inputs "$archive"
+  load_zw3rk_globals "$archive"
+  local state version
   state=$(property "$archive/state.properties" state)
+  if [[ "$state" == ZW3RK_REHEARSAL_STAGING ]]; then
+    if recover_interrupted_zw3rk; then
+      fail "recovered interrupted zw3rk rehearsal to DOWNSTREAM_PUBLISHED; rerun after inspection"
+    fi
+    fail "ZW3RK_REHEARSAL_STAGING journal cannot be recovered automatically"
+  fi
   [[ "$state" == DOWNSTREAM_PUBLISHED ]] \
     || fail "stage-zw3rk-prune requires DOWNSTREAM_PUBLISHED state, found $state"
-  cut_sha=$(property "$plan" cut_sha)
-  [[ $(property "$validation" format) == bean-split-downstream-validation-v1 ]] \
+
+  canonical_existing_regular_directory "$ARG_KALXAS_TARGET" "Kalxas target" >/dev/null
+  canonical_existing_regular_directory \
+    "$ARG_BITGONG_TARGET" "Bitgongjakso target" >/dev/null
+  [[ ! -e "$ARG_ZW3RK_PRUNE" && ! -L "$ARG_ZW3RK_PRUNE" ]] \
+    || fail "zw3rk prune staging must be absent and not a symlink: $ARG_ZW3RK_PRUNE"
+  version=$(property "$plan" artifact_version)
+  verify_owner_against_evidence \
+    "$ARG_KALXAS_TARGET" kalxas Kalxas "$ARG_SOURCE" \
+    "$archive/evidence/kalxas" "$(property "$plan" kalxas_head)" \
+    "$(property "$plan" kalxas_tree_sha256)" "$ARG_ARTIFACT_REPOSITORY" \
+    "$version" "$ARG_FIXTURE_MODE"
+  verify_owner_against_evidence \
+    "$ARG_BITGONG_TARGET" bitgongjakso Bitgongjakso "$ARG_SOURCE" \
+    "$archive/evidence/bitgongjakso" "$(property "$plan" bitgongjakso_head)" \
+    "$(property "$plan" bitgongjakso_tree_sha256)" "$ARG_ARTIFACT_REPOSITORY" \
+    "$version" "$ARG_FIXTURE_MODE"
+
+  local validation_capture="$archive/.downstream-validation.capture.$$"
+  capture_regular_file \
+    "$ARG_DOWNSTREAM_VALIDATION" "$validation_capture" "downstream validation"
+  ZW3RK_VALIDATION_CAPTURE=$validation_capture
+  [[ $(property "$validation_capture" format) == \
+    bean-split-downstream-validation-v1 ]] \
     || fail "downstream validation has the wrong format"
-  [[ $(property "$validation" cut_sha) == "$cut_sha" ]] \
+  [[ $(property "$validation_capture" cut_sha) == "$ARG_CUT_SHA" ]] \
     || fail "downstream validation CUT_SHA mismatch"
-  [[ $(property "$validation" status) == ACCEPTED ]] \
+  [[ $(property "$validation_capture" status) == ACCEPTED ]] \
     || fail "downstream validation is not ACCEPTED"
+  local kalxas_tree bitgong_tree
   kalxas_tree=$(property "$archive/evidence/kalxas/final.properties" tree_sha256)
   bitgong_tree=$(
     property "$archive/evidence/bitgongjakso/final.properties" tree_sha256
   )
-  [[ $(property "$validation" kalxas_tree_sha256) == "$kalxas_tree" ]] \
+  [[ $(property "$validation_capture" kalxas_tree_sha256) == "$kalxas_tree" ]] \
     || fail "downstream validation Kalxas tree mismatch"
-  [[ $(property "$validation" bitgongjakso_tree_sha256) == "$bitgong_tree" ]] \
+  [[ $(property "$validation_capture" bitgongjakso_tree_sha256) == \
+    "$bitgong_tree" ]] \
     || fail "downstream validation Bitgongjakso tree mismatch"
-  authority=$(property "$plan" zw3rk_prune_authority)
-  [[ $(sha256_file "$authority") == \
-    "$(property "$plan" zw3rk_prune_authority_sha256)" ]] \
-    || fail "zw3rk prune-rehearsal authority changed after prepare"
-  prune_target=$(
-    canonical_absent_path "$(property "$plan" zw3rk_prune_staging)" \
-      "zw3rk prune staging"
-  )
-  local stage="$archive/staged/zw3rk-prune-rehearsal"
-  [[ -d "$stage" ]] || fail "zw3rk prune rehearsal stage is absent"
-  [[ $(git -C "$stage" rev-parse HEAD) == \
-    "$(property "$plan" zw3rk_rehearsal_head)" ]] \
-    || fail "zw3rk rehearsal head differs from the bound plan"
-  assert_same_device "$archive" "$(dirname "$prune_target")"
-  ZW3RK_ARCHIVE_STAGE=$stage
-  ZW3RK_PRUNE_TARGET=$prune_target
-  PUBLISH_ARCHIVE=$archive
-  ZW3RK_STAGE_MOVED=0
-  ZW3RK_STAGE_SUCCESS=0
-  trap rollback_zw3rk_stage_global EXIT INT TERM HUP
-  mv "$stage" "$prune_target"
+
+  verify_owner_against_evidence \
+    "$ZW3RK_ARCHIVE_STAGE" zw3rk zw3rk "$ARG_SOURCE" \
+    "$archive/evidence/zw3rk" "$ZW3RK_EXPECTED_HEAD" "$ZW3RK_EXPECTED_TREE" \
+    "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
+  [[ $(path_identity "$ZW3RK_ARCHIVE_STAGE" directory) == \
+    "$ZW3RK_EXPECTED_INODE" ]] \
+    || fail "zw3rk rehearsal inode differs from the bound plan"
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  assert_same_device "$archive" "$(dirname "$ARG_ZW3RK_PRUNE")"
+
+  write_state "$archive" ZW3RK_REHEARSAL_STAGING
+  trap 'handle_zw3rk_exit $?' EXIT
+  trap 'handle_zw3rk_signal 130' INT
+  trap 'handle_zw3rk_signal 143' TERM
+  trap 'handle_zw3rk_signal 129' HUP
+  [[ ! -e "$ARG_ZW3RK_PRUNE" && ! -L "$ARG_ZW3RK_PRUNE" ]] \
+    || fail "zw3rk prune staging collision appeared before promotion"
+  if ! mv "$ZW3RK_ARCHIVE_STAGE" "$ARG_ZW3RK_PRUNE"; then
+    ZW3RK_MOVE_FAILED=1
+    fail "failed to promote zw3rk prune rehearsal"
+  fi
   ZW3RK_STAGE_MOVED=1
-  fixture_interrupt "$(property "$plan" fixture_mode)" after-zw3rk-stage
-  [[ -z $(git -C "$prune_target" status --porcelain=v1 --untracked-files=all) ]] \
-    || fail "zw3rk prune rehearsal is dirty after promotion"
-  cp "$validation" "$archive/evidence/downstream-validation.properties"
-  printf 'downstream_validation_sha256=%s\n' "$(sha256_file "$validation")" \
+  candidate_exact \
+    "$ARG_ZW3RK_PRUNE" "$ZW3RK_EXPECTED_INODE" "$ZW3RK_EXPECTED_HEAD" \
+    "$ZW3RK_EXPECTED_TREE" "$ZW3RK_SOURCE" \
+    || fail "promoted zw3rk rehearsal failed exact verification"
+  fixture_interrupt "$ARG_FIXTURE_MODE" after-zw3rk-stage
+  verify_owner_against_evidence \
+    "$ARG_ZW3RK_PRUNE" zw3rk zw3rk "$ARG_SOURCE" "$archive/evidence/zw3rk" \
+    "$ZW3RK_EXPECTED_HEAD" "$ZW3RK_EXPECTED_TREE" "$ARG_ARTIFACT_REPOSITORY" \
+    "$version" "$ARG_FIXTURE_MODE"
+  verify_owner_against_evidence \
+    "$ARG_KALXAS_TARGET" kalxas Kalxas "$ARG_SOURCE" \
+    "$archive/evidence/kalxas" "$(property "$plan" kalxas_head)" \
+    "$(property "$plan" kalxas_tree_sha256)" "$ARG_ARTIFACT_REPOSITORY" \
+    "$version" "$ARG_FIXTURE_MODE"
+  verify_owner_against_evidence \
+    "$ARG_BITGONG_TARGET" bitgongjakso Bitgongjakso "$ARG_SOURCE" \
+    "$archive/evidence/bitgongjakso" "$(property "$plan" bitgongjakso_head)" \
+    "$(property "$plan" bitgongjakso_tree_sha256)" "$ARG_ARTIFACT_REPOSITORY" \
+    "$version" "$ARG_FIXTURE_MODE"
+  check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  check_artifact_tuple \
+    "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
+  mv "$validation_capture" "$archive/evidence/downstream-validation.properties"
+  ZW3RK_VALIDATION_CAPTURE=
+  printf 'downstream_validation_sha256=%s\n' \
+    "$(sha256_file "$archive/evidence/downstream-validation.properties")" \
     >"$archive/evidence/downstream-validation.sha256"
   write_state "$archive" ZW3RK_PRUNE_REHEARSAL_STAGED
   ZW3RK_STAGE_SUCCESS=1

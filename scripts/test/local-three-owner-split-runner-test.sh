@@ -41,6 +41,7 @@ prepare_fixture() {
   local name=$1
   local fixture="$TMP/$name/source"
   cut_fixture_new_repository "$fixture"
+  rm "$fixture/owned/current-link"
   printf 'Apache License fixture\n' >"$fixture/LICENSE"
   printf 'bean-local-three-owner-split-fixture-v1\n' \
     >"$fixture/.bean-split-runner-fixture"
