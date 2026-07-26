@@ -28,6 +28,8 @@ done
 bitgong_build="$ROOT/architecture-tests/external-consumer-bitgongjakso/build.gradle.kts"
 bitgong_main="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/main/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerMain.java"
 bitgong_test="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/test/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerTest.java"
+consensus_only_build="$ROOT/architecture-tests/external-consumer-bitgongjakso/consensus-only/build.gradle.kts"
+consensus_only_source="$ROOT/architecture-tests/external-consumer-bitgongjakso/consensus-only/src/main/java/kr/co/bitgongjakso/cut04/ConsensusOnlyConsumer.java"
 # shellcheck disable=SC2016
 grep -Fq '"$cutGroup:node-observability-api:$cutVersion"' "$bitgong_build" \
   || {
@@ -56,6 +58,32 @@ grep -Fq '"$cutGroup:ledger-conway:$cutVersion"' "$bitgong_build" \
     printf 'FAIL: Bitgongjakso fixture does not resolve the pinned ledger diagnostics seam\n' >&2
     exit 1
   }
+[[ -f "$consensus_only_build" && -f "$consensus_only_source" ]] \
+  || {
+    printf 'FAIL: Bitgongjakso fixture lacks the consensus-only transitive API proof\n' >&2
+    exit 1
+  }
+# shellcheck disable=SC2016
+grep -Fq '"$cutGroup:consensus:$cutVersion"' "$consensus_only_build" \
+  || {
+    printf 'FAIL: consensus-only proof does not resolve the pinned consensus artifact\n' >&2
+    exit 1
+  }
+if grep -Fq 'ledger-conway' "$consensus_only_build"; then
+  printf 'FAIL: consensus-only proof masks the consensus apiElements edge with a direct ledger dependency\n' >&2
+  exit 1
+fi
+for seam in \
+  com.zw3rk.bean.consensus.LeadershipScheduleProbe.Request \
+  com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint \
+  com.zw3rk.bean.ledger.conway.PraosNonces \
+  com.zw3rk.bean.ledger.conway.Ratio; do
+  grep -Fq "$seam" "$consensus_only_source" \
+    || {
+      printf 'FAIL: consensus-only proof does not compile the transitive %s signature\n' "$seam" >&2
+      exit 1
+    }
+done
 for seam in \
   ChainSyncPipeline \
   N2nFollowSession \
@@ -85,7 +113,7 @@ for exercise in \
   PeerEndpoint.parse \
   PipelinedFollow.receive \
   LeadershipScheduleProbe.probe \
-  LeiosVotingKey \
+  LeiosVotingKey.SEED_LENGTH \
   PraosNonceCheckpoint.defaultPath \
   PParamsScalars.decode; do
   grep -Fq "$exercise" "$bitgong_test" \
@@ -94,6 +122,20 @@ for exercise in \
       exit 1
     }
 done
+grep -Fq 'LeiosVotingKey.fromSeed' "$bitgong_main" \
+  || {
+    printf 'FAIL: native-enabled Bitgongjakso application does not construct a validated Leios key\n' >&2
+    exit 1
+  }
+if grep -Fq 'LeiosVotingKey.fromSeed' "$bitgong_test"; then
+  printf 'FAIL: native-free Bitgongjakso unit tests perform BLS key derivation\n' >&2
+  exit 1
+fi
+grep -Fq 'cardano.bean.libblst.path' "$ROOT/scripts/run-external-consumer.sh" \
+  || {
+    printf 'FAIL: clean runner does not provision an explicit libblst path for the application\n' >&2
+    exit 1
+  }
 grep -Fq 'com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries' "$bitgong_main" \
   || {
     printf 'FAIL: Bitgongjakso application does not compile the pinned staking-query seam\n' >&2

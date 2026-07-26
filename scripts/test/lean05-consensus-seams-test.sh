@@ -65,4 +65,9 @@ if rg -n \
   exit 1
 fi
 
+grep -Fq 'api(project(":ledger-conway"))' consensus/build.gradle.kts || {
+  echo "consensus publication does not expose ledger types used by its public signatures" >&2
+  exit 1
+}
+
 echo "lean05 consensus seams: PASS"
