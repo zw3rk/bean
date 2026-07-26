@@ -1,0 +1,118 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.n2n;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/** Scripted, socket-free contract for the neutral follow facade and pipeline helper. */
+final class PipelinedFollowTest {
+
+  @Test
+  void stringFactoryEntryPointDelegatesThroughTypedEndpoint() {
+    ScriptedSession session = new ScriptedSession();
+    AtomicReference<PeerEndpoint> connected = new AtomicReference<>();
+    N2nFollowSessionFactory factory =
+        endpoint -> {
+          connected.set(endpoint);
+          return session;
+        };
+
+    assertSame(session, factory.connect("relay.example:3001"));
+    assertEquals(new PeerEndpoint("relay.example", 3001), connected.get());
+  }
+
+  @Test
+  void backlogOpensWindowThenFinalReplyFreesOneSlot() {
+    ScriptedSession session = new ScriptedSession();
+    session.replies.add(rollForward(1000));
+    ChainSyncPipeline pipe = new ChainSyncPipeline(8);
+
+    ChainSyncMessage first = PipelinedFollow.receive(session, pipe, Long.MIN_VALUE);
+
+    assertTrue(first instanceof ChainSyncMessage.RollForward);
+    assertEquals(8, session.sends);
+    assertEquals(1, session.receives);
+    assertEquals(7, pipe.inFlight());
+    assertEquals(1000, pipe.peerTip());
+  }
+
+  @Test
+  void awaitReplyDoesNotFreeOrRefillAWindowSlot() {
+    ScriptedSession session = new ScriptedSession();
+    session.replies.add(new ChainSyncMessage.AwaitReply());
+    session.replies.add(new ChainSyncMessage.AwaitReply());
+    ChainSyncPipeline pipe = new ChainSyncPipeline(4);
+
+    PipelinedFollow.receive(session, pipe, Long.MIN_VALUE);
+    assertEquals(4, session.sends);
+    assertEquals(4, pipe.inFlight());
+    PipelinedFollow.receive(session, pipe, Long.MIN_VALUE);
+    assertEquals(4, session.sends);
+    assertEquals(4, pipe.inFlight());
+  }
+
+  private static ChainSyncMessage rollForward(long tipBlockNo) {
+    return new ChainSyncMessage.RollForward(
+        new byte[] {0}, new Tip(Point.at(tipBlockNo, new byte[32]), tipBlockNo));
+  }
+
+  private static final class ScriptedSession implements N2nFollowSession {
+    final Deque<ChainSyncMessage> replies = new ArrayDeque<>();
+    int sends;
+    int receives;
+
+    @Override
+    public ChainSyncMessage findIntersect(List<Point> points) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public ChainSyncMessage requestNext() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void sendRequestNext() {
+      sends++;
+    }
+
+    @Override
+    public ChainSyncMessage receiveNext() {
+      receives++;
+      return replies.removeFirst();
+    }
+
+    @Override
+    public List<byte[]> fetchRange(Point from, Point to) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void close() {}
+  }
+}
