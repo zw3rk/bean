@@ -16,9 +16,17 @@
  */
 package com.zw3rk.bean.node.tools;
 
+import com.zw3rk.bean.node.FollowStallProbeMain;
+import com.zw3rk.bean.node.UtxoHealthMain;
+import com.zw3rk.bean.node.leios.BlockCaptureMain;
+import com.zw3rk.bean.node.leios.LeiosKeyGenMain;
+import com.zw3rk.bean.node.leios.VoteMissReport;
+import com.zw3rk.bean.node.localclient.StakingQueryCaptureMain;
+import com.zw3rk.bean.node.replay.EtaContinueMain;
+import com.zw3rk.bean.node.replay.EtaScheduleProbeMain;
+import com.zw3rk.bean.node.replay.GenesisRatifyCompareMain;
+import com.zw3rk.bean.node.sync.PeerDiscoveryMain;
 import java.io.PrintStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -43,21 +51,16 @@ public final class NodeOpsToolsMain {
 
   static Map<String, Command> commands() {
     Map<String, Command> commands = new LinkedHashMap<>();
-    commands.put("follow-stall", main("com.zw3rk.bean.node.FollowStallProbeMain"));
-    commands.put("utxo-health", main("com.zw3rk.bean.node.UtxoHealthMain"));
-    commands.put("block-capture", main("com.zw3rk.bean.node.leios.BlockCaptureMain"));
-    commands.put("leios-keygen", main("com.zw3rk.bean.node.leios.LeiosKeyGenMain"));
-    commands.put("vote-misses", main("com.zw3rk.bean.node.leios.VoteMissReport"));
-    commands.put(
-        "staking-capture",
-        main("com.zw3rk.bean.node.localclient.StakingQueryCaptureMain"));
-    commands.put(
-        "eta-schedule", main("com.zw3rk.bean.node.replay.EtaScheduleProbeMain"));
-    commands.put(
-        "genesis-ratify-compare",
-        main("com.zw3rk.bean.node.replay.GenesisRatifyCompareMain"));
-    commands.put("discover-peers", main("com.zw3rk.bean.node.sync.PeerDiscoveryMain"));
-    commands.put("eta-continue", main("com.zw3rk.bean.node.replay.EtaContinueMain"));
+    commands.put("follow-stall", FollowStallProbeMain::main);
+    commands.put("utxo-health", UtxoHealthMain::main);
+    commands.put("block-capture", BlockCaptureMain::main);
+    commands.put("leios-keygen", LeiosKeyGenMain::main);
+    commands.put("vote-misses", VoteMissReport::main);
+    commands.put("staking-capture", StakingQueryCaptureMain::main);
+    commands.put("eta-schedule", EtaScheduleProbeMain::main);
+    commands.put("genesis-ratify-compare", GenesisRatifyCompareMain::main);
+    commands.put("discover-peers", PeerDiscoveryMain::main);
+    commands.put("eta-continue", EtaContinueMain::main);
     return Collections.unmodifiableMap(commands);
   }
 
@@ -87,23 +90,5 @@ public final class NodeOpsToolsMain {
     out.println("usage: node-ops-tools <command> [args]");
     out.println("commands:");
     commands.keySet().forEach(command -> out.println("  " + command));
-  }
-
-  private static Command main(String className) {
-    return args -> {
-      Method entrypoint = Class.forName(className).getMethod("main", String[].class);
-      try {
-        entrypoint.invoke(null, (Object) args);
-      } catch (InvocationTargetException e) {
-        Throwable cause = e.getCause();
-        if (cause instanceof Exception exception) {
-          throw exception;
-        }
-        if (cause instanceof Error error) {
-          throw error;
-        }
-        throw new IllegalStateException(cause);
-      }
-    };
   }
 }
