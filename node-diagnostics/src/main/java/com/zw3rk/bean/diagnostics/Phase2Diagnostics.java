@@ -408,11 +408,21 @@ public final class Phase2Diagnostics {
       if (producerTransactionsFound < 0) {
         throw new IllegalArgumentException("producerTransactionsFound must be non-negative");
       }
+      if (producerTransactionsFound > transactionsScanned) {
+        throw new IllegalArgumentException(
+            "producerTransactionsFound cannot exceed transactionsScanned");
+      }
       targetTransactionId = requireTransactionId(targetTransactionId);
       Objects.requireNonNull(missingProducerTransactionIds, "missingProducerTransactionIds");
+      Objects.requireNonNull(artifacts, "artifacts");
+      int retainedProducerCount = artifacts.producers().size();
       if (missingProducerTransactionIds.size() > MAX_ARTIFACTS) {
         throw new IllegalArgumentException(
             "missingProducerTransactionIds exceeds " + MAX_ARTIFACTS + " entries");
+      }
+      if (retainedProducerCount > MAX_ARTIFACTS - missingProducerTransactionIds.size()) {
+        throw new IllegalArgumentException(
+            "retained and missing producer artifacts exceed " + MAX_ARTIFACTS + " entries");
       }
       Set<String> missingIds = new LinkedHashSet<>();
       List<String> validatedMissing = new ArrayList<>(missingProducerTransactionIds.size());
@@ -425,7 +435,6 @@ public final class Phase2Diagnostics {
       }
       missingProducerTransactionIds = List.copyOf(validatedMissing);
       Objects.requireNonNull(analysis, "analysis");
-      Objects.requireNonNull(artifacts, "artifacts");
       if (!analysis.equals(artifacts.analysis())) {
         throw new IllegalArgumentException("RCA report and artifact analysis must be identical");
       }
@@ -452,8 +461,8 @@ public final class Phase2Diagnostics {
               "retained and missing producer transaction ids must be disjoint");
         }
       }
-      if (artifacts.targetTransaction().length != 0
-          && producerTransactionsFound != artifacts.producers().size()) {
+      if ((artifacts.targetTransaction().length != 0 || retainedProducerCount != 0)
+          && producerTransactionsFound != retainedProducerCount) {
         throw new IllegalArgumentException(
             "producerTransactionsFound must match retained producer artifacts");
       }
