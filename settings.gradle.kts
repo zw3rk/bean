@@ -37,6 +37,9 @@ include(
     // bean-sentry — a lightweight, non-validating N2N network-capture agent (mempool diffusion /
     // block propagation / fork intelligence). Edge-only modules: event model, local spool, the
     // capture protocol layer, and the executable agent. See lode/plan/bean-sentry-design.md.
+    // The four-type, pure-JDK sentry contract/domain leaf: injected body retrieval plus passive
+    // fork-DAG values/logic shared by enricher, forktracker, and validator (ADR-0041 / PKG-15).
+    "sentry-domain",
     "sentry-event",
     "sentry-spool",
     "sentry-protocol",

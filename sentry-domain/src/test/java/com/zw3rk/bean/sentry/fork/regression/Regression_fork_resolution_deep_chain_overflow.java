@@ -14,13 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.sentry.forktracker.regression;
+package com.zw3rk.bean.sentry.fork.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.sentry.forktracker.BlockDag;
-import com.zw3rk.bean.sentry.forktracker.BlockDag.ForkResolution;
+import com.zw3rk.bean.sentry.fork.BlockDag;
+import com.zw3rk.bean.sentry.fork.BlockDag.ForkResolution;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

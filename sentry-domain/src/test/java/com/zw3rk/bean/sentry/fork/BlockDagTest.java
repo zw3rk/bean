@@ -14,14 +14,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.sentry.forktracker;
+package com.zw3rk.bean.sentry.fork;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.sentry.forktracker.BlockDag.Branch;
-import com.zw3rk.bean.sentry.forktracker.BlockDag.ForkResolution;
+import com.zw3rk.bean.sentry.fork.BlockDag.Branch;
+import com.zw3rk.bean.sentry.fork.BlockDag.ForkResolution;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;

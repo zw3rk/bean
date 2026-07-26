@@ -2,6 +2,7 @@ project	layer	target_owner	role	disposition	exceptional_outgoing_edges	exception
 bean-commons	0	bitgongjakso	leaf-library	move-or-delete	-	-	-	-
 cbor	0	zw3rk	core-library	retain	-	-	-	-
 crypto	0	zw3rk	core-library	retain	-	-	-	-
+sentry-domain	0	kalxas	sentry-domain-library	move	-	-	-	-
 sentry-spool	0	kalxas	sentry-library	move	-	-	-	-
 storage	0	zw3rk	core-library	retain	-	-	-	-
 crypto-ffi-sodium	1	zw3rk	core-native-library	retain	-	-	-	-
