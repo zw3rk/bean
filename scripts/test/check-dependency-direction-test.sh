@@ -219,6 +219,25 @@ printf '\ndependencies { add("testImplementation", project(":testkit")) }\n' \
 expect_failure "dependencies.add private testkit edge" "$private_testkit_add" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
 
+private_testkit_top_level_add=$(fresh_fixture private-testkit-top-level-add)
+add_private_testkit_project "$private_testkit_top_level_add"
+printf '\ndependencies.add("custom-test", project(":testkit"))\n' \
+  >>"$private_testkit_top_level_add/app/build.gradle.kts"
+expect_failure "top-level dependencies.add private testkit edge" \
+  "$private_testkit_top_level_add" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
+
+private_testkit_top_level_add_alias=$(fresh_fixture private-testkit-top-level-add-alias)
+add_private_testkit_project "$private_testkit_top_level_add_alias"
+cat >>"$private_testkit_top_level_add_alias/app/build.gradle.kts" <<'EOF'
+
+val privateFixtures: Project = project(":testkit")
+dependencies.add("custom-test", privateFixtures)
+EOF
+expect_failure "top-level dependencies.add typed alias private testkit edge" \
+  "$private_testkit_top_level_add_alias" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (custom-test)"
+
 private_testkit_custom=$(fresh_fixture private-testkit-custom)
 add_private_testkit_project "$private_testkit_custom"
 printf '\ndependencies { "customTestClasspath"(project(":testkit")) }\n' \
