@@ -5,4 +5,3 @@ exec "$ROOT/scripts/architecture/materialize-three-owner-rehearsal.sh" \
   --owner bitgongjakso \
   --overlay config/architecture/bitgongjakso-root-template \
   "$@"
-

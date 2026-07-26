@@ -5,4 +5,3 @@ exec "$ROOT/scripts/architecture/materialize-three-owner-rehearsal.sh" \
   --owner kalxas \
   --overlay config/architecture/kalxas-root-template \
   "$@"
-

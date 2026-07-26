@@ -6,4 +6,3 @@ exec "$ROOT/scripts/architecture/filter-three-owner-history.sh" \
   --overlay config/architecture/kalxas-root-template \
   --history-map config/architecture/kalxas-history-filter.paths \
   "$@"
-
