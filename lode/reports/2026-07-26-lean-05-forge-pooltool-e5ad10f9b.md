@@ -123,6 +123,8 @@ The provisional resolved row-set SHA-256 is
 The following focused evidence is green on the package:
 
 - `:node-observability-api:test :node-ops-forge:test :node-app:test` with one worker;
+- `:node-observability-api:check :node-ops-forge:check :node-app:check`, `installDist`, and
+  aggregate CLI `--help` with one worker;
 - the LEAN-05 forge/PoolTool structural contract;
 - the extended observability/performance structural contract;
 - dependency-direction checker fixtures;
@@ -130,7 +132,19 @@ The following focused evidence is green on the package:
 - provisional three-owner and Kalxas manifest checks; and
 - exact changed-file formatting plus `git diff --check`.
 
-The final gate matrix and exact commands are recorded in the shared handoff.
+The installed distribution contains the versioned `TipEventSinkProviderV1` service descriptor,
+its launcher prints aggregate help, and Gradle still exposes the authoritative, sentry, and N2N
+forge-adoption task aliases. The current manifest/lode bookkeeping after adding this report is
+8,385 tracked paths with 33 non-lode conditionals and 1,836 exact lode paths with zero lode
+conditionals.
+
+Changed package scripts pass ShellCheck and Bash syntax checks. A direct repository-wide
+ShellCheck still reports three unrelated baseline warnings (two SC2209 warnings in the lode
+resolver and one SC2034 warning in the preview-pool registration script). The supported-API
+checker remains intentionally red on the unchanged earlier `benchmark/build.gradle.kts` D-02B
+authority marker because this package does not refresh that census. The separate tech-debt ritual
+is due at 72 commits; its baseline was not advanced. The final gate matrix and exact commands are
+recorded in the shared handoff.
 
 ## Rebase and publication risk
 

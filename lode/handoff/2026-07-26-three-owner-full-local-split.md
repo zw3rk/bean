@@ -99,13 +99,13 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   The branch-local graph is now 34 projects, 93 production edges, 17 test/integration edges, two
   exceptions, 12 applications, 22 unconditional libraries, and one conditional project.
   `node-app` has no declared edge to the moved application.
-- On that provisional branch, the three-owner manifests classify 8,384 tracked paths:
+- On that provisional branch, the three-owner manifests classify 8,385 tracked paths:
   5,436 zw3rk-retained, 2,194 Kalxas-moved, 498 Bitgongjakso-moved, 88 repository-global
-  replacements, 86 generated/shared contracts, 49 exclusions, and 33 remaining conditionals. The
+  replacements, 87 generated/shared contracts, 49 exclusions, and 33 remaining conditionals. The
   resolved row-set SHA-256 is
-  `e0f82de8222abb0b6992527992866799d10c7fed86c753858b25d20aea320f0c`; the universal,
+  `a471eba26d8da317bd9e918ca9fbca4ea23fea5cbd38e5218af7f6e2812ba27c`; the universal,
   Bitgongjakso, and zw3rk manifest SHA-256 values are respectively
-  `e04d995a4debd121684fad385b094d80e5f9dbcff8db4e6cb0a268607a96a141`,
+  `928050adca3be15be51ef353658d09a2dd7403ef9d35cd4b5f521410dad18be0`,
   `30442d2cd21e520d28af445bd0d76a490043cf74ba0b70adb48b2f7e3bd17fdf`, and
   `5448a6f5b570afabf5367d2a88f8a27bb0db95e3ce2a62d9d52f39be8e7e3de0`.
 - The provisional lode catalog resolves 1,836 exact paths with zero lode conditionals: 1,029
@@ -261,6 +261,12 @@ accepting any returned branch.
 | 2026-07-26 | `nix develop -c gradle :node-observability-api:test :node-ops-forge:test :node-app:test --max-workers=1 --console=plain` | PASS: 51 tasks; neutral seam, 20-source/16-test moved closure, retained node behavior, bounded Sentry consumer, and PoolTool provider discovery |
 | 2026-07-26 | LEAN-05 forge/PoolTool and observability/performance structural contracts; dependency fixtures | PASS: task/script aliases preserved; moved roots absent from node-app; retained active forge roots present; no reverse node-app edge/import |
 | 2026-07-26 | project inventory and provisional manifest checks at `4afe8dd98` | PASS: 34 projects, 93 production edges, 17 test edges, 12 applications; 8,384 tracked paths and 33 conditionals |
+| 2026-07-26 | `:node-observability-api:check :node-ops-forge:check :node-app:check :node-ops-forge:installDist :node-ops-forge:run --args=--help`, one worker | PASS: 56 tasks; all checks, distribution assembly, and aggregate CLI help |
+| 2026-07-26 | installed distribution, service descriptor, and `:node-ops-forge:tasks --all` | PASS: executable help works, `TipEventSinkProviderV1` descriptor is packaged, and all three legacy forge-adoption task aliases are present |
+| 2026-07-26 | dependency/inventory fixtures and live checks; manifest fixtures and live checks; lode fixtures/live/docs/index checks | PASS: current graph remains 34/93/17/2/12; 8,385 tracked paths, 33 conditionals; 1,836 exact lode paths, zero lode conditionals, 70 indexes fresh |
+| 2026-07-26 | changed-script ShellCheck/Bash syntax; license, trailer, native-access, Helidon, relay-proxy, NUL, test-pairing, and diff/import/root checks | PASS; test-pairing remains advisory at 1,038 warnings |
+| 2026-07-26 | direct repository-wide ShellCheck | PRE-EXISTING BASELINE RED only: two SC2209 warnings in `resolve-lode-ownership.sh` and one SC2034 warning in `preview-pools/reregister-pool.sh`; none is in a changed package script |
+| 2026-07-26 | supported-API checker; `make tech-debt-check` | EXPECTED RED only: unchanged earlier `benchmark/build.gradle.kts` D-02B census authority marker; tech-debt ritual due at 72 commits, baseline not advanced |
 
 ## Next safe move
 
