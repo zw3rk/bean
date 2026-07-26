@@ -14,11 +14,40 @@ dependencies {
     implementation(project(":crypto")) // Ed25519/Blake2b — build (then corrupt) real witnesses + ids
     implementation(project(":ledger-conway")) // Mempool, ConwayTx, Transaction — the in-process target
     implementation(project(":network-protocols")) // LocalTxSubmission client — blast a live N2C socket
+}
 
-    // The over-the-wire integration test spins up the real N2C server in-process and blasts it.
-    // node-app is a test-only dep here (the runnable blaster connects to an external socket and
-    // needs only network-protocols); keeping it out of `implementation` keeps the tool lean.
-    "integrationTestImplementation"(project(":node-app"))
+// CUT-04 / PKG-07C2: the wire-level system proof consumes a verified, extracted node distribution
+// as an external process. It deliberately has no node-app project/source dependency; its compile
+// classpath is the fuzzer plus the same public N2C/protocol artifacts used by the shipped tool.
+testing {
+    suites {
+        register<JvmTestSuite>("distributionTest") {
+            dependencies {
+                implementation(project())
+            }
+        }
+    }
+}
+configurations.named("distributionTestImplementation") {
+    extendsFrom(configurations.implementation.get())
+    configurations.findByName("api")?.let { extendsFrom(it) }
+}
+configurations.named("distributionTestRuntimeOnly") {
+    extendsFrom(configurations.runtimeOnly.get())
+}
+tasks.named<Test>("distributionTest") {
+    val nodeDistribution = providers.gradleProperty("nodeDistribution")
+    doFirst {
+        require(nodeDistribution.isPresent) {
+            "distributionTest requires -PnodeDistribution=/verified/extracted/node"
+        }
+        val root = file(nodeDistribution.get())
+        require(root.isDirectory) { "nodeDistribution is not a directory: $root" }
+        require(root.resolve("bin/cardano-bean").isFile) {
+            "nodeDistribution lacks bin/cardano-bean: $root"
+        }
+        systemProperty("cardano.bean.node.distribution", root.absolutePath)
+    }
 }
 
 // Pure-JVM: the generator, the in-process mempool target, and the N2C client (mux + BouncyCastle
