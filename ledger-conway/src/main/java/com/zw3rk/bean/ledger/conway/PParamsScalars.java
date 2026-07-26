@@ -19,8 +19,11 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * The immutable scalar projection of Conway's positional protocol-parameters CBOR.
@@ -53,8 +56,26 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
           Map.entry(28, "dRepDeposit"),
           Map.entry(29, "dRepActivity"));
 
+  private static final Set<String> REQUIRED_SCALAR_KEYS = Set.copyOf(SCALAR_KEYS.values());
+
   public PParamsScalars {
-    scalars = Map.copyOf(scalars);
+    Objects.requireNonNull(scalars, "scalars");
+    for (Map.Entry<String, Long> entry : scalars.entrySet()) {
+      String key = Objects.requireNonNull(entry.getKey(), "scalar key");
+      Long value = Objects.requireNonNull(entry.getValue(), "scalar " + key);
+      if (value < 0) {
+        throw new IllegalArgumentException("scalar " + key + " must be nonnegative: " + value);
+      }
+    }
+    if (!scalars.keySet().equals(REQUIRED_SCALAR_KEYS)) {
+      throw new IllegalArgumentException(
+          "scalar keys must be exactly " + REQUIRED_SCALAR_KEYS + ", got " + scalars.keySet());
+    }
+    if (protocolMajor < 0 || protocolMinor < 0) {
+      throw new IllegalArgumentException(
+          "protocol version must be nonnegative: " + protocolMajor + "." + protocolMinor);
+    }
+    scalars = Collections.unmodifiableMap(new LinkedHashMap<>(scalars));
   }
 
   /**
@@ -65,10 +86,14 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
    * convert corrupt bytes into a partial result.
    */
   public static PParamsScalars decode(byte[] pparamsCbor) {
+    Objects.requireNonNull(pparamsCbor, "pparamsCbor");
     CborReader reader = new CborReader(MemorySegment.ofArray(pparamsCbor));
     long fieldCount = reader.readArrayHeader();
     if (fieldCount < 30) {
       throw new CborException("expected at least 30 Conway pparams fields, got " + fieldCount);
+    }
+    if (fieldCount > Integer.MAX_VALUE) {
+      throw new CborException("Conway pparams field count is too large: " + fieldCount);
     }
     Map<String, Long> scalars = new LinkedHashMap<>();
     long major = -1;
@@ -76,19 +101,30 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
     for (int index = 0; index < fieldCount; index++) {
       String key = SCALAR_KEYS.get(index);
       if (key != null) {
-        scalars.put(key, reader.readUInt());
+        scalars.put(key, readLongUInt(reader, "scalar " + key));
       } else if (index == PROTOCOL_VERSION_INDEX) {
         long protocolVersionArity = reader.readArrayHeader();
         if (protocolVersionArity != 2) {
           throw new CborException(
               "expected protocol-version array of length 2, got " + protocolVersionArity);
         }
-        major = reader.readUInt();
-        minor = reader.readUInt();
+        major = readLongUInt(reader, "protocol major");
+        minor = readLongUInt(reader, "protocol minor");
       } else {
         reader.skipValue();
       }
     }
+    if (reader.hasRemaining()) {
+      throw new CborException("trailing bytes after Conway pparams");
+    }
     return new PParamsScalars(scalars, major, minor);
+  }
+
+  private static long readLongUInt(CborReader reader, String field) {
+    long value = reader.readUInt();
+    if (value < 0) {
+      throw new CborException(field + " exceeds the signed 64-bit range");
+    }
+    return value;
   }
 }

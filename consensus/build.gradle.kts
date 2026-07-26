@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":ledger-conway"))
+    api(project(":ledger-conway"))
     implementation(project(":crypto"))
     implementation(project(":crypto-ffi-sodium"))
     implementation(project(":storage"))

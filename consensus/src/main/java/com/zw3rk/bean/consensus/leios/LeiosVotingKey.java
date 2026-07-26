@@ -33,6 +33,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -65,6 +66,44 @@ public record LeiosVotingKey(
   private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
 
   public LeiosVotingKey {
+    Objects.requireNonNull(seed, "seed");
+    Objects.requireNonNull(secretKey, "secretKey");
+    Objects.requireNonNull(publicKey, "publicKey");
+    Objects.requireNonNull(proofOfPossession, "proofOfPossession");
+    if (seed.length != SEED_LENGTH) {
+      throw new IllegalArgumentException(
+          "Leios voting-key seed must be " + SEED_LENGTH + " bytes, got " + seed.length);
+    }
+    if (publicKey.length != BlsVote.PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException(
+          "Leios voting public key must be "
+              + BlsVote.PUBLIC_KEY_SIZE
+              + " bytes, got "
+              + publicKey.length);
+    }
+    int popLength = 2 * BlsVote.SIGNATURE_SIZE;
+    if (proofOfPossession.length != popLength) {
+      throw new IllegalArgumentException(
+          "Leios proof of possession must be "
+              + popLength
+              + " bytes, got "
+              + proofOfPossession.length);
+    }
+    if (secretKey.signum() <= 0) {
+      throw new IllegalArgumentException("Leios voting secret key must be positive");
+    }
+    BigInteger expectedSecret = BlsVote.secretKeyFromSeed(seed);
+    if (!secretKey.equals(expectedSecret)) {
+      throw new IllegalArgumentException("Leios voting secret key does not match its seed");
+    }
+    byte[] expectedPublic = BlsVote.publicKey(secretKey);
+    if (!Arrays.equals(publicKey, expectedPublic)) {
+      throw new IllegalArgumentException("Leios voting public key does not match its secret key");
+    }
+    byte[] expectedPop = BlsVote.makeLeiosPop(secretKey, publicKey);
+    if (!Arrays.equals(proofOfPossession, expectedPop)) {
+      throw new IllegalArgumentException("Leios proof of possession does not match its voting key");
+    }
     seed = seed.clone();
     publicKey = publicKey.clone();
     proofOfPossession = proofOfPossession.clone();
@@ -72,6 +111,7 @@ public record LeiosVotingKey(
 
   /** Derive the full key (secret, public, PoP) deterministically from a 32-byte seed. */
   public static LeiosVotingKey fromSeed(byte[] seed) {
+    Objects.requireNonNull(seed, "seed");
     if (seed.length != SEED_LENGTH) {
       throw new IllegalArgumentException("Leios voting-key seed must be " + SEED_LENGTH + " bytes");
     }

@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 
@@ -61,11 +62,47 @@ public record PraosNonceCheckpoint(
     long slot, byte[] hash, long epoch, PraosNonces nonces, Map<String, Long> opcertCounters) {
 
   private static final int MAGIC = 0x424E5031; // "BNP1" — bean nonce/praos checkpoint v1
-  private static final int MAX_HASH_LEN = 64;
-  private static final int MAX_NONCE_LEN = 64;
+  private static final int HASH_LEN = 32;
+  private static final int NONCE_LEN = 32;
+  private static final int ISSUER_HEX_LEN = 56;
+  static final int MAX_OPCERT_COUNTERS = 20_000;
 
   /** Defensive copies: the record shares no mutable array/map with its caller. */
   public PraosNonceCheckpoint {
+    if (slot < 0) {
+      throw new IllegalArgumentException("checkpoint slot must be nonnegative: " + slot);
+    }
+    if (epoch < 0) {
+      throw new IllegalArgumentException("checkpoint epoch must be nonnegative: " + epoch);
+    }
+    Objects.requireNonNull(hash, "hash");
+    if (hash.length != HASH_LEN) {
+      throw new IllegalArgumentException(
+          "checkpoint hash must be exactly " + HASH_LEN + " bytes, got " + hash.length);
+    }
+    Objects.requireNonNull(nonces, "nonces");
+    validateNonce("epoch", nonces.epoch());
+    validateNonce("evolving", nonces.evolving());
+    validateNonce("candidate", nonces.candidate());
+    validateNonce("lab", nonces.lab());
+    validateNonce("lastEpochBlock", nonces.lastEpochBlock());
+    Objects.requireNonNull(opcertCounters, "opcertCounters");
+    if (opcertCounters.size() > MAX_OPCERT_COUNTERS) {
+      throw new IllegalArgumentException(
+          "too many op-cert counters: " + opcertCounters.size() + " > " + MAX_OPCERT_COUNTERS);
+    }
+    for (Map.Entry<String, Long> entry : opcertCounters.entrySet()) {
+      String issuer = Objects.requireNonNull(entry.getKey(), "op-cert issuer");
+      Long counter = Objects.requireNonNull(entry.getValue(), "op-cert counter");
+      if (!isValidIssuer(issuer)) {
+        throw new IllegalArgumentException(
+            "op-cert issuer must be a lowercase 28-byte hex pool id: " + issuer);
+      }
+      if (counter < 0) {
+        throw new IllegalArgumentException(
+            "op-cert counter for " + issuer + " must be nonnegative: " + counter);
+      }
+    }
     hash = hash.clone();
     opcertCounters = Map.copyOf(opcertCounters);
   }
@@ -137,7 +174,7 @@ public record PraosNonceCheckpoint(
       }
       long slot = in.readLong();
       int hashLen = in.readInt();
-      if (hashLen < 0 || hashLen > MAX_HASH_LEN) {
+      if (hashLen != HASH_LEN) {
         return Optional.empty();
       }
       byte[] hash = in.readNBytes(hashLen);
@@ -151,13 +188,21 @@ public record PraosNonceCheckpoint(
       Nonce lab = readNonce(in);
       Nonce lastEpochBlock = readNonce(in);
       int count = in.readInt();
-      if (count < 0) {
+      if (count < 0 || count > MAX_OPCERT_COUNTERS) {
         return Optional.empty();
       }
-      Map<String, Long> counters = new HashMap<>(Math.max(16, count * 2));
+      Map<String, Long> counters = new HashMap<>(Math.max(16, count));
       for (int i = 0; i < count; i++) {
         String issuer = in.readUTF();
-        counters.put(issuer, in.readLong());
+        long counter = in.readLong();
+        if (!isValidIssuer(issuer)
+            || counter < 0
+            || counters.putIfAbsent(issuer, counter) != null) {
+          return Optional.empty();
+        }
+      }
+      if (in.read() != -1) {
+        return Optional.empty();
       }
       return Optional.of(
           new PraosNonceCheckpoint(
@@ -181,7 +226,7 @@ public record PraosNonceCheckpoint(
 
   private static Nonce readNonce(DataInputStream in) throws IOException {
     int len = in.readInt();
-    if (len < 0 || len > MAX_NONCE_LEN) {
+    if (len != 0 && len != NONCE_LEN) {
       throw new IOException("corrupt nonce length " + len);
     }
     if (len == 0) {
@@ -192,5 +237,27 @@ public record PraosNonceCheckpoint(
       throw new IOException("truncated nonce");
     }
     return new Nonce(v);
+  }
+
+  private static void validateNonce(String name, Nonce nonce) {
+    Objects.requireNonNull(nonce, name + " nonce");
+    int length = nonce.value().length;
+    if (length != 0 && length != NONCE_LEN) {
+      throw new IllegalArgumentException(
+          name + " nonce must be neutral or exactly " + NONCE_LEN + " bytes, got " + length);
+    }
+  }
+
+  private static boolean isValidIssuer(String issuer) {
+    if (issuer.length() != ISSUER_HEX_LEN) {
+      return false;
+    }
+    for (int i = 0; i < issuer.length(); i++) {
+      char c = issuer.charAt(i);
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+        return false;
+      }
+    }
+    return true;
   }
 }
