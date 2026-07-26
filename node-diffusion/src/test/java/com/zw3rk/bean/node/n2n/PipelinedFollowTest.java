@@ -33,6 +33,12 @@ import org.junit.jupiter.api.Test;
 final class PipelinedFollowTest {
 
   @Test
+  void neutralTransportAdvertisesPureInitiatorWithoutPeerSharing() {
+    assertTrue(N2nFollowSessions.HANDSHAKE_INITIATOR_ONLY);
+    assertEquals(0, N2nFollowSessions.HANDSHAKE_PEER_SHARING);
+  }
+
+  @Test
   void stringFactoryEntryPointDelegatesThroughTypedEndpoint() {
     ScriptedSession session = new ScriptedSession();
     AtomicReference<PeerEndpoint> connected = new AtomicReference<>();
