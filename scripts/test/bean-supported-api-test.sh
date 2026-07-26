@@ -789,6 +789,8 @@ R8_BASE=4a764d1f08d696e45c2b5d5a0fc63c17cfd8b396
 assert_contains "checker exact R8 pin" "$(<"$CHECKER")" "$R8_BASE"
 assert_contains "refresh R8 nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-R8-NODE-%03d'
+assert_contains "checker exact R8 declared graph" "$(<"$CHECKER")" \
+  '36 projects; 96 direct main edges; 17 declared test/integration edges'
 if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
