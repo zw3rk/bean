@@ -304,6 +304,24 @@ final class CheckpointDiagnosticsTest {
     assertTrue(nonDirectory.detail().contains("work directory"));
   }
 
+  @Test
+  void realDbSoakRejectsWorkBelowAnInputThroughASymlinkedAncestor(@TempDir Path dir)
+      throws Exception {
+    Path immutable = Files.createDirectory(dir.resolve("immutable"));
+    Path snapshot = Files.write(dir.resolve("snapshot"), new byte[] {1});
+    Path alias = Files.createSymbolicLink(dir.resolve("immutable-alias"), immutable);
+    Path disguisedWork = alias.resolve("scratch");
+
+    var result =
+        CheckpointDiagnostics.runRealDbSoak(
+            request(immutable, snapshot, disguisedWork),
+            new PrintStream(new ByteArrayOutputStream()));
+
+    assertFalse(result.clean());
+    assertTrue(result.detail().contains("separate real-path trees"));
+    assertFalse(Files.exists(immutable.resolve("scratch")));
+  }
+
   private static CheckpointDiagnostics.RealDbSoakRequest request(
       Path immutable, Path snapshot, Path work) {
     return new CheckpointDiagnostics.RealDbSoakRequest(
