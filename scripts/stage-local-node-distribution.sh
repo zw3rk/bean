@@ -146,14 +146,16 @@ copy_required_native "$CARDANO_BEAN_LIBSECP256K1" "libsecp256k1.$EXT" "libsecp25
 JDK_HOME=$(cd "$(dirname "$(readlink -f "$JAVA_HOME/bin/java")")/.." && pwd -P)
 cp -RL "$JDK_HOME" "$BUNDLE/jdk"
 
-cat >"$BUNDLE/bin/cardano-bean" <<'LAUNCH'
-#!/usr/bin/env bash
-set -euo pipefail
+VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+{
+  printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+  printf 'VERSION=%q\n' "$VERSION"
+  cat <<'LAUNCH'
 HERE=$(cd "$(dirname "$0")/.." && pwd -P)
 EXT=$([[ "$(uname -s)" == Darwin ]] && printf dylib || printf so)
 usage() {
+  printf 'cardano-bean node distribution %s\n' "$VERSION"
   cat <<'USAGE'
-cardano-bean node distribution
 usage:
   cardano-bean --help
   cardano-bean native-smoke
@@ -196,9 +198,9 @@ exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
   -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.$EXT" \
   -cp "$HERE/lib/*" "$MAIN" "$@"
 LAUNCH
+} >"$BUNDLE/bin/cardano-bean"
 chmod 0555 "$BUNDLE/bin/cardano-bean"
 
-VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 cat >"$BUNDLE/README.md" <<EOF
 # cardano-bean node $VERSION — $OS/$ARCH
 
