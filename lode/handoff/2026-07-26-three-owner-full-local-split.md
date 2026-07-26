@@ -53,6 +53,9 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   non-proposed rows assigned exactly once to 84 remediation cards.
 - Remote-only gates D-06, D-07, D-12 protected-check administration, and deployment trains remain
   explicitly out of scope. Their local build/provenance equivalents are required.
+- [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
+  identities, immutable local artifact scheme, projection/seam constraints, and final evidence
+  threshold. It does not accept the final hashes before their tests pass.
 
 ## Execution invariants
 
@@ -74,7 +77,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 
 | Package | Scope | State | Acceptance |
 |---|---|---|---|
-| CUT-00 | Freeze this ledger and exact local authority boundary | ACTIVE | committed ledger; no external mutation |
+| CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
+| CUT-00B | Accept local contract, artifact, and repository decisions | ACTIVE | ADR-0041; no remote/live authority |
 | CUT-01 | Generate authoritative project/application inventory | PENDING | stale inventory negative plus 29-project truth |
 | CUT-02 | Collapse documentation, root, shared-module, and exclusion conditionals | PENDING | explicit classification and zero ambiguous metadata |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
@@ -105,9 +109,10 @@ accepting any returned branch.
 | 2026-07-26 | `git status`, worktree/branch/remote audit | clean starting master; one worktree; one remote |
 | 2026-07-26 | `scripts/check-three-owner-extraction-manifests.sh` | provisional PASS; 1,975 conditionals |
 | 2026-07-26 | local sibling collision scan | target repository paths absent; existing website protected |
+| 2026-07-26 | read-only materialization audit | local targets collision-free; filter-repo 2.47.0 available through Nix; no LFS/submodule/symlink inputs |
 
 ## Next safe move
 
-Commit CUT-00, then execute CUT-01 and the independent CUT-02 classification audit while the build
-and API closure audits finish. Do not create either final repository until CUT-05 passes in final
-mode at one committed SHA.
+Integrate CUT-00B, then execute CUT-01 and the independent CUT-02 classification audit while the
+build and API closure packages proceed. Do not create either final repository until CUT-05 passes
+in final mode at one committed SHA.
