@@ -92,33 +92,17 @@ for project in "${!FAMILY[@]}"; do
 done
 
 LAYERS="$ROOT/config/architecture/module-layers.tsv"
-[[ -f "$LAYERS" ]] || fail "missing module-layer ownership table: $LAYERS"
-declare -A OWNER=()
-while IFS=$'\t' read -r project _ owner _; do
-  [[ "$project" == "project" ]] && continue
-  OWNER[$project]=$owner
-done <"$LAYERS"
-for project in "${!FAMILY[@]}"; do
-  [[ "$project" == "bean-platform" || "${OWNER[$project]-}" == "zw3rk" ]] \
-    || fail "publication project is not zw3rk-owned in D-10: $project"
-done
-
-while IFS= read -r build; do
-  project=${build#"$ROOT/"}
-  project=${project%/build.gradle.kts}
-  project=${project%/build.gradle}
-  [[ "${OWNER[$project]-}" == "zw3rk" ]] && continue
-  if perl -0777 -ne '
-      $found = 1
-        if /\bproject\s*\(\s*(?:path\s*=\s*)?["'\'']:testkit["'\'']\s*\)/;
-      END { exit($found ? 0 : 1) }
-    ' "$build"; then
-    fail "non-zw3rk project depends on private zw3rk testkit: $project"
-  fi
-done < <(
-  find "$ROOT" -mindepth 2 -maxdepth 2 -type f \
-    \( -name build.gradle.kts -o -name build.gradle \) -print | sort
-)
+if [[ -f "$LAYERS" ]]; then
+  declare -A OWNER=()
+  while IFS=$'\t' read -r project _ owner _; do
+    [[ "$project" == "project" ]] && continue
+    OWNER[$project]=$owner
+  done <"$LAYERS"
+  for project in "${!FAMILY[@]}"; do
+    [[ "$project" == "bean-platform" || "${OWNER[$project]-}" == "zw3rk" ]] \
+      || fail "publication project is not zw3rk-owned in D-10: $project"
+  done
+fi
 
 for project in "${!FAMILY[@]}"; do
   build="$ROOT/$project/build.gradle.kts"

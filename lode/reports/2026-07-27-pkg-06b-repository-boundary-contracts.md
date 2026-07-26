@@ -54,9 +54,12 @@ This is an inventory, not D-02B acceptance. Three hard-source rows remain `SOURC
 
 `ARTIFACT-TEST-FIXTURES-V0` is retired from the closed scope. PKG-07C had already removed every
 non-zw3rk `testkit` edge, the current graph contains only zw3rk test-scope consumers, and `testkit`
-remains forbidden from the publication family. The publication checker now rejects any future
-Bitgongjakso, Kalxas, or unclassified root project that introduces `project(":testkit")`, including
-single-quoted Gradle syntax. No cross-repository fixture artifact is required by the current cut.
+remains forbidden from the publication family. The dependency-direction checker is the authoritative
+project-edge parser: it rejects any Bitgongjakso or Kalxas edge to `testkit`, rejects zw3rk production
+scope, parses literal, named-path, alias, `add`, and custom test-configuration forms, and fails closed
+on variable, interpolated, concatenated, or Groovy declarations. The publication checker separately
+continues to reject a `testkit` artifact coordinate; it does not duplicate project-graph parsing. No
+cross-repository fixture artifact is required by the current cut.
 
 `--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
@@ -66,15 +69,21 @@ completion predicate. They do not block source characterization and grant no dep
 
 - `bash scripts/check-repository-boundary-contracts.sh`
 - `bash scripts/test/repository-boundary-contracts-test.sh`
+- `bash scripts/check-dependency-direction.sh`
+- `bash scripts/test/check-dependency-direction-test.sh`
 - `bash scripts/check-local-artifact-publication.sh`
 - `bash scripts/test/local-artifact-publication-test.sh`
 - `bash scripts/check-three-owner-extraction-manifests.sh --require-final`
 - `bash -n scripts/check-repository-boundary-contracts.sh
   scripts/test/repository-boundary-contracts-test.sh
+  scripts/check-dependency-direction.sh
+  scripts/test/check-dependency-direction-test.sh
   scripts/check-local-artifact-publication.sh
   scripts/test/local-artifact-publication-test.sh`
 - `nix develop -c shellcheck scripts/check-repository-boundary-contracts.sh
   scripts/test/repository-boundary-contracts-test.sh
+  scripts/check-dependency-direction.sh
+  scripts/test/check-dependency-direction-test.sh
   scripts/check-local-artifact-publication.sh
   scripts/test/local-artifact-publication-test.sh`
 - `bash scripts/lode-index.sh --check`
@@ -86,6 +95,9 @@ remote, artifact publication, materialization, or deployment is part of this pac
 The fixture gate includes negative cases for nonexistent positive/negative scripts, malformed
 `repo:` tokens, index-only paths deleted from the current worktree, unauthorized deployment
 producers, and category/status swaps that preserve aggregate counts.
+
+The repository-boundary aggregate fixture invokes both the dependency-direction authority and the
+artifact-publication boundary before validating the 48-row catalog.
 
 ## Next safe move
 

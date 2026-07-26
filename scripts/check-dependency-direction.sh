@@ -91,10 +91,26 @@ declare -A REMOVAL_PREDICATE=()
 declare -A SETTINGS_PROJECT=()
 declare -A EXCEPTION=()
 
-check_cross_owner_test_fixture_edge() {
+check_test_fixture_edge_policy() {
   local depender=$1
   local configuration=$2
   local dependency=$3
+  local lower_configuration
+  lower_configuration=$(printf '%s' "$configuration" | tr '[:upper:]' '[:lower:]')
+  if [[ "$dependency" == "testkit" ]]; then
+    if [[ "${OWNER[$dependency]}" != "zw3rk" \
+      || "${ROLE[$dependency]}" != "test-fixture-library" ]]; then
+      printf 'private testkit classification differs from zw3rk test-fixture-library\n' >>"$ERRORS"
+    elif [[ "${OWNER[$depender]}" != "zw3rk" ]]; then
+      printf 'non-zw3rk project depends on private zw3rk testkit: %s (%s) -> %s (%s)\n' \
+        "$depender" "${OWNER[$depender]}" "$dependency" "$configuration" >>"$ERRORS"
+    elif [[ "$lower_configuration" != *test* \
+      && "$lower_configuration" != *integration* ]]; then
+      printf 'zw3rk private testkit dependency must use test/integration scope: %s -> %s (%s)\n' \
+        "$depender" "$dependency" "$configuration" >>"$ERRORS"
+    fi
+    return
+  fi
   if [[ "${OWNER[$depender]}" != "zw3rk" && "${OWNER[$dependency]}" == "zw3rk" \
     && "${ROLE[$dependency]}" == "test-fixture-library" ]]; then
     printf 'cross-owner retained test-fixture dependency: %s (%s) -> %s (%s) (%s)\n' \
@@ -222,7 +238,12 @@ fi
 while IFS= read -r project; do
   build_file="$project/build.gradle.kts"
   [[ -f "$build_file" ]] || {
-    printf 'missing build file for settings project: %s\n' "$project" >>"$ERRORS"
+    if [[ -f "$project/build.gradle" ]]; then
+      printf 'unsupported Groovy build file for settings project: %s/build.gradle\n' \
+        "$project" >>"$ERRORS"
+    else
+      printf 'missing build file for settings project: %s\n' "$project" >>"$ERRORS"
+    fi
     continue
   }
 
@@ -259,7 +280,7 @@ while IFS= read -r project; do
       my %project_alias;
       while (
         /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*
-         project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)/sgx
+         project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)/sgx
       ) {
         $project_alias{$1} = $2;
       }
@@ -291,7 +312,7 @@ while IFS= read -r project; do
       s{
         \badd\s*\(
         \s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*
-        project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)
+        project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)
         \s*\)
       }{
         print "$1\t$2\n";
@@ -299,7 +320,7 @@ while IFS= read -r project; do
       }egx;
       s{
         (?:(?:"([A-Za-z][A-Za-z0-9]*)")|([A-Za-z][A-Za-z0-9]*))
-        \s*\(\s*project\s*\(\s*(?:path\s*=\s*)?":?([^"]+)"\s*\)\s*\)
+        \s*\(\s*project\s*\(\s*(?:path\s*=\s*)?":?([a-z0-9][a-z0-9-]*)"\s*\)\s*\)
       }{
         my $configuration = defined($1) ? $1 : $2;
         print "$configuration\t$3\n";
@@ -326,7 +347,7 @@ sort -o "$EXCEPTION_ROWS" "$EXCEPTION_ROWS"
 while IFS=$'\t' read -r depender configuration dependency; do
   [[ -n "$depender" ]] || continue
   key="$depender|$dependency"
-  check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
+  check_test_fixture_edge_policy "$depender" "$configuration" "$dependency"
 
   if [[ "$depender" == "sentry-domain" ]]; then
     printf 'sentry-domain must not declare project dependencies: %s (%s)\n' \
@@ -369,7 +390,7 @@ done <"$MAIN_EDGES"
 
 while IFS=$'\t' read -r depender configuration dependency; do
   [[ -n "$depender" ]] || continue
-  check_cross_owner_test_fixture_edge "$depender" "$configuration" "$dependency"
+  check_test_fixture_edge_policy "$depender" "$configuration" "$dependency"
   if [[ "$depender" == "sentry-domain" ]]; then
     printf 'sentry-domain must not declare project dependencies: %s (%s)\n' \
       "$dependency" "$configuration" >>"$ERRORS"
