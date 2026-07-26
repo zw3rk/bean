@@ -29,13 +29,13 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 38 |
-| Direct production edges | 113 |
-| Direct test/integration edges | 19 |
-| Live temporary exceptions | 0 |
-| Application distributions | 13 |
-| Unconditional libraries | 25 |
-| Conditional bridge/tool/library projects | 1 |
+| Projects | 32 |
+| Direct production edges | 88 |
+| Direct test/integration edges | 16 |
+| Live temporary exceptions | 2 |
+| Application distributions | 11 |
+| Unconditional libraries | 20 |
+| Conditional bridge/tool/library projects | 2 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
 roles are `conditional-bridge`; mixed benchmark and integration-application roles are
@@ -46,28 +46,22 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 
 | Project | Layer | Target owner | D-10 role | Disposition | Derived kind | Default main |
 |---|---:|---|---|---|---|---|
-| `bean-commons` | 0 | bitgongjakso | leaf-library | move | library | — |
+| `bean-commons` | 0 | bitgongjakso | leaf-library | move-or-delete | library | — |
 | `bean-index` | 5 | kalxas | index-application | move | application | `com.zw3rk.bean.index.BeanIndexMain` |
 | `bean-platform` | 0 | zw3rk | publication-platform | retain | library | — |
 | `bean-wallet` | 4 | bitgongjakso | wallet-application | move | application | `com.zw3rk.bean.wallet.App` |
-| `benchmark` | 7 | zw3rk | core-benchmark | retain | library | — |
+| `benchmark` | 6 | zw3rk | mixed-benchmark | split-before-cut | conditional-tool | — |
 | `cbor` | 0 | zw3rk | core-library | retain | library | — |
 | `consensus` | 4 | zw3rk | core-library | retain | library | — |
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
 | `crypto-ffi-sodium` | 1 | zw3rk | core-native-library | retain | library | — |
-| `dex-pending` | 4 | kalxas | dex-library | move | library | — |
 | `ledger-byron` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-conway` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-dijkstra` | 4 | zw3rk | core-library | retain | library | — |
 | `network-mux` | 1 | zw3rk | core-library | retain | library | — |
 | `network-protocols` | 2 | zw3rk | core-library | retain | library | — |
-| `node-app` | 6 | zw3rk | node-application | split-before-cut | application | `com.zw3rk.bean.node.Main` |
-| `node-diagnostics` | 5 | zw3rk | node-diagnostics-library | retain | library | — |
+| `node-app` | 5 | zw3rk | node-application | split-before-cut | application | `com.zw3rk.bean.node.Main` |
 | `node-diffusion` | 3 | zw3rk | node-network-runtime | retain | library | — |
-| `node-observability-api` | 0 | zw3rk | observability-api-library | retain | library | — |
-| `node-ops-forge` | 4 | bitgongjakso | forge-operations-application | move | application | `com.zw3rk.bean.node.forge.ForgeOpsMain` |
-| `node-ops-perf` | 1 | bitgongjakso | performance-tool | move | library | — |
-| `node-ops-tools` | 6 | bitgongjakso | node-operations-application | move | application | `com.zw3rk.bean.node.tools.NodeOpsToolsMain` |
 | `plutus-uplc` | 2 | zw3rk | core-library | retain | library | — |
 | `relay-app` | 5 | bitgongjakso | relay-application | move | application | `com.zw3rk.bean.node.relay.RelayMain` |
 | `relay-runtime` | 4 | bitgongjakso | relay-runtime | move | library | — |
@@ -95,7 +89,6 @@ not transitive.
 | `bean-index` | `implementation` | `cbor` |
 | `bean-index` | `implementation` | `consensus` |
 | `bean-index` | `implementation` | `crypto` |
-| `bean-index` | `implementation` | `dex-pending` |
 | `bean-index` | `implementation` | `ledger-byron` |
 | `bean-index` | `implementation` | `ledger-conway` |
 | `bean-index` | `implementation` | `network-protocols` |
@@ -112,14 +105,12 @@ not transitive.
 | `benchmark` | `implementation` | `network-protocols` |
 | `benchmark` | `implementation` | `node-app` |
 | `benchmark` | `implementation` | `storage` |
-| `consensus` | `api` | `ledger-conway` |
 | `consensus` | `implementation` | `crypto` |
 | `consensus` | `implementation` | `crypto-ffi-sodium` |
+| `consensus` | `implementation` | `ledger-conway` |
 | `consensus` | `implementation` | `network-protocols` |
 | `consensus` | `implementation` | `storage` |
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
-| `dex-pending` | `api` | `ledger-conway` |
-| `dex-pending` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `crypto` |
 | `ledger-conway` | `api` | `cbor` |
@@ -133,6 +124,7 @@ not transitive.
 | `network-protocols` | `api` | `cbor` |
 | `network-protocols` | `api` | `network-mux` |
 | `network-protocols` | `implementation` | `crypto` |
+| `node-app` | `implementation` | `bean-commons` |
 | `node-app` | `implementation` | `consensus` |
 | `node-app` | `implementation` | `crypto` |
 | `node-app` | `implementation` | `crypto-ffi-sodium` |
@@ -140,34 +132,11 @@ not transitive.
 | `node-app` | `implementation` | `ledger-conway` |
 | `node-app` | `implementation` | `ledger-dijkstra` |
 | `node-app` | `implementation` | `network-protocols` |
-| `node-app` | `implementation` | `node-diagnostics` |
 | `node-app` | `implementation` | `node-diffusion` |
-| `node-app` | `implementation` | `node-observability-api` |
 | `node-app` | `implementation` | `plutus-uplc` |
 | `node-app` | `implementation` | `storage` |
-| `node-diagnostics` | `implementation` | `cbor` |
-| `node-diagnostics` | `implementation` | `consensus` |
-| `node-diagnostics` | `implementation` | `crypto` |
-| `node-diagnostics` | `implementation` | `crypto-ffi-sodium` |
-| `node-diagnostics` | `implementation` | `ledger-byron` |
-| `node-diagnostics` | `implementation` | `ledger-conway` |
-| `node-diagnostics` | `implementation` | `network-protocols` |
-| `node-diagnostics` | `implementation` | `plutus-uplc` |
-| `node-diagnostics` | `implementation` | `storage` |
 | `node-diffusion` | `api` | `network-protocols` |
 | `node-diffusion` | `implementation` | `crypto` |
-| `node-ops-forge` | `implementation` | `bean-commons` |
-| `node-ops-forge` | `implementation` | `network-protocols` |
-| `node-ops-forge` | `implementation` | `node-diffusion` |
-| `node-ops-forge` | `implementation` | `node-observability-api` |
-| `node-ops-perf` | `implementation` | `node-observability-api` |
-| `node-ops-tools` | `implementation` | `bean-commons` |
-| `node-ops-tools` | `implementation` | `consensus` |
-| `node-ops-tools` | `implementation` | `crypto` |
-| `node-ops-tools` | `implementation` | `ledger-conway` |
-| `node-ops-tools` | `implementation` | `network-protocols` |
-| `node-ops-tools` | `implementation` | `node-diagnostics` |
-| `node-ops-tools` | `implementation` | `node-diffusion` |
 | `plutus-uplc` | `implementation` | `cbor` |
 | `plutus-uplc` | `implementation` | `crypto` |
 | `plutus-uplc` | `implementation` | `crypto-ffi-sodium` |
@@ -186,7 +155,7 @@ not transitive.
 | `sentry-event` | `api` | `cbor` |
 | `sentry-forktracker` | `implementation` | `sentry-domain` |
 | `sentry-forktracker` | `implementation` | `sentry-event` |
-| `sentry-ingest` | `implementation` | `dex-pending` |
+| `sentry-ingest` | `implementation` | `bean-index` |
 | `sentry-ingest` | `implementation` | `ledger-conway` |
 | `sentry-ingest` | `implementation` | `sentry-event` |
 | `sentry-protocol` | `api` | `network-protocols` |
@@ -218,8 +187,6 @@ These edges are reported separately and are never promoted to production depende
 | `ledger-dijkstra` | `testImplementation` | `testkit` |
 | `network-protocols` | `testImplementation` | `testkit` |
 | `node-app` | `testImplementation` | `plutus-uplc` |
-| `node-app` | `testImplementation` | `testkit` |
-| `node-diagnostics` | `testImplementation` | `testkit` |
 | `node-diffusion` | `testImplementation` | `testkit` |
 | `plutus-uplc` | `testImplementation` | `testkit` |
 | `relay-runtime` | `testFixturesImplementation` | `crypto` |
@@ -230,12 +197,13 @@ These edges are reported separately and are never promoted to production depende
 | `relay-runtime` | `testImplementation` | `ledger-conway` |
 | `sentry-coordinator` | `testImplementation` | `sentry-protocol` |
 | `storage` | `testImplementation` | `testkit` |
-| `tx-fuzzer` | `integrationTestImplementation` | `node-app` |
 
 ## Live temporary exceptional edges
 
 | Depender | Dependency | Exception owner | Removal package | Removal predicate |
 |---|---|---|---|---|
+| `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
+| `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
 
 ## Production dependency diagram data
 
@@ -247,24 +215,18 @@ graph TD
   bean_index["bean-index<br/>kalxas · index-application · application"]
   bean_platform["bean-platform<br/>zw3rk · publication-platform · library"]
   bean_wallet["bean-wallet<br/>bitgongjakso · wallet-application · application"]
-  benchmark["benchmark<br/>zw3rk · core-benchmark · library"]
+  benchmark["benchmark<br/>zw3rk · mixed-benchmark · conditional-tool"]
   cbor["cbor<br/>zw3rk · core-library · library"]
   consensus["consensus<br/>zw3rk · core-library · library"]
   crypto["crypto<br/>zw3rk · core-library · library"]
   crypto_ffi_sodium["crypto-ffi-sodium<br/>zw3rk · core-native-library · library"]
-  dex_pending["dex-pending<br/>kalxas · dex-library · library"]
   ledger_byron["ledger-byron<br/>zw3rk · core-library · library"]
   ledger_conway["ledger-conway<br/>zw3rk · core-library · library"]
   ledger_dijkstra["ledger-dijkstra<br/>zw3rk · core-library · library"]
   network_mux["network-mux<br/>zw3rk · core-library · library"]
   network_protocols["network-protocols<br/>zw3rk · core-library · library"]
   node_app["node-app<br/>zw3rk · node-application · application"]
-  node_diagnostics["node-diagnostics<br/>zw3rk · node-diagnostics-library · library"]
   node_diffusion["node-diffusion<br/>zw3rk · node-network-runtime · library"]
-  node_observability_api["node-observability-api<br/>zw3rk · observability-api-library · library"]
-  node_ops_forge["node-ops-forge<br/>bitgongjakso · forge-operations-application · application"]
-  node_ops_perf["node-ops-perf<br/>bitgongjakso · performance-tool · library"]
-  node_ops_tools["node-ops-tools<br/>bitgongjakso · node-operations-application · application"]
   plutus_uplc["plutus-uplc<br/>zw3rk · core-library · library"]
   relay_app["relay-app<br/>bitgongjakso · relay-application · application"]
   relay_runtime["relay-runtime<br/>bitgongjakso · relay-runtime · library"]
@@ -284,7 +246,6 @@ graph TD
   bean_index -->|implementation| cbor
   bean_index -->|implementation| consensus
   bean_index -->|implementation| crypto
-  bean_index -->|implementation| dex_pending
   bean_index -->|implementation| ledger_byron
   bean_index -->|implementation| ledger_conway
   bean_index -->|implementation| network_protocols
@@ -301,14 +262,12 @@ graph TD
   benchmark -->|implementation| network_protocols
   benchmark -->|implementation| node_app
   benchmark -->|implementation| storage
-  consensus -->|api| ledger_conway
   consensus -->|implementation| crypto
   consensus -->|implementation| crypto_ffi_sodium
+  consensus -->|implementation| ledger_conway
   consensus -->|implementation| network_protocols
   consensus -->|implementation| storage
   crypto_ffi_sodium -->|implementation| crypto
-  dex_pending -->|api| ledger_conway
-  dex_pending -->|implementation| cbor
   ledger_byron -->|implementation| cbor
   ledger_byron -->|implementation| crypto
   ledger_conway -->|api| cbor
@@ -322,6 +281,7 @@ graph TD
   network_protocols -->|api| cbor
   network_protocols -->|api| network_mux
   network_protocols -->|implementation| crypto
+  node_app -->|implementation| bean_commons
   node_app -->|implementation| consensus
   node_app -->|implementation| crypto
   node_app -->|implementation| crypto_ffi_sodium
@@ -329,34 +289,11 @@ graph TD
   node_app -->|implementation| ledger_conway
   node_app -->|implementation| ledger_dijkstra
   node_app -->|implementation| network_protocols
-  node_app -->|implementation| node_diagnostics
   node_app -->|implementation| node_diffusion
-  node_app -->|implementation| node_observability_api
   node_app -->|implementation| plutus_uplc
   node_app -->|implementation| storage
-  node_diagnostics -->|implementation| cbor
-  node_diagnostics -->|implementation| consensus
-  node_diagnostics -->|implementation| crypto
-  node_diagnostics -->|implementation| crypto_ffi_sodium
-  node_diagnostics -->|implementation| ledger_byron
-  node_diagnostics -->|implementation| ledger_conway
-  node_diagnostics -->|implementation| network_protocols
-  node_diagnostics -->|implementation| plutus_uplc
-  node_diagnostics -->|implementation| storage
   node_diffusion -->|api| network_protocols
   node_diffusion -->|implementation| crypto
-  node_ops_forge -->|implementation| bean_commons
-  node_ops_forge -->|implementation| network_protocols
-  node_ops_forge -->|implementation| node_diffusion
-  node_ops_forge -->|implementation| node_observability_api
-  node_ops_perf -->|implementation| node_observability_api
-  node_ops_tools -->|implementation| bean_commons
-  node_ops_tools -->|implementation| consensus
-  node_ops_tools -->|implementation| crypto
-  node_ops_tools -->|implementation| ledger_conway
-  node_ops_tools -->|implementation| network_protocols
-  node_ops_tools -->|implementation| node_diagnostics
-  node_ops_tools -->|implementation| node_diffusion
   plutus_uplc -->|implementation| cbor
   plutus_uplc -->|implementation| crypto
   plutus_uplc -->|implementation| crypto_ffi_sodium
@@ -375,7 +312,7 @@ graph TD
   sentry_event -->|api| cbor
   sentry_forktracker -->|implementation| sentry_domain
   sentry_forktracker -->|implementation| sentry_event
-  sentry_ingest -->|implementation| dex_pending
+  sentry_ingest -->|implementation| bean_index
   sentry_ingest -->|implementation| ledger_conway
   sentry_ingest -->|implementation| sentry_event
   sentry_protocol -->|api| network_protocols

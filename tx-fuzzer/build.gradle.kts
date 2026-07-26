@@ -19,11 +19,12 @@ dependencies {
 // CUT-04 / PKG-07C2: the wire-level system proof consumes a verified, extracted node distribution
 // as an external process. It deliberately has no node-app project/source dependency; its compile
 // classpath is the fuzzer plus the same public N2C/protocol artifacts used by the shipped tool.
+val mainOutput = sourceSets.main.get().output
 testing {
     suites {
         register<JvmTestSuite>("distributionTest") {
             dependencies {
-                implementation(project())
+                implementation(mainOutput)
             }
         }
     }
