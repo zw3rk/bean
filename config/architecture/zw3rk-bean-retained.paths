@@ -1430,7 +1430,6 @@ classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis-certificate.json	node-app/src/test/resources/mithril/real-preview-genesis-certificate.json	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis.vkey	node-app/src/test/resources/mithril/real-preview-genesis.vkey	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-prev-certificate.json	node-app/src/test/resources/mithril/real-preview-prev-certificate.json	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayUpstreamProtocols.java	node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayUpstreamProtocols.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/bench-compare.sh	scripts/bench-compare.sh	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-license-headers.sh	scripts/check-license-headers.sh	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-native-access.sh	scripts/check-native-access.sh	zw3rk	-	-	-
@@ -1470,6 +1469,7 @@ require	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ForgeA
 require	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java	-	zw3rk	-	-	-
 require	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java	-	zw3rk	-	-	-
 require	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/NodeFollower.java	-	zw3rk	-	-	-
+require	zw3rk-retained	literal	node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayUpstreamProtocols.java	-	zw3rk	-	-	-
 require	zw3rk-retained	literal	storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java	-	zw3rk	-	-	-
 require	zw3rk-retained	tree	cbor	-	zw3rk	-	-	-
 require	zw3rk-retained	tree	consensus	-	zw3rk	-	-	-

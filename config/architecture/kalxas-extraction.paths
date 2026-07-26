@@ -116,7 +116,6 @@ classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/f
 classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/forkoracle/SentryChainHttpContractTest.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/NetworkForkMainTest.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-app/src/test/resources/forkoracle/chain-preview.json	-	bitgongjakso	-	-	-
-classify	bitgongjakso-moved	literal	relay-runtime/src/test/java/com/zw3rk/bean/node/relay/RelayBoundaryValueTest.java	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/darwin2-resource-sample.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/run.sh	-	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/setup.sh	-	bitgongjakso	-	-	-
@@ -1724,7 +1723,6 @@ classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis-certificate.json	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-genesis.vkey	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/resources/mithril/real-preview-prev-certificate.json	-	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayUpstreamProtocols.java	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/bench-compare.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-license-headers.sh	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	scripts/check-native-access.sh	-	zw3rk	-	-	-
@@ -2996,9 +2994,11 @@ deny	kalxas-moved	tree	storage	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	testkit	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	tx-fuzzer	-	split-coordinator	-	-	-
 deny	kalxas-moved	tree	wallets	-	split-coordinator	-	-	-
+require	bitgongjakso-moved	literal	relay-runtime/src/test/java/com/zw3rk/bean/node/relay/RelayBoundaryValueTest.java	-	bitgongjakso	-	-	-
 require	generated/shared-contract	literal	lode/decisions/0040-three-owner-repository-boundary.md	-	split-coordinator	-	-	-
 require	generated/shared-contract	literal	lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	-	split-coordinator	-	-	-
 require	generated/shared-contract	tree	config/architecture	-	split-coordinator	-	-	-
+require	zw3rk-retained	literal	node-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayUpstreamProtocols.java	-	zw3rk	-	-	-
 require	kalxas-moved	literal	.github/workflows/bean-sentry-release.yml	-	split-coordinator	-	-	-
 require	kalxas-moved	literal	config/sentry-coordinator.properties.example	-	split-coordinator	-	-	-
 require	kalxas-moved	literal	config/sentry-dryrun.properties.example	-	split-coordinator	-	-	-

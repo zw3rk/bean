@@ -116,7 +116,6 @@ classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/f
 classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/forkoracle/SentryChainHttpContractTest.java	node-app/src/test/java/com/zw3rk/bean/node/forkoracle/SentryChainHttpContractTest.java	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-app/src/test/java/com/zw3rk/bean/node/relay/NetworkForkMainTest.java	node-app/src/test/java/com/zw3rk/bean/node/relay/NetworkForkMainTest.java	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-app/src/test/resources/forkoracle/chain-preview.json	node-app/src/test/resources/forkoracle/chain-preview.json	bitgongjakso	-	-	-
-classify	bitgongjakso-moved	literal	relay-runtime/src/test/java/com/zw3rk/bean/node/relay/RelayBoundaryValueTest.java	relay-runtime/src/test/java/com/zw3rk/bean/node/relay/RelayBoundaryValueTest.java	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/darwin2-resource-sample.sh	scripts/darwin2-resource-sample.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/run.sh	scripts/devnet/run.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/setup.sh	scripts/devnet/setup.sh	bitgongjakso	-	-	-
@@ -205,6 +204,7 @@ deny	bitgongjakso-moved	literal	node-app/src/main/java/com/zw3rk/bean/node/Multi
 deny	bitgongjakso-moved	literal	node-app/src/main/java/com/zw3rk/bean/node/NodeFollower.java	-	bitgongjakso	-	-	-
 deny	bitgongjakso-moved	literal	storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java	-	bitgongjakso	-	-	-
 require	bitgongjakso-moved	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/NetworkForkMain.java	-	bitgongjakso	-	-	-
+require	bitgongjakso-moved	literal	relay-runtime/src/test/java/com/zw3rk/bean/node/relay/RelayBoundaryValueTest.java	-	bitgongjakso	-	-	-
 require	bitgongjakso-moved	tree	bean-wallet	-	bitgongjakso	-	-	-
 require	bitgongjakso-moved	tree	cloud/relay-fly	-	bitgongjakso	-	-	-
 require	bitgongjakso-moved	tree	node-app/src/main/java/com/zw3rk/bean/node/forkoracle	-	bitgongjakso	-	-	-
