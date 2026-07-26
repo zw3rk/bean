@@ -6,7 +6,8 @@ usage() {
   cat <<'EOF'
 usage: check-bean-supported-api.sh [--epoch R10|R12] [--require-remediated]
                                    [--emit-observations]
-                                   [--observations-base COMMIT] [REPOSITORY]
+                                   [--observations-base COMMIT]
+                                   [--validate-generated MANIFEST] [REPOSITORY]
 
 The default mode validates the exact proposal census and permits explicitly recorded remediation.
 The default epoch is the immutable R10 census. R12 must be selected explicitly.
@@ -14,12 +15,15 @@ The default epoch is the immutable R10 census. R12 must be selected explicitly.
 D-02B, publication, source-cut, remote, or deployment authority.
 --observations-base is a refresh-only input for --emit-observations. It extracts observations from
 the named committed tree without relaxing the default pinned-census validation path.
+--validate-generated is a refresh-only validation path. It applies the full real-census checks
+while reading the exact intended post-refresh manifest from MANIFEST.
 EOF
 }
 
 REQUIRE_REMEDIATED=0
 EMIT_OBSERVATIONS=0
 OBSERVATIONS_BASE=
+GENERATED_MANIFEST=
 EPOCH=R10
 ROOT_ARG=
 while (($#)); do
@@ -41,6 +45,14 @@ while (($#)); do
         exit 2
       }
       OBSERVATIONS_BASE=$1
+      ;;
+    --validate-generated)
+      shift
+      (($#)) || {
+        printf '✗ --validate-generated requires a manifest\n' >&2
+        exit 2
+      }
+      GENERATED_MANIFEST=$1
       ;;
     -h|--help) usage; exit 0 ;;
     -*) printf '✗ unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -67,6 +79,14 @@ if [[ -n "$OBSERVATIONS_BASE" && "$EMIT_OBSERVATIONS" -ne 1 ]]; then
   printf '✗ --observations-base requires --emit-observations\n' >&2
   exit 2
 fi
+if [[ -n "$GENERATED_MANIFEST" && "$EMIT_OBSERVATIONS" -eq 1 ]]; then
+  printf '✗ --validate-generated cannot emit observations\n' >&2
+  exit 2
+fi
+if [[ -n "$GENERATED_MANIFEST" && -n "$OBSERVATIONS_BASE" ]]; then
+  printf '✗ --validate-generated cannot use --observations-base\n' >&2
+  exit 2
+fi
 
 if [[ -z "$ROOT_ARG" ]]; then
   ROOT_ARG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -80,6 +100,28 @@ FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
+HERMETIC_SKIP_BYTECODE=${BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE:-0}
+case "$HERMETIC_SKIP_BYTECODE" in
+  0|1) ;;
+  *)
+    printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE must be 0 or 1\n' >&2
+    exit 2
+    ;;
+esac
+if [[ -n "$GENERATED_MANIFEST" ]]; then
+  [[ -n "$OBSERVATIONS" ]] || {
+    printf '✗ --validate-generated requires BEAN_SUPPORTED_API_OBSERVATIONS\n' >&2
+    exit 2
+  }
+  [[ -z "$FIXTURE_BASE$FIXTURE_CHANGED_PATHS$FIXTURE_UNIVERSAL_BASE" \
+      && -z "$FIXTURE_UNIVERSAL_CURRENT$FIXTURE_PROJECT_EDGES" ]] || {
+    printf '✗ --validate-generated cannot use fixture-mode evidence\n' >&2
+    exit 2
+  }
+elif [[ "$HERMETIC_SKIP_BYTECODE" -ne 0 ]]; then
+  printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE requires --validate-generated\n' >&2
+  exit 2
+fi
 NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
   "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
 )
@@ -87,7 +129,8 @@ NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
-  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$EPOCH" <<'PERL'
+  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$EPOCH" \
+  "$GENERATED_MANIFEST" "$HERMETIC_SKIP_BYTECODE" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -98,7 +141,8 @@ $| = 1;
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $node_diagnostics_supported_symbols, $epoch) = @ARGV;
+    $node_diagnostics_supported_symbols, $epoch, $generated_manifest,
+    $hermetic_skip_bytecode) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -661,7 +705,7 @@ for my $row (grep {
   $proposed_top_class{$top_class} = 1;
   $proposed_top_symbol{$top_class} = $top_symbol;
 }
-if ($fixture_base eq "") {
+if ($fixture_base eq "" && !$hermetic_skip_bytecode) {
   for my $symbol (sort keys %approved_node_diagnostics_symbol) {
     my ($top_symbol) =
       $symbol =~
@@ -818,9 +862,13 @@ if ($observations_base ne "") {
   }
   my $manifest_delta_base =
     $epoch eq "R10" ? $universal_manifest_delta_base : $base;
+  my $current_manifest =
+    $generated_manifest ne ""
+      ? slurp($generated_manifest)
+      : slurp("$root/$universal_manifest");
   validate_universal_manifest_delta(
     git_bytes("show", "$manifest_delta_base:$universal_manifest"),
-    slurp("$root/$universal_manifest"));
+    $current_manifest);
 
   my @closure = grep { $_->{id} eq "CLOSURE-CURRENT" } @rows;
   fail("missing CLOSURE-CURRENT row") unless @closure == 1;
@@ -1324,7 +1372,7 @@ for my $row (grep { $_->{kind} eq "type" } @rows) {
 
 my ($api_types_checked, $api_edges_checked) = (0, 0);
 my ($source_classes_checked, $source_edges_checked) = (0, 0);
-if ($fixture_base eq "") {
+if ($fixture_base eq "" && !$hermetic_skip_bytecode) {
   my %proposed_symbol = map { $_ => 1 } keys %proposed_exact_class;
   my %symbol_for_class = reverse %proposed_exact_class;
   my %scan_class;

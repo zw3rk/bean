@@ -967,11 +967,13 @@ R10_REFRESH="$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/EtaDiagnostics.java\tfixture-approved-node-diagnostics-facade\n'
   printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/SnapshotBundleLoader.java\tfixture-unapproved-node-diagnostics-internal\n'
 } >"$TMP/refresh-observations.tsv"
-"$R10_REFRESH" --base "$R10_BASE" \
+BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$R10_REFRESH" --base "$R10_BASE" \
+BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE=1 \
+  "$R10_REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
@@ -1278,6 +1280,34 @@ readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
   || fail "R12 observations symlink modified its in-tree target"
 
 mkdir "$TMP/r12-race-tmp"
+feed_refresh_observations_fifo() {
+  local fifo=$1
+  local source=$2
+  local refresh_pid=$3
+  local label=$4
+  local second_reader_ready=0
+  cat "$source" >"$fifo" &
+  local writer_pid=$!
+  wait "$writer_pid"
+  for _ in $(seq 1 1000); do
+    if ps -Ao ppid=,command= | awk -v parent="$refresh_pid" '
+        $1 == parent && index($0, "observations-2.tsv") { found=1 }
+        END { exit !found }
+      '; then
+      second_reader_ready=1
+      break
+    fi
+    kill -0 "$refresh_pid" 2>/dev/null \
+      || fail "$label refresh exited before its second FIFO read"
+    sleep 0.01
+  done
+  [[ "$second_reader_ready" -eq 1 ]] \
+    || fail "$label second FIFO reader was not reached"
+  cat "$source" >"$fifo" &
+  writer_pid=$!
+  wait "$writer_pid"
+}
+
 mkfifo "$TMP/r12-race-observations"
 raced_in_tree_output="$TMP/r12-repository/config/architecture/r12-raced-output.tsv"
 raced_output="$TMP/r12-raced-output.tsv"
@@ -1300,15 +1330,11 @@ for _ in $(seq 1 1000); do
 done
 [[ "$race_ready" -eq 1 ]] || fail "R12 output substitution barrier was not reached"
 ln -s "$raced_in_tree_output" "$raced_output"
-(
-  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations"
-  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations"
-) &
-raced_writer_pid=$!
+feed_refresh_observations_fifo "$TMP/r12-race-observations" \
+  "$TMP/r12-observations.tsv" "$raced_pid" "R12 output substitution"
 if wait "$raced_pid"; then
   fail "R12 refresh accepted final output substitution"
 fi
-wait "$raced_writer_pid"
 [[ ! -e "$raced_in_tree_output" ]] \
   || fail "R12 final output substitution created an in-tree file"
 rm "$raced_output" "$TMP/r12-race-observations"
@@ -1338,15 +1364,11 @@ done
 [[ "$race_ready" -eq 1 ]] \
   || fail "R12 observations substitution barrier was not reached"
 ln -s "$TMP/r12-repository/README.md" "$raced_observations"
-(
-  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations-input"
-  cat "$TMP/r12-observations.tsv" >"$TMP/r12-race-observations-input"
-) &
-raced_writer_pid=$!
+feed_refresh_observations_fifo "$TMP/r12-race-observations-input" \
+  "$TMP/r12-observations.tsv" "$raced_pid" "R12 observations substitution"
 if wait "$raced_pid"; then
   fail "R12 refresh accepted final observations substitution"
 fi
-wait "$raced_writer_pid"
 readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
 [[ "$readme_before" == "$readme_after" ]] \
   || fail "R12 final observations substitution modified its in-tree target"

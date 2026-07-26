@@ -28,6 +28,119 @@ BASE=
 OUTPUT=
 OBSERVATIONS_OUTPUT=
 OBSERVATIONS_INPUT=
+TMP=
+OUTPUT_PUBLISH_DIR=
+OBSERVATIONS_PUBLISH_DIR=
+cleanup() {
+  if [[ -n "$TMP" && -d "$TMP" ]]; then
+    rm -rf -- "$TMP"
+  fi
+  if [[ -n "$OUTPUT_PUBLISH_DIR" && -d "$OUTPUT_PUBLISH_DIR" ]]; then
+    rm -rf -- "$OUTPUT_PUBLISH_DIR"
+  fi
+  if [[ -n "$OBSERVATIONS_PUBLISH_DIR" \
+      && -d "$OBSERVATIONS_PUBLISH_DIR" ]]; then
+    rm -rf -- "$OBSERVATIONS_PUBLISH_DIR"
+  fi
+}
+trap cleanup EXIT
+
+directory_identity() {
+  local path=$1
+  local identity
+  if identity=$(stat -f '%d:%i' "$path" 2>/dev/null); then
+    printf '%s\n' "$identity"
+  else
+    stat -c '%d:%i' "$path"
+  fi
+}
+
+prepare_destination() {
+  local requested=$1
+  local description=$2
+  local prefix=$3
+  local parent
+  local target
+  local identity
+  local publish_dir
+  [[ ! -e "$requested" && ! -L "$requested" ]] || {
+    printf '✗ R12 --%s must name a new non-symlink path\n' "$description" >&2
+    exit 2
+  }
+  parent=$(cd "$(dirname "$requested")" && pwd -P) || {
+    printf '✗ R12 --%s parent does not exist\n' "$description" >&2
+    exit 2
+  }
+  target="$parent/$(basename "$requested")"
+  case "$target" in
+    "$ROOT"/*)
+      printf '✗ R12 --%s must be outside the clean source worktree\n' \
+        "$description" >&2
+      exit 2
+      ;;
+  esac
+  identity=$(directory_identity "$parent")
+  publish_dir=$(mktemp -d "$parent/.bean-supported-api-$description.XXXXXX")
+  chmod 700 "$publish_dir"
+  printf -v "${prefix}_PARENT" '%s' "$parent"
+  printf -v "${prefix}_TARGET" '%s' "$target"
+  printf -v "${prefix}_PARENT_IDENTITY" '%s' "$identity"
+  printf -v "${prefix}_PUBLISH_DIR" '%s' "$publish_dir"
+  printf -v "${prefix}_STAGE" '%s' "$publish_dir/payload"
+}
+
+publish_no_clobber() {
+  local description=$1
+  local parent=$2
+  local target=$3
+  local expected_parent_identity=$4
+  local stage=$5
+  local current_parent
+  local stage_identity
+  local target_identity
+  [[ -f "$stage" && ! -L "$stage" ]] || {
+    printf '✗ R12 staged %s is not a regular non-symlink file\n' \
+      "$description" >&2
+    exit 1
+  }
+  current_parent=$(cd "$(dirname "$target")" && pwd -P) || {
+    printf '✗ R12 --%s parent disappeared before publication\n' \
+      "$description" >&2
+    exit 1
+  }
+  [[ "$current_parent" == "$parent" \
+      && "$(directory_identity "$parent")" == "$expected_parent_identity" ]] || {
+    printf '✗ R12 --%s parent identity changed before publication\n' \
+      "$description" >&2
+    exit 1
+  }
+  [[ ! -e "$target" && ! -L "$target" ]] || {
+    printf '✗ R12 --%s target appeared before publication\n' \
+      "$description" >&2
+    exit 1
+  }
+  if ! perl -e 'link($ARGV[0], $ARGV[1]) or exit 1' "$stage" "$target"; then
+    printf '✗ R12 --%s target could not be published without clobbering\n' \
+      "$description" >&2
+    exit 1
+  fi
+  stage_identity=$(directory_identity "$stage")
+  target_identity=$(directory_identity "$target")
+  current_parent=$(cd "$(dirname "$target")" && pwd -P) || {
+    printf '✗ R12 --%s parent disappeared after publication\n' \
+      "$description" >&2
+    exit 1
+  }
+  [[ "$current_parent" == "$parent" \
+      && "$(directory_identity "$parent")" == "$expected_parent_identity" \
+      && ! -L "$target" && -f "$target" \
+      && "$target_identity" == "$stage_identity" ]] || {
+    printf '✗ R12 --%s publication identity check failed\n' \
+      "$description" >&2
+    exit 1
+  }
+}
+
 while (($#)); do
   case "$1" in
     --epoch) shift; EPOCH=${1-} ;;
@@ -74,32 +187,14 @@ fi
   printf '✗ --output is required\n' >&2
   exit 2
 }
+REQUESTED_OUTPUT=$OUTPUT
+REQUESTED_OBSERVATIONS_OUTPUT=$OBSERVATIONS_OUTPUT
 if [[ "$EPOCH" == R12 ]]; then
-  [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || {
-    printf '✗ R12 --output must name a new non-symlink path\n' >&2
-    exit 2
-  }
-  output_parent=$(cd "$(dirname "$OUTPUT")" && pwd -P)
-  output_absolute="$output_parent/$(basename "$OUTPUT")"
-  case "$output_absolute" in
-    "$ROOT"/*)
-      printf '✗ R12 --output must be outside the clean source worktree\n' >&2
-      exit 2
-      ;;
-  esac
+  prepare_destination "$REQUESTED_OUTPUT" output OUTPUT
+  OUTPUT=$OUTPUT_STAGE
   if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
-    [[ ! -e "$OBSERVATIONS_OUTPUT" && ! -L "$OBSERVATIONS_OUTPUT" ]] || {
-      printf '✗ R12 --observations must name a new non-symlink path\n' >&2
-      exit 2
-    }
-    observations_parent=$(cd "$(dirname "$OBSERVATIONS_OUTPUT")" && pwd -P)
-    observations_absolute="$observations_parent/$(basename "$OBSERVATIONS_OUTPUT")"
-    case "$observations_absolute" in
-      "$ROOT"/*)
-        printf '✗ R12 --observations must be outside the clean source worktree\n' >&2
-        exit 2
-        ;;
-    esac
+    prepare_destination "$REQUESTED_OBSERVATIONS_OUTPUT" observations OBSERVATIONS
+    OBSERVATIONS_OUTPUT=$OBSERVATIONS_STAGE
   fi
 fi
 if [[ -z "$OBSERVATIONS_INPUT" ]]; then
@@ -127,7 +222,23 @@ if [[ -n "$changed" ]]; then
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-${EPOCH,,}.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+BASE_MANIFEST="$TMP/base-kalxas-extraction.paths"
+GENERATED_MANIFEST="$TMP/generated-kalxas-extraction.paths"
+git -C "$ROOT" show "$BASE:config/architecture/kalxas-extraction.paths" \
+  >"$BASE_MANIFEST"
+{
+  sed -n '1p' "$BASE_MANIFEST"
+  {
+    sed -n '2,$p' "$BASE_MANIFEST"
+    if [[ "$EPOCH" == R10 ]]; then
+      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-\n'
+      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    else
+      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-\n'
+      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-\n'
+    fi
+  } | LC_ALL=C sort
+} >"$GENERATED_MANIFEST"
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
   git -C "$ROOT" show "$BASE:config/architecture/bean-supported-api.tsv" >"$PREVIOUS" || {
@@ -856,7 +967,7 @@ PERL
 if [[ -z "$OBSERVATIONS_INPUT" ]]; then
   current_observations="$TMP/observations-1.tsv"
   fixed_point=0
-  for _ in 1 2 3; do
+  for iteration in 1 2 3; do
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
       "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
       >"$TMP/observations-next-1.tsv"
@@ -872,10 +983,11 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
       current_observations="$TMP/observations-next-1.tsv"
       break
     fi
+    next_table="$TMP/table-next-$iteration.tsv"
     "$0" --epoch "$EPOCH" --base "$BASE" --previous "$OUTPUT" \
       --observations-input "$TMP/observations-next-1.tsv" \
-      --output "$TMP/table-next.tsv" >/dev/null
-    cp "$TMP/table-next.tsv" "$OUTPUT"
+      --output "$next_table" >/dev/null
+    cp "$next_table" "$OUTPUT"
     cp "$TMP/observations-next-1.tsv" "$TMP/observations-current.tsv"
     current_observations="$TMP/observations-current.tsv"
   done
@@ -888,11 +1000,22 @@ else
 fi
 BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$current_observations" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  "$CHECKER" --epoch "$EPOCH" "$ROOT" >/dev/null
+  "$CHECKER" --epoch "$EPOCH" --validate-generated "$GENERATED_MANIFEST" \
+  "$ROOT" >/dev/null
 if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
   cp "$current_observations" "$OBSERVATIONS_OUTPUT"
 fi
 
-printf '✓ observation extraction byte-identical; table written: %s\n' "$OUTPUT"
+if [[ "$EPOCH" == R12 ]]; then
+  if [[ -n "$REQUESTED_OBSERVATIONS_OUTPUT" ]]; then
+    publish_no_clobber observations "$OBSERVATIONS_PARENT" \
+      "$OBSERVATIONS_TARGET" "$OBSERVATIONS_PARENT_IDENTITY" \
+      "$OBSERVATIONS_STAGE"
+  fi
+  publish_no_clobber output "$OUTPUT_PARENT" "$OUTPUT_TARGET" \
+    "$OUTPUT_PARENT_IDENTITY" "$OUTPUT_STAGE"
+fi
+
+printf '✓ observation extraction byte-identical; table written: %s\n' \
+  "$REQUESTED_OUTPUT"
 printf 'AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n'
