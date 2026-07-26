@@ -12,7 +12,7 @@ Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses unpinned main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
   * carries classifications through exact and Git rename-mapped prior keys;
-  * applies the explicit R9 policy only to new/unmapped observations; and
+  * applies the explicit R10 policy only to new/unmapped observations; and
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
@@ -21,7 +21,7 @@ EOF
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
-R9_BASE=5272650c8433a536c292f121025d187036027769
+R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
 PREVIOUS=
 BASE=
 OUTPUT=
@@ -44,8 +44,8 @@ done
   printf '✗ --base must be a full lowercase commit SHA\n' >&2
   exit 2
 }
-[[ "$BASE" == "$R9_BASE" ]] || {
-  printf '✗ --base must be the exact R9 structural base: %s\n' "$R9_BASE" >&2
+[[ "$BASE" == "$R10_BASE" ]] || {
+  printf '✗ --base must be the exact R10 structural base: %s\n' "$R10_BASE" >&2
   exit 2
 }
 [[ -n "$OUTPUT" ]] || {
@@ -58,35 +58,17 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
     exit 2
   }
 fi
+NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
+  "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
+)
 
 resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
 [[ "$resolved" == "$BASE" ]] || {
   printf '✗ base does not resolve exactly: %s\n' "$BASE" >&2
   exit 1
 }
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
-
-approved_r9_post_base_review_fix() {
-  local path=$1
-  # The R9 review fix changes only private Leios TextEnvelope parser methods. Its public/nested
-  # symbols, dependencies, owner edges, and production observations are unchanged. Match the exact
-  # independently reviewed source bytes; any later byte drift remains a hard refresh failure.
-  [[ "$path" == \
-    consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java ]] \
-    || return 1
-  [[ "$(sha256_file "$ROOT/$path")" == \
-    4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47 ]]
-}
-
 changed=
 while IFS= read -r path; do
-  approved_r9_post_base_review_fix "$path" && continue
   changed+="${changed:+$'\n'}$path"
 done < <(git -C "$ROOT" diff --name-only "$BASE" -- '*src/main/**')
 if [[ -n "$changed" ]]; then
@@ -94,7 +76,7 @@ if [[ -n "$changed" ]]; then
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r9.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r10.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
@@ -118,7 +100,8 @@ cmp -s "$TMP/observations-1.tsv" "$TMP/observations-2.tsv" || {
   printf '✗ observation extraction is not byte-identical\n' >&2
   exit 1
 }
-perl - "$ROOT" "$BASE" "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT" <<'PERL'
+perl - "$ROOT" "$BASE" "$PREVIOUS" "$TMP/observations-1.tsv" "$OUTPUT" \
+  "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -126,7 +109,8 @@ use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
 
-my ($root, $base, $previous_path, $observations_path, $output_path) = @ARGV;
+my ($root, $base, $previous_path, $observations_path, $output_path,
+    $node_diagnostics_supported_symbols) = @ARGV;
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -279,6 +263,8 @@ my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
 my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.ledger.conway.PParamsScalars
 );
+my %approved_node_diagnostics_symbol =
+  map { $_ => 1 } grep { $_ ne "" } split(/\n/, $node_diagnostics_supported_symbols);
 
 sub consensus_operator_family {
   my ($symbol) = @_;
@@ -421,6 +407,18 @@ for my $key (sort keys %observation) {
        "project::ledger-conway\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
        "REMEDIATION-REQUIRED");
+  } elsif ($provider_project eq "node-diagnostics"
+      && $approved_node_diagnostics_symbol{$provider_symbol}) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "node-diagnostics-facade",
+       "project::node-diagnostics\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+  } elsif ($provider_project eq "node-diagnostics") {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("adapter-needed", "node-diagnostics-internal-not-supported",
+       "project::node-diagnostics\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
+       "REMEDIATION-REQUIRED");
   } elsif ($provider_project eq "node-app") {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
       ("prohibited", "internal-implementation-not-api", "-",
@@ -467,7 +465,7 @@ for my $key (sort keys %observation) {
   }
   ++$type_index;
   push @type, {
-    id => sprintf("API-R9-%04d", $type_index), kind => "type", base => $base,
+    id => sprintf("API-R10-%04d", $type_index), kind => "type", base => $base,
     consumer_owner => $owner, consumer_project => $consumer_project,
     consumer_path => $consumer_path, provider_project => $provider_project,
     provider_symbol => $provider_symbol, provider_source => $provider_source,
@@ -497,7 +495,8 @@ for my $project (sort keys %provider_consumers) {
       join("+", sort keys %{$provider_owners{$project}}),
       join("+", sort keys %{$provider_consumers{$project}}), "-", $project,
       "candidate-artifact", "$project/build.gradle.kts",
-      ($project eq "node-diffusion" || $project eq "node-observability-api")
+      ($project eq "node-diffusion" || $project eq "node-observability-api"
+          || $project eq "node-diagnostics")
         ? "proposed-supported"
         : $project eq "node-app" ? "prohibited"
         : defined($old_row) ? $old_row->{classification} : "adapter-needed",
@@ -505,7 +504,8 @@ for my $project (sort keys %provider_consumers) {
       $project eq "node-app" ? "-" : "project::$project\@0.0.1-SNAPSHOT",
       "lockstep-0.x", "api+runtime;resolved-not-machine-verified",
       "type-row-derived",
-      ($project eq "node-diffusion" || $project eq "node-observability-api") ? "-"
+      ($project eq "node-diffusion" || $project eq "node-observability-api"
+          || $project eq "node-diagnostics") ? "-"
         : $project eq "node-app" ? "LEAN-05"
         : defined($old_row) ? $old_row->{remediation} : "PKG-16B",
       "D-02A",
@@ -674,7 +674,7 @@ for my $source (sort keys %node_source) {
       if !$public && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
-      id => sprintf("CLOSURE-R9-NODE-%03d", $closure_index),
+      id => sprintf("CLOSURE-R10-NODE-%03d", $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
       consumer_project => "node-diffusion", consumer_path => $source,
       provider_project => "node-diffusion", provider_symbol => $symbol,
@@ -739,7 +739,7 @@ push @rows, {
   purpose => "inventory-not-path-sliced-closure", artifact => "-",
   compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r9-committed-application-plugin-inventory",
+  evidence => "r10-committed-application-plugin-inventory",
   remediation => $bitgong_distribution_remediation,
   decision => "D-02A", status => "OVERAPPROXIMATION",
 };
@@ -752,7 +752,7 @@ push @rows, {
   classification => "overapproximation", purpose => "destination-closure-not-measured",
   artifact => "-", compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r9-committed-application-plugin-inventory",
+  evidence => "r10-committed-application-plugin-inventory",
   remediation => $kalxas_distribution_remediation,
   decision => "D-02A",
   status => "OVERAPPROXIMATION",
@@ -792,7 +792,7 @@ make_path(dirname($output_path));
 open my $out, ">:raw", $output_path or fail("cannot write $output_path: $!");
 print {$out} "$header\n", map { "$_\n" } @lines;
 close $out or fail("cannot close $output_path: $!");
-print "✓ refreshed proposal-only R9 table: types=" . scalar(@type)
+print "✓ refreshed proposal-only R10 table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL

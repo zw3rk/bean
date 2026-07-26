@@ -151,6 +151,7 @@ for relevant_path in \
   "wallet/build.gradle.kts" \
   "buildSrc/src/main/kotlin/Dependencies.kt" \
   "config/architecture/unapproved-history-filter.paths" \
+  "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/EtaDiagnostics.java" \
   "config/architecture/bitgongjakso-extraction.paths"; do
   if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
     BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -162,42 +163,6 @@ for relevant_path in \
   assert_contains "census-relevant drift" "$output" \
     "census-relevant drift from pinned base: $relevant_path"
 done
-
-R9_LEIOS_REVIEW_FIX_PATH=consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java
-if command -v sha256sum >/dev/null 2>&1; then
-  R9_LEIOS_REVIEW_FIX_SHA256=$(sha256sum "$ROOT/$R9_LEIOS_REVIEW_FIX_PATH" | awk '{print $1}')
-else
-  R9_LEIOS_REVIEW_FIX_SHA256=$(shasum -a 256 "$ROOT/$R9_LEIOS_REVIEW_FIX_PATH" | awk '{print $1}')
-fi
-R9_LEIOS_REVIEW_FIX_FIXTURE=$R9_LEIOS_REVIEW_FIX_PATH$'\t'$R9_LEIOS_REVIEW_FIX_SHA256
-BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH" \
-  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_FIXTURE" \
-  "$CHECKER" >/dev/null
-
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH" \
-  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_PATH"$'\t'"$(printf '0%.0s' {1..64})" \
-  "$CHECKER" 2>&1); then
-  fail "byte-drifted R9 review fix unexpectedly passed"
-fi
-assert_contains "R9 review-fix byte drift" "$output" \
-  "post-base review-fix content drift: $R9_LEIOS_REVIEW_FIX_PATH"
-
-if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
-  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
-  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$R9_LEIOS_REVIEW_FIX_PATH"$'\n'"wallet/src/main/java/b/Extra.java" \
-  BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256="$R9_LEIOS_REVIEW_FIX_FIXTURE" \
-  "$CHECKER" 2>&1); then
-  fail "R9 review fix plus an extra census path unexpectedly passed"
-fi
-assert_contains "R9 review-fix extra path" "$output" \
-  "census-relevant drift from pinned base: wallet/src/main/java/b/Extra.java"
 
 MANIFEST_HEADER=$'record\tdisposition\tmatch\tsource\tdestination\tauthority\tresolver\tpredicate\tdeadline'
 PKG07R1_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-23-pkg-07r1-supported-zw3rk-api-census-b753d2761.md\t-\tsplit-coordinator\t-\t-\t-'
@@ -226,6 +191,8 @@ PKG07R8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/report
 PKG07BR8_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR9_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07R10_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-'
+PKG07BR10_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-'
 CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
 CHECK_HISTORY_MAPS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/check-cut-history-maps.sh\t-\tsplit-coordinator\t-\t-\t-'
 FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
@@ -288,8 +255,8 @@ R5_CUT04_MANIFEST_ADDITIONS=(
   $'classify\tzw3rk-retained\ttree\tbean-platform\t-\tzw3rk\t-\t-\t-'
 )
 APPROVED_MANIFEST_ADDITIONS=(
-  "$PKG07BR9_MANIFEST_ROW"
-  "$PKG07R9_MANIFEST_ROW"
+  "$PKG07BR10_MANIFEST_ROW"
+  "$PKG07R10_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -308,6 +275,8 @@ APPROVED_MANIFEST_ADDITIONS=(
     printf '%s\n' "$PKG07R7_MANIFEST_ROW"
     printf '%s\n' "$PKG07BR8_MANIFEST_ROW"
     printf '%s\n' "$PKG07R8_MANIFEST_ROW"
+    printf '%s\n' "$PKG07BR9_MANIFEST_ROW"
+    printf '%s\n' "$PKG07R9_MANIFEST_ROW"
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/check-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tgenerated/shared-contract\tliteral\tscripts/test/bean-supported-api-test.sh\t-\tsplit-coordinator\t-\t-\t-\n'
     printf 'classify\tzw3rk-retained\ttree\tcbor\t-\tzw3rk\t-\t-\t-\n'
@@ -342,7 +311,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact approved R9 report rows"
+    "delta is not the exact approved R10 report rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -931,22 +900,18 @@ assert_contains "comment stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{/\*.*?\*/}{ }sg'
 assert_contains "string stripping implementation" "$(<"$CHECKER")" \
   'lexed =~ s{"(?:\\.|[^"\\])*"}{"..." }sg'
-assert_contains "exact R9 service row" "$(<"$CHECKER")" \
+assert_contains "exact R10 service row" "$(<"$CHECKER")" \
   'SERVICE-TIP.EVENT.V1'
 assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
   'base-source-scan+service-descriptor+provider-classpath-smoke'
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
-R9_BASE=5272650c8433a536c292f121025d187036027769
-assert_contains "checker exact R9 pin" "$(<"$CHECKER")" "$R9_BASE"
-assert_contains "checker exact R9 Leios review-fix path" "$(<"$CHECKER")" \
-  "$R9_LEIOS_REVIEW_FIX_PATH"
-assert_contains "checker exact R9 Leios review-fix SHA-256" "$(<"$CHECKER")" \
-  "$R9_LEIOS_REVIEW_FIX_SHA256"
-assert_contains "refresh R9 nested-closure IDs" "$(<"$REFRESH")" \
-  'CLOSURE-R9-NODE-%03d'
-assert_contains "checker exact R9 declared graph" "$(<"$CHECKER")" \
-  '36 projects; 96 direct main edges; 17 declared test/integration edges'
+R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
+assert_contains "checker exact R10 pin" "$(<"$CHECKER")" "$R10_BASE"
+assert_contains "refresh R10 nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-R10-NODE-%03d'
+assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
+  '37 projects; 105 direct main edges; 19 declared test/integration edges'
 for internal_node_symbol in \
   com.zw3rk.bean.node.DiffusionObserver.1 \
   com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
@@ -961,15 +926,15 @@ if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
 git -C "$ROOT" show \
-  "$R9_BASE:config/architecture/bean-supported-api.tsv" \
+  "$R10_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R9_BASE"
+    "$R10_BASE"
   printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-    "$R9_BASE"
+    "$R10_BASE"
   printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-    "$R9_BASE"
+    "$R10_BASE"
 } >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
@@ -986,33 +951,35 @@ git -C "$ROOT" show \
   printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/EtaScheduleProbeMain.java\tproduction\tconsensus\tcom.zw3rk.bean.consensus.LeadershipScheduleProbe.Unreviewed\tconsensus/src/main/java/com/zw3rk/bean/consensus/LeadershipScheduleProbe.java\tfixture-unapproved-consensus-operator-seam\n'
   printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.PParamsScalars\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamsScalars.java\tfixture-approved-ledger-diagnostics-seam\n'
   printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/replay/GenesisRatifyCompareMain.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.PParamsScalars.Unreviewed\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamsScalars.java\tfixture-unapproved-ledger-diagnostics-seam\n'
+  printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/EtaDiagnostics.java\tfixture-approved-node-diagnostics-facade\n'
+  printf 'bitgongjakso\tnode-ops-perf\tnode-ops-perf/src/main/java/com/zw3rk/bean/ops/DiagnosticsMain.java\tproduction\tnode-diagnostics\tcom.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader\tnode-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/internal/SnapshotBundleLoader.java\tfixture-unapproved-node-diagnostics-internal\n'
 } >"$TMP/refresh-observations.tsv"
-"$REFRESH" --base "$R9_BASE" \
+"$REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-1.tsv" >/dev/null
-"$REFRESH" --base "$R9_BASE" \
+"$REFRESH" --base "$R10_BASE" \
   --previous "$TMP/refresh-previous.tsv" \
   --observations-input "$TMP/refresh-observations.tsv" \
   --output "$TMP/refresh-2.tsv" >/dev/null
 cmp -s "$TMP/refresh-1.tsv" "$TMP/refresh-2.tsv" \
   || fail "refresh output is not byte-identical"
-if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R9-/ { found=1 } END { exit !found }' \
+if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R10-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh emitted a non-R9 type ID"
+  fail "refresh emitted a non-R10 type ID"
 fi
-if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R[0-8]-NODE-/ {
+if awk -F '\t' 'NR > 1 && $2 == "closure" && $1 ~ /^CLOSURE-R[0-9]-NODE-/ {
     found=1
   } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained a pre-R9 generated-closure ID"
+  fail "refresh retained a pre-R10 generated-closure ID"
 fi
-if rg -q 'r[45678]-committed-application-plugin-inventory|from-genesis-indexer' \
+if rg -q 'r[456789]-committed-application-plugin-inventory|from-genesis-indexer' \
   "$TMP/refresh-1.tsv"; then
-  fail "refresh retained retired pre-R9/from-genesis evidence"
+  fail "refresh retained retired pre-R10/from-genesis evidence"
 fi
-rg -q 'r9-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
-  || fail "refresh lacks R9 application-inventory evidence"
+rg -q 'r10-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
+  || fail "refresh lacks R10 application-inventory evidence"
 bitgong_distribution_refresh_row=$(awk -F '\t' \
   '$1 == "DIST-BITGONG" { print $5 "\t" $16 }' "$TMP/refresh-1.tsv")
 [[ "$bitgong_distribution_refresh_row" == \
@@ -1063,20 +1030,34 @@ unapproved_ledger_diagnostics_refresh_row=$(awk -F '\t' \
 [[ "$unapproved_ledger_diagnostics_refresh_row" == \
   $'adapter-needed\tnew-unreviewed-ledger-diagnostics-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
   || fail "refresh promoted unapproved ledger diagnostics: $unapproved_ledger_diagnostics_refresh_row"
+approved_node_diagnostics_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$approved_node_diagnostics_refresh_row" == \
+  $'proposed-supported\tnode-diagnostics-facade\tproject::node-diagnostics@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not promote the approved node-diagnostics facade: $approved_node_diagnostics_refresh_row"
+unapproved_node_diagnostics_refresh_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader" {
+    print $10 "\t" $11 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$unapproved_node_diagnostics_refresh_row" == \
+  $'adapter-needed\tnode-diagnostics-internal-not-supported\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "refresh promoted a node-diagnostics internal: $unapproved_node_diagnostics_refresh_row"
 for generated_internal_symbol in \
   com.zw3rk.bean.node.n2n.N2nFollowSessions.1 \
   com.zw3rk.bean.node.n2n.PeerDiscovery.Query; do
   generated_internal_row=$(awk -F '\t' -v symbol="$generated_internal_symbol" \
     '$2 == "closure" && $8 == symbol {
       count += 1
-      row = ($1 ~ /^CLOSURE-R9-NODE-[0-9][0-9][0-9]$/ ? "r9-id" : $1) \
+      row = ($1 ~ /^CLOSURE-R10-NODE-[0-9][0-9][0-9]$/ ? "r10-id" : $1) \
         "\t" $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
     } END {
       if (count == 1) print row
       else print "count=" count
     }' "$TMP/refresh-1.tsv")
   [[ "$generated_internal_row" == \
-    $'r9-id\tcurrent-closure\tapi-nested-internal\t-\t-\tPROPOSED' ]] \
+    $'r10-id\tcurrent-closure\tapi-nested-internal\t-\t-\tPROPOSED' ]] \
     || fail "refresh did not classify internal N2N closure $generated_internal_symbol: $generated_internal_row"
 done
 approved_observability_refresh_row=$(awk -F '\t' \
@@ -1107,6 +1088,13 @@ artifact_observability_refresh_row=$(awk -F '\t' \
 [[ "$artifact_observability_refresh_row" == \
   $'proposed-supported\tproject::node-observability-api@0.0.1-SNAPSHOT\t-\tBLOCKED-D06' ]] \
   || fail "refresh did not emit supported observability artifact metadata: $artifact_observability_refresh_row"
+node_diagnostics_artifact_refresh_row=$(awk -F '\t' \
+  '$2 == "artifact" && $7 == "node-diagnostics" {
+    print $10 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/refresh-1.tsv")
+[[ "$node_diagnostics_artifact_refresh_row" == \
+  $'proposed-supported\tproject::node-diagnostics@0.0.1-SNAPSHOT\t-\tBLOCKED-D06' ]] \
+  || fail "refresh did not emit supported node-diagnostics artifact metadata: $node_diagnostics_artifact_refresh_row"
 consensus_artifact_refresh_row=$(awk -F '\t' \
   '$1 == "ARTIFACT-CONSENSUS" { print $10 "\t" $12 "\t" $16 "\t" $18 }' \
   "$TMP/refresh-1.tsv")

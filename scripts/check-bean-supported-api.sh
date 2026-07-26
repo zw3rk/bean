@@ -61,12 +61,14 @@ FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
-FIXTURE_REVIEW_FIX_SHA256=${BEAN_SUPPORTED_API_FIXTURE_REVIEW_FIX_SHA256:-}
+NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
+  "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
+)
 
 exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
-  "$FIXTURE_PROJECT_EDGES" "$FIXTURE_REVIEW_FIX_SHA256" <<'PERL'
+  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -77,7 +79,7 @@ $| = 1;
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $fixture_review_fix_sha256) = @ARGV;
+    $node_diagnostics_supported_symbols) = @ARGV;
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
   . "\tprovider_project\tprovider_symbol\tprovider_source\tclassification"
@@ -87,14 +89,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
-my $r9_base = "5272650c8433a536c292f121025d187036027769";
-my %r9_post_base_review_fix_sha256 = (
-  # The R9 review fix replaces private regex extraction with strict bounded parser methods. It
-  # changes no public/nested symbol, dependency, owner edge, or production observation key. Pin
-  # the exact reviewed source bytes so this narrow no-refresh exception cannot admit later drift.
-  "consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java"
-    => "4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47",
-);
+my $r10_base = "046d173cf97b72c10dcc4f87fc44eef93a166cfc";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -123,10 +118,10 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
-my $universal_manifest_delta_base = $r9_base;
+my $universal_manifest_delta_base = $r10_base;
 my @allowed_universal_addition_paths = (
-  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md",
-  "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md",
+  "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md",
+  "lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md",
 );
 my @allowed_universal_additions = map {
   join("\t", qw(classify generated/shared-contract literal),
@@ -200,24 +195,15 @@ sub census_relevant_path {
   return 0;
 }
 
-sub validate_r9_post_base_review_fix {
-  my ($path, $actual_sha256) = @_;
-  return 0 unless exists $r9_post_base_review_fix_sha256{$path};
-  fail("post-base review-fix content drift: $path")
-    unless defined($actual_sha256)
-      && $actual_sha256 eq $r9_post_base_review_fix_sha256{$path};
-  return 1;
-}
-
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact approved R9 report rows")
+  fail("$universal_manifest delta is not the exact approved R10 report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact approved R9 report rows")
+  fail("$universal_manifest delta is not the exact approved R10 report rows")
     unless $current_bytes eq $expected;
 }
 
@@ -310,6 +296,8 @@ my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
 my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.ledger.conway.PParamsScalars
 );
+my %approved_node_diagnostics_symbol =
+  map { $_ => 1 } grep { $_ ne "" } split(/\n/, $node_diagnostics_supported_symbols);
 
 sub consensus_operator_family {
   my ($symbol) = @_;
@@ -432,6 +420,11 @@ while (my $line = <$table_fh>) {
         if $observations_base eq ""
           && ledger_diagnostics_family($provider_symbol)
           && !$approved_ledger_diagnostics_symbol{$provider_symbol};
+      fail("$table_path:$line_number: unapproved node-diagnostics type is proposed-supported: "
+        . $provider_symbol)
+        if $observations_base eq ""
+          && $provider_project eq "node-diagnostics"
+          && !$approved_node_diagnostics_symbol{$provider_symbol};
       fail("$table_path:$line_number: proposed-supported row carries remediation")
         unless $remediation eq "-";
       fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
@@ -578,7 +571,7 @@ for my $row (@rows) {
 }
 if ($observations_base eq "" && $fixture_base eq "") {
   my @service = grep { $_->{kind} eq "service" } @rows;
-  fail("R9 service closure must contain exactly the versioned tip provider row")
+  fail("R10 service closure must contain exactly the versioned tip provider row")
     unless @service == 1
       && $service[0]->{id} eq "SERVICE-TIP.EVENT.V1"
       && $service[0]->{consumer_owner} eq "zw3rk+bitgongjakso"
@@ -687,32 +680,17 @@ sub signature_dependency_allowed_by_api_edge {
 }
 
 if ($observations_base ne "") {
-  fail("observation extraction is not pinned to exact R9 base $r9_base")
-    unless $observations_base eq $r9_base;
+  fail("observation extraction is not pinned to exact R10 base $r10_base")
+    unless $observations_base eq $r10_base;
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
     unless lc($object) eq lc($observations_base);
 } elsif ($fixture_base ne "") {
   fail("fixture base mismatch") unless $base eq $fixture_base;
-  my %fixture_review_fix_sha256;
-  for my $line (split(/\n/, $fixture_review_fix_sha256, -1)) {
-    next if $line eq "";
-    my @field = split(/\t/, $line, -1);
-    fail("malformed fixture review-fix SHA-256 row")
-      unless @field == 2 && $field[1] =~ /\A[0-9a-f]{64}\z/;
-    fail("fixture review-fix path is not exactly pinned: $field[0]")
-      unless exists $r9_post_base_review_fix_sha256{$field[0]};
-    fail("duplicate fixture review-fix SHA-256 path: $field[0]")
-      if exists $fixture_review_fix_sha256{$field[0]};
-    $fixture_review_fix_sha256{$field[0]} = $field[1];
-  }
   for my $path (split(/\n/, $fixture_changed_paths, -1)) {
     next if $path eq "" || $path eq $universal_manifest;
     next unless census_relevant_path($path);
-    next
-      if validate_r9_post_base_review_fix(
-        $path, $fixture_review_fix_sha256{$path});
     fail("census-relevant drift from pinned base: $path");
   }
   if ($fixture_changed_paths =~
@@ -723,8 +701,8 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
-  fail("supported-API table is not pinned to exact R9 base $r9_base")
-    unless $base eq $r9_base;
+  fail("supported-API table is not pinned to exact R10 base $r10_base")
+    unless $base eq $r10_base;
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -752,22 +730,19 @@ if ($observations_base ne "") {
   my %census_package_path = map { $_ => 1 } (
     "config/architecture/bean-supported-api.tsv",
     "scripts/check-bean-supported-api.sh",
+    "scripts/check-node-diagnostics-supported-api.sh",
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
+    "scripts/test/node-diagnostics-supported-api-test.sh",
     "lode/handoff/2026-07-26-three-owner-full-local-split.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md",
-    "lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md",
+    "lode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
     next if $path eq "" || $census_package_path{$path};
     next if $path eq $universal_manifest;
     next unless census_relevant_path($path);
-    my $actual_review_fix_sha256 =
-      -f "$root/$path" ? sha256_hex(slurp("$root/$path")) : "";
-    next
-      if validate_r9_post_base_review_fix(
-        $path, $actual_review_fix_sha256);
     fail("census-relevant drift from pinned base: $path");
   }
   validate_universal_manifest_delta(
@@ -806,7 +781,7 @@ if ($observations_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      m{36 projects; 96 direct main edges; 17 declared test/integration edges};
+      m{37 projects; 105 direct main edges; 19 declared test/integration edges};
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -890,7 +865,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r9-committed-application-plugin-inventory";
+          eq "r10-committed-application-plugin-inventory";
   }
 }
 

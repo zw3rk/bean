@@ -41,6 +41,23 @@ expect_failure() {
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 "$CHECKER" "$ROOT" >/dev/null
+expected_symbol_closure='com.zw3rk.bean.diagnostics.CheckpointDiagnostics
+com.zw3rk.bean.diagnostics.CheckpointDiagnostics.ByteDiff
+com.zw3rk.bean.diagnostics.CheckpointDiagnostics.Snapshot
+com.zw3rk.bean.diagnostics.EtaDiagnostics
+com.zw3rk.bean.diagnostics.EtaDiagnostics.Checkpoint
+com.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState
+com.zw3rk.bean.diagnostics.Phase2Diagnostics
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.ExactCostModels
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.Semantics
+com.zw3rk.bean.diagnostics.UtxoDiagnostics
+com.zw3rk.bean.diagnostics.UtxoDiagnostics.Verdict'
+actual_symbol_closure=$("$CHECKER" --emit-symbol-closure "$ROOT")
+[[ "$actual_symbol_closure" == "$expected_symbol_closure" ]] \
+  || fail "supported symbol closure differs from the four-facade public nested-type closure"
 
 unsupported_import=$(fresh_fixture unsupported-import)
 consumer=$(

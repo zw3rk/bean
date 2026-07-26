@@ -2,8 +2,13 @@
 # Enforce the deliberately small, supported node-diagnostics facade surface.
 set -euo pipefail
 
+EMIT_SYMBOL_CLOSURE=0
+if [[ "${1:-}" == "--emit-symbol-closure" ]]; then
+  EMIT_SYMBOL_CLOSURE=1
+  shift
+fi
 if (($# > 1)); then
-  printf 'usage: scripts/check-node-diagnostics-supported-api.sh [REPOSITORY]\n' >&2
+  printf 'usage: scripts/check-node-diagnostics-supported-api.sh [--emit-symbol-closure] [REPOSITORY]\n' >&2
   exit 2
 fi
 
@@ -52,6 +57,27 @@ declared=$(
 allowlisted=$(cat "$ALLOWLIST")
 [[ "$declared" == "$allowlisted" ]] \
   || fail "direct public facades differ from the supported API allowlist"
+
+symbol_closure=$(
+  {
+    printf '%s\n' "$allowlisted"
+    while IFS= read -r facade; do
+      source="$FACADE_DIR/${facade##*.}.java"
+      awk -v facade="$facade" '
+        /^  public (final )?(class|record|enum|interface) [A-Z][A-Za-z0-9]*/ {
+          name = $0
+          sub(/^  public (final )?(class|record|enum|interface) /, "", name)
+          sub(/[^A-Za-z0-9].*$/, "", name)
+          print facade "." name
+        }
+      ' "$source"
+    done <<<"$allowlisted"
+  } | LC_ALL=C sort -u
+)
+if ((EMIT_SYMBOL_CLOSURE)); then
+  printf '%s\n' "$symbol_closure"
+  exit 0
+fi
 
 imports=$(
   grep -R -hE '^import com[.]zw3rk[.]bean[.]diagnostics[.]' \
