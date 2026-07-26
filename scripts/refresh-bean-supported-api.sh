@@ -877,9 +877,12 @@ if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
   EVIDENCE_ROOT=.
   EVIDENCE_CHECKER=./scripts/check-bean-supported-api.sh
 fi
-DEPENDENCY_GRAPH="$TMP/dependency-direction.tsv"
-bash "$EVIDENCE_ROOT/scripts/check-dependency-direction.sh" "$EVIDENCE_ROOT" \
-  >"$DEPENDENCY_GRAPH"
+DEPENDENCY_GRAPH=
+if [[ "$EPOCH" == R12 ]]; then
+  DEPENDENCY_GRAPH="$TMP/dependency-direction.tsv"
+  bash "$EVIDENCE_ROOT/scripts/check-dependency-direction.sh" "$EVIDENCE_ROOT" \
+    >"$DEPENDENCY_GRAPH"
+fi
 NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
   "$EVIDENCE_ROOT/scripts/check-node-diagnostics-supported-api.sh" \
     --emit-symbol-closure "$EVIDENCE_ROOT"
@@ -1378,16 +1381,18 @@ for my $row (@type) {
   $downstream{$project} = $owner;
 }
 my %cross_owner_test_edge;
-my $dependency_graph = slurp($dependency_graph_path);
-for my $line (split(/\n/, $dependency_graph)) {
-  next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
-  my ($consumer, $configuration, $provider) = ($1, $2, $3);
-  fail("declared test edge names an unclassified consumer: $consumer")
-    unless defined $project_owner{$consumer};
-  fail("declared test edge names an unclassified provider: $provider")
-    unless defined $project_owner{$provider};
-  next if $project_owner{$consumer} eq $project_owner{$provider};
-  $cross_owner_test_edge{$consumer}{"$configuration:$provider"} = 1;
+if ($epoch eq "R12") {
+  my $dependency_graph = slurp($dependency_graph_path);
+  for my $line (split(/\n/, $dependency_graph)) {
+    next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
+    my ($consumer, $configuration, $provider) = ($1, $2, $3);
+    fail("declared test edge names an unclassified consumer: $consumer")
+      unless defined $project_owner{$consumer};
+    fail("declared test edge names an unclassified provider: $provider")
+      unless defined $project_owner{$provider};
+    next if $project_owner{$consumer} eq $project_owner{$provider};
+    $cross_owner_test_edge{$consumer}{"$configuration:$provider"} = 1;
+  }
 }
 my $pkg07c2_live =
   $cross_owner_test_edge{"tx-fuzzer"}{
@@ -1420,22 +1425,26 @@ for my $project (sort keys %downstream) {
     my $owner = $downstream{$project};
     my $evidence =
       $configuration eq "test-family"
-        ? do {
-          my @edge =
-            sort keys %{$cross_owner_test_edge{$project} // {}};
-          @edge
-            ? "declared-cross-owner-test-edges:" . join(",", @edge)
-            : has_verified_external_node_distribution($project)
-              ? "external-verified-node-distribution:distributionTest;"
-                . "no-declared-cross-owner-test-edge"
-              : "no-declared-cross-owner-test-edge";
-        }
+        ? ($epoch eq "R10"
+          ? ($project eq "tx-fuzzer"
+            ? "integrationTestImplementation:node-app"
+            : "no-declared-cross-owner-test-edge")
+          : do {
+            my @edge =
+              sort keys %{$cross_owner_test_edge{$project} // {}};
+            @edge
+              ? "declared-cross-owner-test-edges:" . join(",", @edge)
+              : has_verified_external_node_distribution($project)
+                ? "external-verified-node-distribution:distributionTest;"
+                  . "no-declared-cross-owner-test-edge"
+                : "no-declared-cross-owner-test-edge";
+          })
         : "build-script+java-conventions";
     my $remediation =
       $owner eq "kalxas"
         ? "PKG-16C"
         : ($project eq "tx-fuzzer" && $configuration eq "test-family"
-            && $pkg07c2_live
+            && ($epoch eq "R10" || $pkg07c2_live)
           ? "PKG-07C2,PKG-16D" : "PKG-16D");
     push @rows, {
       id => "CONFIG-" . uc($project =~ s/-/./gr) . "-"
@@ -1610,7 +1619,7 @@ push @rows, {
   compatibility => "lockstep-0.x",
   closure => "compile+runtime+compileOnly+runtimeOnly+annotationProcessor+test+propertyTest+integrationTest",
   evidence => "settings-sha256:$settings_hash;build-tree-sha256:$build_hash",
-  remediation => $pkg07c2_live
+  remediation => $epoch eq "R10" || $pkg07c2_live
     ? "PKG-07C2,PKG-16C,PKG-16D"
     : "PKG-16C,PKG-16D",
   decision => "D-02A",

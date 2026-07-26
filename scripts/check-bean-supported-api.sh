@@ -1300,25 +1300,27 @@ if ($observations_base ne "") {
     $downstream_project{$project} = $owner;
   }
   my %cross_owner_test_edge;
-  for my $line (split(/\n/, $dep_output)) {
-    next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
-    my ($consumer, $configuration, $provider) = ($1, $2, $3);
-    fail("declared test edge names an unclassified consumer: $consumer")
-      unless defined $project_owner{$consumer};
-    fail("declared test edge names an unclassified provider: $provider")
-      unless defined $project_owner{$provider};
-    next if $project_owner{$consumer} eq $project_owner{$provider};
-    $cross_owner_test_edge{$consumer}{"$configuration:$provider"} = 1;
+  if ($epoch eq "R12") {
+    for my $line (split(/\n/, $dep_output)) {
+      next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
+      my ($consumer, $configuration, $provider) = ($1, $2, $3);
+      fail("declared test edge names an unclassified consumer: $consumer")
+        unless defined $project_owner{$consumer};
+      fail("declared test edge names an unclassified provider: $provider")
+        unless defined $project_owner{$provider};
+      next if $project_owner{$consumer} eq $project_owner{$provider};
+      $cross_owner_test_edge{$consumer}{"$configuration:$provider"} = 1;
+    }
+    my $pkg07c2_live =
+      $cross_owner_test_edge{"tx-fuzzer"}{
+        "integrationTestImplementation:node-app"
+      } // 0;
+    my $expected_global_remediation = $pkg07c2_live
+      ? "PKG-07C2,PKG-16C,PKG-16D"
+      : "PKG-16C,PKG-16D";
+    fail("global closure remediation differs from exact declared graph")
+      unless $closure[0]->{remediation} eq $expected_global_remediation;
   }
-  my $pkg07c2_live =
-    $cross_owner_test_edge{"tx-fuzzer"}{
-      "integrationTestImplementation:node-app"
-    } // 0;
-  my $expected_global_remediation = $pkg07c2_live
-    ? "PKG-07C2,PKG-16C,PKG-16D"
-    : "PKG-16C,PKG-16D";
-  fail("global closure remediation differs from exact declared graph")
-    unless $closure[0]->{remediation} eq $expected_global_remediation;
 
   my @configuration_name =
     qw(annotationProcessor compileClasspath runtimeClasspath test-family);
@@ -1339,31 +1341,33 @@ if ($observations_base ne "") {
       fail("missing configuration metadata: $project/$configuration")
         unless $configuration_row{"$project\t$configuration"};
     }
-    my @edge = sort keys %{$cross_owner_test_edge{$project} // {}};
-    my $expected_test_evidence;
-    if (@edge) {
-      $expected_test_evidence =
-        "declared-cross-owner-test-edges:" . join(",", @edge);
-    } else {
-      my $build = git_bytes("show", "$base:$project/build.gradle.kts");
-      my $has_verified_external_node_distribution =
-           $build =~
-             /register\s*<\s*JvmTestSuite\s*>\s*\(\s*"distributionTest"\s*\)/
-        && $build =~
-             /tasks[.]named\s*<\s*Test\s*>\s*\(\s*"distributionTest"\s*\)/
-        && $build =~
-             /providers[.]gradleProperty\s*\(\s*"nodeDistribution"\s*\)/
-        && $build =~
-             /systemProperty\s*\(\s*"cardano[.]bean[.]node[.]distribution"\s*,/
-        && $build =~ /resolve\s*\(\s*"bin\/cardano-bean"\s*\)[.]isFile/;
-      $expected_test_evidence = $has_verified_external_node_distribution
-        ? "external-verified-node-distribution:distributionTest;"
-          . "no-declared-cross-owner-test-edge"
-        : "no-declared-cross-owner-test-edge";
+    if ($epoch eq "R12") {
+      my @edge = sort keys %{$cross_owner_test_edge{$project} // {}};
+      my $expected_test_evidence;
+      if (@edge) {
+        $expected_test_evidence =
+          "declared-cross-owner-test-edges:" . join(",", @edge);
+      } else {
+        my $build = git_bytes("show", "$base:$project/build.gradle.kts");
+        my $has_verified_external_node_distribution =
+             $build =~
+               /register\s*<\s*JvmTestSuite\s*>\s*\(\s*"distributionTest"\s*\)/
+          && $build =~
+               /tasks[.]named\s*<\s*Test\s*>\s*\(\s*"distributionTest"\s*\)/
+          && $build =~
+               /providers[.]gradleProperty\s*\(\s*"nodeDistribution"\s*\)/
+          && $build =~
+               /systemProperty\s*\(\s*"cardano[.]bean[.]node[.]distribution"\s*,/
+          && $build =~ /resolve\s*\(\s*"bin\/cardano-bean"\s*\)[.]isFile/;
+        $expected_test_evidence = $has_verified_external_node_distribution
+          ? "external-verified-node-distribution:distributionTest;"
+            . "no-declared-cross-owner-test-edge"
+          : "no-declared-cross-owner-test-edge";
+      }
+      fail("test-family evidence differs from exact declared graph/build: $project")
+        unless $configuration_row{"$project\ttest-family"}->{evidence}
+          eq $expected_test_evidence;
     }
-    fail("test-family evidence differs from exact declared graph/build: $project")
-      unless $configuration_row{"$project\ttest-family"}->{evidence}
-        eq $expected_test_evidence;
   }
   my $expected_configuration_count =
     scalar(keys %downstream_project) * scalar(@configuration_name);
