@@ -146,5 +146,7 @@ expect_policy_reject dynamic-version "$build" \
   'dependencies { implementation("com.zw3rk.bean:cbor:1.+") }'
 expect_policy_reject snapshot-version "$build" \
   'dependencies { implementation("com.zw3rk.bean:cbor:1.0-SNAPSHOT") }'
+expect_policy_reject owner-source-as-zw3rk-coordinate "$build" \
+  'dependencies { implementation("$cutGroup:dex-pending:$cutVersion") }'
 
 printf 'PASS: standalone external-consumer fixture structure\n'
