@@ -33,6 +33,7 @@ tx-fuzzer	4	bitgongjakso	integration-application	move	-	-	-	-
 bean-index	5	kalxas	index-application	move	-	-	-	-
 node-diagnostics	5	zw3rk	node-diagnostics-library	retain	-	-	-	-
 node-app	6	zw3rk	node-application	split-before-cut	-	-	-	-
+node-ops-tools	6	bitgongjakso	node-operations-application	move	-	-	-	-
 sentry-validator	5	kalxas	sentry-application	move	-	-	-	-
 benchmark	7	zw3rk	core-benchmark	retain	-	-	-	-
 sentry-ingest	6	kalxas	sentry-application	move	-	-	-	-

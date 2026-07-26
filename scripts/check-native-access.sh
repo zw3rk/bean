@@ -12,6 +12,7 @@ cd "$(dirname "$0")/.."
 #   plutus-uplc        depends on crypto-ffi-sodium for BLS12-381 (Plutus bls12_381_* builtins)
 #   storage            mmap'd UTxO / block index via FFM (ADR-0006/0010)
 #   node-app           loads the VRF + zstd-jni (Mithril download) at runtime
+#   node-ops-tools     runs BLS key generation and operator diagnostics over native closures
 #   node-diagnostics   verifies Mithril BLS certificates via crypto-ffi-sodium
 #   benchmark          runs the node JVM
 #   bean-wallet        grandfathered — ADR-0008 item 6 flagged it for possible removal (no native dep)
@@ -20,7 +21,7 @@ cd "$(dirname "$0")/.."
 #   relay-app          deployable relay JVM loads relay-runtime's storage/native closure
 #   architecture-tests/external-consumer-{kalxas,bitgongjakso}
 #                      isolated CUT-04 smoke fixtures that invoke the published libsodium closure
-ALLOW="crypto-ffi-sodium plutus-uplc storage node-app node-diagnostics benchmark bean-wallet bean-index relay-runtime relay-app architecture-tests/external-consumer-kalxas architecture-tests/external-consumer-bitgongjakso"
+ALLOW="crypto-ffi-sodium plutus-uplc storage node-app node-diagnostics node-ops-tools benchmark bean-wallet bean-index relay-runtime relay-app architecture-tests/external-consumer-kalxas architecture-tests/external-consumer-bitgongjakso"
 
 fail=0
 

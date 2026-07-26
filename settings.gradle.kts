@@ -26,6 +26,7 @@ include(
     "storage",
     "node-observability-api",
     "node-diagnostics",
+    "node-ops-tools",
     "node-app",
     "testkit",
     "bean-wallet",
