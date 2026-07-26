@@ -98,10 +98,37 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `config/architecture/lode-ownership.tsv` file SHA-256 is
   `c162321237cc8cbe2a24fd6264b5d123815d07f2d1584de9455475959d81d924`.
 - The resolved manifest SHA-256 values are
-  `755c35d3c0c4a7e0bac45d759f4a65c29dde8b4b2c23c3187fb347a5fdaf0edc` (universal),
+  `c76633bf54d0c57779a6a9f49b194353b15981e07ebb40e57a812b6c8db17a5f` (universal),
   `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
   `8d90c8c49c28e584cb92822a7b6102fd05b6717cd0c96f65fa8f2a7899a87afa` (zw3rk).
+  CUT-06 adds 14 exact generated/shared-contract rows to R5's universal manifest without changing
+  either owner-specific manifest. The combined committed tree has 8,379 tracked paths: 5,432
+  zw3rk-retained, 2,194 Kalxas-moved, 477 Bitgongjakso-moved, 101 generated/shared contracts, 88
+  repository-root replacements, 49 exclusions, and 29 conditional manifest rows expanding to 38
+  unresolved paths. The resolved-set SHA-256 is
+  `ecab81c35f458e5d95b49b68e3f14eaf5c624dfc21a75e8c835367ee45a361be`.
+- The CUT-06 materializer engine is rebased on R5 master
+  `97e9bea60c8de4c226d087614e8cc3dfc955e572` on branch `cut06-materializers`. Its pre-rebase tip is
+  protected by `backup/cut06-materializers-pre-r5-95570c544` at
+  `95570c5449a6ed27bc98bd82a40934fbb7b20114`; it is not merged or pushed, and no final repository
+  path or remote exists.
+- Current checked history-map evidence is 1,274 Kalxas rows
+  (`dfe3283acbd32fae8b62d778a50d18655bece08b6ebaf88f18283c497af24587`) and 335 Bitgongjakso rows
+  (`c9c08651e24d774c56219416af429ca6c6ef9ecc52c8f32f74f4d20190c38a36`). The generated scope is
+  deliberately the history of every currently selected owner path plus detected rename
+  predecessors. A wholly deleted path with no current descendant has no current manifest ownership
+  signal and is not inferred. If such tombstoned history must transfer, the final D-01B tuple must
+  add an explicit tested historical-ownership record; CUT-06 must not guess.
+- Snapshot and history outputs are built in separate staging directories and each destination is
+  published by an atomic rename. The output/evidence pair is not transactionally atomic as a unit:
+  an interruption between the two renames can leave evidence without its output. Callers must
+  validate both paths and their tuple before acceptance or discard the incomplete pair.
+- Owner resolution selects only owner-specific dispositions plus a root overlay; it does not
+  automatically distribute `generated/shared-contract` paths. CUT-05 must deliberately place the
+  R5 API artifacts and every other required shared contract through tested root templates or the
+  retained-zw3rk cut. Existing materializer fixtures prove mechanics, not that final shared-contract
+  placement.
 
 ## Execution invariants
 
@@ -131,7 +158,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | PENDING | standalone clean-cache consumers; digest ledger |
 | CUT-05 | Final zero-conditional manifests and root templates | PENDING | `--require-final` passes at one committed SHA |
-| CUT-06 | Deterministic history-preserving materializers and disposable rehearsal | PENDING | repeated output/path/history hashes match |
+| CUT-06 | Deterministic history-preserving materializers and disposable rehearsal | ENGINE COMPLETE; LIVE REHEARSAL BLOCKED BY CUT-05 | repeated fixture output/path/history hashes match; final committed tuple still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
 | CUT-07B | Create and validate final local Bitgongjakso repository | PENDING | clean independent build/test/policy closure |
 | CUT-08 | Remove moved source from zw3rk repository and validate retained node | PENDING | no moved source; node-only build/test/policy closure |
@@ -139,10 +166,11 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 
 ## Blockers and pickup points
 
-The current hard local blocker is not repository naming or lode ownership. The three-owner checker
-now reports 38 non-lode conditional paths plus the remaining cross-owner source/API graph. CUT-03K,
-CUT-03B, and CUT-04 must convert that frontier into testable explicit outcomes before final
-materialization.
+The current hard local blocker is not repository naming, lode ownership, or materializer mechanics.
+The three-owner checker reports 29 conditional manifest rows expanding to 38 non-lode paths plus the
+remaining cross-owner source/API graph. CUT-03K, CUT-03B, and CUT-04 must convert that frontier into
+testable explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk
+root templates before a live CUT-06 materialization can begin.
 
 If work pauses, resume from the first non-complete package above. Reproduce `git status`,
 `git worktree list`, the three-owner checker, supported-API checker, and dependency graph before
@@ -175,8 +203,15 @@ accepting any returned branch.
 | 2026-07-26 | final docs, native-access, dependency, Helidon, relay-proxy, NUL, ShellCheck, Bash syntax, Nix format, license, trailer, and diff gates | PASS; aggregate `make verify-rules` reaches only the repository-wide tech-debt cadence stop at 69/50, and every later policy prerequisite passes when run explicitly |
 | 2026-07-26 | license, trailer, native-access, dependency, Helidon, relay-proxy, NUL, ShellCheck, and documentation policy gates | PASS; relay R4's two explicit native-access grants are now represented in the ADR-0008 allow-list |
 | 2026-07-26 | aggregate `make verify-rules` | EXPECTED MAINTENANCE RED only: the repository-wide tech-debt ritual is due after crossing its 50-commit threshold; no baseline was advanced without performing that separate ritual |
+| 2026-07-26 | CUT-06 `make cut-materializer-check`; direct snapshot/history fixtures | PASS: deterministic repeated trees, tuples, commit maps, ref maps, author/mode/symlink retention, secret scan, unsafe-path/fallback/conditional rejection, and both current history maps; combined map gate cannot mask a first-owner failure |
+| 2026-07-26 | CUT-06 current-tip live materializer preflight | EXPECTED BLOCK: all owners fail closed before output because 29 conditional rows remain; Kalxas and zw3rk root templates are also pending CUT-05; no output/evidence or final repository path was created |
+| 2026-07-26 | CUT-06 combined architecture gates | PASS: graph `31/88/17/2`; 11 applications; 1,836 exact lode assignments; 8,379 tracked paths with 38 provisional paths; R5 API census unchanged |
+| 2026-07-26 | CUT-06 seven-module Gradle gate; all-project `classes --max-workers=1` | PASS: 77 tasks in 1m47s; all project classes in 12s |
+| 2026-07-26 | CUT-06 R5 API fixture/live gate | PASS: exact CUT-06 non-census maps and 14 shared rows; R5 remains 1,559 types, 143 bytecode API types, 161 bytecode edges, and 952 remediation rows |
 
 ## Next safe move
 
 Execute CUT-03K and CUT-03B boundary closure, followed by CUT-04's immutable local artifact family.
-Do not create either final repository until CUT-05 passes in final mode at one committed SHA.
+Then complete CUT-05's final manifest and root templates. Do not create either final repository until
+CUT-05 passes in final mode at one committed SHA; rerun both CUT-06 map checks and disposable
+materializations from that exact SHA.
