@@ -107,7 +107,7 @@ expect_failure "missing ready fixture" \
 restore_catalog
 
 perl -pi -e \
-  'if (/^WIRE-MUX-SDU-V1\t/) { s#gradle :network-mux:test --tests com[.]zw3rk[.]bean[.]network[.]mux[.]SduHeaderTest#bash repo:scripts/not-a-test.sh# }' \
+  'if (/^WIRE-MUX-SDU-V1\t/) { chomp; @f = split(/\t/, $_, -1); $f[10] = "bash repo:scripts/not-a-test.sh"; $_ = join("\t", @f) . "\n" }' \
   "$catalog"
 expect_failure "missing test command path" \
   "tracked repository reference is absent: scripts/not-a-test.sh" \

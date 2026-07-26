@@ -270,6 +270,7 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r8-supp
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/empty.json	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/forked.json	-	split-coordinator	-	-	-
@@ -292,6 +293,7 @@ classify	generated/shared-contract	literal	scripts/check-commit-trailers.sh	-	sp
 classify	generated/shared-contract	literal	scripts/check-dependency-direction.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-kalxas-extraction-manifest.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-node-diagnostics-supported-api.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/check-repository-boundary-contracts.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-shared-path-placement.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-three-owner-extraction-manifests.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/generate-project-inventory.sh	-	split-coordinator	-	-	-
@@ -332,6 +334,7 @@ classify	generated/shared-contract	literal	scripts/test/lean05-provider-classpat
 classify	generated/shared-contract	literal	scripts/test/lode-index-check-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/node-diagnostics-supported-api-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/project-inventory-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/repository-boundary-contracts-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/resolve-lode-ownership-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/shared-path-placement-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/three-owner-extraction-manifests-test.sh	-	split-coordinator	-	-	-
