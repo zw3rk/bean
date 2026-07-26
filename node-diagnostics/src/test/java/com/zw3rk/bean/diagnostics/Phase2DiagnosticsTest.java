@@ -363,16 +363,33 @@ final class Phase2DiagnosticsTest {
         () ->
             new Phase2Diagnostics.RcaReport(
                 true,
+                false,
+                0,
+                0,
+                9,
+                id,
+                1,
+                0,
+                List.of("not-a-txid"),
+                "analysis",
+                new Phase2Diagnostics.RcaArtifacts(
+                    new byte[] {2}, List.of(), List.of(), "analysis")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
                 true,
                 0,
                 0,
                 9,
                 id,
                 1,
-                1,
-                List.of("not-a-txid"),
+                0,
+                List.of(id),
                 "analysis",
-                artifacts));
+                new Phase2Diagnostics.RcaArtifacts(
+                    new byte[] {2}, List.of(), List.of(), "analysis")));
     assertThrows(
         IllegalArgumentException.class,
         () ->

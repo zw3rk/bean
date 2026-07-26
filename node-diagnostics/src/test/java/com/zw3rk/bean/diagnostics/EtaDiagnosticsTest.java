@@ -262,6 +262,31 @@ final class EtaDiagnosticsTest {
   }
 
   @Test
+  void boundedImmutableReadRejectsOversizedDeclaredIndexBeforeEntries(@TempDir Path dir)
+      throws Exception {
+    Path store = Files.createDirectory(dir.resolve("store"));
+    Path index = store.resolve("index");
+    try (var output =
+        new java.io.DataOutputStream(
+            new java.io.BufferedOutputStream(Files.newOutputStream(index)))) {
+      output.writeInt(0x42454932);
+      output.writeInt(1);
+      output.writeInt(0);
+      output.writeLong(0);
+      output.writeLong(2);
+      output.writeLong(-1);
+      output.writeInt(2);
+    }
+    byte[] before = Files.readAllBytes(index);
+
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+
+    assertArrayEquals(before, Files.readAllBytes(index));
+    assertEquals(List.of("index"), fileSnapshot(store).keySet().stream().toList());
+  }
+
+  @Test
   void inspectAndRefoldRejectSymlinkEntriesWithoutWriting(@TempDir Path dir) throws Exception {
     Path store = Files.createDirectory(dir.resolve("store"));
     Path outside = Files.write(dir.resolve("outside"), new byte[] {1});
