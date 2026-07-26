@@ -404,6 +404,8 @@ lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinat
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	split-coordinator	cross-repository-placeholder-retirement-contract
 lode/reports/2026-07-27-cut05b-owner-root-overlays.md	shared	split-coordinator	cross-repository-owner-root-overlay-contract
 lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	shared	split-coordinator	cross-repository-boundary-contract-catalog
+lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md	shared	split-coordinator	cross-repository-api-remediation-contract
+lode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-27-transactional-local-split-runner.md	shared	split-coordinator	cross-repository-transactional-local-split-runner-contract
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	move	kalxas	path-subject-kalxas
 lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	move	kalxas	path-subject-kalxas

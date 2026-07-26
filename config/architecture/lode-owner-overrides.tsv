@@ -46,6 +46,8 @@ lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	cross-repositor
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	cross-repository-placeholder-retirement-contract
 lode/reports/2026-07-27-cut05b-owner-root-overlays.md	shared	cross-repository-owner-root-overlay-contract
 lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	shared	cross-repository-boundary-contract-catalog
+lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md	shared	cross-repository-api-remediation-contract
+lode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-27-transactional-local-split-runner.md	shared	cross-repository-transactional-local-split-runner-contract
 lode/research/consensus/event-driven-forge-veto.md	zw3rk	active-node-forging-correctness
 lode/research/consensus/forge-fragility-rca.md	zw3rk	active-node-forging-correctness
