@@ -18,6 +18,9 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -33,5 +36,17 @@ final class V2CtxRcaMainTest {
     V2CtxRcaMain.writeHexArtifact(artifact, new byte[] {0, 15, 16, (byte) 0xAB, (byte) 0xFF});
 
     assertEquals("000f10abff\n", Files.readString(artifact));
+  }
+
+  @Test
+  void reportsResolvedProducerOutputCountWithLegacyWording() {
+    var bytes = new ByteArrayOutputStream();
+    var output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+
+    V2CtxRcaMain.printResolvedOutputs(output, 7);
+
+    assertEquals(
+        "resolved 7 producer outputs" + System.lineSeparator(),
+        bytes.toString(StandardCharsets.UTF_8));
   }
 }

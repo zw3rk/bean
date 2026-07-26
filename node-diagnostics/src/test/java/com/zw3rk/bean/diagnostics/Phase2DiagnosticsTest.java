@@ -213,6 +213,7 @@ final class Phase2DiagnosticsTest {
     assertTrue(report.found());
     assertTrue(report.complete());
     assertEquals(1, report.producerTransactionsFound());
+    assertEquals(1, report.producerOutputsResolved());
     assertEquals(42, report.protocolMajor());
     assertTrue(report.analysis().contains("protocolMajor=42"));
     assertTrue(report.analysis().contains("-- resolved inputs (sorted TxIn order) --"));
