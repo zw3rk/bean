@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;

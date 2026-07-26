@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.node.mithril;
 
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.sodium.Bls12381;
-import java.io.ByteArrayOutputStream;
+import com.zw3rk.bean.diagnostics.mithril.MithrilBlsVerifier;
+import com.zw3rk.bean.diagnostics.mithril.MithrilStmVerifier;
 
 /**
  * The BLS primitives the Mithril STM concatenation scheme uses (mithril-stm {@code
@@ -49,18 +49,7 @@ final class MithrilBls {
    * true)}).
    */
   static boolean verify(byte[] sig, byte[] pk, byte[] msg) {
-    byte[] sigPoint;
-    byte[] pkPoint;
-    try {
-      sigPoint = Bls12381.g1Uncompress(sig); // validates on-curve + subgroup
-      pkPoint = Bls12381.g2Uncompress(pk);
-    } catch (RuntimeException notOnCurve) {
-      return false;
-    }
-    byte[] hPoint = Bls12381.g1HashToGroup(msg, EMPTY_DST);
-    byte[] eHpk = Bls12381.millerLoop(hPoint, pkPoint); // e(H(msg), pk)
-    byte[] eSigGen = Bls12381.millerLoop(sigPoint, Bls12381.g2Generator()); // e(sig, g2_generator)
-    return Bls12381.finalVerify(eHpk, eSigGen);
+    return MithrilBlsVerifier.verify(sig, pk, msg);
   }
 
   // ===========================================================================
@@ -176,20 +165,7 @@ final class MithrilBls {
    * {@code sig} is the 48-byte compressed signature; {@code index} is serialized little-endian u64.
    */
   static byte[] evaluateDenseMapping(byte[] sig, byte[] msg, long index) {
-    ByteArrayOutputStream buf = new ByteArrayOutputStream();
-    buf.writeBytes("map".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-    buf.writeBytes(msg);
-    buf.writeBytes(leU64(index));
-    buf.writeBytes(sig);
-    return Blake2b.hash512(buf.toByteArray());
-  }
-
-  private static byte[] leU64(long v) {
-    byte[] b = new byte[8];
-    for (int i = 0; i < 8; i++) {
-      b[i] = (byte) (v >>> (8 * i));
-    }
-    return b;
+    return MithrilBlsVerifier.evaluateDenseMapping(sig, msg, index);
   }
 
   /**
@@ -204,59 +180,6 @@ final class MithrilBls {
    */
   static boolean verifyAggregate(
       byte[] msg, java.util.List<byte[]> vks, java.util.List<byte[]> sigs) {
-    int n = sigs.size();
-    if (n == 0 || vks.size() != n) {
-      return false;
-    }
-    byte[] aggrSigPoint;
-    byte[] aggrVkPoint;
-    try {
-      if (n == 1) {
-        aggrSigPoint = Bls12381.g1Uncompress(sigs.get(0));
-        aggrVkPoint = Bls12381.g2Uncompress(vks.get(0));
-      } else {
-        ByteArrayOutputStream allSigs = new ByteArrayOutputStream();
-        for (byte[] sig : sigs) {
-          allSigs.writeBytes(sig);
-        }
-        byte[] base = allSigs.toByteArray();
-        java.math.BigInteger[] scalars = new java.math.BigInteger[n];
-        byte[][] sigPoints = new byte[n][];
-        byte[][] vkPoints = new byte[n][];
-        for (int i = 0; i < n; i++) {
-          ByteArrayOutputStream pre = new ByteArrayOutputStream();
-          pre.writeBytes(base);
-          pre.writeBytes(beU64(i)); // index.to_be_bytes() (usize = u64)
-          scalars[i] = leScalar(Blake2b.hash128(pre.toByteArray())); // 128-bit, little-endian
-          sigPoints[i] = Bls12381.g1Uncompress(sigs.get(i));
-          vkPoints[i] = Bls12381.g2Uncompress(vks.get(i));
-        }
-        aggrSigPoint = Bls12381.g1MultiScalarMul(scalars, sigPoints);
-        aggrVkPoint = Bls12381.g2MultiScalarMul(scalars, vkPoints);
-      }
-    } catch (RuntimeException notOnCurve) {
-      return false;
-    }
-    byte[] hPoint = Bls12381.g1HashToGroup(msg, EMPTY_DST);
-    return Bls12381.finalVerify(
-        Bls12381.millerLoop(hPoint, aggrVkPoint),
-        Bls12381.millerLoop(aggrSigPoint, Bls12381.g2Generator()));
-  }
-
-  private static byte[] beU64(long v) {
-    byte[] b = new byte[8];
-    for (int i = 0; i < 8; i++) {
-      b[7 - i] = (byte) (v >>> (8 * i));
-    }
-    return b;
-  }
-
-  /** Interpret a little-endian byte blob as a non-negative integer (blst scalar byte order). */
-  private static java.math.BigInteger leScalar(byte[] le) {
-    byte[] be = new byte[le.length];
-    for (int i = 0; i < le.length; i++) {
-      be[i] = le[le.length - 1 - i];
-    }
-    return new java.math.BigInteger(1, be);
+    return MithrilBlsVerifier.verifyAggregate(msg, vks, sigs);
   }
 }

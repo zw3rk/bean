@@ -25,10 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
@@ -40,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -221,12 +223,11 @@ final class MithrilSignerLiveWiringTest {
     agg.features =
         new SignerAggregatorClient.AggregatorFeatures(
             "0.1.61", List.of("CardanoDatabase"), "Concatenation");
-    agg.certMessage =
-        ProtocolMessage.of(
-            new Object[][] {
-              {ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, NEXT_AVK_HEX},
-              {ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, NEXT_PARAMS_JSON}
-            });
+    EnumMap<ProtocolMessage.PartKey, String> seedParts =
+        new EnumMap<>(ProtocolMessage.PartKey.class);
+    seedParts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, NEXT_AVK_HEX);
+    seedParts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, NEXT_PARAMS_JSON);
+    agg.certMessage = new ProtocolMessage(seedParts);
     return agg;
   }
 

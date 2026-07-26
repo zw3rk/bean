@@ -45,7 +45,7 @@ final class MithrilCertificateChainTest {
   }
 
   private static byte[] genesisVkey() throws IOException {
-    return AncillaryManifest.decodeProtocolKeyHex(
+    return MithrilCertificateChain.decodeProtocolKeyHex(
         new String(resource("real-preview-genesis.vkey"), StandardCharsets.UTF_8).trim(), 32);
   }
 

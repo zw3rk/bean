@@ -14,13 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
-
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -62,7 +62,7 @@ public final class MithrilCertificateChain {
     }
     byte[] signature;
     try {
-      signature = AncillaryManifest.decodeProtocolKeyHex(genesis.genesisSignatureHex(), 64);
+      signature = decodeProtocolKeyHex(genesis.genesisSignatureHex(), 64);
     } catch (RuntimeException malformed) {
       return false;
     }
@@ -175,5 +175,26 @@ public final class MithrilCertificateChain {
       chain.add(MithrilCertificate.fromJson(element));
     }
     return chain;
+  }
+
+  static byte[] decodeProtocolKeyHex(String hex, int expectedLength) {
+    byte[] raw = HexFormat.of().parseHex(hex.trim());
+    if (raw.length == expectedLength) {
+      return raw;
+    }
+    Object parsed = DiagnosticsJson.parse(new String(raw, StandardCharsets.US_ASCII));
+    if (!(parsed instanceof List<?> bytes) || bytes.size() != expectedLength) {
+      throw new IllegalArgumentException(
+          "protocol key hex has neither raw nor JSON-array length " + expectedLength);
+    }
+    byte[] decoded = new byte[expectedLength];
+    for (int i = 0; i < decoded.length; i++) {
+      int value = ((Number) bytes.get(i)).intValue();
+      if (value < 0 || value > 255) {
+        throw new IllegalArgumentException("protocol key byte out of range: " + value);
+      }
+      decoded[i] = (byte) value;
+    }
+    return decoded;
   }
 }

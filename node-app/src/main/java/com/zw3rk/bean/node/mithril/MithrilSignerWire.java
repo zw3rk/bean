@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.node.mithril;
 
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
-
 import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;

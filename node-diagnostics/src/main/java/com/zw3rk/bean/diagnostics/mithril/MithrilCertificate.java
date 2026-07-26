@@ -14,12 +14,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
-
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Map;
 
@@ -30,14 +30,21 @@ import java.util.Map;
  * chain link ({@code previous_hash} + the next-AVK part of the message), and — for the chain root —
  * a {@code genesis_signature}.
  *
- * <p>This is the data model (ADR-0013 Tier 2, increment 1). The AVK and multi-signature are kept as
- * hex for now and structurally decoded + cryptographically verified by the forthcoming STM verifier
- * (Merkle commitment + BLS multi-signature over {@link ProtocolMessage#computeHash()}).
+ * <p>This is the data model (ADR-0013 Tier 2, increment 1). The AVK and multi-signature remain in
+ * their upstream hex-of-JSON wire form and are decoded and cryptographically verified by {@link
+ * MithrilStmVerifier}.
  *
+ * @param hash certificate hash
+ * @param previousHash predecessor certificate hash
+ * @param epoch certificate epoch
+ * @param protocolMessage signed protocol-message parts
+ * @param signedMessage upstream hash of the protocol message
  * @param aggregateVerificationKeyHex the AVK, hex-of-JSON ({@code {mt_commitment:{root,nr_leaves},
  *     total_stake}})
  * @param multiSignatureHex the serialized concatenation {@code StmAggrSig}, hex
  * @param genesisSignatureHex the genesis signature over the AVK (non-empty only for the chain root)
+ * @param parameters STM security parameters
+ * @param cardanoDatabaseBeacon certified database beacon, or {@code null} for another entity type
  */
 public record MithrilCertificate(
     String hash,
@@ -55,10 +62,19 @@ public record MithrilCertificate(
    * The Cardano-database beacon a cert attests ({@code signed_entity_type.CardanoDatabase}): the
    * epoch and the immutable-file number. {@code null} for certificates of other entity types (e.g.
    * the genesis / stake-distribution certs). Used to bind a verified cert to the loaded snapshot.
+   *
+   * @param epoch certified epoch
+   * @param immutableFileNumber certified immutable-file number
    */
   public record CardanoDatabaseBeacon(long epoch, long immutableFileNumber) {}
 
-  /** The STM security parameters: quorum {@code k}, security {@code m}, lottery {@code phi_f}. */
+  /**
+   * The STM security parameters: quorum {@code k}, security {@code m}, lottery {@code phi_f}.
+   *
+   * @param k quorum threshold
+   * @param m lottery index bound
+   * @param phiF lottery activation probability
+   */
   public record Parameters(int k, int m, double phiF) {
 
     /**
@@ -74,7 +90,7 @@ public record MithrilCertificate(
      * phi_f_U8F24_be32))} — the value committed as {@code next_protocol_parameters}.
      */
     public String computeHash() {
-      MessageDigest md = AncillaryManifest.sha256();
+      MessageDigest md = sha256();
       md.update(beU64(k));
       md.update(beU64(m));
       md.update(beU32(fixedPhiF()));
@@ -174,5 +190,13 @@ public record MithrilCertificate(
       throw new IllegalArgumentException("certificate parameter " + name + " is not a number");
     }
     return (int) n.doubleValue();
+  }
+
+  private static MessageDigest sha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 }

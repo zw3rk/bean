@@ -29,6 +29,8 @@ fi
 if grep -Fq 'project(":bean-commons")' node-diagnostics/build.gradle.kts; then
   fail "zw3rk node-diagnostics must not depend on Bitgong-owned bean-commons"
 fi
+grep -Fq -- '--enable-native-access=ALL-UNNAMED' node-diagnostics/build.gradle.kts \
+  || fail "node-diagnostics tests do not grant native access for Mithril BLS verification"
 for project in consensus node-diagnostics; do
   if grep -Eq \
     '^[[:space:]]*(api|implementation|compileOnly|runtimeOnly)[[:space:]]*[(][[:space:]]*project[(]":testkit"[)]' \
@@ -100,10 +102,16 @@ reject_path \
 grep -Fq 'public byte[] encodeCbor()' \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/CostModels.java \
   || fail "CostModels does not own canonical cost-model CBOR encoding"
-require_file \
-  node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java
-reject_path \
-  node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilCertificateChain.java
+for type in \
+  MithrilBlsVerifier MithrilCertificate MithrilCertificateChain MithrilLottery \
+  MithrilMerkle MithrilStmVerifier ProtocolMessage; do
+  require_file \
+    "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/$type.java"
+done
+for type in \
+  MithrilCertificate MithrilCertificateChain MithrilStmVerifier ProtocolMessage; do
+  reject_path "node-app/src/main/java/com/zw3rk/bean/node/mithril/$type.java"
+done
 
 upward_import=$(
   grep -R -nH -E \

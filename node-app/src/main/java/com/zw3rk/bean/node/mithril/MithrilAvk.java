@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.mithril.MithrilStmVerifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;

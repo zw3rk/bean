@@ -16,19 +16,19 @@
  */
 package com.zw3rk.bean.node;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.node.MithrilSnapshotVerification.VerificationPolicy;
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
-import com.zw3rk.bean.node.mithril.MithrilCertificate;
 import com.zw3rk.bean.node.mithril.MithrilVerificationException;
-import com.zw3rk.bean.node.mithril.ProtocolMessage;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;

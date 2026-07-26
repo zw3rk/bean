@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.Arrays;

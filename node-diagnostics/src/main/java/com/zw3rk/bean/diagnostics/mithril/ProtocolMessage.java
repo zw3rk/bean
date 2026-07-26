@@ -14,10 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.Map;
@@ -34,6 +35,8 @@ import java.util.Optional;
  * PartKey#NEXT_AGGREGATE_VERIFICATION_KEY} — this epoch's signature authorizes the next epoch's
  * AVK) and the snapshot binding ({@link PartKey#CARDANO_DATABASE_MERKLE_ROOT}). The signed message
  * is what the aggregate signature must verify against.
+ *
+ * @param parts message parts keyed in upstream declaration order
  */
 public record ProtocolMessage(EnumMap<PartKey, String> parts) {
 
@@ -95,7 +98,7 @@ public record ProtocolMessage(EnumMap<PartKey, String> parts) {
    * Parse a {@code protocol_message} JSON object: {@code {"message_parts": {wire: value, ...}}}.
    */
   @SuppressWarnings("unchecked")
-  static ProtocolMessage parse(Object protocolMessageJson) {
+  public static ProtocolMessage parse(Object protocolMessageJson) {
     if (!(protocolMessageJson instanceof Map<?, ?> obj)) {
       throw new IllegalArgumentException("protocol_message is not a JSON object");
     }
@@ -124,7 +127,7 @@ public record ProtocolMessage(EnumMap<PartKey, String> parts) {
    * the parts iterated in enum-ordinal (= upstream {@code BTreeMap}) order.
    */
   public String computeHash() {
-    MessageDigest md = AncillaryManifest.sha256();
+    MessageDigest md = sha256();
     for (Map.Entry<PartKey, String> e : parts.entrySet()) { // EnumMap → ordinal order
       md.update(e.getKey().wire().getBytes(StandardCharsets.UTF_8));
       md.update(e.getValue().getBytes(StandardCharsets.UTF_8));
@@ -135,5 +138,13 @@ public record ProtocolMessage(EnumMap<PartKey, String> parts) {
   /** The value of a part, if present. */
   public Optional<String> part(PartKey key) {
     return Optional.ofNullable(parts.get(key));
+  }
+
+  private static MessageDigest sha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 }

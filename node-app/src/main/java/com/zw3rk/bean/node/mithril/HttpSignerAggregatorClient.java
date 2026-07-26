@@ -17,7 +17,8 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
-
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;

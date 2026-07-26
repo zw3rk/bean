@@ -14,10 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.mithril;
+package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
-
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -35,12 +34,13 @@ import java.util.Set;
  *
  * <ol>
  *   <li>{@code msgp = signed_message ‖ avk.root} (the message each signature is over);
- *   <li>per single signature, every winning index is {@code ≤ m} and wins the {@link Lottery} (eval
- *       over {@code msgp}); across all signatures the indices are globally unique and number {@code
- *       ≥ k};
+ *   <li>per single signature, every winning index is {@code ≤ m} and wins the {@link
+ *       MithrilLottery} (eval over {@code msgp}); across all signatures the indices are globally
+ *       unique and number {@code ≥ k};
  *   <li>the signers' {@code (pk, stake)} leaves are committed under the AVK Merkle root ({@link
  *       MithrilMerkle});
- *   <li>the batched BLS aggregate verifies over {@code msgp} ({@link MithrilBls#verifyAggregate}).
+ *   <li>the batched BLS aggregate verifies over {@code msgp} ({@link
+ *       MithrilBlsVerifier#verifyAggregate}).
  * </ol>
  *
  * Any failure ⇒ {@code false}. The deployed scheme is {@code concatenation}; the {@code
@@ -96,8 +96,8 @@ public final class MithrilStmVerifier {
         if (index > params.m()) {
           return false; // index out of bounds
         }
-        byte[] ev = MithrilBls.evaluateDenseMapping(s.sigma(), msgp, index);
-        if (!Lottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
+        byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
+        if (!MithrilLottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
           return false; // lottery not won for this index
         }
         uniqueIndices.add(index);
@@ -118,7 +118,7 @@ public final class MithrilStmVerifier {
         avk.root(), avk.nrLeaves(), leaves, proof.batchValues(), proof.batchIndices())) {
       return false; // signers not committed under the AVK
     }
-    return MithrilBls.verifyAggregate(msgp, vks, sigs);
+    return MithrilBlsVerifier.verifyAggregate(msgp, vks, sigs);
   }
 
   // ----- parsing (hex-of-JSON, the aggregator's serde form) -----
