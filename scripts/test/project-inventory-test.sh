@@ -45,7 +45,7 @@ new_fixture() {
   local name=$1
   local destination="$TMP/$name"
   cp -R "$FIXTURE" "$destination"
-  perl -0pi -e 's/plugins \\{\\n    java\\n\\}/plugins {\\n    application\\n}/' \
+  perl -0pi -e 's/\bjava\b/application/' \
     "$destination/app/build.gradle.kts" "$destination/compose/build.gradle.kts"
   printf '\napplication {\n    mainClass.set("example.AppMain")\n}\n' \
     >>"$destination/app/build.gradle.kts"
@@ -87,7 +87,7 @@ assert_contains "diagram contains direct edge" "$report" \
 
 handwritten="$TMP/handwritten.md"
 cp "$report" "$handwritten"
-perl -0pi -e 's/\\| Projects \\| 5 \\|/| Projects | 4 |/' "$handwritten"
+perl -0pi -e 's/\| Projects \| 5 \|/| Projects | 4 |/' "$handwritten"
 expect_stale "stale hand-written count" "$positive" "$handwritten"
 
 added=$(new_fixture added)
@@ -104,8 +104,8 @@ assert_contains "tool classification" "$added_report" \
 expect_stale "added project rejects old inventory" "$added" "$report"
 
 removed=$(new_fixture removed)
-perl -0pi -e 's/\\n    "compose",//' "$removed/settings.gradle.kts"
-perl -0pi -e 's/^compose\\t.*\\n//m' \
+perl -0pi -e 's/\n    "compose",//' "$removed/settings.gradle.kts"
+perl -0pi -e 's/^compose\t.*\n//m' \
   "$removed/config/architecture/module-layers.tsv"
 removed_report="$TMP/removed.md"
 "$GENERATOR" --write "$removed" "$removed_report"
@@ -113,12 +113,12 @@ assert_contains "removed project changes output" "$removed_report" "| Projects |
 expect_stale "removed project rejects old inventory" "$removed" "$report"
 
 reclassified=$(new_fixture reclassified)
-perl -0pi -e 's/app\\t2\\tbitgongjakso\\tapplication\\tmove/app\\t2\\tbitgongjakso\\twallet-application\\tmove/' \
+perl -0pi -e 's/app\t2\tbitgongjakso\tapplication\tmove/app\t2\tbitgongjakso\twallet-application\tmove/' \
   "$reclassified/config/architecture/module-layers.tsv"
 expect_stale "classification change rejects old inventory" "$reclassified" "$report"
 
 missing_main=$(new_fixture missing-main)
-perl -0pi -e 's/\\napplication \\{\\n    mainClass\\.set\\(\"example\\.AppMain\"\\)\\n\\}\\n//' \
+perl -0pi -e 's/\napplication \{\n    mainClass\.set\("example\.AppMain"\)\n\}\n//' \
   "$missing_main/app/build.gradle.kts"
 if output=$("$GENERATOR" --write "$missing_main" "$TMP/missing-main.md" 2>&1); then
   fail "application plugin without a default main unexpectedly passed: $output"
