@@ -31,6 +31,7 @@ include(
     "plutus-uplc",
     "benchmark",
     "node-ops-perf",
+    "node-ops-forge",
     // Standalone history/analytics indexer (ADR-0011): tiered, rollback-aware, native-asset aware.
     // Optional leaf consumer — the node never depends on it.
     "bean-index",
