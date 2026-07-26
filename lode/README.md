@@ -135,6 +135,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-23-repository-boundaries-execution-refresh.md](handoff/2026-07-23-repository-boundaries-execution-refresh.md) — Repository-boundary execution plan refresh — handoff
 - [handoff/2026-07-23-repository-boundary-coordination.md](handoff/2026-07-23-repository-boundary-coordination.md) — Three-owner repository split — coordination ledger
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
+- [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/2026-07-18-repository-boundaries-and-lean-execution.md](plan/2026-07-18-repository-boundaries-and-lean-execution.md) — Repository boundaries and lean architecture — multi-agent execution plan
