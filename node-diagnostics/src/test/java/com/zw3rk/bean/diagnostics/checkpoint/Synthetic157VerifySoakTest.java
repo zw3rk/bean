@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.checkpoint;
+package com.zw3rk.bean.diagnostics.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,8 +40,8 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.checkpoint.CheckpointVerifyingBlockSink.Verdict;
-import com.zw3rk.bean.node.checkpoint.LedgerCheckpointResume.Validated;
+import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink.Verdict;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Validated;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;

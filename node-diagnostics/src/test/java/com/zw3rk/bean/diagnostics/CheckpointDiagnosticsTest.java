@@ -1,0 +1,115 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.diagnostics;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+final class CheckpointDiagnosticsTest {
+
+  @Test
+  void snapshotOwnsAllMutableInputs() {
+    byte[] hash = bytes(32, 1);
+    byte[] ledger = bytes(5, 2);
+    byte[] governance = bytes(7, 3);
+
+    CheckpointDiagnostics.Snapshot snapshot =
+        new CheckpointDiagnostics.Snapshot(42, hash, ledger, governance);
+    hash[0] = 99;
+    ledger[0] = 99;
+    governance[0] = 99;
+    snapshot.hash()[1] = 99;
+    snapshot.ledgerState()[1] = 99;
+    snapshot.governance()[1] = 99;
+
+    assertArrayEquals(bytes(32, 1), snapshot.hash());
+    assertArrayEquals(bytes(5, 2), snapshot.ledgerState());
+    assertArrayEquals(bytes(7, 3), snapshot.governance());
+  }
+
+  @Test
+  void validatesTheJdkBoundary() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new CheckpointDiagnostics.Snapshot(-1, new byte[32], new byte[0], new byte[0]));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new CheckpointDiagnostics.Snapshot(0, new byte[31], new byte[0], new byte[0]));
+    assertThrows(
+        NullPointerException.class,
+        () -> new CheckpointDiagnostics.Snapshot(0, new byte[32], null, new byte[0]));
+  }
+
+  @Test
+  void writesAndLoadsThroughTheFacade(@TempDir Path dir) throws Exception {
+    CheckpointDiagnostics.Snapshot expected =
+        new CheckpointDiagnostics.Snapshot(123, bytes(32, 4), bytes(12, 5), bytes(8, 6));
+
+    CheckpointDiagnostics.write(dir, expected);
+    CheckpointDiagnostics.Snapshot actual = CheckpointDiagnostics.load(dir).orElseThrow();
+
+    assertEquals(expected.slot(), actual.slot());
+    assertArrayEquals(expected.hash(), actual.hash());
+    assertArrayEquals(expected.ledgerState(), actual.ledgerState());
+    assertArrayEquals(expected.governance(), actual.governance());
+  }
+
+  @Test
+  void missingAndCorruptCheckpointsAreAbsent(@TempDir Path dir) throws Exception {
+    assertTrue(CheckpointDiagnostics.load(dir).isEmpty());
+
+    Files.write(dir.resolve("ledger-checkpoint"), new byte[] {1, 2, 3});
+
+    assertTrue(CheckpointDiagnostics.load(dir).isEmpty());
+  }
+
+  @Test
+  void reportsEqualDifferentAndPrefixByteSequences() {
+    CheckpointDiagnostics.ByteDiff equal =
+        CheckpointDiagnostics.compare(new byte[] {1, 2}, new byte[] {1, 2});
+    assertTrue(equal.identical());
+    assertEquals(-1, equal.firstDifference());
+
+    CheckpointDiagnostics.ByteDiff different =
+        CheckpointDiagnostics.compare(new byte[] {1, 2, 3}, new byte[] {1, 9, 3});
+    assertFalse(different.identical());
+    assertEquals(1, different.firstDifference());
+    assertEquals(3, different.expectedBytes());
+    assertEquals(3, different.actualBytes());
+
+    CheckpointDiagnostics.ByteDiff prefix =
+        CheckpointDiagnostics.compare(new byte[] {1, 2}, new byte[] {1, 2, 3});
+    assertFalse(prefix.identical());
+    assertEquals(2, prefix.firstDifference());
+  }
+
+  private static byte[] bytes(int size, int start) {
+    byte[] result = new byte[size];
+    for (int i = 0; i < size; i++) {
+      result[i] = (byte) (start + i);
+    }
+    return result;
+  }
+}

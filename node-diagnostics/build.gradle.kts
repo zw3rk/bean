@@ -7,6 +7,7 @@ dependencies {
     implementation(project(":cbor"))
     implementation(project(":ledger-conway"))
     implementation(project(":consensus"))
+    implementation(project(":network-protocols"))
     implementation(project(":storage"))
 
     testImplementation(project(":testkit"))

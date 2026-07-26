@@ -14,12 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.checkpoint;
+package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.zw3rk.bean.node.LedgerCheckpointRealDbSoak;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -36,7 +35,7 @@ import org.junit.jupiter.api.Test;
  *
  * <pre>
  *   nix develop -c gradle :node-app:integrationTest \
- *     --tests "com.zw3rk.bean.node.checkpoint.Regression_157_realdb_verify_soak" \
+ *     --tests "com.zw3rk.bean.node.Regression_157_realdb_verify_soak" \
  *     -Dsoak.immutabledb=/path/to/db/preprod/immutable \
  *     -Dsoak.snapshot=/path/to/mithril/snapshot-dir \
  *     -Dsoak.network=preprod --offline --console=plain --rerun-tasks

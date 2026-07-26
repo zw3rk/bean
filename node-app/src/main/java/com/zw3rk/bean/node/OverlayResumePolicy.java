@@ -66,7 +66,7 @@ public final class OverlayResumePolicy {
    * @param overlayPoint the overlay's resumed checkpoint point, or {@code null} if none.
    * @param basePoint the snapshot's point, or {@code null} without a snapshot.
    * @param validatedLedgerCheckpoint whether a #157 {@link
-   *     com.zw3rk.bean.node.checkpoint.LedgerCheckpointResume#validate validated} ledger
+   *     com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume#validate validated} ledger
    *     checkpoint is present <b>at the overlay's resumed point</b> — i.e. σ + governance + η are
    *     ALL resumable at exactly that point too. When true, resuming the overlay no longer desyncs
    *     σ (it is resumed in lockstep), so a producer may resume the overlay instead of

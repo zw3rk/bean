@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.checkpoint;
+package com.zw3rk.bean.diagnostics.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,10 +34,10 @@ import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.checkpoint.LedgerCheckpointSoakEngine.Config;
-import com.zw3rk.bean.node.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
-import com.zw3rk.bean.node.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackersFactory;
-import com.zw3rk.bean.node.checkpoint.LedgerCheckpointSoakEngine.SoakReport;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.Config;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackersFactory;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.SoakReport;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
