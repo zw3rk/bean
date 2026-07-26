@@ -29,6 +29,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -149,6 +150,52 @@ final class EtaDiagnosticsTest {
     assertEquals(1, result.storedBlocksFolded());
     assertEquals(block.header().slot(), result.tipSlot());
     assertArrayEquals(block.headerHash(), result.tipHash());
+  }
+
+  @Test
+  void refoldExposesStructuredStoreAndPeerEpochTransitions(@TempDir Path dir) throws Exception {
+    byte[] raw = Files.readAllBytes(blockFixture());
+    BlockView block = BlockView.decode(raw);
+    try (ImmutableDb db = new ImmutableDb(dir)) {
+      db.append(4, block.header().slot(), block.headerHash(), block.headerCbor(), raw);
+    }
+
+    var stored =
+        EtaDiagnostics.refold(
+            new EtaDiagnostics.RefoldRequest(
+                dir, fill(32, 1), 1, 10, 0.05, 10, List.of()));
+    EtaDiagnostics.Transition storeTransition = stored.transitionDetails().getFirst();
+    assertEquals(EtaDiagnostics.TransitionSource.STORE, storeTransition.source());
+    assertEquals(4, storeTransition.blockNo().orElseThrow());
+    assertTrue(storeTransition.legacyLine().contains(", block 4, store)"));
+    byte[] exposed = storeTransition.nonce();
+    exposed[0] ^= 1;
+    assertFalse(java.util.Arrays.equals(exposed, storeTransition.nonce()));
+
+    Path empty = Files.createDirectory(dir.resolve("empty"));
+    var peer =
+        EtaDiagnostics.refold(
+            new EtaDiagnostics.RefoldRequest(
+                empty,
+                fill(32, 1),
+                100,
+                10,
+                0.05,
+                10,
+                List.of(
+                    new EtaDiagnostics.HeaderContribution(
+                        7, 142, fill(32, 7), fill(64, 8), fill(32, 9)))));
+    EtaDiagnostics.Transition peerTransition = peer.transitionDetails().getFirst();
+    assertEquals(EtaDiagnostics.TransitionSource.PEER, peerTransition.source());
+    assertTrue(peerTransition.blockNo().isEmpty());
+    assertEquals(
+        "epoch "
+            + peerTransition.epoch()
+            + " → η="
+            + HexFormat.of().formatHex(peerTransition.nonce())
+            + " (first block: slot 142, peer)",
+        peerTransition.legacyLine());
+    assertEquals(List.of(peerTransition.legacyLine()), peer.transitions());
   }
 
   @Test

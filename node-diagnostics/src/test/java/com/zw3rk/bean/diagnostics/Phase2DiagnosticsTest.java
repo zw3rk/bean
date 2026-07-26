@@ -252,7 +252,15 @@ final class Phase2DiagnosticsTest {
 
     var report =
         Phase2Diagnostics.analyzeImmutable(
-            new Phase2Diagnostics.RcaRequest(dir, targetId, 0, 0, 1024 * 1024, 10, "preview"),
+            new Phase2Diagnostics.RcaRequest(
+                dir,
+                targetId,
+                0,
+                0,
+                1024 * 1024,
+                10,
+                "preview",
+                OptionalInt.of(42)),
             new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
 
     String witnessHash =
@@ -282,6 +290,42 @@ final class Phase2DiagnosticsTest {
                 script ->
                     script.name().equals("refscript-" + referenceHash + ".flat")
                         && Arrays.equals(referenceFlat, script.bytes())));
+    String expectedLegacyAnalysis =
+        """
+        txid=%s
+        is_valid=true
+        protocolMajor=42
+        v1Scripts=0 v2Scripts=1 v3Scripts=0
+        datums(plutusDatums.size=0):
+
+        -- resolved inputs (sorted TxIn order) --
+          in=%s#0 resolved=true coin=1000000 payCred=key:%s assets=present datum=none refScript=true
+
+        -- reference inputs --
+
+        -- mint policies (sorted, the Mint RdmrPtr order) --
+
+        -- redeemers --
+
+        -- witness scripts (all langs, peeled flat) --
+          lang=V2 hash=%s flat=040506
+
+        -- reference scripts on resolved inputs/refInputs (peeled flat) --
+          in=%s#0 lang=V2 hash=%s flat=010203
+
+        -- producer txids (for ctxdump producers mode) --
+        %s
+        """
+            .formatted(
+                HexFormat.of().formatHex(targetId),
+                HexFormat.of().formatHex(producerId),
+                "0".repeat(56),
+                witnessHash,
+                HexFormat.of().formatHex(producerId),
+                referenceHash,
+                HexFormat.of().formatHex(producerId));
+    assertEquals(expectedLegacyAnalysis, report.artifacts().analysis());
+    assertEquals(expectedLegacyAnalysis, report.analysis());
   }
 
   @Test
