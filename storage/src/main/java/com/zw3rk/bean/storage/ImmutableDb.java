@@ -220,9 +220,6 @@ public final class ImmutableDb implements AutoCloseable {
       throw new StorageException(
           "out-of-order append: expected block " + (current.blockNo() + 1) + " but got " + blockNo);
     }
-    if (byHash.containsKey(new HashKey(hash))) {
-      throw new StorageException("duplicate immutable block hash at block " + blockNo);
-    }
     // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
     // segment stays open for reads; only the tail moves.
     if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
@@ -465,19 +462,26 @@ public final class ImmutableDb implements AutoCloseable {
             loc.bodyOffset(),
             loc.bodyLen());
     HashKey hashKey = new HashKey(entry.hash());
-    if (byHash.containsKey(hashKey)) {
-      throw new IllegalArgumentException(
-          "duplicate immutable block hash at block " + entry.blockNo());
-    }
-    if (byNumber.containsKey(entry.blockNo())) {
-      throw new IllegalArgumentException("duplicate immutable block number " + entry.blockNo());
+    if (readOnly) {
+      if (byHash.containsKey(hashKey)) {
+        throw new IllegalArgumentException(
+            "duplicate immutable block hash at block " + entry.blockNo());
+      }
+      if (byNumber.containsKey(entry.blockNo())) {
+        throw new IllegalArgumentException("duplicate immutable block number " + entry.blockNo());
+      }
     }
     if (tip == null) {
       firstNumber = entry.blockNo();
     }
-    byHash.put(hashKey, entry);
+    // Writable stores historically count distinct hashes while retaining every block-number entry:
+    // a repeated hash resolves to its latest use and still advances the physical-chain tip. Keep
+    // that compatibility for appends and scan fallback; bounded read-only diagnostics above remain
+    // strict and fail closed on either duplicate dimension.
+    if (byHash.put(hashKey, entry) == null) {
+      blockCount++;
+    }
     byNumber.put(entry.blockNo(), entry);
-    blockCount++;
     tip = entry;
   }
 
@@ -730,6 +734,9 @@ public final class ImmutableDb implements AutoCloseable {
         throw new IllegalArgumentException("immutable index exceeds maxBlocks=" + maxBlocks);
       }
       if (savedCount < 0 || savedCount != indexedBySegments) {
+        // A writable-compatible store can contain more physical records than distinct hashes.
+        // Its sidecar therefore falls back to a segment scan: writable opens reconstruct the
+        // historical latest-hash index, while bounded read-only opens reject the duplicate there.
         throw new IOException("corrupt immutable index saved count");
       }
       int entryCount = in.readInt();
