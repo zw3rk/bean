@@ -39,6 +39,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R7 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md)
 - [R8 supported zw3rk API census](../reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md)
 - [R8 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md)
+- [R9 supported zw3rk API census](../reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md)
+- [R9 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r9-5272650c8.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
@@ -229,6 +231,31 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `3102`/`6876b1164638c5a687f9f068c70847b0f2ff27611bdbbaae36bc9d2292429f18`,
   `234`/`d2ca67906130a0a355fbb58a84db15d2b747aaa4295c4cb886daf20781d45344`, and
   `1498`/`61120dc8439d4c3af46f5d5aa9960aefb7c7f010d72dbf96a84d6dc7a884b9d6`.
+- The successor consensus/N2N structural base is
+  `5272650c8433a536c292f121025d187036027769`. It publishes narrow retained
+  `LeadershipScheduleProbe`, `PraosNonceCheckpoint`, `LeiosVotingKey`, `PParamsScalars`,
+  N2N-follow, and peer-discovery seams; rejects corrupt or invalid checkpoint state; uses IETF
+  Ed25519 key generation; and removes the legacy monolithic follower agency surface.
+- The exact structural-base cold Bitgongjakso consumer passed at version
+  `0.1.0-cut.5272650c8433`, with immutable artifact-ledger SHA-256
+  `25d2968b44d1c09e6b9a5709cd2f889e5d320234a8459ad7e10c803917a08227`.
+- R9 is regenerated twice from that exact structural base. Its byte-identical 1,716-row table has
+  SHA-256 `2fad69e1ff4af236234f5cdff2113061059d70356f5ed63ca1af0024ee9b3371`;
+  its byte-identical 2,511-row observation stream has SHA-256
+  `e5b76fc219743d9e7391c2354db4e24695b44345d4f8a8d2fe7d95c4c57a10e5`.
+  The 1,580 production types contain 732 proposed-supported, 798 adapter-needed, and 50
+  prohibited rows. Exactly 946 non-`PROPOSED` rows intentionally keep D-02B blocked.
+- The R9 evidence documents bring the deterministic lode catalog to 1,850 exact paths with zero
+  lode conditionals: 1,031 Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk moves, 71 generated-index
+  replacements, and 34 shared contracts. Its canonical row-set SHA-256 is
+  `b8dfa5f4ad1846ea0892a6119f05e29327fd93f71509dbcabdfbbc71cb32d5a5`.
+  The universal, Bitgongjakso, and zw3rk manifest rows/SHA-256 values are respectively
+  `3100`/`397fc83bd822c62001edb6e4f52d11303803cf985af222cd67d077fb3d14d3f7`,
+  `234`/`d2ca67906130a0a355fbb58a84db15d2b747aaa4295c4cb886daf20781d45344`, and
+  `1493`/`3bf86cc78aa76b7e9268104a72c3cd6f98ba61b51b6e39bb329d33dc428d49ad`.
+  The provisional universal manifest classifies 8,489 tracked paths and leaves exactly 23
+  explicit `node-app`/policy conditionals; resolved-set SHA-256
+  `70c2d056874edfdd9b0f4f3e3e96a575cb98a34c71b4b2e63308db93c3e0e770`.
 
 ## Execution invariants
 
