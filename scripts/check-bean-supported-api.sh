@@ -77,6 +77,36 @@ directory_identity() {
   ' "$1"
 }
 
+table_recorded_base() {
+  local table=$1
+  perl -F'\t' -lane '
+    BEGIN {
+      $header = "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project"
+        . "\tconsumer_path\tprovider_project\tprovider_symbol\tprovider_source"
+        . "\tclassification\tpurpose\tartifact\tcompatibility\tclosure"
+        . "\tevidence\tremediation\tdecision\tstatus";
+    }
+    if ($. == 1) {
+      die "✗ generated table has an invalid header\n" unless $_ eq $header;
+      next;
+    }
+    die "✗ generated table has a malformed row\n" unless @F == 18;
+    $base_sha{$F[2]} = 1;
+    if ($F[1] eq "meta") {
+      die "✗ generated table has multiple meta rows\n" if defined $base;
+      $base = $F[2];
+    }
+    END {
+      die "✗ generated table lacks one meta row\n" unless defined $base;
+      die "✗ generated table has an invalid base SHA\n"
+        unless $base =~ /\A[0-9a-f]{40}\z/;
+      die "✗ generated table has mixed base SHAs\n"
+        unless keys(%base_sha) == 1 && exists $base_sha{$base};
+      print $base;
+    }
+  ' "$table"
+}
+
 fixture_wait_barrier() {
   local ready=$1
   local continue_path=$2
@@ -266,6 +296,7 @@ GENERATED_EVIDENCE_BASE=
 GENERATED_EVIDENCE_ABSOLUTE_ROOT=
 GENERATED_EVIDENCE_IDENTITY=
 GENERATED_EVIDENCE_ALLOWED_IGNORED=
+GENERATED_TABLE_BASE=
 verify_generated_temp_binding() {
   [[ -n "$EVIDENCE_TMP" && -n "$EVIDENCE_TMP_IDENTITY" \
       && "$(directory_identity .)" == "$EVIDENCE_TMP_IDENTITY" \
@@ -337,7 +368,8 @@ verify_generated_evidence_objects() {
   local expected_commits
   local actual_commits
   expected_commits=$(
-    printf '%s\n%s\n' "$GENERATED_EVIDENCE_BASE" "$R10_BASE" \
+    printf '%s\n%s\n%s\n' \
+      "$GENERATED_EVIDENCE_BASE" "$GENERATED_TABLE_BASE" "$R10_BASE" \
       | LC_ALL=C sort -u
   )
   actual_commits=$(
@@ -346,15 +378,17 @@ verify_generated_evidence_objects() {
       | awk '$1 == "commit" { print $2 }' | LC_ALL=C sort
   )
   [[ "$actual_commits" == "$expected_commits" ]] || {
-    printf '✗ R12 evidence commit object set is not exactly BASE and R10\n' >&2
+    printf '✗ R12 evidence commit object set is not exactly BASE and R10 plus the recorded table base\n' >&2
     exit 1
   }
   git fsck --strict --no-reflogs --no-progress \
-    "$GENERATED_EVIDENCE_BASE" "$R10_BASE" >/dev/null || {
-      printf '✗ R12 generated evidence object graph failed strict fsck\n' >&2
-      exit 1
-    }
+    "$GENERATED_EVIDENCE_BASE" "$GENERATED_TABLE_BASE" "$R10_BASE" \
+    >/dev/null || {
+    printf '✗ R12 generated evidence object graph failed strict fsck\n' >&2
+    exit 1
+  }
   [[ "$(git cat-file -t "$GENERATED_EVIDENCE_BASE^{tree}")" == tree \
+      && "$(git cat-file -t "$GENERATED_TABLE_BASE^{tree}")" == tree \
       && "$(git cat-file -t "$R10_BASE^{tree}")" == tree ]] || {
     printf '✗ R12 generated evidence lacks an exact tree object\n' >&2
     exit 1
@@ -416,6 +450,22 @@ verify_generated_evidence_postbuild() {
 }
 
 if [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]]; then
+  GENERATED_TABLE_BASE=$(table_recorded_base "$TABLE")
+  resolved_generated_table_base=$(
+    git -C "$ROOT" rev-parse --verify \
+      "$GENERATED_TABLE_BASE^{commit}" 2>/dev/null || true
+  )
+  [[ "$resolved_generated_table_base" == "$GENERATED_TABLE_BASE" ]] || {
+    printf '✗ generated table base is not a commit in the trusted evidence repository: %s\n' \
+      "$GENERATED_TABLE_BASE" >&2
+    exit 1
+  }
+  git -C "$ROOT" merge-base --is-ancestor \
+    "$GENERATED_TABLE_BASE" "$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" || {
+    printf '✗ generated table base is not an ancestor of the evidence HEAD: %s\n' \
+      "$GENERATED_TABLE_BASE" >&2
+    exit 1
+  }
   evidence_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
   EVIDENCE_TMP=$(mktemp -d "$evidence_parent/bean-supported-api-check-r12.XXXXXX")
   EVIDENCE_TMP_IDENTITY=$(directory_identity "$EVIDENCE_TMP")
@@ -446,6 +496,9 @@ PERL_MKDIR
   git -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
   git update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$GENERATED_TABLE_BASE"
+  git update-ref refs/bean-evidence/table-base FETCH_HEAD
   git checkout -q --detach refs/bean-evidence/base
   GENERATED_EVIDENCE_ALLOWED_IGNORED=$(
     derive_generated_build_allowlist "$GENERATED_EVIDENCE_BASE"

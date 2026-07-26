@@ -223,6 +223,7 @@ PERL
 EVIDENCE_ABSOLUTE_ROOT=
 EVIDENCE_ROOT_IDENTITY=
 EVIDENCE_ALLOWED_IGNORED=
+PREVIOUS_TABLE_BASE=
 verify_temp_root_binding() {
   [[ -n "$TMP_ABSOLUTE" && -n "$TMP_IDENTITY" \
       && "$(directory_identity .)" == "$TMP_IDENTITY" \
@@ -289,11 +290,46 @@ verify_evidence_root_binding() {
   }
 }
 
+committed_table_base() {
+  local commit=$1
+  git -C "$ROOT" show \
+    "$commit:config/architecture/bean-supported-api.tsv" | perl -F'\t' -lane '
+      BEGIN {
+        $header = "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project"
+          . "\tconsumer_path\tprovider_project\tprovider_symbol\tprovider_source"
+          . "\tclassification\tpurpose\tartifact\tcompatibility\tclosure"
+          . "\tevidence\tremediation\tdecision\tstatus";
+      }
+      if ($. == 1) {
+        die "✗ committed previous table has an invalid header\n"
+          unless $_ eq $header;
+        next;
+      }
+      die "✗ committed previous table has a malformed row\n" unless @F == 18;
+      $base_sha{$F[2]} = 1;
+      if ($F[1] eq "meta") {
+        die "✗ committed previous table has multiple meta rows\n"
+          if defined $base;
+        $base = $F[2];
+      }
+      END {
+        die "✗ committed previous table lacks one meta row\n"
+          unless defined $base;
+        die "✗ committed previous table has an invalid base SHA\n"
+          unless $base =~ /\A[0-9a-f]{40}\z/;
+        die "✗ committed previous table has mixed base SHAs\n"
+          unless keys(%base_sha) == 1 && exists $base_sha{$base};
+        print $base;
+      }
+    '
+}
+
 verify_exact_evidence_objects() {
   local expected_commits
   local actual_commits
   expected_commits=$(
-    printf '%s\n%s\n' "$BASE" "$R10_BASE" | LC_ALL=C sort -u
+    printf '%s\n%s\n%s\n' "$BASE" "$PREVIOUS_TABLE_BASE" "$R10_BASE" \
+      | LC_ALL=C sort -u
   )
   actual_commits=$(
     git cat-file --batch-all-objects \
@@ -301,15 +337,16 @@ verify_exact_evidence_objects() {
       | awk '$1 == "commit" { print $2 }' | LC_ALL=C sort
   )
   [[ "$actual_commits" == "$expected_commits" ]] || {
-    printf '✗ R12 evidence commit object set is not exactly BASE and R10\n' >&2
+    printf '✗ R12 evidence commit object set is not exactly BASE and R10 plus the recorded table base\n' >&2
     exit 1
   }
-  git fsck --strict --no-reflogs --no-progress "$BASE" "$R10_BASE" \
-    >/dev/null || {
-      printf '✗ R12 evidence object graph failed strict fsck\n' >&2
-      exit 1
-    }
+  git fsck --strict --no-reflogs --no-progress \
+    "$BASE" "$PREVIOUS_TABLE_BASE" "$R10_BASE" >/dev/null || {
+    printf '✗ R12 evidence object graph failed strict fsck\n' >&2
+    exit 1
+  }
   [[ "$(git cat-file -t "$BASE^{tree}")" == tree \
+      && "$(git cat-file -t "$PREVIOUS_TABLE_BASE^{tree}")" == tree \
       && "$(git cat-file -t "$R10_BASE^{tree}")" == tree ]] || {
     printf '✗ R12 evidence clone lacks an exact tree object\n' >&2
     exit 1
@@ -393,6 +430,9 @@ PERL_MKDIR
   git -c protocol.file.allow=always \
     fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
   git update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$PREVIOUS_TABLE_BASE"
+  git update-ref refs/bean-evidence/previous-table-base FETCH_HEAD
   git checkout -q --detach refs/bean-evidence/base
   EVIDENCE_ALLOWED_IGNORED=$(derive_exact_build_allowlist "$BASE")
   fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
@@ -857,6 +897,23 @@ resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
   printf '✗ base does not resolve exactly: %s\n' "$BASE" >&2
   exit 1
 }
+if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
+  PREVIOUS_TABLE_BASE=$(committed_table_base "$BASE")
+  resolved_previous_table_base=$(
+    git -C "$ROOT" rev-parse --verify \
+      "$PREVIOUS_TABLE_BASE^{commit}" 2>/dev/null || true
+  )
+  [[ "$resolved_previous_table_base" == "$PREVIOUS_TABLE_BASE" ]] || {
+    printf '✗ recorded previous-table base is not a commit in the trusted caller repository: %s\n' \
+      "$PREVIOUS_TABLE_BASE" >&2
+    exit 1
+  }
+  git -C "$ROOT" merge-base --is-ancestor "$PREVIOUS_TABLE_BASE" "$BASE" || {
+    printf '✗ recorded previous-table base is not an ancestor of the refresh base: %s\n' \
+      "$PREVIOUS_TABLE_BASE" >&2
+    exit 1
+  }
+fi
 changed=
 while IFS= read -r path; do
   changed+="${changed:+$'\n'}$path"
