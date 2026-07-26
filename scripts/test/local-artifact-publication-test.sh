@@ -34,6 +34,7 @@ write_family() {
     printf 'network-mux\tnetwork-mux\tlibrary\tprovisional\tR5+R6\n'
     printf 'network-protocols\tnetwork-protocols\tlibrary\tprovisional\tR5+R6\n'
     printf 'node-diffusion\tnode-diffusion\tlibrary\tprovisional\tLEAN05+R5+R6\n'
+    printf 'node-observability-api\tnode-observability-api\tlibrary\tprovisional\tLEAN05+R6\n'
     printf 'plutus-uplc\tplutus-uplc\tlibrary\tprovisional\tR5+R6\n'
     printf 'storage\tstorage\tlibrary\tprovisional\tLEAN05+R5+R6\n'
   } >"$repository/config/architecture/zw3rk-artifact-family.tsv"
@@ -60,7 +61,7 @@ fresh_positive() {
     printf 'include("bean-platform", "cbor", "consensus", "crypto", '
     printf '"crypto-ffi-sodium", "ledger-byron", "ledger-conway", '
     printf '"ledger-dijkstra", "network-mux", "network-protocols", '
-    printf '"node-diffusion", "plutus-uplc", "storage")\n'
+    printf '"node-diffusion", "node-observability-api", "plutus-uplc", "storage")\n'
   } >"$repository/settings.gradle.kts"
   {
     printf 'allprojects {\n'
@@ -84,7 +85,7 @@ fresh_positive() {
   local module
   for module in \
     cbor consensus crypto crypto-ffi-sodium ledger-byron ledger-conway ledger-dijkstra \
-    network-mux network-protocols node-diffusion plutus-uplc storage; do
+    network-mux network-protocols node-diffusion node-observability-api plutus-uplc storage; do
     write_module "$repository" "$module"
   done
   printf '%s\n' "$repository"
@@ -124,6 +125,15 @@ mv "$missing_plutus/config/architecture/zw3rk-artifact-family.tsv.next" \
   "$missing_plutus/config/architecture/zw3rk-artifact-family.tsv"
 expect_failure "plutus closure is mandatory" "$missing_plutus" \
   "required publication project missing: plutus-uplc"
+
+missing_observability=$(fresh_positive missing-observability)
+sed '/^node-observability-api	/d' \
+  "$missing_observability/config/architecture/zw3rk-artifact-family.tsv" \
+  >"$missing_observability/config/architecture/zw3rk-artifact-family.tsv.next"
+mv "$missing_observability/config/architecture/zw3rk-artifact-family.tsv.next" \
+  "$missing_observability/config/architecture/zw3rk-artifact-family.tsv"
+expect_failure "observability seam is mandatory" "$missing_observability" \
+  "required publication project missing: node-observability-api"
 
 duplicate=$(fresh_positive duplicate)
 printf 'storage\tstorage\tlibrary\tprovisional\tLEAN05+R5+R6\n' \

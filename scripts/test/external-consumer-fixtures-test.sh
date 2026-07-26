@@ -25,6 +25,25 @@ for owner in kalxas bitgongjakso; do
     }
 done
 
+bitgong_build="$ROOT/architecture-tests/external-consumer-bitgongjakso/build.gradle.kts"
+bitgong_main="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/main/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerMain.java"
+bitgong_test="$ROOT/architecture-tests/external-consumer-bitgongjakso/src/test/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerTest.java"
+grep -Fq '"$cutGroup:node-observability-api:$cutVersion"' "$bitgong_build" \
+  || {
+    printf 'FAIL: Bitgongjakso fixture does not resolve node-observability-api\n' >&2
+    exit 1
+  }
+grep -Fq 'com.zw3rk.bean.observability.tip.TipEventV1' "$bitgong_main" \
+  || {
+    printf 'FAIL: Bitgongjakso application does not compile the versioned tip seam\n' >&2
+    exit 1
+  }
+grep -Fq 'TipEventV1.SCHEMA' "$bitgong_test" \
+  || {
+    printf 'FAIL: Bitgongjakso test does not exercise the versioned tip seam\n' >&2
+    exit 1
+  }
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-external-consumer-policy.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
