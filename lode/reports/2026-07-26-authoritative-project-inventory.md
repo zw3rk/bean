@@ -29,11 +29,11 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 37 |
-| Direct production edges | 105 |
+| Projects | 38 |
+| Direct production edges | 113 |
 | Direct test/integration edges | 19 |
 | Live temporary exceptions | 0 |
-| Application distributions | 12 |
+| Application distributions | 13 |
 | Unconditional libraries | 25 |
 | Conditional bridge/tool/library projects | 1 |
 
@@ -67,6 +67,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `node-observability-api` | 0 | zw3rk | observability-api-library | retain | library | — |
 | `node-ops-forge` | 4 | bitgongjakso | forge-operations-application | move | application | `com.zw3rk.bean.node.forge.ForgeOpsMain` |
 | `node-ops-perf` | 1 | bitgongjakso | performance-tool | move | library | — |
+| `node-ops-tools` | 6 | bitgongjakso | node-operations-application | move | application | `com.zw3rk.bean.node.tools.NodeOpsToolsMain` |
 | `plutus-uplc` | 2 | zw3rk | core-library | retain | library | — |
 | `relay-app` | 5 | bitgongjakso | relay-application | move | application | `com.zw3rk.bean.node.relay.RelayMain` |
 | `relay-runtime` | 4 | bitgongjakso | relay-runtime | move | library | — |
@@ -148,6 +149,7 @@ not transitive.
 | `node-diagnostics` | `implementation` | `consensus` |
 | `node-diagnostics` | `implementation` | `crypto` |
 | `node-diagnostics` | `implementation` | `crypto-ffi-sodium` |
+| `node-diagnostics` | `implementation` | `ledger-byron` |
 | `node-diagnostics` | `implementation` | `ledger-conway` |
 | `node-diagnostics` | `implementation` | `network-protocols` |
 | `node-diagnostics` | `implementation` | `plutus-uplc` |
@@ -159,6 +161,13 @@ not transitive.
 | `node-ops-forge` | `implementation` | `node-diffusion` |
 | `node-ops-forge` | `implementation` | `node-observability-api` |
 | `node-ops-perf` | `implementation` | `node-observability-api` |
+| `node-ops-tools` | `implementation` | `bean-commons` |
+| `node-ops-tools` | `implementation` | `consensus` |
+| `node-ops-tools` | `implementation` | `crypto` |
+| `node-ops-tools` | `implementation` | `ledger-conway` |
+| `node-ops-tools` | `implementation` | `network-protocols` |
+| `node-ops-tools` | `implementation` | `node-diagnostics` |
+| `node-ops-tools` | `implementation` | `node-diffusion` |
 | `plutus-uplc` | `implementation` | `cbor` |
 | `plutus-uplc` | `implementation` | `crypto` |
 | `plutus-uplc` | `implementation` | `crypto-ffi-sodium` |
@@ -255,6 +264,7 @@ graph TD
   node_observability_api["node-observability-api<br/>zw3rk · observability-api-library · library"]
   node_ops_forge["node-ops-forge<br/>bitgongjakso · forge-operations-application · application"]
   node_ops_perf["node-ops-perf<br/>bitgongjakso · performance-tool · library"]
+  node_ops_tools["node-ops-tools<br/>bitgongjakso · node-operations-application · application"]
   plutus_uplc["plutus-uplc<br/>zw3rk · core-library · library"]
   relay_app["relay-app<br/>bitgongjakso · relay-application · application"]
   relay_runtime["relay-runtime<br/>bitgongjakso · relay-runtime · library"]
@@ -328,6 +338,7 @@ graph TD
   node_diagnostics -->|implementation| consensus
   node_diagnostics -->|implementation| crypto
   node_diagnostics -->|implementation| crypto_ffi_sodium
+  node_diagnostics -->|implementation| ledger_byron
   node_diagnostics -->|implementation| ledger_conway
   node_diagnostics -->|implementation| network_protocols
   node_diagnostics -->|implementation| plutus_uplc
@@ -339,6 +350,13 @@ graph TD
   node_ops_forge -->|implementation| node_diffusion
   node_ops_forge -->|implementation| node_observability_api
   node_ops_perf -->|implementation| node_observability_api
+  node_ops_tools -->|implementation| bean_commons
+  node_ops_tools -->|implementation| consensus
+  node_ops_tools -->|implementation| crypto
+  node_ops_tools -->|implementation| ledger_conway
+  node_ops_tools -->|implementation| network_protocols
+  node_ops_tools -->|implementation| node_diagnostics
+  node_ops_tools -->|implementation| node_diffusion
   plutus_uplc -->|implementation| cbor
   plutus_uplc -->|implementation| crypto
   plutus_uplc -->|implementation| crypto_ffi_sodium
