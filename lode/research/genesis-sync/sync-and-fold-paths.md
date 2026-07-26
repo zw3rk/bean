@@ -5,6 +5,13 @@ title: "From-genesis: the sync paths and the fold paths (disambiguated)"
 
 # From-genesis: sync paths and fold paths
 
+> **Retirement status (2026-07-26).** ADR-0041 §5 retired the optional
+> `from-genesis-indexer` application and its `FromGenesisLiveMain` entrypoint. The one-process rows
+> below remain historical performance/design evidence. Supported operation is the normal two-phase
+> Bean Index backfill (`ImmutableDbBackfill.run`) followed by `BeanIndexMain.liveFollow`; the
+> `runLive` library method remains tested, but no supported application currently composes it with
+> node sync.
+
 A single reference, because "turbo sync" is overloaded and the build vs project stages are easy to
 conflate. Two independent axes: **how you build the `ImmutableDb`** (sync) and **how you project it
 into the index** (fold).
@@ -34,12 +41,12 @@ slower). With both: 13.59 M mainnet blocks validated in ~1h32m, 0 violations.
 | path | what it does | disk footprint |
 |---|---|---|
 | **`ImmutableDbBackfill.run`** | two-phase: fold a **complete** `ImmutableDb` once | needs the whole chain on disk (mainnet ~225 GB) |
-| **`ImmutableDbBackfill.runLive`** | **fold-during-sync**: fold a *growing* db as the sync writes it + the sync truncates behind the frontier | only the retention window + the index (the lean path — wired as the `from-genesis-indexer` module's `FromGenesisLiveMain`, #143) |
+| **`ImmutableDbBackfill.runLive`** | **historical fold-during-sync library path**: fold a *growing* db as a caller writes it | only the retention window + the index; former application wiring retired by ADR-0041 |
 | **`BeanIndexMain.liveFollow`** (`--relay-host`) | N2N relay live-**tip** follow: fold NEW blocks to stay current after the backfill | bounded window |
 
-`run` and `runLive` are the *historical* fold; `liveFollow` keeps it current. They compose: backfill
-the history, then `--relay-host` follows the tip. `runLive` + `--history-retention` is the disk-lean
-alternative to a full-db `run`.
+`run` is the supported historical fold and `liveFollow` keeps it current: backfill the history,
+then `--relay-host` follows the tip. `runLive` remains a tested library primitive, not a supported
+fold-during-sync application.
 
 ## Era gotcha — Byron EBBs (the index projection)
 
@@ -87,8 +94,9 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
   `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2 `bean-index --from-genesis
   --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the all-history off-heap index.
   After the fold, the 225 GB db is droppable (the off-heap index + `--relay-host` serve).
-- **One-phase (fold-during-sync)** — the `from-genesis-indexer` module (`FromGenesisLiveMain`, #143)
-  runs the sync (writer thread) + `runLive` fold (main thread) over one shared `ImmutableDb`, so the
-  whole chain never lands on disk at once (only the retention window + the index). Use it with
-  `--history-retention` when disk is the constraint; the two-phase path is simpler when it isn't.
+- **Historical one-phase (retired)** — the former `from-genesis-indexer` module
+  (`FromGenesisLiveMain`, #143) ran the sync (writer thread) + `runLive` fold (main thread) over one
+  shared `ImmutableDb`, so the whole chain never landed on disk at once. ADR-0041 retired that
+  optional composition; a future disk-lean product requires a new bounded settled-block/sync stream
+  contract and cannot revive the `node-app` source edge.
 - **Why idx and not ingest:** ingest had only 132 GB free; idx's secondary disk has ~5.3 TB.

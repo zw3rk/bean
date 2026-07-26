@@ -409,6 +409,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md](reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md) — D-02B immutable ledger value surface V1 at `a6a16b388`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md) — PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`
 - [reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md](reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md) — PKG-07R4 proposed zw3rk API census at `1df6d5fb0`
+- [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement at `9196949a6`
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

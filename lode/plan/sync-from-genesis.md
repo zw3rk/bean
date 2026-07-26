@@ -5,6 +5,11 @@ title: "Sync from genesis — full historical validation (M8)"
 
 # Sync from genesis — full historical validation (M8)
 
+> **Current module note (2026-07-26).** ADR-0041/LEAN-07 retired the unused one-enum
+> `ledger-api` placeholder. The module diagrams and M8.0b progress entry below are preserved as
+> historical implementation evidence, not as a current project or permission to recreate a generic
+> ledger facade. A future seam requires real consumers and a bounded capability-specific contract.
+
 > **Purpose.** A step-by-step, gated plan to take cardano-bean from a
 > **Conway-snapshot-bootstrapped** node to one that can **replay and validate the
 > chain from genesis** (Byron → Shelley → Allegra → Mary → Alonzo → Babbage →

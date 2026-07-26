@@ -30,6 +30,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [Repository boundaries and lean execution](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
 - [Three-owner boundary decision](../decisions/0040-three-owner-repository-boundary.md)
 - [Post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
+- [Accepted placeholder retirement](../reports/2026-07-26-placeholder-retirement-9196949a6.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -56,6 +57,10 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
   identities, immutable local artifact scheme, projection/seam constraints, and final evidence
   threshold. It does not accept the final hashes before their tests pass.
+- D-04B and the accepted `ledger-api` branch of LEAN-07 are implemented by
+  `76694e78b0ff579ce0a6f793c795907d0de3fa96`: the optional from-genesis composition and the
+  zero-consumer placeholder module are absent. Normal Bean Index backfill/live-follow remain
+  supported; the retired source history remains navigable at `c6dda258c` and `f4699f321`.
 - CUT-02 resolves the 1,827-path pre-CUT-01 lode inventory plus CUT-01's generated project
   inventory and D-02B's immutable-ledger-value contract report, for 1,829 exact assignments:
   - 1,029 Kalxas moves;
@@ -95,7 +100,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated 29-project/11-distribution truth; stale inventory negative green |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 27-project/10-distribution truth; stale/retired inventory negatives green |
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | `956978a85`; 1,829 exact assignments; zero lode conditionals |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
@@ -110,7 +115,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 ## Blockers and pickup points
 
 The current hard local blocker is not repository naming or lode ownership. The three-owner checker
-now reports 162 non-lode conditional paths plus the remaining cross-owner source/API graph. CUT-03K,
+now reports 157 non-lode conditional paths plus the remaining cross-owner source/API graph. CUT-03K,
 CUT-03B, and CUT-04 must convert that frontier into testable explicit outcomes before final
 materialization.
 
@@ -134,6 +139,8 @@ accepting any returned branch.
 | 2026-07-26 | `scripts/architecture/classify-lode-ownership.sh --check`; `scripts/architecture/resolve-lode-ownership.sh --check` | PASS: 1,829 fresh exact assignments; zero lode conditionals |
 | 2026-07-26 | `scripts/test/three-owner-extraction-manifests-test.sh`; `scripts/check-three-owner-extraction-manifests.sh` | PASS: all tracked paths classified; 162 remaining conditionals are non-lode |
 | 2026-07-26 | ShellCheck, Bash syntax, license, trailer, native-access, Helidon, relay-proxy, NUL, and lode content/link gates | PASS |
+| 2026-07-26 | `scripts/test/check-dependency-direction-test.sh`; generated inventory; focused Bean Index backfill/live-follow test | D-04B/LEAN-07 retirement PASS: 27 projects, 79 production edges, 9 test edges, 5 exceptions; retired settings/D-10/source/entrypoint/conditional negatives green |
+| 2026-07-26 | `scripts/check-three-owner-extraction-manifests.sh` at `76694e78b` | provisional PASS; retired trees absent; 157 remaining non-lode conditionals |
 
 ## Next safe move
 

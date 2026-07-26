@@ -69,9 +69,10 @@ the indexer builds a decode-only path from the era decoders directly.
 1. **Module wiring.** Add bean-index deps on `ledger-byron` + the segwit block-body
    decode (`consensus` or an extracted facade). Keep all edges downward
    (`check-dependency-direction.sh`); never `node-app`.
-2. **Decode-only facade.** Extract a shared "block bytes → era-tagged txs" decoder
-   (ideally into `ledger-api`) so node + indexer share one decoder set. Reuse
-   `BlockView` + `ConwayBlockBody`/`SegwitBlock`/`ByronBlock`.
+2. **Decode-only facade.** Extract a shared "block bytes → era-tagged txs" decoder only when a
+   real second consumer requires a capability-specific contract; the retired catch-all
+   `ledger-api` placeholder is not such a seam. Reuse `BlockView` +
+   `ConwayBlockBody`/`SegwitBlock`/`ByronBlock`.
 3. **Era → `IngestBlock` projection** (the core new work). Map each era's tx to the
    `Match` model (which already carries address/coin/assets/datum/script — pre-era
    fields stay empty):
