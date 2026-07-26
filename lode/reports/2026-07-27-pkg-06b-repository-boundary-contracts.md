@@ -10,6 +10,9 @@ date: 2026-07-27
 
 - Base: `cbc1b6fcd57af9c509ad4123747c5f3b0435a781`.
 - Branch: `split/pkg06b-boundary-contracts-cbc1b6fcd`.
+- Test-fixture retirement follow-up: base
+  `02e6c91d7a2a9365c0c9b6bddf257fdd0fae0d69`, branch
+  `split/retire-test-fixture-contract-02e6c91d7`.
 - Merge, push, publication, and deployment: not performed.
 - Canonical inventory:
   `config/architecture/repository-boundary-contracts.tsv`.
@@ -17,9 +20,11 @@ date: 2026-07-27
 
 ## Scope and evidence
 
-The catalog has 49 stable contract IDs across the source API, artifact, configuration, HTTP,
-observability, storage, and wire categories plus deployment surfaces and infrastructure. It covers
-the PKG-06B inventory named in the
+The catalog has 48 stable contract IDs across the source API, artifact, configuration, HTTP,
+observability, storage, and wire categories plus deployment surfaces and infrastructure. The
+canonical catalog SHA-256 after retiring the stale fixture contract is
+`ad5018eeabbe8f1b6e108f480095f88b6c45473dcf639beb12117bea6899c5c8`. It covers the PKG-06B
+inventory named in the
 [lean execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md):
 
 - the proposed zw3rk Java/native/resource family, Cardano N2N/N2C/ledger wire, and immutable local
@@ -42,13 +47,18 @@ count-preserving relabels or regex-valid fake producer predicates fail.
 
 ## Readiness
 
-This is an inventory, not D-02B acceptance. Four hard-source rows remain `SOURCE-BLOCKED`:
+This is an inventory, not D-02B acceptance. Three hard-source rows remain `SOURCE-BLOCKED`:
 
 - the Bitgongjakso and Kalxas Java surface projections pending the exact R12/D-02B decision;
-- the provisional BOM/artifact family; and
-- the accepted test-fixture family.
+- the provisional BOM/artifact family.
 
-`--require-source-ready` therefore fails intentionally until those four predicates land. Six
+`ARTIFACT-TEST-FIXTURES-V0` is retired from the closed scope. PKG-07C had already removed every
+non-zw3rk `testkit` edge, the current graph contains only zw3rk test-scope consumers, and `testkit`
+remains forbidden from the publication family. The publication checker now rejects any future
+Bitgongjakso, Kalxas, or unclassified root project that introduces `project(":testkit")`, including
+single-quoted Gradle syntax. No cross-repository fixture artifact is required by the current cut.
+
+`--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
 completion predicate. They do not block source characterization and grant no deployment authority.
 
@@ -56,15 +66,21 @@ completion predicate. They do not block source characterization and grant no dep
 
 - `bash scripts/check-repository-boundary-contracts.sh`
 - `bash scripts/test/repository-boundary-contracts-test.sh`
+- `bash scripts/check-local-artifact-publication.sh`
+- `bash scripts/test/local-artifact-publication-test.sh`
 - `bash scripts/check-three-owner-extraction-manifests.sh --require-final`
 - `bash -n scripts/check-repository-boundary-contracts.sh
-  scripts/test/repository-boundary-contracts-test.sh`
+  scripts/test/repository-boundary-contracts-test.sh
+  scripts/check-local-artifact-publication.sh
+  scripts/test/local-artifact-publication-test.sh`
 - `nix develop -c shellcheck scripts/check-repository-boundary-contracts.sh
-  scripts/test/repository-boundary-contracts-test.sh`
+  scripts/test/repository-boundary-contracts-test.sh
+  scripts/check-local-artifact-publication.sh
+  scripts/test/local-artifact-publication-test.sh`
 - `bash scripts/lode-index.sh --check`
 - `git diff --check`
 
-The source-ready gate is expected to stop on four unresolved hard-source rows. No live service,
+The source-ready gate is expected to stop on three unresolved hard-source rows. No live service,
 remote, artifact publication, materialization, or deployment is part of this package.
 
 The fixture gate includes negative cases for nonexistent positive/negative scripts, malformed

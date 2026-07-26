@@ -45,6 +45,8 @@ repeat=$("$CHECKER" "$ROOT" 2>&1) \
 [[ "$output" == "$repeat" ]] || fail "checker output is not deterministic"
 assert_contains "catalog pass" "$output" \
   $'PASS\tRepository-boundary contract catalog is complete'
+assert_contains "catalog hash" "$output" \
+  $'CATALOG\tsha256=ad5018eeabbe8f1b6e108f480095f88b6c45473dcf639beb12117bea6899c5c8\trows=48'
 assert_contains "catalog scope" "$output" $'SCOPE\tcontracts=48\tcategories=9'
 assert_contains "source blockers remain explicit" "$output" \
   $'STATUS\tSOURCE-BLOCKED\tcount=3'

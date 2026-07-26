@@ -87,7 +87,6 @@ my @required_id = qw(
   ARTIFACT-NIX-LOCK-V1
   ARTIFACT-NODE-DISTRIBUTION-V1
   ARTIFACT-SENTRY-TAR-V1
-  ARTIFACT-TEST-FIXTURES-V0
   CLICKHOUSE-API-READER-V1
   CLICKHOUSE-INDEX-ANCHOR-V1
   CLICKHOUSE-INGEST-WRITER-V1
@@ -139,7 +138,6 @@ ARTIFACT-NATIVE-RUNTIME-V0	source-artifact	zw3rk	repo:crypto-ffi-sodium	bitgongj
 ARTIFACT-NIX-LOCK-V1	source-artifact	split-coordinator	repo:flake.lock	zw3rk	artifact:nix-development-inputs	source:landed	ADR-0041	SOURCE-READY
 ARTIFACT-NODE-DISTRIBUTION-V1	source-artifact	zw3rk	repo:scripts/stage-local-node-distribution.sh	bitgongjakso	artifact:cardano-bean-node-distribution	source:landed	ADR-0041	SOURCE-READY
 ARTIFACT-SENTRY-TAR-V1	source-artifact	kalxas	repo:.github/workflows/bean-sentry-release.yml	external	artifact:bean-sentry-release-tar	source:landed	D-05	SOURCE-READY
-ARTIFACT-TEST-FIXTURES-V0	source-artifact	zw3rk	repo:testkit	kalxas	artifact:accepted-test-fixtures	source:CUT-06:owner=zw3rk:predicate=accepted-test-fixture-family	D-02B	SOURCE-BLOCKED
 CLICKHOUSE-API-READER-V1	source-storage	kalxas	repo:cloud/sentry-api-cf/src/clickhouse.ts	external	http:kalxas-public-data-api	source:landed	D-01A	SOURCE-READY
 CLICKHOUSE-INDEX-ANCHOR-V1	source-storage	kalxas	repo:bean-index/src/main/java/com/zw3rk/bean/index/anchor/ClickHouseAnchorSink.java	kalxas	repo:config/sentry-clickhouse/schema.sql	source:landed	D-01A	SOURCE-READY
 CLICKHOUSE-INGEST-WRITER-V1	source-storage	kalxas	repo:sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/ClickHouseSink.java	kalxas	repo:config/sentry-clickhouse/schema.sql	source:landed	D-01A	SOURCE-READY

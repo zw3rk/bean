@@ -134,7 +134,7 @@ done
 
 non_zw3rk_testkit=$(fresh_positive non-zw3rk-testkit)
 mkdir -p "$non_zw3rk_testkit/bean-index"
-printf 'dependencies { testImplementation(project(":testkit")) }\n' \
+printf "dependencies { testImplementation(project(':testkit')) }\n" \
   >"$non_zw3rk_testkit/bean-index/build.gradle.kts"
 expect_failure "non-zw3rk testkit dependency" "$non_zw3rk_testkit" \
   "non-zw3rk project depends on private zw3rk testkit: bean-index"
