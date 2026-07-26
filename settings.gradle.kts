@@ -24,11 +24,13 @@ include(
     "ledger-dijkstra",
     "consensus",
     "storage",
+    "node-observability-api",
     "node-app",
     "testkit",
     "bean-wallet",
     "plutus-uplc",
     "benchmark",
+    "node-ops-perf",
     // Standalone history/analytics indexer (ADR-0011): tiered, rollback-aware, native-asset aware.
     // Optional leaf consumer — the node never depends on it.
     "bean-index",
