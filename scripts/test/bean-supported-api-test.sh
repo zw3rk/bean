@@ -670,6 +670,8 @@ assert_contains "string stripping implementation" "$(<"$CHECKER")" \
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
 R5_BASE=ee8ae316b44307e29931a23ec492e372970efc9a
 assert_contains "checker exact R5 pin" "$(<"$CHECKER")" "$R5_BASE"
+assert_contains "refresh R5 nested-closure IDs" "$(<"$REFRESH")" \
+  'CLOSURE-R5-NODE-%03d'
 if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
@@ -723,7 +725,7 @@ unapproved_refresh_row=$(awk -F '\t' \
   $'adapter-needed\tnew-unreviewed-node-seam\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
   || fail "refresh promoted an unapproved node-diffusion seam: $unapproved_refresh_row"
 
-cp "$ROOT/config/architecture/bean-supported-api.tsv" "$TMP/bad-hash.tsv"
+cp "$TMP/refresh-1.tsv" "$TMP/bad-hash.tsv"
 perl -0pi -e \
   's/kalxas-sha256:[0-9a-f]{64}/kalxas-sha256:0000000000000000000000000000000000000000000000000000000000000000/' \
   "$TMP/bad-hash.tsv"

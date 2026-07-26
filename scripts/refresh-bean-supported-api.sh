@@ -11,8 +11,8 @@ usage: refresh-bean-supported-api.sh --base COMMIT --output TABLE
 Run inside `nix develop`. The refresh:
   * verifies the exact committed base and refuses main-source drift after it;
   * extracts the bytecode/source observations twice and requires byte identity;
-  * carries classifications through exact and Git rename-mapped R3 keys;
-  * applies the explicit R4 policy only to new/unmapped observations; and
+  * carries classifications through exact and Git rename-mapped R4 keys;
+  * applies the explicit R5 policy only to new/unmapped observations; and
   * regenerates metadata, artifacts, configurations, distributions, and API closure rows.
 
 This creates a PROPOSAL_ONLY table. It grants no D-02B, publication, cut, or deploy authority.
@@ -21,6 +21,7 @@ EOF
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
+R5_BASE=ee8ae316b44307e29931a23ec492e372970efc9a
 PREVIOUS=
 BASE=
 OUTPUT=
@@ -41,6 +42,10 @@ done
 
 [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || {
   printf '✗ --base must be a full lowercase commit SHA\n' >&2
+  exit 2
+}
+[[ "$BASE" == "$R5_BASE" ]] || {
+  printf '✗ --base must be the exact R5 structural base: %s\n' "$R5_BASE" >&2
   exit 2
 }
 [[ -n "$OUTPUT" ]] || {
@@ -64,7 +69,7 @@ if changed=$(git -C "$ROOT" diff --name-only "$BASE" -- '*src/main/**') && [[ -n
   exit 1
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r4.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-supported-api-r5.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
@@ -333,7 +338,7 @@ for my $key (sort keys %observation) {
   }
   ++$type_index;
   push @type, {
-    id => sprintf("API-R4-%04d", $type_index), kind => "type", base => $base,
+    id => sprintf("API-R5-%04d", $type_index), kind => "type", base => $base,
     consumer_owner => $owner, consumer_project => $consumer_project,
     consumer_path => $consumer_path, provider_project => $provider_project,
     provider_symbol => $provider_symbol, provider_source => $provider_source,
@@ -416,7 +421,7 @@ for my $project (sort keys %downstream) {
         : "build-script+java-conventions";
     my $remediation =
       $owner eq "kalxas"
-        ? ($project eq "from-genesis-indexer" ? "PKG-10B,PKG-16C" : "PKG-16C")
+        ? "PKG-16C"
         : ($project eq "tx-fuzzer" && $configuration eq "test-family"
           ? "PKG-07C2,PKG-16D" : "PKG-16D");
     push @rows, {
@@ -431,8 +436,7 @@ for my $project (sort keys %downstream) {
       compatibility => "lockstep-0.x",
       closure => "declared-current;resolved-not-machine-verified",
       evidence => $evidence, remediation => $remediation, decision => "D-02A",
-      status => $owner eq "kalxas" && $project eq "from-genesis-indexer"
-        ? "BLOCKED-D04B" : "OVERAPPROXIMATION",
+      status => "OVERAPPROXIMATION",
     };
   }
 }
@@ -443,6 +447,8 @@ for my $old_row (@old) {
   next unless $old_row->{kind} eq "native"
     || $old_row->{kind} eq "service"
     || ($old_row->{kind} eq "closure" && $old_row->{id} ne "CLOSURE-CURRENT");
+  next if $old_row->{kind} eq "closure"
+    && $old_row->{id} =~ /\ACLOSURE-R[0-9]+-NODE-/;
   my %row = %$old_row;
   $row{base} = $base;
   $row{consumer_path} = mapped_path($row{consumer_path});
@@ -515,7 +521,7 @@ for my $source (sort keys %node_source) {
       if !$public && !$approved_internal_node_symbol{$symbol};
     ++$closure_index;
     push @rows, {
-      id => sprintf("CLOSURE-R4-NODE-%03d", $closure_index),
+      id => sprintf("CLOSURE-R5-NODE-%03d", $closure_index),
       kind => "closure", base => $base, consumer_owner => "zw3rk",
       consumer_project => "node-diffusion", consumer_path => $source,
       provider_project => "node-diffusion", provider_symbol => $symbol,
@@ -568,9 +574,7 @@ fail("refresh base has no Kalxas application distribution")
 my $bitgong_distribution_remediation =
   (grep { $_ eq "benchmark" || $_ eq "node-app" } @bitgong_application)
     ? "LEAN-05,PKG-16D" : "PKG-16D";
-my $kalxas_distribution_remediation =
-  (grep { $_ eq "from-genesis-indexer" } @kalxas_application)
-    ? "PKG-10B,PKG-16C" : "PKG-16C";
+my $kalxas_distribution_remediation = "PKG-16C";
 
 push @rows, {
   id => "DIST-BITGONG", kind => "distribution", base => $base,
@@ -582,7 +586,7 @@ push @rows, {
   purpose => "inventory-not-path-sliced-closure", artifact => "-",
   compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r4-committed-application-plugin-inventory",
+  evidence => "r5-committed-application-plugin-inventory",
   remediation => $bitgong_distribution_remediation,
   decision => "D-02A", status => "OVERAPPROXIMATION",
 };
@@ -595,7 +599,7 @@ push @rows, {
   classification => "overapproximation", purpose => "destination-closure-not-measured",
   artifact => "-", compatibility => "lockstep-0.x",
   closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
-  evidence => "r4-committed-application-plugin-inventory",
+  evidence => "r5-committed-application-plugin-inventory",
   remediation => $kalxas_distribution_remediation,
   decision => "D-02A",
   status => "OVERAPPROXIMATION",
@@ -635,7 +639,7 @@ make_path(dirname($output_path));
 open my $out, ">:raw", $output_path or fail("cannot write $output_path: $!");
 print {$out} "$header\n", map { "$_\n" } @lines;
 close $out or fail("cannot close $output_path: $!");
-print "✓ refreshed proposal-only R4 table: types=" . scalar(@type)
+print "✓ refreshed proposal-only R5 table: types=" . scalar(@type)
   . " rows=" . scalar(@rows) . " base=$base\n";
 print "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED\n";
 PERL

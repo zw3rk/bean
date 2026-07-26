@@ -83,6 +83,7 @@ my $observation_header =
   "consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project"
   . "\tprovider_symbol\tprovider_source\tevidence";
 my $authority = "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED";
+my $r5_base = "ee8ae316b44307e29931a23ec492e372970efc9a";
 
 sub fail {
   print STDERR "✗ $_[0]\n";
@@ -111,17 +112,13 @@ sub git_bytes {
 }
 
 my $universal_manifest = "config/architecture/kalxas-extraction.paths";
-my $universal_manifest_delta_base =
-  "1df6d5fb0fe0da7cabc1ea87496d75a2dece153a";
+my $universal_manifest_delta_base = $r5_base;
 my @allowed_universal_additions = (
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
     "-", "split-coordinator", "-", "-", "-"),
   join("\t", qw(classify generated/shared-contract literal),
-    "lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md",
-    "-", "split-coordinator", "-", "-", "-"),
-  join("\t", qw(classify generated/shared-contract literal),
-    "scripts/refresh-bean-supported-api.sh",
+    "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
     "-", "split-coordinator", "-", "-", "-"),
 );
 
@@ -141,13 +138,13 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
-  fail("$universal_manifest delta is not the exact three approved R4 rows")
+  fail("$universal_manifest delta is not the exact two approved R5 rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
   my @base_lines = split(/\n/, $base_bytes);
   my $header = shift @base_lines;
   my @expected_lines = sort(@base_lines, @allowed_universal_additions);
   my $expected = join("\n", $header, @expected_lines) . "\n";
-  fail("$universal_manifest delta is not the exact three approved R4 rows")
+  fail("$universal_manifest delta is not the exact two approved R5 rows")
     unless $current_bytes eq $expected;
 }
 
@@ -347,7 +344,7 @@ while (my $line = <$table_fh>) {
         /\A(?:compileClasspath|runtimeClasspath|annotationProcessor|test-family)\z/;
     fail("$table_path:$line_number: Kalxas configuration must remediate through PKG-16C")
       if $consumer_owner eq "kalxas"
-        && $remediation !~ /\A(?:PKG-10B,)?PKG-16C\z/;
+        && $remediation ne "PKG-16C";
     fail("$table_path:$line_number: Bitgongjakso configuration must remediate through PKG-16D")
       if $consumer_owner eq "bitgongjakso"
         && $remediation !~
@@ -364,7 +361,7 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: Kalxas distribution must remediate through PKG-16C")
       if $row_id eq "DIST-KALXAS"
         && !($consumer_owner eq "kalxas"
-          && $remediation =~ /\A(?:PKG-10B,)?PKG-16C\z/);
+          && $remediation eq "PKG-16C");
     fail("$table_path:$line_number: Bitgongjakso distribution must remediate through PKG-16D")
       if $row_id eq "DIST-BITGONG"
         && !($consumer_owner eq "bitgongjakso"
@@ -464,6 +461,8 @@ for my $row (grep {
 }
 
 if ($observations_base ne "") {
+  fail("observation extraction is not pinned to exact R5 base $r5_base")
+    unless $observations_base eq $r5_base;
   my $object = git_bytes("rev-parse", "--verify", "$observations_base^{commit}");
   $object =~ s/\n\z//;
   fail("observation base is not a commit: $observations_base")
@@ -483,6 +482,8 @@ if ($observations_base ne "") {
       slurp($fixture_universal_base), slurp($fixture_universal_current));
   }
 } else {
+  fail("supported-API table is not pinned to exact R5 base $r5_base")
+    unless $base eq $r5_base;
   my $object = git_bytes("rev-parse", "--verify", "$base^{commit}");
   $object =~ s/\n\z//;
   fail("base SHA is not a commit: $base") unless lc($object) eq $base;
@@ -512,18 +513,9 @@ if ($observations_base ne "") {
     "scripts/check-bean-supported-api.sh",
     "scripts/refresh-bean-supported-api.sh",
     "scripts/test/bean-supported-api-test.sh",
-    "lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md",
-    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md",
-    "lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md",
-    "lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/AssetId.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Cert.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Certificates.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Credential.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Nonce.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PoolDistribution.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java",
-    "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/WitnessSet.java",
+    "lode/handoff/2026-07-26-three-owner-full-local-split.md",
+    "lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md",
+    "lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md",
   );
   my $changed = git_bytes("diff", "--name-only", "-z", $base, "--");
   for my $path (split(/\0/, $changed, -1)) {
@@ -568,7 +560,7 @@ if ($observations_base ne "") {
   close $dep or fail("declared dependency checker failed");
   fail("declared dependency baseline drift")
     unless $dep_output =~
-      /32 projects; 91 direct main edges; 16 declared test\/integration edges/;
+      /31 projects; 88 direct main edges; 17 declared test\/integration edges/;
 
   my %consumed_provider = map {
     $_->{provider_project} => 1
@@ -650,7 +642,7 @@ if ($observations_base ne "") {
     fail("distribution application inventory mismatch for $owner")
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
-          eq "r4-committed-application-plugin-inventory";
+          eq "r5-committed-application-plugin-inventory";
   }
 }
 
@@ -729,9 +721,6 @@ sub generate_observations {
     next unless $path =~ m{\A[^/]+/src/main/java/.+[.]java\z};
     my $disposition = $classification{$path};
     if ($disposition eq "kalxas-moved") {
-      $consumer{$path} = "kalxas";
-    } elsif ($path =~ m{\Afrom-genesis-indexer/src/main/java/}
-        && $disposition eq "conditional") {
       $consumer{$path} = "kalxas";
     } elsif ($disposition eq "bitgongjakso-moved") {
       $consumer{$path} = "bitgongjakso";
@@ -888,54 +877,6 @@ sub generate_observations {
   my @parsed = parse_observations(
     $observation_header . "\n" . join("\n", sort @observation) . "\n",
     "generated base observations");
-
-  if ($base_sha eq "381d1907e7e4e7f2fc36495c9b60b5bf45d53215") {
-    my (@kalxas_definite, @from_genesis, @bitgong_explicit, @bitgong_same);
-    for my $item (@parsed) {
-      push @kalxas_definite, $item
-        if $item->{consumer_owner} eq "kalxas"
-          && $item->{consumer_project} ne "from-genesis-indexer"
-          && $item->{evidence} eq "explicit-import";
-      push @from_genesis, $item
-        if $item->{consumer_project} eq "from-genesis-indexer"
-          && $item->{evidence} eq "explicit-import";
-      push @bitgong_explicit, $item
-        if $item->{consumer_owner} eq "bitgongjakso"
-          && $item->{evidence} eq "explicit-import";
-      push @bitgong_same, $item
-        if $item->{consumer_owner} eq "bitgongjakso"
-          && $item->{evidence} eq "same-package-lexical";
-    }
-    my %kalxas_type = map { $_->{provider_symbol} => 1 } @kalxas_definite;
-    my %kalxas_file = map { $_->{consumer_path} => 1 } @kalxas_definite;
-    my %from_type = map { $_->{provider_symbol} => 1 } @from_genesis;
-    my %combined_type = (%kalxas_type, %from_type);
-    my %combined_provider_source = map { $_->{provider_source} => 1 }
-      (@kalxas_definite, @from_genesis);
-    my %bitgong_explicit_source = map { $_->{provider_source} => 1 } @bitgong_explicit;
-    my %bitgong_same_source = map { $_->{provider_source} => 1 } @bitgong_same;
-    my %bitgong_combined_source =
-      (%bitgong_explicit_source, %bitgong_same_source);
-    my $bitgong_sources =
-      scalar grep { $consumer{$_} eq "bitgongjakso" } keys %consumer;
-
-    fail("Kalxas definite census drift: expected 596 clauses/142 symbols/192 files")
-      unless @kalxas_definite == 596 && keys(%kalxas_type) == 142
-        && keys(%kalxas_file) == 192;
-    fail("from-genesis census drift: expected 10 clauses/10 symbols")
-      unless @from_genesis == 10 && keys(%from_type) == 10;
-    fail("Kalxas combined census drift: expected 151 symbols/131 provider source types")
-      unless keys(%combined_type) == 151 && keys(%combined_provider_source) == 131;
-    fail("Bitgong source census drift: expected 177 production Java sources, found "
-      . $bitgong_sources)
-      unless $bitgong_sources == 177;
-    fail("Bitgong explicit census drift: expected 310 clauses/107 provider source types")
-      unless @bitgong_explicit == 310 && keys(%bitgong_explicit_source) == 107;
-    fail("Bitgong same-package census drift: expected 26 refs/23 provider source types")
-      unless @bitgong_same == 26 && keys(%bitgong_same_source) == 23;
-    fail("Bitgong combined census drift: expected 126 provider source types")
-      unless keys(%bitgong_combined_source) == 126;
-  }
 
   # Compiled bytecode is authoritative for fully-qualified and same-package references. Source
   # observations remain separately labelled so their historic counts are reproducible.
