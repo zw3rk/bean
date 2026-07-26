@@ -32,6 +32,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [Post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 - [Accepted placeholder retirement](../reports/2026-07-26-placeholder-retirement-9196949a6.md)
 - [PKG-15 neutral Kalxas sentry domain](../reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md)
+- [PKG-14 wire-neutral transaction references](../reports/2026-07-26-pkg-14-txref-9196949a6.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -53,12 +54,14 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   - 49 excluded.
 - Historical starting API state was R3. The current unchanged parent artifact is R4 at
   `1df6d5fb0`: 1,699 table rows, including 1,574 production type observations split into 696
-  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement and PKG-15 deliberately leave
-  that R4 table/checker historical and stale until an explicit R5; no feature branch may refresh it.
+  proposed, 791 adapter-needed, and 87 prohibited rows. Retirement, PKG-15, and PKG-14 deliberately
+  leave that R4 table/checker historical and stale until an explicit R5; no feature branch may
+  refresh it.
   The exact measured forecast is 1,684 R5 rows: 1,559 type rows (696 proposed, 786 adapter-needed,
   77 prohibited), 72 configuration rows, and 2,480 observation rows. That is the R4 census minus
   15 retired `from-genesis-indexer` type rows and four retired configuration rows, plus four new
-  `sentry-domain` configuration rows; PKG-15 adds no zw3rk type observations.
+  `sentry-domain` configuration rows. PKG-15 adds no zw3rk type observations, and PKG-14 adds no
+  supported API rows, so the forecast is unchanged.
 - Remote-only gates D-06, D-07, D-12 protected-check administration, and deployment trains remain
   explicitly out of scope. Their local build/provenance equivalents are required.
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md) accepts the local repository
@@ -69,30 +72,35 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   from-genesis composition and the zero-consumer placeholder module are absent. Normal Bean Index
   backfill/live-follow remain supported; the retired source history remains navigable at
   `c6dda258c` and `f4699f321`.
-- PKG-15 is rebased onto accepted retirement tip `435fec683f84a164564d4830c89b36823eeb3608`.
-  The combined graph has 31 projects, 89 production edges, 16 test/integration edges, three live
-  exceptions, 11 applications, 19 unconditional libraries, and two conditional projects.
+- PKG-14 is rebased onto accepted PKG-15 tip `9206b8ba9e8ee7b6fb5e266d652c92682e9a82e8`.
+  The current combined graph has 31 projects, 88 production edges, 17 test/integration edges, two
+  live exceptions, 11 applications, 19 unconditional libraries, and two conditional projects.
+  `ledger-conway` owns the wire-neutral `TransactionRef`; its only direct edge to
+  `network-protocols` is integration-test scope.
+- The historical PKG-15 predecessor was 31 projects, 89 production edges, 16 test/integration
+  edges, three live exceptions, 11 applications, 19 unconditional libraries, and two conditional
+  projects.
   `sentry-domain` contains exactly four pure-JDK production types; enricher, forktracker, and
   validator consume it without validator application edges.
 - The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
   five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
   Those values are not the current combined graph.
-- CUT-02 plus the later D-02B, R4, retirement, and PKG-15 reports now resolve 1,833 exact lode
-  assignments:
+- CUT-02 plus the later D-02B, R4, retirement, PKG-15, and PKG-14 reports now resolve 1,834 exact
+  lode assignments:
   - 1,029 Kalxas moves;
   - 64 Bitgongjakso moves;
-  - 649 zw3rk-retained paths;
+  - 650 zw3rk-retained paths;
   - 71 repository-local generated-index replacements; and
   - 20 preserved cross-repository generated/shared contracts.
 - The lode catalog has zero conditionals. Its canonical row-set SHA-256 is
-  `43235a4034d7ec3dfd00ba3b5944a87b6da2bc9fedffdd0660fc03baaf2350e0`; the complete
+  `0301a5716fe69ab9f00edd7826c9f9b50c0cd69bdbd1319e4a70d1ee0fb9bf31`; the complete
   `config/architecture/lode-ownership.tsv` file SHA-256 is
-  `53242fc9c0335687debf8f6d6302f88bb82c775d7fbb190a9225031025bf7c9c`.
+  `ba45d72e72601f3460bce66016987fc3378ba83857f06410f2afa05769cbde49`.
 - The resolved manifest SHA-256 values are
-  `461bc5877f2a9bf31a4f92e1b28d913d90966d76cb29f5855d817aed2f7e0891` (universal),
+  `24b62cb7a6eb7a04c098810fe48348fac40772c533f611a8f5683fa20003cc7e` (universal),
   `69e02e95888b10e8f8e9f695aa4a717503353ce3810004d68dc341181bad1e6b`
   (Bitgongjakso), and
-  `9b7456cbc5db6ee76dec14a03318eb6f2e50729bf92395d027f2aaac12d1f4f9` (zw3rk).
+  `8d90c8c49c28e584cb92822a7b6102fd05b6717cd0c96f65fa8f2a7899a87afa` (zw3rk).
 
 ## Execution invariants
 
@@ -116,8 +124,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 30-project/11-distribution post-relay truth; stale/retired inventory negatives green |
-| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,832 current exact assignments; zero lode conditionals |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 31-project/11-distribution post-PKG-14 truth; stale/retired inventory negatives green |
+| CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,834 current exact assignments; zero lode conditionals |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | PENDING | standalone clean-cache consumers; digest ledger |

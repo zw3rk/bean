@@ -510,6 +510,7 @@ classify	zw3rk-retained	literal	lode/reports/2026-07-23-repository-boundary-base
 classify	zw3rk-retained	literal	lode/reports/2026-07-23-tech-debt-sweep-73.md	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-23-three-owner-repository-boundary.md	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	-	zw3rk	-	-	-
+classify	zw3rk-retained	literal	lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/command-status.tsv	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/logs/01-wingriders-v2-backfill-load.log	-	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/logs/09-public-mempool-recheck.log	-	zw3rk	-	-	-

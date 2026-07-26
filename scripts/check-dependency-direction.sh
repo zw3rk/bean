@@ -344,6 +344,11 @@ while IFS=$'\t' read -r depender configuration dependency; do
       >>"$ERRORS"
   fi
 
+  if [[ "$depender" == "ledger-conway" && "$dependency" == "network-protocols" ]]; then
+    printf 'forbidden PKG-14 production dependency: ledger-conway -> network-protocols\n' \
+      >>"$ERRORS"
+  fi
+
   if [[ -n "${EXCEPTION[$key]+x}" ]]; then
     printf '%s\t%s\n' "$depender" "$dependency" >>"$USED_EXCEPTIONS"
   elif (( LAYER["$dependency"] >= LAYER["$depender"] )); then
@@ -445,5 +450,5 @@ main_edge_count=$(wc -l <"$MAIN_EDGES" | tr -d ' ')
 test_edge_count=$(wc -l <"$TEST_EDGES" | tr -d ' ')
 exception_count=$(wc -l <"$EXCEPTION_ROWS" | tr -d ' ')
 
-printf '✓ dependency direction: %s projects; %s direct main edges; %s declared test/integration edges; %s live declared exceptions; all main edges flow strictly downward or carry D-10 metadata; ledger-conway is native-free\n' \
+printf '✓ dependency direction: %s projects; %s direct main edges; %s declared test/integration edges; %s live declared exceptions; all main edges flow strictly downward or carry D-10 metadata; ledger-conway is native-free and production-network-free\n' \
   "$project_count" "$main_edge_count" "$test_edge_count" "$exception_count"

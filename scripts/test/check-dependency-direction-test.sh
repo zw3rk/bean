@@ -57,9 +57,10 @@ expect_failure() {
 actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
 # D-04B/LEAN-07 retire two projects, the from-genesis composition's three production edges, and
 # its two temporary exceptions from the post-PKG-09 graph. PKG-15 then adds the neutral
-# sentry-domain leaf and replaces two application edges with three domain edges.
+# sentry-domain leaf and replaces two application edges with three domain edges. PKG-14 finally
+# moves ledger-conway's network-protocols dependency from production to integration test.
 assert_contains "current project count" "$actual_output" \
-  "31 projects; 89 direct main edges; 16 declared test/integration edges"
+  "31 projects; 88 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -86,6 +87,12 @@ for moved_project in bean-index sentry-protocol tx-fuzzer; do
 done
 assert_contains "genuine tx-fuzzer node-app integration edge remains" "$actual_output" \
   $'TEST\ttx-fuzzer\tintegrationTestImplementation\tnode-app'
+assert_not_contains "PKG-14 removes the ledger production network edge" "$actual_output" \
+  $'MAIN\tledger-conway\timplementation\tnetwork-protocols'
+assert_contains "PKG-14 retains the ledger integration-test network edge" "$actual_output" \
+  $'TEST\tledger-conway\tintegrationTestImplementation\tnetwork-protocols'
+assert_not_contains "PKG-14 exception is discharged" "$actual_output" \
+  $'EXCEPTION\tledger-conway\tnetwork-protocols\t'
 
 positive=$(fresh_fixture positive)
 positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"
@@ -277,6 +284,23 @@ printf 'import com.zw3rk.bean.sentry.event.SentryEvent;\n' \
   >>"$pkg15_non_jdk_import/sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/ForkEvent.java"
 expect_failure "PKG-15 pure-JDK domain" "$pkg15_non_jdk_import" \
   "non-JDK import in sentry-domain"
+
+pkg14_production_network_edge=$(fresh_fixture pkg14-production-network-edge)
+printf '\ninclude("ledger-conway", "network-protocols")\n' \
+  >>"$pkg14_production_network_edge/settings.gradle.kts"
+mkdir -p \
+  "$pkg14_production_network_edge/ledger-conway" \
+  "$pkg14_production_network_edge/network-protocols"
+printf 'plugins { java }\ndependencies { implementation(project(":network-protocols")) }\n' \
+  >"$pkg14_production_network_edge/ledger-conway/build.gradle.kts"
+printf 'plugins { java }\n' \
+  >"$pkg14_production_network_edge/network-protocols/build.gradle.kts"
+{
+  printf 'network-protocols\t0\tzw3rk\tcore-library\tretain\t-\t-\t-\t-\n'
+  printf 'ledger-conway\t1\tzw3rk\tcore-library\tretain\t-\t-\t-\t-\n'
+} >>"$pkg14_production_network_edge/config/architecture/module-layers.tsv"
+expect_failure "PKG-14 ledger production network edge" "$pkg14_production_network_edge" \
+  "forbidden PKG-14 production dependency: ledger-conway -> network-protocols"
 
 stale=$(fresh_fixture stale)
 printf 'plugins { java }\n' >"$stale/exception-source/build.gradle.kts"

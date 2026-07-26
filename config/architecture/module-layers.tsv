@@ -16,7 +16,7 @@ relay-app	5	bitgongjakso	relay-application	move	-	-	-	-
 plutus-uplc	2	zw3rk	core-library	retain	-	-	-	-
 sentry-coordinator	2	kalxas	sentry-application	move	-	-	-	-
 ledger-byron	3	zw3rk	core-library	retain	-	-	-	-
-ledger-conway	3	zw3rk	core-library	retain	network-protocols	zw3rk	PKG-14	ledger transaction references no longer depend on Leios wire types
+ledger-conway	3	zw3rk	core-library	retain	-	-	-	-
 sentry-forktracker	3	kalxas	sentry-application	move	-	-	-	-
 sentry-protocol	3	kalxas	sentry-library	move	-	-	-	-
 bean-wallet	4	bitgongjakso	wallet-application	move	-	-	-	-

@@ -30,9 +30,9 @@ classification change, edge change, or application-root change makes verificatio
 | Measure | Count |
 |---|---:|
 | Projects | 31 |
-| Direct production edges | 89 |
-| Direct test/integration edges | 16 |
-| Live temporary exceptions | 3 |
+| Direct production edges | 88 |
+| Direct test/integration edges | 17 |
+| Live temporary exceptions | 2 |
 | Application distributions | 11 |
 | Unconditional libraries | 19 |
 | Conditional bridge/tool/library projects | 2 |
@@ -114,7 +114,6 @@ not transitive.
 | `ledger-byron` | `implementation` | `crypto` |
 | `ledger-conway` | `api` | `cbor` |
 | `ledger-conway` | `implementation` | `crypto` |
-| `ledger-conway` | `implementation` | `network-protocols` |
 | `ledger-conway` | `implementation` | `plutus-uplc` |
 | `ledger-dijkstra` | `api` | `cbor` |
 | `ledger-dijkstra` | `api` | `ledger-conway` |
@@ -182,6 +181,7 @@ These edges are reported separately and are never promoted to production depende
 | Depender | Configuration | Dependency |
 |---|---|---|
 | `consensus` | `testImplementation` | `testkit` |
+| `ledger-conway` | `integrationTestImplementation` | `network-protocols` |
 | `ledger-conway` | `testImplementation` | `testkit` |
 | `ledger-dijkstra` | `testImplementation` | `testkit` |
 | `network-protocols` | `testImplementation` | `testkit` |
@@ -202,7 +202,6 @@ These edges are reported separately and are never promoted to production depende
 
 | Depender | Dependency | Exception owner | Removal package | Removal predicate |
 |---|---|---|---|---|
-| `ledger-conway` | `network-protocols` | zw3rk | `PKG-14` | ledger transaction references no longer depend on Leios wire types |
 | `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
 | `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
 
@@ -272,7 +271,6 @@ graph TD
   ledger_byron -->|implementation| crypto
   ledger_conway -->|api| cbor
   ledger_conway -->|implementation| crypto
-  ledger_conway -->|implementation| network_protocols
   ledger_conway -->|implementation| plutus_uplc
   ledger_dijkstra -->|api| cbor
   ledger_dijkstra -->|api| ledger_conway
