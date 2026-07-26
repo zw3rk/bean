@@ -142,8 +142,14 @@ public final class PendingOrders {
   }
 
   /** A consumed ledger input key in the same stable form as {@link #key(PendingDexOrder)}. */
+  @Deprecated(forRemoval = true)
   public static String key(Transaction.Input input) {
-    return key(HexFormat.of().formatHex(input.txId()), input.index());
+    return key(input.txId(), input.index());
+  }
+
+  /** A raw consumed-output key without exposing a ledger transaction input in the narrow API. */
+  public static String key(byte[] txId, long outputIndex) {
+    return key(HexFormat.of().formatHex(txId), outputIndex);
   }
 
   private static String key(String txId, long outputIndex) {

@@ -46,8 +46,13 @@ final class PendingOrderDetectorTest {
   @Test
   void detectsAnOrderOutputAtTheV2OrderScript() {
     byte[] orderAddr = scriptAddr(HexFormat.of().parseHex(MinswapV2.ORDER_CRED_HEX));
-    Transaction tx = Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(orderAddr, 5_000_000L)));
-    List<PendingDexOrder> orders = new PendingOrderDetector().detect(tx, "tx1");
+    List<PendingDexOrder> orders =
+        new PendingOrderDetector()
+            .detect(
+                List.of(
+                    new PendingOrderOutput(
+                        orderAddr, MultiAsset.EMPTY, 5_000_000L, Optional.empty())),
+                "tx1");
     assertEquals(1, orders.size());
     assertEquals(Dex.MINSWAP_V2, orders.get(0).dex());
     assertEquals(0, orders.get(0).outputIndex());

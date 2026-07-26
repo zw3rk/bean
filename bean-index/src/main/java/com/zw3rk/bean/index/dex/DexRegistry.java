@@ -26,7 +26,7 @@ import java.util.Optional;
  * adding a DEX is adding a {@link DexDef} to the list. Matching is by the pool's identity NFT in
  * the UTxO value (pools) or the order script's payment credential (orders), both stateless.
  */
-public final class DexRegistry {
+public final class DexRegistry implements DexOrderLookup {
 
   private final List<DexDef> defs;
 
@@ -79,5 +79,10 @@ public final class DexRegistry {
   /** The DEX whose order/batcher script {@code address} is, if any. */
   public Optional<DexDef> orderDexOf(byte[] address) {
     return defs.stream().filter(d -> d.isOrderAddress(address)).findFirst();
+  }
+
+  @Override
+  public Optional<DexOrderDef> findOrder(byte[] address) {
+    return orderDexOf(address).map(def -> def);
   }
 }

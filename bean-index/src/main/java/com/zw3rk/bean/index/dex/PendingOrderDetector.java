@@ -32,42 +32,60 @@ import java.util.Optional;
  */
 public final class PendingOrderDetector {
 
-  private final DexRegistry registry;
+  private final DexOrderLookup orderLookup;
 
   public PendingOrderDetector() {
-    this(DexRegistry.mainnet());
+    this(DexOrderRegistry.mainnet());
   }
 
-  public PendingOrderDetector(MinswapV2PoolPairResolver minswapV2PoolPairResolver) {
-    this(DexRegistry.mainnet(minswapV2PoolPairResolver));
-  }
-
+  /** Compatibility bridge for bean-index callers; removed with the atomic module cut. */
+  @Deprecated(forRemoval = true)
   public PendingOrderDetector(DexRegistry registry) {
-    this.registry = Objects.requireNonNull(registry, "registry");
+    this((DexOrderLookup) registry);
   }
 
-  /** The DEX orders {@code tx} posts (an output at a recognised order/batcher address). */
-  public List<PendingDexOrder> detect(Transaction tx, String txId) {
+  public PendingOrderDetector(DexOrderLookup orderLookup) {
+    this.orderLookup = Objects.requireNonNull(orderLookup, "orderLookup");
+  }
+
+  /** Detect orders in immutable, owner-neutral output values. */
+  public List<PendingDexOrder> detect(List<PendingOrderOutput> outputs, String txId) {
     List<PendingDexOrder> orders = new ArrayList<>();
-    List<Transaction.Output> outputs = tx.outputs();
     for (int i = 0; i < outputs.size(); i++) {
-      Transaction.Output out = outputs.get(i);
-      Optional<DexDef> def = registry.orderDexOf(out.address());
+      PendingOrderOutput output = outputs.get(i);
+      Optional<DexOrderDef> def = orderLookup.findOrder(output.address());
       if (def.isPresent()) {
-        byte[] inline = out.datum() == null ? null : out.datum().inline();
+        byte[] inline = output.inlineDatum().orElse(null);
         Optional<DexOrderIntent> intent =
-            def.get().decodeOrderIntent(out.value().multiAsset(), out.value().coin(), inline);
+            def.get().decodeOrderIntent(output.value(), output.coin(), inline);
         orders.add(
             new PendingDexOrder(
                 def.get().dex(),
                 txId,
                 i,
-                out.value().multiAsset(),
-                out.value().coin(),
+                output.value(),
+                output.coin(),
                 Optional.ofNullable(inline),
                 intent));
       }
     }
-    return orders;
+    return List.copyOf(orders);
+  }
+
+  /** Compatibility bridge from ledger transactions; removed with the atomic module cut. */
+  @Deprecated(forRemoval = true)
+  public List<PendingDexOrder> detect(Transaction tx, String txId) {
+    return detect(
+        tx.outputs().stream()
+            .map(
+                output ->
+                    new PendingOrderOutput(
+                        output.address(),
+                        output.value().multiAsset(),
+                        output.value().coin(),
+                        Optional.ofNullable(
+                            output.datum() == null ? null : output.datum().inline())))
+            .toList(),
+        txId);
   }
 }

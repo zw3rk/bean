@@ -31,7 +31,7 @@ public record MinswapV2PoolPair(
     Objects.requireNonNull(lpAsset, "lpAsset");
     assetA = assetA == null ? Optional.empty() : assetA;
     assetB = assetB == null ? Optional.empty() : assetB;
-    if (!Arrays.equals(lpAsset.policyId(), MinswapV2.AUTHEN_POLICY)) {
+    if (!Arrays.equals(lpAsset.policyId(), MinswapV2OrderDef.AUTHEN_POLICY)) {
       throw new IllegalArgumentException("Minswap V2 LP asset must use the authen policy");
     }
     String lpPoolId = HexFormat.of().formatHex(lpAsset.assetName());
@@ -41,17 +41,5 @@ public record MinswapV2PoolPair(
     if (assetA.equals(assetB)) {
       throw new IllegalArgumentException("Minswap V2 pool pair requires two different assets");
     }
-  }
-
-  public static MinswapV2PoolPair fromPool(PoolState pool) {
-    Objects.requireNonNull(pool, "pool");
-    if (pool.dex() != Dex.MINSWAP_V2) {
-      throw new IllegalArgumentException("pool must be Minswap V2");
-    }
-    return new MinswapV2PoolPair(
-        pool.poolId(),
-        new AssetId(MinswapV2.AUTHEN_POLICY, HexFormat.of().parseHex(pool.poolId())),
-        pool.assetA(),
-        pool.assetB());
   }
 }

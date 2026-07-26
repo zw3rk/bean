@@ -33,7 +33,7 @@ import java.util.Optional;
  * name, while V2 marks pools with a shared {@code MSP} NFT and puts the pool id on the LP token),
  * so the registry is a list of these rather than one switch. Pure + stateless.
  */
-public interface DexDef {
+public interface DexDef extends DexOrderDef {
 
   Dex dex();
 

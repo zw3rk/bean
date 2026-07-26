@@ -44,7 +44,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 final class WingRidersV2OrderDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
-  private static final WingRidersV2 DEF = new WingRidersV2();
+  private static final WingRidersV2OrderDef DEF = new WingRidersV2OrderDef();
   private static final RequestFixture WRT_TO_ADA =
       loadRequest("/dex/wingriders-v2/requests/swap-wrt-ada-d9c4.properties");
   private static final RequestFixture ADA_TO_WRT =
@@ -245,7 +245,8 @@ final class WingRidersV2OrderDecoderTest {
             .isEmpty(),
         "native-asset requests must carry a positive quantity of the datum-selected native asset");
     assertTrue(
-        DEF.decodeOrderIntent(new MultiAsset(extraNative), WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
+        DEF.decodeOrderIntent(
+                new MultiAsset(extraNative), WRT_TO_ADA.coin(), WRT_TO_ADA.inlineDatum())
             .isEmpty(),
         "native-asset requests must offer exactly the datum-selected native asset");
   }
@@ -333,7 +334,8 @@ final class WingRidersV2OrderDecoderTest {
     assertEquals(29, WRT_TO_ADA.addressBytes().length, "swap fixture uses enterprise address");
     assertEquals(29, ADD_LIQUIDITY.addressBytes().length, "add-liquidity uses enterprise address");
     assertEquals(57, WITHDRAW_LIQUIDITY.addressBytes().length, "withdraw uses base address");
-    assertEquals(29, STABLESWAP.addressBytes().length, "stableswap fixture uses enterprise address");
+    assertEquals(
+        29, STABLESWAP.addressBytes().length, "stableswap fixture uses enterprise address");
 
     Transaction tx =
         Fixtures.tx(
@@ -428,11 +430,7 @@ final class WingRidersV2OrderDecoderTest {
   void unsupportedSwapDirectionsStayVisibleButHaveNoSwapIntent(long directionAlternative) {
     byte[] inlineDatum =
         requestDatum(
-            Optional.empty(),
-            WRT_TO_ADA.offerAsset(),
-            0,
-            BigInteger.ONE,
-            directionAlternative);
+            Optional.empty(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE, directionAlternative);
 
     assertTrue(
         DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), inlineDatum).isEmpty(),
@@ -460,11 +458,7 @@ final class WingRidersV2OrderDecoderTest {
   @ValueSource(longs = {0, -1})
   void swapRequestsWithNonPositiveMinimumStayVisibleButHaveNoIntent(long minimum) {
     byte[] inlineDatum =
-        requestDatum(
-            Optional.empty(),
-            WRT_TO_ADA.offerAsset(),
-            0,
-            BigInteger.valueOf(minimum));
+        requestDatum(Optional.empty(), WRT_TO_ADA.offerAsset(), 0, BigInteger.valueOf(minimum));
 
     assertTrue(
         DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), inlineDatum).isEmpty(),
@@ -490,17 +484,16 @@ final class WingRidersV2OrderDecoderTest {
 
   @Test
   void duplicateDatumAssetsStayVisibleButHaveNoSwapIntent() {
-    byte[] duplicateAdaDatum =
-        requestDatum(Optional.empty(), Optional.empty(), 0, BigInteger.ONE);
+    byte[] duplicateAdaDatum = requestDatum(Optional.empty(), Optional.empty(), 0, BigInteger.ONE);
     byte[] duplicateNativeDatum =
-        requestDatum(
-            WRT_TO_ADA.offerAsset(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
+        requestDatum(WRT_TO_ADA.offerAsset(), WRT_TO_ADA.offerAsset(), 0, BigInteger.ONE);
 
     assertTrue(
         DEF.decodeOrderIntent(MultiAsset.EMPTY, ADA_TO_WRT.coin(), duplicateAdaDatum).isEmpty(),
         "request datum must not decode ADA/ADA as a swap");
     assertTrue(
-        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), duplicateNativeDatum).isEmpty(),
+        DEF.decodeOrderIntent(WRT_TO_ADA.value(), WRT_TO_ADA.coin(), duplicateNativeDatum)
+            .isEmpty(),
         "request datum must not decode a native asset against itself as a swap");
 
     Transaction tx =

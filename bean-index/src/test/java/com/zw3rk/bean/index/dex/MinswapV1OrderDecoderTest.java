@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 final class MinswapV1OrderDecoderTest {
 
   private static final HexFormat HEX = HexFormat.of();
-  private static final MinswapV1 DEF = new MinswapV1();
+  private static final MinswapV1OrderDef DEF = new MinswapV1OrderDef();
   private static final BigInteger BATCHER_FEE = BigInteger.valueOf(2_000_000L);
   private static final BigInteger DEPOSIT_ADA = BigInteger.valueOf(2_000_000L);
   private static final AssetId TOKEN =

@@ -67,15 +67,16 @@ final class MinswapV2PendingOrderContextTest {
     OrderFixture order = orderFixture();
     PoolFixture poolFixture = poolFixture();
     PoolState pool = decodePool(poolFixture);
-    MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(pool);
+    MinswapV2PoolPair pair = pairFromPool(pool);
     Transaction tx = transactionWithOrder(order, orderOutput(order));
 
     List<PendingDexOrder> detected =
         new PendingOrderDetector(
-                lpAsset -> {
-                  assertEquals(order.lpAsset(), lpAsset);
-                  return MinswapV2PoolPairContext.current(pair);
-                })
+                DexOrderRegistry.mainnet(
+                    lpAsset -> {
+                      assertEquals(order.lpAsset(), lpAsset);
+                      return MinswapV2PoolPairContext.current(pair);
+                    }))
             .detect(tx, order.txId());
 
     assertEquals(1, detected.size());
@@ -99,7 +100,7 @@ final class MinswapV2PendingOrderContextTest {
   @Test
   void networkRegistryCanCarryTrustedV2PoolPairContextOnMainnetOnly() {
     OrderFixture order = orderFixture();
-    MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(decodePool(poolFixture()));
+    MinswapV2PoolPair pair = pairFromPool(decodePool(poolFixture()));
     Transaction tx = transactionWithOrder(order, orderOutput(order));
 
     DexRegistry mainnet =
@@ -117,7 +118,7 @@ final class MinswapV2PendingOrderContextTest {
   @Test
   void nonCurrentPoolPairContextKeepsVisibleOrderWithoutIntent() {
     OrderFixture order = orderFixture();
-    MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(decodePool(poolFixture()));
+    MinswapV2PoolPair pair = pairFromPool(decodePool(poolFixture()));
     Transaction tx = transactionWithOrder(order, orderOutput(order));
     Map<String, MinswapV2PoolPairContext> contexts =
         Map.of(
@@ -132,7 +133,8 @@ final class MinswapV2PendingOrderContextTest {
 
     for (Map.Entry<String, MinswapV2PoolPairContext> entry : contexts.entrySet()) {
       List<PendingDexOrder> detected =
-          new PendingOrderDetector(ignored -> entry.getValue()).detect(tx, order.txId());
+          new PendingOrderDetector(DexOrderRegistry.mainnet(ignored -> entry.getValue()))
+              .detect(tx, order.txId());
 
       assertEquals(1, detected.size(), entry.getKey());
       assertEquals(Dex.MINSWAP_V2, detected.getFirst().dex(), entry.getKey());
@@ -145,13 +147,14 @@ final class MinswapV2PendingOrderContextTest {
   @Test
   void hashOnlyOrderDatumKeepsVisibleOrderWithoutIntentEvenWithCurrentContext() {
     OrderFixture order = orderFixture();
-    MinswapV2PoolPair pair = MinswapV2PoolPair.fromPool(decodePool(poolFixture()));
+    MinswapV2PoolPair pair = pairFromPool(decodePool(poolFixture()));
     Transaction tx =
         transactionWithOrder(
             order, orderOutput(order, new Transaction.Output.OutputDatum(order.datumHash(), null)));
 
     List<PendingDexOrder> detected =
-        new PendingOrderDetector(ignored -> MinswapV2PoolPairContext.current(pair))
+        new PendingOrderDetector(
+                DexOrderRegistry.mainnet(ignored -> MinswapV2PoolPairContext.current(pair)))
             .detect(tx, order.txId());
 
     assertEquals(1, detected.size());
@@ -193,6 +196,14 @@ final class MinswapV2PendingOrderContextTest {
     assertEquals(fixture.assetA(), assetLabel(pool.assetA()));
     assertEquals(fixture.assetB(), assetLabel(pool.assetB()));
     return pool;
+  }
+
+  private static MinswapV2PoolPair pairFromPool(PoolState pool) {
+    return new MinswapV2PoolPair(
+        pool.poolId(),
+        new AssetId(MinswapV2.AUTHEN_POLICY, HEX.parseHex(pool.poolId())),
+        pool.assetA(),
+        pool.assetB());
   }
 
   private static Optional<MinswapV2Order> parseOrder(byte[] inlineDatum) {

@@ -119,7 +119,13 @@ public final class MinswapV2QueryIndexPoolPairResolver implements MinswapV2PoolP
             match.createdAt().slot(),
             0L,
             match.ref().txIdHex())
-        .map(MinswapV2PoolPair::fromPool);
+        .map(
+            pool ->
+                new MinswapV2PoolPair(
+                    pool.poolId(),
+                    new AssetId(MinswapV2.AUTHEN_POLICY, HexFormat.of().parseHex(pool.poolId())),
+                    pool.assetA(),
+                    pool.assetB()));
   }
 
   private Optional<byte[]> resolvedDatum(Match match) {

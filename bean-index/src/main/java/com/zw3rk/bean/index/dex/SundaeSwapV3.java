@@ -42,7 +42,7 @@ public final class SundaeSwapV3 implements DexDef {
   static final byte[] POOL_NFT_LABEL = HexFormat.of().parseHex("000de140"); // CIP-67 label 222
   static final int POOL_ID_BYTES = 28;
   static final int POOL_NFT_NAME_BYTES = POOL_NFT_LABEL.length + POOL_ID_BYTES;
-  static final String ORDER_CRED_HEX = "fa6a58bbe2d0ff05534431c8e2f0ef2cbdc1602a8456e4b13c8f3077";
+  static final String ORDER_CRED_HEX = SundaeSwapV3OrderDef.ORDER_CRED_HEX;
 
   private static final int FEE_DENOMINATOR = 10_000;
   private static final int FIELD_IDENTIFIER = 0;
@@ -50,9 +50,7 @@ public final class SundaeSwapV3 implements DexDef {
   private static final int FIELD_BID_FEE = 3;
   private static final int FIELD_ASK_FEE = 4;
   private static final int FIELD_PROTOCOL_FEES = 7;
-  private static final int ORDER_FIELD_POOL_IDENT = 0;
-  private static final int ORDER_FIELD_DETAILS = 4;
-  private static final int ORDER_DETAIL_SWAP = 1;
+  private final SundaeSwapV3OrderDef orderDef = new SundaeSwapV3OrderDef();
 
   @Override
   public Dex dex() {
@@ -106,20 +104,13 @@ public final class SundaeSwapV3 implements DexDef {
 
   @Override
   public boolean isOrderAddress(byte[] address) {
-    return CardanoAddress.paymentCredentialHex(address).map(ORDER_CRED_HEX::equals).orElse(false);
+    return orderDef.isOrderAddress(address);
   }
 
   @Override
   public Optional<DexOrderIntent> decodeOrderIntent(
       MultiAsset value, long coin, byte[] inlineDatum) {
-    return decodeSwapOrder(inlineDatum)
-        .map(
-            order ->
-                DexOrderIntent.swapExactIn(
-                    order.poolId(),
-                    new DexOrderIntent.AssetAmount(order.offer().asset(), order.offer().amount()),
-                    new DexOrderIntent.AssetAmount(
-                        order.minReceived().asset(), order.minReceived().amount())));
+    return orderDef.decodeOrderIntent(value, coin, inlineDatum);
   }
 
   @Override
@@ -249,68 +240,26 @@ public final class SundaeSwapV3 implements DexDef {
 
   /** Decode the intent of a Sundae V3 swap order datum. Non-swap order variants are ignored. */
   public Optional<SwapOrder> decodeSwapOrder(byte[] inlineDatum) {
-    if (inlineDatum == null) {
-      return Optional.empty();
-    }
-    try {
-      Optional<ParsedOrderDatum> parsed = parseOrderDatum(inlineDatum);
-      if (parsed.isEmpty() || parsed.get().kind() != OrderKind.SWAP) {
-        return Optional.empty();
-      }
-      PlutusData.Constr swap = parsed.get().details();
-      if (swap.fields().size() != 2) {
-        return Optional.empty();
-      }
-      Optional<OrderAsset> offer = singletonValue(swap.fields().get(0));
-      Optional<OrderAsset> minReceived = singletonValue(swap.fields().get(1));
-      if (offer.isEmpty()
-          || minReceived.isEmpty()
-          || offer.get().asset().equals(minReceived.get().asset())) {
-        return Optional.empty();
-      }
-      return Optional.of(new SwapOrder(parsed.get().poolId(), offer.get(), minReceived.get()));
-    } catch (RuntimeException e) {
-      return Optional.empty();
-    }
+    return orderDef
+        .decodeSwapOrder(inlineDatum)
+        .map(
+            order ->
+                new SwapOrder(
+                    order.poolId(),
+                    new OrderAsset(order.offer().asset(), order.offer().amount()),
+                    new OrderAsset(
+                        order.minimumReceived().asset(), order.minimumReceived().amount())));
   }
 
   /**
    * Classify a structurally valid Sundae V3 order datum by its detail constructor.
    *
-   * <p>This lets readiness tests prove recognized non-swap orders stay fail-closed without confusing
-   * them with malformed datums. Unknown detail constructors are reported as {@link
+   * <p>This lets readiness tests prove recognized non-swap orders stay fail-closed without
+   * confusing them with malformed datums. Unknown detail constructors are reported as {@link
    * OrderKind#UNKNOWN}.
    */
   public Optional<OrderKind> classifyOrder(byte[] inlineDatum) {
-    if (inlineDatum == null) {
-      return Optional.empty();
-    }
-    try {
-      return parseOrderDatum(inlineDatum).map(ParsedOrderDatum::kind);
-    } catch (RuntimeException e) {
-      return Optional.empty();
-    }
-  }
-
-  private static Optional<ParsedOrderDatum> parseOrderDatum(byte[] inlineDatum) {
-    PlutusData data = PlutusData.decode(inlineDatum);
-    if (!(data instanceof PlutusData.Constr order)
-        || order.alternative() != 0
-        || order.fields().size() != 6) {
-      return Optional.empty();
-    }
-    Optional<Optional<String>> poolIdent =
-        orderPoolIdent(order.fields().get(ORDER_FIELD_POOL_IDENT));
-    if (poolIdent.isEmpty()) {
-      return Optional.empty();
-    }
-    PlutusData details = order.fields().get(ORDER_FIELD_DETAILS);
-    if (!(details instanceof PlutusData.Constr detail)) {
-      return Optional.empty();
-    }
-    return Optional.of(
-        new ParsedOrderDatum(
-            poolIdent.get(), OrderKind.fromAlternative(detail.alternative()), detail));
+    return orderDef.classifyOrder(inlineDatum).map(kind -> OrderKind.valueOf(kind.name()));
   }
 
   private static Optional<BigInteger> reserve(
@@ -445,36 +394,6 @@ public final class SundaeSwapV3 implements DexDef {
     return Optional.of(new AssetRef(Optional.of(new AssetId(policy.get(), name.get()))));
   }
 
-  private static Optional<Optional<String>> orderPoolIdent(PlutusData data) {
-    if (!(data instanceof PlutusData.Constr option)) {
-      return Optional.empty();
-    }
-    if (option.alternative() == 1 && option.fields().isEmpty()) {
-      return Optional.of(Optional.empty());
-    }
-    if (option.alternative() != 0 || option.fields().size() != 1) {
-      return Optional.empty();
-    }
-    Optional<byte[]> id = bytes(option.fields().get(0));
-    if (id.isEmpty() || id.get().length != POOL_ID_BYTES) {
-      return Optional.empty();
-    }
-    return Optional.of(Optional.of(HexFormat.of().formatHex(id.get())));
-  }
-
-  private static Optional<OrderAsset> singletonValue(PlutusData data) {
-    if (!(data instanceof PlutusData.DataList tuple) || tuple.items().size() != 3) {
-      return Optional.empty();
-    }
-    Optional<AssetRef> asset =
-        assetRef(new PlutusData.DataList(List.of(tuple.items().get(0), tuple.items().get(1))));
-    Optional<BigInteger> amount = integer(tuple.items().get(2));
-    if (asset.isEmpty() || amount.isEmpty() || amount.get().signum() <= 0) {
-      return Optional.empty();
-    }
-    return Optional.of(new OrderAsset(asset.get().asset(), amount.get()));
-  }
-
   private static Optional<byte[]> bytes(PlutusData data) {
     return data instanceof PlutusData.DataBytes b ? Optional.of(b.bytes()) : Optional.empty();
   }
@@ -522,7 +441,7 @@ public final class SundaeSwapV3 implements DexDef {
       if (alternative == 0) {
         return STRATEGY;
       }
-      if (alternative == ORDER_DETAIL_SWAP) {
+      if (alternative == 1) {
         return SWAP;
       }
       if (alternative == 2) {
@@ -582,9 +501,6 @@ public final class SundaeSwapV3 implements DexDef {
       Fee bidFee,
       Fee askFee,
       BigInteger protocolFees) {}
-
-  private record ParsedOrderDatum(
-      Optional<String> poolId, OrderKind kind, PlutusData.Constr details) {}
 
   public record SwapOrder(Optional<String> poolId, OrderAsset offer, OrderAsset minReceived) {}
 

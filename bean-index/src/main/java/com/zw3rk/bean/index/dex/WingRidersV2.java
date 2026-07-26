@@ -38,15 +38,14 @@ public final class WingRidersV2 implements DexDef {
   static final byte[] LIQUIDITY_POLICY =
       HexFormat.of().parseHex("026a18d04a0c642759bb3d83b12e3344894e5c1c7b2aeb1a2113a570");
   static final byte[] VALIDITY_TOKEN_NAME = HexFormat.of().parseHex("4c");
-  static final String POOL_CRED_HEX =
-      "e6c90a5923713af5786963dee0fdffd830ca7e0c86a041d9e5833e91";
-  static final String REQUEST_CRED_HEX =
-      "86ae9eebd8b97944a45201e4aec1330a72291af2d071644bba015959";
+  static final String POOL_CRED_HEX = "e6c90a5923713af5786963dee0fdffd830ca7e0c86a041d9e5833e91";
+  static final String REQUEST_CRED_HEX = WingRidersV2OrderDef.REQUEST_CRED_HEX;
 
   public static final int SWAP_FEE_NUMERATOR = 35;
   public static final int FEE_DENOMINATOR = 10_000;
-  public static final long REQUEST_OIL_ADA = 2_000_000L;
-  public static final long REQUEST_BATCHER_FEE_ADA = 2_000_000L;
+  public static final long REQUEST_OIL_ADA = WingRidersV2OrderDef.REQUEST_OIL_ADA;
+  public static final long REQUEST_BATCHER_FEE_ADA = WingRidersV2OrderDef.REQUEST_BATCHER_FEE_ADA;
+  private final WingRidersV2OrderDef orderDef = new WingRidersV2OrderDef();
 
   @Override
   public Dex dex() {
@@ -81,36 +80,13 @@ public final class WingRidersV2 implements DexDef {
 
   @Override
   public boolean isOrderAddress(byte[] address) {
-    return CardanoAddress.paymentCredentialHex(address).map(REQUEST_CRED_HEX::equals).orElse(false);
+    return orderDef.isOrderAddress(address);
   }
 
   @Override
   public Optional<DexOrderIntent> decodeOrderIntent(
       MultiAsset value, long coin, byte[] inlineDatum) {
-    try {
-      Optional<RequestDatum> datum = parseRequestDatum(inlineDatum);
-      if (datum.isEmpty() || datum.get().action().kind() != RequestActionKind.SWAP) {
-        return Optional.empty();
-      }
-      RequestDatum d = datum.get();
-      RequestAction action = d.action();
-      AssetRef offerAsset =
-          action.swapDirection() == SwapDirection.A_TO_B ? d.assetA() : d.assetB();
-      AssetRef receiveAsset =
-          action.swapDirection() == SwapDirection.A_TO_B ? d.assetB() : d.assetA();
-      Optional<DexOrderIntent.AssetAmount> offer = offerAmount(value, coin, offerAsset);
-      if (offer.isEmpty() || action.minimumReceive().signum() <= 0) {
-        return Optional.empty();
-      }
-      DexOrderIntent.AssetAmount minimum =
-          receiveAsset.isAda()
-              ? DexOrderIntent.AssetAmount.ada(action.minimumReceive())
-              : DexOrderIntent.AssetAmount.nativeAsset(
-                  receiveAsset.asset().orElseThrow(), action.minimumReceive());
-      return Optional.of(DexOrderIntent.swapExactIn(Optional.empty(), offer.get(), minimum));
-    } catch (RuntimeException e) {
-      return Optional.empty();
-    }
+    return orderDef.decodeOrderIntent(value, coin, inlineDatum);
   }
 
   @Override
@@ -137,8 +113,10 @@ public final class WingRidersV2 implements DexDef {
         || !valueMatchesDatumAssets(value, datum.get().assetA(), datum.get().assetB())) {
       return Optional.empty();
     }
-    Optional<BigInteger> reserveA = reserve(value, coin, datum.get().assetA(), datum.get().treasuryA());
-    Optional<BigInteger> reserveB = reserve(value, coin, datum.get().assetB(), datum.get().treasuryB());
+    Optional<BigInteger> reserveA =
+        reserve(value, coin, datum.get().assetA(), datum.get().treasuryA());
+    Optional<BigInteger> reserveB =
+        reserve(value, coin, datum.get().assetB(), datum.get().treasuryB());
     if (reserveA.isEmpty() || reserveB.isEmpty()) {
       return Optional.empty();
     }
@@ -215,86 +193,6 @@ public final class WingRidersV2 implements DexDef {
     }
   }
 
-  private static Optional<RequestDatum> parseRequestDatum(byte[] inlineDatum) {
-    if (inlineDatum == null) {
-      return Optional.empty();
-    }
-    try {
-      PlutusData data = PlutusData.decode(inlineDatum);
-      if (!(data instanceof PlutusData.Constr datum)
-          || datum.alternative() != 0
-          || datum.fields().size() != 2
-          || !(datum.fields().get(0) instanceof PlutusData.Constr metadata)
-          || metadata.alternative() != 0
-          || metadata.fields().size() != 4) {
-        return Optional.empty();
-      }
-      Optional<AssetPair> pair = assetPair(metadata.fields().get(3));
-      Optional<RequestAction> action = requestAction(datum.fields().get(1));
-      if (pair.isEmpty() || action.isEmpty()) {
-        return Optional.empty();
-      }
-      if (pair.get().a().equals(pair.get().b())) {
-        return Optional.empty();
-      }
-      return Optional.of(new RequestDatum(pair.get().a(), pair.get().b(), action.get()));
-    } catch (RuntimeException e) {
-      return Optional.empty();
-    }
-  }
-
-  private static Optional<RequestAction> requestAction(PlutusData data) {
-    if (!(data instanceof PlutusData.Constr action)) {
-      return Optional.empty();
-    }
-    if (action.alternative() != 0) {
-      return Optional.of(new RequestAction(RequestActionKind.NON_SWAP, null, BigInteger.ZERO));
-    }
-    if (action.fields().size() != 2 || !(action.fields().get(0) instanceof PlutusData.Constr dir)) {
-      return Optional.empty();
-    }
-    Optional<BigInteger> min = integer(action.fields().get(1));
-    if (min.isEmpty() || min.get().signum() <= 0) {
-      return Optional.empty();
-    }
-    SwapDirection direction =
-        switch ((int) dir.alternative()) {
-          case 0 -> SwapDirection.A_TO_B;
-          case 1 -> SwapDirection.B_TO_A;
-          default -> null;
-        };
-    return direction == null
-        ? Optional.empty()
-        : Optional.of(new RequestAction(RequestActionKind.SWAP, direction, min.get()));
-  }
-
-  private static Optional<DexOrderIntent.AssetAmount> offerAmount(
-      MultiAsset value, long coin, AssetRef offerAsset) {
-    if (offerAsset.isAda()) {
-      BigInteger offer =
-          BigInteger.valueOf(coin)
-              .subtract(BigInteger.valueOf(REQUEST_OIL_ADA))
-              .subtract(BigInteger.valueOf(REQUEST_BATCHER_FEE_ADA));
-      if (offer.signum() <= 0 || hasPositiveNativeAssets(value)) {
-        return Optional.empty();
-      }
-      return Optional.of(DexOrderIntent.AssetAmount.ada(offer));
-    }
-    if (coin != REQUEST_OIL_ADA + REQUEST_BATCHER_FEE_ADA) {
-      return Optional.empty();
-    }
-    BigInteger offer = value.quantities().get(offerAsset.asset().orElseThrow());
-    if (offer == null || offer.signum() <= 0) {
-      return Optional.empty();
-    }
-    for (Map.Entry<AssetId, BigInteger> e : value.quantities().entrySet()) {
-      if (e.getValue().signum() > 0 && !e.getKey().equals(offerAsset.asset().orElseThrow())) {
-        return Optional.empty();
-      }
-    }
-    return Optional.of(DexOrderIntent.AssetAmount.nativeAsset(offerAsset.asset().orElseThrow(), offer));
-  }
-
   private boolean valueMatchesDatumAssets(MultiAsset value, AssetRef a, AssetRef b) {
     for (Map.Entry<AssetId, BigInteger> e : value.quantities().entrySet()) {
       if (e.getValue().signum() <= 0 || isSystemAsset(e.getKey())) {
@@ -328,7 +226,9 @@ public final class WingRidersV2 implements DexDef {
     }
     Optional<AssetRef> a = assetRef(c.fields().get(0));
     Optional<AssetRef> b = assetRef(c.fields().get(1));
-    return a.isPresent() && b.isPresent() ? Optional.of(new AssetPair(a.get(), b.get())) : Optional.empty();
+    return a.isPresent() && b.isPresent()
+        ? Optional.of(new AssetPair(a.get(), b.get()))
+        : Optional.empty();
   }
 
   private static Optional<AssetRef> assetRef(PlutusData data) {
@@ -349,10 +249,6 @@ public final class WingRidersV2 implements DexDef {
     return Optional.of(new AssetRef(Optional.of(new AssetId(policy.get(), name.get()))));
   }
 
-  private static boolean hasPositiveNativeAssets(MultiAsset value) {
-    return value.quantities().values().stream().anyMatch(q -> q.signum() > 0);
-  }
-
   private static Optional<byte[]> bytes(PlutusData data) {
     return data instanceof PlutusData.DataBytes b ? Optional.of(b.bytes()) : Optional.empty();
   }
@@ -363,16 +259,6 @@ public final class WingRidersV2 implements DexDef {
 
   private static byte[] requestCredentialHash() {
     return HexFormat.of().parseHex(REQUEST_CRED_HEX);
-  }
-
-  private enum RequestActionKind {
-    SWAP,
-    NON_SWAP
-  }
-
-  private enum SwapDirection {
-    A_TO_B,
-    B_TO_A
   }
 
   private record PoolDatum(
@@ -390,11 +276,6 @@ public final class WingRidersV2 implements DexDef {
       return requestScriptHash.clone();
     }
   }
-
-  private record RequestDatum(AssetRef assetA, AssetRef assetB, RequestAction action) {}
-
-  private record RequestAction(
-      RequestActionKind kind, SwapDirection swapDirection, BigInteger minimumReceive) {}
 
   private record AssetPair(AssetRef a, AssetRef b) {}
 

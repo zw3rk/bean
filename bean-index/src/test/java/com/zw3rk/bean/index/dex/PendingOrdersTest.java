@@ -62,8 +62,7 @@ final class PendingOrdersTest {
   @Test
   void shapesTimestampedPendingStreamEvent() {
     String e =
-        PendingOrders.eventJson(
-            "preview", order("tx1", 0, 5_000_000L), 1_782_691_200_123_456_789L);
+        PendingOrders.eventJson("preview", order("tx1", 0, 5_000_000L), 1_782_691_200_123_456_789L);
     assertTrue(e.contains("\"last_seen\":\"2026-06-29T00:00:00.123456789Z\""));
   }
 
@@ -111,6 +110,7 @@ final class PendingOrdersTest {
     Arrays.fill(txId, (byte) 0x5a);
     Transaction.Input input = new Transaction.Input(txId, 7);
 
+    assertEquals(HexFormat.of().formatHex(txId) + "#7", PendingOrders.key(txId, 7));
     assertEquals(HexFormat.of().formatHex(txId) + "#7", PendingOrders.key(input));
   }
 }
