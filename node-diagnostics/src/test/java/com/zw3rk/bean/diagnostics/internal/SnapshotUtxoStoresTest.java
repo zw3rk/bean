@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -117,6 +118,29 @@ final class SnapshotUtxoStoresTest {
     }
 
     assertEquals(1, builds.get());
+  }
+
+  @Test
+  void separateRawBaseCacheRejectsASymbolicLinkBeforeWriting(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path outside = Files.createDirectory(root.resolve("outside"));
+    Path baseCache = root.resolve("base-cache");
+    Files.createSymbolicLink(baseCache, outside);
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run"),
+                baseCache,
+                tables,
+                0,
+                null,
+                base,
+                base,
+                new RejectingBaseFactory()));
+    assertFalse(Files.exists(outside.resolve("utxo.idx")));
   }
 
   private static final class RejectingBaseFactory implements SnapshotUtxoStores.RawBaseFactory {
