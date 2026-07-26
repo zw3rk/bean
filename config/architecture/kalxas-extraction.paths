@@ -276,10 +276,12 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-r
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	node-app/src/test/resources/contracts/kalxas-chain/contract.properties	-	split-coordinator	-	-	-

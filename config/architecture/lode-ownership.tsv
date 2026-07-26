@@ -385,10 +385,12 @@ lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	sp
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md	shared	split-coordinator	cross-repository-api-remediation-contract
+lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md	shared	split-coordinator	cross-repository-supported-api-contract
+lode/reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md	move	kalxas	path-subject-kalxas
 lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinator	cross-repository-sentry-domain-boundary-contract

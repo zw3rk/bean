@@ -37,6 +37,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [R5 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)
 - [R7 supported zw3rk API census](../reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md)
 - [R7 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md)
+- [R8 supported zw3rk API census](../reports/2026-07-26-pkg-07r8-supported-zw3rk-api-census-4a764d1f0.md)
+- [R8 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r8-4a764d1f0.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
@@ -204,6 +206,29 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `eddb9c2df717810a76fb2cb4e60e476f99a85346dbd2473541694fc1cbf28794`.
   Five `NetworkForkMain` keys move from `node-app` to `node-ops-forge`; all counts and
   classifications otherwise remain exact. The 947 non-`PROPOSED` rows still block D-02B.
+- The combined N2C staking-query and PKG-08B pending-DEX structural base is
+  `4a764d1f08d696e45c2b5d5a0fc63c17cfd8b396`. The graph is exactly 36 projects, 96 direct
+  production edges, 17 declared test/integration edges, zero live exceptions, and 12 application
+  distributions. The correct edge arithmetic is the 93-edge predecessor plus three DEX edges;
+  replacing the sentry-ingest edge is net zero. The owner frontier remains exactly 23 paths.
+- The N2C seam now lives in retained `network-protocols`; the Bitgongjakso fixture pins
+  `StakingLsqQueries` and its exact query bytes. The Kalxas fixture compiles exact owner-local
+  `dex-pending/src/main/java`, exercises `Dex`, resolves zw3rk dependencies only from the exact
+  14-coordinate staged family, and rejects `dex-pending` as an zw3rk coordinate.
+- R8 is regenerated twice from the exact combined structural base. Its byte-identical 1,710-row
+  table has SHA-256 `7f07418c1d45f91edffb1cb6aa3b0b11fb951a82ff3c212ba051059049e4b37c`;
+  its byte-identical 2,499-row observation stream has SHA-256
+  `fc4bb9fd151921f135b6c2842819904e56b5a3c5cca882a58a69f92f3e9203b1`.
+  The 1,576 production types contain 713 proposed-supported, 799 adapter-needed, and 64 prohibited
+  rows. The 961 non-`PROPOSED` rows intentionally keep D-02B blocked.
+- The R8 evidence documents bring the deterministic lode catalog to 1,848 exact paths with zero
+  lode conditionals: 1,031 Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk moves, 71 generated-index
+  replacements, and 32 shared contracts. Its canonical row-set SHA-256 is
+  `e7cbae770996a1cef690bdf98fb3195655675233abed90a1344809fdd930fb8c`.
+  The universal, Bitgongjakso, and zw3rk manifest rows/SHA-256 values are respectively
+  `3102`/`6876b1164638c5a687f9f068c70847b0f2ff27611bdbbaae36bc9d2292429f18`,
+  `234`/`d2ca67906130a0a355fbb58a84db15d2b747aaa4295c4cb886daf20781d45344`, and
+  `1498`/`61120dc8439d4c3af46f5d5aa9960aefb7c7f010d72dbf96a84d6dc7a884b9d6`.
 
 ## Execution invariants
 
