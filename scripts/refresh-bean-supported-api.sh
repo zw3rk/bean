@@ -75,6 +75,10 @@ fi
   exit 2
 }
 if [[ "$EPOCH" == R12 ]]; then
+  [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || {
+    printf '✗ R12 --output must name a new non-symlink path\n' >&2
+    exit 2
+  }
   output_parent=$(cd "$(dirname "$OUTPUT")" && pwd -P)
   output_absolute="$output_parent/$(basename "$OUTPUT")"
   case "$output_absolute" in
@@ -84,6 +88,10 @@ if [[ "$EPOCH" == R12 ]]; then
       ;;
   esac
   if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
+    [[ ! -e "$OBSERVATIONS_OUTPUT" && ! -L "$OBSERVATIONS_OUTPUT" ]] || {
+      printf '✗ R12 --observations must name a new non-symlink path\n' >&2
+      exit 2
+    }
     observations_parent=$(cd "$(dirname "$OBSERVATIONS_OUTPUT")" && pwd -P)
     observations_absolute="$observations_parent/$(basename "$OBSERVATIONS_OUTPUT")"
     case "$observations_absolute" in
@@ -226,8 +234,13 @@ sub hard_denied {
     /\Acom[.]zw3rk[.]bean[.]storage[.]ChainDb(?:[.]|\z)/;
   return 1 if $symbol =~
     /\Acom[.]zw3rk[.]bean[.]consensus[.]ForgeLoop(?:[.]|\z)/;
+  return 1 if $symbol =~ /\Acom[.]zw3rk[.]bean[.]node[.](?:
+      MultiPeerFollower|NodeFollower|ForgeAdoptionLedger|ForgeAdoptionTracker
+    )\z/x;
   return 1 if $symbol =~
     /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]demo[.]/;
+  return 1 if $symbol =~
+    /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.].*Producer/;
   return 0;
 }
 
@@ -388,7 +401,12 @@ for my $key (sort keys %observation) {
       $provider_symbol, $provider_source) = @{$observation{$key}{fields}};
   my $carried = $old_exact{$key};
   my ($classification, $purpose, $artifact, $closure, $remediation, $status);
-  if ($provider_project eq "node-observability-api"
+  if (hard_denied($provider_project, $provider_symbol)) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("prohibited", "internal-implementation-not-api", "-",
+       "compile+runtime;api-only-jdeps-enforced", "LEAN-05",
+       "REMEDIATION-REQUIRED");
+  } elsif ($provider_project eq "node-observability-api"
       && $approved_observability_symbol{$provider_symbol}) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
       ("proposed-supported", "neutral-observability-supported-seam",
@@ -486,11 +504,6 @@ for my $key (sort keys %observation) {
            "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
            "REMEDIATION-REQUIRED");
       }
-    } elsif (hard_denied($provider_project, $provider_symbol)) {
-      ($classification, $purpose, $artifact, $closure, $remediation, $status) =
-        ("prohibited", "internal-implementation-not-api", "-",
-         "compile+runtime;api-only-jdeps-enforced", "LEAN-05",
-         "REMEDIATION-REQUIRED");
     } elsif ($provider_symbol =~
         /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]leios[.]/) {
       ($classification, $purpose, $artifact, $closure, $remediation, $status) =
@@ -873,6 +886,10 @@ if [[ -z "$OBSERVATIONS_INPUT" ]]; then
 else
   current_observations="$TMP/observations-1.tsv"
 fi
+BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$current_observations" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  "$CHECKER" --epoch "$EPOCH" "$ROOT" >/dev/null
 if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
   cp "$current_observations" "$OBSERVATIONS_OUTPUT"
 fi

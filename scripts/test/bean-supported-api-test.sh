@@ -936,9 +936,10 @@ cp "$CHECKER" "$TMP/r10-repository/scripts/check-bean-supported-api.sh"
 cp "$REFRESH" "$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
 cp "$ROOT/scripts/check-node-diagnostics-supported-api.sh" \
   "$TMP/r10-repository/scripts/check-node-diagnostics-supported-api.sh"
-if [[ -d "$ROOT/node-diffusion/build" ]]; then
-  ln -s "$ROOT/node-diffusion/build" "$TMP/r10-repository/node-diffusion/build"
-fi
+(
+  cd "$TMP/r10-repository"
+  gradle --no-daemon --max-workers=1 :node-diffusion:classes >/dev/null
+)
 R10_REFRESH="$TMP/r10-repository/scripts/refresh-bean-supported-api.sh"
 {
   printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
@@ -1152,9 +1153,11 @@ cp "$CHECKER" "$TMP/r12-repository/scripts/check-bean-supported-api.sh"
 cp "$REFRESH" "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh"
 git -C "$TMP/r12-repository" add \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
-git -C "$TMP/r12-repository" \
-  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
-  commit -q -m 'test: install epoch-aware census tools'
+if ! git -C "$TMP/r12-repository" diff --cached --quiet; then
+  git -C "$TMP/r12-repository" \
+    -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+    commit -q -m 'test: install epoch-aware census tools'
+fi
 r12_base=$(git -C "$TMP/r12-repository" rev-parse HEAD)
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
@@ -1180,5 +1183,66 @@ if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   fail "R12 refresh accepted a non-HEAD base"
 fi
 assert_contains "R12 exact HEAD base" "$output" "R12 --base must equal clean HEAD"
+
+printf 'dirty\n' >"$TMP/r12-repository/untracked-dirty-marker"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-dirty.tsv" 2>&1); then
+  fail "R12 refresh accepted a dirty worktree"
+fi
+assert_contains "R12 dirty worktree" "$output" "R12 refresh requires a clean worktree"
+rm "$TMP/r12-repository/untracked-dirty-marker"
+
+in_tree_output="$TMP/r12-repository/config/architecture/r12-through-output-link.tsv"
+ln -s "$in_tree_output" "$TMP/r12-output-link.tsv"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --output "$TMP/r12-output-link.tsv" 2>&1); then
+  fail "R12 refresh followed an output symlink into the source worktree"
+fi
+assert_contains "R12 output symlink" "$output" \
+  "R12 --output must name a new non-symlink path"
+[[ ! -e "$in_tree_output" ]] || fail "R12 output symlink created an in-tree file"
+
+readme_before=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
+ln -s "$TMP/r12-repository/README.md" "$TMP/r12-observations-link.tsv"
+if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations-input "$TMP/r12-observations.tsv" \
+  --observations "$TMP/r12-observations-link.tsv" \
+  --output "$TMP/r12-observations-link-output.tsv" 2>&1); then
+  fail "R12 refresh followed an observations symlink into the source worktree"
+fi
+assert_contains "R12 observations symlink" "$output" \
+  "R12 --observations must name a new non-symlink path"
+readme_after=$(shasum -a 256 "$TMP/r12-repository/README.md" | awk '{print $1}')
+[[ "$readme_before" == "$readme_after" ]] \
+  || fail "R12 observations symlink modified its in-tree target"
+
+{
+  printf '%s\n' "$HEADER"
+  printf 'API-R11-0001\ttype\t%s\tbitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tproposed-supported\tmalicious-carried-policy\tproject::storage@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime\tfixture\t-\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+  printf 'META-BASE\tmeta\t%s\t-\t-\t-\t-\t-\t-\tproposal-only\tpinned-census\t-\tlockstep-0.x\t-\tfixture\tPKG-07B\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+} >"$TMP/r12-hard-deny-previous.tsv"
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tstorage\tcom.zw3rk.bean.storage.ChainDb\tstorage/src/main/java/com/zw3rk/bean/storage/ChainDb.java\tfixture-carried-hard-deny\n'
+} >"$TMP/r12-hard-deny-observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --previous "$TMP/r12-hard-deny-previous.tsv" \
+  --observations-input "$TMP/r12-hard-deny-observations.tsv" \
+  --output "$TMP/r12-hard-deny-output.tsv" >/dev/null
+hard_deny_row=$(awk -F '\t' \
+  '$2 == "type" && $8 == "com.zw3rk.bean.storage.ChainDb" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }' "$TMP/r12-hard-deny-output.tsv")
+[[ "$hard_deny_row" == \
+  $'prohibited\tinternal-implementation-not-api\t-\tLEAN-05\tREMEDIATION-REQUIRED' ]] \
+  || fail "R12 refresh carried a hard-denied classification: $hard_deny_row"
 
 echo "PASS: bean supported API checker fixtures"
