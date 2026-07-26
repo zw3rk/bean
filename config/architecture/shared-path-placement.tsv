@@ -142,6 +142,7 @@ scripts/test/classify-lode-ownership-test.sh	split-coordinator-only	-	-	-	split-
 scripts/test/cut-history-filter-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/cut-materializer-fixture.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/cut-materializer-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
+scripts/test/local-three-owner-split-runner-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	repository-root-template	all-owners	standalone-policy-checks	READY
