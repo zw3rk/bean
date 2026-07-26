@@ -48,6 +48,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 |---|---:|---|---|---|---|---|
 | `bean-commons` | 0 | bitgongjakso | leaf-library | move-or-delete | library | — |
 | `bean-index` | 5 | kalxas | index-application | move | application | `com.zw3rk.bean.index.BeanIndexMain` |
+| `bean-platform` | 0 | zw3rk | publication-platform | retain | library | — |
 | `bean-wallet` | 4 | bitgongjakso | wallet-application | move | application | `com.zw3rk.bean.wallet.App` |
 | `benchmark` | 6 | zw3rk | mixed-benchmark | split-before-cut | conditional-tool | — |
 | `cbor` | 0 | zw3rk | core-library | retain | library | — |
@@ -213,6 +214,7 @@ The nodes and edges below are generated from the same project and direct-product
 graph TD
   bean_commons["bean-commons<br/>bitgongjakso · leaf-library · library"]
   bean_index["bean-index<br/>kalxas · index-application · application"]
+  bean_platform["bean-platform<br/>zw3rk · publication-platform · library"]
   bean_wallet["bean-wallet<br/>bitgongjakso · wallet-application · application"]
   benchmark["benchmark<br/>zw3rk · mixed-benchmark · conditional-tool"]
   cbor["cbor<br/>zw3rk · core-library · library"]

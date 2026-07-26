@@ -3,6 +3,7 @@ rootProject.name = "cardano-bean"
 // Modules are added as each milestone reaches them (keeps the build minimal).
 // M1 (talk & follow): the CBOR codec, the mux, the mini-protocols, test support.
 include(
+    "bean-platform",
     "cbor",
     "crypto",
     // Shared trust-boundary utility libraries (G2): outbound-HTTP SSRF policy, atomic file

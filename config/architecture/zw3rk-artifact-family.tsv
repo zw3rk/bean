@@ -1,0 +1,14 @@
+project	artifact_id	kind	status	refresh_after
+bean-platform	bean-platform	platform	provisional	LEAN05+R5+R6
+cbor	cbor	library	provisional	R5+R6
+consensus	consensus	library	provisional	LEAN05+R5+R6
+crypto	crypto	library	provisional	R5+R6
+crypto-ffi-sodium	crypto-ffi-sodium	library	provisional	R5+R6
+ledger-byron	ledger-byron	library	provisional	R5+R6
+ledger-conway	ledger-conway	library	provisional	R5+R6
+ledger-dijkstra	ledger-dijkstra	library	provisional	R5+R6
+network-mux	network-mux	library	provisional	R5+R6
+network-protocols	network-protocols	library	provisional	R5+R6
+node-diffusion	node-diffusion	library	provisional	LEAN05+R5+R6
+plutus-uplc	plutus-uplc	library	provisional	R5+R6
+storage	storage	library	provisional	LEAN05+R5+R6

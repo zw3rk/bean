@@ -69,12 +69,14 @@ fresh_positive() {
     printf '}\n'
   } >"$repository/build.gradle.kts"
   {
+    # shellcheck disable=SC2016
     printf 'plugins { `maven-publish` }\n'
     printf 'publishing.repositories.maven {\n'
     printf '  url = rootProject.layout.buildDirectory.dir("cut04/maven-staging").get().asFile.toURI()\n'
     printf '}\n'
   } >"$repository/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts"
   {
+    # shellcheck disable=SC2016
     printf 'plugins { `java-platform`; id("cardano-bean.local-publication") }\n'
     printf 'val family = rootProject.file("config/architecture/zw3rk-artifact-family.tsv")\n'
     printf 'check(family.isFile)\n'
@@ -129,9 +131,11 @@ printf 'storage\tstorage\tlibrary\tprovisional\tLEAN05+R5+R6\n' \
 expect_failure "duplicate row" "$duplicate" "duplicate publication project: storage"
 
 unsorted=$(fresh_positive unsorted)
-sed -i.bak '2s/^bean-platform/zz-platform/' \
+awk 'NR == 2 { first = $0; next } NR == 3 { print; print first; next } { print }' \
+  "$unsorted/config/architecture/zw3rk-artifact-family.tsv" \
+  >"$unsorted/config/architecture/zw3rk-artifact-family.tsv.next"
+mv "$unsorted/config/architecture/zw3rk-artifact-family.tsv.next" \
   "$unsorted/config/architecture/zw3rk-artifact-family.tsv"
-rm "$unsorted/config/architecture/zw3rk-artifact-family.tsv.bak"
 expect_failure "unsorted rows" "$unsorted" "rows are not in deterministic byte order"
 
 malformed=$(fresh_positive malformed)
@@ -139,6 +143,7 @@ printf 'broken\trow\n' >>"$malformed/config/architecture/zw3rk-artifact-family.t
 expect_failure "malformed row" "$malformed" "expected 5 tab-separated fields"
 
 missing_plugin=$(fresh_positive missing-plugin)
+# shellcheck disable=SC2016
 printf 'plugins { `java-library` }\n' >"$missing_plugin/cbor/build.gradle.kts"
 expect_failure "allowlisted module missing plugin" "$missing_plugin" \
   "allowlisted project lacks explicit local-publication plugin: cbor"
