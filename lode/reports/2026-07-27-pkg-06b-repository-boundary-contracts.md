@@ -68,7 +68,11 @@ classification emits a graph edge. The sole non-edge classification is a literal
 task-wiring reference whose target already has an emitted MAIN edge in the same build file; a
 TEST-only edge never authorizes it. Dynamic project paths, unmatched references, and accounting
 mismatches are hard failures. The repository root build is outside this per-settings-project scan.
-A custom configuration counts as test/integration scope only when its name proves that scope. The
+A custom configuration counts as test/integration scope only when its name proves that scope.
+Gradle type-safe project accessors are deliberately unsupported: the exact
+`TYPESAFE_PROJECT_ACCESSORS` feature preview in settings and any tokenized lowercase `projects.*`
+accessor in a settings-project build fail closed, while comments, strings, and wrong-case identifiers
+remain inert. Version catalogs do not provide an equivalent project-dependency accessor. The
 publication checker separately continues to reject a `testkit` artifact coordinate; it does not
 duplicate project-graph parsing. No cross-repository fixture artifact is required by the current cut.
 

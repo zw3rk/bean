@@ -20,6 +20,126 @@ die() {
 [[ -f "$SETTINGS" ]] || die "missing authoritative settings file: $SETTINGS"
 [[ -f "$TABLE" ]] || die "missing D-10 classification table: $TABLE"
 
+# Generated type-safe project accessors introduce a second project-dependency grammar. Reject the
+# exact feature preview lexically; accessor-shaped text in comments or strings is not executable.
+typesafe_project_accessor_feature=$(
+  perl -0777 -ne '
+    my $source = $_;
+    my @kind;
+    my @value;
+    my $length = length($source);
+    my $cursor = 0;
+    while ($cursor < $length) {
+      my $character = substr($source, $cursor, 1);
+      if ($character =~ /\s/) {
+        ++$cursor;
+        next;
+      }
+      if (substr($source, $cursor, 2) eq "//") {
+        $cursor += 2;
+        ++$cursor while $cursor < $length
+          && substr($source, $cursor, 1) ne "\n";
+        next;
+      }
+      if (substr($source, $cursor, 2) eq "/*") {
+        my $depth = 1;
+        $cursor += 2;
+        while ($cursor < $length && $depth > 0) {
+          if (substr($source, $cursor, 2) eq "/*") {
+            ++$depth;
+            $cursor += 2;
+          } elsif (substr($source, $cursor, 2) eq "*/") {
+            --$depth;
+            $cursor += 2;
+          } else {
+            ++$cursor;
+          }
+        }
+        next;
+      }
+      if (substr($source, $cursor, 3) eq "\"\"\"") {
+        my $text = "";
+        $cursor += 3;
+        while ($cursor < $length
+          && substr($source, $cursor, 3) ne "\"\"\"") {
+          $text .= substr($source, $cursor, 1);
+          ++$cursor;
+        }
+        $cursor += 3 if $cursor < $length;
+        push @kind, "STRING";
+        push @value, $text;
+        next;
+      }
+      if ($character eq "\"") {
+        my $text = "";
+        ++$cursor;
+        while ($cursor < $length) {
+          my $part = substr($source, $cursor, 1);
+          if ($part eq "\\") {
+            last if $cursor + 1 >= $length;
+            $text .= substr($source, $cursor + 1, 1);
+            $cursor += 2;
+          } elsif ($part eq "\"") {
+            ++$cursor;
+            last;
+          } else {
+            $text .= $part;
+            ++$cursor;
+          }
+        }
+        push @kind, "STRING";
+        push @value, $text;
+        next;
+      }
+      if ($character eq chr(39)) {
+        ++$cursor;
+        while ($cursor < $length) {
+          my $part = substr($source, $cursor, 1);
+          if ($part eq "\\") {
+            $cursor += 2;
+          } elsif ($part eq chr(39)) {
+            ++$cursor;
+            last;
+          } else {
+            ++$cursor;
+          }
+        }
+        push @kind, "CHAR";
+        push @value, "";
+        next;
+      }
+      if ($character =~ /[A-Za-z_]/) {
+        my $start = $cursor;
+        ++$cursor while $cursor < $length
+          && substr($source, $cursor, 1) =~ /[A-Za-z0-9_]/;
+        push @kind, "IDENT";
+        push @value, substr($source, $start, $cursor - $start);
+        next;
+      }
+      push @kind, "SYMBOL";
+      push @value, $character;
+      ++$cursor;
+    }
+    for (my $index = 0; $index + 3 <= $#kind; ++$index) {
+      if (
+        $kind[$index] eq "IDENT"
+        && $value[$index] eq "enableFeaturePreview"
+        && $kind[$index + 1] eq "SYMBOL"
+        && $value[$index + 1] eq "("
+        && $kind[$index + 2] eq "STRING"
+        && $value[$index + 2] eq "TYPESAFE_PROJECT_ACCESSORS"
+        && $kind[$index + 3] eq "SYMBOL"
+        && $value[$index + 3] eq ")"
+      ) {
+        print "enabled\n";
+        last;
+      }
+    }
+  ' "$SETTINGS"
+)
+[[ -z "$typesafe_project_accessor_feature" ]] \
+  || die "unsupported Gradle type-safe project accessors feature in $SETTINGS"
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-dependency-direction.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -468,6 +588,18 @@ while IFS= read -r project; do
         print "__UNSUPPORTED__\tstructural-state\n";
         print "__ACCOUNT__\t0\t0\n";
         next;
+      }
+
+      for (my $index = 0; $index + 1 <= $#token; ++$index) {
+        if (
+          $token[$index]{kind} eq "IDENT"
+          && $token[$index]{value} eq "projects"
+          && $token[$index + 1]{kind} eq "SYMBOL"
+          && $token[$index + 1]{value} eq "."
+        ) {
+          print "__UNSUPPORTED__\tproject-accessor\n";
+          last;
+        }
       }
 
       my $is_ident = sub {

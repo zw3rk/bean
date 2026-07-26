@@ -284,6 +284,12 @@ expect_failure "dependencies.add type-safe private testkit accessor fails closed
 
 project_accessor_non_code=$(fresh_fixture project-accessor-non-code)
 add_private_testkit_project "$project_accessor_non_code"
+cat >>"$project_accessor_non_code/settings.gradle.kts" <<'EOF'
+
+val featureDiagnostic = """enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")"""
+// enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+/* enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS") */
+EOF
 cat >>"$project_accessor_non_code/app/build.gradle.kts" <<'EOF'
 
 val accessorDiagnostic = "testImplementation(projects.testkit)"
