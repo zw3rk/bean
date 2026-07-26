@@ -209,9 +209,9 @@ final class Phase2DiagnosticsTest {
     assertTrue(report.found());
     assertTrue(report.complete());
     assertEquals(1, report.producerTransactionsFound());
-    assertTrue(report.analysis().contains("MATCH"));
     assertEquals(42, report.protocolMajor());
-    assertTrue(report.analysis().contains("pv=42"));
+    assertTrue(report.analysis().contains("protocolMajor=42"));
+    assertTrue(report.analysis().contains("-- resolved inputs (sorted TxIn order) --"));
     assertTrue(report.transactionsScanned() <= roomy.maxTransactions());
     assertArrayEquals(transaction(producerBody), report.artifacts().producers().getFirst().bytes());
     assertArrayEquals(transaction(targetBody), report.artifacts().targetTransaction());
@@ -348,6 +348,76 @@ final class Phase2DiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new Phase2Diagnostics.NamedArtifact("../escape", new byte[] {1}));
+  }
+
+  @Test
+  void rcaReportValidatesMissingIdsAndRepresentableArtifactConsistency() {
+    String id = HexFormat.of().formatHex(fill(32, 7));
+    var producer = new Phase2Diagnostics.TransactionArtifact(id, new byte[] {1});
+    var artifacts =
+        new Phase2Diagnostics.RcaArtifacts(
+            new byte[] {2}, List.of(producer), List.of(), "analysis");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                true,
+                0,
+                0,
+                9,
+                id,
+                1,
+                1,
+                List.of("not-a-txid"),
+                "analysis",
+                artifacts));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                true,
+                0,
+                0,
+                9,
+                id,
+                1,
+                0,
+                List.of(),
+                "analysis",
+                artifacts));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                false,
+                false,
+                -1,
+                -1,
+                -1,
+                id,
+                0,
+                1,
+                List.of(),
+                "analysis",
+                new Phase2Diagnostics.RcaArtifacts(
+                    new byte[0], List.of(), List.of(), "analysis")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                id,
+                1,
+                0,
+                java.util.Collections.nCopies(1_000_001, id),
+                "analysis"));
   }
 
   @Test

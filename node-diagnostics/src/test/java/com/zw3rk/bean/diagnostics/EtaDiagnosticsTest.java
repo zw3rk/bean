@@ -240,6 +240,45 @@ final class EtaDiagnosticsTest {
         IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(alias, 10));
   }
 
+  @Test
+  void boundedImmutableReadsNeverWriteOrIndexPastTheLimit(@TempDir Path dir) throws Exception {
+    Path store = Files.createDirectory(dir.resolve("store"));
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 10, fill(32, 1), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+      db.append(1, 20, fill(32, 2), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+    }
+
+    Map<String, String> indexedBefore = fileSnapshot(store);
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+    assertEquals(indexedBefore, fileSnapshot(store));
+
+    Files.delete(store.resolve("index"));
+    Map<String, String> scanBefore = fileSnapshot(store);
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 1));
+    assertEquals(scanBefore, fileSnapshot(store));
+    assertFalse(Files.exists(store.resolve("index")));
+  }
+
+  @Test
+  void inspectAndRefoldRejectSymlinkEntriesWithoutWriting(@TempDir Path dir) throws Exception {
+    Path store = Files.createDirectory(dir.resolve("store"));
+    Path outside = Files.write(dir.resolve("outside"), new byte[] {1});
+    Files.createSymbolicLink(store.resolve("seg-00000000.dat"), outside);
+    var request =
+        new EtaDiagnostics.RefoldRequest(
+            store, fill(32, 1), 100, 10, 0.05, 10, List.of());
+
+    assertThrows(
+        IllegalArgumentException.class, () -> EtaDiagnostics.inspectImmutable(store, 10));
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.refold(request));
+    try (var paths = Files.list(store)) {
+      assertEquals(
+          List.of("seg-00000000.dat"), paths.map(p -> p.getFileName().toString()).toList());
+    }
+  }
+
   private static Path blockFixture() {
     Path root = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
     return Files.isRegularFile(root)
@@ -251,5 +290,17 @@ final class EtaDiagnosticsTest {
     byte[] bytes = new byte[size];
     java.util.Arrays.fill(bytes, (byte) value);
     return bytes;
+  }
+
+  private static Map<String, String> fileSnapshot(Path root) throws Exception {
+    Map<String, String> snapshot = new java.util.TreeMap<>();
+    try (var paths = Files.walk(root)) {
+      for (Path path : paths.filter(Files::isRegularFile).toList()) {
+        snapshot.put(
+            root.relativize(path).toString(),
+            HexFormat.of().formatHex(Files.readAllBytes(path)));
+      }
+    }
+    return snapshot;
   }
 }
