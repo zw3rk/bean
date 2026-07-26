@@ -63,6 +63,7 @@ lode/handoff/2026-07-23-repository-boundary-coordination.md	split-coordinator-on
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-cut04-node-distribution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-three-owner-full-local-split.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/handoff/2026-07-27-transactional-local-split-runner.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-23-pkg-07-supported-zw3rk-api-census-6ed2bc236.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
@@ -97,6 +98,7 @@ lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	split-coordinator-only
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-cut05b-owner-root-overlays.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/reports/2026-07-27-transactional-local-split-runner.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 node-app/src/test/resources/contracts/kalxas-chain/contract.properties	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY
 node-app/src/test/resources/contracts/kalxas-chain/empty.json	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY
 node-app/src/test/resources/contracts/kalxas-chain/forked.json	retire-before-cut	-	-	-	split-coordinator	before-local-materialization	READY

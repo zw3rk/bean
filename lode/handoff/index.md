@@ -48,3 +48,4 @@ title: "handoff/ index"
 - [CUT-04 pinned local node distribution](2026-07-26-cut04-node-distribution.md)
 - [PKG-08B pending-DEX extraction](2026-07-26-pkg-08b-dex-pending.md)
 - [Three-owner full local repository split](2026-07-26-three-owner-full-local-split.md)
+- [Transactional local split runner handoff](2026-07-27-transactional-local-split-runner.md)

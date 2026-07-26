@@ -140,6 +140,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-26-cut04-node-distribution.md](handoff/2026-07-26-cut04-node-distribution.md) — CUT-04 pinned local node distribution
 - [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
+- [handoff/2026-07-27-transactional-local-split-runner.md](handoff/2026-07-27-transactional-local-split-runner.md) — Transactional local split runner handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/2026-07-18-repository-boundaries-and-lean-execution.md](plan/2026-07-18-repository-boundaries-and-lean-execution.md) — Repository boundaries and lean architecture — multi-agent execution plan
@@ -434,6 +435,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement rebased onto the R4 parent
 - [reports/2026-07-27-cut05b-owner-root-overlays.md](reports/2026-07-27-cut05b-owner-root-overlays.md) — CUT-05B complete owner root overlays
 - [reports/2026-07-27-pkg-06b-repository-boundary-contracts.md](reports/2026-07-27-pkg-06b-repository-boundary-contracts.md) — PKG-06B repository boundary contract catalog
+- [reports/2026-07-27-transactional-local-split-runner.md](reports/2026-07-27-transactional-local-split-runner.md) — Fail-closed transactional local split runner
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

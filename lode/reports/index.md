@@ -171,3 +171,4 @@ title: "reports/ index"
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)
 - [CUT-05B complete owner root overlays](2026-07-27-cut05b-owner-root-overlays.md)
 - [PKG-06B repository boundary contract catalog](2026-07-27-pkg-06b-repository-boundary-contracts.md)
+- [Fail-closed transactional local split runner](2026-07-27-transactional-local-split-runner.md)

@@ -46,6 +46,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [CUT-04 pinned local node distribution](../reports/2026-07-26-cut04-node-distribution.md)
+- [Transactional local split runner](../reports/2026-07-27-transactional-local-split-runner.md)
+- [Transactional runner handoff](2026-07-27-transactional-local-split-runner.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - `AGENTS.md` and `CLAUDE.md`
 
@@ -316,7 +318,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family, BOM, and node distribution | IMPLEMENTED; POST-REBASE RUNTIME RERUN PENDING | producer ledger and cold owner consumers exist; the pinned zw3rk node archive plus separate Bitgong external-N2C consumer are rebased, with actual `installDist`/producer proofs still pending |
 | CUT-05 | Final zero-conditional manifests and root templates | PENDING | `--require-final` passes at one committed SHA |
-| CUT-06 | Deterministic history-preserving materializers and disposable rehearsal | ENGINE COMPLETE; LIVE REHEARSAL BLOCKED BY CUT-05 | repeated fixture output/path/history hashes match; final committed tuple still required |
+| CUT-06 | Deterministic history materializers and transactional local runner | RUNNER IMPLEMENTED; NORMAL PREPARE BLOCKED BY FINAL CUT INPUTS | repeated fixture output/path/history hashes match; tested three-phase journal/rollback runner exists; final committed tuple, NOTICE files, archive path, and cold owner roots still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
 | CUT-07B | Create and validate final local Bitgongjakso repository | PENDING | clean independent build/test/policy closure |
 | CUT-08 | Remove moved source from zw3rk repository and validate retained node | PENDING | no moved source; node-only build/test/policy closure |
