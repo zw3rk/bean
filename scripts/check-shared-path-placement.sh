@@ -240,6 +240,7 @@ fail("$catalog_path has malformed header")
     && $actual_catalog_header eq $catalog_header;
 
 my %placement;
+my %owner_destination;
 my $previous;
 my $catalog_line_number = 1;
 my @blocked;
@@ -247,6 +248,8 @@ my %count;
 for my $line (@catalog_line) {
   ++$catalog_line_number;
   fail("$catalog_path:$catalog_line_number contains a blank row") if $line eq "";
+  fail("$catalog_path:$catalog_line_number literal C0 or DEL byte is forbidden")
+    if $line =~ /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
   my @field = split(/\t/, $line, -1);
   fail("$catalog_path:$catalog_line_number expected 8 fields")
     unless @field == 8;
@@ -294,6 +297,31 @@ for my $line (@catalog_line) {
       if $roots eq "-";
     fail("$catalog_path:$catalog_line_number $disposition requires a destination")
       if $destination eq "-";
+    if ($authority eq "zw3rk"
+        || $authority eq "bitgongjakso"
+        || $authority eq "kalxas") {
+      fail("$catalog_path:$catalog_line_number authority $authority is incompatible "
+          . "with destination roots $roots")
+        unless $roots eq $authority;
+    } elsif ($authority eq "all-owners") {
+      fail("$catalog_path:$catalog_line_number all-owners authority requires all "
+          . "three destination roots")
+        unless $roots eq "bitgongjakso,zw3rk,kalxas";
+    } elsif ($authority eq "split-coordinator") {
+      fail("$catalog_path:$catalog_line_number split-coordinator owner-root placement "
+          . "requires all three destination roots")
+        unless $roots eq "bitgongjakso,zw3rk,kalxas";
+    }
+    for my $root_name (split(/,/, $roots, -1)) {
+      my $key = "$root_name\0$destination";
+      if (exists $owner_destination{$key}) {
+        fail("$catalog_path:$catalog_line_number duplicate owner-root destination "
+            . "$root_name:" . encode_path($destination)
+            . " for " . encode_path($owner_destination{$key})
+            . " and " . encode_path($source));
+      }
+      $owner_destination{$key} = $source;
+    }
   }
   if ($disposition eq "owner-root-copy") {
     fail("$catalog_path:$catalog_line_number owner-root-copy generator must be '-'")

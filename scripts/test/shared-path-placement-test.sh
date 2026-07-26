@@ -115,7 +115,7 @@ perl -pi -e \
   's/^LICENSE\towner-root-copy\tbitgongjakso,zw3rk,kalxas\tLICENSE\t-\tsplit-coordinator\t-\tREADY$/LICENSE\towner-root-copy\tzw3rk\tLICENSE\t-\tsplit-coordinator\t-\tREADY/' \
   "$catalog"
 expect_failure "legal file must reach every root" \
-  "LICENSE must be copied byte-exactly to all three owner roots" \
+  "split-coordinator owner-root placement requires all three destination roots" \
   "$CHECKER" "$fixture"
 restore_fixture
 
