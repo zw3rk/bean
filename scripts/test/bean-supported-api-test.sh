@@ -1349,10 +1349,19 @@ fi
 assert_contains "R12 bytecode bypass isolation" "$output" \
   "BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden"
 
+cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
+  "$TMP/r12-dependency-direction-original.sh"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'printf '"'"'✓ dependency direction: 38 projects; 113 direct main edges; 19 declared test/integration edges; 1 live declared exceptions; fixture\\n'"'"'\n'
+} >"$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
   "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
   --epoch R12 --validate-generated "$r12_generated_manifest" \
-  "$R12_PRODUCTION_REPOSITORY" >/dev/null
+  "$R12_PRODUCTION_REPOSITORY" >/dev/null \
+  || fail "R12 exact-base validation consumed caller dependency-script drift"
+cp "$TMP/r12-dependency-direction-original.sh" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 
 awk -F '\t' 'NR == 1 || !($2 == "type" && !removed++)' \
   "$TMP/r12-table.tsv" >"$TMP/r12-omissive-table.tsv"
@@ -1370,18 +1379,6 @@ perl -0pi -e \
   "$TMP/r12-stale-meta.tsv"
 expect_r12_generated_validation_failure "R12 generated meta hashes" \
   "missing or stale pinned hash kalxas-sha256" "$TMP/r12-stale-meta.tsv"
-
-cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
-  "$TMP/r12-dependency-direction-original.sh"
-{
-  printf '#!/usr/bin/env bash\n'
-  printf 'printf '"'"'✓ dependency direction: 38 projects; 113 direct main edges; 19 declared test/integration edges; 1 live declared exceptions; fixture\\n'"'"'\n'
-} >"$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
-expect_r12_generated_validation_failure "R12 generated dependency graph" \
-  "R12 declared dependency graph is not a complete zero-exception graph" \
-  "$TMP/r12-table.tsv"
-cp "$TMP/r12-dependency-direction-original.sh" \
-  "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 
 if output=$("$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$R10_BASE" \

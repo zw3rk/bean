@@ -37,6 +37,9 @@ FIXTURE_PUBLICATION_READY=
 FIXTURE_PUBLICATION_CONTINUE=
 FIXTURE_SECOND_READY=
 FIXTURE_SECOND_CONTINUE=
+FIXTURE_INPUT_READY=
+FIXTURE_INPUT_CONTINUE=
+FIXTURE_HIDDEN_COPY_FAILURE=
 TMP=
 TMP_IDENTITY=
 cleanup() {
@@ -45,6 +48,7 @@ cleanup() {
 use strict;
 use warnings;
 use File::Basename qw(basename dirname);
+use File::Path qw(remove_tree);
 
 my ($temporary, $expected) = @ARGV;
 sub identity {
@@ -76,13 +80,25 @@ my %owned = map { $_ => 1 } qw(
   table-next-2.tsv
   table-next-3.tsv
 );
+my %owned_directory = map { $_ => 1 } qw(exact-base);
 for my $entry (@entry) {
-  exit 0 unless $owned{$entry};
   my @stat = lstat($entry);
-  exit 0 unless @stat && -f _ && !-l _;
+  exit 0 unless @stat && !-l _;
+  if ($owned{$entry}) {
+    exit 0 unless -f _;
+  } elsif ($owned_directory{$entry}) {
+    exit 0 unless -d _;
+  } else {
+    exit 0;
+  }
 }
-for my $entry (@entry) {
+for my $entry (grep { $owned{$_} } @entry) {
   unlink($entry) or exit 0;
+}
+for my $entry (grep { $owned_directory{$_} } @entry) {
+  my $error;
+  remove_tree($entry, {safe => 1, error => \$error});
+  exit 0 if ($error && @{$error}) || -e $entry || -l $entry;
 }
 my $parent = dirname($temporary);
 my $name = basename($temporary);
@@ -99,6 +115,136 @@ directory_identity() {
     die "cannot stat $ARGV[0]: $!\n" unless @identity;
     print "$identity[0]:$identity[1]\n";
   ' "$1"
+}
+
+capture_regular_file() {
+  local source=$1
+  local destination=$2
+  local description=$3
+  perl - "$source" "$destination" "$description" <<'PERL'
+use strict;
+use warnings;
+use Fcntl qw(O_CREAT O_EXCL O_RDONLY O_WRONLY);
+
+my ($source, $destination, $description) = @ARGV;
+sub fail { die "✗ $description: $_[0]\n"; }
+sub identity {
+  my ($value) = @_;
+  my @stat = ref($value) ? stat($value) : lstat($value);
+  return unless @stat;
+  return "$stat[0]:$stat[1]";
+}
+
+my $path_identity = identity($source);
+fail("input is not a regular non-symlink file")
+  unless defined($path_identity) && -f $source && !-l $source;
+sysopen my $in, $source, O_RDONLY
+  or fail("cannot open input: $!");
+fail("input identity changed while opening")
+  unless -f $in && (identity($in) // "") eq $path_identity;
+sysopen my $out, $destination, O_WRONLY | O_CREAT | O_EXCL, 0600
+  or fail("cannot create private capture: $!");
+my $buffer;
+while (1) {
+  my $read = sysread($in, $buffer, 131072);
+  fail("cannot read input: $!") unless defined $read;
+  last if $read == 0;
+  my $offset = 0;
+  while ($offset < $read) {
+    my $written = syswrite($out, $buffer, $read - $offset, $offset);
+    fail("cannot write private capture: $!") unless defined $written;
+    $offset += $written;
+  }
+}
+close $out or fail("cannot close private capture: $!");
+fail("input pathname changed during capture")
+  unless (identity($source) // "") eq $path_identity;
+close $in or fail("cannot close input: $!");
+PERL
+}
+
+fixture_wait_barrier() {
+  local ready=$1
+  local continue_path=$2
+  [[ -n "$ready$continue_path" ]] || return 0
+  perl - "$ready" "$continue_path" <<'PERL'
+use strict;
+use warnings;
+use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
+my ($ready, $continue) = @ARGV;
+die "✗ incomplete fixture input barrier\n"
+  if $ready eq "" || $continue eq "";
+sysopen my $ready_fh, $ready, O_WRONLY | O_CREAT | O_EXCL, 0600
+  or die "✗ cannot create fixture input barrier $ready: $!\n";
+print {$ready_fh} "ready\n"
+  or die "✗ cannot write fixture input barrier $ready: $!\n";
+close $ready_fh
+  or die "✗ cannot close fixture input barrier $ready: $!\n";
+for (1 .. 12000) {
+  exit 0 if -f $continue;
+  select undef, undef, undef, 0.01;
+}
+die "✗ fixture input barrier timed out\n";
+PERL
+}
+
+prepare_exact_evidence_root() {
+  local evidence_root=$1
+  git init -q "$evidence_root"
+  git -C "$evidence_root" -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$BASE"
+  git -C "$evidence_root" -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
+  git -C "$evidence_root" checkout -q --detach "$BASE"
+  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == "$BASE" ]] \
+    || {
+      printf '✗ R12 evidence clone did not resolve exact base %s\n' "$BASE" >&2
+      exit 1
+    }
+  git -C "$evidence_root" cat-file -e "$BASE^{tree}" || {
+    printf '✗ R12 evidence clone lacks the exact base tree\n' >&2
+    exit 1
+  }
+  git -C "$evidence_root" cat-file -e "$R10_BASE^{commit}" || {
+    printf '✗ R12 evidence clone lacks the immutable R10 comparison base\n' >&2
+    exit 1
+  }
+  [[ -z "$(git -C "$evidence_root" status --porcelain --untracked-files=all)" ]] \
+    || {
+      printf '✗ R12 evidence clone is not clean before its build\n' >&2
+      exit 1
+    }
+  (
+    cd "$evidence_root"
+    gradle --no-daemon --max-workers=1 \
+      :bean-commons:classes \
+      :bean-index:classes \
+      :bean-wallet:classes \
+      :dex-pending:classes \
+      :node-app:classes \
+      :node-diagnostics:classes \
+      :node-ops-forge:classes \
+      :node-ops-perf:classes \
+      :node-ops-tools:classes \
+      :relay-app:classes \
+      :relay-runtime:classes \
+      :sentry-agent:classes \
+      :sentry-coordinator:classes \
+      :sentry-domain:classes \
+      :sentry-enricher:classes \
+      :sentry-event:classes \
+      :sentry-forktracker:classes \
+      :sentry-ingest:classes \
+      :sentry-protocol:classes \
+      :sentry-spool:classes \
+      :sentry-validator:classes \
+      :tx-fuzzer:classes
+  )
+  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == "$BASE" \
+      && -z "$(git -C "$evidence_root" diff --name-only HEAD --)" ]] || {
+    printf '✗ R12 exact-base build changed committed source or provenance\n' >&2
+    exit 1
+  }
 }
 
 prepare_destination() {
@@ -137,7 +283,7 @@ publish_pair_no_clobber() {
     "${OBSERVATIONS_PARENT_IDENTITY:-}" "${OBSERVATIONS_BASENAME:-}" \
     "${OBSERVATIONS_STAGE:-}" "$FIXTURE_PUBLICATION_READY" \
     "$FIXTURE_PUBLICATION_CONTINUE" "$FIXTURE_SECOND_READY" \
-    "$FIXTURE_SECOND_CONTINUE" <<'PERL'
+    "$FIXTURE_SECOND_CONTINUE" "$FIXTURE_HIDDEN_COPY_FAILURE" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -146,7 +292,7 @@ use Fcntl qw(O_CREAT O_EXCL O_RDONLY O_WRONLY);
 my ($output_parent, $output_parent_identity, $output_name, $output_source,
     $observations_parent, $observations_parent_identity, $observations_name,
     $observations_source, $publication_ready, $publication_continue,
-    $second_ready, $second_continue) = @ARGV;
+    $second_ready, $second_continue, $hidden_copy_failure) = @ARGV;
 
 sub fail {
   die "✗ R12 publication failed: $_[0]\n";
@@ -192,24 +338,36 @@ sub open_source {
 }
 
 sub copy_to_hidden {
-  my ($in, $source, $hidden) = @_;
+  my ($in, $source, $hidden, $label) = @_;
   sysopen my $out, $hidden, O_WRONLY | O_CREAT | O_EXCL, 0600
     or fail("cannot create descriptor-bound stage $hidden: $!");
-  my $buffer;
-  while (1) {
-    my $read = sysread($in, $buffer, 131072);
-    fail("cannot read staged source $source: $!") unless defined $read;
-    last if $read == 0;
-    my $offset = 0;
-    while ($offset < $read) {
-      my $written = syswrite($out, $buffer, $read - $offset, $offset);
-      fail("cannot write descriptor-bound stage $hidden: $!")
-        unless defined $written;
-      $offset += $written;
+  my $owned_identity = identity($out);
+  my $error;
+  eval {
+    fail("injected $label hidden-copy failure")
+      if $hidden_copy_failure eq $label;
+    my $buffer;
+    while (1) {
+      my $read = sysread($in, $buffer, 131072);
+      fail("cannot read staged source $source: $!") unless defined $read;
+      last if $read == 0;
+      my $offset = 0;
+      while ($offset < $read) {
+        my $written = syswrite($out, $buffer, $read - $offset, $offset);
+        fail("cannot write descriptor-bound stage $hidden: $!")
+          unless defined $written;
+        $offset += $written;
+      }
     }
+    close $out or fail("cannot close descriptor-bound stage $hidden: $!");
+    1;
+  } or $error = $@ || "unknown hidden-copy failure\n";
+  if (defined $error) {
+    close $out;
+    remove_if_owned($hidden, $owned_identity);
+    die $error;
   }
-  close $out or fail("cannot close descriptor-bound stage $hidden: $!");
-  return ($hidden, identity($hidden));
+  return ($hidden, $owned_identity);
 }
 
 sub remove_if_owned {
@@ -263,11 +421,12 @@ fail("observations target appeared before publication")
 my $nonce = "$$-" . int(rand(1_000_000_000));
 ($output_hidden, $output_identity) =
   copy_to_hidden(
-    $output_source_handle, $output_source, ".bean-census-output-$nonce");
+    $output_source_handle, $output_source, ".bean-census-output-$nonce",
+    "output");
 if ($observations_parent ne "") {
   ($observations_hidden, $observations_identity) = copy_to_hidden(
     $observations_source_handle, $observations_source,
-    ".bean-census-observations-$nonce");
+    ".bean-census-observations-$nonce", "observations");
 }
 close $output_source_handle
   or fail("cannot close staged source $output_source: $!");
@@ -329,6 +488,13 @@ while (($#)); do
       shift; FIXTURE_SECOND_READY=${1-}
       shift; FIXTURE_SECOND_CONTINUE=${1-}
       ;;
+    --fixture-input-barrier)
+      shift; FIXTURE_INPUT_READY=${1-}
+      shift; FIXTURE_INPUT_CONTINUE=${1-}
+      ;;
+    --fixture-hidden-copy-failure)
+      shift; FIXTURE_HIDDEN_COPY_FAILURE=${1-}
+      ;;
     -h|--help) usage; exit 0 ;;
     *) printf '✗ unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -389,16 +555,37 @@ if [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]]; then
   }
 fi
 if [[ -n "$FIXTURE_PUBLICATION_READY$FIXTURE_PUBLICATION_CONTINUE" \
-    || -n "$FIXTURE_SECOND_READY$FIXTURE_SECOND_CONTINUE" ]]; then
+    || -n "$FIXTURE_SECOND_READY$FIXTURE_SECOND_CONTINUE" \
+    || -n "$FIXTURE_INPUT_READY$FIXTURE_INPUT_CONTINUE" \
+    || -n "$FIXTURE_HIDDEN_COPY_FAILURE" ]]; then
   [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]] || {
-    printf '✗ publication barriers require committed synthetic-fixture mode\n' >&2
+    printf '✗ fixture fault controls require committed synthetic-fixture mode\n' >&2
     exit 2
   }
 fi
+case "$FIXTURE_HIDDEN_COPY_FAILURE" in
+  ""|output|observations) ;;
+  *)
+    printf '✗ fixture hidden-copy failure must be output or observations\n' >&2
+    exit 2
+    ;;
+esac
 [[ -n "$OUTPUT" ]] || {
   printf '✗ --output is required\n' >&2
   exit 2
 }
+FIXTURE_MODE=$([[ -n "$OBSERVATIONS_INPUT$FIXTURE_OBSERVATIONS_INPUT" ]] \
+  && printf 1 || printf 0)
+if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
+  [[ -z "$PREVIOUS" ]] || {
+    printf '✗ R12 production --previous is fixed to the committed base table\n' >&2
+    exit 2
+  }
+  [[ -n "$OBSERVATIONS_OUTPUT" ]] || {
+    printf '✗ R12 production refresh requires --observations for paired publication\n' >&2
+    exit 2
+  }
+fi
 REQUESTED_OUTPUT=$OUTPUT
 REQUESTED_OBSERVATIONS_OUTPUT=$OBSERVATIONS_OUTPUT
 temporary_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
@@ -424,10 +611,11 @@ if [[ "$EPOCH" == R12 ]]; then
   fi
 fi
 EFFECTIVE_OBSERVATIONS_INPUT=$OBSERVATIONS_INPUT
-FIXTURE_MODE=$([[ -n "$OBSERVATIONS_INPUT" ]] && printf 1 || printf 0)
 if [[ -n "$FIXTURE_OBSERVATIONS_INPUT" ]]; then
-  EFFECTIVE_OBSERVATIONS_INPUT=$FIXTURE_OBSERVATIONS_INPUT
-  FIXTURE_MODE=1
+  capture_regular_file "$FIXTURE_OBSERVATIONS_INPUT" \
+    "$TMP/observations-current.tsv" "fixture observations"
+  EFFECTIVE_OBSERVATIONS_INPUT="$TMP/observations-current.tsv"
+  fixture_wait_barrier "$FIXTURE_INPUT_READY" "$FIXTURE_INPUT_CONTINUE"
 fi
 if [[ -z "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   command -v jdeps >/dev/null || {
@@ -435,10 +623,6 @@ if [[ -z "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
     exit 2
   }
 fi
-NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
-  "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
-)
-
 resolved=$(git -C "$ROOT" rev-parse --verify "$BASE^{commit}")
 [[ "$resolved" == "$BASE" ]] || {
   printf '✗ base does not resolve exactly: %s\n' "$BASE" >&2
@@ -452,6 +636,18 @@ if [[ -n "$changed" ]]; then
   printf '✗ main-source drift after refresh base:\n%s\n' "$changed" >&2
   exit 1
 fi
+
+EVIDENCE_ROOT=$ROOT
+EVIDENCE_CHECKER=$CHECKER
+if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
+  EVIDENCE_ROOT="$TMP/exact-base"
+  prepare_exact_evidence_root "$EVIDENCE_ROOT"
+  EVIDENCE_CHECKER="$EVIDENCE_ROOT/scripts/check-bean-supported-api.sh"
+fi
+NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
+  "$EVIDENCE_ROOT/scripts/check-node-diagnostics-supported-api.sh" \
+    --emit-symbol-closure "$EVIDENCE_ROOT"
+)
 
 BASE_MANIFEST="$TMP/base-kalxas-extraction.paths"
 GENERATED_MANIFEST="$TMP/generated-kalxas-extraction.paths"
@@ -476,16 +672,21 @@ if [[ -z "$PREVIOUS" ]]; then
     printf '✗ refresh base lacks the previous supported-API table\n' >&2
     exit 1
   }
+elif [[ "$EPOCH" == R12 ]]; then
+  capture_regular_file "$PREVIOUS" "$TMP/previous.tsv" "fixture previous table"
+  PREVIOUS="$TMP/previous.tsv"
 fi
 if [[ -n "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   cp "$EFFECTIVE_OBSERVATIONS_INPUT" "$TMP/observations-1.tsv"
   cp "$EFFECTIVE_OBSERVATIONS_INPUT" "$TMP/observations-2.tsv"
 else
   BEAN_SUPPORTED_API_TABLE="$PREVIOUS" \
-    "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
+    "$EVIDENCE_CHECKER" --epoch "$EPOCH" --emit-observations \
+    --observations-base "$BASE" "$EVIDENCE_ROOT" \
     >"$TMP/observations-1.tsv"
   BEAN_SUPPORTED_API_TABLE="$PREVIOUS" \
-    "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
+    "$EVIDENCE_CHECKER" --epoch "$EPOCH" --emit-observations \
+    --observations-base "$BASE" "$EVIDENCE_ROOT" \
     >"$TMP/observations-2.tsv"
 fi
 cmp -s "$TMP/observations-1.tsv" "$TMP/observations-2.tsv" || {
@@ -496,7 +697,8 @@ generate_table() {
   local previous_path=$1
   local observations_path=$2
   local output_path=$3
-  perl - "$ROOT" "$BASE" "$previous_path" "$observations_path" "$output_path" \
+  perl - "$EVIDENCE_ROOT" "$BASE" "$previous_path" "$observations_path" \
+    "$output_path" \
     "$EPOCH" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$FIXTURE_MODE" <<'PERL'
 use strict;
 use warnings;
@@ -1229,10 +1431,12 @@ if [[ -z "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   fixed_point=0
   for iteration in 1 2 3; do
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-      "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
+      "$EVIDENCE_CHECKER" --epoch "$EPOCH" --emit-observations \
+      --observations-base "$BASE" "$EVIDENCE_ROOT" \
       >"$TMP/observations-next-1.tsv"
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-      "$CHECKER" --epoch "$EPOCH" --emit-observations --observations-base "$BASE" \
+      "$EVIDENCE_CHECKER" --epoch "$EPOCH" --emit-observations \
+      --observations-base "$BASE" "$EVIDENCE_ROOT" \
       >"$TMP/observations-next-2.tsv"
     cmp -s "$TMP/observations-next-1.tsv" "$TMP/observations-next-2.tsv" || {
       printf '✗ enriched observation extraction is not byte-identical\n' >&2
@@ -1261,11 +1465,11 @@ if [[ -n "$EFFECTIVE_OBSERVATIONS_INPUT" ]]; then
   BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
     BEAN_SUPPORTED_API_OBSERVATIONS="$current_observations" \
     BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
-    "$CHECKER" --epoch "$EPOCH" "$ROOT" >/dev/null
+    "$EVIDENCE_CHECKER" --epoch "$EPOCH" "$EVIDENCE_ROOT" >/dev/null
 else
   BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
-    "$CHECKER" --epoch "$EPOCH" --validate-generated "$GENERATED_MANIFEST" \
-    "$ROOT" >/dev/null
+    "$EVIDENCE_CHECKER" --epoch "$EPOCH" \
+    --validate-generated "$GENERATED_MANIFEST" "$EVIDENCE_ROOT" >/dev/null
 fi
 if [[ -n "$OBSERVATIONS_OUTPUT" ]]; then
   cp "$current_observations" "$OBSERVATIONS_OUTPUT"

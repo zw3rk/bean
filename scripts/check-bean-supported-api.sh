@@ -2,6 +2,30 @@
 # ADR-0040 / PKG-07 — census the proposed, explicitly non-final zw3rk Java surface.
 set -euo pipefail
 
+EVIDENCE_TMP=
+EVIDENCE_TMP_IDENTITY=
+R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
+cleanup_evidence() {
+  [[ -n "$EVIDENCE_TMP" && -n "$EVIDENCE_TMP_IDENTITY" ]] || return 0
+  perl - "$EVIDENCE_TMP" "$EVIDENCE_TMP_IDENTITY" <<'PERL_CLEANUP' || true
+use strict;
+use warnings;
+use File::Path qw(remove_tree);
+my ($temporary, $expected) = @ARGV;
+sub identity {
+  my ($path) = @_;
+  my @stat = lstat($path);
+  return unless @stat;
+  return "$stat[0]:$stat[1]";
+}
+exit 0 unless (identity($temporary) // "") eq $expected;
+my $error;
+remove_tree($temporary, {safe => 1, error => \$error});
+exit 0 if $error && @{$error};
+PERL_CLEANUP
+}
+trap cleanup_evidence EXIT
+
 usage() {
   cat <<'EOF'
 usage: check-bean-supported-api.sh [--epoch R10|R12] [--require-remediated]
@@ -115,15 +139,58 @@ if [[ -n "$GENERATED_MANIFEST" ]]; then
     exit 2
   fi
 fi
-NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS=$(
-  "$ROOT/scripts/check-node-diagnostics-supported-api.sh" --emit-symbol-closure "$ROOT"
-)
+GENERATED_EVIDENCE_ROOT=
+GENERATED_EVIDENCE_BASE=
+if [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]]; then
+  evidence_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+  EVIDENCE_TMP=$(mktemp -d "$evidence_parent/bean-supported-api-check-r12.XXXXXX")
+  EVIDENCE_TMP_IDENTITY=$(
+    perl -e '
+      my @identity = stat($ARGV[0]);
+      die "cannot stat $ARGV[0]: $!\n" unless @identity;
+      print "$identity[0]:$identity[1]\n";
+    ' "$EVIDENCE_TMP"
+  )
+  evidence_base=$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')
+  evidence_root="$EVIDENCE_TMP/exact-base"
+  git init -q "$evidence_root"
+  git -C "$evidence_root" -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$evidence_base"
+  git -C "$evidence_root" -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
+  git -C "$evidence_root" checkout -q --detach "$evidence_base"
+  [[ "$(git -C "$evidence_root" rev-parse --verify 'HEAD^{commit}')" == \
+      "$evidence_base" \
+      && -z "$(git -C "$evidence_root" status --porcelain --untracked-files=all)" ]] \
+    || {
+      printf '✗ R12 generated validation could not bind an exact-base clone\n' >&2
+      exit 1
+    }
+  git -C "$evidence_root" cat-file -e "$evidence_base^{tree}" || {
+    printf '✗ R12 generated validation clone lacks the exact base tree\n' >&2
+    exit 1
+  }
+  git -C "$evidence_root" cat-file -e "$R10_BASE^{commit}" || {
+    printf '✗ R12 generated validation clone lacks the immutable R10 comparison base\n' >&2
+    exit 1
+  }
+  GENERATED_EVIDENCE_ROOT=$evidence_root
+  GENERATED_EVIDENCE_BASE=$evidence_base
+fi
 
-exec perl - "$ROOT" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
+run_validation() {
+  local validation_root=$1
+  local preflight_only=$2
+  local node_diagnostics_supported_symbols
+  node_diagnostics_supported_symbols=$(
+    "$validation_root/scripts/check-node-diagnostics-supported-api.sh" \
+      --emit-symbol-closure "$validation_root"
+  )
+  perl - "$validation_root" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
-  "$FIXTURE_PROJECT_EDGES" "$NODE_DIAGNOSTICS_SUPPORTED_SYMBOLS" "$EPOCH" \
-  "$GENERATED_MANIFEST" <<'PERL'
+  "$FIXTURE_PROJECT_EDGES" "$node_diagnostics_supported_symbols" "$EPOCH" \
+  "$GENERATED_MANIFEST" "$preflight_only" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -134,7 +201,8 @@ $| = 1;
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $node_diagnostics_supported_symbols, $epoch, $generated_manifest) = @ARGV;
+    $node_diagnostics_supported_symbols, $epoch, $generated_manifest,
+    $preflight_only) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -1273,6 +1341,8 @@ sub generate_observations {
   } @parsed;
 }
 
+exit 0 if $preflight_only;
+
 my @observations;
 if ($observation_path ne "") {
   @observations = parse_observations(slurp($observation_path), $observation_path);
@@ -1469,3 +1539,44 @@ if ($require_remediated) {
   print "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";
 }
 PERL
+}
+
+if [[ -n "$GENERATED_EVIDENCE_ROOT" ]]; then
+  run_validation "$GENERATED_EVIDENCE_ROOT" 1
+  (
+    cd "$GENERATED_EVIDENCE_ROOT"
+    gradle --no-daemon --max-workers=1 \
+      :bean-commons:classes \
+      :bean-index:classes \
+      :bean-wallet:classes \
+      :dex-pending:classes \
+      :node-app:classes \
+      :node-diagnostics:classes \
+      :node-ops-forge:classes \
+      :node-ops-perf:classes \
+      :node-ops-tools:classes \
+      :relay-app:classes \
+      :relay-runtime:classes \
+      :sentry-agent:classes \
+      :sentry-coordinator:classes \
+      :sentry-domain:classes \
+      :sentry-enricher:classes \
+      :sentry-event:classes \
+      :sentry-forktracker:classes \
+      :sentry-ingest:classes \
+      :sentry-protocol:classes \
+      :sentry-spool:classes \
+      :sentry-validator:classes \
+      :tx-fuzzer:classes
+  ) >&2
+  [[ "$(git -C "$GENERATED_EVIDENCE_ROOT" \
+      rev-parse --verify 'HEAD^{commit}')" == "$GENERATED_EVIDENCE_BASE" \
+      && -z "$(git -C "$GENERATED_EVIDENCE_ROOT" \
+        diff --name-only HEAD --)" ]] || {
+    printf '✗ R12 generated validation build changed committed provenance\n' >&2
+    exit 1
+  }
+  run_validation "$GENERATED_EVIDENCE_ROOT" 0
+else
+  run_validation "$ROOT" 0
+fi
