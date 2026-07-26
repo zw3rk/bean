@@ -17,8 +17,10 @@
 package com.zw3rk.bean.diagnostics.internal;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -26,6 +28,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -77,6 +80,43 @@ final class SnapshotUtxoStoresTest {
       assertNotNull(reopened.rawUtxo());
       assertNotNull(reopened.snapshotUtxo());
     }
+  }
+
+  @Test
+  void stableRawBaseCacheCanBeReusedAcrossIsolatedScratchOverlays(@TempDir Path root)
+      throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory =
+        new SnapshotUtxoStores.RawBaseFactory() {
+          @Override
+          public RawUtxoStore fromTables(Path ignored, int networkId, Path utxoDir)
+              throws IOException {
+            builds.incrementAndGet();
+            return RawUtxoStore.build(utxoDir, List.<RawUtxoStore.Entry>of().iterator());
+          }
+
+          @Override
+          public RawUtxoStore fromGenesis(Path genesis, Path utxoDir) {
+            throw new AssertionError("tables-backed test must not use genesis");
+          }
+        };
+
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-one"), baseCache, tables, 0, null, base, base, factory)) {
+      assertTrue(Files.isRegularFile(baseCache.resolve("utxo.idx")));
+      assertTrue(Files.isDirectory(root.resolve("run-one/utxo-overlay-lsm")));
+    }
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-two"), baseCache, tables, 0, null, base, base, factory)) {
+      assertTrue(Files.isDirectory(root.resolve("run-two/utxo-overlay-lsm")));
+    }
+
+    assertEquals(1, builds.get());
   }
 
   private static final class RejectingBaseFactory implements SnapshotUtxoStores.RawBaseFactory {

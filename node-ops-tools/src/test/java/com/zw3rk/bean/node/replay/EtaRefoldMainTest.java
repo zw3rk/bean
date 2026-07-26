@@ -17,9 +17,14 @@
 package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class EtaRefoldMainTest {
 
@@ -41,5 +46,18 @@ final class EtaRefoldMainTest {
     assertEquals(432000, parameters.epochLength());
     assertEquals(2160, parameters.securityParameter());
     assertEquals(0.05, parameters.activeSlotCoefficient());
+  }
+
+  @Test
+  void rejectsAnOversizeGenesisBeforeAllocatingItsDeclaredLength(@TempDir Path dir)
+      throws Exception {
+    Path genesis = dir.resolve("shelley-genesis.json");
+    try (FileChannel channel =
+        FileChannel.open(genesis, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+      channel.position(16L * 1024L * 1024L);
+      channel.write(java.nio.ByteBuffer.wrap(new byte[] {0}));
+    }
+
+    assertThrows(IllegalArgumentException.class, () -> EtaRefoldMain.readGenesis(genesis));
   }
 }
