@@ -17,11 +17,39 @@
 package com.zw3rk.bean.sentry.fork;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 final class ForkEventJsonTest {
+
+  @Test
+  void publicValueBoundaryCopiesAndFreezesRelatedHashes() {
+    List<String> callerOwned = new ArrayList<>(List.of("bb", "cc"));
+    ForkEvent event =
+        new ForkEvent("preview", "fork_created", "aa", callerOwned, 7, 8, "block_no");
+
+    callerOwned.set(0, "mutated");
+    callerOwned.add("dd");
+
+    assertEquals(List.of("bb", "cc"), event.related());
+    assertThrows(UnsupportedOperationException.class, () -> event.related().add("ee"));
+  }
+
+  @Test
+  void publicValueBoundaryRejectsNullRelatedListOrElement() {
+    assertThrows(
+        NullPointerException.class,
+        () -> new ForkEvent("preview", "fork_created", "aa", null, 7, 8, "block_no"));
+
+    List<String> nullElement = new ArrayList<>();
+    nullElement.add(null);
+    assertThrows(
+        NullPointerException.class,
+        () -> new ForkEvent("preview", "fork_created", "aa", nullElement, 7, 8, "block_no"));
+  }
 
   @Test
   void forkCreatedJsonIsByteStable() {
