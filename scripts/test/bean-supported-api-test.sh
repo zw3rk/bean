@@ -101,11 +101,22 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="lode/handoff/unrelated-coordination.md" \
   "$CHECKER" >/dev/null
 
+for materializer_history_map in \
+  "config/architecture/bitgongjakso-history-filter.paths" \
+  "config/architecture/kalxas-history-filter.paths"; do
+  BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="$materializer_history_map" \
+    "$CHECKER" >/dev/null
+done
+
 for relevant_path in \
   "wallet/src/main/java/b/New.java" \
   "wallet/build.gradle.kts" \
   "buildSrc/src/main/kotlin/Dependencies.kt" \
   "config/architecture/module-layers.tsv" \
+  "config/architecture/unapproved-history-filter.paths" \
   "config/architecture/bitgongjakso-extraction.paths"; do
   if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
     BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
@@ -137,6 +148,19 @@ PKG07BR4_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/repor
 R4_REFRESH_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/refresh-bean-supported-api.sh\t-\tsplit-coordinator\t-\t-\t-'
 PKG07R5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
 PKG07BR5_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md\t-\tsplit-coordinator\t-\t-\t-'
+CUT_MATERIALIZER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/cut-materializer.pl\t-\tsplit-coordinator\t-\t-\t-'
+FILTER_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-bitgongjakso-history.sh\t-\tsplit-coordinator\t-\t-\t-'
+FILTER_KALXAS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-kalxas-history.sh\t-\tsplit-coordinator\t-\t-\t-'
+FILTER_THREE_OWNER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/filter-three-owner-history.sh\t-\tsplit-coordinator\t-\t-\t-'
+GENERATE_HISTORY_MAP_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/generate-cut-history-map.sh\t-\tsplit-coordinator\t-\t-\t-'
+MATERIALIZE_BITGONG_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/materialize-bitgongjakso-rehearsal.sh\t-\tsplit-coordinator\t-\t-\t-'
+MATERIALIZE_ZW3RK_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/materialize-zw3rk-rehearsal.sh\t-\tsplit-coordinator\t-\t-\t-'
+MATERIALIZE_KALXAS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/materialize-kalxas-rehearsal.sh\t-\tsplit-coordinator\t-\t-\t-'
+MATERIALIZE_THREE_OWNER_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/materialize-three-owner-rehearsal.sh\t-\tsplit-coordinator\t-\t-\t-'
+RESOLVE_CUT_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/architecture/resolve-three-owner-cut.sh\t-\tsplit-coordinator\t-\t-\t-'
+CUT_HISTORY_TEST_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/test/cut-history-filter-test.sh\t-\tsplit-coordinator\t-\t-\t-'
+CUT_MATERIALIZER_FIXTURE_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/test/cut-materializer-fixture.sh\t-\tsplit-coordinator\t-\t-\t-'
+CUT_MATERIALIZER_TEST_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tscripts/test/cut-materializer-test.sh\t-\tsplit-coordinator\t-\t-\t-'
 PRIOR_MANIFEST_ADDITIONS=(
   "$PKG07BR3_MANIFEST_ROW"
   "$CHECKPOINT_MANIFEST_ROW"
@@ -153,6 +177,19 @@ PRIOR_MANIFEST_ADDITIONS=(
 APPROVED_MANIFEST_ADDITIONS=(
   "$PKG07BR5_MANIFEST_ROW"
   "$PKG07R5_MANIFEST_ROW"
+  "$CUT_MATERIALIZER_MANIFEST_ROW"
+  "$FILTER_BITGONG_MANIFEST_ROW"
+  "$FILTER_KALXAS_MANIFEST_ROW"
+  "$FILTER_THREE_OWNER_MANIFEST_ROW"
+  "$GENERATE_HISTORY_MAP_MANIFEST_ROW"
+  "$MATERIALIZE_BITGONG_MANIFEST_ROW"
+  "$MATERIALIZE_ZW3RK_MANIFEST_ROW"
+  "$MATERIALIZE_KALXAS_MANIFEST_ROW"
+  "$MATERIALIZE_THREE_OWNER_MANIFEST_ROW"
+  "$RESOLVE_CUT_MANIFEST_ROW"
+  "$CUT_HISTORY_TEST_MANIFEST_ROW"
+  "$CUT_MATERIALIZER_FIXTURE_MANIFEST_ROW"
+  "$CUT_MATERIALIZER_TEST_MANIFEST_ROW"
 )
 {
   printf '%s\n' "$MANIFEST_HEADER"
@@ -198,7 +235,7 @@ expect_manifest_failure() {
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
-    "delta is not the exact two approved R5 rows"
+    "delta is not the exact approved R5/CUT06 rows"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
