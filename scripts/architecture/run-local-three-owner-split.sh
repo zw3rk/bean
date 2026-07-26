@@ -311,6 +311,10 @@ assert_caller_file_unchanged() {
     || fail "$label caller identity changed after prepare"
   [[ $(sha256_file "$path") == "$expected_sha" ]] \
     || fail "$label caller bytes changed after prepare"
+  actual_identity=$(path_identity "$path" file 2>/dev/null) \
+    || fail "$label caller identity changed during revalidation"
+  [[ "$actual_identity" == "$expected_identity" ]] \
+    || fail "$label caller identity changed during revalidation"
 }
 
 device_id() {
@@ -1109,6 +1113,13 @@ prepare_split() {
   trap 'handle_prepare_signal 143' TERM
   trap 'handle_prepare_signal 129' HUP
   mkdir -p "$stage/private" "$stage/inputs" "$stage/staged" "$stage/evidence"
+  local artifact_identity zw3rk_notice_identity bitgong_notice_identity
+  local kalxas_notice_identity authority_identity
+  artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
+  zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
+  bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
+  kalxas_notice_identity=$(path_identity "$ARG_KALXAS_NOTICE" file)
+  authority_identity=$(path_identity "$ARG_PRUNE_AUTHORITY" file)
   capture_regular_file \
     "$ARG_ARTIFACT_TUPLE" "$stage/inputs/artifact-tuple.properties" \
     "artifact tuple"
@@ -1127,14 +1138,6 @@ prepare_split() {
   check_artifact_tuple \
     "$stage/inputs/artifact-tuple.properties" "$ARG_ARTIFACT_REPOSITORY" \
     "$ARG_CUT_SHA"
-
-  local artifact_identity zw3rk_notice_identity bitgong_notice_identity
-  local kalxas_notice_identity authority_identity
-  artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
-  zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
-  bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
-  kalxas_notice_identity=$(path_identity "$ARG_KALXAS_NOTICE" file)
-  authority_identity=$(path_identity "$ARG_PRUNE_AUTHORITY" file)
 
   local checkout="$stage/private/source"
   git clone --quiet --shared --no-checkout "$ARG_SOURCE" "$checkout"
