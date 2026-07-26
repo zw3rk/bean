@@ -57,4 +57,18 @@ application {
 
 tasks.test {
     useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val sodiumLeaf = System.mapLibraryName("sodium")
+    val sodiumPath = sequenceOf(
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "LD_LIBRARY_PATH",
+    )
+        .mapNotNull(System::getenv)
+        .flatMap { it.split(java.io.File.pathSeparator).asSequence() }
+        .filter(String::isNotBlank)
+        .map { file("$it/$sodiumLeaf") }
+        .firstOrNull { it.isFile }
+        ?: error("Bitgongjakso cold tests require an explicit Nix-provided $sodiumLeaf")
+    systemProperty("cardano.bean.libsodium.path", sodiumPath.absolutePath)
 }

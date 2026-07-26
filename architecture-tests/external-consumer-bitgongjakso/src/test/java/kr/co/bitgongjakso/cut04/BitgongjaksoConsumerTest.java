@@ -141,7 +141,8 @@ final class BitgongjaksoConsumerTest {
     byte[] seed = new byte[LeiosVotingKey.SEED_LENGTH];
     byte[] publicKey = {1, 2};
     byte[] proof = {3, 4};
-    LeiosVotingKey key = new LeiosVotingKey(seed, BigInteger.ONE, publicKey, proof);
+    BigInteger secretKey = new BigInteger("123456789012345678901234567890");
+    LeiosVotingKey key = new LeiosVotingKey(seed, secretKey, publicKey, proof);
     seed[0] = 99;
     publicKey[0] = 99;
     proof[0] = 99;
@@ -153,7 +154,7 @@ final class BitgongjaksoConsumerTest {
     assertArrayEquals(new byte[] {1, 2}, key.publicKey());
     assertArrayEquals(new byte[] {3, 4}, key.proofOfPossession());
     assertTrue(key.toString().contains("secret=redacted"));
-    assertFalse(key.toString().contains(BigInteger.ONE.toString()));
+    assertFalse(key.toString().contains(secretKey.toString()));
   }
 
   @Test

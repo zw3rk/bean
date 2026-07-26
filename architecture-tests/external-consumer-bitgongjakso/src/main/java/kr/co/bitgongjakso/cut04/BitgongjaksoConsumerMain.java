@@ -86,8 +86,9 @@ public final class BitgongjaksoConsumerMain {
     LeadershipScheduleProbe.Result leadership = LeadershipScheduleProbe.probe(leadershipRequest);
 
     byte[] seed = new byte[LeiosVotingKey.SEED_LENGTH];
+    BigInteger secretKey = new BigInteger("123456789012345678901234567890");
     LeiosVotingKey votingKey =
-        new LeiosVotingKey(seed, BigInteger.ONE, new byte[] {3, 4}, new byte[] {5, 6});
+        new LeiosVotingKey(seed, secretKey, new byte[] {3, 4}, new byte[] {5, 6});
     PraosNonces neutralNonces =
         new PraosNonces(Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL);
     byte[] checkpointHash = {7, 8};
@@ -118,6 +119,7 @@ public final class BitgongjaksoConsumerMain {
         || !leadership.leaderSlots().isEmpty()
         || votingKey.seed()[0] != 0
         || !votingKey.toString().contains("secret=redacted")
+        || votingKey.toString().contains(secretKey.toString())
         || !PraosNonceCheckpoint.defaultPath(Path.of("db")).equals(Path.of("db/praos-nonce"))
         || checkpoint.hash()[0] != 7
         || checkpoint.opcertCounters().get("pool") != 2L
