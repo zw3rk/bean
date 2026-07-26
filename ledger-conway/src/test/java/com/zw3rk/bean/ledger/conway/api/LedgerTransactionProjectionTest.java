@@ -167,6 +167,12 @@ final class LedgerTransactionProjectionTest {
     byte[] standalone = standalone(body, witnesses, true, null);
 
     assertThrows(
+        RuntimeException.class,
+        () ->
+            LedgerTransactionProjection.fromStandalone(
+                dijkstraStandalone(body, witnesses, null)),
+        "this Conway projection must reject the three-element Dijkstra envelope");
+    assertThrows(
         RuntimeException.class, () -> LedgerTransactionProjection.fromStandalone(new byte[0]));
     assertThrows(
         RuntimeException.class,
@@ -306,6 +312,17 @@ final class LedgerTransactionProjectionTest {
             .writeEncoded(body)
             .writeEncoded(witnesses)
             .writeBool(valid);
+    if (auxiliary == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(auxiliary);
+    }
+    return writer.toByteArray();
+  }
+
+  private static byte[] dijkstraStandalone(byte[] body, byte[] witnesses, byte[] auxiliary) {
+    CborWriter writer =
+        new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnesses);
     if (auxiliary == null) {
       writer.writeNull();
     } else {
