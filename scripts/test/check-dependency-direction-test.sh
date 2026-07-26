@@ -56,9 +56,10 @@ expect_failure() {
 # Regression: the former hand-written RANK loop returned success without inspecting every project.
 actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
 # D-04B/LEAN-07 retire two projects, the from-genesis composition's three production edges, and
-# its two temporary exceptions from the post-PKG-09 graph.
+# its two temporary exceptions from the post-PKG-09 graph. PKG-15 then adds the neutral
+# sentry-domain leaf and replaces two application edges with three domain edges.
 assert_contains "current project count" "$actual_output" \
-  "30 projects; 88 direct main edges; 16 declared test/integration edges"
+  "31 projects; 89 direct main edges; 16 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -248,6 +249,34 @@ printf 'package example;\nimport com.zw3rk.bean.sentry.forktracker.BlockDag;\n' 
   >"$pkg15_application_import/sentry-validator/src/main/java/example/Use.java"
 expect_failure "PKG-15 application import reintroduction" "$pkg15_application_import" \
   "forbidden PKG-15 application import in sentry-validator"
+
+add_pkg15_domain() {
+  local fixture_root=$1
+  local source_root="$fixture_root/sentry-domain/src/main/java/com/zw3rk/bean/sentry"
+  printf '\ninclude("sentry-domain")\n' >>"$fixture_root/settings.gradle.kts"
+  printf 'sentry-domain\t0\tkalxas\tsentry-domain-library\tmove\t-\t-\t-\t-\n' \
+    >>"$fixture_root/config/architecture/module-layers.tsv"
+  mkdir -p "$source_root/body" "$source_root/fork"
+  printf 'plugins { java }\n' >"$fixture_root/sentry-domain/build.gradle.kts"
+  printf 'package com.zw3rk.bean.sentry.body;\n' >"$source_root/body/BodyFetcher.java"
+  printf 'package com.zw3rk.bean.sentry.body;\n' >"$source_root/body/HttpBodyFetcher.java"
+  printf 'package com.zw3rk.bean.sentry.fork;\n' >"$source_root/fork/BlockDag.java"
+  printf 'package com.zw3rk.bean.sentry.fork;\n' >"$source_root/fork/ForkEvent.java"
+}
+
+pkg15_extra_domain_type=$(fresh_fixture pkg15-extra-domain-type)
+add_pkg15_domain "$pkg15_extra_domain_type"
+printf 'package com.zw3rk.bean.sentry.fork;\n' \
+  >"$pkg15_extra_domain_type/sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/Extra.java"
+expect_failure "PKG-15 exact four-file domain" "$pkg15_extra_domain_type" \
+  "sentry-domain must contain exactly the four PKG-15 production Java sources"
+
+pkg15_non_jdk_import=$(fresh_fixture pkg15-non-jdk-import)
+add_pkg15_domain "$pkg15_non_jdk_import"
+printf 'import com.zw3rk.bean.sentry.event.SentryEvent;\n' \
+  >>"$pkg15_non_jdk_import/sentry-domain/src/main/java/com/zw3rk/bean/sentry/fork/ForkEvent.java"
+expect_failure "PKG-15 pure-JDK domain" "$pkg15_non_jdk_import" \
+  "non-JDK import in sentry-domain"
 
 stale=$(fresh_fixture stale)
 printf 'plugins { java }\n' >"$stale/exception-source/build.gradle.kts"
