@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,6 +41,7 @@ import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -259,6 +261,84 @@ final class LeiosVotingKeyTest {
   }
 
   @Test
+  void loadRejectsValidFieldsEmbeddedOutsideOneRootObject(@TempDir Path dir) throws Exception {
+    Path garbage = writeKey(dir.resolve("garbage"), 28);
+    rewriteSecret(garbage, text -> "not-json\n" + text + "\nmore-garbage");
+    Path array = writeKey(dir.resolve("array"), 29);
+    rewriteSecret(array, text -> "[" + text + "]");
+
+    assertAll(
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(garbage),
+                "valid fields inside a garbage wrapper"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(array),
+                "an array is not a TextEnvelope root object"));
+  }
+
+  @Test
+  void loadRejectsTrailingJsonOrJunk(@TempDir Path dir) throws Exception {
+    Path trailingObject = writeKey(dir.resolve("trailing-object"), 30);
+    rewriteSecret(trailingObject, text -> text + "{}");
+    Path trailingJunk = writeKey(dir.resolve("trailing-junk"), 31);
+    rewriteSecret(trailingJunk, text -> text + "junk");
+
+    assertAll(
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(trailingObject),
+                "a second JSON value must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(trailingJunk),
+                "non-whitespace after the root object must be rejected"));
+  }
+
+  @Test
+  void loadRequiresTheExactEnvelopeSchema(@TempDir Path dir) throws Exception {
+    Path missing = writeKey(dir.resolve("missing"), 32);
+    rewriteSecret(missing, text -> removeFieldLine(text, "description"));
+    Path duplicate = writeKey(dir.resolve("duplicate"), 33);
+    rewriteSecret(
+        duplicate,
+        text -> insertBeforeField(text, "cborHex", "    \"description\": \"duplicate\",\n"));
+    Path unknown = writeKey(dir.resolve("unknown"), 34);
+    rewriteSecret(
+        unknown, text -> insertBeforeField(text, "cborHex", "    \"unexpected\": \"value\",\n"));
+    Path wrongType = writeKey(dir.resolve("wrong-type"), 35);
+    rewriteSecret(
+        wrongType, text -> replaceFieldLine(text, "description", "    \"description\": 42,\n"));
+
+    assertAll(
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(missing),
+                "description is required"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(duplicate),
+                "every duplicate field must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(unknown),
+                "unknown fields must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(wrongType),
+                "every field value must be a JSON string"));
+  }
+
+  @Test
   void constructorCopiesArraysAndEqualityIsByValue() {
     byte[] seed = seed(4);
     LeiosVotingKey key = LeiosVotingKey.fromSeed(seed);
@@ -393,5 +473,35 @@ final class LeiosVotingKeyTest {
     int valueEnd = text.indexOf('"', valueStart);
     assertTrue(valueStart >= marker.length() && valueEnd > valueStart, "invalid cborHex fixture");
     Files.writeString(file, text.substring(0, valueEnd) + "00" + text.substring(valueEnd));
+  }
+
+  private static void rewriteSecret(Path keyDir, UnaryOperator<String> rewrite) throws IOException {
+    Path secret = keyDir.resolve("leios-vote.skey");
+    Files.writeString(secret, rewrite.apply(Files.readString(secret)));
+  }
+
+  private static String removeFieldLine(String text, String field) {
+    int start = fieldLineStart(text, field);
+    int end = text.indexOf('\n', start);
+    assertTrue(end >= 0, "field line must end with a newline");
+    return text.substring(0, start) + text.substring(end + 1);
+  }
+
+  private static String replaceFieldLine(String text, String field, String replacement) {
+    int start = fieldLineStart(text, field);
+    int end = text.indexOf('\n', start);
+    assertTrue(end >= 0, "field line must end with a newline");
+    return text.substring(0, start) + replacement + text.substring(end + 1);
+  }
+
+  private static String insertBeforeField(String text, String field, String insertion) {
+    int start = fieldLineStart(text, field);
+    return text.substring(0, start) + insertion + text.substring(start);
+  }
+
+  private static int fieldLineStart(String text, String field) {
+    int start = text.indexOf("    \"" + field + "\":");
+    assertTrue(start >= 0, "test fixture must contain " + field);
+    return start;
   }
 }
