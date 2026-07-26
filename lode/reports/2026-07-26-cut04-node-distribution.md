@@ -17,8 +17,9 @@ artifact, claim a cross-host runtime cell, or authorize a release or deployment.
 
 The work is isolated on `split/cut04-node-distribution-d4fd7ea7b`, originally based on
 `d4fd7ea7b1202f993a6647ab873c8dd749a81e70`. The implementation series is currently through
-`e5c7838e9710884d1e85274b8293327967d9bd0e`; this evidence commit necessarily changes the exact
-tip. Nothing in this package has been rebased, merged, pushed, published, or deployed.
+`e5c7838e9710884d1e85274b8293327967d9bd0e`, with safe fixture alignment through
+`48907fe2bc8fd9e6baf3f5fa28e493f4d620a312`; this evidence commit necessarily changes the exact tip.
+Nothing in this package has been rebased, merged, pushed, published, or deployed.
 
 ## Distribution contract
 

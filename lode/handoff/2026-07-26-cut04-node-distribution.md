@@ -14,6 +14,8 @@ status: active
 - Original base: `d4fd7ea7b1202f993a6647ab873c8dd749a81e70`
 - Hardened implementation series through the private-snapshot repair:
   `e5c7838e9710884d1e85274b8293327967d9bd0e`
+- Safe fixture alignment through:
+  `48907fe2bc8fd9e6baf3f5fa28e493f4d620a312`
 - Merge/rebase/push/publication/deployment: not performed
 - Authority: `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
