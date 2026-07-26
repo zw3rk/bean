@@ -83,6 +83,28 @@ final class PParamsScalarsTest {
   }
 
   @Test
+  void rejectsAWellFormedArrayThatEndsBeforeTheLastRequiredScalar() {
+    CborWriter shortArray = positionalPParams(29, 2);
+
+    CborException failure =
+        assertThrows(CborException.class, () -> PParamsScalars.decode(shortArray.toByteArray()));
+
+    assertEquals("expected at least 30 Conway pparams fields, got 29", failure.getMessage());
+  }
+
+  @Test
+  void protocolVersionMustBeExactlyAMajorMinorPair() {
+    for (int arity : new int[] {1, 3}) {
+      CborException failure =
+          assertThrows(
+              CborException.class,
+              () -> PParamsScalars.decode(positionalPParams(30, arity).toByteArray()));
+      assertEquals(
+          "expected protocol-version array of length 2, got " + arity, failure.getMessage());
+    }
+  }
+
+  @Test
   void scalarMapIsAnImmutableDefensiveCopy() {
     Map<String, Long> source = new LinkedHashMap<>(Map.of("txFeePerByte", 44L));
     PParamsScalars fields = new PParamsScalars(source, 11, 0);
@@ -90,5 +112,20 @@ final class PParamsScalarsTest {
 
     assertEquals(Map.of("txFeePerByte", 44L), fields.scalars());
     assertThrows(UnsupportedOperationException.class, () -> fields.scalars().put("blocked", 1L));
+  }
+
+  private static CborWriter positionalPParams(int fieldCount, int protocolVersionArity) {
+    CborWriter writer = new CborWriter().writeArrayHeader(fieldCount);
+    for (int index = 0; index < fieldCount; index++) {
+      if (index == 12) {
+        writer.writeArrayHeader(protocolVersionArity);
+        for (int item = 0; item < protocolVersionArity; item++) {
+          writer.writeUInt(item == 0 ? 11 : item - 1L);
+        }
+      } else {
+        writer.writeUInt(index);
+      }
+    }
+    return writer;
   }
 }

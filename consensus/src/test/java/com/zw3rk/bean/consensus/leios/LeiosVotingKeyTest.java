@@ -138,6 +138,23 @@ final class LeiosVotingKeyTest {
   }
 
   @Test
+  void accessorsReturnDefensiveCopies() {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(6));
+    byte[] expectedSeed = key.seed().clone();
+    byte[] expectedPublic = key.publicKey().clone();
+    byte[] expectedPop = key.proofOfPossession().clone();
+
+    key.seed()[0] ^= 0x7f;
+    key.publicKey()[0] ^= 0x7f;
+    key.proofOfPossession()[0] ^= 0x7f;
+
+    assertArrayEquals(expectedSeed, key.seed());
+    assertArrayEquals(expectedPublic, key.publicKey());
+    assertArrayEquals(expectedPop, key.proofOfPossession());
+    assertEquals(LeiosVotingKey.fromSeed(seed(6)), key, "accessor mutation cannot change value");
+  }
+
+  @Test
   void loadFromEmptyDirThrows(@TempDir Path dir) {
     assertThrows(Exception.class, () -> LeiosVotingKey.loadFrom(dir));
   }
