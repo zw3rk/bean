@@ -127,7 +127,7 @@ public final class TxSubmission2 {
    * is intentionally excluded here.
    */
   public static long txWireSize(long innerLen) {
-    return innerLen + wrapCBORinCBOROverhead(innerLen);
+    return TxSubmission2WireSizes.txWireSize(innerLen);
   }
 
   /**
@@ -139,9 +139,7 @@ public final class TxSubmission2 {
    * we.
    */
   public static long wrapCBORinCBOROverhead(long innerLen) {
-    long lengthHeader =
-        innerLen <= 0x17L ? 1L : innerLen <= 0xFFL ? 2L : innerLen <= 0xFFFFL ? 3L : 5L;
-    return 2L + lengthHeader;
+    return TxSubmission2WireSizes.cborInCborOverhead(innerLen);
   }
 
   // ----- decode -----
