@@ -61,6 +61,9 @@ BENCH_RUNS    ?= 5                   # `bench-replay` passes (run 0 is warm-up, 
 BYRON_GENESIS  ?=                    # `genesis-phase2` byron-genesis.json (seeds the from-genesis UTxO)
 CONWAY_SNAPSHOT ?=                   # `genesis-phase2` Conway snapshot dir (its state seeds the V3 cost model)
 VERIFY        ?=                     # `sync-master` post-rebase gate (default "gradle assemble"; "gradle build" full; "true" skips)
+NODE_DIST_OUT ?=                     # new external directory for `make dist`
+NODE_DIST_REPOSITORY ?=              # verified distribution repository for `make dist-verify`/`dist-extract`
+NODE_DIST_EXTRACT_OUT ?=             # new external directory for `make dist-extract`
 REJECT_SOCKET ?=                     # `reject-diff` stock cardano-node N2C socket (HE-D6)
 REJECT_MAGIC  ?= 2                    # `reject-diff` network magic (Preview=2, Preprod=1, Mainnet=764824073)
 SCAN_BEAN_BASE ?= http://127.0.0.1:1444  # `scan-diff` bean CardanoscanHttpServer base (also $1 to the script)
@@ -87,6 +90,7 @@ C_CY  := \033[36m
         conformance-upstream conformance-ogmios \
         cut-materializer-check \
         lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
+        dist-verify dist-extract dist-test \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
         native-access-check dep-direction-check reject-diff scan-diff scan-sweep scan-capture \
         wallet wallet-cli wallet-test soak \
@@ -120,8 +124,25 @@ jextract: ## ⚙  Regenerate FFM bindings for libsodium-vrf (needed from M3)
 build: ## 🔨 Compile all modules (assemble, no tests)
 	$(GRADLE) $(MOD)assemble
 
-dist: ## 📦 Build a self-contained, unzip-and-run node bundle (jars + crypto libs + JDK) → dist/
-	$(NIX) bash scripts/make-dist.sh
+dist: ## 📦 Atomically stage a pinned node bundle repository outside this checkout (NODE_DIST_OUT=...)
+	@test -n "$(NODE_DIST_OUT)" || { printf 'NODE_DIST_OUT is required and must name a new external directory\n' >&2; exit 2; }
+	$(NIX) bash scripts/make-dist.sh \
+		--source-sha "$$(git rev-parse HEAD)" --output "$(NODE_DIST_OUT)"
+
+dist-verify: ## 🔐 Verify a pinned node bundle repository (NODE_DIST_REPOSITORY=...)
+	@test -n "$(NODE_DIST_REPOSITORY)" || { printf 'NODE_DIST_REPOSITORY is required\n' >&2; exit 2; }
+	$(NIX) bash scripts/verify-local-node-distribution.sh \
+		--source-sha "$$(git rev-parse HEAD)" "$(NODE_DIST_REPOSITORY)"
+
+dist-extract: ## 📤 Verify and atomically extract a node bundle outside this checkout
+	@test -n "$(NODE_DIST_REPOSITORY)" || { printf 'NODE_DIST_REPOSITORY is required\n' >&2; exit 2; }
+	@test -n "$(NODE_DIST_EXTRACT_OUT)" || { printf 'NODE_DIST_EXTRACT_OUT is required and must name a new external directory\n' >&2; exit 2; }
+	$(NIX) bash scripts/extract-local-node-distribution.sh \
+		--source-sha "$$(git rev-parse HEAD)" \
+		--repository "$(NODE_DIST_REPOSITORY)" --output "$(NODE_DIST_EXTRACT_OUT)"
+
+dist-test: ## 🧪 Build, verify, extract, and exercise the pinned local node distribution
+	$(NIX) bash scripts/run-local-node-distribution-test.sh
 
 dist-index: ## 📇 Build a self-contained, unzip-and-run bean-index bundle (jars + native libs + JDK) → dist/
 	$(NIX) bash scripts/make-dist-index.sh

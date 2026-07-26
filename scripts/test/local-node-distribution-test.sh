@@ -6,6 +6,7 @@ GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
 VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
 EXTRACTOR="$ROOT/scripts/extract-local-node-distribution.sh"
 STAGER="$ROOT/scripts/stage-local-node-distribution.sh"
+MAKE_DIST="$ROOT/scripts/make-dist.sh"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 OS=darwin
@@ -105,6 +106,12 @@ PERL
 [[ -x "$VERIFIER" ]] || fail "missing node-distribution verifier: $VERIFIER"
 [[ -x "$EXTRACTOR" ]] || fail "missing node-distribution extractor: $EXTRACTOR"
 [[ -x "$STAGER" ]] || fail "missing node-distribution atomic staging wrapper: $STAGER"
+[[ -x "$MAKE_DIST" ]] || fail "missing node-distribution compatibility entrypoint: $MAKE_DIST"
+grep -Fq 'stage-local-node-distribution.sh' "$MAKE_DIST" \
+  || fail "make-dist does not delegate to atomic staging"
+if grep -Eq 'git describe|rm -rf|(^|[^A-Za-z])dist/' "$MAKE_DIST"; then
+  fail "make-dist retains mutable or source-tree distribution behavior"
+fi
 
 positive_bundle=$(fresh_bundle positive)
 positive=$(generate_repository positive "$positive_bundle")
