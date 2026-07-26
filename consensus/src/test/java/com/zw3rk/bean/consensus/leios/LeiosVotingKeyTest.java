@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.forge;
+package com.zw3rk.bean.consensus.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,7 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.Arrays;
+import java.util.EnumSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -90,6 +95,46 @@ final class LeiosVotingKeyTest {
     // The original key is intact.
     assertEquals(
         LeiosVotingKey.fromSeed(seed(1)).secretKey(), LeiosVotingKey.loadFrom(keyDir).secretKey());
+  }
+
+  @Test
+  void textEnvelopesCarryTheExactCborByteStrings(@TempDir Path dir) throws Exception {
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed(0x13));
+    key.writeTo(dir);
+
+    assertTrue(
+        Files.readString(dir.resolve("leios-vote.skey"))
+            .contains("\"cborHex\": \"5820" + "13".repeat(32) + "\""));
+    assertTrue(
+        Files.readString(dir.resolve("leios-vote.vkey"))
+            .contains("\"type\": \"LeiosVoteVerificationKey_bls12381\""));
+    assertTrue(
+        Files.readString(dir.resolve("leios-vote.pop"))
+            .contains("\"type\": \"LeiosVoteKeyProofOfPossession_bls12381\""));
+  }
+
+  @Test
+  void secretEnvelopeIsOwnerOnlyWherePosixIsAvailable(@TempDir Path dir) throws Exception {
+    LeiosVotingKey.fromSeed(seed(3)).writeTo(dir);
+    Path secret = dir.resolve("leios-vote.skey");
+    FileStore store = Files.getFileStore(secret);
+    if (store.supportsFileAttributeView("posix")) {
+      assertEquals(
+          EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+          Files.getPosixFilePermissions(secret));
+    }
+  }
+
+  @Test
+  void constructorCopiesArraysAndEqualityIsByValue() {
+    byte[] seed = seed(4);
+    LeiosVotingKey key = LeiosVotingKey.fromSeed(seed);
+    byte[] expectedPublic = key.publicKey().clone();
+    seed[0] ^= 0x7f;
+
+    assertEquals(LeiosVotingKey.fromSeed(seed(4)), key);
+    assertEquals(LeiosVotingKey.fromSeed(seed(4)).hashCode(), key.hashCode());
+    assertTrue(Arrays.equals(expectedPublic, key.publicKey()));
   }
 
   @Test
