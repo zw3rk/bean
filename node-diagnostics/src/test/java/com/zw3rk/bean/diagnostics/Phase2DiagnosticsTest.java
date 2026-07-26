@@ -172,6 +172,11 @@ final class Phase2DiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new Phase2Diagnostics.RcaRequest(dir, new byte[32], 5, 4, 1024, 100, "preprod"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaRequest(
+                dir, new byte[32], 0, 4, 1024, 100, "preprod", OptionalInt.of(-1)));
   }
 
   @Test
@@ -210,6 +215,7 @@ final class Phase2DiagnosticsTest {
     assertTrue(report.transactionsScanned() <= roomy.maxTransactions());
     assertArrayEquals(transaction(producerBody), report.artifacts().producers().getFirst().bytes());
     assertArrayEquals(transaction(targetBody), report.artifacts().targetTransaction());
+    assertEquals(report.analysis(), report.artifacts().analysis());
     byte[] exposedTarget = report.artifacts().targetTransaction();
     exposedTarget[0] ^= 1;
     assertArrayEquals(transaction(targetBody), report.artifacts().targetTransaction());
@@ -224,6 +230,61 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void immutableRcaRetainsNamedWitnessAndReferenceScripts(@TempDir Path dir) throws Exception {
+    byte[] referenceFlat = new byte[] {1, 2, 3};
+    byte[] witnessFlat = new byte[] {4, 5, 6};
+    byte[] producerBody = transactionBody(fill(32, 1), referenceFlat);
+    byte[] producerId = transactionId(producerBody);
+    byte[] targetBody = transactionBody(producerId);
+    byte[] targetId = transactionId(targetBody);
+    byte[] targetWitness =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(6)
+            .writeArrayHeader(1)
+            .writeBytes(witnessFlat)
+            .toByteArray();
+    Files.write(
+        dir.resolve("00000.chunk"),
+        conwayBlock(
+            new byte[][] {producerBody, targetBody},
+            new byte[][] {new CborWriter().writeMapHeader(0).toByteArray(), targetWitness}));
+
+    var report =
+        Phase2Diagnostics.analyzeImmutable(
+            new Phase2Diagnostics.RcaRequest(dir, targetId, 0, 0, 1024 * 1024, 10, "preview"),
+            new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+
+    String witnessHash =
+        HexFormat.of()
+            .formatHex(
+                new com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript(
+                        com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript.Language.V2,
+                        witnessFlat)
+                    .scriptHash());
+    String referenceHash =
+        HexFormat.of()
+            .formatHex(
+                new com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript(
+                        com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript.Language.V2,
+                        referenceFlat)
+                    .scriptHash());
+    assertTrue(report.complete());
+    assertTrue(
+        report.artifacts().scripts().stream()
+            .anyMatch(
+                script ->
+                    script.name().equals("witscript-" + witnessHash + ".flat")
+                        && Arrays.equals(witnessFlat, script.bytes())));
+    assertTrue(
+        report.artifacts().scripts().stream()
+            .anyMatch(
+                script ->
+                    script.name().equals("refscript-" + referenceHash + ".flat")
+                        && Arrays.equals(referenceFlat, script.bytes())));
+  }
+
+  @Test
   void rcaArtifactsDeeplyOwnTransactionsAndNamedScripts() {
     byte[] transaction = new byte[] {1, 2};
     byte[] script = new byte[] {3, 4};
@@ -232,8 +293,7 @@ final class Phase2DiagnosticsTest {
             HexFormat.of().formatHex(fill(32, 7)), transaction);
     var named = new Phase2Diagnostics.NamedArtifact("witscript-deadbeef.flat", script);
     var artifacts =
-        new Phase2Diagnostics.RcaArtifacts(
-            new byte[] {5, 6}, List.of(producer), List.of(named));
+        new Phase2Diagnostics.RcaArtifacts(new byte[] {5, 6}, List.of(producer), List.of(named));
     transaction[0] = 9;
     script[0] = 9;
     artifacts.producers().getFirst().bytes()[0] = 9;
@@ -247,33 +307,45 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
-  void captureTransactionsIsOrderedBoundedAndDefensivelyOwned(@TempDir Path dir)
-      throws Exception {
+  void captureRequestRejectsDuplicatesAndCapsRequestedIdCardinality(@TempDir Path dir) {
+    byte[] id = fill(32, 7);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Phase2Diagnostics.CaptureRequest(dir, List.of(id, id.clone()), 0, 0, 1024, 10));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.CaptureRequest(
+                dir, java.util.Collections.nCopies(1_000_001, id), 0, 0, 1024, 10));
+  }
+
+  @Test
+  void captureTransactionsIsOrderedBoundedAndDefensivelyOwned(@TempDir Path dir) throws Exception {
     byte[] firstBody = transactionBody(fill(32, 1));
     byte[] secondBody = transactionBody(fill(32, 2));
     byte[] firstId = transactionId(firstBody);
     byte[] secondId = transactionId(secondBody);
+    String secondHex = HexFormat.of().formatHex(secondId);
     Files.write(dir.resolve("00000.chunk"), conwayBlock(firstBody, secondBody));
     var request =
-        new Phase2Diagnostics.CaptureRequest(
-            dir, List.of(secondId, firstId), 0, 0, 1024 * 1024, 2);
+        new Phase2Diagnostics.CaptureRequest(dir, List.of(secondId, firstId), 0, 0, 1024 * 1024, 2);
+    secondId[0] ^= 1;
+    assertEquals(secondHex, HexFormat.of().formatHex(request.transactionIds().getFirst()));
+    request.transactionIds().getFirst()[0] ^= 1;
 
     Phase2Diagnostics.CaptureReport report =
         Phase2Diagnostics.captureTransactions(
             request, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
     assertEquals(2, report.transactionsScanned());
-    assertEquals(
-        HexFormat.of().formatHex(secondId), report.captured().getFirst().transactionId());
-    assertEquals(
-        HexFormat.of().formatHex(firstId), report.captured().get(1).transactionId());
+    assertEquals(secondHex, report.captured().getFirst().transactionId());
+    assertEquals(HexFormat.of().formatHex(firstId), report.captured().get(1).transactionId());
     assertTrue(report.missingTransactionIds().isEmpty());
     byte[] exposed = report.captured().getFirst().bytes();
     exposed[0] ^= 1;
     assertArrayEquals(transaction(secondBody), report.captured().getFirst().bytes());
 
     var exhausted =
-        new Phase2Diagnostics.CaptureRequest(
-            dir, List.of(secondId), 0, 0, 1024 * 1024, 1);
+        new Phase2Diagnostics.CaptureRequest(dir, List.of(secondId), 0, 0, 1024 * 1024, 1);
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -294,8 +366,7 @@ final class Phase2DiagnosticsTest {
   void immutableRcaRejectsSymbolicLinkChunks(@TempDir Path dir) throws Exception {
     Path target = Files.write(dir.resolve("target"), new byte[] {(byte) 0x80});
     Files.createSymbolicLink(dir.resolve("00000.chunk"), target);
-    var request =
-        new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 0, 1024, 100, "preview");
+    var request = new Phase2Diagnostics.RcaRequest(dir, new byte[32], 0, 0, 1024, 100, "preview");
 
     assertThrows(
         IllegalArgumentException.class,
@@ -305,6 +376,27 @@ final class Phase2DiagnosticsTest {
   }
 
   private static byte[] transactionBody(byte[] inputTxId) {
+    return transactionBody(inputTxId, null);
+  }
+
+  private static byte[] transactionBody(byte[] inputTxId, byte[] referenceScript) {
+    CborWriter output =
+        new CborWriter()
+            .writeMapHeader(referenceScript == null ? 2 : 3)
+            .writeUInt(0)
+            .writeBytes(fill(29, 0))
+            .writeUInt(1)
+            .writeUInt(1_000_000);
+    if (referenceScript != null) {
+      output
+          .writeUInt(3)
+          .writeCborInCbor(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeUInt(2)
+                  .writeBytes(referenceScript)
+                  .toByteArray());
+    }
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
@@ -314,11 +406,7 @@ final class Phase2DiagnosticsTest {
         .writeUInt(0)
         .writeUInt(1)
         .writeArrayHeader(1)
-        .writeMapHeader(2)
-        .writeUInt(0)
-        .writeBytes(fill(29, 0))
-        .writeUInt(1)
-        .writeUInt(1_000_000)
+        .writeEncoded(output.toByteArray())
         .writeUInt(2)
         .writeUInt(170_000)
         .toByteArray();
@@ -347,13 +435,22 @@ final class Phase2DiagnosticsTest {
   }
 
   private static byte[] conwayBlock(byte[]... bodies) throws Exception {
+    byte[][] witnesses = new byte[bodies.length][];
+    byte[] emptyWitness = new CborWriter().writeMapHeader(0).toByteArray();
+    Arrays.fill(witnesses, emptyWitness);
+    return conwayBlock(bodies, witnesses);
+  }
+
+  private static byte[] conwayBlock(byte[][] bodies, byte[][] witnesses) throws Exception {
+    if (bodies.length != witnesses.length) {
+      throw new IllegalArgumentException("body and witness counts differ");
+    }
     BlockView fixture = BlockView.decode(Files.readAllBytes(blockFixture()));
     CborWriter bodySegment = new CborWriter().writeArrayHeader(bodies.length);
     CborWriter witnessSegment = new CborWriter().writeArrayHeader(bodies.length);
-    byte[] emptyWitness = new CborWriter().writeMapHeader(0).toByteArray();
-    for (byte[] body : bodies) {
-      bodySegment.writeEncoded(body);
-      witnessSegment.writeEncoded(emptyWitness);
+    for (int index = 0; index < bodies.length; index++) {
+      bodySegment.writeEncoded(bodies[index]);
+      witnessSegment.writeEncoded(witnesses[index]);
     }
     return new CborWriter()
         .writeArrayHeader(2)

@@ -53,6 +53,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
@@ -63,6 +64,14 @@ import java.util.Set;
  * cost vector, then delegates to the same ledger/UPLC implementation used by the node.
  */
 public final class Phase2Diagnostics {
+
+  private static final int MAX_CHUNK_INDEX = 10_000_000;
+  private static final int MAX_CHUNKS_PER_REQUEST = 100_000;
+  private static final long MAX_CHUNK_SIZE = 1024L * 1024L * 1024L;
+  private static final long MAX_TRANSACTION_COUNT = 1_000_000_000L;
+  private static final int MAX_CAPTURE_IDS = 1_000_000;
+  private static final int MAX_PROTOCOL_MAJOR = 65_535;
+  private static final int MAX_ARTIFACTS = 1_000_000;
 
   private Phase2Diagnostics() {}
 
@@ -166,36 +175,168 @@ public final class Phase2Diagnostics {
       int lastChunk,
       long maxChunkBytes,
       long maxTransactions,
-      String network) {
-
-    private static final int MAX_CHUNK_INDEX = 10_000_000;
-    private static final int MAX_CHUNKS_PER_REQUEST = 100_000;
-    private static final long MAX_CHUNK_SIZE = 1024L * 1024L * 1024L;
-    private static final long MAX_TRANSACTION_COUNT = 1_000_000_000L;
+      String network,
+      OptionalInt protocolMajorOverride) {
 
     public RcaRequest {
       Objects.requireNonNull(immutableDb, "immutableDb");
       targetTransactionId = exactCopy(targetTransactionId, 32, "targetTransactionId");
-      if (firstChunk < 0 || lastChunk < firstChunk || lastChunk > MAX_CHUNK_INDEX) {
-        throw new IllegalArgumentException("invalid bounded chunk range");
-      }
-      if ((long) lastChunk - firstChunk + 1 > MAX_CHUNKS_PER_REQUEST) {
-        throw new IllegalArgumentException(
-            "chunk range exceeds " + MAX_CHUNKS_PER_REQUEST + " numeric chunks");
-      }
-      if (maxChunkBytes < 1 || maxChunkBytes > MAX_CHUNK_SIZE) {
-        throw new IllegalArgumentException("maxChunkBytes must be in [1," + MAX_CHUNK_SIZE + "]");
-      }
-      if (maxTransactions < 1 || maxTransactions > MAX_TRANSACTION_COUNT) {
-        throw new IllegalArgumentException(
-            "maxTransactions must be in [1," + MAX_TRANSACTION_COUNT + "]");
-      }
+      requireScanBounds(firstChunk, lastChunk, maxChunkBytes, maxTransactions);
       network = normalizeNetwork(network);
+      Objects.requireNonNull(protocolMajorOverride, "protocolMajorOverride");
+      if (protocolMajorOverride.isPresent()
+          && (protocolMajorOverride.getAsInt() < 0
+              || protocolMajorOverride.getAsInt() > MAX_PROTOCOL_MAJOR)) {
+        throw new IllegalArgumentException(
+            "protocolMajorOverride must be in [0," + MAX_PROTOCOL_MAJOR + "]");
+      }
+    }
+
+    /** Source-compatible request using the block header's protocol major version. */
+    public RcaRequest(
+        Path immutableDb,
+        byte[] targetTransactionId,
+        int firstChunk,
+        int lastChunk,
+        long maxChunkBytes,
+        long maxTransactions,
+        String network) {
+      this(
+          immutableDb,
+          targetTransactionId,
+          firstChunk,
+          lastChunk,
+          maxChunkBytes,
+          maxTransactions,
+          network,
+          OptionalInt.empty());
     }
 
     @Override
     public byte[] targetTransactionId() {
       return targetTransactionId.clone();
+    }
+  }
+
+  /** One captured transaction, identified by its exact lowercase transaction-id hex. */
+  public record TransactionArtifact(String transactionId, byte[] bytes) {
+    public TransactionArtifact {
+      transactionId = requireTransactionId(transactionId);
+      bytes = nonEmptyCopy(bytes, "bytes");
+    }
+
+    @Override
+    public byte[] bytes() {
+      return bytes.clone();
+    }
+  }
+
+  /** One filesystem-safe, deeply copied binary artifact. */
+  public record NamedArtifact(String name, byte[] bytes) {
+    public NamedArtifact {
+      Objects.requireNonNull(name, "name");
+      if (!name.matches("[a-z0-9][a-z0-9._-]{0,255}")) {
+        throw new IllegalArgumentException("artifact name is not a safe lowercase filename");
+      }
+      bytes = nonEmptyCopy(bytes, "bytes");
+    }
+
+    @Override
+    public byte[] bytes() {
+      return bytes.clone();
+    }
+  }
+
+  /**
+   * Defensive byte artifacts and the byte-for-byte legacy analysis text needed to reproduce an RCA
+   * directory without importing ledger implementation types.
+   */
+  public record RcaArtifacts(
+      byte[] targetTransaction,
+      List<TransactionArtifact> producers,
+      List<NamedArtifact> scripts,
+      String analysis) {
+    public RcaArtifacts {
+      Objects.requireNonNull(targetTransaction, "targetTransaction");
+      targetTransaction = targetTransaction.clone();
+      producers = boundedCopy(producers, "producers");
+      scripts = boundedCopy(scripts, "scripts");
+      Objects.requireNonNull(analysis, "analysis");
+    }
+
+    /** Source-compatible artifact set for callers that do not retain the legacy report text. */
+    public RcaArtifacts(
+        byte[] targetTransaction,
+        List<TransactionArtifact> producers,
+        List<NamedArtifact> scripts) {
+      this(targetTransaction, producers, scripts, "");
+    }
+
+    @Override
+    public byte[] targetTransaction() {
+      return targetTransaction.clone();
+    }
+
+    private static RcaArtifacts empty(String analysis) {
+      return new RcaArtifacts(new byte[0], List.of(), List.of(), analysis);
+    }
+  }
+
+  /** Bounded inputs for capturing an arbitrary, duplicate-free transaction-id set. */
+  public record CaptureRequest(
+      Path immutableDb,
+      List<byte[]> transactionIds,
+      int firstChunk,
+      int lastChunk,
+      long maxChunkBytes,
+      long maxTransactions) {
+    public CaptureRequest {
+      Objects.requireNonNull(immutableDb, "immutableDb");
+      Objects.requireNonNull(transactionIds, "transactionIds");
+      if (transactionIds.isEmpty() || transactionIds.size() > MAX_CAPTURE_IDS) {
+        throw new IllegalArgumentException(
+            "transactionIds cardinality must be in [1," + MAX_CAPTURE_IDS + "]");
+      }
+      List<byte[]> copied = new ArrayList<>(transactionIds.size());
+      Set<String> unique = new LinkedHashSet<>();
+      HexFormat hex = HexFormat.of();
+      for (byte[] transactionId : transactionIds) {
+        byte[] id = exactCopy(transactionId, 32, "transactionId");
+        if (!unique.add(hex.formatHex(id))) {
+          throw new IllegalArgumentException("transactionIds must not contain duplicates");
+        }
+        copied.add(id);
+      }
+      transactionIds = List.copyOf(copied);
+      requireScanBounds(firstChunk, lastChunk, maxChunkBytes, maxTransactions);
+    }
+
+    @Override
+    public List<byte[]> transactionIds() {
+      List<byte[]> copied = new ArrayList<>(transactionIds.size());
+      for (byte[] transactionId : transactionIds) {
+        copied.add(transactionId.clone());
+      }
+      return List.copyOf(copied);
+    }
+  }
+
+  /** Ordered outcome of one bounded transaction-capture scan. */
+  public record CaptureReport(
+      long transactionsScanned,
+      List<TransactionArtifact> captured,
+      List<String> missingTransactionIds) {
+    public CaptureReport {
+      if (transactionsScanned < 0) {
+        throw new IllegalArgumentException("transactionsScanned must be non-negative");
+      }
+      captured = boundedCopy(captured, "captured");
+      Objects.requireNonNull(missingTransactionIds, "missingTransactionIds");
+      if (missingTransactionIds.size() > MAX_CAPTURE_IDS) {
+        throw new IllegalArgumentException("too many missing transaction ids");
+      }
+      missingTransactionIds =
+          missingTransactionIds.stream().map(Phase2Diagnostics::requireTransactionId).toList();
     }
   }
 
@@ -210,7 +351,8 @@ public final class Phase2Diagnostics {
       long transactionsScanned,
       int producerTransactionsFound,
       List<String> missingProducerTransactionIds,
-      String analysis) {
+      String analysis,
+      RcaArtifacts artifacts) {
 
     public RcaReport {
       if (targetChunk < -1 || slot < -1 || protocolMajor < -1 || transactionsScanned < 0) {
@@ -222,9 +364,39 @@ public final class Phase2Diagnostics {
       Objects.requireNonNull(targetTransactionId, "targetTransactionId");
       missingProducerTransactionIds = List.copyOf(missingProducerTransactionIds);
       Objects.requireNonNull(analysis, "analysis");
+      Objects.requireNonNull(artifacts, "artifacts");
+      if (!analysis.equals(artifacts.analysis())) {
+        throw new IllegalArgumentException("RCA report and artifact analysis must be identical");
+      }
       if (complete && !found) {
         throw new IllegalArgumentException("a complete RCA report must have found the target");
       }
+    }
+
+    /** Source-compatible report without byte artifacts. */
+    public RcaReport(
+        boolean found,
+        boolean complete,
+        int targetChunk,
+        long slot,
+        int protocolMajor,
+        String targetTransactionId,
+        long transactionsScanned,
+        int producerTransactionsFound,
+        List<String> missingProducerTransactionIds,
+        String analysis) {
+      this(
+          found,
+          complete,
+          targetChunk,
+          slot,
+          protocolMajor,
+          targetTransactionId,
+          transactionsScanned,
+          producerTransactionsFound,
+          missingProducerTransactionIds,
+          analysis,
+          RcaArtifacts.empty(analysis));
     }
   }
 
@@ -441,6 +613,61 @@ public final class Phase2Diagnostics {
   }
 
   /**
+   * Capture an arbitrary duplicate-free transaction-id set in request order from an exact numeric
+   * chunk range.
+   *
+   * <p>All transaction visits share one {@code maxTransactions} budget. Chunk paths are derived
+   * numerically and read without following symbolic links.
+   */
+  public static CaptureReport captureTransactions(CaptureRequest request, PrintStream progress)
+      throws IOException {
+    Objects.requireNonNull(request, "request");
+    Objects.requireNonNull(progress, "progress");
+    HexFormat hex = HexFormat.of();
+    List<String> requested = request.transactionIds().stream().map(hex::formatHex).toList();
+    Set<String> wanted = new LinkedHashSet<>(requested);
+    Map<String, TransactionArtifact> captured = new LinkedHashMap<>();
+    TransactionBudget budget = new TransactionBudget(request.maxTransactions());
+
+    outer:
+    for (int chunkIndex = request.firstChunk(); chunkIndex <= request.lastChunk(); chunkIndex++) {
+      Path chunk = chunkPath(request.immutableDb(), chunkIndex);
+      if (chunk == null) {
+        continue;
+      }
+      byte[] bytes = readBoundedChunk(chunk, request.maxChunkBytes());
+      for (ImmutableChunk.BlockSlice slice :
+          ImmutableChunk.blockSlices(MemorySegment.ofArray(bytes))) {
+        int arm = slice.eraTag();
+        if (arm < 2) {
+          continue;
+        }
+        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
+          budget.take("capture scan");
+          String transactionId = hex.formatHex(transaction.tx().txId());
+          if (wanted.contains(transactionId)) {
+            captured.putIfAbsent(
+                transactionId,
+                new TransactionArtifact(transactionId, assembleTransaction(transaction)));
+            if (captured.size() == wanted.size()) {
+              break outer;
+            }
+          }
+        }
+      }
+    }
+
+    List<TransactionArtifact> ordered =
+        requested.stream().filter(captured::containsKey).map(captured::get).toList();
+    List<String> missing = requested.stream().filter(id -> !captured.containsKey(id)).toList();
+    progress.printf(
+        "captured %d/%d requested transaction(s); scanned %d transaction(s)%n",
+        ordered.size(), requested.size(), budget.used());
+    return new CaptureReport(budget.used(), ordered, missing);
+  }
+
+  /**
    * Locate one transaction in a bounded immutable-chunk range, resolve only its producer
    * transactions, and drive the production phase-2 analysis. Malformed chunks and transactions
    * throw; an absent target or incomplete producer set returns a non-complete report.
@@ -497,7 +724,17 @@ public final class Phase2Diagnostics {
               + "]";
       progress.println(detail);
       return new RcaReport(
-          false, false, -1, -1, -1, targetHex, budget.used(), 0, List.of(), detail);
+          false,
+          false,
+          -1,
+          -1,
+          -1,
+          targetHex,
+          budget.used(),
+          0,
+          List.of(),
+          detail,
+          RcaArtifacts.empty(detail));
     }
 
     Map<String, byte[]> producers = new LinkedHashMap<>();
@@ -527,6 +764,8 @@ public final class Phase2Diagnostics {
     }
     List<String> missing =
         wanted.stream().filter(id -> !producers.containsKey(id)).sorted().toList();
+    byte[] targetTransaction = assembleTransaction(target.transaction());
+    int protocolMajor = request.protocolMajorOverride().orElse(target.protocolMajor());
     if (!missing.isEmpty()) {
       String detail =
           "target found, but "
@@ -538,32 +777,34 @@ public final class Phase2Diagnostics {
           false,
           target.chunkIndex(),
           target.slot(),
-          target.protocolMajor(),
+          protocolMajor,
           targetHex,
           budget.used(),
           producers.size(),
           missing,
-          detail);
+          detail,
+          artifacts(targetTransaction, wanted, producers, detail));
     }
 
     String analysis =
         evaluateTransaction(
-            assembleTransaction(target.transaction()),
+            targetTransaction,
             new ArrayList<>(producers.values()),
             request.network(),
             target.slot(),
-            target.protocolMajor());
+            protocolMajor);
     return new RcaReport(
         true,
         true,
         target.chunkIndex(),
         target.slot(),
-        target.protocolMajor(),
+        protocolMajor,
         targetHex,
         budget.used(),
         producers.size(),
         List.of(),
-        analysis);
+        analysis,
+        artifacts(targetTransaction, wanted, producers, analysis));
   }
 
   private static void requireLanguage(CostVector costVector, Language expected) {
@@ -583,7 +824,66 @@ public final class Phase2Diagnostics {
     models.forLanguage(languageId).ifPresent(v -> output.add(new CostVector(language, v)));
   }
 
+  private static RcaArtifacts artifacts(
+      byte[] targetTransaction,
+      Set<String> wanted,
+      Map<String, byte[]> producers,
+      String analysis) {
+    List<TransactionArtifact> producerArtifacts = new ArrayList<>(producers.size());
+    Map<Transaction.Input, UtxoEntry> utxo = new java.util.HashMap<>();
+    for (String transactionId : wanted) {
+      byte[] producerBytes = producers.get(transactionId);
+      if (producerBytes == null) {
+        continue;
+      }
+      producerArtifacts.add(new TransactionArtifact(transactionId, producerBytes));
+      ConwayTx.DecodedTransaction producer = ConwayTx.decodeTransaction(producerBytes);
+      for (int outputIndex = 0; outputIndex < producer.body().outputs().size(); outputIndex++) {
+        utxo.put(
+            new Transaction.Input(producer.body().txId(), outputIndex),
+            LedgerValidator.entryOf(producer.body().outputs().get(outputIndex)));
+      }
+    }
+
+    ConwayTx.DecodedTransaction target = ConwayTx.decodeTransaction(targetTransaction);
+    Map<String, NamedArtifact> scripts = new LinkedHashMap<>();
+    addWitnessScripts(scripts, target.witnessSet().plutusV1Scripts());
+    addWitnessScripts(scripts, target.witnessSet().plutusV2Scripts());
+    addWitnessScripts(scripts, target.witnessSet().plutusV3Scripts());
+    addReferenceScripts(scripts, target.body().inputs(), utxo);
+    addReferenceScripts(scripts, target.body().referenceInputs(), utxo);
+    addReferenceScripts(scripts, target.body().collateral().inputs(), utxo);
+    return new RcaArtifacts(
+        targetTransaction, producerArtifacts, new ArrayList<>(scripts.values()), analysis);
+  }
+
+  private static void addWitnessScripts(
+      Map<String, NamedArtifact> output, List<WitnessSet.PlutusScript> scripts) {
+    HexFormat hex = HexFormat.of();
+    for (WitnessSet.PlutusScript script : scripts) {
+      String name = "witscript-" + hex.formatHex(script.scriptHash()) + ".flat";
+      output.putIfAbsent(name, new NamedArtifact(name, Phase2Validator.peelToFlat(script.cbor())));
+    }
+  }
+
+  private static void addReferenceScripts(
+      Map<String, NamedArtifact> output,
+      List<Transaction.Input> inputs,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    HexFormat hex = HexFormat.of();
+    for (Transaction.Input input : inputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null || entry.referenceScript() == null) {
+        continue;
+      }
+      WitnessSet.PlutusScript script = entry.referenceScript();
+      String name = "refscript-" + hex.formatHex(script.scriptHash()) + ".flat";
+      output.putIfAbsent(name, new NamedArtifact(name, Phase2Validator.peelToFlat(script.cbor())));
+    }
+  }
+
   private static String normalizeNetwork(String network) {
+    Objects.requireNonNull(network, "network");
     String normalized = network.trim().toLowerCase(Locale.ROOT);
     if (normalized.isEmpty()) {
       throw new IllegalArgumentException("network must not be blank");
@@ -593,6 +893,52 @@ public final class Phase2Diagnostics {
 
   private static byte[] copy(byte[] value, String name) {
     return Objects.requireNonNull(value, name).clone();
+  }
+
+  private static byte[] nonEmptyCopy(byte[] value, String name) {
+    byte[] copied = copy(value, name);
+    if (copied.length == 0) {
+      throw new IllegalArgumentException(name + " must not be empty");
+    }
+    return copied;
+  }
+
+  private static String requireTransactionId(String transactionId) {
+    Objects.requireNonNull(transactionId, "transactionId");
+    if (!transactionId.matches("[0-9a-f]{64}")) {
+      throw new IllegalArgumentException(
+          "transactionId must be exactly 64 lowercase hexadecimal characters");
+    }
+    return transactionId;
+  }
+
+  private static <T> List<T> boundedCopy(List<T> values, String name) {
+    Objects.requireNonNull(values, name);
+    if (values.size() > MAX_ARTIFACTS) {
+      throw new IllegalArgumentException(name + " exceeds " + MAX_ARTIFACTS + " entries");
+    }
+    for (T value : values) {
+      Objects.requireNonNull(value, name + " entry");
+    }
+    return List.copyOf(values);
+  }
+
+  private static void requireScanBounds(
+      int firstChunk, int lastChunk, long maxChunkBytes, long maxTransactions) {
+    if (firstChunk < 0 || lastChunk < firstChunk || lastChunk > MAX_CHUNK_INDEX) {
+      throw new IllegalArgumentException("invalid bounded chunk range");
+    }
+    if ((long) lastChunk - firstChunk + 1 > MAX_CHUNKS_PER_REQUEST) {
+      throw new IllegalArgumentException(
+          "chunk range exceeds " + MAX_CHUNKS_PER_REQUEST + " numeric chunks");
+    }
+    if (maxChunkBytes < 1 || maxChunkBytes > MAX_CHUNK_SIZE) {
+      throw new IllegalArgumentException("maxChunkBytes must be in [1," + MAX_CHUNK_SIZE + "]");
+    }
+    if (maxTransactions < 1 || maxTransactions > MAX_TRANSACTION_COUNT) {
+      throw new IllegalArgumentException(
+          "maxTransactions must be in [1," + MAX_TRANSACTION_COUNT + "]");
+    }
   }
 
   private record HeaderMeta(long slot, int protocolMajor) {}

@@ -64,14 +64,7 @@ public final class NodeDiagnosticsConsumer {
             Path.of("immutable"), new byte[32], 100, 10, 0.05, 100, List.of(contribution));
     Phase2Diagnostics.RcaRequest rca =
         new Phase2Diagnostics.RcaRequest(
-            Path.of("immutable"),
-            new byte[32],
-            0,
-            10,
-            1024,
-            100,
-            "preprod",
-            OptionalInt.of(9));
+            Path.of("immutable"), new byte[32], 0, 10, 1024, 100, "preprod", OptionalInt.of(9));
     EtaDiagnostics.ImmutableTip immutableTip =
         EtaDiagnostics.inspectImmutable(Path.of("immutable"), 100).orElse(null);
     byte[] eta0 = EtaDiagnostics.initialNonce(new byte[] {1});
@@ -119,6 +112,7 @@ public final class NodeDiagnosticsConsumer {
         || rca.maxTransactions() == 0
         || rcaReport.transactionsScanned() < 0
         || artifacts.producers().size() < 0
+        || artifacts.analysis().length() < 0
         || captured.captured().size() < 0
         || transactionArtifact.bytes().length == 0
         || namedArtifact.bytes().length == 0

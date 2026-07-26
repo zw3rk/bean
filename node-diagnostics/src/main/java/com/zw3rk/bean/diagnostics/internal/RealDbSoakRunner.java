@@ -49,7 +49,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.Map;
 import java.util.Optional;
 
@@ -79,6 +81,7 @@ public final class RealDbSoakRunner {
           "work directory is a symbolic link or non-directory: " + request.workDirectory());
     }
     try {
+      requireRealPathSeparation(request);
       return runChecked(request, progress);
     } catch (Exception | LinkageError failure) {
       String detail =
@@ -121,6 +124,7 @@ public final class RealDbSoakRunner {
       throw new IllegalArgumentException(
           "work directory is a symbolic link or non-directory: " + request.workDirectory());
     }
+    requireRealPathSeparation(request);
     Path runDirectory = Files.createTempDirectory(request.workDirectory(), "real-db-soak-");
     progress.printf(
         "checkpoint soak: network=%s immutable=%s snapshot=%s work=%s%n",
@@ -261,6 +265,41 @@ public final class RealDbSoakRunner {
     } finally {
       deleteScratch(runDirectory);
     }
+  }
+
+  private static void requireRealPathSeparation(RealDbSoakRequest request) throws IOException {
+    Path work = realPathIncludingMissingSuffix(request.workDirectory());
+    Path immutable = request.immutableDb().toRealPath();
+    Path snapshot = request.snapshot().toRealPath();
+    if (overlaps(work, immutable) || overlaps(work, snapshot)) {
+      throw new IllegalArgumentException(
+          "workDirectory and input paths must be separate real-path trees");
+    }
+  }
+
+  private static Path realPathIncludingMissingSuffix(Path path) throws IOException {
+    Path existing = path;
+    Deque<Path> missing = new ArrayDeque<>();
+    while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+      Path name = existing.getFileName();
+      if (name == null) {
+        throw new IOException("work directory has no existing ancestor: " + path);
+      }
+      missing.addFirst(name);
+      existing = existing.getParent();
+      if (existing == null) {
+        throw new IOException("work directory has no existing ancestor: " + path);
+      }
+    }
+    Path resolved = existing.toRealPath();
+    for (Path name : missing) {
+      resolved = resolved.resolve(name);
+    }
+    return resolved.normalize();
+  }
+
+  private static boolean overlaps(Path first, Path second) {
+    return first.startsWith(second) || second.startsWith(first);
   }
 
   private static LedgerStateTracker tracker(

@@ -50,17 +50,23 @@ com.zw3rk.bean.diagnostics.CheckpointDiagnostics.Snapshot
 com.zw3rk.bean.diagnostics.EtaDiagnostics
 com.zw3rk.bean.diagnostics.EtaDiagnostics.Checkpoint
 com.zw3rk.bean.diagnostics.EtaDiagnostics.HeaderContribution
+com.zw3rk.bean.diagnostics.EtaDiagnostics.ImmutableTip
 com.zw3rk.bean.diagnostics.EtaDiagnostics.NonceState
 com.zw3rk.bean.diagnostics.EtaDiagnostics.RefoldRequest
 com.zw3rk.bean.diagnostics.EtaDiagnostics.RefoldResult
 com.zw3rk.bean.diagnostics.Phase2Diagnostics
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.CaptureReport
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.CaptureRequest
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.ExactCostModels
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.NamedArtifact
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.RcaArtifacts
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.RcaReport
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.RcaRequest
 com.zw3rk.bean.diagnostics.Phase2Diagnostics.Semantics
+com.zw3rk.bean.diagnostics.Phase2Diagnostics.TransactionArtifact
 com.zw3rk.bean.diagnostics.UtxoDiagnostics
 com.zw3rk.bean.diagnostics.UtxoDiagnostics.Verdict'
 actual_symbol_closure=$("$CHECKER" --emit-symbol-closure "$ROOT")

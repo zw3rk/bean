@@ -18,6 +18,7 @@ package com.zw3rk.bean.diagnostics;
 
 import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.LeadershipScheduleProbe;
+import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -30,7 +31,10 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -45,6 +49,9 @@ import java.util.Optional;
  * mutable node wiring or ledger implementation records.
  */
 public final class EtaDiagnostics {
+
+  private static final long MAX_STORED_BLOCKS = 100_000_000L;
+  private static final int MAX_RAW_GENESIS_BYTES = 16 * 1024 * 1024;
 
   private EtaDiagnostics() {}
 
@@ -91,6 +98,21 @@ public final class EtaDiagnostics {
     public Checkpoint {
       hash = hash.clone();
       opcertCounters = Map.copyOf(opcertCounters);
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
+
+  /** The last stored point discovered without running the nonce fold. */
+  public record ImmutableTip(long blocksVisited, long slot, long blockNo, byte[] hash) {
+    public ImmutableTip {
+      if (blocksVisited < 1 || slot < 0 || blockNo < 0) {
+        throw new IllegalArgumentException("invalid immutable tip counters");
+      }
+      hash = exactCopy(hash, 32, "hash");
     }
 
     @Override
@@ -147,7 +169,6 @@ public final class EtaDiagnostics {
       long maxStoredBlocks,
       List<HeaderContribution> continuation) {
 
-    private static final long MAX_BLOCKS = 100_000_000L;
     private static final int MAX_CONTINUATION_HEADERS = 1_000_000;
 
     public RefoldRequest {
@@ -162,8 +183,9 @@ public final class EtaDiagnostics {
       if (!(activeSlotCoefficient > 0.0 && activeSlotCoefficient <= 1.0)) {
         throw new IllegalArgumentException("activeSlotCoefficient must be in (0,1]");
       }
-      if (maxStoredBlocks < 1 || maxStoredBlocks > MAX_BLOCKS) {
-        throw new IllegalArgumentException("maxStoredBlocks must be in [1," + MAX_BLOCKS + "]");
+      if (maxStoredBlocks < 1 || maxStoredBlocks > MAX_STORED_BLOCKS) {
+        throw new IllegalArgumentException(
+            "maxStoredBlocks must be in [1," + MAX_STORED_BLOCKS + "]");
       }
       Objects.requireNonNull(continuation, "continuation");
       if (continuation.size() > MAX_CONTINUATION_HEADERS) {
@@ -219,6 +241,76 @@ public final class EtaDiagnostics {
   /** Read a fail-closed settled nonce checkpoint. Corrupt or absent input returns empty. */
   public static Optional<Checkpoint> readCheckpoint(Path file) {
     return PraosNonceCheckpoint.readFrom(file).map(EtaDiagnostics::fromCheckpoint);
+  }
+
+  /**
+   * Compute Shelley η₀ as Blake2b-256 of the exact raw genesis file bytes.
+   *
+   * <p>The input is copied before hashing; reformatting the JSON intentionally changes the result.
+   */
+  public static byte[] initialNonce(byte[] rawShelleyGenesis) {
+    Objects.requireNonNull(rawShelleyGenesis, "rawShelleyGenesis");
+    if (rawShelleyGenesis.length == 0 || rawShelleyGenesis.length > MAX_RAW_GENESIS_BYTES) {
+      throw new IllegalArgumentException(
+          "raw Shelley genesis length must be in [1," + MAX_RAW_GENESIS_BYTES + "]");
+    }
+    return TPraosVrf.initialNonce(rawShelleyGenesis.clone());
+  }
+
+  /**
+   * Inspect the last immutable point without running the nonce fold.
+   *
+   * <p>Every stored block counts against {@code maxStoredBlocks}. The input root and all entries
+   * are traversed without following symbolic links.
+   */
+  public static Optional<ImmutableTip> inspectImmutable(Path immutableDb, long maxStoredBlocks)
+      throws IOException {
+    Objects.requireNonNull(immutableDb, "immutableDb");
+    if (maxStoredBlocks < 1 || maxStoredBlocks > MAX_STORED_BLOCKS) {
+      throw new IllegalArgumentException(
+          "maxStoredBlocks must be in [1," + MAX_STORED_BLOCKS + "]");
+    }
+    long maximumEntries =
+        maxStoredBlocks > (Long.MAX_VALUE - 1_024) / 4
+            ? Long.MAX_VALUE
+            : maxStoredBlocks * 4 + 1_024;
+    requireNoFollowTree(immutableDb, maximumEntries);
+    try (ImmutableDb db = new ImmutableDb(immutableDb)) {
+      long size = db.size();
+      if (size > maxStoredBlocks) {
+        throw new IllegalArgumentException(
+            "immutable store exceeds maxStoredBlocks=" + maxStoredBlocks);
+      }
+      Optional<StoredBlock> tip = db.tip();
+      return tip.map(
+          stored -> new ImmutableTip(size, stored.slotNo(), stored.blockNo(), stored.hash()));
+    }
+  }
+
+  private static void requireNoFollowTree(Path root, long maximumEntries) throws IOException {
+    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException("immutable-db is not a regular directory: " + root);
+    }
+    long entries = 0;
+    try (var paths = Files.walk(root)) {
+      var iterator = paths.iterator();
+      while (iterator.hasNext()) {
+        Path path = iterator.next();
+        if (!path.equals(root)) {
+          if (entries >= maximumEntries) {
+            throw new IllegalArgumentException(
+                "immutable-db exceeds its entry ceiling of " + maximumEntries);
+          }
+          entries++;
+        }
+        BasicFileAttributes attributes =
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (attributes.isSymbolicLink()) {
+          throw new IllegalArgumentException(
+              "immutable-db contains a symbolic link: " + root.relativize(path));
+        }
+      }
+    }
   }
 
   /**
