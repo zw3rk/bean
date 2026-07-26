@@ -382,8 +382,10 @@ lode/reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md	shared	split-coordin
 lode/reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md	shared	split-coordinator	cross-repository-observability-performance-boundary-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	shared	split-coordinator	cross-repository-api-remediation-contract
+lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r6-37f896dd3.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md	shared	split-coordinator	cross-repository-supported-api-contract
+lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinator	cross-repository-sentry-domain-boundary-contract
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	split-coordinator	cross-repository-placeholder-retirement-contract

@@ -157,9 +157,20 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   validate both paths and their tuple before acceptance or discard the incomplete pair.
 - Owner resolution selects only owner-specific dispositions plus a root overlay; it does not
   automatically distribute `generated/shared-contract` paths. CUT-05 must deliberately place the
-  R5 API artifacts and every other required shared contract through tested root templates or the
+  latest API artifacts and every other required shared contract through tested root templates or the
   retained-zw3rk cut. Existing materializer fixtures prove mechanics, not that final shared-contract
   placement.
+- The reconciled LEAN-05 structural base is
+  `37f896dd3028466dca428a83cbb04fa2dab93c3b`: 35 projects, 93 direct production edges, and 17
+  declared test/integration edges. It includes the neutral observability API, operational
+  performance tools, forge/PoolTool application, pinned local-publication family, exact optional
+  provider classpath, and atomic no-duplicate tip delivery.
+- R6 is regenerated from that exact base: 1,693 table rows and 2,477 observation rows, with
+  byte-identical SHA-256 values
+  `37c309b1a65d983df0c02ce082132e56d358d629b8b1bd3563fdf684b14f56d4` and
+  `342d936b3799fb0e92fb0b10f362a4aa3ae15436e826be99d7f36fd05ea4c3d0`.
+  Its 1,563 production types contain 710 proposed-supported, 786 adapter-needed, and 67 prohibited
+  rows. The proposal remains D-02A only; 947 non-`PROPOSED` rows keep D-02B blocked.
 
 ## Execution invariants
 
@@ -185,8 +196,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
 | CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 32-project/11-distribution truth including CUT-04's platform; stale/retired inventory negatives green |
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
-| LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | PROVISIONAL | `453fc40ca` red-first; `cc42599eb` implementation; rebase/reverify on accepted integration tip before merge |
-| LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | PROVISIONAL | `7ef51a451` red-first; `ec4731b07` implementation; `4afe8dd98` manifests/graph; pinned artifact-family follow-up required after rebase |
+| LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `3ab3b111d`, implementation `3e60d3987`, evidence `0b26e1234`; integrated artifact and R6 evidence recorded below |
+| LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `d2fb13d4b`, implementation `0a3e89acf`; exact provider-JAR classpath and atomic tip-delivery follow-ups implemented |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
@@ -205,10 +216,12 @@ remaining cross-owner source/API graph. CUT-03K and CUT-03B must convert that fr
 explicit outcomes. CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root
 templates before a live CUT-06 materialization can begin.
 
-The current CUT-04 artifact family predates `node-observability-api`. After this package is rebased,
-that zw3rk seam must be added to the pinned family and consumed by a clean Bitgongjakso build. The
-optional PoolTool provider must likewise have an explicit provider-JAR/runtime-classpath assembly
-test. Until those gates pass, no destination-independence or deploy claim is accepted.
+The CUT-04 artifact family now includes the explicit `node-observability-api` local-publication
+plugin and platform constraint. The Bitgongjakso external consumer compiles and tests the staged
+immutable `TipEventV1`, while the provider-classpath smoke assembles the retained node distribution
+plus exactly the optional current `node-ops-forge` provider JAR. `node-app` remains prohibited from
+Maven publication. Final cold consumer and producer reruns at the eventual committed package tip
+remain required before integration.
 
 If work pauses, resume from the first non-complete package above. Reproduce `git status`,
 `git worktree list`, the three-owner checker, supported-API checker, and dependency graph before
@@ -270,8 +283,8 @@ accepting any returned branch.
 
 ## Next safe move
 
-Complete the `node-observability-api` CUT-04 artifact-family and clean-consumer integration, prove
-the optional provider-JAR runtime-classpath assembly, and rerun both owner consumers plus
-producer/publication gates at one committed tip. Then continue CUT-03K/CUT-03B closure and CUT-05's
-final manifests/root templates. Do not create either final repository until CUT-05 passes in final
-mode at one committed SHA.
+Commit the exact R6 census/report/manifest state, rerun both cold owner consumers plus
+producer/publication and provider-classpath gates at that committed tip, and complete the package
+verification matrix. Then continue CUT-03K/CUT-03B closure and CUT-05's final manifests/root
+templates. Do not create either final repository until CUT-05 passes in final mode at one committed
+SHA.
