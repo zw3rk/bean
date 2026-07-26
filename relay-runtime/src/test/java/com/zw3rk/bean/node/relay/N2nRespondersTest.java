@@ -73,12 +73,12 @@ final class N2nRespondersTest {
             .filter(method -> Modifier.isPublic(method.getModifiers()))
             .toList();
 
-    assertEquals(1, publicMethods.size(), "node/internal behavior must not leak into the relay API");
+    assertEquals(
+        1, publicMethods.size(), "node/internal behavior must not leak into the relay API");
     Method start = publicMethods.get(0);
     assertEquals("start", start.getName());
     assertArrayEquals(
-        new Class<?>[] {Mux.class, ChainReader.class, TxConsumer.class},
-        start.getParameterTypes());
+        new Class<?>[] {Mux.class, ChainReader.class, TxConsumer.class}, start.getParameterTypes());
   }
 
   @Test

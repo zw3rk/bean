@@ -64,7 +64,7 @@ public final class N2nResponders {
    * label and routing it through {@code violations} (so an upstream relay that sends us something
    * out-of-protocol over the responder bundle is logged with its identity and counted).
    */
-  public static void start(
+  private static void start(
       Mux mux, ChainReader reader, TxConsumer txConsumer, ProtocolViolationLog violations) {
     start(mux, reader, txConsumer, violations, null);
   }
@@ -76,7 +76,7 @@ public final class N2nResponders {
    * fetch the Leios layer we followed (bean as a Leios relay; participation Level 1). Off (null)
    * for non-Leios links. Each responder runs on its own virtual thread and ends with the mux.
    */
-  public static void start(
+  private static void start(
       Mux mux, ChainReader reader, TxConsumer txConsumer, LeiosRelayStore leiosStore) {
     start(mux, reader, txConsumer, ProtocolViolationLog.shared(), leiosStore);
   }
@@ -87,7 +87,7 @@ public final class N2nResponders {
    * txConsumer} (when non-null), and — when {@code leiosStore} is non-null — also serve the Leios
    * relay layer (DemoLeiosNotify + DemoLeiosFetch). The narrower overloads delegate here.
    */
-  public static void start(
+  private static void start(
       Mux mux,
       ChainReader reader,
       TxConsumer txConsumer,
