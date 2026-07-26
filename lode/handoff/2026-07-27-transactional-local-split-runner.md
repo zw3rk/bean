@@ -17,6 +17,8 @@ date: 2026-07-27
 - Exact-authority/recovery adversarial red: `8eb4b066d`.
 - Exact-authority/recovery green: `0284ea837`.
 - Caller-capture identity follow-up: `f908000a6`.
+- Archive/target/validation-cleanup adversarial red: `a818bb322`.
+- Archive/target/validation-cleanup green: `e554c562f`.
 - Merge, rebase, push, materialization, final-path creation, zw3rk prune, and deployment: not
   performed.
 
@@ -48,6 +50,12 @@ date: 2026-07-27
 - The zw3rk phase can publish only a rehearsal and requires a separate exact downstream-acceptance
   record plus the unchanged rehearsal-only authority file. It first independently rechecks the
   current Kalxas and Bitgongjakso roots and uses a separate catchable-failure journal.
+- Every archive phase recursively rejects symlinks without following them. zw3rk evidence
+  destinations must be absent before staging; cleanup removes only the exact captured inode/hash,
+  preserves unexpected replacements, and leaves the journal non-accepted on incomplete cleanup.
+- Normal targets are exactly the two ADR-0041 paths. Fixture targets are their exact sandbox
+  mappings. The unrelated Bitgongjakso `www` repository is excluded from every output path; normal
+  phases require its clean HEAD to remain equal to the prepared record.
 - The state journal and namespace renames are not fsynced. They provide fail-closed catchable
   recovery and best-effort abrupt-stop evidence, not power-loss durability.
 
@@ -70,7 +78,11 @@ date: 2026-07-27
 ## Verification already run
 
 - full fixture state-machine and adversarial suite, including real `TERM`, `SIGKILL` recovery,
-  coherent plan mutation, caller NOTICE replacement, and downstream replacement: PASS;
+  coherent plan mutation, caller NOTICE replacement, downstream replacement, archive-internal
+  symlink sentinel protection, protected-`www` targeting, and exact validation-evidence cleanup:
+  PASS;
+- protected `/Users/angerman/Projects/bitgongjakso/www`: clean at
+  `33cbbf0d5b7c1aac436899e35f8e46deb3527e73` before and after its negative fixture;
 - shared placement checker and fixture: PASS at 171 rows;
 - final three-owner manifest checker: PASS at zero conditionals;
 - Bash syntax and changed-script ShellCheck: PASS;

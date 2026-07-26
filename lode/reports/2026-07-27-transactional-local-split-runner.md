@@ -50,6 +50,13 @@ authority remain bound to their original caller inode and SHA-256 on every later
 copies their bytes through opened file descriptors into private, owner-only regular files before
 validation or legal-root assembly; later phases verify both caller identity and captured bytes.
 
+Normal execution accepts only the ADR-0041 local identities:
+`/Users/angerman/Projects/kalxas/cardano-bean` and
+`/Users/angerman/Projects/bitgongjakso/cardano-bean`. Fixture mode accepts only their exact
+`run/kalxas/cardano-bean` and `run/bitgongjakso/cardano-bean` sandbox mappings. No split output may
+contain or be inside the protected `/Users/angerman/Projects/bitgongjakso/www` repository. Normal
+preparation records that repository's clean HEAD; every later phase requires the same clean HEAD.
+
 ## Fail-closed gates
 
 Normal mode uses only a private detached checkout of the committed cut and requires:
@@ -72,6 +79,11 @@ Normal mode uses only a private detached checkout of the committed cut and requi
 - repeat HEAD, recomputed tree-ledger, evidence, policy, cold-consumer, artifact-tuple, and source
   checks before and after each promotion. The zw3rk phase repeats these checks for the current
   published Kalxas and Bitgongjakso roots before it may move the rehearsal.
+
+The coordinator archive is recursively inspected with `lstat` without following links during every
+phase and must contain no symlink, including below Git metadata and evidence directories. Both
+downstream-validation evidence destinations must be absent and non-symlink before zw3rk staging and
+again immediately before evidence promotion.
 
 Fixture mode is mechanically useful but is not history evidence. It is available only to a
 committed source carrying the exact `bean-local-three-owner-split-fixture-v1` marker. Its evidence
@@ -103,8 +115,11 @@ runner does not claim otherwise.
   Rerun with the original explicit arguments and inspect; never accept a target while the journal
   says `PUBLISHING`, and never move an unexpected path into the archive.
 - zw3rk staging uses its own `ZW3RK_REHEARSAL_STAGING` catchable-failure journal and exact-object
-  rollback after external downstream validation. Actual zw3rk pruning remains a separate
-  commit/review/fast-forward operation.
+  rollback after external downstream validation. Validation bytes and their checksum record are
+  promoted from private captures; catchable cleanup removes only their recorded inode and SHA-256.
+  An unexpected replacement is preserved and reported, and the journal does not claim
+  `DOWNSTREAM_PUBLISHED`. Exact cleanup leaves neither official validation-evidence path behind.
+  Actual zw3rk pruning remains a separate commit/review/fast-forward operation.
 
 ## TDD and verification
 
@@ -117,6 +132,9 @@ Green `0284ea837` binds every phase to original explicit inputs, captures legal/
 recomputes accepted roots, and restricts rollback/recovery to exact objects.
 Caller-capture follow-up `f908000a6` records each caller inode before opening the private capture
 and repeats the identity check after hashing.
+Archive-boundary red `a818bb322` reproduces an external-sentinel overwrite through an
+archive-internal evidence symlink, a forbidden protected-`www` target, exact validation-evidence
+cleanup, and unexpected evidence replacement. Green `e554c562f` closes those paths.
 
 Verified:
 
