@@ -42,6 +42,8 @@ public final class PeerDiscovery {
   private static final int SEED_TIMEOUT_MILLIS = 15_000;
   private static final int TRANSITIVE_BATCH = 64;
   private static final Query WIRE_QUERY = PeerDiscovery::discoverFrom;
+  static final Set<Integer> ALLOWED_PROTOCOLS =
+      Set.of(MiniProtocolId.HANDSHAKE.number(), MiniProtocolId.PEER_SHARING.number());
 
   private PeerDiscovery() {}
 
@@ -176,7 +178,13 @@ public final class PeerDiscovery {
     if (timeoutMillis <= 0) {
       throw new IllegalArgumentException("timeoutMillis must be positive: " + timeoutMillis);
     }
-    try (Mux mux = Mux.connectTcp(seed.host(), seed.port(), timeoutMillis)) {
+    try (Mux mux =
+        Mux.connectTcp(
+            seed.host(),
+            seed.port(),
+            timeoutMillis,
+            Mux.DEFAULT_READ_TIMEOUT_MILLIS,
+            ALLOWED_PROTOCOLS)) {
       HandshakeResult handshake =
           HandshakeClient.negotiateWithPeerSharing(
               mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
@@ -199,7 +207,7 @@ public final class PeerDiscovery {
   }
 
   static PeerEndpoint toEndpoint(PeerAddress address) {
-    if (!PublicAddressFilter.isPublic(address)) {
+    if (!PublicAddressFilter.isDialablePeer(address)) {
       return null;
     }
     try {

@@ -28,20 +28,27 @@ public interface N2nFollowSession extends AutoCloseable {
 
   ChainSyncMessage findIntersect(List<Point> points);
 
-  ChainSyncMessage requestNext();
-
   /**
-   * Send one {@code MsgRequestNext} without waiting. The default pairs a no-op send with {@link
-   * #receiveNext()}'s synchronous fallback so simple scripted sessions need only implement {@link
-   * #requestNext()}.
+   * Send one {@code MsgRequestNext} without waiting. Implementations must perform the send here:
+   * silently deferring it to {@link #receiveNext()} makes a pipelined caller overstate its
+   * in-flight window and can violate ChainSync agency after {@link ChainSyncMessage.AwaitReply}.
    */
-  default void sendRequestNext() {
-    // Synchronous fallback: receiveNext() performs the combined request/receive.
-  }
+  void sendRequestNext();
 
   /** Receive one ChainSync reply, including an intermediate {@link ChainSyncMessage.AwaitReply}. */
-  default ChainSyncMessage receiveNext() {
-    return requestNext();
+  ChainSyncMessage receiveNext();
+
+  /**
+   * Synchronous convenience: send exactly one request, then wait through every intermediate {@link
+   * ChainSyncMessage.AwaitReply} until its final reply arrives.
+   */
+  default ChainSyncMessage requestNext() {
+    sendRequestNext();
+    ChainSyncMessage reply;
+    do {
+      reply = receiveNext();
+    } while (reply instanceof ChainSyncMessage.AwaitReply);
+    return reply;
   }
 
   /** Fetch the inclusive point range in chain order. */

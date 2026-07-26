@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Mux-backed constructors for the neutral N2N follow surface. */
@@ -35,6 +36,12 @@ public final class N2nFollowSessions {
 
   static final boolean HANDSHAKE_INITIATOR_ONLY = true;
   static final int HANDSHAKE_PEER_SHARING = 0;
+  static final Set<Integer> ALLOWED_PROTOCOLS =
+      Set.of(
+          MiniProtocolId.HANDSHAKE.number(),
+          MiniProtocolId.CHAIN_SYNC.number(),
+          MiniProtocolId.BLOCK_FETCH.number(),
+          MiniProtocolId.KEEP_ALIVE.number());
 
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
   private static final int READ_TIMEOUT_MILLIS = 60_000;
@@ -56,7 +63,11 @@ public final class N2nFollowSessions {
   private static N2nFollowSession connectInitiator(PeerEndpoint endpoint, long networkMagic) {
     Mux mux =
         Mux.connectTcp(
-            endpoint.host(), endpoint.port(), CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
+            endpoint.host(),
+            endpoint.port(),
+            CONNECT_TIMEOUT_MILLIS,
+            READ_TIMEOUT_MILLIS,
+            ALLOWED_PROTOCOLS);
     HandshakeResult handshake;
     try {
       handshake =
@@ -100,11 +111,6 @@ public final class N2nFollowSessions {
       @Override
       public ChainSyncMessage findIntersect(List<Point> points) {
         return chainSync.findIntersect(points);
-      }
-
-      @Override
-      public ChainSyncMessage requestNext() {
-        return chainSync.requestNext();
       }
 
       @Override
