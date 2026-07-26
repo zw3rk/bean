@@ -1,0 +1,68 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.diagnostics;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+final class EtaDiagnosticsTest {
+
+  @Test
+  void nonceStateOwnsAndReturnsDefensiveCopies() {
+    byte[] candidate = fill(32, 3);
+    EtaDiagnostics.NonceState state =
+        new EtaDiagnostics.NonceState(
+            fill(32, 1), fill(32, 2), candidate, fill(32, 4), fill(32, 5));
+
+    candidate[0] = 99;
+    byte[] returned = state.candidate();
+    returned[1] = 88;
+
+    assertNotEquals(99, state.candidate()[0]);
+    assertNotEquals(88, state.candidate()[1]);
+  }
+
+  @Test
+  void pureFoldAdvancesAndComputesTheNextNonce() {
+    EtaDiagnostics.NonceState before =
+        new EtaDiagnostics.NonceState(
+            fill(32, 1), fill(32, 2), fill(32, 3), fill(32, 4), fill(32, 5));
+
+    EtaDiagnostics.NonceState after =
+        EtaDiagnostics.applyBlock(before, fill(64, 9), fill(32, 7), 10, 100, 20);
+
+    assertFalse(java.util.Arrays.equals(before.evolving(), after.evolving()));
+    assertArrayEquals(fill(32, 7), after.lab());
+    assertFalse(java.util.Arrays.equals(new byte[0], EtaDiagnostics.nextEpochNonce(after)));
+  }
+
+  @Test
+  void absentCheckpointIsEmpty(@TempDir Path dir) {
+    assertFalse(EtaDiagnostics.readCheckpoint(dir.resolve("missing")).isPresent());
+  }
+
+  private static byte[] fill(int size, int value) {
+    byte[] bytes = new byte[size];
+    java.util.Arrays.fill(bytes, (byte) value);
+    return bytes;
+  }
+}

@@ -16,8 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.consensus.LeadershipScheduleProbe;
-import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.diagnostics.EtaDiagnostics;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,10 +30,11 @@ import java.util.regex.Pattern;
  *
  * <p>Given an independently computed epoch nonce η, one pool's VRF signing key, and its σ for the
  * epoch (from an external canonical source, e.g. the koios mark snapshot), sweep the epoch's slot
- * range through the published {@link LeadershipScheduleProbe}, which encapsulates the production
- * forge predicate, and print the leader slots. Comparing the printed list with the slots the live
- * node logged at schedule-emission time proves (or refutes) that the live node's projected η equals
- * the independently computed one, without touching the running producer.
+ * range through the published production leadership predicate exposed by {@link
+ * EtaDiagnostics#leaderSlots}, which delegates to the consensus leadership-schedule probe, and
+ * print the leader slots. Comparing the printed list with the slots the live node logged at
+ * schedule-emission time proves (or refutes) that the live node's projected η equals the
+ * independently computed one, without touching the running producer.
  *
  * <p>Usage: {@code gradle :node-app:etaScheduleProbe -PetaProbeArgs="--eta <hex64> --from <slot>
  * --to <slot> --f 1/20 --vrf-skey <path/to/vrf.skey> --sigma <num>/<den>"}
@@ -60,18 +60,18 @@ public final class EtaScheduleProbeMain {
     return sk;
   }
 
-  private static Ratio parseRatio(String s) {
+  private static BigInteger[] parseRatio(String s) {
     String[] p = s.split("/");
-    return new Ratio(new BigInteger(p[0]), new BigInteger(p[1]));
+    return new BigInteger[] {new BigInteger(p[0]), new BigInteger(p[1])};
   }
 
   public static void main(String[] args) throws Exception {
     byte[] eta = null;
     long from = -1;
     long to = -1;
-    Ratio f = null;
+    BigInteger[] f = null;
     Path skey = null;
-    Ratio sigma = null;
+    BigInteger[] sigma = null;
     for (int i = 0; i < args.length - 1; i++) {
       switch (args[i]) {
         case "--eta" -> eta = HexFormat.of().parseHex(args[++i]);
@@ -95,12 +95,11 @@ public final class EtaScheduleProbeMain {
         HexFormat.of().formatHex(eta),
         from,
         to,
-        f,
-        sigma.numerator(),
-        sigma.denominator());
-    LeadershipScheduleProbe.Result result =
-        LeadershipScheduleProbe.probe(
-            new LeadershipScheduleProbe.Request(from, to, eta, sk, sigma, f));
-    System.out.printf("leader slots (%d): %s%n", result.leaderSlots().size(), result.leaderSlots());
+        f[0] + "/" + f[1],
+        sigma[0],
+        sigma[1]);
+    var slots =
+        EtaDiagnostics.leaderSlots(from, to, eta, sk, sigma[0], sigma[1], f[0], f[1]);
+    System.out.printf("leader slots (%d): %s%n", slots.size(), slots);
   }
 }

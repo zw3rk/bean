@@ -14,13 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.diagnostics;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.node.UtxoOverlayHealth.Verdict;
+import com.zw3rk.bean.diagnostics.UtxoDiagnostics.Verdict;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
  * tip. (+) the invariant violation (overlay ahead) is flagged loudly; (-) the healthy and absent
  * cases are quiet.
  */
-final class UtxoOverlayHealthTest {
+final class UtxoDiagnosticsTest {
 
   private static OptionalLong at(long slot) {
     return OptionalLong.of(slot);
@@ -40,7 +40,7 @@ final class UtxoOverlayHealthTest {
   @Test
   void overlayAheadOfChainStoreIsFlaggedAsViolation() {
     // The field case: overlay at 2341791, chain store durable tip at 2296694.
-    UtxoOverlayHealth h = UtxoOverlayHealth.check(at(2_341_791L), at(2_296_694L));
+    UtxoDiagnostics h = UtxoDiagnostics.check(at(2_341_791L), at(2_296_694L));
     assertEquals(Verdict.AHEAD, h.verdict());
     assertTrue(h.isInvariantViolated(), "overlay ahead violates the no-gap invariant");
     assertEquals(45_097L, h.divergenceSlots(), "reports the exact divergence magnitude");
@@ -50,7 +50,7 @@ final class UtxoOverlayHealthTest {
 
   @Test
   void overlayOneSlotAheadIsStillAViolation() {
-    UtxoOverlayHealth h = UtxoOverlayHealth.check(at(101L), at(100L));
+    UtxoDiagnostics h = UtxoDiagnostics.check(at(101L), at(100L));
     assertEquals(Verdict.AHEAD, h.verdict());
     assertEquals(1L, h.divergenceSlots());
   }
@@ -59,7 +59,7 @@ final class UtxoOverlayHealthTest {
 
   @Test
   void overlayEqualToChainStoreIsOk() {
-    UtxoOverlayHealth h = UtxoOverlayHealth.check(at(500L), at(500L));
+    UtxoDiagnostics h = UtxoDiagnostics.check(at(500L), at(500L));
     assertEquals(Verdict.OK, h.verdict());
     assertFalse(h.isInvariantViolated());
     assertEquals(0L, h.divergenceSlots());
@@ -68,16 +68,16 @@ final class UtxoOverlayHealthTest {
   @Test
   void overlaySanelyBehindChainStoreIsOk() {
     // Behind by less than the threshold — the normal catch-up resume, not a violation.
-    UtxoOverlayHealth h = UtxoOverlayHealth.check(at(1_000L), at(1_100L));
+    UtxoDiagnostics h = UtxoDiagnostics.check(at(1_000L), at(1_100L));
     assertEquals(Verdict.OK, h.verdict());
     assertEquals(100L, h.divergenceSlots());
   }
 
   @Test
   void overlayFarBehindChainStoreIsFlaggedButNotAViolation() {
-    UtxoOverlayHealth h =
-        UtxoOverlayHealth.check(
-            at(1_000L), at(1_000L + UtxoOverlayHealth.DEFAULT_BEHIND_THRESHOLD_SLOTS + 1));
+    UtxoDiagnostics h =
+        UtxoDiagnostics.check(
+            at(1_000L), at(1_000L + UtxoDiagnostics.DEFAULT_BEHIND_THRESHOLD_SLOTS + 1));
     assertEquals(Verdict.FAR_BEHIND, h.verdict());
     assertFalse(h.isInvariantViolated(), "behind is not the no-gap invariant violation");
     assertTrue(h.message().startsWith("⚠"));
@@ -85,9 +85,9 @@ final class UtxoOverlayHealthTest {
 
   @Test
   void behindExactlyAtThresholdIsOk() {
-    UtxoOverlayHealth h =
-        UtxoOverlayHealth.check(
-            at(1_000L), at(1_000L + UtxoOverlayHealth.DEFAULT_BEHIND_THRESHOLD_SLOTS));
+    UtxoDiagnostics h =
+        UtxoDiagnostics.check(
+            at(1_000L), at(1_000L + UtxoDiagnostics.DEFAULT_BEHIND_THRESHOLD_SLOTS));
     assertEquals(
         Verdict.OK, h.verdict(), "at the threshold is still OK; only beyond it is flagged");
   }
@@ -96,22 +96,22 @@ final class UtxoOverlayHealthTest {
 
   @Test
   void absentOverlayOrChainStoreIsOk() {
-    assertEquals(Verdict.OK, UtxoOverlayHealth.check(OptionalLong.empty(), at(500L)).verdict());
-    assertEquals(Verdict.OK, UtxoOverlayHealth.check(at(500L), OptionalLong.empty()).verdict());
+    assertEquals(Verdict.OK, UtxoDiagnostics.check(OptionalLong.empty(), at(500L)).verdict());
+    assertEquals(Verdict.OK, UtxoDiagnostics.check(at(500L), OptionalLong.empty()).verdict());
     assertEquals(
         Verdict.OK,
-        UtxoOverlayHealth.check(OptionalLong.empty(), OptionalLong.empty()).verdict(),
+        UtxoDiagnostics.check(OptionalLong.empty(), OptionalLong.empty()).verdict(),
         "no overlay and no chain store — nothing to judge");
   }
 
   @Test
   void customThresholdIsHonoured() {
     // A tight threshold turns a small lag into FAR_BEHIND; a violation is independent of it.
-    assertEquals(Verdict.FAR_BEHIND, UtxoOverlayHealth.check(at(100L), at(160L), 50L).verdict());
-    assertEquals(Verdict.OK, UtxoOverlayHealth.check(at(100L), at(140L), 50L).verdict());
+    assertEquals(Verdict.FAR_BEHIND, UtxoDiagnostics.check(at(100L), at(160L), 50L).verdict());
+    assertEquals(Verdict.OK, UtxoDiagnostics.check(at(100L), at(140L), 50L).verdict());
     assertEquals(
         Verdict.AHEAD,
-        UtxoOverlayHealth.check(at(200L), at(100L), 50L).verdict(),
+        UtxoDiagnostics.check(at(200L), at(100L), 50L).verdict(),
         "ahead is a violation regardless of the behind-threshold");
   }
 }

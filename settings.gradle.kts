@@ -25,6 +25,7 @@ include(
     "consensus",
     "storage",
     "node-observability-api",
+    "node-diagnostics",
     "node-app",
     "testkit",
     "bean-wallet",

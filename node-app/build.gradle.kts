@@ -4,6 +4,7 @@ plugins {
 }
 
 dependencies {
+    implementation(project(":node-diagnostics"))
     implementation(project(":node-diffusion"))
     implementation(project(":node-observability-api"))
     implementation(project(":network-protocols")) // api-exposes network-mux + cbor

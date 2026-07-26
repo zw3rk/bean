@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -564,7 +565,7 @@ public final class NodeFollower {
           if (ledger != null && shouldRealignOverlay(firstConnection, chainDbTip, overlayPoint)) {
             // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
             System.err.println(
-                UtxoOverlayHealth.check(
+                UtxoDiagnostics.check(
                         java.util.OptionalLong.of(overlayPoint.slotNo()),
                         java.util.OptionalLong.of(chainDbTip.slotNo()))
                     .message());

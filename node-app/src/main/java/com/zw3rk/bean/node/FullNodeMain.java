@@ -30,6 +30,7 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -776,8 +777,8 @@ public final class FullNodeMain {
     // — query utxo may be gapped until the follower realigns + re-applies the window (which
     // NodeFollower now does, #74). Cheap: two slot reads, no scan.
     if (snapshotUtxo != null) {
-      UtxoOverlayHealth health =
-          UtxoOverlayHealth.check(
+      UtxoDiagnostics health =
+          UtxoDiagnostics.check(
               snapshotUtxo.currentPoint() != null
                   ? java.util.OptionalLong.of(snapshotUtxo.currentPoint().slot())
                   : java.util.OptionalLong.empty(),
@@ -785,7 +786,7 @@ public final class FullNodeMain {
                   .tip()
                   .map(b -> java.util.OptionalLong.of(b.slotNo()))
                   .orElse(java.util.OptionalLong.empty()));
-      if (health.verdict() != UtxoOverlayHealth.Verdict.OK) {
+      if (health.verdict() != UtxoDiagnostics.Verdict.OK) {
         System.err.println(health.message());
       } else {
         System.out.println(health.message());

@@ -16,12 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.storage.ImmutableDb;
-import java.lang.foreign.MemorySegment;
-import java.nio.file.Files;
+import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import java.nio.file.Path;
-import java.util.OptionalLong;
 
 /**
  * On-demand operator surface for the no-gap-invariant health check (#75): without starting the
@@ -59,10 +55,7 @@ public final class UtxoHealthMain {
       return;
     }
 
-    OptionalLong overlaySlot = readOverlayPointSlot(dbDir.resolve("utxo-overlay-lsm-point"));
-    OptionalLong chainStoreSlot = readImmutableTipSlot(dbDir.resolve("immutable"));
-
-    UtxoOverlayHealth health = UtxoOverlayHealth.check(overlaySlot, chainStoreSlot);
+    UtxoDiagnostics health = UtxoDiagnostics.inspect(dbDir);
     System.out.println(health.message());
     if (health.isInvariantViolated()) {
       System.out.println(
@@ -72,37 +65,5 @@ public final class UtxoHealthMain {
               + " and resync) also restores a complete view.");
     }
     System.exit(health.isInvariantViolated() ? 1 : 0);
-  }
-
-  /**
-   * The slot of the overlay's persisted resume point ({@code [version, [slot, hash]]}), or empty.
-   */
-  private static OptionalLong readOverlayPointSlot(Path pointFile) {
-    if (!Files.isRegularFile(pointFile)) {
-      return OptionalLong.empty();
-    }
-    try {
-      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(pointFile)));
-      r.readArrayHeader(); // [version, point]
-      r.readUInt(); // version
-      r.readArrayHeader(); // [slot, hash]
-      return OptionalLong.of(r.readUInt());
-    } catch (RuntimeException | java.io.IOException e) {
-      return OptionalLong.empty(); // a corrupt/unreadable checkpoint reads as "no overlay point"
-    }
-  }
-
-  /** The durable chain-store tip slot — the immutable store's tip (read-only open), or empty. */
-  private static OptionalLong readImmutableTipSlot(Path immutableDir) {
-    if (!Files.isDirectory(immutableDir)) {
-      return OptionalLong.empty();
-    }
-    // Read-only open: the seal policy governs only WRITING (segment sealing) — irrelevant for
-    // reading the tip — so the unlimited default is fine and avoids needing a network target here.
-    try (ImmutableDb db = new ImmutableDb(immutableDir)) {
-      return db.tip().map(t -> OptionalLong.of(t.slotNo())).orElse(OptionalLong.empty());
-    } catch (RuntimeException e) {
-      return OptionalLong.empty();
-    }
   }
 }

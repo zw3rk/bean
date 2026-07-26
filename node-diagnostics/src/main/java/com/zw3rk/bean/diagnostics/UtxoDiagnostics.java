@@ -14,8 +14,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.diagnostics;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.OptionalLong;
 
 /**
@@ -37,8 +42,10 @@ import java.util.OptionalLong;
  * long re-follow ahead, possibly a divergent restart). {@link Verdict#OK} is the healthy case
  * (overlay at, or sanely behind, the chain-store tip).
  */
-public record UtxoOverlayHealth(
+public record UtxoDiagnostics(
     Verdict verdict, OptionalLong overlaySlot, OptionalLong chainStoreSlot, long divergenceSlots) {
+
+  private static final long MAX_POINT_FILE_BYTES = 4_096;
 
   /** The health verdict over the overlay-point vs chain-store-tip comparison. */
   public enum Verdict {
@@ -64,27 +71,38 @@ public record UtxoOverlayHealth(
    * @param chainStoreSlot the durable chain-store tip slot, or empty
    * @param behindThresholdSlots a behind-lag larger than this is {@link Verdict#FAR_BEHIND}
    */
-  public static UtxoOverlayHealth check(
+  public static UtxoDiagnostics check(
       OptionalLong overlaySlot, OptionalLong chainStoreSlot, long behindThresholdSlots) {
     if (overlaySlot.isEmpty() || chainStoreSlot.isEmpty()) {
-      return new UtxoOverlayHealth(Verdict.OK, overlaySlot, chainStoreSlot, 0);
+      return new UtxoDiagnostics(Verdict.OK, overlaySlot, chainStoreSlot, 0);
     }
     long over = overlaySlot.getAsLong();
     long store = chainStoreSlot.getAsLong();
     if (over > store) {
       // The invariant violation: the overlay raced ahead of the durable chain-store tip.
-      return new UtxoOverlayHealth(Verdict.AHEAD, overlaySlot, chainStoreSlot, over - store);
+      return new UtxoDiagnostics(Verdict.AHEAD, overlaySlot, chainStoreSlot, over - store);
     }
     long behind = store - over;
     if (behind > behindThresholdSlots) {
-      return new UtxoOverlayHealth(Verdict.FAR_BEHIND, overlaySlot, chainStoreSlot, behind);
+      return new UtxoDiagnostics(Verdict.FAR_BEHIND, overlaySlot, chainStoreSlot, behind);
     }
-    return new UtxoOverlayHealth(Verdict.OK, overlaySlot, chainStoreSlot, behind);
+    return new UtxoDiagnostics(Verdict.OK, overlaySlot, chainStoreSlot, behind);
   }
 
   /** {@link #check} with the {@link #DEFAULT_BEHIND_THRESHOLD_SLOTS}. */
-  public static UtxoOverlayHealth check(OptionalLong overlaySlot, OptionalLong chainStoreSlot) {
+  public static UtxoDiagnostics check(OptionalLong overlaySlot, OptionalLong chainStoreSlot) {
     return check(overlaySlot, chainStoreSlot, DEFAULT_BEHIND_THRESHOLD_SLOTS);
+  }
+
+  /**
+   * Inspect the two persisted resume positions under a node network database directory. The small
+   * overlay point is decoded directly and the immutable database is opened read-only for its tip;
+   * neither operation scans the UTxO.
+   */
+  public static UtxoDiagnostics inspect(Path dbDir) {
+    return check(
+        readOverlayPointSlot(dbDir.resolve("utxo-overlay-lsm-point")),
+        readImmutableTipSlot(dbDir.resolve("immutable")));
   }
 
   /** Whether the no-gap invariant is violated (the overlay is ahead of the chain store). */
@@ -115,5 +133,33 @@ public record UtxoOverlayHealth(
               overlaySlot.isPresent() ? overlaySlot.getAsLong() : "—",
               chainStoreSlot.isPresent() ? chainStoreSlot.getAsLong() : "—");
     };
+  }
+
+  private static OptionalLong readOverlayPointSlot(Path pointFile) {
+    try {
+      if (!Files.isRegularFile(pointFile)
+          || Files.size(pointFile) == 0
+          || Files.size(pointFile) > MAX_POINT_FILE_BYTES) {
+        return OptionalLong.empty();
+      }
+      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(pointFile)));
+      r.readArrayHeader(); // [version, point]
+      r.readUInt(); // version
+      r.readArrayHeader(); // [slot, hash]
+      return OptionalLong.of(r.readUInt());
+    } catch (RuntimeException | java.io.IOException e) {
+      return OptionalLong.empty();
+    }
+  }
+
+  private static OptionalLong readImmutableTipSlot(Path immutableDir) {
+    if (!Files.isDirectory(immutableDir)) {
+      return OptionalLong.empty();
+    }
+    try (ImmutableDb db = new ImmutableDb(immutableDir)) {
+      return db.tip().map(t -> OptionalLong.of(t.slotNo())).orElse(OptionalLong.empty());
+    } catch (RuntimeException e) {
+      return OptionalLong.empty();
+    }
   }
 }
