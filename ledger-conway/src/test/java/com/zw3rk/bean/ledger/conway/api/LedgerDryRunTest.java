@@ -24,13 +24,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
-import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,7 +50,7 @@ import org.junit.jupiter.api.Test;
 
 final class LedgerDryRunTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x10);
+  private static final byte[] BOOTSTRAP_ADDRESS = filled(29, 0x80);
 
   private static byte[] filled(int size, int value) {
     byte[] bytes = new byte[size];
@@ -80,7 +86,7 @@ final class LedgerDryRunTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(ADDRESS)
+        .writeBytes(BOOTSTRAP_ADDRESS)
         .writeUInt(1)
         .writeUInt(inputCoin - fee);
     writer.writeUInt(2).writeUInt(fee);
@@ -112,6 +118,21 @@ final class LedgerDryRunTest {
 
   private static byte[] noWitnesses() {
     return new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  private static byte[] txOut(long coin) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(BOOTSTRAP_ADDRESS)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  private static byte[] scriptTxOut(long coin, byte[] scriptHash) {
+    byte[] address = new byte[29];
+    address[0] = 0x10;
+    System.arraycopy(scriptHash, 0, address, 1, scriptHash.length);
+    return new CborWriter().writeArrayHeader(2).writeBytes(address).writeUInt(coin).toByteArray();
   }
 
   private static WitnessSet.PlutusScript v3Script(String source) {
@@ -150,8 +171,8 @@ final class LedgerDryRunTest {
   @Test
   void acceptsValidPhaseOneWithoutMutatingTheBase() {
     LedgerDryRun.InputRef spent = input(0x0A);
-    Map<LedgerDryRun.InputRef, UtxoEntry> base =
-        new HashMap<>(Map.of(spent, UtxoEntry.ofCoin(1_000_000)));
+    Map<LedgerDryRun.InputRef, byte[]> base =
+        new HashMap<>(Map.of(spent, txOut(1_000_000)));
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()), noWitnesses());
@@ -190,7 +211,16 @@ final class LedgerDryRunTest {
 
     assertFalse(outcome.accepted());
     assertEquals(LedgerDryRun.Rejection.UNRESOLVED_INPUT, outcome.rejection());
-    assertInstanceOf(ConwayApplyTxErr.BadInputsUtxo.class, outcome.structuredError().orElseThrow());
+    LedgerDryRun.StructuredFailure failure = outcome.structuredFailure().orElseThrow();
+    assertEquals(LedgerDryRun.Rejection.UNRESOLVED_INPUT, failure.code());
+    byte[] wire = failure.hardForkApplyTxErrCbor().orElseThrow();
+    assertInstanceOf(
+        ConwayApplyTxErr.BadInputsUtxo.class,
+        HardForkApplyTxErrCodec.decodeFirst(wire).orElseThrow());
+    wire[0] ^= 0x7F;
+    assertFalse(
+        Arrays.equals(wire, failure.hardForkApplyTxErrCbor().orElseThrow()),
+        "the structured failure owns its HardForkApplyTxErr bytes");
     assertTrue(outcome.reason().contains("input not found in UTxO"));
   }
 
@@ -202,21 +232,51 @@ final class LedgerDryRunTest {
                 new byte[] {0x18, 0x2A},
                 ignored -> Optional.empty(),
                 OptionalLong.empty(),
-                LedgerDryRun.ValidationMode.FULL));
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
 
     assertFalse(outcome.accepted());
     assertEquals(LedgerDryRun.Rejection.MALFORMED_TRANSACTION, outcome.rejection());
     assertArrayEquals(new byte[0], outcome.transactionId());
     assertTrue(outcome.reason().startsWith("malformed transaction:"));
-    assertTrue(outcome.structuredError().isEmpty());
+    LedgerDryRun.StructuredFailure failure = outcome.structuredFailure().orElseThrow();
+    assertEquals(LedgerDryRun.Rejection.MALFORMED_TRANSACTION, failure.code());
+    assertTrue(failure.hardForkApplyTxErrCbor().isEmpty());
   }
 
   @Test
-  void phaseOneDefersButFullModeRejectsAFailingPlutusScript() {
+  void rejectsNonConwayAndOverdeclaredStandaloneEnvelopesBeforeDecode() {
+    LedgerDryRun.InputRef spent = input(0x45);
+    byte[] body =
+        body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of());
+    byte[] witnesses = noWitnesses();
+    byte[] dijkstra =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeNull()
+            .toByteArray();
+    byte[] conway = standalone(body, witnesses);
+    byte[] overdeclared = conway.clone();
+    overdeclared[0] = (byte) 0x85;
+
+    for (byte[] malformed : List.of(dijkstra, overdeclared)) {
+      LedgerDryRun.Outcome outcome =
+          LedgerDryRun.validate(
+              request(
+                  malformed,
+                  ignored -> Optional.empty(),
+                  OptionalLong.empty(),
+                  LedgerDryRun.ValidationMode.PHASE_ONE));
+      assertEquals(LedgerDryRun.Rejection.MALFORMED_TRANSACTION, outcome.rejection());
+    }
+  }
+
+  @Test
+  void phaseOneDefersButScriptModeRejectsAFailingPlutusScript() {
     LedgerDryRun.InputRef spent = input(0x0C);
     WitnessSet.PlutusScript failing = v3Script("(program 1.0.0 (lam ctx (error)))");
-    UtxoEntry scriptLocked =
-        new UtxoEntry(1_000_000, Credential.scriptHash(failing.scriptHash()), MultiAsset.EMPTY);
+    byte[] scriptLocked = scriptTxOut(1_000_000, failing.scriptHash());
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()),
@@ -227,22 +287,25 @@ final class LedgerDryRunTest {
     LedgerDryRun.Outcome phaseOne =
         LedgerDryRun.validate(
             request(tx, resolver, OptionalLong.empty(), LedgerDryRun.ValidationMode.PHASE_ONE));
-    LedgerDryRun.Outcome full =
+    LedgerDryRun.Outcome scripts =
         LedgerDryRun.validate(
-            request(tx, resolver, OptionalLong.empty(), LedgerDryRun.ValidationMode.FULL));
+            request(
+                tx,
+                resolver,
+                OptionalLong.empty(),
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
 
     assertTrue(phaseOne.accepted(), "phase-one-only callers explicitly defer Plutus");
-    assertFalse(full.accepted());
-    assertEquals(LedgerDryRun.Rejection.PHASE_TWO, full.rejection());
-    assertTrue(full.reason().startsWith("phase-2 script failure:"));
+    assertFalse(scripts.accepted());
+    assertEquals(LedgerDryRun.Rejection.PHASE_TWO, scripts.rejection());
+    assertTrue(scripts.reason().startsWith("phase-2 script failure:"));
   }
 
   @Test
-  void fullModeEvaluatesAgainstThePreSpendView() {
+  void scriptModeEvaluatesAgainstThePreSpendView() {
     LedgerDryRun.InputRef spent = input(0x0E);
     WitnessSet.PlutusScript passing = v3Script("(program 1.0.0 (lam ctx (con unit ())))");
-    UtxoEntry scriptLocked =
-        new UtxoEntry(1_000_000, Credential.scriptHash(passing.scriptHash()), MultiAsset.EMPTY);
+    byte[] scriptLocked = scriptTxOut(1_000_000, passing.scriptHash());
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()),
@@ -254,7 +317,7 @@ final class LedgerDryRunTest {
                 tx,
                 ref -> ref.equals(spent) ? Optional.of(scriptLocked) : Optional.empty(),
                 OptionalLong.empty(),
-                LedgerDryRun.ValidationMode.FULL));
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
 
     assertTrue(
         outcome.accepted(),
@@ -264,7 +327,7 @@ final class LedgerDryRunTest {
   @Test
   void validatesTheIntervalOnlyWhenAValidationSlotIsPresent() {
     LedgerDryRun.InputRef spent = input(0x0D);
-    UtxoEntry funding = UtxoEntry.ofCoin(1_000_000);
+    byte[] funding = txOut(1_000_000);
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.of(50), List.of(), List.of()), noWitnesses());
@@ -288,14 +351,14 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef spent = input(0x11);
     LedgerDryRun.InputRef collateral = input(0x12);
     LedgerDryRun.InputRef reference = input(0x13);
-    Map<LedgerDryRun.InputRef, UtxoEntry> base =
+    Map<LedgerDryRun.InputRef, byte[]> base =
         Map.of(
             spent,
-            UtxoEntry.ofCoin(1_000_000),
+            txOut(1_000_000),
             collateral,
-            UtxoEntry.ofCoin(500_000),
+            txOut(500_000),
             reference,
-            UtxoEntry.ofCoin(2_000_000));
+            txOut(2_000_000));
     List<LedgerDryRun.InputRef> resolved = new ArrayList<>();
     byte[] tx =
         standalone(
@@ -321,7 +384,7 @@ final class LedgerDryRunTest {
   @Test
   void isStatelessUnderConcurrencyAndContainsResolverFailures() throws Exception {
     LedgerDryRun.InputRef spent = input(0x21);
-    UtxoEntry funding = UtxoEntry.ofCoin(1_000_000);
+    byte[] funding = txOut(1_000_000);
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()), noWitnesses());
@@ -352,9 +415,127 @@ final class LedgerDryRunTest {
                   throw new IllegalStateException("resolver offline");
                 },
                 OptionalLong.empty(),
-                LedgerDryRun.ValidationMode.FULL));
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
     assertFalse(internal.accepted());
     assertEquals(LedgerDryRun.Rejection.INTERNAL_ERROR, internal.rejection());
     assertEquals("internal validation error: resolver offline", internal.reason());
+  }
+
+  @Test
+  void requestOwnsRawTransactionAndProtocolParameterBytes() {
+    LedgerDryRun.InputRef spent = input(0x31);
+    byte[] tx =
+        standalone(
+            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()), noWitnesses());
+    byte[] expectedTx = tx.clone();
+    byte[] protocolParams = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] expectedProtocolParams = protocolParams.clone();
+    LedgerDryRun.SlotClock clock = new LedgerDryRun.SlotClock(10, 20, 30, 40);
+    LedgerDryRun.Request request =
+        new LedgerDryRun.Request(
+            tx,
+            ignored -> Optional.empty(),
+            protocolParams,
+            -1,
+            clock,
+            OptionalLong.empty(),
+            LedgerDryRun.ValidationMode.PHASE_ONE);
+
+    tx[0] ^= 0x7F;
+    protocolParams[0] ^= 0x7F;
+    assertArrayEquals(expectedTx, request.transactionCbor());
+    assertArrayEquals(expectedProtocolParams, request.protocolParamsCbor());
+    request.transactionCbor()[0] ^= 0x7F;
+    request.protocolParamsCbor()[0] ^= 0x7F;
+    assertArrayEquals(expectedTx, request.transactionCbor());
+    assertArrayEquals(expectedProtocolParams, request.protocolParamsCbor());
+    assertEquals(clock, request.slotClock());
+  }
+
+  @Test
+  void malformedResolverOutputIsContainedAtTheFacade() {
+    LedgerDryRun.InputRef spent = input(0x32);
+    byte[] mutableOutput = txOut(1_000_000);
+    byte[] tx =
+        standalone(
+            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()), noWitnesses());
+
+    LedgerDryRun.Outcome outcome =
+        LedgerDryRun.validate(
+            request(
+                tx,
+                ref -> {
+                  byte[] returned = mutableOutput;
+                  mutableOutput[0] = (byte) 0xFF;
+                  return Optional.of(returned);
+                },
+                OptionalLong.empty(),
+                LedgerDryRun.ValidationMode.PHASE_ONE));
+
+    assertFalse(outcome.accepted(), "a malformed resolver value must be contained");
+    assertEquals(LedgerDryRun.Rejection.INTERNAL_ERROR, outcome.rejection());
+  }
+
+  @Test
+  void publicApiContainsOnlyFacadeOwnedAndJdkTypes() {
+    for (Class<?> type : allFacadeTypes()) {
+      for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+        if (Modifier.isPublic(constructor.getModifiers())) {
+          for (Type parameter : constructor.getGenericParameterTypes()) {
+            assertPublicBoundaryType(parameter);
+          }
+        }
+      }
+      for (Method method : type.getDeclaredMethods()) {
+        if (Modifier.isPublic(method.getModifiers())) {
+          assertPublicBoundaryType(method.getGenericReturnType());
+          for (Type parameter : method.getGenericParameterTypes()) {
+            assertPublicBoundaryType(parameter);
+          }
+        }
+      }
+      for (Field field : type.getDeclaredFields()) {
+        if (Modifier.isPublic(field.getModifiers())) {
+          assertPublicBoundaryType(field.getGenericType());
+        }
+      }
+    }
+  }
+
+  private static List<Class<?>> allFacadeTypes() {
+    List<Class<?>> types = new ArrayList<>();
+    types.add(LedgerDryRun.class);
+    types.addAll(List.of(LedgerDryRun.class.getDeclaredClasses()));
+    return types;
+  }
+
+  private static void assertPublicBoundaryType(Type type) {
+    if (type instanceof Class<?> cls) {
+      while (cls.isArray()) {
+        cls = cls.getComponentType();
+      }
+      String packageName = cls.getPackageName();
+      assertTrue(
+          cls.isPrimitive()
+              || packageName.startsWith("java.")
+              || packageName.equals("com.zw3rk.bean.ledger.conway.api"),
+          "implementation type leaked through public API: " + cls.getTypeName());
+    } else if (type instanceof ParameterizedType parameterized) {
+      assertPublicBoundaryType(parameterized.getRawType());
+      for (Type argument : parameterized.getActualTypeArguments()) {
+        assertPublicBoundaryType(argument);
+      }
+    } else if (type instanceof GenericArrayType array) {
+      assertPublicBoundaryType(array.getGenericComponentType());
+    } else if (type instanceof WildcardType wildcard) {
+      for (Type bound : wildcard.getUpperBounds()) {
+        assertPublicBoundaryType(bound);
+      }
+      for (Type bound : wildcard.getLowerBounds()) {
+        assertPublicBoundaryType(bound);
+      }
+    } else {
+      throw new AssertionError("unexpected public API type: " + type);
+    }
   }
 }
