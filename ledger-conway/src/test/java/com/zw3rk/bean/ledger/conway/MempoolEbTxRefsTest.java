@@ -18,19 +18,20 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * T2.1 — {@link Mempool#ebTxRefs()}: the ordered Leios Endorser-Block transaction-reference snapshot
- * (CIP-0164 §2–3). Each reference is {@code (Blake2b-256(rawBody), size)} in arrival (mempool) order;
+ * T2.1 — {@link Mempool#transactionRefs()}: the ordered, wire-neutral transaction-reference
+ * snapshot. Each reference is {@code (Blake2b-256(rawBody), size)} in arrival (mempool) order;
  * validation-only transactions (no raw bytes to forge/serve) are skipped, exactly as {@link
  * Mempool#bodyTxs()} does.
  */
@@ -38,8 +39,8 @@ final class MempoolEbTxRefsTest {
 
   /**
    * A standalone Conway tx spending {@code input} into a single script-locked (0x10, no-witness)
-   * output of {@code coin}. Mirrors the proven builder in {@code MempoolTest} (map-form output) so it
-   * admits against a {@code pparams = null} tip mempool.
+   * output of {@code coin}. Mirrors the proven builder in {@code MempoolTest} (map-form output) so
+   * it admits against a {@code pparams = null} tip mempool.
    */
   private static byte[] standaloneTx(byte[] inputId, long coin) {
     byte[] body =
@@ -95,36 +96,32 @@ final class MempoolEbTxRefsTest {
     assertTrue(mempool.add(tx0), "tx0 admitted");
     assertTrue(mempool.add(tx1), "tx1 admitted");
 
-    List<EndorserBlock.TxRef> refs = mempool.ebTxRefs();
+    List<TransactionRef> refs = mempool.transactionRefs();
     assertEquals(2, refs.size(), "one reference per accepted tx");
 
-    // Reference order == mempool arrival order; hash == Blake2b-256 of the raw body; size == tx size.
+    // Reference order == mempool arrival order; hash == Blake2b-256 of the raw body; size == tx
+    // size.
     List<Mempool.Tx> snapshot = mempool.snapshot();
     for (int i = 0; i < refs.size(); i++) {
-      EndorserBlock.TxRef ref = refs.get(i);
+      TransactionRef ref = refs.get(i);
       Mempool.Tx tx = snapshot.get(i);
       assertArrayEquals(
-          Blake2b.hash256(tx.rawBody()), ref.txHash(), "ref " + i + " hashes the raw body");
-      assertEquals(tx.size(), ref.txSize(), "ref " + i + " size matches");
+          Blake2b.hash256(tx.rawBody()), ref.txId(), "ref " + i + " hashes the raw body");
+      assertEquals(tx.size(), ref.size(), "ref " + i + " size matches");
+      assertEquals(ref, tx.transactionRef().orElseThrow(), "Tx and mempool share the same seam");
     }
-
-    // The EB built from these references round-trips and is byte-budget-packable.
-    EndorserBlock eb = new EndorserBlock(refs);
-    assertEquals(2, eb.referenceCount());
-    assertArrayEquals(eb.encode(), EndorserBlock.decode(eb.encode()).encode());
   }
 
   @Test
   void emptyMempoolYieldsNoReferences() {
     Mempool mempool = new Mempool(new HashMap<>(), null, -1, 1 << 20);
-    assertTrue(mempool.ebTxRefs().isEmpty(), "empty mempool → no EB references");
-    assertEquals(0, new EndorserBlock(mempool.ebTxRefs()).referenceCount());
+    assertTrue(mempool.transactionRefs().isEmpty(), "empty mempool → no references");
   }
 
   @Test
   void skipsValidationOnlyTransactionsWithoutRawBytes() {
-    // A validation-only Tx (constructed with no raw bytes) is not forgeable/servable, so it must not
-    // appear as an EB reference — the same contract bodyTxs() honours.
+    // A validation-only Tx has no raw bytes, so it is not forgeable/servable and does not produce
+    // a reference — the same contract bodyTxs() honours.
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Transaction t =
         new Transaction(
@@ -132,7 +129,32 @@ final class MempoolEbTxRefsTest {
             List.of(),
             List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1))),
             0);
-    mempool.add(new Mempool.Tx(t, new WitnessSet(List.of()), 42));
-    assertTrue(mempool.ebTxRefs().isEmpty(), "validation-only tx is not an EB reference");
+    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), 42);
+    mempool.add(tx);
+    assertTrue(tx.transactionRef().isEmpty(), "validation-only tx has no reference");
+    assertTrue(mempool.transactionRefs().isEmpty(), "validation-only tx is not a reference");
+  }
+
+  @Test
+  void transactionReferenceOwnsItsIdAndUsesContentEquality() {
+    byte[] id = filled(32, 0x2A);
+    TransactionRef ref = new TransactionRef(id, 42);
+    TransactionRef equal = new TransactionRef(filled(32, 0x2A), 42);
+
+    id[0] ^= 0x7F;
+    assertArrayEquals(filled(32, 0x2A), ref.txId(), "constructor copies the tx id");
+
+    byte[] exposed = ref.txId();
+    exposed[1] ^= 0x7F;
+    assertArrayEquals(filled(32, 0x2A), ref.txId(), "accessor copies the tx id");
+
+    assertEquals(equal, ref);
+    assertEquals(equal.hashCode(), ref.hashCode());
+    assertNotEquals(new TransactionRef(filled(32, 0x2B), 42), ref);
+    assertNotEquals(new TransactionRef(filled(32, 0x2A), 43), ref);
+    assertThrows(IllegalArgumentException.class, () -> new TransactionRef(new byte[32], -1));
+    assertThrows(NullPointerException.class, () -> new TransactionRef(null, 42));
+    assertThrows(IllegalArgumentException.class, () -> new TransactionRef(new byte[31], 42));
+    assertThrows(IllegalArgumentException.class, () -> new TransactionRef(new byte[33], 42));
   }
 }

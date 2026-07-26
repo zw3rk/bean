@@ -24,21 +24,23 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * T2.1 (producer side) / T2.3 — {@link LeiosProducerNotifier}: on a forge tick it forges the EB from
- * the mempool's {@link Mempool#ebTxRefs()} under the byte budget and publishes it to the {@link
- * LeiosProducerStore} (so it is announced + served). An empty mempool yields no EB.
+ * T2.1 (producer side) / T2.3 — {@link LeiosProducerNotifier}: on a forge tick it maps the
+ * mempool's neutral transaction references into an EB under the byte budget and publishes it to the
+ * {@link LeiosProducerStore} (so it is announced + served). An empty mempool yields no EB.
  */
 final class LeiosProducerNotifierTest {
 
@@ -203,5 +205,19 @@ final class LeiosProducerNotifierTest {
     LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
     assertTrue(notifier.onForgeTick(1L).isEmpty(), "no txs ⇒ no EB");
     assertEquals(0, mempool.size(), "an empty-mempool forge tick leaves the mempool untouched");
+  }
+
+  @Test
+  void mapsNeutralReferenceToTheByteExactLeiosWireValue() {
+    TransactionRef neutral = new TransactionRef(filled(32, 0x2A), 42);
+
+    EndorserBlock.TxRef wire = LeiosProducerNotifier.toWireReference(neutral);
+
+    assertArrayEquals(neutral.txId(), wire.txHash());
+    assertEquals(neutral.size(), wire.txSize());
+    assertEquals(
+        "a15820" + "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a" + "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a" + "182a",
+        HexFormat.of().formatHex(new EndorserBlock(List.of(wire)).encode()),
+        "neutral adapter does not change the existing EB CBOR");
   }
 }
