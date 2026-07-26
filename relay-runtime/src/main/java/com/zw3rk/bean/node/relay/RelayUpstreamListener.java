@@ -61,7 +61,7 @@ final class RelayUpstreamListener implements AutoCloseable {
    * {@code Mux.connectTcp(.., UPSTREAM_PROTOCOLS)}); the permissive default rejects ids above
    * {@code MAX_KNOWN_PROTOCOL}.
    */
-  static final Set<Integer> UPSTREAM_PROTOCOLS = RelayUpstreamClient.UPSTREAM_PROTOCOLS;
+  static final Set<Integer> UPSTREAM_PROTOCOLS = RelayUpstreamProtocols.PROTOCOLS;
 
   /** Pre-auth, the dialer may only negotiate N2N and answer the relay-auth challenge. */
   static final Set<Integer> UPSTREAM_PRE_AUTH_PROTOCOLS =

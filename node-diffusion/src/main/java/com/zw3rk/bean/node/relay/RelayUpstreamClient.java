@@ -26,7 +26,6 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.time.Duration;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -72,17 +71,6 @@ public final class RelayUpstreamClient {
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
-
-  /** Protocols admitted on the authenticated producer-to-relay duplex. */
-  public static final Set<Integer> UPSTREAM_PROTOCOLS =
-      Set.of(
-          MiniProtocolId.HANDSHAKE.number(),
-          MiniProtocolId.CHAIN_SYNC.number(),
-          MiniProtocolId.BLOCK_FETCH.number(),
-          MiniProtocolId.TX_SUBMISSION2.number(),
-          MiniProtocolId.KEEP_ALIVE.number(),
-          MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
-          MiniProtocolId.RELAY_BLOCK_PUSH.number());
 
   // P3.2 (6.3): cadence of the relay-egress health heartbeat (📤), and the downtime past which a
   // sustained DOWN egress raises a named ALARM (so a dead egress — e.g. the P0.2 v1-cert reject —
@@ -231,7 +219,7 @@ public final class RelayUpstreamClient {
                 relayPort,
                 CONNECT_TIMEOUT_MILLIS,
                 READ_TIMEOUT_MILLIS,
-                UPSTREAM_PROTOCOLS,
+                RelayUpstreamProtocols.PROTOCOLS,
                 AGGRESSIVE_KEEPALIVE_SECONDS);
         HandshakeResult handshake =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
