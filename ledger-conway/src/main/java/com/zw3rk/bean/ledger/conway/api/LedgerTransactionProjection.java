@@ -1,0 +1,353 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.StrictBlockVectorCheck;
+import com.zw3rk.bean.ledger.conway.StrictTxArityCheck;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Immutable, supported projection of Conway transactions for owner-external read and tooling
+ * consumers.
+ *
+ * <p>The ledger's validation model deliberately remains private to the node owner. This facade
+ * exposes only stable value data needed by wallets and transaction tooling: transaction identity,
+ * ordered inputs and outputs, complete output values, fees, phase-2 validity, and the exact CBOR
+ * components needed to reconstruct or retain a standalone transaction. Every array is copied at
+ * construction and access, and every collection is unmodifiable.
+ */
+public final class LedgerTransactionProjection {
+
+  private static final Comparator<Asset> ASSET_ORDER =
+      (left, right) -> {
+        int policy = compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+      };
+
+  private LedgerTransactionProjection() {}
+
+  /**
+   * Project the transactions from a Conway block body's four parallel segments.
+   *
+   * <p>The returned list preserves the transaction-body vector's order. Vector cardinality and
+   * index ranges are checked before decoding, and each segment must contain exactly one complete
+   * CBOR item.
+   *
+   * @param bodySegments transaction bodies, witness sets, auxiliary-data map, and invalid indices
+   * @return an immutable transaction list in block order
+   * @throws RuntimeException if any segment is malformed, truncated, or structurally inconsistent
+   */
+  public static List<TransactionView> fromBlockSegments(List<byte[]> bodySegments) {
+    Objects.requireNonNull(bodySegments, "bodySegments");
+    if (bodySegments.size() != 4) {
+      throw new IllegalArgumentException(
+          "a Conway block body requires exactly four segments, got " + bodySegments.size());
+    }
+
+    List<byte[]> snapshot = new ArrayList<>(bodySegments.size());
+    for (int i = 0; i < bodySegments.size(); i++) {
+      byte[] segment =
+          Objects.requireNonNull(bodySegments.get(i), "bodySegments[" + i + "]").clone();
+      requireSingleCborItem(segment, "bodySegments[" + i + "]");
+      snapshot.add(segment);
+    }
+    snapshot = List.copyOf(snapshot);
+
+    StrictBlockVectorCheck.inspect(snapshot);
+    List<TransactionView> projected =
+        ConwayBlockBody.decode(snapshot).transactions().stream()
+            .map(LedgerTransactionProjection::projectBlockTransaction)
+            .toList();
+    return List.copyOf(projected);
+  }
+
+  /**
+   * Project one exact standalone transaction envelope.
+   *
+   * <p>Both the four-element Conway envelope and three-element Dijkstra envelope are supported.
+   * Definite arity, complete input consumption, and the transaction decoder all fail closed before
+   * a projection is returned. {@link TransactionView#standaloneCbor()} retains the caller's exact
+   * envelope bytes.
+   *
+   * @param standaloneCbor exact standalone transaction CBOR
+   * @return its immutable projection
+   * @throws RuntimeException if the envelope or any transaction component is malformed
+   */
+  public static TransactionView fromStandalone(byte[] standaloneCbor) {
+    byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    StrictTxArityCheck.inspect(snapshot);
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(snapshot);
+    return project(
+        decoded.body(),
+        decoded.rawBody(),
+        decoded.rawWitnessSet(),
+        decoded.rawAuxiliaryData(),
+        decoded.valid(),
+        snapshot);
+  }
+
+  private static TransactionView projectBlockTransaction(
+      ConwayBlockBody.BlockTransaction transaction) {
+    byte[] standalone =
+        standalone(
+            transaction.bodyBytes(),
+            transaction.witnessBytes(),
+            transaction.valid(),
+            transaction.auxBytes());
+    return project(
+        transaction.tx(),
+        transaction.bodyBytes(),
+        transaction.witnessBytes(),
+        transaction.auxBytes(),
+        transaction.valid(),
+        standalone);
+  }
+
+  private static TransactionView project(
+      Transaction transaction,
+      byte[] bodyCbor,
+      byte[] witnessSetCbor,
+      byte[] auxiliaryDataCbor,
+      boolean phase2Valid,
+      byte[] standaloneCbor) {
+    List<Input> inputs =
+        transaction.inputs().stream().map(input -> new Input(input.txId(), input.index())).toList();
+    List<Output> outputs =
+        transaction.outputs().stream().map(LedgerTransactionProjection::projectOutput).toList();
+    return new TransactionView(
+        transaction.txId(),
+        inputs,
+        outputs,
+        transaction.fee(),
+        phase2Valid,
+        new Components(bodyCbor, witnessSetCbor, auxiliaryDataCbor),
+        standaloneCbor);
+  }
+
+  private static Output projectOutput(Transaction.Output output) {
+    List<Asset> assets =
+        output.value().multiAsset().quantities().entrySet().stream()
+            .map(LedgerTransactionProjection::projectAsset)
+            .sorted(ASSET_ORDER)
+            .toList();
+    return new Output(output.address(), new Value(output.value().coin(), assets));
+  }
+
+  private static Asset projectAsset(Map.Entry<AssetId, BigInteger> entry) {
+    return new Asset(entry.getKey().policyId(), entry.getKey().assetName(), entry.getValue());
+  }
+
+  private static byte[] standalone(
+      byte[] bodyCbor, byte[] witnessSetCbor, boolean phase2Valid, byte[] auxiliaryDataCbor) {
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(bodyCbor)
+            .writeEncoded(witnessSetCbor)
+            .writeBool(phase2Valid);
+    if (auxiliaryDataCbor == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(auxiliaryDataCbor);
+    }
+    return writer.toByteArray();
+  }
+
+  private static void requireSingleCborItem(byte[] bytes, String label) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
+    reader.readRawItem();
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException(label + " has trailing bytes");
+    }
+  }
+
+  private static int compareUnsigned(byte[] left, byte[] right) {
+    int common = Math.min(left.length, right.length);
+    for (int i = 0; i < common; i++) {
+      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
+      if (compared != 0) {
+        return compared;
+      }
+    }
+    return Integer.compare(left.length, right.length);
+  }
+
+  /**
+   * One projected transaction. Inputs and outputs preserve wire order; components and the
+   * standalone envelope preserve their exact CBOR bytes.
+   */
+  public record TransactionView(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      boolean phase2Valid,
+      Components components,
+      byte[] standaloneCbor) {
+
+    /** Snapshot all mutable inputs. */
+    public TransactionView {
+      txId = Objects.requireNonNull(txId, "txId").clone();
+      inputs = List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+      outputs = List.copyOf(Objects.requireNonNull(outputs, "outputs"));
+      components = Objects.requireNonNull(components, "components");
+      standaloneCbor = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    }
+
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
+
+    @Override
+    public byte[] standaloneCbor() {
+      return standaloneCbor.clone();
+    }
+  }
+
+  /** A transaction input in body order. */
+  public record Input(byte[] txId, long index) {
+
+    /** Snapshot the transaction id. */
+    public Input {
+      txId = Objects.requireNonNull(txId, "txId").clone();
+    }
+
+    @Override
+    public byte[] txId() {
+      return txId.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Input input
+          && index == input.index
+          && Arrays.equals(txId, input.txId);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(txId) + Long.hashCode(index);
+    }
+  }
+
+  /** One transaction output in body order. */
+  public record Output(byte[] address, Value value) {
+
+    /** Snapshot the address. */
+    public Output {
+      address = Objects.requireNonNull(address, "address").clone();
+      value = Objects.requireNonNull(value, "value");
+    }
+
+    @Override
+    public byte[] address() {
+      return address.clone();
+    }
+  }
+
+  /** A complete output value: lovelace plus every native-asset quantity. */
+  public record Value(long lovelace, List<Asset> assets) {
+
+    /** Snapshot the asset vector. */
+    public Value {
+      assets = List.copyOf(Objects.requireNonNull(assets, "assets"));
+    }
+  }
+
+  /** One native asset and its arbitrary-precision quantity. */
+  public record Asset(byte[] policyId, byte[] assetName, BigInteger quantity) {
+
+    /** Snapshot both byte-string identifiers. */
+    public Asset {
+      policyId = Objects.requireNonNull(policyId, "policyId").clone();
+      assetName = Objects.requireNonNull(assetName, "assetName").clone();
+      quantity = Objects.requireNonNull(quantity, "quantity");
+    }
+
+    @Override
+    public byte[] policyId() {
+      return policyId.clone();
+    }
+
+    @Override
+    public byte[] assetName() {
+      return assetName.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Asset asset
+          && Arrays.equals(policyId, asset.policyId)
+          && Arrays.equals(assetName, asset.assetName)
+          && quantity.equals(asset.quantity);
+    }
+
+    @Override
+    public int hashCode() {
+      int result = Arrays.hashCode(policyId);
+      result = 31 * result + Arrays.hashCode(assetName);
+      return 31 * result + quantity.hashCode();
+    }
+  }
+
+  /** Exact CBOR components of a transaction envelope. */
+  public record Components(byte[] bodyCbor, byte[] witnessSetCbor, byte[] auxiliaryDataCbor) {
+
+    /** Snapshot every component; auxiliary data remains {@code null} when absent. */
+    public Components {
+      bodyCbor = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+      witnessSetCbor = Objects.requireNonNull(witnessSetCbor, "witnessSetCbor").clone();
+      auxiliaryDataCbor = auxiliaryDataCbor == null ? null : auxiliaryDataCbor.clone();
+    }
+
+    @Override
+    public byte[] bodyCbor() {
+      return bodyCbor.clone();
+    }
+
+    @Override
+    public byte[] witnessSetCbor() {
+      return witnessSetCbor.clone();
+    }
+
+    @Override
+    public byte[] auxiliaryDataCbor() {
+      return auxiliaryDataCbor == null ? null : auxiliaryDataCbor.clone();
+    }
+
+    /**
+     * Whether the transaction carries an auxiliary-data component rather than CBOR {@code null}.
+     */
+    public boolean hasAuxiliaryData() {
+      return auxiliaryDataCbor != null;
+    }
+  }
+}
