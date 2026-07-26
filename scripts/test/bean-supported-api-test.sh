@@ -799,6 +799,7 @@ git -C "$ROOT" show \
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.ProcessMemory\tnode-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java\tfixture-approved-node-seam\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'
+  printf 'bitgongjakso\tnode-app\tnode-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.ProcessMemory\tnode-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java\tfixture-conditional-node-tool\n'
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.TipEventSinkProviderV1\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/TipEventSinkProviderV1.java\tfixture-approved-observability-seam\n'
   printf 'bitgongjakso\tnode-ops-forge\tnode-ops-forge/src/main/java/com/zw3rk/bean/ops/pooltool/PoolToolTipEventSinkProvider.java\tproduction\tnode-observability-api\tcom.zw3rk.bean.observability.tip.UnreviewedTipEventSinkProviderV2\tnode-observability-api/src/main/java/com/zw3rk/bean/observability/tip/UnreviewedTipEventSinkProviderV2.java\tfixture-unapproved-observability-seam\n'
 } >"$TMP/refresh-observations.tsv"
@@ -826,6 +827,11 @@ if rg -q 'r[45]-committed-application-plugin-inventory|from-genesis-indexer' \
 fi
 rg -q 'r6-committed-application-plugin-inventory' "$TMP/refresh-1.tsv" \
   || fail "refresh lacks R6 application-inventory evidence"
+bitgong_distribution_refresh_row=$(awk -F '\t' \
+  '$1 == "DIST-BITGONG" { print $5 "\t" $16 }' "$TMP/refresh-1.tsv")
+[[ "$bitgong_distribution_refresh_row" == \
+  $'bean-wallet+node-ops-forge+relay-app+tx-fuzzer\tPKG-16D' ]] \
+  || fail "refresh included an zw3rk application in the Bitgong distribution: $bitgong_distribution_refresh_row"
 if rg -q 'retired-project' "$TMP/refresh-1.tsv"; then
   fail "refresh retained stale removed-project metadata"
 fi
