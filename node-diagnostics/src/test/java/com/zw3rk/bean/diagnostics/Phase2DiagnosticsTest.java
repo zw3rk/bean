@@ -596,6 +596,72 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void rcaReportsBindProducerCountsForEmptyTargetArtifactsAndBoundCombinedCardinality() {
+    byte[] producerBody = transactionBody(fill(32, 1));
+    String producerId = HexFormat.of().formatHex(Blake2b.hash256(producerBody));
+    var producer = new Phase2Diagnostics.TransactionArtifact(producerId, transaction(producerBody));
+    var retainedProducerArtifacts =
+        new Phase2Diagnostics.RcaArtifacts(new byte[0], List.of(producer), List.of(), "analysis");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                producerId,
+                1,
+                0,
+                List.of(),
+                "analysis",
+                retainedProducerArtifacts));
+
+    List<String> unmaterializedBoundary =
+        new java.util.AbstractList<String>() {
+          @Override
+          public String get(int index) {
+            throw new AssertionError("combined cardinality must be rejected before list traversal");
+          }
+
+          @Override
+          public int size() {
+            return 1_000_000;
+          }
+        };
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(
+                true,
+                false,
+                0,
+                0,
+                9,
+                producerId,
+                1,
+                1,
+                unmaterializedBoundary,
+                "analysis",
+                retainedProducerArtifacts));
+  }
+
+  @Test
+  void rcaReportProducerCountCannotExceedTransactionsScanned() {
+    String id = HexFormat.of().formatHex(fill(32, 7));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaReport(true, false, 0, 0, 9, id, 0, 1, List.of(), "analysis"));
+    assertDoesNotThrow(
+        () ->
+            new Phase2Diagnostics.RcaReport(true, false, 0, 0, 9, id, 0, 0, List.of(), "analysis"));
+  }
+
+  @Test
   void captureRequestRejectsDuplicatesAndCapsRequestedIdCardinality(@TempDir Path dir) {
     byte[] id = fill(32, 7);
     assertThrows(
