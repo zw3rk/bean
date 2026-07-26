@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+CHECKER="$ROOT/scripts/check-repository-boundary-contracts.sh"
+CATALOG_REL=config/architecture/repository-boundary-contracts.tsv
+MANIFEST_REL=config/architecture/kalxas-extraction.paths
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-repository-contracts-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_contains() {
+  local label=$1
+  local haystack=$2
+  local needle=$3
+  [[ "$haystack" == *"$needle"* ]] \
+    || fail "$label: expected '$needle', got: $haystack"
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+}
+
+[[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
+
+output=$("$CHECKER" "$ROOT" 2>&1) \
+  || fail "current repository contract catalog failed: $output"
+repeat=$("$CHECKER" "$ROOT" 2>&1) \
+  || fail "repeat repository contract catalog failed: $repeat"
+[[ "$output" == "$repeat" ]] || fail "checker output is not deterministic"
+assert_contains "catalog pass" "$output" \
+  $'PASS\tRepository-boundary contract catalog is complete'
+assert_contains "catalog scope" "$output" $'SCOPE\tcontracts='
+assert_contains "source blockers remain explicit" "$output" \
+  $'STATUS\tSOURCE-BLOCKED\tcount=4'
+assert_contains "deploy blockers remain explicit" "$output" \
+  $'STATUS\tDEPLOY-BLOCKED\tcount=6'
+
+fixture="$TMP/source"
+git clone -q --shared "$ROOT" "$fixture"
+catalog="$fixture/$CATALOG_REL"
+manifest="$fixture/$MANIFEST_REL"
+cp "$ROOT/$CATALOG_REL" "$catalog"
+cp "$ROOT/$MANIFEST_REL" "$manifest"
+cp "$ROOT/scripts/check-repository-boundary-contracts.sh" \
+  "$fixture/scripts/check-repository-boundary-contracts.sh"
+git -C "$fixture" add \
+  "$CATALOG_REL" \
+  "$MANIFEST_REL" \
+  scripts/check-repository-boundary-contracts.sh
+git -C "$fixture" config user.name "PKG-06B fixture"
+git -C "$fixture" config user.email "pkg06b@example.invalid"
+if ! git -C "$fixture" diff --cached --quiet; then
+  git -C "$fixture" commit -qm "fixture: current contract catalog"
+fi
+catalog_backup="$TMP/catalog.tsv"
+cp "$catalog" "$catalog_backup"
+
+restore_catalog() {
+  cp "$catalog_backup" "$catalog"
+}
+
+resort_catalog() {
+  {
+    head -n 1 "$catalog"
+    tail -n +2 "$catalog" | LC_ALL=C sort
+  } >"$catalog.sorted"
+  mv "$catalog.sorted" "$catalog"
+}
+
+expect_failure "source readiness rejects unresolved hard contracts" \
+  "--require-source-ready rejects 4 unresolved hard-source contracts" \
+  "$CHECKER" --require-source-ready "$fixture"
+
+perl -ni -e 'print unless /^WALLET-REST-MATCHES-V1\t/' "$catalog"
+expect_failure "required scope row" \
+  "missing required contract ID: WALLET-REST-MATCHES-V1" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+sed -n '2p' "$catalog_backup" >>"$catalog"
+expect_failure "duplicate ID" "records are not in deterministic byte order" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e 'if ($. == 2) { s/^[^\t]+// }' "$catalog"
+expect_failure "missing ID" "empty field 1" "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^SENTRY-EVENT-V2\t/) { s#repo:sentry-event/src/test/resources/contracts/repository-boundary/jvm-sentry-event-v2[.]cbor#repo:missing/sentry-event.cbor# }' \
+  "$catalog"
+expect_failure "missing ready fixture" \
+  "tracked repository reference is absent: missing/sentry-event.cbor" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^WIRE-MUX-SDU-V1\t/) { s#gradle :network-mux:test --tests com[.]zw3rk[.]bean[.]network[.]mux[.]SduHeaderTest#bash repo:scripts/not-a-test.sh# }' \
+  "$catalog"
+expect_failure "missing test command path" \
+  "tracked repository reference is absent: scripts/not-a-test.sh" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^DEPLOY-COORDINATOR-CF-V1\t/) { s#deploy:PKG-12B:owner=kalxas:predicate=coordinator-canary-green#-# }' \
+  "$catalog"
+expect_failure "blocked deployment predicate" \
+  "DEPLOY-BLOCKED row requires deploy:PRODUCER:owner=OWNER:predicate=PREDICATE" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+printf '%s\n' \
+  $'ZZZ-STALE\tsource-wire\tzw3rk\trepo:network-mux\tbitgongjakso\trepo:relay-runtime\tv1\tlockstep-0.x\trepo:cddl/specs/chain-sync.cddl\t-\tgradle :network-mux:test\tgradle :network-mux:test\tcompatible-reader-first\tsource:PKG-06B:owner=zw3rk:predicate=present\tD-02A\tSOURCE-READY' \
+  >>"$catalog"
+resort_catalog
+expect_failure "unknown inventory row" \
+  "contract ID is not in the closed PKG-06B scope: ZZZ-STALE" \
+  "$CHECKER" "$fixture"
+
+printf 'PASS: PKG-06B repository-boundary contract catalog fixtures\n'
