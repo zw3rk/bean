@@ -32,7 +32,7 @@ classification change, edge change, or application-root change makes verificatio
 | Projects | 35 |
 | Direct production edges | 93 |
 | Direct test/integration edges | 17 |
-| Live temporary exceptions | 2 |
+| Live temporary exceptions | 1 |
 | Application distributions | 12 |
 | Unconditional libraries | 23 |
 | Conditional bridge/tool/library projects | 1 |
@@ -46,7 +46,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 
 | Project | Layer | Target owner | D-10 role | Disposition | Derived kind | Default main |
 |---|---:|---|---|---|---|---|
-| `bean-commons` | 0 | bitgongjakso | leaf-library | move-or-delete | library | — |
+| `bean-commons` | 0 | bitgongjakso | leaf-library | move | library | — |
 | `bean-index` | 5 | kalxas | index-application | move | application | `com.zw3rk.bean.index.BeanIndexMain` |
 | `bean-platform` | 0 | zw3rk | publication-platform | retain | library | — |
 | `bean-wallet` | 4 | bitgongjakso | wallet-application | move | application | `com.zw3rk.bean.wallet.App` |
@@ -127,7 +127,6 @@ not transitive.
 | `network-protocols` | `api` | `cbor` |
 | `network-protocols` | `api` | `network-mux` |
 | `network-protocols` | `implementation` | `crypto` |
-| `node-app` | `implementation` | `bean-commons` |
 | `node-app` | `implementation` | `consensus` |
 | `node-app` | `implementation` | `crypto` |
 | `node-app` | `implementation` | `crypto-ffi-sodium` |
@@ -141,6 +140,7 @@ not transitive.
 | `node-app` | `implementation` | `storage` |
 | `node-diffusion` | `api` | `network-protocols` |
 | `node-diffusion` | `implementation` | `crypto` |
+| `node-ops-forge` | `implementation` | `bean-commons` |
 | `node-ops-forge` | `implementation` | `network-protocols` |
 | `node-ops-forge` | `implementation` | `node-diffusion` |
 | `node-ops-forge` | `implementation` | `node-observability-api` |
@@ -211,7 +211,6 @@ These edges are reported separately and are never promoted to production depende
 
 | Depender | Dependency | Exception owner | Removal package | Removal predicate |
 |---|---|---|---|---|
-| `node-app` | `bean-commons` | zw3rk | `PKG-06C,LEAN-05` | remaining passive fork tooling and operator tools are absent from the retained node project |
 | `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
 
 ## Production dependency diagram data
@@ -293,7 +292,6 @@ graph TD
   network_protocols -->|api| cbor
   network_protocols -->|api| network_mux
   network_protocols -->|implementation| crypto
-  node_app -->|implementation| bean_commons
   node_app -->|implementation| consensus
   node_app -->|implementation| crypto
   node_app -->|implementation| crypto_ffi_sodium
@@ -307,6 +305,7 @@ graph TD
   node_app -->|implementation| storage
   node_diffusion -->|api| network_protocols
   node_diffusion -->|implementation| crypto
+  node_ops_forge -->|implementation| bean_commons
   node_ops_forge -->|implementation| network_protocols
   node_ops_forge -->|implementation| node_diffusion
   node_ops_forge -->|implementation| node_observability_api

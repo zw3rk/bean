@@ -1476,10 +1476,11 @@ classify	zw3rk-retained	tree	node-diffusion	node-diffusion	zw3rk	-	-	-
 classify	zw3rk-retained	tree	plutus-uplc	plutus-uplc	zw3rk	-	-	-
 classify	zw3rk-retained	tree	storage	storage	zw3rk	-	-	-
 classify	zw3rk-retained	tree	testkit	testkit	zw3rk	-	-	-
-deny	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/relay/NetworkForkMain.java	-	zw3rk	-	-	-
+deny	zw3rk-retained	literal	node-ops-forge/src/main/java/com/zw3rk/bean/node/relay/NetworkForkMain.java	-	zw3rk	-	-	-
+deny	zw3rk-retained	tree	bean-commons	-	zw3rk	-	-	-
 deny	zw3rk-retained	tree	bean-wallet	-	zw3rk	-	-	-
 deny	zw3rk-retained	tree	cloud/relay-fly	-	zw3rk	-	-	-
-deny	zw3rk-retained	tree	node-app/src/main/java/com/zw3rk/bean/node/forkoracle	-	zw3rk	-	-	-
+deny	zw3rk-retained	tree	node-ops-forge/src/main/java/com/zw3rk/bean/node/forkoracle	-	zw3rk	-	-	-
 deny	zw3rk-retained	tree	ops/darwin-2	-	zw3rk	-	-	-
 deny	zw3rk-retained	tree	tx-fuzzer	-	zw3rk	-	-	-
 require	zw3rk-retained	literal	consensus/src/main/java/com/zw3rk/bean/consensus/ForgeLoop.java	-	zw3rk	-	-	-
