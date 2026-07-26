@@ -13,7 +13,6 @@ SOURCE_SHA=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 OS=darwin
 ARCH=aarch64
-NAME="cardano-bean-node-$VERSION-$OS-$ARCH"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-hardening.XXXXXX")
 DIRTY_MARKER="$ROOT/.bean-node-distribution-dirty-fixture.$$"
 
