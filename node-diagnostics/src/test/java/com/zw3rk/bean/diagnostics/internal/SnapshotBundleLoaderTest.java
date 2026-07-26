@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import java.nio.file.Files;
@@ -66,6 +67,15 @@ final class SnapshotBundleLoaderTest {
     assertEquals(tables, bundle.tablesFile());
     assertEquals(12_345L, bundle.basePoint().slot());
     assertArrayEquals(hash, bundle.basePoint().hash());
+  }
+
+  @Test
+  void boundedLoadRejectsSnapshotStateLargerThanItsCeiling(@TempDir Path dir) throws Exception {
+    Files.write(dir.resolve("state"), new byte[33]);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SnapshotBundleLoader.load(dir, ignored -> {}, 32));
   }
 
   private static byte[] headerState(long slot, byte[] hash) {

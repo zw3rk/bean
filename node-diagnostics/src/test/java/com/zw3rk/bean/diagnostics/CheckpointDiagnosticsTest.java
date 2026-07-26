@@ -118,6 +118,10 @@ final class CheckpointDiagnosticsTest {
                 "preprod",
                 dir.resolve("work"),
                 0,
+                1024,
+                1024,
+                100,
+                1024,
                 1,
                 1,
                 1,
@@ -130,6 +134,10 @@ final class CheckpointDiagnosticsTest {
             "preprod",
             dir.resolve("work"),
             2160,
+            1024,
+            1024,
+            100,
+            1024,
             1,
             2,
             3,
@@ -140,6 +148,95 @@ final class CheckpointDiagnosticsTest {
     assertFalse(result.clean());
     assertTrue(result.detail().contains("missing"));
     assertEquals(0, result.blocksFolded());
+  }
+
+  @Test
+  void realDbSoakAcceptsLeiosAndValidatesEveryInputCeiling(@TempDir Path dir) {
+    var leios =
+        new CheckpointDiagnostics.RealDbSoakRequest(
+            dir.resolve("immutable"),
+            dir.resolve("snapshot"),
+            " LEIOS ",
+            dir.resolve("work"),
+            1,
+            1024,
+            2048,
+            10,
+            4096,
+            1,
+            1,
+            1,
+            false);
+    assertEquals("leios", leios.network());
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.RealDbSoakRequest(
+                dir.resolve("immutable"),
+                dir.resolve("snapshot"),
+                "preview",
+                dir.resolve("work"),
+                1,
+                0,
+                2048,
+                10,
+                4096,
+                1,
+                1,
+                1,
+                false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.RealDbSoakRequest(
+                dir.resolve("immutable"),
+                dir.resolve("snapshot"),
+                "preview",
+                dir.resolve("work"),
+                1,
+                1024,
+                0,
+                10,
+                4096,
+                1,
+                1,
+                1,
+                false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.RealDbSoakRequest(
+                dir.resolve("immutable"),
+                dir.resolve("snapshot"),
+                "preview",
+                dir.resolve("work"),
+                1,
+                1024,
+                2048,
+                0,
+                4096,
+                1,
+                1,
+                1,
+                false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new CheckpointDiagnostics.RealDbSoakRequest(
+                dir.resolve("immutable"),
+                dir.resolve("snapshot"),
+                "preview",
+                dir.resolve("work"),
+                1,
+                1024,
+                2048,
+                10,
+                0,
+                1,
+                1,
+                1,
+                false));
   }
 
   private static byte[] bytes(int size, int start) {

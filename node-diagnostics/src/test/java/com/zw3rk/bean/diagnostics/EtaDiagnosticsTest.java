@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.List;
@@ -109,6 +110,19 @@ final class EtaDiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new EtaDiagnostics.RefoldRequest(dir, new byte[32], 0, 10, 0.05, 10, List.of()));
+  }
+
+  @Test
+  void maxStoredBlocksCountsEveryVisitedBlockIncludingUnparsedEras(@TempDir Path dir)
+      throws Exception {
+    try (ImmutableDb db = new ImmutableDb(dir)) {
+      db.append(0, 10, fill(32, 1), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+      db.append(1, 20, fill(32, 2), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+    }
+    var request =
+        new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 1, List.of());
+
+    assertThrows(IllegalArgumentException.class, () -> EtaDiagnostics.refold(request));
   }
 
   private static byte[] fill(int size, int value) {

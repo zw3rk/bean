@@ -19,24 +19,24 @@ package com.zw3rk.bean.diagnostics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.Arrays;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 final class BlockDiagnosticsTest {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final byte[] REAL_BYRON_EBB =
+      HEX.parseHex(
+          "82008385015820d4b8de7a11d929a323373cbab6c1a9bdc931beffff11db111cf9d57356ee"
+              + "19375820afc0da64183bf2664f3d4eec7238d524ba607faeeab24fc100eb861dba69971b"
+              + "8200810081a09fff81a0");
 
   @Test
   void hashesARealByronEbbThroughTheLedgerDecoder() {
-    byte[] bareBlock =
-        HEX.parseHex(
-            "82008385015820d4b8de7a11d929a323373cbab6c1a9bdc931beffff11db111cf9d57356ee"
-                + "19375820afc0da64183bf2664f3d4eec7238d524ba607faeeab24fc100eb861dba69971b"
-                + "8200810081a09fff81a0");
-
     assertEquals(
         "9ad7ff320c9cf74e0f5ee78d22a85ce42bb0a487d0506bf60cfb5a91ea4497d2",
-        HEX.formatHex(BlockDiagnostics.byronBlockHash(bareBlock)));
+        HEX.formatHex(BlockDiagnostics.byronBlockHash(REAL_BYRON_EBB)));
   }
 
   @Test
@@ -46,5 +46,23 @@ final class BlockDiagnosticsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> BlockDiagnostics.byronBlockHash(new byte[] {(byte) 0x82, 0x07, (byte) 0x80}));
+  }
+
+  @Test
+  void rejectsHeaderOnlyByronInnerArray() {
+    // The real EBB ends in a two-byte body (9f ff) and two-byte extra field (81 a0).
+    byte[] headerOnly = Arrays.copyOf(REAL_BYRON_EBB, REAL_BYRON_EBB.length - 4);
+    headerOnly[2] = (byte) 0x81;
+
+    assertThrows(IllegalArgumentException.class, () -> BlockDiagnostics.byronBlockHash(headerOnly));
+  }
+
+  @Test
+  void rejectsTrailingGarbageAfterAValidByronBlock() {
+    byte[] withTrailingGarbage = Arrays.copyOf(REAL_BYRON_EBB, REAL_BYRON_EBB.length + 1);
+    withTrailingGarbage[withTrailingGarbage.length - 1] = 0x00;
+
+    assertThrows(
+        IllegalArgumentException.class, () -> BlockDiagnostics.byronBlockHash(withTrailingGarbage));
   }
 }

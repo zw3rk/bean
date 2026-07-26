@@ -141,6 +141,24 @@ final class SettledLedgerCheckpointerTest {
     }
   }
 
+  @Test
+  void boundedAdvanceFailsClosedBeforeScanningPastItsBlockCeiling(@TempDir Path dir)
+      throws Exception {
+    byte[] poolId = fill(28, 0xAA);
+    try (ChainDb db = chain(dir.resolve("chain"), poolId)) {
+      long settledSlot = db.settledTip().orElseThrow().slotNo();
+      writeEtaCheckpoint(dir, settledSlot, db.settledTip().orElseThrow().hash());
+      SettledLedgerCheckpointer ck =
+          new SettledLedgerCheckpointer(
+              seededTracker(), new GovernanceTracker(), dir, new LedgerPoint(100, hashFor(0)));
+
+      assertTrue(
+          ck.advance(db, 1, Long.MAX_VALUE).isEmpty(),
+          "the best-effort writer must fail closed at its scan ceiling");
+      assertTrue(LedgerCheckpointStore.load(dir).isEmpty());
+    }
+  }
+
   // ── fixtures
   // ────────────────────────────────────────────────────────────────────────────────────
 

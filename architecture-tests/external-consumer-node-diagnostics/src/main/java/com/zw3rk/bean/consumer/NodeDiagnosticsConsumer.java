@@ -31,7 +31,7 @@ public final class NodeDiagnosticsConsumer {
 
   private NodeDiagnosticsConsumer() {}
 
-  public static void compileAgainstSupportedSurface() {
+  public static void compileAgainstSupportedSurface() throws Exception {
     UtxoDiagnostics health = UtxoDiagnostics.check(OptionalLong.of(1), OptionalLong.of(2), 10);
     CheckpointDiagnostics.ByteDiff difference =
         CheckpointDiagnostics.compare(new byte[] {1}, new byte[] {1});
@@ -47,6 +47,10 @@ public final class NodeDiagnosticsConsumer {
             "preprod",
             Path.of("work"),
             2160,
+            1024 * 1024,
+            1024 * 1024,
+            100,
+            1024 * 1024,
             1,
             2,
             3,
@@ -59,6 +63,11 @@ public final class NodeDiagnosticsConsumer {
     Phase2Diagnostics.RcaRequest rca =
         new Phase2Diagnostics.RcaRequest(
             Path.of("immutable"), new byte[32], 0, 10, 1024, 100, "preprod");
+    CheckpointDiagnostics.RealDbSoakResult soakResult =
+        CheckpointDiagnostics.runRealDbSoak(soak, System.out);
+    EtaDiagnostics.RefoldResult refoldResult = EtaDiagnostics.refold(refold);
+    Phase2Diagnostics.RcaReport rcaReport =
+        Phase2Diagnostics.analyzeImmutable(rca, System.out);
     byte[] byronHash =
         BlockDiagnostics.byronBlockHash(
             java.util.HexFormat.of()
@@ -81,8 +90,11 @@ public final class NodeDiagnosticsConsumer {
         || nonces.epoch().length != 0
         || arguments.values().isEmpty()
         || soak.volatileDepth() == 0
+        || soakResult.detail().isEmpty()
         || refold.continuation().isEmpty()
+        || refoldResult.storedBlocksFolded() < 0
         || rca.maxTransactions() == 0
+        || rcaReport.transactionsScanned() < 0
         || byronHash.length != 32
         || banner.isEmpty()) {
       throw new AssertionError("unreachable compile fixture guard");

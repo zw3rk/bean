@@ -22,12 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -178,5 +183,111 @@ final class Phase2DiagnosticsTest {
         () ->
             Phase2Diagnostics.analyzeImmutable(
                 request, new java.io.PrintStream(new java.io.ByteArrayOutputStream())));
+  }
+
+  @Test
+  void immutableRcaFindsTargetAndProducerWithOneSharedTransactionBudget(@TempDir Path dir)
+      throws Exception {
+    byte[] producerBody = transactionBody(fill(32, 1));
+    byte[] producerId = transactionId(producerBody);
+    byte[] targetBody = transactionBody(producerId);
+    byte[] targetId = transactionId(targetBody);
+    Files.write(dir.resolve("00000.chunk"), conwayBlock(producerBody, targetBody));
+
+    var roomy =
+        new Phase2Diagnostics.RcaRequest(
+            dir, targetId, 0, 0, 1024 * 1024, 10, "preview");
+    var report =
+        Phase2Diagnostics.analyzeImmutable(
+            roomy, new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+    assertTrue(report.found());
+    assertTrue(report.complete());
+    assertEquals(1, report.producerTransactionsFound());
+    assertTrue(report.analysis().contains("MATCH"));
+    assertTrue(report.transactionsScanned() <= roomy.maxTransactions());
+
+    var exhausted =
+        new Phase2Diagnostics.RcaRequest(
+            dir, targetId, 0, 0, 1024 * 1024, 2, "preview");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            Phase2Diagnostics.analyzeImmutable(
+                exhausted, new java.io.PrintStream(new java.io.ByteArrayOutputStream())));
+  }
+
+  @Test
+  void immutableRcaCapsTheNumericChunkRangeWithoutListingTheDirectory(@TempDir Path dir) {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Phase2Diagnostics.RcaRequest(
+                dir, new byte[32], 0, 1_000_000, 1024, 100, "preview"));
+  }
+
+  private static byte[] transactionBody(byte[] inputTxId) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(fill(29, 0))
+        .writeUInt(1)
+        .writeUInt(1_000_000)
+        .writeUInt(2)
+        .writeUInt(170_000)
+        .toByteArray();
+  }
+
+  private static byte[] transactionId(byte[] body) {
+    byte[] emptyWitness = new CborWriter().writeMapHeader(0).toByteArray();
+    var decoded =
+        ConwayBlockBody.decode(
+            List.of(
+                new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray(),
+                new CborWriter().writeArrayHeader(1).writeEncoded(emptyWitness).toByteArray(),
+                new CborWriter().writeMapHeader(0).toByteArray(),
+                new CborWriter().writeArrayHeader(0).toByteArray()));
+    return decoded.transactions().getFirst().tx().txId();
+  }
+
+  private static byte[] conwayBlock(byte[]... bodies) throws Exception {
+    BlockView fixture = BlockView.decode(Files.readAllBytes(blockFixture()));
+    CborWriter bodySegment = new CborWriter().writeArrayHeader(bodies.length);
+    CborWriter witnessSegment = new CborWriter().writeArrayHeader(bodies.length);
+    byte[] emptyWitness = new CborWriter().writeMapHeader(0).toByteArray();
+    for (byte[] body : bodies) {
+      bodySegment.writeEncoded(body);
+      witnessSegment.writeEncoded(emptyWitness);
+    }
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(7)
+        .writeArrayHeader(5)
+        .writeEncoded(fixture.headerCbor())
+        .writeEncoded(bodySegment.toByteArray())
+        .writeEncoded(witnessSegment.toByteArray())
+        .writeMapHeader(0)
+        .writeArrayHeader(0)
+        .toByteArray();
+  }
+
+  private static Path blockFixture() {
+    Path root = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+    return Files.isRegularFile(root)
+        ? root
+        : Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+  }
+
+  private static byte[] fill(int size, int value) {
+    byte[] result = new byte[size];
+    Arrays.fill(result, (byte) value);
+    return result;
   }
 }

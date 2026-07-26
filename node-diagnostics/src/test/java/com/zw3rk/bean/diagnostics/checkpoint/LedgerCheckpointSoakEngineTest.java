@@ -18,6 +18,7 @@ package com.zw3rk.bean.diagnostics.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -141,13 +142,41 @@ final class LedgerCheckpointSoakEngineTest {
   /** The report/verdict plumbing: divergence counting + clean() compose. */
   @Test
   void reportAggregatesDivergences() {
-    SoakReport clean = new SoakReport(50, 0, 1000, 10, 3, 3, 0, 4, 0, true, List.of());
+    SoakReport clean =
+        new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 0, 4, 0, true, List.of());
     assertTrue(clean.clean());
     assertEquals(0, clean.totalDivergences());
 
-    SoakReport dirty = new SoakReport(50, 0, 1000, 10, 3, 3, 1, 4, 2, false, List.of());
+    SoakReport dirty =
+        new SoakReport(50, 0, 1000, 10, 11, 4096, 3, 3, 1, 4, 2, false, List.of());
     assertFalse(dirty.clean());
     assertEquals(1 + 2 + 1, dirty.totalDivergences());
+  }
+
+  @Test
+  void scanLimitCountsEveryVisitedBlockIncludingThoseAtTheSnapshotBase(@TempDir Path dir)
+      throws Exception {
+    try (Chain chain = buildChain(dir.resolve("chain"))) {
+      Stores stores = newStores(dir.resolve("overlay"), chain);
+      try {
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                LedgerCheckpointSoakEngine.run(
+                    chain.db,
+                    stores.utxo,
+                    seededTracker(),
+                    seededGov(),
+                    PREVIEW,
+                    chain.snapshot,
+                    dir.resolve("work"),
+                    correctFactory(),
+                    new Config(1, 6, 3, 1, Long.MAX_VALUE),
+                    quiet()));
+      } finally {
+        stores.close();
+      }
+    }
   }
 
   /** describeDiff surfaces the byte length + first-diff offset for a loud, actionable log line. */

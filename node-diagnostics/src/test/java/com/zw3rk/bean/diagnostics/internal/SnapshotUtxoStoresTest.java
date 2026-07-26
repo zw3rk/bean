@@ -17,12 +17,15 @@
 package com.zw3rk.bean.diagnostics.internal;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -43,6 +46,38 @@ final class SnapshotUtxoStoresTest {
     assertNull(stores.rawUtxo());
     assertNull(stores.snapshotUtxo());
     assertFalse(stores.overlayResumed());
+  }
+
+  @Test
+  void closingTheAggregateReleasesRawMappingsAndOverlayLocks(@TempDir Path dbDir)
+      throws Exception {
+    Path tables = Files.write(dbDir.resolve("tables"), new byte[] {1});
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    SnapshotUtxoStores.RawBaseFactory factory =
+        new SnapshotUtxoStores.RawBaseFactory() {
+          @Override
+          public RawUtxoStore fromTables(Path ignored, int networkId, Path utxoDir)
+              throws IOException {
+            return RawUtxoStore.build(utxoDir, List.<RawUtxoStore.Entry>of().iterator());
+          }
+
+          @Override
+          public RawUtxoStore fromGenesis(Path genesis, Path utxoDir) {
+            throw new AssertionError("tables-backed test must not use genesis");
+          }
+        };
+
+    try (SnapshotUtxoStores.Stores stores =
+        SnapshotUtxoStores.build(dbDir, tables, 0, null, base, base, factory)) {
+      assertNotNull(stores.rawUtxo());
+      assertNotNull(stores.snapshotUtxo());
+    }
+
+    try (SnapshotUtxoStores.Stores reopened =
+        SnapshotUtxoStores.build(dbDir, tables, 0, null, base, base, factory)) {
+      assertNotNull(reopened.rawUtxo());
+      assertNotNull(reopened.snapshotUtxo());
+    }
   }
 
   private static final class RejectingBaseFactory
