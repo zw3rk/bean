@@ -631,6 +631,15 @@ while IFS= read -r project; do
           last;
         }
       }
+      for my $index (0 .. $#token) {
+        if (
+          $token[$index]{kind} eq "IDENT"
+          && $token[$index]{value} eq "findProject"
+        ) {
+          print "__UNSUPPORTED__\tdynamic-project-lookup\n";
+          last;
+        }
+      }
       for (my $index = 0; $index + 2 <= $#token; ++$index) {
         if (
           $token[$index]{kind} eq "SYMBOL"
