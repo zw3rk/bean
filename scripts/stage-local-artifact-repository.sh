@@ -94,7 +94,7 @@ HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
 
 BUILD_REPOSITORY="$ROOT/build/cut04/maven-staging"
 [[ -d "$BUILD_REPOSITORY" ]] || fail "Gradle did not create the fixed CUT-04 staging repository"
-find "$BUILD_REPOSITORY" -type f -name 'maven-metadata*.xml' -delete
+find "$BUILD_REPOSITORY" -type f -name 'maven-metadata*.xml*' -delete
 
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
 installed=0

@@ -65,7 +65,7 @@ grep -Fxq 'platform_matrix=OPEN_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
 cmp -s "$TABLE" "$EVIDENCE/module-inventory.tsv" \
   || fail "artifact-family inventory differs from checked table"
 
-if find "$REPOSITORY" -type f -name 'maven-metadata*.xml' -print -quit | grep -q .; then
+if find "$REPOSITORY" -type f -name 'maven-metadata*.xml*' -print -quit | grep -q .; then
   fail "maven-metadata files are forbidden"
 fi
 if find "$REPOSITORY" -print \
