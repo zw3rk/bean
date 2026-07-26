@@ -35,6 +35,8 @@ date: 2026-07-27
 - Kalxas and Bitgongjakso final paths remain absent until the explicit downstream-publish phase.
 - A catchable mid-publish failure restores both owner stages and `PREPARED`; a surviving
   `PUBLISHING` journal is recoverable on the next invocation.
+- State binds the exact plan hash, promotion binds the three recorded Git heads, and fixture mode
+  cannot write outside its marked fixture sandbox.
 - The zw3rk phase can publish only a rehearsal and requires a separate exact downstream-acceptance
   record plus the unchanged rehearsal-only authority file.
 

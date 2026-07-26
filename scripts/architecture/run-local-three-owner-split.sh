@@ -83,6 +83,11 @@ rollback_zw3rk_stage_global() {
     && -d "$ZW3RK_PRUNE_TARGET" && ! -e "$ZW3RK_ARCHIVE_STAGE" ]]; then
     mv "$ZW3RK_PRUNE_TARGET" "$ZW3RK_ARCHIVE_STAGE" || true
   fi
+  if [[ "$ZW3RK_STAGE_SUCCESS" == 0 && -n "$PUBLISH_ARCHIVE" ]]; then
+    rm -f "$PUBLISH_ARCHIVE/evidence/downstream-validation.properties" \
+      "$PUBLISH_ARCHIVE/evidence/downstream-validation.sha256"
+    write_state "$PUBLISH_ARCHIVE" DOWNSTREAM_PUBLISHED || true
+  fi
 }
 
 sha256_file() {
@@ -186,7 +191,12 @@ write_state() {
   local archive=$1
   local state=$2
   local temporary="$archive/.state.properties.tmp.$$"
-  (umask 077; printf 'state=%s\n' "$state" >"$temporary")
+  [[ -f "$archive/plan.properties" ]] || fail "cannot write state without a plan"
+  (
+    umask 077
+    printf 'state=%s\n' "$state"
+    printf 'plan_sha256=%s\n' "$(sha256_file "$archive/plan.properties")"
+  ) >"$temporary"
   mv "$temporary" "$archive/state.properties"
 }
 
@@ -289,6 +299,19 @@ run_committed_gates() {
   local checkout=$1
   local cut_sha=$2
   local artifact_repository=$3
+  local path
+  for path in \
+    scripts/check-three-owner-extraction-manifests.sh \
+    scripts/check-shared-path-placement.sh \
+    scripts/check-repository-boundary-contracts.sh \
+    scripts/check-bean-supported-api.sh \
+    scripts/check-local-artifact-publication.sh \
+    scripts/check-owner-root-templates.sh \
+    scripts/architecture/check-cut-history-maps.sh \
+    scripts/verify-local-artifact-repository.sh; do
+    [[ -f "$checkout/$path" && ! -L "$checkout/$path" ]] \
+      || fail "committed gate is absent, non-regular, or a symlink: $path"
+  done
   bash "$checkout/scripts/check-three-owner-extraction-manifests.sh" \
     --require-final "$checkout"
   bash "$checkout/scripts/check-shared-path-placement.sh" \
@@ -399,6 +422,9 @@ fixture_interrupt() {
       after-kalxas-publish)
         fail "injected fixture interruption after Kalxas publish"
         ;;
+      after-zw3rk-stage)
+        fail "injected fixture interruption after zw3rk rehearsal promotion"
+        ;;
     esac
   fi
 }
@@ -451,6 +477,8 @@ prepare_split() {
   archive=$(canonical_absent_path "$archive" "coordinator archive")
   zw3rk_prune=$(canonical_absent_path "$zw3rk_prune" "zw3rk prune staging")
   assert_distinct_paths "$kalxas_target" "$bitgong_target" "$archive" "$zw3rk_prune"
+  assert_distinct_paths \
+    "$artifact_repository" "$kalxas_target" "$bitgong_target" "$archive" "$zw3rk_prune"
   local output
   for output in "$artifact_repository" "$kalxas_target" "$bitgong_target" \
     "$archive" "$zw3rk_prune"; do
@@ -469,6 +497,13 @@ prepare_split() {
       && $(<"$source/.bean-split-runner-fixture") == \
         bean-local-three-owner-split-fixture-v1 ]] \
       || fail "--fixture-mode requires the committed split-runner fixture marker"
+    local fixture_root
+    fixture_root=$(dirname "$source")
+    for output in "$artifact_repository" "$kalxas_target" "$bitgong_target" \
+      "$archive" "$zw3rk_prune"; do
+      path_contains "$fixture_root" "$output" \
+        || fail "--fixture-mode output escapes the fixture sandbox: $output"
+    done
   fi
   [[ $(property "$prune_authority" format) == \
     bean-zw3rk-prune-rehearsal-authority-v1 ]] \
@@ -508,6 +543,26 @@ prepare_split() {
   local kalxas="$stage/staged/kalxas"
   local bitgong="$stage/staged/bitgongjakso"
   local zw3rk="$stage/staged/zw3rk-prune-rehearsal"
+  local materializer_path
+  for materializer_path in \
+    scripts/architecture/cut-materializer.pl \
+    scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/materialize-three-owner-rehearsal.sh \
+    scripts/architecture/materialize-kalxas-rehearsal.sh \
+    scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
+    scripts/architecture/materialize-zw3rk-rehearsal.sh \
+    scripts/architecture/filter-three-owner-history.sh \
+    scripts/architecture/generate-cut-history-map.sh \
+    scripts/architecture/filter-kalxas-history.sh \
+    scripts/architecture/filter-bitgongjakso-history.sh; do
+    if [[ "$fixture_mode" == 1 \
+      && ( "$materializer_path" == *"/filter-"* \
+        || "$materializer_path" == *"/generate-cut-history-map.sh" ) ]]; then
+      continue
+    fi
+    [[ -f "$checkout/$materializer_path" && ! -L "$checkout/$materializer_path" ]] \
+      || fail "committed materializer is absent, non-regular, or a symlink: $materializer_path"
+  done
   if [[ "$fixture_mode" == 1 ]]; then
     bash "$checkout/scripts/architecture/materialize-kalxas-rehearsal.sh" \
       --repository "$checkout" --cut-sha "$cut_sha" \
@@ -551,6 +606,7 @@ prepare_split() {
     "$checkout" "$bitgong" "$stage/evidence/bitgongjakso" bitgongjakso
   write_final_tree_evidence \
     "$checkout" "$zw3rk" "$stage/evidence/zw3rk" zw3rk
+  check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
 
   local git_version filter_version gitleaks_version perl_version
   git_version=$(git --version | sed 's/^git version //')
@@ -582,13 +638,16 @@ prepare_split() {
     printf 'zw3rk_prune_staging=%s\n' "$zw3rk_prune"
     printf 'zw3rk_prune_authority=%s\n' "$prune_authority"
     printf 'zw3rk_prune_authority_sha256=%s\n' "$(sha256_file "$prune_authority")"
+    printf 'kalxas_head=%s\n' "$(git -C "$kalxas" rev-parse HEAD)"
+    printf 'bitgongjakso_head=%s\n' "$(git -C "$bitgong" rev-parse HEAD)"
+    printf 'zw3rk_rehearsal_head=%s\n' "$(git -C "$zw3rk" rev-parse HEAD)"
     printf 'git=%s\n' "$git_version"
     printf 'git_filter_repo=%s\n' "$filter_version"
     printf 'gitleaks=%s\n' "$gitleaks_version"
     printf 'perl=%s\n' "$perl_version"
   } >"$stage/plan.properties"
   rm -rf "$stage/private"
-  printf 'state=PREPARED\n' >"$stage/state.properties"
+  write_state "$stage" PREPARED
   chmod 0700 "$stage"
   mv "$stage" "$archive"
   PREPARE_CLEANUP=0
@@ -606,6 +665,9 @@ validate_archive() {
   [[ $(property "$archive/plan.properties" format) == \
     bean-local-three-owner-split-plan-v1 ]] \
     || fail "coordinator archive plan has the wrong format"
+  [[ $(property "$archive/state.properties" plan_sha256) == \
+    "$(sha256_file "$archive/plan.properties")" ]] \
+    || fail "coordinator archive plan/state integrity mismatch"
   printf '%s\n' "$archive"
 }
 
@@ -672,6 +734,11 @@ publish_downstream() {
   local bitgong_stage="$archive/staged/bitgongjakso"
   [[ -d "$kalxas_stage" && -d "$bitgong_stage" ]] \
     || fail "prepared downstream stages are absent"
+  [[ $(git -C "$kalxas_stage" rev-parse HEAD) == "$(property "$plan" kalxas_head)" ]] \
+    || fail "prepared Kalxas head differs from the bound plan"
+  [[ $(git -C "$bitgong_stage" rev-parse HEAD) == \
+    "$(property "$plan" bitgongjakso_head)" ]] \
+    || fail "prepared Bitgongjakso head differs from the bound plan"
   assert_same_device "$archive" \
     "$(dirname "$kalxas_target")" "$(dirname "$bitgong_target")"
   write_state "$archive" PUBLISHING
@@ -745,20 +812,25 @@ stage_zw3rk_prune() {
   )
   local stage="$archive/staged/zw3rk-prune-rehearsal"
   [[ -d "$stage" ]] || fail "zw3rk prune rehearsal stage is absent"
+  [[ $(git -C "$stage" rev-parse HEAD) == \
+    "$(property "$plan" zw3rk_rehearsal_head)" ]] \
+    || fail "zw3rk rehearsal head differs from the bound plan"
   assert_same_device "$archive" "$(dirname "$prune_target")"
   ZW3RK_ARCHIVE_STAGE=$stage
   ZW3RK_PRUNE_TARGET=$prune_target
+  PUBLISH_ARCHIVE=$archive
   ZW3RK_STAGE_MOVED=0
   ZW3RK_STAGE_SUCCESS=0
   trap rollback_zw3rk_stage_global EXIT INT TERM HUP
   mv "$stage" "$prune_target"
   ZW3RK_STAGE_MOVED=1
+  fixture_interrupt "$(property "$plan" fixture_mode)" after-zw3rk-stage
   [[ -z $(git -C "$prune_target" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "zw3rk prune rehearsal is dirty after promotion"
-  write_state "$archive" ZW3RK_PRUNE_REHEARSAL_STAGED
   cp "$validation" "$archive/evidence/downstream-validation.properties"
   printf 'downstream_validation_sha256=%s\n' "$(sha256_file "$validation")" \
     >"$archive/evidence/downstream-validation.sha256"
+  write_state "$archive" ZW3RK_PRUNE_REHEARSAL_STAGED
   ZW3RK_STAGE_SUCCESS=1
   trap - EXIT INT TERM HUP
   printf 'PASS staged zw3rk prune rehearsal without editing source repository\n'

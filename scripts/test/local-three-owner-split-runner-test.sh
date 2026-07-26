@@ -175,6 +175,17 @@ bitgong_tree=$(sed -n 's/^tree_sha256=//p' \
   printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree"
   printf 'status=ACCEPTED\n'
 } >"$base/inputs/downstream-validation.properties"
+expect_failure "zw3rk staging interruption" \
+  "injected fixture interruption after zw3rk rehearsal promotion" \
+  env BEAN_SPLIT_RUNNER_TEST_INTERRUPT=after-zw3rk-stage \
+  "$RUNNER" stage-zw3rk-prune \
+  --coordinator-archive "$base/coordinator/transaction" \
+  --downstream-validation "$base/inputs/downstream-validation.properties"
+[[ ! -e "$base/zw3rk-prune-rehearsal" ]] \
+  || fail "zw3rk interruption left the rehearsal path"
+grep -Fxq 'state=DOWNSTREAM_PUBLISHED' \
+  "$base/coordinator/transaction/state.properties" \
+  || fail "zw3rk interruption did not restore DOWNSTREAM_PUBLISHED"
 "$RUNNER" stage-zw3rk-prune \
   --coordinator-archive "$base/coordinator/transaction" \
   --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -255,6 +266,14 @@ publish_base="$TMP/publish/run"
 mkdir -p "$publish_base/kalxas" "$publish_base/bitgongjakso" "$publish_base/coordinator"
 write_external_inputs "$publish_base" "$publish_sha" "$publish_fixture"
 runner_prepare "$publish_fixture" "$publish_sha" "$publish_base"
+cp "$publish_base/coordinator/transaction/plan.properties" \
+  "$publish_base/coordinator/transaction/plan.properties.saved"
+printf 'tampered=1\n' >>"$publish_base/coordinator/transaction/plan.properties"
+expect_failure "tampered plan" "coordinator archive plan/state integrity mismatch" \
+  "$RUNNER" publish-downstream \
+  --coordinator-archive "$publish_base/coordinator/transaction"
+mv "$publish_base/coordinator/transaction/plan.properties.saved" \
+  "$publish_base/coordinator/transaction/plan.properties"
 mkdir "$publish_base/bitgongjakso/cardano-bean"
 expect_failure "partial publish collision" "must be absent and not a symlink" \
   "$RUNNER" publish-downstream \

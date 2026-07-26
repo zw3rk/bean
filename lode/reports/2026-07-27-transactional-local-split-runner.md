@@ -75,6 +75,8 @@ Publishing directories under three different parents cannot be one filesystem tr
 runner does not claim otherwise.
 
 - `prepare` is one atomic rename of a complete private archive.
+- every state record binds the exact plan SHA-256, and promotion rechecks the three staged Git
+  heads recorded by that plan;
 - downstream promotion is journaled as `PUBLISHING`, restricted to one filesystem, and traps
   `EXIT`, `INT`, `TERM`, and `HUP` to move promoted roots back into the archive.
 - a later invocation recognizes `PUBLISHING`, recovers recognizable moved roots, restores
@@ -89,7 +91,10 @@ runner does not claim otherwise.
 
 Red commit `c739e7617` introduced the positive state-machine fixture and stale-SHA, collision,
 symlink, preparation-interruption, pre-existing partial-target, and mid-publish interruption
-negatives before the runner existed. Green commit `5e2756120` implements the runner.
+negatives before the runner existed. Green commit `5e2756120` implements the runner. The final
+trust audit adds plan-tamper and mid-zw3rk-promotion rollback coverage, confines fixture outputs to
+their fixture sandbox, binds promoted Git heads, and rechecks the immutable artifact tuple after
+cold-consumer validation.
 
 Verified:
 
