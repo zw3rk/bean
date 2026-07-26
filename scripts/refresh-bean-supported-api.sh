@@ -24,6 +24,7 @@ EOF
 }
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+INVOCATION_CWD=$(pwd -P)
 CHECKER="$ROOT/scripts/check-bean-supported-api.sh"
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
 EPOCH=R10
@@ -42,30 +43,40 @@ FIXTURE_INPUT_CONTINUE=
 FIXTURE_HIDDEN_COPY_FAILURE=
 FIXTURE_EVIDENCE_READY=
 FIXTURE_EVIDENCE_CONTINUE=
+FIXTURE_TEMP_ROOT_READY=
+FIXTURE_TEMP_ROOT_CONTINUE=
 TMP=
 TMP_IDENTITY=
+TMP_ABSOLUTE=
 cleanup() {
-  [[ -n "$TMP" && -n "$TMP_IDENTITY" ]] || return 0
+  [[ -n "$TMP_ABSOLUTE" && -n "$TMP_IDENTITY" ]] || return 0
   cd "$ROOT" 2>/dev/null || return 0
-  perl - "$TMP" "$TMP_IDENTITY" <<'PERL' || true
+  if ! perl - "$TMP_ABSOLUTE" "$TMP_IDENTITY" \
+      "$EVIDENCE_ABSOLUTE_ROOT" "$EVIDENCE_ROOT_IDENTITY" <<'PERL'
 use strict;
 use warnings;
 use File::Basename qw(basename dirname);
 use File::Path qw(remove_tree);
 
-my ($temporary, $expected) = @ARGV;
+my ($temporary, $expected, $evidence_root, $evidence_expected) = @ARGV;
 sub identity {
   my ($path) = @_;
   my @stat = lstat($path);
   return unless @stat;
   return "$stat[0]:$stat[1]";
 }
+sub quarantine {
+  warn "⚠ R12 cleanup quarantined private evidence: $_[0]\n";
+  exit 1;
+}
 
-exit 0 unless (identity($temporary) // "") eq $expected;
-chdir($temporary) or exit 0;
-exit 0 unless (identity(".") // "") eq $expected
-  && (identity($temporary) // "") eq $expected;
-opendir my $directory, "." or exit 0;
+quarantine("temporary root identity changed")
+  unless (identity($temporary) // "") eq $expected;
+chdir($temporary) or quarantine("cannot bind temporary root: $!");
+quarantine("temporary root binding changed")
+  unless (identity(".") // "") eq $expected
+    && (identity($temporary) // "") eq $expected;
+opendir my $directory, "." or quarantine("cannot inspect temporary root: $!");
 my @entry = grep { $_ ne "." && $_ ne ".." } readdir $directory;
 closedir $directory;
 my %owned = map { $_ => 1 } qw(
@@ -86,36 +97,47 @@ my %owned = map { $_ => 1 } qw(
 my %owned_directory = map { $_ => 1 } qw(exact-base);
 for my $entry (@entry) {
   my @stat = lstat($entry);
-  exit 0 unless @stat && !-l _;
+  quarantine("uninspectable entry $entry") unless @stat;
   if ($owned{$entry}) {
-    exit 0 unless -f _;
+    quarantine("unsafe flat entry $entry") unless -f _ && !-l _;
   } elsif ($owned_directory{$entry}) {
-    exit 0 unless -d _;
+    quarantine("unexpected exact-base entry")
+      if $evidence_root eq "" || !-d _ || -l _;
+    quarantine("exact evidence child identity changed")
+      unless (identity($entry) // "") eq $evidence_expected
+        && (identity($evidence_root) // "") eq $evidence_expected;
   } else {
-    exit 0;
+    quarantine("unknown entry $entry");
   }
 }
 for my $entry (grep { $owned{$_} } @entry) {
-  unlink($entry) or exit 0;
+  unlink($entry) or quarantine("cannot unlink $entry: $!");
 }
 for my $entry (grep { $owned_directory{$_} } @entry) {
   my $error;
-  remove_tree($entry, {safe => 1, error => \$error});
-  exit 0 if ($error && @{$error}) || -e $entry || -l $entry;
+  remove_tree($entry, {safe => 0, error => \$error});
+  quarantine("cannot remove exact evidence child")
+    if ($error && @{$error}) || -e $entry || -l $entry;
 }
 my $parent = dirname($temporary);
 my $name = basename($temporary);
-chdir($parent) or exit 0;
-exit 0 unless (identity($name) // "") eq $expected;
-rmdir($name);
+chdir($parent) or quarantine("cannot bind temporary parent: $!");
+quarantine("temporary root changed before removal")
+  unless (identity($name) // "") eq $expected;
+rmdir($name) or quarantine("cannot remove temporary root: $!");
 PERL
+  then
+    printf '⚠ R12 cleanup left quarantined private evidence at %s\n' \
+      "$TMP_ABSOLUTE" >&2
+  fi
 }
-trap cleanup EXIT
+trap 'cleanup_status=$?; trap - EXIT; cleanup; exit "$cleanup_status"' EXIT
 
 directory_identity() {
   perl -e '
-    my @identity = stat($ARGV[0]);
-    die "cannot stat $ARGV[0]: $!\n" unless @identity;
+    my @identity = lstat($ARGV[0]);
+    die "cannot bind real directory $ARGV[0]: $!\n"
+      unless @identity && -d _ && !-l _;
     print "$identity[0]:$identity[1]\n";
   ' "$1"
 }
@@ -193,11 +215,68 @@ PERL
 
 EVIDENCE_ABSOLUTE_ROOT=
 EVIDENCE_ROOT_IDENTITY=
+EVIDENCE_ALLOWED_IGNORED=
+verify_temp_root_binding() {
+  [[ -n "$TMP_ABSOLUTE" && -n "$TMP_IDENTITY" \
+      && "$(directory_identity .)" == "$TMP_IDENTITY" \
+      && "$(directory_identity "$TMP_ABSOLUTE" 2>/dev/null || true)" == \
+        "$TMP_IDENTITY" ]] || {
+    printf '✗ R12 private temporary root identity changed\n' >&2
+    exit 1
+  }
+}
+
+derive_exact_build_allowlist() {
+  local base=$1
+  local project
+  local projects
+  projects=$(
+    git show "$base:settings.gradle.kts" | perl -0ne '
+      s{/\*.*?\*/}{}gs;
+      s{//[^\n]*}{}g;
+      my @project;
+      while (/\binclude\s*\((.*?)\)/sg) {
+        my $arguments = $1;
+        push @project, ($arguments =~ /"([^"]+)"/g);
+      }
+      die "✗ committed settings.gradle.kts has no included projects\n"
+        unless @project;
+      my %seen;
+      for my $project (@project) {
+        die "✗ unsafe included-project name: $project\n"
+          unless $project =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*\z/;
+        die "✗ duplicate included project: $project\n" if $seen{$project}++;
+        print "$project\n";
+      }
+    ' | LC_ALL=C sort
+  )
+  while IFS= read -r project; do
+    [[ -n "$project" ]] || continue
+    git cat-file -e "$base:$project/build.gradle.kts" 2>/dev/null || {
+      printf '✗ included project lacks committed build.gradle.kts: %s\n' \
+        "$project" >&2
+      exit 1
+    }
+  done <<<"$projects"
+  {
+    printf '!! .gradle/\n'
+    printf '!! build/\n'
+    printf '!! buildSrc/.gradle/\n'
+    printf '!! buildSrc/build/\n'
+    while IFS= read -r project; do
+      [[ -n "$project" ]] && printf '!! %s/build/\n' "$project"
+    done <<<"$projects"
+  } | LC_ALL=C sort -u
+}
+
 verify_evidence_root_binding() {
   [[ -n "$EVIDENCE_ABSOLUTE_ROOT" && -n "$EVIDENCE_ROOT_IDENTITY" \
       && "$(directory_identity .)" == "$EVIDENCE_ROOT_IDENTITY" \
+      && "$(directory_identity ..)" == "$TMP_IDENTITY" \
       && "$(directory_identity "$EVIDENCE_ABSOLUTE_ROOT" 2>/dev/null || true)" == \
-        "$EVIDENCE_ROOT_IDENTITY" ]] || {
+        "$EVIDENCE_ROOT_IDENTITY" \
+      && "$(directory_identity "$TMP_ABSOLUTE" 2>/dev/null || true)" == \
+        "$TMP_IDENTITY" ]] || {
     printf '✗ R12 exact evidence root identity changed\n' >&2
     exit 1
   }
@@ -249,6 +328,7 @@ verify_exact_evidence_prebuild() {
 }
 
 verify_exact_evidence_postbuild() {
+  local output_path
   local status_line
   verify_evidence_root_binding
   [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$BASE" ]] || {
@@ -266,31 +346,48 @@ verify_exact_evidence_postbuild() {
   }
   while IFS= read -r status_line; do
     [[ -n "$status_line" ]] || continue
-    case "$status_line" in
-      "!! .gradle/"|"!! "*/.gradle/|"!! build/"|"!! "*/build/) ;;
-      *)
-        printf '✗ R12 exact-base build produced unexpected path: %s\n' \
-          "$status_line" >&2
-        exit 1
-        ;;
-    esac
+    grep -Fxq -- "$status_line" <<<"$EVIDENCE_ALLOWED_IGNORED" || {
+      printf '✗ R12 exact-base build produced unexpected path: %s\n' \
+        "$status_line" >&2
+      exit 1
+    }
+    output_path=${status_line#'!! '}
+    output_path=${output_path%/}
+    [[ -d "$output_path" && ! -L "$output_path" ]] || {
+      printf '✗ R12 exact-base build output is not a real directory: %s\n' \
+        "$output_path" >&2
+      exit 1
+    }
   done < <(git status --porcelain=v1 --untracked-files=all --ignored=matching)
 }
 
 prepare_exact_evidence_root() {
   local evidence_root=$1
-  git init -q "$evidence_root"
-  git -C "$evidence_root" -c protocol.file.allow=always \
-    fetch -q --depth=1 --no-tags "file://$ROOT" "$BASE"
-  git -C "$evidence_root" update-ref refs/bean-evidence/base FETCH_HEAD
-  git -C "$evidence_root" -c protocol.file.allow=always \
-    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
-  git -C "$evidence_root" update-ref refs/bean-evidence/r10 FETCH_HEAD
-  git -C "$evidence_root" checkout -q --detach refs/bean-evidence/base
-  EVIDENCE_ABSOLUTE_ROOT=$(cd "$evidence_root" && pwd -P)
-  EVIDENCE_ROOT_IDENTITY=$(directory_identity "$EVIDENCE_ABSOLUTE_ROOT")
+  verify_temp_root_binding
+  EVIDENCE_ROOT_IDENTITY=$(
+    perl - "$evidence_root" <<'PERL_MKDIR'
+use strict;
+use warnings;
+my ($path) = @ARGV;
+mkdir($path, 0700) or die "✗ cannot exclusively create exact-base: $!\n";
+my @stat = lstat($path);
+die "✗ exact-base is not a private real directory\n"
+  unless @stat && -d _ && !-l _;
+print "$stat[0]:$stat[1]\n";
+PERL_MKDIR
+  )
+  EVIDENCE_ABSOLUTE_ROOT="$TMP_ABSOLUTE/exact-base"
   cd "$EVIDENCE_ABSOLUTE_ROOT"
   verify_evidence_root_binding
+  git init -q .
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$BASE"
+  git update-ref refs/bean-evidence/base FETCH_HEAD
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
+  git update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git checkout -q --detach refs/bean-evidence/base
+  EVIDENCE_ALLOWED_IGNORED=$(derive_exact_build_allowlist "$BASE")
   fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
   verify_exact_evidence_prebuild
   gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
@@ -571,6 +668,10 @@ while (($#)); do
       shift; FIXTURE_EVIDENCE_READY=${1-}
       shift; FIXTURE_EVIDENCE_CONTINUE=${1-}
       ;;
+    --fixture-temp-root-barrier)
+      shift; FIXTURE_TEMP_ROOT_READY=${1-}
+      shift; FIXTURE_TEMP_ROOT_CONTINUE=${1-}
+      ;;
     -h|--help) usage; exit 0 ;;
     *) printf '✗ unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
@@ -639,7 +740,8 @@ if [[ -n "$FIXTURE_PUBLICATION_READY$FIXTURE_PUBLICATION_CONTINUE" \
     exit 2
   }
 fi
-if [[ -n "$FIXTURE_EVIDENCE_READY$FIXTURE_EVIDENCE_CONTINUE" ]]; then
+if [[ -n "$FIXTURE_EVIDENCE_READY$FIXTURE_EVIDENCE_CONTINUE" \
+    || -n "$FIXTURE_TEMP_ROOT_READY$FIXTURE_TEMP_ROOT_CONTINUE" ]]; then
   [[ "$EPOCH" == R12 && -z "$OBSERVATIONS_INPUT$FIXTURE_OBSERVATIONS_INPUT" ]] \
     || {
       printf '✗ fixture evidence barrier requires R12 production mode\n' >&2
@@ -663,6 +765,32 @@ esac
   printf '✗ --output is required\n' >&2
   exit 2
 }
+case "$OUTPUT" in /*) ;; *) OUTPUT="$INVOCATION_CWD/$OUTPUT" ;; esac
+case "$OBSERVATIONS_OUTPUT" in ""|/*) ;; *)
+  OBSERVATIONS_OUTPUT="$INVOCATION_CWD/$OBSERVATIONS_OUTPUT"
+  ;;
+esac
+case "$PREVIOUS" in ""|/*) ;; *) PREVIOUS="$INVOCATION_CWD/$PREVIOUS" ;; esac
+case "$OBSERVATIONS_INPUT" in ""|/*) ;; *)
+  OBSERVATIONS_INPUT="$INVOCATION_CWD/$OBSERVATIONS_INPUT"
+  ;;
+esac
+case "$FIXTURE_OBSERVATIONS_INPUT" in ""|/*) ;; *)
+  FIXTURE_OBSERVATIONS_INPUT="$INVOCATION_CWD/$FIXTURE_OBSERVATIONS_INPUT"
+  ;;
+esac
+for barrier_variable in \
+  FIXTURE_PUBLICATION_READY FIXTURE_PUBLICATION_CONTINUE \
+  FIXTURE_SECOND_READY FIXTURE_SECOND_CONTINUE \
+  FIXTURE_INPUT_READY FIXTURE_INPUT_CONTINUE \
+  FIXTURE_EVIDENCE_READY FIXTURE_EVIDENCE_CONTINUE \
+  FIXTURE_TEMP_ROOT_READY FIXTURE_TEMP_ROOT_CONTINUE; do
+  barrier_path=${!barrier_variable}
+  case "$barrier_path" in
+    ""|/*) ;;
+    *) printf -v "$barrier_variable" '%s/%s' "$INVOCATION_CWD" "$barrier_path" ;;
+  esac
+done
 FIXTURE_MODE=$([[ -n "$OBSERVATIONS_INPUT$FIXTURE_OBSERVATIONS_INPUT" ]] \
   && printf 1 || printf 0)
 if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
@@ -678,8 +806,13 @@ fi
 REQUESTED_OUTPUT=$OUTPUT
 REQUESTED_OBSERVATIONS_OUTPUT=$OBSERVATIONS_OUTPUT
 temporary_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
-TMP=$(mktemp -d "$temporary_parent/bean-supported-api-${EPOCH,,}.XXXXXX")
-TMP_IDENTITY=$(directory_identity "$TMP")
+TMP_ABSOLUTE=$(mktemp -d "$temporary_parent/bean-supported-api-${EPOCH,,}.XXXXXX")
+TMP_IDENTITY=$(directory_identity "$TMP_ABSOLUTE")
+cd "$TMP_ABSOLUTE"
+verify_temp_root_binding
+TMP=.
+fixture_wait_barrier "$FIXTURE_TEMP_ROOT_READY" "$FIXTURE_TEMP_ROOT_CONTINUE"
+verify_temp_root_binding
 if [[ "$EPOCH" == R12 ]]; then
   prepare_destination "$REQUESTED_OUTPUT" output OUTPUT
   OUTPUT_STAGE="$TMP/output-payload"
@@ -731,6 +864,9 @@ EVIDENCE_CHECKER=$CHECKER
 if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
   EVIDENCE_ROOT="$TMP/exact-base"
   prepare_exact_evidence_root "$EVIDENCE_ROOT"
+  TMP=..
+  OUTPUT="$TMP/output-payload"
+  OBSERVATIONS_OUTPUT="$TMP/observations-payload"
   EVIDENCE_ROOT=.
   EVIDENCE_CHECKER=./scripts/check-bean-supported-api.sh
 fi
@@ -1567,7 +1703,9 @@ fi
 
 if [[ "$EPOCH" == R12 && "$FIXTURE_MODE" -eq 0 ]]; then
   verify_exact_evidence_postbuild
-  cd "$ROOT"
+  cd ..
+  verify_temp_root_binding
+  TMP=.
 fi
 if [[ "$EPOCH" == R12 ]]; then
   publish_pair_no_clobber

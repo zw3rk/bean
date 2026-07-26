@@ -6,12 +6,13 @@ EVIDENCE_TMP=
 EVIDENCE_TMP_IDENTITY=
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
 SOURCE_ROOT=
+INVOCATION_CWD=$(pwd -P)
 cleanup_evidence() {
   [[ -n "$EVIDENCE_TMP" && -n "$EVIDENCE_TMP_IDENTITY" ]] || return 0
   [[ -n "$SOURCE_ROOT" ]] && cd "$SOURCE_ROOT" 2>/dev/null || return 0
-  perl - "$EVIDENCE_TMP" "$EVIDENCE_TMP_IDENTITY" \
+  if ! perl - "$EVIDENCE_TMP" "$EVIDENCE_TMP_IDENTITY" \
     "${GENERATED_EVIDENCE_ABSOLUTE_ROOT:-}" \
-    "${GENERATED_EVIDENCE_IDENTITY:-}" <<'PERL_CLEANUP' || true
+    "${GENERATED_EVIDENCE_IDENTITY:-}" <<'PERL_CLEANUP'
 use strict;
 use warnings;
 use File::Path qw(remove_tree);
@@ -22,20 +23,50 @@ sub identity {
   return unless @stat;
   return "$stat[0]:$stat[1]";
 }
-exit 0 unless (identity($temporary) // "") eq $expected;
-exit 0 if $evidence_root ne ""
-  && (identity($evidence_root) // "") ne $evidence_expected;
-my $error;
-remove_tree($temporary, {safe => 1, error => \$error});
-exit 0 if $error && @{$error};
-PERL_CLEANUP
+sub quarantine {
+  warn "⚠ R12 checker cleanup quarantined private evidence: $_[0]\n";
+  exit 1;
 }
-trap cleanup_evidence EXIT
+quarantine("temporary root identity changed")
+  unless (identity($temporary) // "") eq $expected;
+chdir($temporary) or quarantine("cannot bind temporary root: $!");
+quarantine("temporary root binding changed")
+  unless (identity(".") // "") eq $expected
+    && (identity($temporary) // "") eq $expected;
+opendir my $directory, "." or quarantine("cannot inspect temporary root: $!");
+my @entry = grep { $_ ne "." && $_ ne ".." } readdir $directory;
+closedir $directory;
+for my $entry (@entry) {
+  my @stat = lstat($entry);
+  quarantine("unknown or unsafe entry $entry")
+    unless $entry eq "exact-base" && @stat && -d _ && !-l _
+      && $evidence_root ne ""
+      && (identity($entry) // "") eq $evidence_expected
+      && (identity($evidence_root) // "") eq $evidence_expected;
+}
+if (grep { $_ eq "exact-base" } @entry) {
+  my $error;
+  remove_tree("exact-base", {safe => 0, error => \$error});
+  quarantine("cannot remove exact evidence child")
+    if ($error && @{$error}) || -e "exact-base" || -l "exact-base";
+}
+chdir("..") or quarantine("cannot bind temporary parent: $!");
+quarantine("temporary root changed before removal")
+  unless (identity($temporary) // "") eq $expected;
+rmdir($temporary) or quarantine("cannot remove temporary root: $!");
+PERL_CLEANUP
+  then
+    printf '⚠ R12 checker cleanup left quarantined evidence at %s\n' \
+      "$EVIDENCE_TMP" >&2
+  fi
+}
+trap 'cleanup_status=$?; trap - EXIT; cleanup_evidence; exit "$cleanup_status"' EXIT
 
 directory_identity() {
   perl -e '
-    my @identity = stat($ARGV[0]);
-    die "cannot stat $ARGV[0]: $!\n" unless @identity;
+    my @identity = lstat($ARGV[0]);
+    die "cannot bind real directory $ARGV[0]: $!\n"
+      unless @identity && -d _ && !-l _;
     print "$identity[0]:$identity[1]\n";
   ' "$1"
 }
@@ -172,6 +203,31 @@ FIXTURE_CHANGED_PATHS=${BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS:-}
 FIXTURE_UNIVERSAL_BASE=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE:-}
 FIXTURE_UNIVERSAL_CURRENT=${BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT:-}
 FIXTURE_PROJECT_EDGES=${BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES:-}
+case "$TABLE" in /*) ;; *) TABLE="$INVOCATION_CWD/$TABLE" ;; esac
+case "$OBSERVATIONS" in ""|/*) ;; *)
+  OBSERVATIONS="$INVOCATION_CWD/$OBSERVATIONS"
+  ;;
+esac
+case "$GENERATED_MANIFEST" in ""|/*) ;; *)
+  GENERATED_MANIFEST="$INVOCATION_CWD/$GENERATED_MANIFEST"
+  ;;
+esac
+case "$FIXTURE_UNIVERSAL_BASE" in ""|/*) ;; *)
+  FIXTURE_UNIVERSAL_BASE="$INVOCATION_CWD/$FIXTURE_UNIVERSAL_BASE"
+  ;;
+esac
+case "$FIXTURE_UNIVERSAL_CURRENT" in ""|/*) ;; *)
+  FIXTURE_UNIVERSAL_CURRENT="$INVOCATION_CWD/$FIXTURE_UNIVERSAL_CURRENT"
+  ;;
+esac
+case "$FIXTURE_EVIDENCE_READY" in ""|/*) ;; *)
+  FIXTURE_EVIDENCE_READY="$INVOCATION_CWD/$FIXTURE_EVIDENCE_READY"
+  ;;
+esac
+case "$FIXTURE_EVIDENCE_CONTINUE" in ""|/*) ;; *)
+  FIXTURE_EVIDENCE_CONTINUE="$INVOCATION_CWD/$FIXTURE_EVIDENCE_CONTINUE"
+  ;;
+esac
 if [[ -n "${BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE+x}" ]]; then
   printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden\n' >&2
   exit 2
@@ -203,12 +259,69 @@ GENERATED_EVIDENCE_ROOT=
 GENERATED_EVIDENCE_BASE=
 GENERATED_EVIDENCE_ABSOLUTE_ROOT=
 GENERATED_EVIDENCE_IDENTITY=
+GENERATED_EVIDENCE_ALLOWED_IGNORED=
+verify_generated_temp_binding() {
+  [[ -n "$EVIDENCE_TMP" && -n "$EVIDENCE_TMP_IDENTITY" \
+      && "$(directory_identity .)" == "$EVIDENCE_TMP_IDENTITY" \
+      && "$(directory_identity "$EVIDENCE_TMP" 2>/dev/null || true)" == \
+        "$EVIDENCE_TMP_IDENTITY" ]] || {
+    printf '✗ R12 checker private temporary root identity changed\n' >&2
+    exit 1
+  }
+}
+
+derive_generated_build_allowlist() {
+  local base=$1
+  local project
+  local projects
+  projects=$(
+    git show "$base:settings.gradle.kts" | perl -0ne '
+      s{/\*.*?\*/}{}gs;
+      s{//[^\n]*}{}g;
+      my @project;
+      while (/\binclude\s*\((.*?)\)/sg) {
+        my $arguments = $1;
+        push @project, ($arguments =~ /"([^"]+)"/g);
+      }
+      die "✗ committed settings.gradle.kts has no included projects\n"
+        unless @project;
+      my %seen;
+      for my $project (@project) {
+        die "✗ unsafe included-project name: $project\n"
+          unless $project =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*\z/;
+        die "✗ duplicate included project: $project\n" if $seen{$project}++;
+        print "$project\n";
+      }
+    ' | LC_ALL=C sort
+  )
+  while IFS= read -r project; do
+    [[ -n "$project" ]] || continue
+    git cat-file -e "$base:$project/build.gradle.kts" 2>/dev/null || {
+      printf '✗ included project lacks committed build.gradle.kts: %s\n' \
+        "$project" >&2
+      exit 1
+    }
+  done <<<"$projects"
+  {
+    printf '!! .gradle/\n'
+    printf '!! build/\n'
+    printf '!! buildSrc/.gradle/\n'
+    printf '!! buildSrc/build/\n'
+    while IFS= read -r project; do
+      [[ -n "$project" ]] && printf '!! %s/build/\n' "$project"
+    done <<<"$projects"
+  } | LC_ALL=C sort -u
+}
+
 verify_generated_evidence_binding() {
   [[ -n "$GENERATED_EVIDENCE_ABSOLUTE_ROOT" \
       && -n "$GENERATED_EVIDENCE_IDENTITY" \
       && "$(directory_identity .)" == "$GENERATED_EVIDENCE_IDENTITY" \
+      && "$(directory_identity ..)" == "$EVIDENCE_TMP_IDENTITY" \
       && "$(directory_identity "$GENERATED_EVIDENCE_ABSOLUTE_ROOT" \
-        2>/dev/null || true)" == "$GENERATED_EVIDENCE_IDENTITY" ]] || {
+        2>/dev/null || true)" == "$GENERATED_EVIDENCE_IDENTITY" \
+      && "$(directory_identity "$EVIDENCE_TMP" 2>/dev/null || true)" == \
+        "$EVIDENCE_TMP_IDENTITY" ]] || {
     printf '✗ R12 exact evidence root identity changed\n' >&2
     exit 1
   }
@@ -262,6 +375,7 @@ verify_generated_evidence_prebuild() {
 }
 
 verify_generated_evidence_postbuild() {
+  local output_path
   local status_line
   verify_generated_evidence_binding
   [[ "$(git rev-parse --verify 'HEAD^{commit}')" == \
@@ -280,44 +394,56 @@ verify_generated_evidence_postbuild() {
   }
   while IFS= read -r status_line; do
     [[ -n "$status_line" ]] || continue
-    case "$status_line" in
-      "!! .gradle/"|"!! "*/.gradle/|"!! build/"|"!! "*/build/) ;;
-      *)
-        printf '✗ R12 generated build produced unexpected path: %s\n' \
-          "$status_line" >&2
-        exit 1
-        ;;
-    esac
+    grep -Fxq -- "$status_line" <<<"$GENERATED_EVIDENCE_ALLOWED_IGNORED" || {
+      printf '✗ R12 generated build produced unexpected path: %s\n' \
+        "$status_line" >&2
+      exit 1
+    }
+    output_path=${status_line#'!! '}
+    output_path=${output_path%/}
+    [[ -d "$output_path" && ! -L "$output_path" ]] || {
+      printf '✗ R12 generated build output is not a real directory: %s\n' \
+        "$output_path" >&2
+      exit 1
+    }
   done < <(git status --porcelain=v1 --untracked-files=all --ignored=matching)
 }
 
 if [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]]; then
   evidence_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
   EVIDENCE_TMP=$(mktemp -d "$evidence_parent/bean-supported-api-check-r12.XXXXXX")
-  EVIDENCE_TMP_IDENTITY=$(
-    perl -e '
-      my @identity = stat($ARGV[0]);
-      die "cannot stat $ARGV[0]: $!\n" unless @identity;
-      print "$identity[0]:$identity[1]\n";
-    ' "$EVIDENCE_TMP"
-  )
+  EVIDENCE_TMP_IDENTITY=$(directory_identity "$EVIDENCE_TMP")
+  cd "$EVIDENCE_TMP"
+  verify_generated_temp_binding
   evidence_base=$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')
-  evidence_root="$EVIDENCE_TMP/exact-base"
-  git init -q "$evidence_root"
-  git -C "$evidence_root" -c protocol.file.allow=always \
-    fetch -q --depth=1 --no-tags "file://$ROOT" "$evidence_base"
-  git -C "$evidence_root" update-ref refs/bean-evidence/base FETCH_HEAD
-  git -C "$evidence_root" -c protocol.file.allow=always \
-    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
-  git -C "$evidence_root" update-ref refs/bean-evidence/r10 FETCH_HEAD
-  git -C "$evidence_root" checkout -q --detach refs/bean-evidence/base
-  GENERATED_EVIDENCE_BASE=$evidence_base
-  GENERATED_EVIDENCE_ABSOLUTE_ROOT=$(cd "$evidence_root" && pwd -P)
+  evidence_root=exact-base
   GENERATED_EVIDENCE_IDENTITY=$(
-    directory_identity "$GENERATED_EVIDENCE_ABSOLUTE_ROOT"
+    perl - "$evidence_root" <<'PERL_MKDIR'
+use strict;
+use warnings;
+my ($path) = @ARGV;
+mkdir($path, 0700) or die "✗ cannot exclusively create exact-base: $!\n";
+my @stat = lstat($path);
+die "✗ exact-base is not a private real directory\n"
+  unless @stat && -d _ && !-l _;
+print "$stat[0]:$stat[1]\n";
+PERL_MKDIR
   )
+  GENERATED_EVIDENCE_BASE=$evidence_base
+  GENERATED_EVIDENCE_ABSOLUTE_ROOT="$EVIDENCE_TMP/exact-base"
   cd "$GENERATED_EVIDENCE_ABSOLUTE_ROOT"
   verify_generated_evidence_binding
+  git init -q .
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$evidence_base"
+  git update-ref refs/bean-evidence/base FETCH_HEAD
+  git -c protocol.file.allow=always \
+    fetch -q --depth=1 --no-tags "file://$ROOT" "$R10_BASE"
+  git update-ref refs/bean-evidence/r10 FETCH_HEAD
+  git checkout -q --detach refs/bean-evidence/base
+  GENERATED_EVIDENCE_ALLOWED_IGNORED=$(
+    derive_generated_build_allowlist "$GENERATED_EVIDENCE_BASE"
+  )
   fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
   verify_generated_evidence_prebuild
   GENERATED_EVIDENCE_ROOT=.
@@ -340,6 +466,7 @@ use strict;
 use warnings;
 use bytes;
 use Digest::SHA qw(sha256_hex);
+use File::Find qw(find);
 
 $| = 1;
 
@@ -1304,6 +1431,39 @@ sub generate_observations {
     $top_project{$fqcn} = $project;
     $top_package{$fqcn} = $package;
     $top_disposition{$fqcn} = $classification{$path};
+  }
+
+  if ($fixture_base eq "") {
+    my %consumer_project;
+    for my $path (keys %consumer) {
+      my ($project) = split(m{/}, $path, 2);
+      $consumer_project{$project} = 1;
+    }
+    for my $project (sort keys %consumer_project) {
+      my $classes = "$root/$project/build/classes/java/main";
+      next unless -d $classes;
+      find({
+        no_chdir => 1,
+        wanted => sub {
+          return unless $File::Find::name =~ /[.]class\z/;
+          my @stat = lstat($File::Find::name);
+          fail("unsafe compiled consumer class: $File::Find::name")
+            unless @stat && -f _ && !-l _;
+          my $relative = substr(
+            $File::Find::name, length($classes) + 1
+          );
+          fail("compiled consumer class escaped classes root: $File::Find::name")
+            if $relative eq "" || $relative =~ m{\A/};
+          (my $top = $relative) =~ s/[.]class\z//;
+          $top =~ s/\$.*\z//;
+          $top =~ s{/}{.}g;
+          fail("compiled consumer class has no committed top-level source: "
+              . "$project:$relative")
+            unless exists($top_source{$top})
+              && $top_project{$top} eq $project;
+        },
+      }, $classes);
+    }
   }
 
   if ($fixture_base eq "" && $observations_base eq "") {

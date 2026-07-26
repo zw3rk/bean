@@ -916,6 +916,18 @@ assert_contains "refresh disables Gradle build cache" "$(<"$REFRESH")" \
   "--no-build-cache"
 assert_contains "refresh reruns exact build tasks" "$(<"$REFRESH")" \
   "--rerun-tasks"
+for exact_builder in "$CHECKER" "$REFRESH"; do
+  assert_contains "exact build allowlist uses committed settings" \
+    "$(<"$exact_builder")" 'settings.gradle.kts'
+  assert_contains "exact build allowlist requires committed build files" \
+    "$(<"$exact_builder")" 'build.gradle.kts'
+  if rg -q '"!! "\*/[.]gradle/|"!! "\*/build/' "$exact_builder"; then
+    fail "R12 exact build provenance retains a wildcard ignored-output allowlist"
+  fi
+done
+assert_contains "checker closes compiled classes to committed source" \
+  "$(<"$CHECKER")" \
+  "compiled consumer class has no committed top-level source"
 assert_contains "refresh epoch-scoped nested-closure IDs" "$(<"$REFRESH")" \
   'CLOSURE-%s-NODE-%03d'
 assert_contains "checker exact R10 declared graph" "$(<"$CHECKER")" \
@@ -1232,7 +1244,8 @@ assert_contains "R12 production publication pair" "$output" \
   "R12 production refresh requires --observations"
 [[ ! -e "$TMP/r12-unpaired-production.tsv" ]] \
   || fail "R12 unpaired production rejection left an output"
-(cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --max-workers=1 \
+(cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --no-build-cache \
+  --rerun-tasks --max-workers=1 \
   :bean-commons:classes \
   :bean-index:classes \
   :bean-wallet:classes \
@@ -1281,13 +1294,19 @@ poisoned_private_class="$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classe
 [[ -f "$poisoned_private_class" ]] \
   || fail "R12 stale-bytecode fixture lacks Phase2Diagnostics.HeaderMeta"
 rm "$poisoned_private_class"
-if ! "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
+mkdir "$TMP/r12-production-refresh-temp"
+if ! TMPDIR="$TMP/r12-production-refresh-temp" \
+    "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
     --epoch R12 --base "$R12_PRODUCTION_BASE" \
     --observations "$TMP/r12-production-observations.tsv" \
     --output "$TMP/r12-table.tsv" \
     >"$TMP/r12-production-refresh.log"; then
   sed -n '1,240p' "$TMP/r12-production-refresh.log" >&2
   fail "R12 production refresh failed"
+fi
+if find "$TMP/r12-production-refresh-temp" -mindepth 1 -print -quit \
+    | grep -q .; then
+  fail "R12 successful production refresh left private temporary evidence"
 fi
 [[ -f "$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/CheckpointDiagnostics.class" ]] \
   || fail "R12 production refresh removed node-diagnostics classes"
@@ -1362,10 +1381,27 @@ mkdir "$TMP/r12-fake-gradle-bin"
 {
   printf '#!/usr/bin/env bash\n'
   printf 'printf '"'"'%%s\\n'"'"' "$@" >"${BEAN_TEST_GRADLE_ARGS:?}"\n'
+  printf 'if [[ -n "${BEAN_TEST_BAD_OUTPUT:-}" ]]; then\n'
+  printf '  mkdir -p "$BEAN_TEST_BAD_OUTPUT"\n'
+  printf '  printf '"'"'poison\\n'"'"' >"$BEAN_TEST_BAD_OUTPUT/poison"\n'
+  printf '  exit 0\n'
+  printf 'fi\n'
+  printf 'if [[ -n "${BEAN_TEST_COPY_BUILD_FROM:-}" ]]; then\n'
+  printf '  for source_build in "$BEAN_TEST_COPY_BUILD_FROM"/*/build; do\n'
+  printf '    project=$(basename "$(dirname "$source_build")")\n'
+  printf '    mkdir -p "$project"\n'
+  printf '    cp -R "$source_build" "$project/"\n'
+  printf '  done\n'
+  printf '  mkdir -p bean-index/build/classes/java/main/com/zw3rk/bean/index\n'
+  printf '  printf '"'"'injected\\n'"'"' >bean-index/build/classes/java/main/com/zw3rk/bean/index/Injected.class\n'
+  printf '  exit 0\n'
+  printf 'fi\n'
   printf 'exit 73\n'
 } >"$TMP/r12-fake-gradle-bin/gradle"
 chmod +x "$TMP/r12-fake-gradle-bin/gradle"
-if output=$(PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+mkdir "$TMP/r12-checker-fake-temp"
+if output=$(TMPDIR="$TMP/r12-checker-fake-temp" \
+  PATH="$TMP/r12-fake-gradle-bin:$PATH" \
   BEAN_TEST_GRADLE_ARGS="$TMP/r12-checker-gradle-args" \
   BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
   "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
@@ -1377,7 +1413,12 @@ for exact_build_flag in --no-build-cache --rerun-tasks --max-workers=1; do
   grep -Fxq -- "$exact_build_flag" "$TMP/r12-checker-gradle-args" \
     || fail "R12 checker exact build omitted $exact_build_flag"
 done
-if output=$(PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+if find "$TMP/r12-checker-fake-temp" -mindepth 1 -print -quit | grep -q .; then
+  fail "R12 checker fake build failure left private temporary evidence"
+fi
+mkdir "$TMP/r12-refresh-fake-temp"
+if output=$(TMPDIR="$TMP/r12-refresh-fake-temp" \
+  PATH="$TMP/r12-fake-gradle-bin:$PATH" \
   BEAN_TEST_GRADLE_ARGS="$TMP/r12-refresh-gradle-args" \
   "$R12_PRODUCTION_REPOSITORY/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$R12_PRODUCTION_BASE" \
@@ -1392,6 +1433,40 @@ done
 [[ ! -e "$TMP/r12-fake-gradle-table.tsv" \
     && ! -e "$TMP/r12-fake-gradle-observations.tsv" ]] \
   || fail "R12 fake exact-build failure left a partial pair"
+if find "$TMP/r12-refresh-fake-temp" -mindepth 1 -print -quit | grep -q .; then
+  fail "R12 refresh fake build failure left private temporary evidence"
+fi
+
+for bad_build_path in scripts/build attacker/.gradle; do
+  bad_build_label=${bad_build_path//\//-}
+  mkdir "$TMP/r12-bad-output-$bad_build_label-temp"
+  if output=$(TMPDIR="$TMP/r12-bad-output-$bad_build_label-temp" \
+    PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+    BEAN_TEST_GRADLE_ARGS="$TMP/r12-bad-output-$bad_build_label-args" \
+    BEAN_TEST_BAD_OUTPUT="$bad_build_path" \
+    BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+    "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
+    --epoch R12 --validate-generated "$r12_generated_manifest" \
+    "$R12_PRODUCTION_REPOSITORY" 2>&1); then
+    fail "R12 checker accepted unexpected ignored output $bad_build_path"
+  fi
+  assert_contains "R12 exact output allowlist $bad_build_path" "$output" \
+    "generated build produced unexpected path: !! $bad_build_path/"
+done
+
+mkdir "$TMP/r12-injected-consumer-class-temp"
+if output=$(TMPDIR="$TMP/r12-injected-consumer-class-temp" \
+  PATH="$TMP/r12-fake-gradle-bin:$PATH" \
+  BEAN_TEST_GRADLE_ARGS="$TMP/r12-injected-consumer-class-args" \
+  BEAN_TEST_COPY_BUILD_FROM="$R12_PRODUCTION_REPOSITORY" \
+  BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
+  --epoch R12 --validate-generated "$r12_generated_manifest" \
+  "$R12_PRODUCTION_REPOSITORY" 2>&1); then
+  fail "R12 checker accepted a consumer class without committed source"
+fi
+assert_contains "R12 compiled consumer source closure" "$output" \
+  "compiled consumer class has no committed top-level source: bean-index:"
 
 cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
   "$TMP/r12-dependency-direction-original.sh"
@@ -1399,11 +1474,17 @@ cp "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh" \
   printf '#!/usr/bin/env bash\n'
   printf 'printf '"'"'✓ dependency direction: 38 projects; 113 direct main edges; 19 declared test/integration edges; 1 live declared exceptions; fixture\\n'"'"'\n'
 } >"$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
+mkdir "$TMP/r12-checker-success-temp"
 BEAN_SUPPORTED_API_TABLE="$TMP/r12-table.tsv" \
+  TMPDIR="$TMP/r12-checker-success-temp" \
   "$R12_PRODUCTION_REPOSITORY/scripts/check-bean-supported-api.sh" \
   --epoch R12 --validate-generated "$r12_generated_manifest" \
   "$R12_PRODUCTION_REPOSITORY" >/dev/null \
   || fail "R12 exact-base validation consumed caller dependency-script drift"
+if find "$TMP/r12-checker-success-temp" -mindepth 1 -print -quit \
+    | grep -q .; then
+  fail "R12 successful checker left private temporary evidence"
+fi
 cp "$TMP/r12-dependency-direction-original.sh" \
   "$R12_PRODUCTION_REPOSITORY/scripts/check-dependency-direction.sh"
 
@@ -1515,6 +1596,43 @@ wait_for_file() {
   done
   fail "$label did not reach its barrier"
 }
+
+mkdir "$TMP/r12-preinstalled-symlink-temp" \
+  "$TMP/r12-preinstalled-symlink-attacker"
+printf 'attacker symlink target\n' \
+  >"$TMP/r12-preinstalled-symlink-attacker/attacker-marker"
+TMPDIR="$TMP/r12-preinstalled-symlink-temp" \
+  "$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --observations "$TMP/r12-preinstalled-symlink-observations.tsv" \
+  --output "$TMP/r12-preinstalled-symlink-table.tsv" \
+  --fixture-temp-root-barrier \
+    "$TMP/r12-preinstalled-symlink-ready" \
+    "$TMP/r12-preinstalled-symlink-continue" \
+  >"$TMP/r12-preinstalled-symlink.log" 2>&1 &
+preinstalled_symlink_pid=$!
+wait_for_file "$TMP/r12-preinstalled-symlink-ready" \
+  "$preinstalled_symlink_pid" "R12 preinstalled exact-root symlink"
+preinstalled_symlink_root=$(find "$TMP/r12-preinstalled-symlink-temp" \
+  -mindepth 1 -maxdepth 1 -type d \
+  -name 'bean-supported-api-r12.*' -print -quit)
+[[ -n "$preinstalled_symlink_root" ]] \
+  || fail "R12 preinstalled symlink exposed no private temp root"
+ln -s "$TMP/r12-preinstalled-symlink-attacker" \
+  "$preinstalled_symlink_root/exact-base"
+touch "$TMP/r12-preinstalled-symlink-continue"
+if wait "$preinstalled_symlink_pid"; then
+  fail "R12 refresh accepted a preinstalled exact-root symlink"
+fi
+assert_contains "R12 exclusive exact-root creation" \
+  "$(<"$TMP/r12-preinstalled-symlink.log")" \
+  "cannot exclusively create exact-base"
+[[ "$(cat "$TMP/r12-preinstalled-symlink-attacker/attacker-marker")" == \
+    "attacker symlink target" ]] \
+  || fail "R12 cleanup followed a preinstalled exact-root symlink"
+[[ ! -e "$TMP/r12-preinstalled-symlink-table.tsv" \
+    && ! -e "$TMP/r12-preinstalled-symlink-observations.tsv" ]] \
+  || fail "R12 preinstalled symlink left a partial pair"
 
 mkdir "$TMP/r12-refresh-evidence-temp"
 TMPDIR="$TMP/r12-refresh-evidence-temp" \
@@ -1741,6 +1859,9 @@ mkdir "$internal_temp"
 printf 'attacker temp\n' >"$internal_temp/attacker-marker"
 touch "$TMP/r12-temp-continue"
 wait "$temp_pid" || fail "R12 inode-bound refresh failed after private temp substitution"
+assert_contains "R12 substituted temp cleanup quarantine" \
+  "$(<"$TMP/r12-temp-substitution.log")" \
+  "cleanup quarantined private evidence"
 [[ "$(cat "$internal_temp/attacker-marker")" == "attacker temp" ]] \
   || fail "R12 private-temp cleanup deleted attacker content"
 [[ -s "$TMP/r12-temp-publish/table.tsv" \
