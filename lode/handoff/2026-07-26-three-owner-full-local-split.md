@@ -35,6 +35,8 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 - [PKG-14 wire-neutral transaction references](../reports/2026-07-26-pkg-14-txref-9196949a6.md)
 - [R5 supported zw3rk API census](../reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md)
 - [R5 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)
+- [R7 supported zw3rk API census](../reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md)
+- [R7 API-remediation fan-out](../reports/2026-07-26-pkg-07b-api-remediation-fanout-r7-5e2169f07.md)
 - [Provisional LEAN-05 observability/performance split](../reports/2026-07-26-lean-05-observability-perf-ee8ae316b.md)
 - [Provisional LEAN-05 forge/PoolTool continuation](../reports/2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md)
 - [Prior coordination ledger](2026-07-23-repository-boundary-coordination.md)
@@ -184,6 +186,24 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   Kalxas-moved, 499 Bitgongjakso-moved, 111 shared, 89 root replacements, 49 exclusions, and 33
   unresolved conditionals; resolved-set SHA-256
   `56b75547b5bc5de98b9e2b0d0ae17ab7bfc92ee21e7caa7984a27eb1045d28a7`.
+- LEAN-07/FORK-COMMONS is structurally complete at committed base
+  `5e2169f07e4e205d4d1c22e17b4725a725c8e32f`. The ten fork-oracle production types, four tests,
+  `NetworkForkMain` and its test, and the chain-preview resource now belong to the existing
+  Bitgongjakso `node-ops-forge` application. The legacy `networkFork` task and Make aliases are
+  preserved; installed `forge-ops` dispatches `fork-scan`, `am-i-forked`, and `diverge`.
+  `node-app` no longer consumes `bean-commons`; `node-ops-forge` does. The remaining 23
+  conditional `node-app` paths stay explicit and the module is not prematurely marked retained.
+- The standalone Bitgongjakso consumer compiles exact copied `bean-commons` owner source while
+  resolving only 14 pinned zw3rk coordinates. The clean-cache proof at structural base version
+  `0.1.0-cut.5e2169f07e4e` passed with ledger SHA-256
+  `db6e85f037bf478f39a94b480b546fd599ff81630336cd621402cc62aafab078`; an injected
+  `bean-commons` coordinate is rejected as unallowlisted.
+- R7 is regenerated twice from that exact structural base. Its byte-identical 1,693-row table has
+  SHA-256 `82fba148fff92865ea8bb2bdf141046cd952e14e4d468fab5715435f6a00ab1e`;
+  its byte-identical 2,477-row observation stream has SHA-256
+  `eddb9c2df717810a76fb2cb4e60e476f99a85346dbd2473541694fc1cbf28794`.
+  Five `NetworkForkMain` keys move from `node-app` to `node-ops-forge`; all counts and
+  classifications otherwise remain exact. The 947 non-`PROPOSED` rows still block D-02B.
 
 ## Execution invariants
 
@@ -211,6 +231,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
 | LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `3ab3b111d`, implementation `3e60d3987`, evidence `0b26e1234`; integrated artifact and R6 evidence recorded below |
 | LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `d2fb13d4b`, implementation `0a3e89acf`; exact provider-JAR classpath and atomic tip-delivery follow-ups implemented |
+| LEAN-07-FORK-COMMONS | Move passive fork analysis and CLI ownership out of the node application | COMPLETE | structural base `5e2169f07`; exact moved closure, aliases, installed CLI, owner-local `bean-commons` consumer, history map, manifests, and R7 census |
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family and BOM | IMPLEMENTED; CLEAN-TIP RERUN PENDING | producer ledger plus standalone Kalxas and Bitgongjakso clean-cache consumers are implemented; rerun after this evidence commit |
@@ -293,11 +314,15 @@ accepting any returned branch.
 | 2026-07-26 | changed-script ShellCheck/Bash syntax; license, trailer, native-access, Helidon, relay-proxy, NUL, test-pairing, and diff/import/root checks | PASS; test-pairing remains advisory at 1,038 warnings |
 | 2026-07-26 | direct repository-wide ShellCheck | PRE-EXISTING BASELINE RED only: two SC2209 warnings in `resolve-lode-ownership.sh` and one SC2034 warning in `preview-pools/reregister-pool.sh`; none is in a changed package script |
 | 2026-07-26 | supported-API checker; `make tech-debt-check` | EXPECTED RED only: unchanged earlier `benchmark/build.gradle.kts` D-02B census authority marker; tech-debt ritual due at 72 commits, baseline not advanced |
+| 2026-07-26 | `scripts/test/lean05-fork-commons-split-test.sh`; installed `forge-ops` smoke | PASS: exact production/test/resource move, task and Make aliases, local exit/render behavior, six-command help, and fork command usage exits |
+| 2026-07-26 | `:bean-commons:check :node-ops-forge:check :node-app:check --max-workers=1` | PASS: 53 tasks in 1m34s; moved behavior and retained node compile/tests green |
+| 2026-07-26 | standalone Bitgongjakso clean-cache consumer at `5e2169f07` | PASS: exact owner-local `bean-commons`, 14 pinned staged zw3rk coordinates, compile/test/installDist/application/native smoke; ledger `db6e85f0…` |
+| 2026-07-26 | two complete exact-base R7 API refreshes plus byte comparison | PASS: 1,693-row table `82fba148…`; 2,477-row observations `eddb9c2d…`; five removed, five added, and 1,558 retained production keys |
 
 ## Next safe move
 
-Commit the exact R6 census/report/manifest state, rerun both cold owner consumers plus
-producer/publication and provider-classpath gates at that committed tip, and complete the package
-verification matrix. Then continue CUT-03K/CUT-03B closure and CUT-05's final manifests/root
-templates. Do not create either final repository until CUT-05 passes in final mode at one committed
-SHA.
+After integrating the verified FORK-COMMONS package, continue the remaining CUT-03K/CUT-03B
+cross-owner closure and the 23-path conditional `node-app` audit. Then complete CUT-05's final
+manifests/root templates and rerun the immutable producer plus both cold owner consumers at the
+chosen cut tuple. Do not create either final repository until CUT-05 passes in final mode at one
+committed SHA.
