@@ -168,6 +168,7 @@ JDK_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$BUNDLE/jdk/release"
 JDK_IMPLEMENTOR=$(sed -n 's/^IMPLEMENTOR="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
 [[ -n "$JDK_JAVA_VERSION" ]] || fail "bundled JDK release omits JAVA_VERSION"
 [[ -n "$JDK_IMPLEMENTOR" ]] || fail "bundled JDK release omits IMPLEMENTOR"
+CLOSURE_INVENTORY_SHA=$(sha256_file "$ROOT/config/architecture/module-layers.tsv")
 LAUNCHER_SHA=$(sha256_file "$BUNDLE/bin/cardano-bean")
 JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d ' ')
 JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
@@ -190,6 +191,8 @@ JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
   printf 'required_natives=libsodium.%s,libblst.%s,libsecp256k1.%s\n' "$EXT" "$EXT" "$EXT"
   printf 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64\n'
   printf 'network_startup_smoke=LOCAL_N2C_ONLY_NO_EXTERNAL_NETWORK\n'
+  printf 'runtime_closure=ZW3RK_ONLY_EXCLUDES_ALL_BITGONGJAKSO_KALXAS_PROJECT_JARS_AND_SHADED_UTILITIES\n'
+  printf 'runtime_closure_inventory_sha256=%s\n' "$CLOSURE_INVENTORY_SHA"
 } >"$REPOSITORY/provenance.properties"
 
 perl - "$REPOSITORY/contents.sha256.tsv" "$SOURCE_SHA" "$VERSION" "$OS" "$ARCH" \

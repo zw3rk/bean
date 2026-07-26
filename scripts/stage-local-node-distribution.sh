@@ -215,7 +215,7 @@ Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
 EOF
 
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-  --bundle "$BUNDLE" --repository "$STAGING" >/dev/null
+  --bundle "$BUNDLE" --repository "$STAGING"
 "$VERIFIER" --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
 mv "$STAGING" "$OUTPUT"
 installed=1

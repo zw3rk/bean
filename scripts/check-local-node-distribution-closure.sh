@@ -2,6 +2,8 @@
 # Reject operator/fork-analysis implementations from the retained node runtime closure.
 set -euo pipefail
 
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+INVENTORY="$ROOT/config/architecture/module-layers.tsv"
 BUNDLE=
 
 usage() {
@@ -36,17 +38,37 @@ fail() {
 [[ -n "$BUNDLE" && -d "$BUNDLE/lib" ]] \
   || fail "--bundle must contain an existing lib directory"
 BUNDLE=$(cd "$BUNDLE" && pwd -P)
+[[ -f "$INVENTORY" ]] || fail "missing authoritative module-layer inventory"
+
+declare -A downstream_seen=()
+downstream_projects=()
+add_downstream_project() {
+  local project=$1
+  [[ -z "${downstream_seen[$project]+x}" ]] || return 0
+  downstream_seen["$project"]=1
+  downstream_projects+=("$project")
+}
+while IFS=$'\t' read -r project _ owner _; do
+  [[ "$project" != "project" ]] || continue
+  case "$owner" in
+    bitgongjakso|kalxas) add_downstream_project "$project" ;;
+  esac
+done <"$INVENTORY"
+# These LEAN-05 projects are forward-declared until its ordered inventory update lands. Once it
+# does, the deduplication above makes the inventory authoritative without changing this gate.
+add_downstream_project node-ops-forge
+add_downstream_project node-ops-perf
 
 listing=$(mktemp "${TMPDIR:-/tmp}/bean-node-closure.XXXXXX")
 trap 'rm -f "$listing"' EXIT
 
 while IFS= read -r -d '' jar_path; do
   jar_name=${jar_path##*/}
-  case "$jar_name" in
-    node-ops-forge*.jar|bean-commons*.jar)
-      fail "forbidden module JAR: $jar_name"
-      ;;
-  esac
+  for project in "${downstream_projects[@]}"; do
+    case "$jar_name" in
+      "$project".jar|"$project"-*.jar) fail "forbidden module JAR: $jar_name" ;;
+    esac
+  done
 
   if ! jar tf "$jar_path" >"$listing"; then
     fail "invalid runtime JAR: $jar_name"
@@ -64,4 +86,6 @@ while IFS= read -r -d '' jar_path; do
   fi
 done < <(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' -print0 | sort -z)
 
-printf 'PASS: retained node runtime closure excludes split operator utilities\n'
+printf \
+  'PASS: retained node runtime closure excludes all %d Bitgong/Kalxas project JARs and shaded split utilities\n' \
+  "${#downstream_projects[@]}"

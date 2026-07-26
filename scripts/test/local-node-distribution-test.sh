@@ -129,6 +129,11 @@ if grep -Eq 'git describe|rm -rf|(^|[^A-Za-z])dist/' "$MAKE_DIST"; then
 fi
 
 positive_bundle=$(fresh_bundle positive)
+closure_output=$("$CLOSURE_CHECKER" --bundle "$positive_bundle")
+assert_contains "positive runtime closure" "$closure_output" \
+  "retained node runtime closure excludes all"
+assert_contains "positive downstream-project closure" "$closure_output" \
+  "Bitgong/Kalxas project JARs"
 positive=$(generate_repository positive "$positive_bundle")
 positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
   || fail "positive distribution failed: $positive_output"
@@ -154,6 +159,11 @@ grep -Fxq 'jdk_implementor=Eclipse Adoptium' "$positive/provenance.properties" \
   || fail "provenance does not pin the JDK implementor"
 grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
+grep -Fxq \
+  'runtime_closure=ZW3RK_ONLY_EXCLUDES_ALL_BITGONGJAKSO_KALXAS_PROJECT_JARS_AND_SHADED_UTILITIES' \
+  "$positive/provenance.properties" || fail "zw3rk-only runtime-closure marker missing"
+grep -Eq '^runtime_closure_inventory_sha256=[0-9a-f]{64}$' \
+  "$positive/provenance.properties" || fail "runtime-closure inventory digest missing"
 jq -e '
   .bomFormat == "CycloneDX"
   and .specVersion == "1.5"
