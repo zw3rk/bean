@@ -146,6 +146,7 @@ title: "reports/ index"
 - [Three-owner repository split — scoped boundary and execution dossier](2026-07-23-three-owner-split-scope-and-execution.md)
 - [Repository boundary checkpoint after the consumer and R3 train](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 - [Authoritative project, module, and application inventory](2026-07-26-authoritative-project-inventory.md)
+- [CUT-04 — provisional local zw3rk artifact production](2026-07-26-cut04-local-artifact-production.md)
 - [D-02B immutable ledger value surface V1 at `a6a16b388`](2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md)
 - [PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`](2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md)
 - [PKG-07B-R5 API-remediation fan-out at `ee8ae316b`](2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md)

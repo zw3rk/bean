@@ -88,6 +88,7 @@ lode/handoff/2026-07-23-pre-split-worktree-audit.md	move	zw3rk	default-node-or-s
 lode/handoff/2026-07-23-repository-boundaries-execution-refresh.md	move	zw3rk	default-node-or-split-provenance
 lode/handoff/2026-07-23-repository-boundary-coordination.md	shared	split-coordinator	cross-repository-split-coordination
 lode/handoff/2026-07-23-three-owner-repository-boundary.md	move	zw3rk	default-node-or-split-provenance
+lode/handoff/2026-07-26-cut04-local-artifact-production.md	shared	split-coordinator	provisional-cross-repository-artifact-contract
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
 lode/handoff/index.md	replace	split-coordinator	repository-local-generated-index
 lode/index.md	replace	split-coordinator	repository-local-generated-index
@@ -375,6 +376,7 @@ lode/reports/2026-07-23-three-owner-repository-boundary.md	move	zw3rk	default-no
 lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	shared	split-coordinator	cross-repository-split-scope-contract
 lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-authoritative-project-inventory.md	shared	split-coordinator	generated-cross-repository-project-inventory
+lode/reports/2026-07-26-cut04-local-artifact-production.md	shared	split-coordinator	provisional-cross-repository-artifact-contract
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	split-coordinator	cross-repository-immutable-ledger-value-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	split-coordinator	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	shared	split-coordinator	cross-repository-api-remediation-contract

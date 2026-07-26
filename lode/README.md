@@ -136,6 +136,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-23-repository-boundaries-execution-refresh.md](handoff/2026-07-23-repository-boundaries-execution-refresh.md) — Repository-boundary execution plan refresh — handoff
 - [handoff/2026-07-23-repository-boundary-coordination.md](handoff/2026-07-23-repository-boundary-coordination.md) — Three-owner repository split — coordination ledger
 - [handoff/2026-07-23-three-owner-repository-boundary.md](handoff/2026-07-23-three-owner-repository-boundary.md) — Three-owner repository boundary — execution handoff
+- [handoff/2026-07-26-cut04-local-artifact-production.md](handoff/2026-07-26-cut04-local-artifact-production.md) — CUT-04 provisional local artifact production — handoff
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
@@ -406,6 +407,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-23-three-owner-split-scope-and-execution.md](reports/2026-07-23-three-owner-split-scope-and-execution.md) — Three-owner repository split — scoped boundary and execution dossier
 - [reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md](reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md) — Repository boundary checkpoint after the consumer and R3 train
 - [reports/2026-07-26-authoritative-project-inventory.md](reports/2026-07-26-authoritative-project-inventory.md) — Authoritative project, module, and application inventory
+- [reports/2026-07-26-cut04-local-artifact-production.md](reports/2026-07-26-cut04-local-artifact-production.md) — CUT-04 — provisional local zw3rk artifact production
 - [reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md](reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md) — D-02B immutable ledger value surface V1 at `a6a16b388`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md) — PKG-07B-R4 API-remediation fan-out at `1df6d5fb0`
 - [reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md](reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md) — PKG-07B-R5 API-remediation fan-out at `ee8ae316b`

@@ -3,6 +3,7 @@ lode/decisions/0040-three-owner-repository-boundary.md	shared	accepted-cross-rep
 lode/decisions/0041-local-three-repository-cut-contracts.md	shared	accepted-cross-repository-cut-contract
 lode/handoff/2026-07-03-relay-sentry-audit.md	zw3rk	mixed-historical-audit-retained-with-split-provenance
 lode/handoff/2026-07-23-repository-boundary-coordination.md	shared	cross-repository-split-coordination
+lode/handoff/2026-07-26-cut04-local-artifact-production.md	shared	provisional-cross-repository-artifact-contract
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	authoritative-cross-repository-split-ledger
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	shared	cross-repository-boundary-execution-contract
 lode/plan/forge-veto-ahead-on-private-fork.md	zw3rk	active-node-forging-correctness
@@ -20,6 +21,7 @@ lode/reports/2026-07-23-pkg-07r2-supported-zw3rk-api-census-381d1907e.md	shared	
 lode/reports/2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md	shared	cross-repository-supported-api-contract
 lode/reports/2026-07-23-three-owner-split-scope-and-execution.md	shared	cross-repository-split-scope-contract
 lode/reports/2026-07-26-authoritative-project-inventory.md	shared	generated-cross-repository-project-inventory
+lode/reports/2026-07-26-cut04-local-artifact-production.md	shared	provisional-cross-repository-artifact-contract
 lode/reports/2026-07-26-d02b-immutable-ledger-value-v1-a6a16b388.md	shared	cross-repository-immutable-ledger-value-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r4-1df6d5fb0.md	shared	cross-repository-api-remediation-contract
 lode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r5-ee8ae316b.md	shared	cross-repository-api-remediation-contract

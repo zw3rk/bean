@@ -44,4 +44,5 @@ title: "handoff/ index"
 - [Repository-boundary execution plan refresh — handoff](2026-07-23-repository-boundaries-execution-refresh.md)
 - [Three-owner repository split — coordination ledger](2026-07-23-repository-boundary-coordination.md)
 - [Three-owner repository boundary — execution handoff](2026-07-23-three-owner-repository-boundary.md)
+- [CUT-04 provisional local artifact production — handoff](2026-07-26-cut04-local-artifact-production.md)
 - [Three-owner full local repository split](2026-07-26-three-owner-full-local-split.md)
