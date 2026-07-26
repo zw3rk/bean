@@ -58,7 +58,7 @@ final class NodeOpsSplitBoundaryTest {
     }
     if (cwd.getFileName() != null
         && cwd.getFileName().toString().equals("node-ops-tools")
-        && Files.isDirectory(cwd.resolveSibling("node-diffusion"))) {
+        && Files.isRegularFile(cwd.resolve("build.gradle.kts"))) {
       return cwd;
     }
     throw new IllegalStateException("cannot locate node-ops-tools module from " + cwd);

@@ -24,7 +24,7 @@ title: "Dijkstra non-segregated block_body_hash — the definite-vs-indefinite t
 ## The concrete evidence — blocks 67555 and 67557
 
 Block 67555 captured live from a magic-164 peer (`52.58.138.208:3001`) via BlockFetch
-(`gradle :node-app:blockCapture`; fixture `network-protocols/src/test/resources/leios/rb-67555-dijkstra-nonseg-330tx.cbor`):
+(`gradle :node-ops-tools:blockCapture`; fixture `network-protocols/src/test/resources/leios/rb-67555-dijkstra-nonseg-330tx.cbor`):
 
 | block | txs | declared header `block_body_hash` | declared `body_size` | on-wire body len | wire (indefinite) hash |
 |---|---|---|---|---|---|
@@ -166,4 +166,4 @@ hard-fork-grade change, gated on the freeze, never silent).
   non-4-field body.
 - Segregated + Conway guards (unchanged path): `BlockViewDijkstraTest` (rb-81117, 6-segment → merkle)
   and `Regression_184c_leios_body_hash_nonsegregated` (Conway merkle + empty non-seg body) still pass.
-- Fixture capture: `gradle :node-app:blockCapture -PcaptureArgs="--peer 52.58.138.208:3001 --magic 164 --slot 1657673 --out network-protocols/src/test/resources/leios/rb-67555-dijkstra-nonseg-330tx.cbor"`.
+- Fixture capture: `gradle :node-ops-tools:blockCapture -PcaptureArgs="--peer 52.58.138.208:3001 --magic 164 --slot 1657673 --out network-protocols/src/test/resources/leios/rb-67555-dijkstra-nonseg-330tx.cbor"`.

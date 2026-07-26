@@ -12,7 +12,7 @@ date: 2026-07-17
 - status: response-gap FIXED (#197); terminal wedge mechanism characterized, wire-level pinning open
 - evidence: darwin-2 preview/preprod logs (producers up since 2026-07-16T10:52Z, bundle
   `cardano-bean-0cc58a86f`), a live-stall thread dump, and a message-level probe
-  (`FollowStallProbeMain`, `gradle :node-app:followStallProbe`).
+  (`FollowStallProbeMain`, `gradle :node-ops-tools:followStallProbe`).
 
 ## Symptom (the landing-rate RCA's Cause B)
 
