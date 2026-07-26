@@ -1,0 +1,12 @@
+path	owner	reason
+lode/handoff/2026-07-03-relay-sentry-audit.md	zw3rk	mixed-historical-audit-retained-with-split-provenance
+lode/plan/forge-veto-ahead-on-private-fork.md	zw3rk	active-node-forging-correctness
+lode/plan/relay-backhaul-and-sentry-health-followups.md	bitgongjakso	relay-operations-plan-with-kalxas-contract-reference
+lode/plan/relay-sentry-leios-extension.md	bitgongjakso	relay-extension-plan-with-kalxas-contract-reference
+lode/reports/2026-07-03-relay-sentry-code-security-audit.md	zw3rk	mixed-historical-security-audit-retained-with-split-provenance
+lode/reports/2026-07-13-node-relay-sentry-deep-review.md	zw3rk	mixed-historical-review-retained-with-split-provenance
+lode/research/consensus/event-driven-forge-veto.md	zw3rk	active-node-forging-correctness
+lode/research/consensus/forge-fragility-rca.md	zw3rk	active-node-forging-correctness
+lode/research/consensus/forge-missed-slots.md	zw3rk	active-node-forging-correctness
+lode/research/consensus/forge-on-fork-stall.md	zw3rk	active-node-forging-correctness
+lode/research/consensus/header-and-forge.md	zw3rk	active-node-forging-correctness
