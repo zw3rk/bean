@@ -339,6 +339,41 @@ final class LeiosVotingKeyTest {
   }
 
   @Test
+  void loadRejectsMalformedJsonStringsAndUtf8(@TempDir Path dir) throws Exception {
+    Path badEscape = writeKey(dir.resolve("bad-escape"), 36);
+    rewriteSecret(
+        badEscape,
+        text ->
+            replaceFieldLine(
+                text, "description", "    \"description\": \"invalid \\\\q escape\",\n"));
+    Path unpairedSurrogate = writeKey(dir.resolve("unpaired-surrogate"), 37);
+    rewriteSecret(
+        unpairedSurrogate,
+        text ->
+            replaceFieldLine(
+                text, "description", "    \"description\": \"invalid \\\\uD800 value\",\n"));
+    Path invalidUtf8 = writeKey(dir.resolve("invalid-utf8"), 38);
+    prependInvalidUtf8(invalidUtf8);
+
+    assertAll(
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(badEscape),
+                "unknown string escapes must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(unpairedSurrogate),
+                "unpaired Unicode surrogates must be rejected"),
+        () ->
+            assertThrows(
+                IOException.class,
+                () -> LeiosVotingKey.loadFrom(invalidUtf8),
+                "malformed UTF-8 must be rejected"));
+  }
+
+  @Test
   void constructorCopiesArraysAndEqualityIsByValue() {
     byte[] seed = seed(4);
     LeiosVotingKey key = LeiosVotingKey.fromSeed(seed);
@@ -478,6 +513,16 @@ final class LeiosVotingKeyTest {
   private static void rewriteSecret(Path keyDir, UnaryOperator<String> rewrite) throws IOException {
     Path secret = keyDir.resolve("leios-vote.skey");
     Files.writeString(secret, rewrite.apply(Files.readString(secret)));
+  }
+
+  private static void prependInvalidUtf8(Path keyDir) throws IOException {
+    Path secret = keyDir.resolve("leios-vote.skey");
+    byte[] valid = Files.readAllBytes(secret);
+    byte[] invalid = new byte[valid.length + 2];
+    invalid[0] = (byte) 0xc3;
+    invalid[1] = (byte) 0x28;
+    System.arraycopy(valid, 0, invalid, 2, valid.length);
+    Files.write(secret, invalid);
   }
 
   private static String removeFieldLine(String text, String field) {
