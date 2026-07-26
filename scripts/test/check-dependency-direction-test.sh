@@ -259,6 +259,62 @@ printf '\nwith(dependencies) { add("testImplementation", project(":testkit")) }\
 expect_failure "with(dependencies) private testkit edge" "$private_testkit_with" \
   "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
 
+typesafe_project_accessors_feature=$(fresh_fixture typesafe-project-accessors-feature)
+printf '\nenableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")\n' \
+  >>"$typesafe_project_accessors_feature/settings.gradle.kts"
+expect_failure "type-safe project accessors feature preview fails closed" \
+  "$typesafe_project_accessors_feature" \
+  "unsupported Gradle type-safe project accessors feature in settings.gradle.kts"
+
+private_testkit_accessor=$(fresh_fixture private-testkit-accessor)
+add_private_testkit_project "$private_testkit_accessor"
+printf '\ndependencies { testImplementation(projects.testkit) }\n' \
+  >>"$private_testkit_accessor/app/build.gradle.kts"
+expect_failure "type-safe private testkit accessor fails closed" \
+  "$private_testkit_accessor" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_add_accessor=$(fresh_fixture private-testkit-add-accessor)
+add_private_testkit_project "$private_testkit_add_accessor"
+printf '\ndependencies.add("testImplementation", projects.testkit)\n' \
+  >>"$private_testkit_add_accessor/app/build.gradle.kts"
+expect_failure "dependencies.add type-safe private testkit accessor fails closed" \
+  "$private_testkit_add_accessor" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+project_accessor_non_code=$(fresh_fixture project-accessor-non-code)
+add_private_testkit_project "$project_accessor_non_code"
+cat >>"$project_accessor_non_code/app/build.gradle.kts" <<'EOF'
+
+val accessorDiagnostic = "testImplementation(projects.testkit)"
+dependencies {
+    // testImplementation(projects.testkit)
+    /* add("testImplementation", projects.testkit) */
+}
+EOF
+project_accessor_non_code_output=$(
+  "$CHECKER" "$project_accessor_non_code" 2>&1
+) || fail "project accessors in comments/strings failed: $project_accessor_non_code_output"
+assert_not_contains "project accessors in comments/strings emit no edge" \
+  "$project_accessor_non_code_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
+project_accessor_wrong_case=$(fresh_fixture project-accessor-wrong-case)
+add_private_testkit_project "$project_accessor_wrong_case"
+printf '\nenableFeaturePreview("typesafe_project_accessors")\n' \
+  >>"$project_accessor_wrong_case/settings.gradle.kts"
+cat >>"$project_accessor_wrong_case/app/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val upperCase = Projects.testkit
+    val mixedCase = projectS.testkit
+}
+EOF
+project_accessor_wrong_case_output=$(
+  "$CHECKER" "$project_accessor_wrong_case" 2>&1
+) || fail "wrong-case project accessors failed: $project_accessor_wrong_case_output"
+assert_not_contains "wrong-case project accessors emit no edge" \
+  "$project_accessor_wrong_case_output" $'TEST\tapp\ttestImplementation\ttestkit'
+
 private_testkit_delimiter_strings=$(fresh_fixture private-testkit-delimiter-strings)
 add_private_testkit_project "$private_testkit_delimiter_strings"
 cat >>"$private_testkit_delimiter_strings/app/build.gradle.kts" <<'EOF'
