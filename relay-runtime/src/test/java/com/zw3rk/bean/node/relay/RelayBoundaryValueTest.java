@@ -17,8 +17,13 @@
 package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.node.follow.FollowBlock;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** Immutability checks for raw-byte values crossing the zw3rk/Bitgong relay boundary. */
@@ -101,5 +106,27 @@ final class RelayBoundaryValueTest {
     assertConstructorAndAccessorCopies(prevHash, expectedPrevHash, block::prevHash);
     assertConstructorAndAccessorCopies(header, expectedHeader, block::header);
     assertConstructorAndAccessorCopies(body, expectedBody, block::body);
+  }
+
+  @Test
+  void upstreamProtocolsAreOneImmutableNeutralBoundaryValue() {
+    Set<Integer> expected =
+        Set.of(
+            MiniProtocolId.HANDSHAKE.number(),
+            MiniProtocolId.CHAIN_SYNC.number(),
+            MiniProtocolId.BLOCK_FETCH.number(),
+            MiniProtocolId.TX_SUBMISSION2.number(),
+            MiniProtocolId.KEEP_ALIVE.number(),
+            MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
+            MiniProtocolId.RELAY_BLOCK_PUSH.number());
+
+    assertEquals(expected, RelayUpstreamProtocols.PROTOCOLS);
+    assertSame(
+        RelayUpstreamProtocols.PROTOCOLS,
+        RelayUpstreamListener.UPSTREAM_PROTOCOLS,
+        "the relay listener consumes the neutral protocol-set seam");
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> RelayUpstreamProtocols.PROTOCOLS.add(Integer.MAX_VALUE));
   }
 }
