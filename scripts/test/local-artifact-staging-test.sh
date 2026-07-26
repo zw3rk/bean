@@ -140,6 +140,12 @@ printf '<metadata/>\n' >"$metadata/$GROUP_PATH/cbor/maven-metadata.xml"
 expect_failure "nondeterministic Maven metadata" "maven-metadata files are forbidden" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" "$metadata"
 
+metadata_checksum=$(fresh_repository metadata-checksum)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$metadata_checksum"
+printf 'mutable-checksum\n' >"$metadata_checksum/$GROUP_PATH/cbor/maven-metadata.xml.sha256"
+expect_failure "nondeterministic Maven metadata checksum" "maven-metadata files are forbidden" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$metadata_checksum"
+
 snapshot=$(fresh_repository snapshot)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$snapshot"
 printf 'mutable\n' >"$snapshot/$GROUP_PATH/cbor/cbor-SNAPSHOT.jar"
