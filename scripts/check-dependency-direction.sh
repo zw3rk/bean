@@ -234,13 +234,14 @@ if [[ -s "$ERRORS" ]]; then
   exit 1
 fi
 
-# Tokenize Kotlin lexical states before extracting configuration/project pairs from balanced
-# dependencies blocks and top-level dependencies.add(...) calls. Quoted custom configurations and
-# typed/untyped one-level Project aliases for literal project(...) calls are accepted. Every direct
-# or expanded-alias dependency project occurrence must emit exactly one edge; dynamic syntax,
-# malformed lexical structure, and occurrence/edge mismatches fail rather than becoming silent graph
-# holes. Gradle resolution remains separate closure evidence for dependencies injected by plugins or
-# other dynamic build logic.
+# Tokenize Kotlin lexical states before extracting configuration/project pairs from each settings
+# project build file. Supported dependency invocations are recognized file-wide, independent of
+# apply/run/with scope wrappers. Quoted custom configurations and typed/untyped one-level Project
+# aliases for literal project(...) calls are accepted. Every direct project call or expanded alias
+# use must be accounted as an edge or as a literal .file(...) task reference to a target already
+# carried by a MAIN edge in the same file. Dynamic syntax, malformed lexical structure, and
+# accounting mismatches fail rather than becoming silent graph holes. Gradle resolution remains
+# separate closure evidence for dependencies injected by plugins or other dynamic build logic.
 while IFS= read -r project; do
   build_file="$project/build.gradle.kts"
   [[ -f "$build_file" ]] || {
@@ -253,12 +254,12 @@ while IFS= read -r project; do
     continue
   }
 
-  while IFS=$'\t' read -r configuration dependency parsed_edges; do
+  while IFS=$'\t' read -r configuration dependency accounted_references; do
     [[ -n "$configuration" && -n "$dependency" ]] || continue
     if [[ "$configuration" == "__ACCOUNT__" ]]; then
-      if [[ "$dependency" != "$parsed_edges" ]]; then
-        printf 'dependency project occurrence accounting mismatch in %s: %s occurrences, %s parsed edges\n' \
-          "$build_file" "$dependency" "$parsed_edges" >>"$ERRORS"
+      if [[ "$dependency" != "$accounted_references" ]]; then
+        printf 'dependency project reference accounting mismatch in %s: %s occurrences, %s accounted references\n' \
+          "$build_file" "$dependency" "$accounted_references" >>"$ERRORS"
       fi
       continue
     fi
@@ -501,11 +502,21 @@ while IFS= read -r project; do
         return if $path !~ /^:?([a-z0-9][a-z0-9-]*)$/;
         return [$1, $close];
       };
+      my $is_unquoted_dependency_configuration = sub {
+        my ($value) = @_;
+        return 1 if $value
+          =~ /^(?:api|implementation|compileOnly|runtimeOnly)$/;
+        return 1 if $value
+          =~ /(?:^|[-_.])(?:test|integration)(?:[-_.]|$)/;
+        return 1 if $value =~ /^(?:test|integration)(?:$|[A-Z])/;
+        return 1 if $value =~ /(?:Test|Integration)(?:$|[A-Z])/;
+        return 0;
+      };
 
       my %alias_candidate;
       my %alias_project;
       my %alias_definition_name;
-      my %alias_definition_project;
+      my %literal_alias_definition_project;
       for my $index (0 .. $#token) {
         next unless $is_ident->($index, "val")
           && $is_ident->($index + 1, undef);
@@ -534,11 +545,14 @@ while IFS= read -r project; do
           && $is_ident->($next + 1, "project")
           && $is_symbol->($next + 2, "(");
         my $project_index = $next + 1;
+        my $project_close = $matching{$project_index + 1};
+        next if defined($project_close)
+          && $is_symbol->($project_close + 1, ".");
         $alias_candidate{$name} = 1;
         $alias_definition_name{$name_index} = 1;
-        $alias_definition_project{$project_index} = 1;
         my $literal = $literal_project_call->($project_index);
         if ($literal) {
+          $literal_alias_definition_project{$project_index} = 1;
           if (exists $alias_project{$name}
             && $alias_project{$name} ne $literal->[0]) {
             delete $alias_project{$name};
@@ -552,67 +566,28 @@ while IFS= read -r project; do
         }
       }
 
-      my @dependency_context;
-      my @dependency_block;
-      for my $index (0 .. $#token) {
-        next unless $is_ident->($index, "dependencies")
-          && $is_symbol->($index + 1, "{");
-        my $close = $matching{$index + 1};
-        next if !defined($close);
-        my $inside_existing = 0;
-        for my $range (@dependency_block) {
-          if ($index > $range->[0] && $index < $range->[1]) {
-            $inside_existing = 1;
-            last;
-          }
-        }
-        next if $inside_existing;
-        push @dependency_block, [$index + 1, $close];
-        push @dependency_context, [$index + 2, $close - 1];
-      }
-      for my $index (0 .. $#token) {
-        next unless $is_ident->($index, "dependencies")
-          && $is_symbol->($index + 1, ".")
-          && $is_ident->($index + 2, "add")
-          && $is_symbol->($index + 3, "(");
-        my $add_index = $index + 2;
-        my $close = $matching{$index + 3};
-        next if !defined($close);
-        my $inside_block = 0;
-        for my $range (@dependency_block) {
-          if ($add_index > $range->[0] && $add_index < $range->[1]) {
-            $inside_block = 1;
-            last;
-          }
-        }
-        push @dependency_context, [$add_index, $close]
-          unless $inside_block;
-      }
-
       my %direct_occurrence;
       my %alias_occurrence;
-      for my $range (@dependency_context) {
-        for my $index ($range->[0] .. $range->[1]) {
-          if (
-            $is_ident->($index, "project")
-            && $is_symbol->($index + 1, "(")
-            && !$alias_definition_project{$index}
-          ) {
-            $direct_occurrence{$index} = 1;
-          }
-          if (
-            $is_ident->($index, undef)
-            && $alias_candidate{$token[$index]{value}}
-            && !$alias_definition_name{$index}
-          ) {
-            $alias_occurrence{$index} = 1;
-          }
+      for my $index (0 .. $#token) {
+        if (
+          $is_ident->($index, "project")
+          && $is_symbol->($index + 1, "(")
+          && !$literal_alias_definition_project{$index}
+        ) {
+          $direct_occurrence{$index} = 1;
+        }
+        if (
+          $is_ident->($index, undef)
+          && $alias_candidate{$token[$index]{value}}
+          && !$alias_definition_name{$index}
+        ) {
+          $alias_occurrence{$index} = 1;
         }
       }
 
       my %parsed_direct;
       my %parsed_alias;
-      my $edges = 0;
+      my @emitted_edge;
       my $emit_edge = sub {
         my ($configuration, $operand_index) = @_;
         my $dependency;
@@ -630,69 +605,114 @@ while IFS= read -r project; do
         } else {
           return;
         }
-        ++$edges;
-        print "$configuration\t$dependency\n";
+        push @emitted_edge, {
+          configuration => $configuration,
+          dependency => $dependency,
+        };
       };
 
-      for my $range (@dependency_context) {
-        for my $index ($range->[0] .. $range->[1]) {
-          my $configuration;
-          my $operand;
-          if (
-            $is_ident->($index, "add")
-            && $is_symbol->($index + 1, "(")
-          ) {
-            my $close = $matching{$index + 1};
-            next if !defined($close) || $close > $range->[1];
-            my $config_index = $index + 2;
-            next if $token[$config_index]{kind} ne "STRING"
-              || $token[$config_index]{dynamic}
-              || $token[$config_index]{value}
-                !~ /^[A-Za-z][A-Za-z0-9_.-]*$/
-              || !$is_symbol->($config_index + 1, ",");
-            $configuration = $token[$config_index]{value};
-            $operand = $config_index + 2;
-            my $literal = $literal_project_call->($operand);
-            my $operand_end = $literal ? $literal->[1] : $operand;
-            next if !$is_symbol->($operand_end + 1, ")")
-              || $operand_end + 1 != $close;
-          } elsif (
+      for my $index (0 .. $#token) {
+        my $configuration;
+        my $operand;
+        if (
+          $is_ident->($index, "add")
+          && $is_symbol->($index + 1, "(")
+        ) {
+          my $close = $matching{$index + 1};
+          next if !defined($close);
+          my $config_index = $index + 2;
+          next if $token[$config_index]{kind} ne "STRING"
+            || $token[$config_index]{dynamic}
+            || $token[$config_index]{value}
+              !~ /^[A-Za-z][A-Za-z0-9_.-]*$/
+            || !$is_symbol->($config_index + 1, ",");
+          $configuration = $token[$config_index]{value};
+          $operand = $config_index + 2;
+          my $literal = $literal_project_call->($operand);
+          my $operand_end = $literal ? $literal->[1] : $operand;
+          next if !$is_symbol->($operand_end + 1, ")")
+            || $operand_end + 1 != $close;
+        } elsif (
+          (
             (
               $is_ident->($index, undef)
-              || (
-                $token[$index]{kind} eq "STRING"
-                && !$token[$index]{dynamic}
-                && $token[$index]{value} =~ /^[A-Za-z][A-Za-z0-9_.-]*$/
+              && $is_unquoted_dependency_configuration->(
+                $token[$index]{value}
               )
             )
-            && $is_symbol->($index + 1, "(")
-          ) {
-            my $close = $matching{$index + 1};
-            next if !defined($close) || $close > $range->[1];
-            $configuration = $token[$index]{value};
-            $operand = $index + 2;
-            my $literal = $literal_project_call->($operand);
-            my $operand_end = $literal ? $literal->[1] : $operand;
-            next if !$is_symbol->($operand_end + 1, ")")
-              || $operand_end + 1 != $close;
-          } else {
-            next;
-          }
-          $emit_edge->($configuration, $operand);
+            || (
+              $token[$index]{kind} eq "STRING"
+              && !$token[$index]{dynamic}
+              && $token[$index]{value} =~ /^[A-Za-z][A-Za-z0-9_.-]*$/
+            )
+          )
+          && $is_symbol->($index + 1, "(")
+        ) {
+          my $close = $matching{$index + 1};
+          next if !defined($close);
+          $configuration = $token[$index]{value};
+          $operand = $index + 2;
+          my $literal = $literal_project_call->($operand);
+          my $operand_end = $literal ? $literal->[1] : $operand;
+          next if !$is_symbol->($operand_end + 1, ")")
+            || $operand_end + 1 != $close;
+        } else {
+          next;
         }
+        $emit_edge->($configuration, $operand);
       }
 
+      my %main_target;
+      for my $edge (@emitted_edge) {
+        if ($edge->{configuration}
+          =~ /^(?:api|implementation|compileOnly|runtimeOnly)$/) {
+          $main_target{$edge->{dependency}} = 1;
+        }
+        print "$edge->{configuration}\t$edge->{dependency}\n";
+      }
+
+      my $task_wiring_target = sub {
+        my ($position, $kind) = @_;
+        my ($target, $after);
+        if ($kind eq "direct") {
+          my $literal = $literal_project_call->($position);
+          return if !$literal;
+          $target = $literal->[0];
+          $after = $literal->[1] + 1;
+        } else {
+          my $name = $token[$position]{value};
+          return if !exists $alias_project{$name};
+          $target = $alias_project{$name};
+          $after = $position + 1;
+        }
+        return if !$main_target{$target};
+        return if !$is_symbol->($after, ".")
+          || !$is_ident->($after + 1, "file")
+          || !$is_symbol->($after + 2, "(");
+        return $target;
+      };
+
+      my $task_references = 0;
       for my $position (keys %direct_occurrence) {
-        print "__UNSUPPORTED__\tproject-wrapper\n"
-          if !$parsed_direct{$position};
+        next if $parsed_direct{$position};
+        if ($task_wiring_target->($position, "direct")) {
+          ++$task_references;
+        } else {
+          print "__UNSUPPORTED__\tproject-wrapper\n";
+        }
       }
       for my $position (keys %alias_occurrence) {
-        print "__UNSUPPORTED__\tproject-alias\n"
-          if !$parsed_alias{$position};
+        next if $parsed_alias{$position};
+        if ($task_wiring_target->($position, "alias")) {
+          ++$task_references;
+        } else {
+          print "__UNSUPPORTED__\tproject-alias\n";
+        }
       }
       my $occurrences =
         scalar(keys %direct_occurrence) + scalar(keys %alias_occurrence);
-      print "__ACCOUNT__\t$occurrences\t$edges\n";
+      my $accounted_references = scalar(@emitted_edge) + $task_references;
+      print "__ACCOUNT__\t$occurrences\t$accounted_references\n";
     ' "$build_file"
   )
 done <"$PROJECTS"

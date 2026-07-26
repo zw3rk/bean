@@ -481,7 +481,7 @@ dependencies { "custom-test"(project(privateFixturePath)) }
 EOF
 expect_failure "dependency project occurrence accounting fails closed" \
   "$private_testkit_accounting" \
-  "dependency project occurrence accounting mismatch in app/build.gradle.kts: 5 occurrences, 4 parsed edges"
+  "dependency project reference accounting mismatch in app/build.gradle.kts: 5 occurrences, 4 accounted references"
 
 private_testkit_groovy=$(fresh_fixture private-testkit-groovy)
 add_private_testkit_project "$private_testkit_groovy"

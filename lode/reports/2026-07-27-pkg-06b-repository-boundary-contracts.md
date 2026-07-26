@@ -61,12 +61,16 @@ on variable, interpolated, concatenated, or Groovy declarations. Typed and untyp
 `Project` aliases and hyphenated quoted configurations are covered. Per build file, the checker
 first tokenizes Kotlin lexical states with source positions, including escaped and triple strings,
 character literals, line comments, and nested block comments. It rejects unbalanced lexical or
-delimiter states, then extracts balanced dependency blocks and top-level `dependencies.add(...)`
-calls and requires every direct or expanded-alias project occurrence to produce exactly one graph
-edge. Dynamic project paths and any occurrence/edge mismatch are hard failures. A custom
-configuration counts as test/integration scope only when its name proves that scope. The publication
-checker separately continues to reject a `testkit` artifact coordinate; it does not duplicate
-project-graph parsing. No cross-repository fixture artifact is required by the current cut.
+delimiter states, then scans each settings-project build file for supported dependency invocations
+without depending on `apply`, `run`, `with`, or other scope-function names. Every direct project call
+and expanded one-level alias use in that file must be classified exactly once. Normally that
+classification emits a graph edge. The sole non-edge classification is a literal `.file(...)`
+task-wiring reference whose target already has an emitted MAIN edge in the same build file; a
+TEST-only edge never authorizes it. Dynamic project paths, unmatched references, and accounting
+mismatches are hard failures. The repository root build is outside this per-settings-project scan.
+A custom configuration counts as test/integration scope only when its name proves that scope. The
+publication checker separately continues to reject a `testkit` artifact coordinate; it does not
+duplicate project-graph parsing. No cross-repository fixture artifact is required by the current cut.
 
 `--require-source-ready` therefore fails intentionally until those three predicates land. Six
 deployment-only rows remain `DEPLOY-BLOCKED`; each names its producer, accountable owner, and
