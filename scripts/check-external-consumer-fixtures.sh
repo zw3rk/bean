@@ -63,6 +63,10 @@ for owner in kalxas bitgongjakso; do
     || ! grep -Fq ':bean-platform:' "$build"; then
     fail "$owner build must import bean-platform"
   fi
+  if [[ "$owner" == kalxas ]] \
+    && grep -Fq '"$cutGroup:dex-pending:$cutVersion"' "$build"; then
+    fail "kalxas must compile owner-local dex-pending source, not request an zw3rk coordinate"
+  fi
   grep -Fq 'failOnDynamicVersions()' "$build" \
     || fail "$owner build must fail on dynamic versions"
   grep -Fq 'failOnChangingVersions()' "$build" \

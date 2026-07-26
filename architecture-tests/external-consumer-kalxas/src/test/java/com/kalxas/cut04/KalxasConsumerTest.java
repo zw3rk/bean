@@ -16,8 +16,10 @@
  */
 package com.kalxas.cut04;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.storage.BloomFilter;
 import org.junit.jupiter.api.Test;
 
@@ -28,5 +30,10 @@ final class KalxasConsumerTest {
     BloomFilter filter = BloomFilter.create(4, BloomFilter.DEFAULT_BITS_PER_KEY);
     filter.add(7L, 13L);
     assertTrue(filter.mightContain(7L, 13L));
+  }
+
+  @Test
+  void ownerLocalPendingDexDomainIsInTheCleanClosure() {
+    assertEquals("Minswap V2", Dex.MINSWAP_V2.displayName());
   }
 }

@@ -16,6 +16,7 @@
  */
 package com.kalxas.cut04;
 
+import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.ProtocolViolation;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
@@ -39,6 +40,9 @@ public final class KalxasConsumerMain {
             "sentry-fixture", ProtocolViolationType.MALFORMED_CBOR, "deterministic", Instant.EPOCH);
     if (!threshold.equals(Ratio.of(1, 2)) || !violation.logLine().contains("type=MALFORMED_CBOR")) {
       throw new IllegalStateException("published ledger/protocol artifacts disagree");
+    }
+    if (!"Minswap V2".equals(Dex.MINSWAP_V2.displayName())) {
+      throw new IllegalStateException("owner-local pending DEX domain disagrees");
     }
     System.out.println("KALXAS_CONSUMER_OK");
   }

@@ -75,6 +75,13 @@ if [[ "$OWNER" == bitgongjakso ]]; then
   cp -R "$ROOT/bean-commons/src/main/java/." "$owner_source/"
   [[ -f "$owner_source/com/zw3rk/bean/commons/json/BoundedJson.java" ]] \
     || fail "exact Bitgongjakso bean-commons source closure was not staged"
+else
+  owner_source="$FIXTURE/owner-source/dex-pending"
+  [[ ! -e "$owner_source" ]] || fail "Kalxas fixture carries a stale dex-pending source copy"
+  mkdir -p "$owner_source"
+  cp -R "$ROOT/dex-pending/src/main/java/." "$owner_source/"
+  [[ -f "$owner_source/com/zw3rk/bean/dex/pending/Dex.java" ]] \
+    || fail "exact Kalxas dex-pending source closure was not staged"
 fi
 
 "$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY" --gradle "$GRADLE"

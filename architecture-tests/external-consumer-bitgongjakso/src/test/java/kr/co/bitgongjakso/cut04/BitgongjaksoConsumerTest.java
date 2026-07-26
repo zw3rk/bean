@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.zw3rk.bean.commons.json.BoundedJson;
 import com.zw3rk.bean.commons.json.BoundedJson.BoundedJsonException;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
 import com.zw3rk.bean.observability.tip.TipEventV1;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +40,13 @@ final class BitgongjaksoConsumerTest {
   @Test
   void publishedLocalTxSubmissionApiEncodesDone() {
     assertArrayEquals(new byte[] {(byte) 0x81, 0x03}, LocalTxSubmission.done());
+  }
+
+  @Test
+  void publishedStakingQueryApiEncodesThePinnedStakePoolsShape() {
+    assertArrayEquals(
+        new byte[] {(byte) 0x82, 0, (byte) 0x82, 0, (byte) 0x82, 6, (byte) 0x81, 0x10},
+        StakingLsqQueries.getStakePools(6));
   }
 
   @Test

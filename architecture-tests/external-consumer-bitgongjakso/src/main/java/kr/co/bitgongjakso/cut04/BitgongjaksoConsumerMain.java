@@ -19,6 +19,7 @@ package kr.co.bitgongjakso.cut04;
 import com.zw3rk.bean.cbor.CborDiagnostic;
 import com.zw3rk.bean.commons.json.BoundedJson;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
+import com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.observability.tip.TipEventV1;
 
@@ -29,10 +30,12 @@ public final class BitgongjaksoConsumerMain {
 
   public static void main(String[] args) {
     byte[] done = LocalTxSubmission.done();
+    byte[] stakingQuery = StakingLsqQueries.getStakePools(6);
     Object bounded = BoundedJson.parse("{\"owner\":\"bitgongjakso\"}");
     NetworkTarget target = NetworkTarget.fromSpec("127.0.0.1:3001:42");
     TipEventV1 tip = new TipEventV1(101L, 7L, new byte[] {1, 2, 3}, 1_700_000_000_000L);
     if (!"[3]".equals(CborDiagnostic.toDiagnostic(done))
+        || stakingQuery.length == 0
         || !(bounded instanceof java.util.Map<?, ?> owner)
         || !owner.get("owner").equals("bitgongjakso")
         || target.magic() != 42L
