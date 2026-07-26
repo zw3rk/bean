@@ -34,6 +34,10 @@ expect_failure() {
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 
+if grep -q $'^ARTIFACT-TEST-FIXTURES-V0\t' "$ROOT/$CATALOG_REL"; then
+  fail "retired cross-owner test-fixture contract remains in the catalog"
+fi
+
 output=$("$CHECKER" "$ROOT" 2>&1) \
   || fail "current repository contract catalog failed: $output"
 repeat=$("$CHECKER" "$ROOT" 2>&1) \
@@ -41,9 +45,9 @@ repeat=$("$CHECKER" "$ROOT" 2>&1) \
 [[ "$output" == "$repeat" ]] || fail "checker output is not deterministic"
 assert_contains "catalog pass" "$output" \
   $'PASS\tRepository-boundary contract catalog is complete'
-assert_contains "catalog scope" "$output" $'SCOPE\tcontracts='
+assert_contains "catalog scope" "$output" $'SCOPE\tcontracts=48\tcategories=9'
 assert_contains "source blockers remain explicit" "$output" \
-  $'STATUS\tSOURCE-BLOCKED\tcount=4'
+  $'STATUS\tSOURCE-BLOCKED\tcount=3'
 assert_contains "deploy blockers remain explicit" "$output" \
   $'STATUS\tDEPLOY-BLOCKED\tcount=6'
 
@@ -80,8 +84,17 @@ resort_catalog() {
 }
 
 expect_failure "source readiness rejects unresolved hard contracts" \
-  "--require-source-ready rejects 4 unresolved hard-source contracts" \
+  "--require-source-ready rejects 3 unresolved hard-source contracts" \
   "$CHECKER" --require-source-ready "$fixture"
+
+printf '%s\n' \
+  $'ARTIFACT-TEST-FIXTURES-V0\tsource-artifact\tzw3rk\trepo:testkit\tkalxas\tartifact:accepted-test-fixtures\t0.x-proposed-fixtures\tlockstep-0.x\trepo:config/architecture/bean-supported-api.tsv\tmanual-versioned\tbash scripts/check-bean-supported-api.sh\tbash scripts/test/bean-supported-api-test.sh\tadditive-fixture-version-then-consumer-migration\tsource:CUT-06:owner=zw3rk:predicate=accepted-test-fixture-family\tD-02B\tSOURCE-BLOCKED' \
+  >>"$catalog"
+resort_catalog
+expect_failure "retired test-fixture contract cannot return" \
+  "contract ID is not in the closed PKG-06B scope: ARTIFACT-TEST-FIXTURES-V0" \
+  "$CHECKER" "$fixture"
+restore_catalog
 
 perl -ni -e 'print unless /^WALLET-REST-MATCHES-V1\t/' "$catalog"
 expect_failure "required scope row" \

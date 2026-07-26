@@ -40,6 +40,19 @@ write_family() {
   } >"$repository/config/architecture/zw3rk-artifact-family.tsv"
 }
 
+write_layers() {
+  local repository=$1
+  {
+    printf 'project\tlayer\ttarget_owner\trole\tdisposition\texceptional_outgoing_edges'
+    printf '\texception_owner\tremoval_package\tremoval_predicate\n'
+    while IFS=$'\t' read -r project _; do
+      [[ "$project" == "project" ]] && continue
+      printf '%s\t0\tzw3rk\tfixture\tretain\t-\t-\t-\t-\n' "$project"
+    done <"$repository/config/architecture/zw3rk-artifact-family.tsv"
+    printf 'bean-index\t5\tkalxas\tindex-application\tmove\t-\t-\t-\t-\n'
+  } >"$repository/config/architecture/module-layers.tsv"
+}
+
 write_module() {
   local repository=$1
   local module=$2
@@ -56,6 +69,7 @@ fresh_positive() {
     "$repository/buildSrc/src/main/kotlin" \
     "$repository/bean-platform"
   write_family "$repository"
+  write_layers "$repository"
   {
     printf 'rootProject.name = "fixture"\n'
     printf 'include("bean-platform", "cbor", "consensus", "crypto", '
@@ -117,6 +131,13 @@ for forbidden in node-app testkit bean-commons bean-wallet bean-index relay-app 
   expect_failure "forbidden project $forbidden" "$fixture" \
     "forbidden publication project: $forbidden"
 done
+
+non_zw3rk_testkit=$(fresh_positive non-zw3rk-testkit)
+mkdir -p "$non_zw3rk_testkit/bean-index"
+printf 'dependencies { testImplementation(project(":testkit")) }\n' \
+  >"$non_zw3rk_testkit/bean-index/build.gradle.kts"
+expect_failure "non-zw3rk testkit dependency" "$non_zw3rk_testkit" \
+  "non-zw3rk project depends on private zw3rk testkit: bean-index"
 
 missing_plutus=$(fresh_positive missing-plutus)
 sed '/^plutus-uplc	/d' "$missing_plutus/config/architecture/zw3rk-artifact-family.tsv" \
