@@ -61,9 +61,10 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # moves ledger-conway's network-protocols dependency from production to integration test.
 # CUT-04 adds the zw3rk publication platform. LEAN-05 then adds the pure-JDK observability leaf and
 # two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
-# diffusion/protocol seams.
+# diffusion/protocol seams. PKG-08B adds the narrow Kalxas DEX leaf and replaces sentry-ingest's
+# application edge to Bean Index with that leaf.
 assert_contains "current project count" "$actual_output" \
-  "35 projects; 93 direct main edges; 17 declared test/integration edges"
+  "36 projects; 96 direct main edges; 17 declared test/integration edges"
 assert_contains "node diffusion runtime is explicit" "$actual_output" \
   $'PROJECT\tnode-diffusion\tlayer=3\towner=zw3rk\trole=node-network-runtime\tdisposition=retain'
 assert_contains "retained node consumes only the zw3rk diffusion runtime" "$actual_output" \
@@ -122,6 +123,14 @@ assert_not_contains "performance tool has no test node-app edge" "$actual_output
   $'TEST\tnode-ops-perf\ttestImplementation\tnode-app'
 assert_contains "zw3rk benchmark retains its core node harness edge" "$actual_output" \
   $'MAIN\tbenchmark\timplementation\tnode-app'
+assert_contains "pending DEX core is Kalxas-owned" "$actual_output" \
+  $'PROJECT\tdex-pending\tlayer=4\towner=kalxas\trole=dex-library\tdisposition=move'
+assert_contains "sentry ingest consumes pending DEX core" "$actual_output" \
+  $'MAIN\tsentry-ingest\timplementation\tdex-pending'
+assert_not_contains "sentry ingest no longer consumes Bean Index" "$actual_output" \
+  $'MAIN\tsentry-ingest\timplementation\tbean-index'
+assert_not_contains "PKG-08B exception is discharged" "$actual_output" \
+  $'EXCEPTION\tsentry-ingest\tbean-index\t'
 
 positive=$(fresh_fixture positive)
 positive_output=$("$CHECKER" "$positive" 2>&1) || fail "positive fixture failed: $positive_output"

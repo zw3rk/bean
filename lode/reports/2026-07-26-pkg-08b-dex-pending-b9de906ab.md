@@ -64,7 +64,7 @@ The implementation commit is `b9de906ab`. After the source-layout cleanup, these
 passed with one worker:
 
 - `:dex-pending:check`
-- `:bean-index:test --tests 'com.zw3rk.bean.index.dex.*'`
+- `:bean-index:check`
 - `:sentry-ingest:check`
 - `Pkg08bExtractionTest`
 - dependency-direction, Helidon-boundary, and native-access checkers
@@ -73,9 +73,10 @@ passed with one worker:
 The runtime graph contains `dex-pending`, `ledger-conway`, and `sentry-event`; it contains no
 `bean-index`, Helidon, or RocksDB.
 
-A full Bean Index test run executed 1,712 tests and had only the pre-existing
+An earlier full Bean Index run executed 1,712 tests and had only the pre-existing
 `ConcurrentReadBenchmark.readsScaleWithCoresUnlikeTheOldMonitor` environmental failure. The exact
-DEX-focused rerun passed.
+DEX-focused rerun passed, and the final clean-tip combined
+`:dex-pending:check :sentry-ingest:check :bean-index:check --max-workers=1` rerun passed in full.
 
 Google Java Format 1.35.0 was found to drift from the repository baseline. Existing tracked Java
 files were restored to their prior layout and only package imports plus deliberate logic changes

@@ -28,6 +28,7 @@ include(
     "node-app",
     "testkit",
     "bean-wallet",
+    "dex-pending",
     "plutus-uplc",
     "benchmark",
     "node-ops-perf",

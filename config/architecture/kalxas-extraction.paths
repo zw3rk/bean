@@ -1846,6 +1846,7 @@ classify	kalxas-moved	literal	lode/handoff/2026-07-06-projection-foundation-goal
 classify	kalxas-moved	literal	lode/handoff/2026-07-06-projection-foundation-operator-guard.md	lode/handoff/2026-07-06-projection-foundation-operator-guard.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/handoff/2026-07-06-projection-foundation-remaining.md	lode/handoff/2026-07-06-projection-foundation-remaining.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/handoff/2026-07-09-sentry-api-performance-handoff.md	lode/handoff/2026-07-09-sentry-api-performance-handoff.md	kalxas	-	-	-
+classify	kalxas-moved	literal	lode/handoff/2026-07-26-pkg-08b-dex-pending.md	lode/handoff/2026-07-26-pkg-08b-dex-pending.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/plan/bean-cnt-dex-analytics.md	lode/plan/bean-cnt-dex-analytics.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/plan/bean-index-100k-scaling.md	lode/plan/bean-index-100k-scaling.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/plan/bean-index-backfill-infrastructure.md	lode/plan/bean-index-backfill-infrastructure.md	kalxas	-	-	-
@@ -1927,6 +1928,7 @@ classify	kalxas-moved	literal	lode/reports/2026-07-04-sentry-api-query-cost-prof
 classify	kalxas-moved	literal	lode/reports/2026-07-07-sentry-api-performance-profile.md	lode/reports/2026-07-07-sentry-api-performance-profile.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/reports/2026-07-09-observatory-dev-harness.md	lode/reports/2026-07-09-observatory-dev-harness.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/reports/2026-07-09-sentry-api-performance-session.md	lode/reports/2026-07-09-sentry-api-performance-session.md	kalxas	-	-	-
+classify	kalxas-moved	literal	lode/reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md	lode/reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/cold-summary.tsv	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/cold/rocksdb/cold-rocksdb-summary.tsv	kalxas	-	-	-
 classify	kalxas-moved	literal	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/disk-footprint.tsv	lode/reports/bean-index-backend-profile/20260630Trocksdb-promotion-033327ff5-backend-c120/disk-footprint.tsv	kalxas	-	-	-
@@ -2933,6 +2935,7 @@ classify	kalxas-moved	tree	cloud/coordinator-cf	cloud/coordinator-cf	kalxas	-	-	
 classify	kalxas-moved	tree	cloud/sentry-api-cf	cloud/sentry-api-cf	kalxas	-	-	-
 classify	kalxas-moved	tree	cloud/sentry-fly	cloud/sentry-fly	kalxas	-	-	-
 classify	kalxas-moved	tree	config/sentry-clickhouse	config/sentry-clickhouse	kalxas	-	-	-
+classify	kalxas-moved	tree	dex-pending	dex-pending	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-agent	sentry-agent	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-coordinator	sentry-coordinator	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-domain	sentry-domain	kalxas	-	-	-

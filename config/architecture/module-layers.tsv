@@ -24,6 +24,7 @@ sentry-forktracker	3	kalxas	sentry-application	move	-	-	-	-
 sentry-protocol	3	kalxas	sentry-library	move	-	-	-	-
 bean-wallet	4	bitgongjakso	wallet-application	move	-	-	-	-
 consensus	4	zw3rk	core-library	retain	-	-	-	-
+dex-pending	4	kalxas	dex-library	move	-	-	-	-
 ledger-dijkstra	4	zw3rk	core-library	retain	-	-	-	-
 sentry-agent	4	kalxas	sentry-application	move	-	-	-	-
 sentry-enricher	4	kalxas	sentry-application	move	-	-	-	-
@@ -33,4 +34,4 @@ bean-index	5	kalxas	index-application	move	-	-	-	-
 node-app	5	zw3rk	node-application	split-before-cut	-	-	-	-
 sentry-validator	5	kalxas	sentry-application	move	-	-	-	-
 benchmark	6	zw3rk	core-benchmark	retain	-	-	-	-
-sentry-ingest	6	kalxas	sentry-application	move	bean-index	kalxas	PKG-08B	ingest consumes a narrow pending-order contract without the bean-index application
+sentry-ingest	6	kalxas	sentry-application	move	-	-	-	-

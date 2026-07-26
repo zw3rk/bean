@@ -48,7 +48,8 @@ There is no implementation blocker. The only pickup work is mechanical integrati
    structural packages land.
 
 The earlier full Bean Index run's sole failure was the pre-existing concurrent-read benchmark
-environmental assertion; the DEX suite is green.
+environmental assertion. The final clean-tip combined artifact, sentry, and full Bean Index check
+then passed with one worker.
 
 ## Verification
 

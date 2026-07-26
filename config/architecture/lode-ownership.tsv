@@ -89,6 +89,7 @@ lode/handoff/2026-07-23-repository-boundaries-execution-refresh.md	move	zw3rk	de
 lode/handoff/2026-07-23-repository-boundary-coordination.md	shared	split-coordinator	cross-repository-split-coordination
 lode/handoff/2026-07-23-three-owner-repository-boundary.md	move	zw3rk	default-node-or-split-provenance
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	shared	split-coordinator	provisional-cross-repository-artifact-contract
+lode/handoff/2026-07-26-pkg-08b-dex-pending.md	move	kalxas	path-subject-kalxas
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
 lode/handoff/index.md	replace	split-coordinator	repository-local-generated-index
 lode/index.md	replace	split-coordinator	repository-local-generated-index
@@ -388,6 +389,7 @@ lode/reports/2026-07-26-pkg-07r4-supported-zw3rk-api-census-1df6d5fb0.md	shared	
 lode/reports/2026-07-26-pkg-07r5-supported-zw3rk-api-census-ee8ae316b.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r6-supported-zw3rk-api-census-37f896dd3.md	shared	split-coordinator	cross-repository-supported-api-contract
 lode/reports/2026-07-26-pkg-07r7-supported-zw3rk-api-census-5e2169f07.md	shared	split-coordinator	cross-repository-supported-api-contract
+lode/reports/2026-07-26-pkg-08b-dex-pending-b9de906ab.md	move	kalxas	path-subject-kalxas
 lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinator	cross-repository-sentry-domain-boundary-contract
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	split-coordinator	cross-repository-placeholder-retirement-contract

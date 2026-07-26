@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 35 |
-| Direct production edges | 93 |
+| Projects | 36 |
+| Direct production edges | 96 |
 | Direct test/integration edges | 17 |
-| Live temporary exceptions | 1 |
+| Live temporary exceptions | 0 |
 | Application distributions | 12 |
-| Unconditional libraries | 23 |
+| Unconditional libraries | 24 |
 | Conditional bridge/tool/library projects | 1 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
@@ -55,6 +55,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `consensus` | 4 | zw3rk | core-library | retain | library | — |
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
 | `crypto-ffi-sodium` | 1 | zw3rk | core-native-library | retain | library | — |
+| `dex-pending` | 4 | kalxas | dex-library | move | library | — |
 | `ledger-byron` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-conway` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-dijkstra` | 4 | zw3rk | core-library | retain | library | — |
@@ -92,6 +93,7 @@ not transitive.
 | `bean-index` | `implementation` | `cbor` |
 | `bean-index` | `implementation` | `consensus` |
 | `bean-index` | `implementation` | `crypto` |
+| `bean-index` | `implementation` | `dex-pending` |
 | `bean-index` | `implementation` | `ledger-byron` |
 | `bean-index` | `implementation` | `ledger-conway` |
 | `bean-index` | `implementation` | `network-protocols` |
@@ -114,6 +116,8 @@ not transitive.
 | `consensus` | `implementation` | `network-protocols` |
 | `consensus` | `implementation` | `storage` |
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
+| `dex-pending` | `api` | `ledger-conway` |
+| `dex-pending` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `crypto` |
 | `ledger-conway` | `api` | `cbor` |
@@ -163,7 +167,7 @@ not transitive.
 | `sentry-event` | `api` | `cbor` |
 | `sentry-forktracker` | `implementation` | `sentry-domain` |
 | `sentry-forktracker` | `implementation` | `sentry-event` |
-| `sentry-ingest` | `implementation` | `bean-index` |
+| `sentry-ingest` | `implementation` | `dex-pending` |
 | `sentry-ingest` | `implementation` | `ledger-conway` |
 | `sentry-ingest` | `implementation` | `sentry-event` |
 | `sentry-protocol` | `api` | `network-protocols` |
@@ -211,7 +215,6 @@ These edges are reported separately and are never promoted to production depende
 
 | Depender | Dependency | Exception owner | Removal package | Removal predicate |
 |---|---|---|---|---|
-| `sentry-ingest` | `bean-index` | kalxas | `PKG-08B` | ingest consumes a narrow pending-order contract without the bean-index application |
 
 ## Production dependency diagram data
 
@@ -228,6 +231,7 @@ graph TD
   consensus["consensus<br/>zw3rk · core-library · library"]
   crypto["crypto<br/>zw3rk · core-library · library"]
   crypto_ffi_sodium["crypto-ffi-sodium<br/>zw3rk · core-native-library · library"]
+  dex_pending["dex-pending<br/>kalxas · dex-library · library"]
   ledger_byron["ledger-byron<br/>zw3rk · core-library · library"]
   ledger_conway["ledger-conway<br/>zw3rk · core-library · library"]
   ledger_dijkstra["ledger-dijkstra<br/>zw3rk · core-library · library"]
@@ -257,6 +261,7 @@ graph TD
   bean_index -->|implementation| cbor
   bean_index -->|implementation| consensus
   bean_index -->|implementation| crypto
+  bean_index -->|implementation| dex_pending
   bean_index -->|implementation| ledger_byron
   bean_index -->|implementation| ledger_conway
   bean_index -->|implementation| network_protocols
@@ -279,6 +284,8 @@ graph TD
   consensus -->|implementation| network_protocols
   consensus -->|implementation| storage
   crypto_ffi_sodium -->|implementation| crypto
+  dex_pending -->|api| ledger_conway
+  dex_pending -->|implementation| cbor
   ledger_byron -->|implementation| cbor
   ledger_byron -->|implementation| crypto
   ledger_conway -->|api| cbor
@@ -328,7 +335,7 @@ graph TD
   sentry_event -->|api| cbor
   sentry_forktracker -->|implementation| sentry_domain
   sentry_forktracker -->|implementation| sentry_event
-  sentry_ingest -->|implementation| bean_index
+  sentry_ingest -->|implementation| dex_pending
   sentry_ingest -->|implementation| ledger_conway
   sentry_ingest -->|implementation| sentry_event
   sentry_protocol -->|api| network_protocols
