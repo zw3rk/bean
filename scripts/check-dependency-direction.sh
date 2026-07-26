@@ -631,6 +631,19 @@ while IFS= read -r project; do
           last;
         }
       }
+      for (my $index = 0; $index + 2 <= $#token; ++$index) {
+        if (
+          $token[$index]{kind} eq "SYMBOL"
+          && $token[$index]{value} eq ":"
+          && $token[$index + 1]{kind} eq "SYMBOL"
+          && $token[$index + 1]{value} eq ":"
+          && $token[$index + 2]{kind} eq "IDENT"
+          && $token[$index + 2]{value} eq "project"
+        ) {
+          print "__UNSUPPORTED__\tproject-callable-reference\n";
+          last;
+        }
+      }
 
       my $is_ident = sub {
         my ($index, $value) = @_;
