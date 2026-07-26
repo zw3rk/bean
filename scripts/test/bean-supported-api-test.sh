@@ -668,12 +668,14 @@ R4_BASE=1df6d5fb0fe0da7cabc1ea87496d75a2dece153a
 git -C "$ROOT" show \
   "$R4_BASE:config/architecture/bean-supported-api.tsv" \
   >"$TMP/refresh-previous.tsv"
-printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
-printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
-  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
-printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
-  "$R4_BASE" >>"$TMP/refresh-previous.tsv"
+{
+  printf 'CONFIG-RETIRED-COMPILE\tconfiguration\t%s\tbitgongjakso\tretired-project\tretired-project/build.gradle.kts\tgradle\tcompileClasspath\tretired-project/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+    "$R4_BASE"
+  printf 'DIST-RETIRED\tdistribution\t%s\tbitgongjakso\tretired-project\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tinventory-not-path-sliced-closure\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tfixture\tPKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+    "$R4_BASE"
+  printf 'ARTIFACT-RETIRED\tartifact\t%s\tbitgongjakso\tretired-project\t-\tretired-project\tcandidate-artifact\tretired-project/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::retired-project@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
+    "$R4_BASE"
+} >>"$TMP/refresh-previous.tsv"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\trelay-runtime\trelay-runtime/src/main/java/com/zw3rk/bean/relay/RelayService.java\tproduction\tnode-diffusion\tcom.zw3rk.bean.node.relay.RelayHealthCheck.Unapproved\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayHealthCheck.java\tfixture-unapproved-node-seam\n'

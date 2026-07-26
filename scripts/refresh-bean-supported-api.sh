@@ -643,7 +643,7 @@ PERL
 if [[ -z "$OBSERVATIONS_INPUT" ]]; then
   current_observations="$TMP/observations-1.tsv"
   fixed_point=0
-  for pass in 1 2 3; do
+  for _ in 1 2 3; do
     BEAN_SUPPORTED_API_TABLE="$OUTPUT" \
       "$CHECKER" --emit-observations --observations-base "$BASE" \
       >"$TMP/observations-next-1.tsv"
