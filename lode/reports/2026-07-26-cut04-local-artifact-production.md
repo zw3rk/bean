@@ -111,8 +111,20 @@ zero-context diff check rejected any non-comment Java line before the cleanup co
 - real repository evidence generation and semantic verification — PASS.
 - two clean-tree atomic staging runs followed by an all-file SHA-256 comparison — PASS,
   byte-identical.
+- `:bean-platform:check`, `:consensus:check`, `:ledger-conway:check`,
+  `:ledger-dijkstra:check`, `:network-mux:check`, `:network-protocols:check`,
+  `:node-diffusion:check`, `:plutus-uplc:check`, and `:storage:check` in one one-worker run — PASS.
+- dependency direction, project inventory, ownership classification/resolution, extraction
+  manifests, and their applicable fixture suites — PASS.
+- documentation links/anchors, ADR numbering, OKF conformance, and generated indices — PASS.
+- repository-wide ShellCheck plus license, commit-trailer, Helidon-confinement, relay-proxy, and
+  NUL-byte gates — PASS.
 
-The remaining focused module, architecture, ownership, and documentation gates are recorded in the
+The pinned supported-API checker intentionally fails closed on this branch's post-R4 platform and
+main-source drift. CUT-04 has no authority to regenerate R5 or accept D-02B. The aggregate
+`verify-rules` gate additionally remains blocked by two repository-level obligations unchanged by
+CUT-04: a due tech-debt sweep and the existing `relay-app`/`relay-runtime` native-access allow-list
+mismatch. Exact details and the clean-tip reproducibility result belong in the
 [handoff](../handoff/2026-07-26-cut04-local-artifact-production.md).
 
 ## Open gates and refresh obligations

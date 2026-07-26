@@ -53,9 +53,21 @@ status: provisional
 - real repository evidence and POM/Gradle parity verification: PASS
 - two clean-tree atomic staging runs and all-file SHA-256 comparison: PASS
 - comment-only Java staged-diff assertion: PASS
+- `:bean-platform:check` and all eight modules touched by the comment-only cleanup: PASS in one
+  Nix/Gradle run with one worker
+- dependency direction and project inventory, including fixture suites: PASS
+- lode ownership classification/resolution and three-owner extraction manifests, including fixture
+  suites: PASS
+- full documentation link/anchor/ADR/OKF/index gate: PASS
+- license headers, commit trailers, Helidon confinement, relay proxy parity, NUL-byte scan, and the
+  repository-wide ShellCheck corpus: PASS
+- supported-API checker: expected FAIL on post-R4 `bean-platform` and main-source drift; CUT-04 must
+  not regenerate or claim R5/D-02B
+- full `verify-rules`: blocked outside CUT-04 by the due repository-wide tech-debt sweep and the
+  existing `relay-app`/`relay-runtime` native-access allow-list mismatch
 
-The final branch handoff must append the remaining focused module, extraction-manifest, ownership,
-lode-index, and documentation gate results.
+The final branch message must record the clean-tip reproducibility rerun because putting that tip
+inside this committed document would change the source SHA and artifact version again.
 
 ## Next safe move
 
