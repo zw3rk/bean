@@ -107,4 +107,3 @@ and its affected module gates. This report grants none of those leases.
 
 The exact census and verification commands are in
 [`2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md`](2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md).
-

@@ -100,4 +100,3 @@ The accepted local evidence is:
 The default checker permits the exact recorded remediation domain. The stricter
 `--require-remediated` mode remains intentionally red with 939 remediation, blocked, or
 overapproximation rows and therefore cannot be used to claim D-02B or a completed repository cut.
-
