@@ -307,7 +307,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 |---|---|---|---|
 | CUT-00 | Freeze this ledger and exact local authority boundary | COMPLETE | `ea3cf8063`; no external mutation |
 | CUT-00B | Accept local contract, artifact, and repository decisions | COMPLETE | `a6a16b388`; ADR-0041; no remote/live authority |
-| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 32-project/11-distribution truth including CUT-04's platform; stale/retired inventory negatives green |
+| CUT-01 | Generate authoritative project/application inventory | COMPLETE | generated current 38-project/13-distribution truth; the historical 32-project/11-distribution checkpoint remains recorded below |
 | CUT-02 | Collapse lode documentation ownership conditionals | COMPLETE | 1,838 current exact assignments; zero lode conditionals |
 | LEAN-05-OBS-PERF | Split pure observability vocabulary and operational performance tools | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `3ab3b111d`, implementation `3e60d3987`, evidence `0b26e1234`; integrated artifact and R6 evidence recorded below |
 | LEAN-05-FORGE-POOLTOOL | Extract external forge adoption and PoolTool through a neutral tip seam | IMPLEMENTED; FINAL PACKAGE GATES PENDING | rebased red `d2fb13d4b`, implementation `0a3e89acf`; exact provider-JAR classpath and atomic tip-delivery follow-ups implemented |
@@ -325,10 +325,10 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 ## Blockers and pickup points
 
 The current hard local blocker is not repository naming, lode ownership, or materializer mechanics.
-The three-owner checker reports exactly 21 conditional paths plus the remaining cross-owner
-source/API graph. CUT-03K and CUT-03B must convert that frontier into testable explicit outcomes.
-CUT-05 must then commit zero conditionals and the missing Kalxas and zw3rk root templates before a
-live CUT-06 materialization can begin.
+The three-owner checker now reports zero conditional paths; the former 21-path count is a
+historical checkpoint preserved in the evidence below. CUT-03K and CUT-03B must still close the
+remaining cross-owner source/API graph. CUT-05 must add the missing Kalxas and zw3rk root templates
+and pass `--require-final` at one committed SHA before a live CUT-06 materialization can begin.
 
 The CUT-04 artifact family now includes the explicit `node-observability-api` local-publication
 plugin and platform constraint. The Bitgongjakso external consumer compiles and tests the staged
