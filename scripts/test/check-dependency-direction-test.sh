@@ -279,7 +279,7 @@ dependencies { "custom-test"(project(privateFixturePath)) }
 EOF
 expect_failure "dependency project occurrence accounting fails closed" \
   "$private_testkit_accounting" \
-  "dependency project occurrence accounting mismatch in app/build.gradle.kts: 1 occurrences, 0 parsed edges"
+  "dependency project occurrence accounting mismatch in app/build.gradle.kts: 5 occurrences, 4 parsed edges"
 
 private_testkit_groovy=$(fresh_fixture private-testkit-groovy)
 add_private_testkit_project "$private_testkit_groovy"
@@ -304,6 +304,21 @@ private_testkit_zw3rk_output=$("$CHECKER" "$private_testkit_zw3rk_test" 2>&1) \
   || fail "zw3rk private testkit test edge failed: $private_testkit_zw3rk_output"
 assert_contains "zw3rk private testkit test edge remains allowed" \
   "$private_testkit_zw3rk_output" $'TEST\tmid\ttestImplementation\ttestkit'
+
+private_testkit_zw3rk_typed_alias=$(fresh_fixture private-testkit-zw3rk-typed-alias)
+add_private_testkit_project "$private_testkit_zw3rk_typed_alias"
+cat >>"$private_testkit_zw3rk_typed_alias/mid/build.gradle.kts" <<'EOF'
+
+dependencies {
+    val privateFixtures: Project = project(":testkit")
+    testImplementation(privateFixtures)
+}
+EOF
+private_testkit_zw3rk_typed_output=$(
+  "$CHECKER" "$private_testkit_zw3rk_typed_alias" 2>&1
+) || fail "zw3rk in-block typed Project alias failed: $private_testkit_zw3rk_typed_output"
+assert_contains "zw3rk in-block typed Project alias emits one edge" \
+  "$private_testkit_zw3rk_typed_output" $'TEST\tmid\ttestImplementation\ttestkit'
 
 bitgong_fixture_edge=$(fresh_fixture bitgong-fixture-edge)
 perl -0pi -e \
