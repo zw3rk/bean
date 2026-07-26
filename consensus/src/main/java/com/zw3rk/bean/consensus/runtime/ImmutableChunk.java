@@ -65,10 +65,10 @@ public final class ImmutableChunk {
    *
    * <p>Unlike {@link Block} (which clones its bytes on construction <em>and</em> on every accessor
    * call — three full-block copies in the replay hot path), a {@code BlockSlice} points straight at
-   * the chunk segment. The replay throughput path ({@link MultiEraReplay#applyChunk}) uses these to
-   * avoid the dominant decode-time allocation. The trade-off: the slice aliases the backing chunk,
-   * so the chunk segment <b>must stay alive</b> while the slice is read (it does — the replay holds
-   * the chunk for the whole {@code applyChunk} call). For verbatim, owned bytes use {@link Block}.
+   * the chunk segment. The replay throughput path uses these to avoid the dominant decode-time
+   * allocation. The trade-off: the slice aliases the backing chunk, so the chunk segment <b>must
+   * stay alive</b> while the slice is read (it does — the replay holds the chunk for the whole
+   * {@code applyChunk} call). For verbatim, owned bytes use {@link Block}.
    */
   public record BlockSlice(int eraTag, MemorySegment raw) {}
 

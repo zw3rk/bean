@@ -65,6 +65,7 @@ for type in \
   require_file \
     "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$type.java"
 done
+bash scripts/check-node-diagnostics-supported-api.sh >/dev/null
 
 for type in \
   SnapshotBundleLoader SnapshotUtxoStores SnapshotLedgerStateFactory; do

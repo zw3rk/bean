@@ -179,8 +179,7 @@ public final class Phase2Diagnostics {
   }
 
   /** Evaluate a V2 mint/certificate script with {@code (redeemer, context)} arguments. */
-  public static String evaluateV2(
-      byte[] scriptFlat, byte[] redeemerData, byte[] scriptContext) {
+  public static String evaluateV2(byte[] scriptFlat, byte[] redeemerData, byte[] scriptContext) {
     return ScriptDataBuilderBridge.evalV2TwoArg(
         copy(scriptFlat, "scriptFlat"),
         copy(redeemerData, "redeemerData"),
@@ -204,8 +203,7 @@ public final class Phase2Diagnostics {
   }
 
   /** Evaluate a one-argument V3 script under an explicitly selected deployed cost vector. */
-  public static String evaluateV3(
-      byte[] scriptFlat, byte[] scriptContext, CostVector costVector) {
+  public static String evaluateV3(byte[] scriptFlat, byte[] scriptContext, CostVector costVector) {
     Objects.requireNonNull(costVector, "costVector");
     requireLanguage(costVector, Language.PLUTUS_V3);
     return ScriptDataBuilderBridge.evalV3OneArgDeployed(
@@ -219,10 +217,7 @@ public final class Phase2Diagnostics {
    * template.
    */
   public static String evaluateV1V2(
-      byte[] scriptFlat,
-      CostVector costVector,
-      Semantics semantics,
-      DataArguments arguments) {
+      byte[] scriptFlat, CostVector costVector, Semantics semantics, DataArguments arguments) {
     Objects.requireNonNull(costVector, "costVector");
     Objects.requireNonNull(semantics, "semantics");
     Objects.requireNonNull(arguments, "arguments");
@@ -271,8 +266,7 @@ public final class Phase2Diagnostics {
       }
     }
 
-    ConwayTx.DecodedTransaction target =
-        ConwayTx.decodeTransaction(targetTransaction.clone());
+    ConwayTx.DecodedTransaction target = ConwayTx.decodeTransaction(targetTransaction.clone());
     Transaction tx = target.body();
     WitnessSet witnesses = target.witnessSet();
     String normalized = normalizeNetwork(network);
@@ -326,7 +320,7 @@ public final class Phase2Diagnostics {
           .append(",cpu=")
           .append(redeemer.exUnitsSteps())
           .append(") ctxhash=")
-          .append(hex.formatHex(Blake2b.hash256(context)), 0, 8)
+          .append(contextHashPrefix(context))
           .append('\n')
           .append("    ctx=")
           .append(hex.formatHex(context))
@@ -334,8 +328,7 @@ public final class Phase2Diagnostics {
     }
 
     Phase2Validator.Result result =
-        Phase2Validator.evaluateScripts(
-            tx, witnesses, params, utxo, slotTime, protocolMajor);
+        Phase2Validator.evaluateScripts(tx, witnesses, params, utxo, slotTime, protocolMajor);
     report
         .append("SOAK VERDICT: bean valid=")
         .append(result.valid())
@@ -364,6 +357,11 @@ public final class Phase2Diagnostics {
       throw new IllegalArgumentException(
           "expected " + expected + " cost vector, got " + costVector.language());
     }
+  }
+
+  /** The RCA report's byte-identical 16-hex-character Blake2b-256 context prefix. */
+  static String contextHashPrefix(byte[] context) {
+    return HexFormat.of().formatHex(Blake2b.hash256(context)).substring(0, 16);
   }
 
   private static void addVector(

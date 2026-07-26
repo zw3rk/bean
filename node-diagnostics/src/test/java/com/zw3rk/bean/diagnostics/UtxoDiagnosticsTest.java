@@ -18,11 +18,16 @@ package com.zw3rk.bean.diagnostics;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics.Verdict;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The cheap no-gap-invariant health predicate (#75): the overlay point vs the durable chain-store
@@ -113,5 +118,61 @@ final class UtxoDiagnosticsTest {
         Verdict.AHEAD,
         UtxoDiagnostics.check(at(200L), at(100L), 50L).verdict(),
         "ahead is a violation regardless of the behind-threshold");
+  }
+
+  @Test
+  void rejectsNegativeSlotsAndThresholds() {
+    assertThrows(
+        IllegalArgumentException.class, () -> UtxoDiagnostics.check(at(-1L), OptionalLong.empty()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> UtxoDiagnostics.check(OptionalLong.empty(), at(Long.MIN_VALUE)));
+    assertThrows(IllegalArgumentException.class, () -> UtxoDiagnostics.check(at(0L), at(0L), -1L));
+    assertThrows(
+        IllegalArgumentException.class, () -> new UtxoDiagnostics(Verdict.OK, at(-1L), at(0L), 0L));
+  }
+
+  @Test
+  void zeroAndMaxSlotsHaveExactNonOverflowingDivergence() {
+    UtxoDiagnostics ahead = UtxoDiagnostics.check(at(Long.MAX_VALUE), at(0L));
+    assertEquals(Verdict.AHEAD, ahead.verdict());
+    assertEquals(Long.MAX_VALUE, ahead.divergenceSlots());
+
+    UtxoDiagnostics behind = UtxoDiagnostics.check(at(0L), at(Long.MAX_VALUE), Long.MAX_VALUE - 1);
+    assertEquals(Verdict.FAR_BEHIND, behind.verdict());
+    assertEquals(Long.MAX_VALUE, behind.divergenceSlots());
+
+    UtxoDiagnostics equal = UtxoDiagnostics.check(at(Long.MAX_VALUE), at(Long.MAX_VALUE));
+    assertEquals(Verdict.OK, equal.verdict());
+    assertEquals(0L, equal.divergenceSlots());
+  }
+
+  @Test
+  void inspectReadsAValidBoundedOverlayPoint(@TempDir Path dbDir) throws Exception {
+    byte[] point =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(2)
+            .writeUInt(12_345L)
+            .writeBytes(new byte[32])
+            .toByteArray();
+    Files.write(dbDir.resolve("utxo-overlay-lsm-point"), point);
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(at(12_345L), inspected.overlaySlot());
+    assertTrue(inspected.chainStoreSlot().isEmpty());
+  }
+
+  @Test
+  void inspectRejectsAnOversizedPointWithoutReadingItUnbounded(@TempDir Path dbDir)
+      throws Exception {
+    Files.write(dbDir.resolve("utxo-overlay-lsm-point"), new byte[4_097]);
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertTrue(inspected.overlaySlot().isEmpty());
+    assertTrue(inspected.chainStoreSlot().isEmpty());
   }
 }

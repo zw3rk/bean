@@ -17,12 +17,15 @@
 package com.zw3rk.bean.diagnostics.checkpoint;
 
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Arrays;
 import java.util.Optional;
@@ -183,7 +186,8 @@ public final class LedgerCheckpointResume {
    * snapshotUtxo::forEachLiveOutput} → {@code ls::seedUtxo}); it is invoked with the fresh state so
    * the caller does not need to know the restore order. The returned {@link LedgerState} is at
    * {@code settledPoint} and ready to be wrapped in a {@link
-   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker} that folds {@code (settledPoint, tip]}.
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker} that folds {@code (settledPoint,
+   * tip]}.
    */
   public static LedgerState restoreLedgerState(
       Validated validated, java.util.function.Consumer<LedgerState> reDeriveIncrementalStake) {

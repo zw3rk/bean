@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,11 +39,7 @@ public final class EtaDiagnostics {
 
   /** The five immutable nonces carried by the Praos chain-dependent state. */
   public record NonceState(
-      byte[] epoch,
-      byte[] evolving,
-      byte[] candidate,
-      byte[] lab,
-      byte[] lastEpochBlock) {
+      byte[] epoch, byte[] evolving, byte[] candidate, byte[] lab, byte[] lastEpochBlock) {
     public NonceState {
       epoch = epoch.clone();
       evolving = evolving.clone();
@@ -145,6 +142,30 @@ public final class EtaDiagnostics {
             new LeadershipScheduleProbe.Request(
                 fromSlot, toSlot, epochNonce, vrfSecret, sigma, activeSlots))
         .leaderSlots();
+  }
+
+  /**
+   * Format the schedule probe's stable operator banner. Ratios are normalized exactly as they are
+   * for the production leader predicate while keeping the public boundary JDK-only.
+   */
+  public static String scheduleProbeBanner(
+      byte[] epochNonce,
+      long fromSlot,
+      long toSlot,
+      BigInteger sigmaNumerator,
+      BigInteger sigmaDenominator,
+      BigInteger activeSlotsNumerator,
+      BigInteger activeSlotsDenominator) {
+    Ratio sigma = new Ratio(sigmaNumerator, sigmaDenominator);
+    Ratio activeSlots = new Ratio(activeSlotsNumerator, activeSlotsDenominator);
+    return String.format(
+        "η-probe: η=%s slots [%d,%d) f=%s σ=%s/%s",
+        HexFormat.of().formatHex(epochNonce),
+        fromSlot,
+        toSlot,
+        activeSlots,
+        sigma.numerator(),
+        sigma.denominator());
   }
 
   private static Checkpoint fromCheckpoint(PraosNonceCheckpoint checkpoint) {

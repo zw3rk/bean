@@ -18,9 +18,11 @@ package com.zw3rk.bean.diagnostics;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.OptionalLong;
 
 /**
@@ -45,7 +47,17 @@ import java.util.OptionalLong;
 public record UtxoDiagnostics(
     Verdict verdict, OptionalLong overlaySlot, OptionalLong chainStoreSlot, long divergenceSlots) {
 
-  private static final long MAX_POINT_FILE_BYTES = 4_096;
+  private static final int MAX_POINT_FILE_BYTES = 4_096;
+
+  public UtxoDiagnostics {
+    Objects.requireNonNull(verdict, "verdict");
+    requireNonNegativeSlot(Objects.requireNonNull(overlaySlot, "overlaySlot"), "overlaySlot");
+    requireNonNegativeSlot(
+        Objects.requireNonNull(chainStoreSlot, "chainStoreSlot"), "chainStoreSlot");
+    if (divergenceSlots < 0) {
+      throw new IllegalArgumentException("divergenceSlots must be non-negative");
+    }
+  }
 
   /** The health verdict over the overlay-point vs chain-store-tip comparison. */
   public enum Verdict {
@@ -73,6 +85,13 @@ public record UtxoDiagnostics(
    */
   public static UtxoDiagnostics check(
       OptionalLong overlaySlot, OptionalLong chainStoreSlot, long behindThresholdSlots) {
+    Objects.requireNonNull(overlaySlot, "overlaySlot");
+    Objects.requireNonNull(chainStoreSlot, "chainStoreSlot");
+    requireNonNegativeSlot(overlaySlot, "overlaySlot");
+    requireNonNegativeSlot(chainStoreSlot, "chainStoreSlot");
+    if (behindThresholdSlots < 0) {
+      throw new IllegalArgumentException("behindThresholdSlots must be non-negative");
+    }
     if (overlaySlot.isEmpty() || chainStoreSlot.isEmpty()) {
       return new UtxoDiagnostics(Verdict.OK, overlaySlot, chainStoreSlot, 0);
     }
@@ -80,9 +99,10 @@ public record UtxoDiagnostics(
     long store = chainStoreSlot.getAsLong();
     if (over > store) {
       // The invariant violation: the overlay raced ahead of the durable chain-store tip.
-      return new UtxoDiagnostics(Verdict.AHEAD, overlaySlot, chainStoreSlot, over - store);
+      return new UtxoDiagnostics(
+          Verdict.AHEAD, overlaySlot, chainStoreSlot, Math.subtractExact(over, store));
     }
-    long behind = store - over;
+    long behind = Math.subtractExact(store, over);
     if (behind > behindThresholdSlots) {
       return new UtxoDiagnostics(Verdict.FAR_BEHIND, overlaySlot, chainStoreSlot, behind);
     }
@@ -136,19 +156,27 @@ public record UtxoDiagnostics(
   }
 
   private static OptionalLong readOverlayPointSlot(Path pointFile) {
-    try {
-      if (!Files.isRegularFile(pointFile)
-          || Files.size(pointFile) == 0
-          || Files.size(pointFile) > MAX_POINT_FILE_BYTES) {
+    if (!Files.isRegularFile(pointFile)) {
+      return OptionalLong.empty();
+    }
+    try (InputStream in = Files.newInputStream(pointFile)) {
+      byte[] encoded = in.readNBytes(MAX_POINT_FILE_BYTES + 1);
+      if (encoded.length == 0 || encoded.length > MAX_POINT_FILE_BYTES) {
         return OptionalLong.empty();
       }
-      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(pointFile)));
+      CborReader r = new CborReader(MemorySegment.ofArray(encoded));
       r.readArrayHeader(); // [version, point]
       r.readUInt(); // version
       r.readArrayHeader(); // [slot, hash]
       return OptionalLong.of(r.readUInt());
     } catch (RuntimeException | java.io.IOException e) {
       return OptionalLong.empty();
+    }
+  }
+
+  private static void requireNonNegativeSlot(OptionalLong slot, String name) {
+    if (slot.isPresent() && slot.getAsLong() < 0) {
+      throw new IllegalArgumentException(name + " must be non-negative");
     }
   }
 

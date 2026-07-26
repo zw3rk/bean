@@ -115,14 +115,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * {@link #head} layers give value-undo-free rollback for the &lt;k window (drop layers), but a
    * block that has already FOLDED into the settled overlay runs cannot be reverted that way. Honest
    * Praos never rolls back past the fold frontier (it is ≥ {@link #maxHistory} = k deep), but the
-   * single-peer {@link com.zw3rk.bean.node.NodeFollower} used to silently NO-OP such a
-   * rollback and freeze the live view: {@link #currentPoint} stayed at the pre-rollback tip, so the
-   * {@link #applyDiff} idempotency guard dropped every re-applied block of the winning branch
+   * single-peer follower used to silently NO-OP such a rollback and freeze the live view: {@link
+   * #currentPoint} stayed at the pre-rollback tip, so the {@link #applyDiff} idempotency guard
+   * dropped every re-applied block of the winning branch
    * (`lode/research/storage/utxo-reorg-view-corruption.md`). We fix it with a bounded, in-memory
-   * undo-log — the ep17 {@link com.zw3rk.bean.node.FromGenesisEpochNonce} pattern adapted to
-   * the two-tier UTxO. It is <b>not</b> the production leios path (that drives {@code
-   * MultiForkUtxoSink}, whose rollback is separate); here it hardens the direct-{@code
-   * SnapshotUtxoLsm} sink against a rollback below its own fold frontier.
+   * undo-log — the epoch-nonce engine's pattern adapted to the two-tier UTxO. It is <b>not</b> the
+   * production Leios path (that drives {@code MultiForkUtxoSink}, whose rollback is separate); here
+   * it hardens the direct-{@code SnapshotUtxoLsm} sink against a rollback below its own fold
+   * frontier.
    *
    * <p>{@link #volatileUndo} holds, per still-volatile block, the value each key it touches had
    * <em>before</em> that block ({@link LedgerHandle#lookup} at apply time = the value at the parent
@@ -585,12 +585,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * Rewind the overlay's <b>applied point</b> back to {@code resumePoint} so a re-followed window
    * is actually re-applied rather than silently skipped (#74). On a restart the durable chain-store
    * tip can lag the overlay's persisted point — the volatile (&lt;k) blocks above the chain store's
-   * tip were lost while the overlay checkpoint ran ahead. {@link
-   * com.zw3rk.bean.node.NodeFollower} then correctly re-follows from the EARLIER (by slot)
-   * point, but {@link #apply}'s idempotency guard would skip every block whose slot is ≤ the
-   * overlay's (ahead) {@link #currentPoint} — so the outputs created in that window are never
-   * re-added (a real 10,000-ADA funding UTxO went missing from {@code query utxo} this way,
-   * root-caused live on magic-164, 2026-06-25).
+   * tip were lost while the overlay checkpoint ran ahead. The follower then correctly re-follows
+   * from the EARLIER (by slot) point, but {@link #apply}'s idempotency guard would skip every block
+   * whose slot is ≤ the overlay's (ahead) {@link #currentPoint} — so the outputs created in that
+   * window are never re-added (a real 10,000-ADA funding UTxO went missing from {@code query utxo}
+   * this way, root-caused live on magic-164, 2026-06-25).
    *
    * <p>Realigning drops the volatile layers above {@code resumePoint} ({@link
    * LedgerHandle#truncateTo}, a chain walk — no value-undo) and resets {@link #currentPoint} to it,
@@ -965,8 +964,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * checkpoint write) — resuming from a checkpoint that does not match the runs would serve a stale
    * UTxO set. In that case we ignore the checkpoint and start from the {@code basePoint}
    * (genesis/origin for a snapshot-less net), so the overlay rebuilds cleanly from the chain rather
-   * than serving stale data. The {@code FullNodeMain} resume reconciliation truncates the
-   * now-suspect runs to match.
+   * than serving stale data. The node-side resume reconciliation truncates the now-suspect runs to
+   * match.
    */
   private void loadCheckpoint() {
     try {

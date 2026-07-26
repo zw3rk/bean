@@ -21,11 +21,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.CostVector;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.DataArguments;
 import com.zw3rk.bean.diagnostics.Phase2Diagnostics.Language;
 import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -114,11 +116,18 @@ final class Phase2DiagnosticsTest {
   @Test
   void rejectsEmptyOrMalformedVectors() {
     assertThrows(
-        IllegalArgumentException.class,
-        () -> new CostVector(Language.PLUTUS_V1, new long[0]));
-    assertThrows(
-        IllegalArgumentException.class, () -> CostVector.parse(Language.PLUTUS_V1, "[]"));
+        IllegalArgumentException.class, () -> new CostVector(Language.PLUTUS_V1, new long[0]));
+    assertThrows(IllegalArgumentException.class, () -> CostVector.parse(Language.PLUTUS_V1, "[]"));
     assertThrows(
         NumberFormatException.class, () -> CostVector.parse(Language.PLUTUS_V1, "1,nope,3"));
+  }
+
+  @Test
+  void contextHashPrefixRemainsSixteenHexCharacters() {
+    byte[] context = {1, 2, 3, 4};
+    String expected = HexFormat.of().formatHex(Blake2b.hash256(context)).substring(0, 16);
+
+    assertEquals(expected, Phase2Diagnostics.contextHashPrefix(context));
+    assertEquals(16, Phase2Diagnostics.contextHashPrefix(context).length());
   }
 }

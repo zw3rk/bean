@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+CHECKER="$ROOT/scripts/check-node-diagnostics-supported-api.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-diagnostics-api-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+fresh_fixture() {
+  local name=$1
+  local fixture="$TMP/$name"
+  mkdir -p \
+    "$fixture/config/architecture" \
+    "$fixture/node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics" \
+    "$fixture/architecture-tests"
+  cp "$ROOT/config/architecture/node-diagnostics-supported-api.txt" \
+    "$fixture/config/architecture/"
+  cp -R "$ROOT/node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/." \
+    "$fixture/node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/"
+  cp -R "$ROOT/architecture-tests/external-consumer-node-diagnostics" \
+    "$fixture/architecture-tests/"
+  printf '%s\n' "$fixture"
+}
+
+expect_failure() {
+  local label=$1
+  local fixture=$2
+  local expected=$3
+  local output
+  if output=$("$CHECKER" "$fixture" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected' in output: $output"
+}
+
+[[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
+"$CHECKER" "$ROOT" >/dev/null
+
+unsupported_import=$(fresh_fixture unsupported-import)
+consumer=$(
+  find "$unsupported_import/architecture-tests/external-consumer-node-diagnostics/src/main/java" \
+    -type f -name '*.java' -print -quit
+)
+sed -i.bak \
+  's/import com.zw3rk.bean.diagnostics.UtxoDiagnostics;/import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;/' \
+  "$consumer"
+rm "$consumer.bak"
+expect_failure "unsupported package import" "$unsupported_import" \
+  "external consumer imports a type outside the supported API allowlist"
+
+extra_dependency=$(fresh_fixture extra-dependency)
+# shellcheck disable=SC2016
+sed -i.bak \
+  '/implementation("$cutGroup:node-diagnostics:$cutVersion")/a\
+    implementation("$cutGroup:consensus:$cutVersion")' \
+  "$extra_dependency/architecture-tests/external-consumer-node-diagnostics/build.gradle.kts"
+rm "$extra_dependency/architecture-tests/external-consumer-node-diagnostics/build.gradle.kts.bak"
+expect_failure "extra direct dependency" "$extra_dependency" \
+  "external consumer must declare exactly one direct dependency"
+
+internal_allowlist=$(fresh_fixture internal-allowlist)
+printf '%s\n' \
+  'com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader' \
+  >>"$internal_allowlist/config/architecture/node-diagnostics-supported-api.txt"
+expect_failure "internal allowlist entry" "$internal_allowlist" \
+  "allowlist may contain only direct diagnostics facade types"
+
+printf 'PASS: node-diagnostics supported API policy fixtures\n'

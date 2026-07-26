@@ -37,11 +37,10 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
  * collateral consumed but its body's effects — including any proposals/votes/certificates — are not
  * applied.
  *
- * <p><b>Mutable state behind a synchronization contract</b> (mirroring {@link
- * com.zw3rk.bean.node.localclient.SnapshotUtxo}): the follow loop applies blocks on one
- * thread; queries may read on others, so every method is {@code synchronized}. Application is
- * idempotent per chain point — a re-fetch/re-apply after a transient follow failure (the reconnect
- * path) must not double-table a proposal or double-record a vote.
+ * <p><b>Mutable state behind a synchronization contract</b> (mirroring the live UTxO state): the
+ * follow loop applies blocks on one thread; queries may read on others, so every method is {@code
+ * synchronized}. Application is idempotent per chain point — a re-fetch/re-apply after a transient
+ * follow failure (the reconnect path) must not double-table a proposal or double-record a vote.
  *
  * <p><b>Precise rollback (Stage B2).</b> {@link GovState}/{@link VoteDelegationState} are immutable
  * values, so a per-block checkpoint is just a pair of references — cheap. We keep a bounded history
@@ -70,9 +69,10 @@ public final class GovernanceTracker implements BlockSink {
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
   /**
-   * Maps a block's slot to its epoch ({@code gasProposedIn}) so a followed-block proposal is recorded
-   * with the byte-exact {@code GovActionState} meta. {@code null} disables meta capture (the legacy
-   * fold; post-snapshot proposals then stay out of the {@code GetProposals} reply, as before).
+   * Maps a block's slot to its epoch ({@code gasProposedIn}) so a followed-block proposal is
+   * recorded with the byte-exact {@code GovActionState} meta. {@code null} disables meta capture
+   * (the legacy fold; post-snapshot proposals then stay out of the {@code GetProposals} reply, as
+   * before).
    */
   private final java.util.function.LongUnaryOperator slotToEpoch;
 
@@ -128,9 +128,10 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * A tracker for a <b>monotonic</b> replay that never rolls back (the from-genesis certification
    * driver): minimal checkpoint history, so it does not retain ~k copies of the {@link GovState} +
-   * staker→DRep {@link VoteDelegationState} — at mainnet/Preprod scale (10⁵ delegations) the default
-   * {@code k}-deep history is several GB and exhausts the heap over a long replay. Forward folding
-   * needs no history; only {@code rollbackTo} consumes it, which a monotonic replay never calls.
+   * staker→DRep {@link VoteDelegationState} — at mainnet/Preprod scale (10⁵ delegations) the
+   * default {@code k}-deep history is several GB and exhausts the heap over a long replay. Forward
+   * folding needs no history; only {@code rollbackTo} consumes it, which a monotonic replay never
+   * calls.
    */
   public static GovernanceTracker forMonotonicReplay() {
     return new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, 1);
@@ -173,7 +174,8 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
-    // Collect the block's valid-tx governance + delegations, then fold each in a SINGLE batched copy
+    // Collect the block's valid-tx governance + delegations, then fold each in a SINGLE batched
+    // copy
     // of its backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx. The
     // per-tx copy is O(map) per tx → O(map·txs) per epoch, which OOMs the from-genesis replay via
     // floating garbage in a gov/delegation-surge epoch (the retained state is tiny — the cost is
@@ -253,9 +255,10 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * Fold one valid tx body, recording the byte-exact {@code GovActionState} meta ({@code
-   * gasProposedIn = epoch}, verbatim procedure, {@code gasExpiresAfter = epoch + govActionLifetime})
-   * for the proposals it tables when {@code epoch >= 0}. {@code epoch < 0} folds meta-less (the legacy
-   * path). Package-visible for unit testing the meta capture without a full block.
+   * gasProposedIn = epoch}, verbatim procedure, {@code gasExpiresAfter = epoch +
+   * govActionLifetime}) for the proposals it tables when {@code epoch >= 0}. {@code epoch < 0}
+   * folds meta-less (the legacy path). Package-visible for unit testing the meta capture without a
+   * full block.
    */
   synchronized void applyTxBody(byte[] bodyBytes, long epoch) {
     // Read the CURRENTLY-ENACTED govActionLifetime now (see applyBlock / the field Javadoc): a

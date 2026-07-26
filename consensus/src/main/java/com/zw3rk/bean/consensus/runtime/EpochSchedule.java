@@ -16,15 +16,14 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
-
 /**
  * Converts an absolute slot to its epoch number — the per-network era schedule used to detect epoch
- * boundaries in the follow path (so {@link GovernanceEnactor} can run RATIFY/ENACT once per
- * boundary). This same schedule now also anchors bean's N2C {@code GetEraHistory} (via {@link
- * #forMagic} in {@code LocalStateQueryDispatcher.interpreter}); the old "hard-coded to Preview
- * ({@code epochSize 86400})" limitation was retired when the era history became per-network. (Note
- * for wire encoders: an era's {@code Bound.time} is a {@code RelativeTime} — CBOR-encoded in
- * PICOSECONDS, not the seconds this class works in; see {@code n2c-syncprogress-rca.md}.)
+ * boundaries in the follow path (so the governance enactor can run RATIFY/ENACT once per boundary).
+ * This same schedule now also anchors bean's N2C {@code GetEraHistory} (via {@link #forMagic} in
+ * {@code LocalStateQueryDispatcher.interpreter}); the old "hard-coded to Preview ({@code epochSize
+ * 86400})" limitation was retired when the era history became per-network. (Note for wire encoders:
+ * an era's {@code Bound.time} is a {@code RelativeTime} — CBOR-encoded in PICOSECONDS, not the
+ * seconds this class works in; see {@code n2c-syncprogress-rca.md}.)
  *
  * <p>Cardano slots are absolute seconds since the system start. Byron epochs are {@code 21600}
  * slots of 20 s; the Shelley era onward uses {@code 432000}-slot epochs of 1 s (both 5 days). For a
@@ -36,7 +35,7 @@ package com.zw3rk.bean.consensus.runtime;
  * <b>self-checked</b> against the bootstrap snapshot: {@link #agreesWith} confirms {@code
  * epochOf(snapshotSlot) == nesEL}, and the enactment trigger only engages when it holds — so a
  * wrong anchor degrades to "no governance enactment" (the protocol version is still kept current by
- * the header-driven {@link ProtocolVersionEnactor}), never to a wrong epoch.
+ * the header-driven protocol-version enactor), never to a wrong epoch.
  */
 public record EpochSchedule(
     long byronSlotsPerEpoch, long shelleyFirstSlot, long shelleyFirstEpoch, long shelleyEpochLength)

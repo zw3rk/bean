@@ -18,12 +18,12 @@ package com.zw3rk.bean.diagnostics.internal.phase2;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -44,9 +44,9 @@ import java.util.Map;
  * the Conway segments) — {@link #paramsFor} skips an absent language, so an Alonzo block resolves
  * its V1 model and a Babbage block its V1/V2, exactly as the chain had them.
  *
- * <p><b>Why this exists.</b> {@link Phase2CostModelTracker} folds the live-follow governance state
- * machine from genesis to <em>derive</em> the per-epoch {@code cost_models}, seeding V3 from {@code
- * conway-genesis.json} and V1/V2 from a snapshot's deployed vectors. That derivation is
+ * <p><b>Why this exists.</b> The node's phase-2 cost-model tracker folds the live-follow governance
+ * state machine from genesis to <em>derive</em> the per-epoch {@code cost_models}, seeding V3 from
+ * {@code conway-genesis.json} and V1/V2 from a snapshot's deployed vectors. That derivation is
  * <em>approximate</em> for historical blocks: it misses {@code cost_models} changes the governance
  * fold cannot reconstruct from the genesis seed — the hard-fork-introduced coefficient additions
  * (preprod e289: V1 166→332, V2 175→332, V3 297→350, the vanRossem builtins deployed under pv10
@@ -55,20 +55,19 @@ import java.util.Map;
  * mem exact, a systematic small cpu over-charge) are <em>purely</em> this historical-value
  * mismatch. Feeding the soak the <b>exact captured on-chain flats per epoch</b> removes it.
  *
- * <p><b>This is a SOAK-HARNESS concern, not a production one.</b> The live-follow path ({@code
- * FullNodeMain}) follows the tip and tracks the tip's current {@code cost_models} via governance,
- * so it is already byte-exact; this table only supplies the exact <em>historical</em> values the
- * settled-history replay needs. It does not touch the production path.
+ * <p><b>This is a SOAK-HARNESS concern, not a production one.</b> The live-follow path follows the
+ * tip and tracks the tip's current {@code cost_models} via governance, so it is already byte-exact;
+ * this table only supplies the exact <em>historical</em> values the settled-history replay needs.
+ * It does not touch the production path.
  *
  * <p><b>The selection.</b> Each block's epoch (from its slot, via the network {@link
  * EpochSchedule}) selects the {@code cost_models} active at that epoch; the cost vectors are
- * overlaid onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models} {@link
- * Enact} {@code ParameterChange} (the same overlay {@link
- * Phase2CostModelTracker#baseWithV3CostModel} builds), re-parsed into the {@link ProtocolParams}
- * the soak passes to {@code Phase2Validator.evaluateScripts}. The cost-function <em>shape</em>
- * (variant A/B/D/E) is still selected per-block by the header protocol version (FIX 2) inside
- * {@code Phase2Validator}; this table supplies only the exact per-epoch <em>coefficients</em> that
- * fold onto that shape.
+ * overlaid onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models}
+ * {@link Enact} {@code ParameterChange} (the same overlay the live cost-model tracker builds),
+ * re-parsed into the {@link ProtocolParams} the soak passes to {@code
+ * Phase2Validator.evaluateScripts}. The cost-function <em>shape</em> (variant A/B/D/E) is still
+ * selected per-block by the header protocol version (FIX 2) inside {@code Phase2Validator}; this
+ * table supplies only the exact per-epoch <em>coefficients</em> that fold onto that shape.
  *
  * <p><b>Run-length form.</b> {@code cost_models} change rarely (3 distinct sets across all of
  * preprod Conway), so the vendored file stores only the change points — each carries the full
@@ -109,7 +108,7 @@ public final class EpochCostModelTable {
    * Load the vendored exact per-epoch cost-model table for {@code network} from the classpath, or
    * {@code null} if no table is vendored for that network. {@code preprod} and {@code preview} are
    * vendored (the from-genesis soak networks); other networks return {@code null} so the caller
-   * falls back to the {@link Phase2CostModelTracker} gov-derived path.
+   * falls back to the node's governance-derived cost-model path.
    */
   public static EpochCostModelTable forNetwork(String network) {
     String resource = resourceFor(network);
@@ -194,9 +193,9 @@ public final class EpochCostModelTable {
 
   /**
    * Build the {@link ProtocolParams} carrying one segment's exact V1/V2/V3 cost models, overlaid
-   * onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models} {@link Enact}
-   * {@code ParameterChange} — the same overlay {@link Phase2CostModelTracker#baseWithV3CostModel}
-   * uses, so the re-parsed {@link CostModels} carry exactly the captured on-chain flats.
+   * onto the deployed-Conway base ({@link ConwayProtocolParams}) via a {@code cost_models} {@link
+   * Enact} {@code ParameterChange} — the same overlay the live cost-model tracker uses, so the
+   * re-parsed {@link CostModels} carry exactly the captured on-chain flats.
    *
    * <p>Each language entry is EITHER an inline integer array (the koios-residue historical vectors)
    * OR a <b>string reference</b> to an authoritative upstream source ({@link
@@ -271,8 +270,7 @@ public final class EpochCostModelTable {
 
   /**
    * The {@link ProtocolParams} (carrying the exact on-chain {@code cost_models}) active at the
-   * epoch the absolute {@code slot} falls in — the soak's per-slot selection ({@link
-   * Phase2GenesisSoak.PerEpochCostModel}).
+   * epoch the absolute {@code slot} falls in — the soak's per-slot selection.
    *
    * <p>A slot whose epoch is before the first vendored segment maps to the first segment (the
    * Conway-start cost model — the earliest a phase-2 script can appear); after the last segment,

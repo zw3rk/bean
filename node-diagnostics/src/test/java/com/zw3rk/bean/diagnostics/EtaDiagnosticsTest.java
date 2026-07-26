@@ -17,9 +17,11 @@
 package com.zw3rk.bean.diagnostics;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
+import java.math.BigInteger;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -58,6 +60,20 @@ final class EtaDiagnosticsTest {
   @Test
   void absentCheckpointIsEmpty(@TempDir Path dir) {
     assertFalse(EtaDiagnostics.readCheckpoint(dir.resolve("missing")).isPresent());
+  }
+
+  @Test
+  void scheduleProbeBannerPreservesNormalizedRatioRendering() {
+    assertEquals(
+        "η-probe: η=0102 slots [10,20) f=Ratio[numerator=1, denominator=20] σ=3/5",
+        EtaDiagnostics.scheduleProbeBanner(
+            new byte[] {1, 2},
+            10,
+            20,
+            BigInteger.valueOf(6),
+            BigInteger.TEN,
+            BigInteger.valueOf(2),
+            BigInteger.valueOf(40)));
   }
 
   private static byte[] fill(int size, int value) {

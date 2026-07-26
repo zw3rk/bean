@@ -16,13 +16,12 @@
  */
 package com.zw3rk.bean.consensus.utxo;
 
-
 /**
  * The N2C read surface of the node's live UTxO: {@code GetUTxOByTxIn} / {@code GetUTxOByAddress},
  * each returning the {@code { [txid, ix] => txOut }} CBOR map a {@code cardano-cli} expects. The
  * off-heap engine-backed {@link SnapshotUtxoLsm} implements it (the proven heap overlay was retired
- * after a broad equivalence gate), so {@link SnapshotNodeQueryState} and {@code FullNodeMain} stay
- * decoupled from the storage engine behind this interface.
+ * after a broad equivalence gate), so node-query and composition-root code stay decoupled from the
+ * storage engine behind this interface.
  */
 public interface SnapshotUtxoView {
 

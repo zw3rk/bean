@@ -90,16 +90,9 @@ public final class EtaScheduleProbeMain {
       System.exit(2);
     }
     byte[] sk = vrfSecretFromEnvelope(skey);
-    System.out.printf(
-        "η-probe: η=%s slots [%d,%d) f=%s σ=%s/%s%n",
-        HexFormat.of().formatHex(eta),
-        from,
-        to,
-        f[0] + "/" + f[1],
-        sigma[0],
-        sigma[1]);
-    var slots =
-        EtaDiagnostics.leaderSlots(from, to, eta, sk, sigma[0], sigma[1], f[0], f[1]);
+    System.out.println(
+        EtaDiagnostics.scheduleProbeBanner(eta, from, to, sigma[0], sigma[1], f[0], f[1]));
+    var slots = EtaDiagnostics.leaderSlots(from, to, eta, sk, sigma[0], sigma[1], f[0], f[1]);
     System.out.printf("leader slots (%d): %s%n", slots.size(), slots);
   }
 }
