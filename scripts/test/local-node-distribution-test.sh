@@ -218,7 +218,7 @@ expect_failure "stale contents ledger" "distribution checksum mismatch" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" "$stale_contents"
 
 wrong_sha=0000000000000000000000000000000000000000
-expect_failure "wrong source SHA" "provenance source SHA mismatch" \
+expect_failure "wrong source SHA" "source SHA does not equal verifier checkout HEAD" \
   "$VERIFIER" --source-sha "$wrong_sha" "$positive"
 expect_failure "short source SHA" "must be one exact lowercase 40-hex commit" \
   "$VERIFIER" --source-sha deadbeef "$positive"
