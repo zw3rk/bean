@@ -38,7 +38,12 @@ final class PeerDiscoveryTest {
   void peerSharedAddressesArePublicOnly() {
     assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x7F000001L, 3001)));
     assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x0A000001L, 3001)));
+    assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0xAC100001L, 3001)));
     assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0xC0A80101L, 3001)));
+    assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x64400001L, 3001)));
+    assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x08080808L, 0)));
+    assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x08080808L, 32768)));
+    assertNull(PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x08080808L, 49152)));
     assertEquals(
         new PeerEndpoint("8.8.8.8", 3001),
         PeerDiscovery.toEndpoint(new PeerAddress.Ipv4(0x08080808L, 3001)));

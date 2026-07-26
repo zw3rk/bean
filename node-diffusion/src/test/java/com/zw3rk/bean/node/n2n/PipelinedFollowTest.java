@@ -18,9 +18,11 @@ package com.zw3rk.bean.node.n2n;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import java.util.ArrayDeque;
@@ -82,6 +84,54 @@ final class PipelinedFollowTest {
     assertEquals(4, pipe.inFlight());
   }
 
+  @Test
+  void synchronousConvenienceSendsOnceAndDrainsAwaitReplyBeforeReturning() {
+    ScriptedSession session = new ScriptedSession();
+    ChainSyncMessage finalReply = rollForward(1000);
+    session.replies.add(new ChainSyncMessage.AwaitReply());
+    session.replies.add(finalReply);
+
+    assertSame(finalReply, session.requestNext());
+    assertEquals(1, session.sends);
+    assertEquals(2, session.receives);
+  }
+
+  @Test
+  void explicitNonPipelinedAdapterCompletesOneRequest() {
+    ChainSyncMessage finalReply = rollForward(1000);
+    N2nFollowSession session = N2nFollowSession.nonPipelined(new SynchronousSession(finalReply));
+
+    session.sendRequestNext();
+
+    assertSame(finalReply, session.receiveNext());
+  }
+
+  @Test
+  void explicitNonPipelinedAdapterRejectsSecondSendBeforeReceive() {
+    N2nFollowSession session =
+        N2nFollowSession.nonPipelined(new SynchronousSession(rollForward(1000)));
+    session.sendRequestNext();
+
+    assertThrows(IllegalStateException.class, session::sendRequestNext);
+  }
+
+  @Test
+  void explicitNonPipelinedAdapterRejectsReceiveWithoutSend() {
+    N2nFollowSession session =
+        N2nFollowSession.nonPipelined(new SynchronousSession(rollForward(1000)));
+
+    assertThrows(IllegalStateException.class, session::receiveNext);
+  }
+
+  @Test
+  void explicitNonPipelinedAdapterRejectsAwaitReplyFromSynchronousDelegate() {
+    N2nFollowSession session =
+        N2nFollowSession.nonPipelined(new SynchronousSession(new ChainSyncMessage.AwaitReply()));
+    session.sendRequestNext();
+
+    assertThrows(ProtocolException.class, session::receiveNext);
+  }
+
   private static ChainSyncMessage rollForward(long tipBlockNo) {
     return new ChainSyncMessage.RollForward(
         new byte[] {0}, new Tip(Point.at(tipBlockNo, new byte[32]), tipBlockNo));
@@ -98,11 +148,6 @@ final class PipelinedFollowTest {
     }
 
     @Override
-    public ChainSyncMessage requestNext() {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
     public void sendRequestNext() {
       sends++;
     }
@@ -111,6 +156,32 @@ final class PipelinedFollowTest {
     public ChainSyncMessage receiveNext() {
       receives++;
       return replies.removeFirst();
+    }
+
+    @Override
+    public List<byte[]> fetchRange(Point from, Point to) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void close() {}
+  }
+
+  private static final class SynchronousSession implements N2nFollowSession.NonPipelined {
+    private final ChainSyncMessage reply;
+
+    SynchronousSession(ChainSyncMessage reply) {
+      this.reply = reply;
+    }
+
+    @Override
+    public ChainSyncMessage findIntersect(List<Point> points) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public ChainSyncMessage requestNext() {
+      return reply;
     }
 
     @Override
