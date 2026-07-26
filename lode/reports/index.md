@@ -169,4 +169,5 @@ title: "reports/ index"
 - [PKG-14 wire-neutral transaction references at `9196949a6`](2026-07-26-pkg-14-txref-9196949a6.md)
 - [PKG-15 neutral Kalxas sentry domain at `9196949a6`](2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)
+- [CUT-05B complete owner root overlays](2026-07-27-cut05b-owner-root-overlays.md)
 - [PKG-06B repository boundary contract catalog](2026-07-27-pkg-06b-repository-boundary-contracts.md)

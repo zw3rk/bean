@@ -1,7 +1,7 @@
 allprojects {
     group = "kr.co.bitgongjakso.cardano"
-    version = "0.0.0-provisional"
+    version = "0.0.0-structural"
 }
 
-// Dependency coordinates and version alignment are intentionally absent. PKG-16D supplies only
-// approved immutable zw3rk artifacts after D-02B and D-06; this template must not guess them.
+// Dependency coordinates and version alignment are intentionally absent. The accepted immutable
+// zw3rk artifact family and lock must land before this downstream root becomes build-ready.

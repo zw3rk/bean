@@ -1,7 +1,8 @@
 # Bitgongjakso repository guidance
 
-This is the provisional root policy for the wallet, relay, integration, control-plane, and node
-operations product described by ADR-0040.
+This is the structural root policy for the wallet, relay, integration, control-plane, and node
+operations product described by ADR-0040. Its exact projects are `bean-commons`, `bean-wallet`,
+`node-ops-forge`, `node-ops-perf`, `node-ops-tools`, `relay-app`, `relay-runtime`, and `tx-fuzzer`.
 
 ## Boundary
 
@@ -13,12 +14,13 @@ operations product described by ADR-0040.
 
 ## Authority
 
-`NOT_D01B_NOT_CUT_AUTHORITY` applies. D-12, supported zw3rk artifacts, relay/tool extraction,
-standalone builds, compatibility rehearsals, and owner approval are still required. The provisional
-workflow may check policy only; it may not publish or deploy.
+`NOT_D01B_NOT_CUT_AUTHORITY` applies. Exact cross-owner coordinate conversion, an immutable
+artifact lock, standalone builds, compatibility rehearsals, and owner approval are still required.
+Readiness is `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`. The workflow may check policy only;
+it may not publish or deploy.
 
 ## Verification
 
-Run `make policy-check` for this scaffold. Build, check, publish, release, deploy, and materialize
+Run `make policy-check` for this overlay. Build, check, publish, release, deploy, and materialize
 targets fail closed. A later, separately reviewed root may introduce a product build only after
-PKG-16D and the accepted LEAN-01/LEAN-05 module roots land.
+the exact immutable dependency contract lands.

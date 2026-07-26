@@ -1,0 +1,19 @@
+# zw3rk bean node — structural root overlay
+
+This CUT-05B overlay defines the complete zw3rk project root: `bean-platform`, `benchmark`, `cbor`,
+`consensus`, `crypto`, `crypto-ffi-sodium`, `ledger-byron`, `ledger-conway`, `ledger-dijkstra`,
+`network-mux`, `network-protocols`, `node-app`, `node-diagnostics`, `node-diffusion`,
+`node-observability-api`, `plutus-uplc`, `storage`, and `testkit`. The list is exact and
+unconditional.
+
+This is root policy, not a materialized destination repository. Readiness:
+`STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`. It defines no release coordinate, artifact location,
+remote, credential, or live action.
+
+The shared `LICENSE`, source `NOTICE`, and license header remain materializer inputs. Owner-specific
+NOTICE assembly is separately blocked and is not guessed by this overlay.
+
+The manual CI workflow is read-only and policy-only. All build, check, publish, release, deploy,
+and materialize Make targets fail closed.
+
+Marker: `NOT_D01B_NOT_CUT_AUTHORITY`.

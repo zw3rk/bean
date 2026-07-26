@@ -75,7 +75,7 @@ expect_failure "missing owner project" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-perl -pi -e 's/\\)$/, "bean-index")/' "$settings"
+perl -pi -e 's/\)$/, "bean-index")/' "$settings"
 expect_failure "foreign owner project" \
   "bitgongjakso settings project set mismatch: missing=- foreign=bean-index" \
   "$CHECKER" "$fixture"
@@ -95,7 +95,7 @@ expect_failure "stale provisional scope claim" \
 restore_fixture
 
 printf '\nrepositories { mavenLocal() }\n' \
-  >>"$fixture/config/architecture/kalxas-root-template/build.gradle.kts"
+  >>"$fixture/config/architecture/kalxas-root-template/gradle.properties"
 expect_failure "local dependency fallback" \
   "kalxas root contains forbidden dependency fallback syntax" \
   "$CHECKER" "$fixture"

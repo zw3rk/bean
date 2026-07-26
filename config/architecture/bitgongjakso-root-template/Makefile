@@ -4,7 +4,7 @@
 
 help:
 	@printf '%s\n' \
-	  'policy-check  Validate provisional no-cut/no-publish root policy' \
+	  'policy-check  Validate structural no-cut/no-publish root policy' \
 	  'build/check/publish/release/deploy/materialize  Intentionally blocked'
 
 policy-check:
@@ -19,5 +19,5 @@ policy-check:
 	@printf '%s\n' 'NOT_D01B_NOT_CUT_AUTHORITY'
 
 build check publish release deploy materialize:
-	@printf '%s\n' 'BLOCKED: provisional scaffold — NOT_D01B_NOT_CUT_AUTHORITY' >&2
+	@printf '%s\n' 'BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK — NOT_D01B_NOT_CUT_AUTHORITY' >&2
 	@exit 1
