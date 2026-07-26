@@ -136,7 +136,7 @@ public final class LedgerCheckpointRealDbSoak {
     // (1) Load the Mithril snapshot exactly as a boot does (WARN_ONLY: this is an offline analysis
     // of
     // a db the operator vouches for, not a public-producer boot).
-    NodeBootstrap.SnapshotBundle snap =
+    com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader.Bundle snap =
         NodeBootstrap.loadSnapshotBundle(a.snapshot, null, /* insecureSnapshot= */ false);
     byte[] snapshotStateBytes = snap.stateBytes();
     LedgerPoint basePoint = snap.basePoint();
@@ -188,7 +188,7 @@ public final class LedgerCheckpointRealDbSoak {
 
       // (3) Build the off-heap live UTxO (base index over the snapshot tables + a fresh LSM overlay
       // at the base) exactly as boot does.
-      StorageWiring.LiveUtxoStores stores =
+      com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.Stores stores =
           StorageWiring.buildLiveUtxo(
               workDir, tablesFile, networkId, null, basePoint, GENESIS_POINT);
       LiveUtxo overlay = stores.snapshotUtxo();

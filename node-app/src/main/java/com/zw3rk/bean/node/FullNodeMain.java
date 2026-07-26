@@ -31,10 +31,12 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
+import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
+import com.zw3rk.bean.diagnostics.internal.SnapshotLedgerStateFactory;
+import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -451,7 +453,7 @@ public final class FullNodeMain {
             target.magic(),
             insecureSnapshot,
             NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")));
-    NodeBootstrap.SnapshotBundle snap =
+    SnapshotBundleLoader.Bundle snap =
         NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, snapshotVerificationPolicy);
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
@@ -473,7 +475,7 @@ public final class FullNodeMain {
     // Both
     // stores are null on a pure relay. See StorageWiring; the subsequent overlay resume/realign
     // reconciliation (which mutates the ChainDb + snapshotPoint) stays here.
-    StorageWiring.LiveUtxoStores stores =
+    SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
             dbDir, tablesFile, networkId, shelleyGenesisFile, basePoint, GENESIS_POINT);
     final RawUtxoStore rawUtxo = stores.rawUtxo();
@@ -1025,7 +1027,7 @@ public final class FullNodeMain {
       // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
       // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
       // failure disables governance enactment but never stops the node following.
-      NodeBootstrap.GovernanceSeed govSeed =
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed =
           snapshotStateBytes != null && snapshotQueryState != null
               ? NodeBootstrap.decodeGovernanceSeed(
                   snapshotStateBytes, snapshotQueryState, network, basePoint)
@@ -1883,7 +1885,7 @@ public final class FullNodeMain {
           && ledgerStateTracker != null
           && snapshotQueryState != null) {
         final LedgerStateTracker lst = ledgerStateTracker;
-        final NodeBootstrap.GovernanceSeed seed = govSeed;
+        final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
         // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
         // the
         // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
@@ -3873,187 +3875,32 @@ public final class FullNodeMain {
       Optional<ShelleyGenesis> shelleyGenesis,
       String shelleyGenesisJson,
       Optional<LedgerCheckpointResume.Validated> resume) {
-    if (resume.isPresent()
-        && snapshotStateBytes != null
-        && snapshotUtxo != null
-        && networkSystemStart(magic).isPresent()) {
-      try {
-        EpochSchedule epochs = EpochSchedule.forNetwork(network);
-        // Restore σ at settledPoint; re-derive incremental stake from the resumed overlay-at-tip.
-        LedgerState ls =
-            LedgerCheckpointResume.restoreLedgerState(
-                resume.get(), state -> snapshotUtxo.forEachLiveOutput(state::seedUtxo));
-        System.out.printf(
-            "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
-                + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
-            resume.get().settledPoint().slot(), ls.currentEpoch());
-        return new LedgerStateTracker(
-            ls, epochs, SLOT_COEFF_INVERSE, epochs.shelleyEpochLength(), MAX_LOVELACE_SUPPLY);
-      } catch (RuntimeException e) {
-        // Fail-safe: a restore hiccup must never leave a producer without σ — fall through to the
-        // snapshot seed (a slower boot, never a wrong / absent σ).
-        System.err.println(
-            "↻ #157 TRUST resume: ledger-state restore failed — falling back to the snapshot seed: "
-                + e);
-      }
-    }
-    // T1.5 (#51) blocker 3: with NO snapshot but a shelley-genesis, build the initial per-pool
-    // stake distribution (σ) from staking.pools/staking.stake/initialFunds, so a snapshot-less
-    // producer leads its registered pools' slots (was: null tracker ⇒ σ=0 ⇒ leads nothing). The
-    // genesis epoch schedule is slot/epochLength (no Byron prefix); the live freeze/rotation path
-    // (the σ-drift-sensitive evolution) takes over unchanged from the first boundary the follow
-    // crosses — this is one-time init only.
-    if (snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null) {
-      try {
-        EpochSchedule epochs = EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
-        LedgerState ls = new LedgerState();
-        // The staking block (pools/stake/initialFunds) was dropped by ShelleyGenesis.parse (a
-        // clock/consensus record), so seed σ directly from the genesis JSON we already read.
-        GenesisStakeDistribution.seedInto(ls, shelleyGenesisJson);
-        // Reward-bearing from-genesis tick (#109): seed the genesis money pots + reward params so
-        // each epoch boundary credits staking rewards into the new mark (active stake = UTxO +
-        // accrued rewards), making σ byte-exact vs the node. Previously maxSupply=0 ⇒ no-reward
-        // rotation, which under-counted every credential carrying a reward balance and drifted σ
-        // low — below the node's σ, so leader election / forged-block adoption disagreed.
-        ShelleyGenesis sg = shelleyGenesis.get();
-        GenesisStakeDistribution.seedRewards(
-            ls, shelleyGenesisJson, sg.maxLovelaceSupply(), sg.rewardParams());
-        System.out.printf(
-            "📊 live ledger-state tracker seeded from shelley-genesis at epoch 0 "
-                + "(%d pool(s) with σ>0, reward-bearing maxSupply=%d)%n",
-            ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0),
-            sg.maxLovelaceSupply());
-        return new LedgerStateTracker(
-            ls, epochs, sg.slotCoeffInverse(), sg.epochLength(), sg.maxLovelaceSupply());
-      } catch (RuntimeException e) {
-        System.err.println("from-genesis ledger-state tracker disabled: " + e);
-        return null;
-      }
-    }
-    if (snapshotStateBytes == null || snapshotUtxo == null || networkSystemStart(magic).isEmpty()) {
-      return null;
-    }
-    try {
-      EpochSchedule epochs = EpochSchedule.forNetwork(network);
-      long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-      LedgerState ls = new LedgerState();
-      ls.seedSnapshots(
-          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 0),
-          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 1),
-          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 2),
-          snapshotEpoch);
-      ls.seedPoolVrf(SnapshotLoader.loadPoolDistr(snapshotStateBytes));
-      // σ-drift #35: also seed the VRF key of every registered pool (full psStakePools), not just
-      // those with active stake in nesPd — so a pool registered with zero stake at the snapshot
-      // epoch still leads once it gains delegated stake, without depending on a followed
-      // re-registration the multi-peer follow can drop.
-      ls.seedPoolVrfKeys(SnapshotLoader.loadStakePoolVrfKeys(snapshotStateBytes));
-      // The reward calculation uses the go snapshot (index 2) — stake + pool params,
-      // snapshot-format.md.
-      ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));
-      // N2C GetStakePoolParams/GetPoolState serve the CURRENT registration (psStakePoolParams), not
-      // the ~2-epoch-stale go snapshot — seed it from psStakePools (byte-exact, with verbatim
-      // relays/metadata). Followed (re-)registrations keep it current.
-      try {
-        ls.seedCurrentPoolParams(SnapshotLoader.loadCurrentPoolParameters(snapshotStateBytes));
-      } catch (RuntimeException e) {
-        System.err.println(
-            "current pool params unavailable (GetStakePoolParams may be stale): " + e);
-      }
-      // P2P: seed the currently-registered pools' relays (psStakePools) for ledger-peer discovery.
-      // Isolated — a relay-decode hiccup degrades peer discovery only, never the consensus tracker
-      // (relays are best-effort: a bad address just yields a dropped peer).
-      try {
-        ls.seedPoolRelays(SnapshotLoader.loadStakePoolParams(snapshotStateBytes));
-      } catch (RuntimeException e) {
-        System.err.println("ledger-peer relays unavailable (peer discovery degraded): " + e);
-      }
-      // N2C byte-exactness: attach the verbatim relays + metadata wire CBOR from psStakePools so
-      // GetStakePoolParams/GetPoolState re-emit those two fields byte-identically for the
-      // snapshot-seeded pools (the reward-state rows above carry neither). Best-effort: a decode
-      // hiccup leaves the (re-encoded, lossy) fallback, never a consensus effect.
-      try {
-        ls.seedPoolRawWire(SnapshotLoader.loadStakePoolRawWire(snapshotStateBytes));
-      } catch (RuntimeException e) {
-        System.err.println(
-            "pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
-      }
-      ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
-      ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
-      // Seed the poolDeposit pparam so a followed pool retirement refunds the deposit to its reward
-      // account at POOLREAP (cardano-ledger PoolReap.hs), crediting the σ reward half — otherwise a
-      // retirement silently under-counts the operator's reward credential's σ.
-      ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
-      ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
-      // Seed nesBcur too: the snapshot sits near the end of its epoch, so it already holds almost
-      // the
-      // whole epoch's per-pool blocks. The live follow then continues counting from the snapshot
-      // point, reaching the full epoch count. Without this, the first boundary rotation carries an
-      // (almost) empty count into the reward calc two epochs out, under-crediting the pools that
-      // made
-      // the discarded blocks — a per-pool deficit that drifts σ low (BlockCountSeedDriftIT).
-      ls.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, false));
-      java.util.Map<Credential, Long> rewardBalances = new java.util.HashMap<>();
-      // Seed the live delegation map too (cred → pool): freezeLiveSnapshot iterates it to build the
-      // self-frozen σ for every epoch past snapshot+1. Without it the producer leads nothing from
-      // epoch+2 on (the self-frozen mark is empty). Same loadAccounts pass as the reward balances.
-      java.util.Map<Credential, byte[]> delegations = new java.util.HashMap<>();
-      SnapshotLoader.loadAccounts(snapshotStateBytes)
-          .forEach(
-              (cred, account) -> {
-                rewardBalances.put(cred, account.rewards());
-                if (account.poolDelegation() != null) {
-                  delegations.put(cred, account.poolDelegation());
-                }
-              });
-      ls.seedRewards(rewardBalances);
-      ls.seedDelegations(delegations);
-      // N2C byte-exactness: seed each pre-snapshot credential's ACTUAL registration deposit from
-      // the
-      // snapshot's DState, so GetStakeDelegDeposits (22) serves the deposit recorded at
-      // registration
-      // (cardano-ledger lookupDepositDState) rather than the current keyDeposit pparam — exact even
-      // after a governance keyDeposit change. A followed re-registration's explicit deposit takes
-      // precedence; a de-registration drops the seed. Best-effort: a decode hiccup leaves the
-      // keyDeposit fallback (exact while keyDeposit is unchanged), never disables the tracker.
-      try {
-        ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
-      } catch (RuntimeException e) {
-        System.err.println(
-            "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): "
-                + e);
-      }
-      // #158: seed the tabled governance actions' deposits (+ their expiry) and govActionLifetime
-      // so
-      // the epoch boundary RETURNS an expired action's deposit to its return account's reward
-      // balance
-      // — the σ reward half. Without this a delegator that tabled a gov action and let it expire is
-      // under-counted by the deposit (a 100k-ADA TreasuryWithdrawals refund bean dropped sank
-      // pool1397kpa7's σ below threshold at Preview epoch 1337 → false-rejected block 4,411,744).
-      // Best-effort: a gov-state decode hiccup degrades the deposit-return only (σ reverts to the
-      // pre-fix undercount for this run), never the whole tracker.
-      try {
-        var govSeed =
-            SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
-        ls.seedProposalDeposits(govSeed.govState().tabledProposals(), govSeed.expiresAfter());
-        ls.seedGovActionLifetime(
-            SnapshotLoader.loadGovActionLifetime(
-                SnapshotLoader.rawProtocolParams(snapshotStateBytes)));
-        System.out.printf(
-            "🏛️  seeded %d tabled gov-action deposits for boundary return%n",
-            govSeed.govState().tabledProposals().size());
-      } catch (RuntimeException e) {
-        System.err.println(
-            "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
-      }
-      snapshotUtxo.forEachLiveOutput(ls::seedUtxo); // incremental stake: one-time O(n) UTxO scan
-      System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
-      return new LedgerStateTracker(
-          ls, epochs, SLOT_COEFF_INVERSE, epochs.shelleyEpochLength(), MAX_LOVELACE_SUPPLY);
-    } catch (RuntimeException e) {
-      System.err.println("live ledger-state tracker disabled: " + e);
-      return null;
-    }
+    Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
+        snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
+            ? Optional.of(
+                new SnapshotLedgerStateFactory.GenesisBootstrap(
+                    shelleyGenesis.orElseThrow().epochLength(),
+                    shelleyGenesis.orElseThrow().slotCoeffInverse(),
+                    shelleyGenesis.orElseThrow().maxLovelaceSupply(),
+                    ledgerState -> {
+                      ShelleyGenesis genesis = shelleyGenesis.orElseThrow();
+                      GenesisStakeDistribution.seedInto(ledgerState, shelleyGenesisJson);
+                      GenesisStakeDistribution.seedRewards(
+                          ledgerState,
+                          shelleyGenesisJson,
+                          genesis.maxLovelaceSupply(),
+                          genesis.rewardParams());
+                    }))
+            : Optional.empty();
+    return SnapshotLedgerStateFactory.build(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        networkSystemStart(magic).isPresent(),
+        genesisBootstrap,
+        resume,
+        SLOT_COEFF_INVERSE,
+        MAX_LOVELACE_SUPPLY);
   }
 
   private static RelayHealthCheck.Endpoint relayHealthEndpoint(Relay relay) {

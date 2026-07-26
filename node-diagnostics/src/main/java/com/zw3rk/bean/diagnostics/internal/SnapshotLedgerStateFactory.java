@@ -1,0 +1,244 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.diagnostics.internal;
+
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
+
+/**
+ * Shared construction of the live ledger-state tracker and governance bootstrap seed.
+ *
+ * <p>This class owns the exact TRUST-restore, snapshot-seed, fail-soft optional seed, and
+ * governance epoch-schedule checks. A snapshot-less node supplies its already-parsed genesis
+ * constants plus the one node-specific seeding callback.
+ */
+public final class SnapshotLedgerStateFactory {
+
+  private SnapshotLedgerStateFactory() {}
+
+  /** Inputs needed to construct the snapshot-less genesis tracker. */
+  public record GenesisBootstrap(
+      long epochLength,
+      long slotCoeffInverse,
+      long maxLovelaceSupply,
+      Consumer<LedgerState> seed) {}
+
+  /** Governance state and epoch metadata decoded from the same snapshot. */
+  public record GovernanceSeed(
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      long committeeMinSize) {}
+
+  /**
+   * Decode the governance seed, returning null (and logging) when decoding or the epoch self-check
+   * fails.
+   */
+  public static GovernanceSeed decodeGovernanceSeed(
+      byte[] snapshotStateBytes,
+      byte[] protocolParametersCbor,
+      String network,
+      LedgerPoint basePoint) {
+    try {
+      SnapshotGovState seed =
+          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations =
+          SnapshotGovStateLoader.decodeCommitteeAuthorizations(
+              SnapshotLoader.rawVState(snapshotStateBytes));
+      long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+      long committeeMinSize =
+          SnapshotLoader.loadCommitteeMinSize(protocolParametersCbor);
+      EpochSchedule epochs = EpochSchedule.forNetwork(network);
+      if (basePoint == null || !epochs.agreesWith(basePoint.slot(), bootstrapEpoch)) {
+        System.err.printf(
+            "governance enactment disabled: epoch schedule for %s does not match the snapshot"
+                + " (slot %s -> epoch %d, expected %d)%n",
+            network,
+            basePoint == null ? "?" : basePoint.slot(),
+            basePoint == null ? -1 : epochs.epochOf(basePoint.slot()),
+            bootstrapEpoch);
+        return null;
+      }
+      return new GovernanceSeed(
+          seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
+    } catch (RuntimeException e) {
+      System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
+      return null;
+    }
+  }
+
+  /**
+   * Build the live tracker from a validated checkpoint, genesis seed, or Mithril snapshot.
+   *
+   * <p>Restore failure falls through to the snapshot seed. Optional snapshot substructures remain
+   * fail-soft exactly as in production; failure of the core seed logs and returns null.
+   */
+  public static LedgerStateTracker build(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      boolean snapshotNetworkSupported,
+      Optional<GenesisBootstrap> genesis,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      long snapshotSlotCoeffInverse,
+      long snapshotMaxLovelaceSupply) {
+    if (resume.isPresent()
+        && snapshotStateBytes != null
+        && snapshotUtxo != null
+        && snapshotNetworkSupported) {
+      try {
+        EpochSchedule epochs = EpochSchedule.forNetwork(network);
+        LedgerState ls =
+            LedgerCheckpointResume.restoreLedgerState(
+                resume.get(), state -> snapshotUtxo.forEachLiveOutput(state::seedUtxo));
+        System.out.printf(
+            "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
+                + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
+            resume.get().settledPoint().slot(), ls.currentEpoch());
+        return new LedgerStateTracker(
+            ls,
+            epochs,
+            snapshotSlotCoeffInverse,
+            epochs.shelleyEpochLength(),
+            snapshotMaxLovelaceSupply);
+      } catch (RuntimeException e) {
+        System.err.println(
+            "↻ #157 TRUST resume: ledger-state restore failed — falling back to the snapshot seed: "
+                + e);
+      }
+    }
+
+    if (snapshotStateBytes == null && genesis.isPresent()) {
+      try {
+        GenesisBootstrap bootstrap = genesis.orElseThrow();
+        EpochSchedule epochs = EpochSchedule.fromGenesis(bootstrap.epochLength());
+        LedgerState ls = new LedgerState();
+        bootstrap.seed().accept(ls);
+        System.out.printf(
+            "📊 live ledger-state tracker seeded from shelley-genesis at epoch 0 "
+                + "(%d pool(s) with σ>0, reward-bearing maxSupply=%d)%n",
+            ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0),
+            bootstrap.maxLovelaceSupply());
+        return new LedgerStateTracker(
+            ls,
+            epochs,
+            bootstrap.slotCoeffInverse(),
+            bootstrap.epochLength(),
+            bootstrap.maxLovelaceSupply());
+      } catch (RuntimeException e) {
+        System.err.println("from-genesis ledger-state tracker disabled: " + e);
+        return null;
+      }
+    }
+    if (snapshotStateBytes == null || snapshotUtxo == null || !snapshotNetworkSupported) {
+      return null;
+    }
+
+    try {
+      EpochSchedule epochs = EpochSchedule.forNetwork(network);
+      long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+      LedgerState ls = new LedgerState();
+      ls.seedSnapshots(
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 0),
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 1),
+          SnapshotLoader.loadStakeSnapshot(snapshotStateBytes, 2),
+          snapshotEpoch);
+      ls.seedPoolVrf(SnapshotLoader.loadPoolDistr(snapshotStateBytes));
+      ls.seedPoolVrfKeys(SnapshotLoader.loadStakePoolVrfKeys(snapshotStateBytes));
+      ls.seedPoolParams(SnapshotLoader.loadPoolParameters(snapshotStateBytes, 2));
+      try {
+        ls.seedCurrentPoolParams(SnapshotLoader.loadCurrentPoolParameters(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println(
+            "current pool params unavailable (GetStakePoolParams may be stale): " + e);
+      }
+      try {
+        ls.seedPoolRelays(SnapshotLoader.loadStakePoolParams(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println("ledger-peer relays unavailable (peer discovery degraded): " + e);
+      }
+      try {
+        ls.seedPoolRawWire(SnapshotLoader.loadStakePoolRawWire(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println(
+            "pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
+      }
+      ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
+      ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
+      ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
+      ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
+      ls.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, false));
+      Map<Credential, Long> rewardBalances = new HashMap<>();
+      Map<Credential, byte[]> delegations = new HashMap<>();
+      SnapshotLoader.loadAccounts(snapshotStateBytes)
+          .forEach(
+              (cred, account) -> {
+                rewardBalances.put(cred, account.rewards());
+                if (account.poolDelegation() != null) {
+                  delegations.put(cred, account.poolDelegation());
+                }
+              });
+      ls.seedRewards(rewardBalances);
+      ls.seedDelegations(delegations);
+      try {
+        ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        System.err.println(
+            "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): "
+                + e);
+      }
+      try {
+        SnapshotGovState govSeed =
+            SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+        ls.seedProposalDeposits(govSeed.govState().tabledProposals(), govSeed.expiresAfter());
+        ls.seedGovActionLifetime(
+            SnapshotLoader.loadGovActionLifetime(
+                SnapshotLoader.rawProtocolParams(snapshotStateBytes)));
+        System.out.printf(
+            "🏛️  seeded %d tabled gov-action deposits for boundary return%n",
+            govSeed.govState().tabledProposals().size());
+      } catch (RuntimeException e) {
+        System.err.println(
+            "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
+      }
+      snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
+      System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
+      return new LedgerStateTracker(
+          ls,
+          epochs,
+          snapshotSlotCoeffInverse,
+          epochs.shelleyEpochLength(),
+          snapshotMaxLovelaceSupply);
+    } catch (RuntimeException e) {
+      System.err.println("live ledger-state tracker disabled: " + e);
+      return null;
+    }
+  }
+}

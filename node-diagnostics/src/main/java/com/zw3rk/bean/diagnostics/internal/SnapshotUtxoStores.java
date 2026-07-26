@@ -1,0 +1,111 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.diagnostics.internal;
+
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * Shared off-heap live-UTxO composition for snapshot and snapshot-less node boots.
+ *
+ * <p>The node supplies only the raw-base decoders. This class owns the cache freshness decision,
+ * durable LSM reopen/create decision, base point, point file, base-store attachment, and returned
+ * resume flag, keeping every caller on one storage path.
+ */
+public final class SnapshotUtxoStores {
+
+  private SnapshotUtxoStores() {}
+
+  /** The base store, live overlay, and whether pre-existing durable runs were reopened. */
+  public record Stores(RawUtxoStore rawUtxo, LiveUtxo snapshotUtxo, boolean overlayResumed) {}
+
+  /** Node-side raw snapshot/genesis decoding used to construct a fresh base store. */
+  public interface RawBaseFactory {
+    RawUtxoStore fromTables(Path tablesFile, int networkId, Path utxoDir) throws IOException;
+
+    RawUtxoStore fromGenesis(Path shelleyGenesisFile, Path utxoDir) throws IOException;
+  }
+
+  /**
+   * Build or reopen the raw base and durable live overlay.
+   *
+   * <p>Both stores are null for a pure relay (neither snapshot tables nor Shelley genesis).
+   */
+  public static Stores build(
+      Path dbDir,
+      Path tablesFile,
+      int networkId,
+      Path shelleyGenesisFile,
+      LedgerPoint basePoint,
+      LedgerPoint genesisPoint,
+      RawBaseFactory rawBaseFactory)
+      throws IOException {
+    final RawUtxoStore rawUtxo;
+    Path utxoDir = dbDir.resolve("utxo");
+    if (tablesFile != null) {
+      Path idxFile = utxoDir.resolve("utxo.idx");
+      boolean fresh =
+          Files.isRegularFile(idxFile)
+              && Files.getLastModifiedTime(idxFile).compareTo(Files.getLastModifiedTime(tablesFile))
+                  >= 0;
+      rawUtxo =
+          fresh
+              ? RawUtxoStore.open(utxoDir)
+              : rawBaseFactory.fromTables(tablesFile, networkId, utxoDir);
+      System.out.printf(
+          "%s off-heap UTxO: %d entries (%s)%n",
+          fresh ? "opened" : "built", rawUtxo.size(), utxoDir);
+    } else if (shelleyGenesisFile != null) {
+      rawUtxo = rawBaseFactory.fromGenesis(shelleyGenesisFile, utxoDir);
+      System.out.printf(
+          "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)%n",
+          rawUtxo.size());
+    } else {
+      rawUtxo = null;
+    }
+
+    final LiveUtxo liveUtxo;
+    boolean overlayResumed = false;
+    if (rawUtxo == null) {
+      liveUtxo = null;
+    } else {
+      Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
+      Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
+      overlayResumed = Files.isRegularFile(lsmPointFile);
+      LsmUtxoStore lsmOverlay =
+          overlayResumed
+              ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
+              : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+      LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
+      liveUtxo =
+          new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
+      System.out.println(
+          "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
+    }
+    if (liveUtxo != null && rawUtxo != null) {
+      liveUtxo.attachBaseStore(rawUtxo);
+    }
+    return new Stores(rawUtxo, liveUtxo, overlayResumed);
+  }
+}

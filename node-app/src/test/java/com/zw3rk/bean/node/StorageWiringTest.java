@@ -43,7 +43,7 @@ final class StorageWiringTest {
   void pureRelayWiresNoStores(@TempDir Path dbDir) throws Exception {
     // No snapshot tables and no shelley-genesis ⇒ a pure relay: both store references are null and
     // there is no overlay to resume — exactly what the shutdown hook + resume branches key off.
-    StorageWiring.LiveUtxoStores stores =
+    com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
             dbDir, /* tablesFile= */ null, 0, /* shelleyGenesisFile= */ null, null, GENESIS);
     assertNull(stores.rawUtxo(), "a pure relay wires no off-heap base store");
@@ -60,7 +60,7 @@ final class StorageWiringTest {
     Path genesisFile = dbDir.resolve("shelley-genesis.json");
     Files.writeString(genesisFile, "{\"initialFunds\":{}}");
 
-    StorageWiring.LiveUtxoStores stores =
+    com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS);
 
     assertNotNull(stores.rawUtxo(), "the off-heap base is seeded from shelley-genesis");

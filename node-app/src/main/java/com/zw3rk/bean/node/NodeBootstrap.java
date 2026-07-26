@@ -18,30 +18,23 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
-import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
+import com.zw3rk.bean.diagnostics.internal.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
-import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.MithrilSnapshotVerification.VerificationPolicy;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 
 /**
  * Bootstrap + setup helpers for {@link FullNodeMain}: load the snapshot bundle, decode the
@@ -51,13 +44,11 @@ import java.util.Optional;
 final class NodeBootstrap {
   private NodeBootstrap() {}
 
-  record SnapshotBundle(byte[] stateBytes, Point point, Path tablesFile, LedgerPoint basePoint) {}
-
   /**
    * Back-compatible snapshot load helper: {@code insecureSnapshot} maps to a dev/test override,
    * otherwise missing trust artifacts warn. Public producer startup uses the policy overload below.
    */
-  static SnapshotBundle loadSnapshotBundle(
+  static SnapshotBundleLoader.Bundle loadSnapshotBundle(
       Path snapshotState, Path ancillaryVkey, boolean insecureSnapshot) throws Exception {
     return loadSnapshotBundle(
         snapshotState,
@@ -65,41 +56,12 @@ final class NodeBootstrap {
         insecureSnapshot ? VerificationPolicy.INSECURE_DEV_OVERRIDE : VerificationPolicy.WARN_ONLY);
   }
 
-  static SnapshotBundle loadSnapshotBundle(
+  static SnapshotBundleLoader.Bundle loadSnapshotBundle(
       Path snapshotState, Path ancillaryVkey, VerificationPolicy verificationPolicy)
       throws Exception {
-    // Verify according to the already-resolved trust policy and load the Conway snapshot named by
-    // snapshotState: ledger-state bytes, chain point, and sibling UTxO-HD tables path. Returns an
-    // all-null bundle when no snapshot was given.
-    // A snapshot may be given as its directory (containing state + tables) or the state file. Load
-    // the ledger state (for real pparams over N2C) and its chain point — the place to start
-    // following so we catch up from the snapshot, not from genesis.
-    byte[] snapshotStateBytes = null;
-    Point snapshotPoint = null;
-    Path tablesFile = null;
-    LedgerPoint basePoint = null;
-    if (snapshotState != null) {
-      // ADR-0013 track 1: verify the Mithril ancillary signature over the ledger-state files we are
-      // about to load — fail closed — unless explicitly told the snapshot is untrusted.
-      MithrilSnapshotVerification.verify(snapshotState, ancillaryVkey, verificationPolicy);
-      boolean dir = Files.isDirectory(snapshotState);
-      Path stateFile = dir ? snapshotState.resolve("state") : snapshotState;
-      snapshotStateBytes = Files.readAllBytes(stateFile);
-      // The UTxO table sits beside the state file (UTxO-HD `tables`) — serve query utxo from it.
-      Path siblingTables =
-          (dir ? snapshotState : snapshotState.getParent()) == null
-              ? null
-              : (dir ? snapshotState : snapshotState.getParent()).resolve("tables");
-      if (siblingTables != null
-          && (Files.isRegularFile(siblingTables) || Files.isDirectory(siblingTables))) {
-        tablesFile = siblingTables;
-      }
-      basePoint = SnapshotLoader.loadChainPoint(snapshotStateBytes);
-      if (basePoint != null) {
-        snapshotPoint = Point.at(basePoint.slot(), basePoint.hash());
-      }
-    }
-    return new SnapshotBundle(snapshotStateBytes, snapshotPoint, tablesFile, basePoint);
+    return SnapshotBundleLoader.load(
+        snapshotState,
+        state -> MithrilSnapshotVerification.verify(state, ancillaryVkey, verificationPolicy));
   }
 
   static VerificationPolicy snapshotVerificationPolicy(
@@ -126,46 +88,14 @@ final class NodeBootstrap {
     return publicProducer ? VerificationPolicy.STRICT : VerificationPolicy.WARN_ONLY;
   }
 
-  record GovernanceSeed(
-      SnapshotGovState seed,
-      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
-      EpochSchedule epochs,
-      long bootstrapEpoch,
-      long committeeMinSize) {}
-
   /** Decode the governance seed, returning {@code null} (and logging) if anything is off. */
-  static GovernanceSeed decodeGovernanceSeed(
+  static SnapshotLedgerStateFactory.GovernanceSeed decodeGovernanceSeed(
       byte[] snapshotStateBytes,
       SnapshotNodeQueryState snapshotQueryState,
       String network,
       LedgerPoint basePoint) {
-    try {
-      SnapshotGovState seed =
-          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
-      Map<Credential, Optional<Credential>> committeeHotAuthorizations =
-          SnapshotGovStateLoader.decodeCommitteeAuthorizations(
-              SnapshotLoader.rawVState(snapshotStateBytes));
-      long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-      long committeeMinSize =
-          SnapshotLoader.loadCommitteeMinSize(snapshotQueryState.protocolParametersCbor());
-      EpochSchedule epochs = EpochSchedule.forNetwork(network);
-      // Self-check the slot→epoch arithmetic against the snapshot; only engage if it matches.
-      if (basePoint == null || !epochs.agreesWith(basePoint.slot(), bootstrapEpoch)) {
-        System.err.printf(
-            "governance enactment disabled: epoch schedule for %s does not match the snapshot"
-                + " (slot %s -> epoch %d, expected %d)%n",
-            network,
-            basePoint == null ? "?" : basePoint.slot(),
-            basePoint == null ? -1 : epochs.epochOf(basePoint.slot()),
-            bootstrapEpoch);
-        return null;
-      }
-      return new GovernanceSeed(
-          seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
-    } catch (RuntimeException e) {
-      System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
-      return null;
-    }
+    return SnapshotLedgerStateFactory.decodeGovernanceSeed(
+        snapshotStateBytes, snapshotQueryState.protocolParametersCbor(), network, basePoint);
   }
 
   /**
