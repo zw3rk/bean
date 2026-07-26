@@ -717,7 +717,6 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/Catch
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/CertStateTracker.java	node-app/src/main/java/com/zw3rk/bean/node/CertStateTracker.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ChainDbReorgExecutor.java	node-app/src/main/java/com/zw3rk/bean/node/ChainDbReorgExecutor.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ChainSelection.java	node-app/src/main/java/com/zw3rk/bean/node/ChainSelection.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ChainSyncPipeline.java	node-app/src/main/java/com/zw3rk/bean/node/ChainSyncPipeline.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/CompositeBlockSink.java	node-app/src/main/java/com/zw3rk/bean/node/CompositeBlockSink.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsensusScheduler.java	node-app/src/main/java/com/zw3rk/bean/node/ConsensusScheduler.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ConsumerRegistry.java	node-app/src/main/java/com/zw3rk/bean/node/ConsumerRegistry.java	zw3rk	-	-	-
@@ -776,7 +775,6 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/Overl
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ParallelSettledReplay.java	node-app/src/main/java/com/zw3rk/bean/node/ParallelSettledReplay.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/PeerBanPolicy.java	node-app/src/main/java/com/zw3rk/bean/node/PeerBanPolicy.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java	node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/PraosNonceCheckpoint.java	node-app/src/main/java/com/zw3rk/bean/node/PraosNonceCheckpoint.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/PreDecodedBlock.java	node-app/src/main/java/com/zw3rk/bean/node/PreDecodedBlock.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java	node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/ProtocolVersionEnactor.java	node-app/src/main/java/com/zw3rk/bean/node/ProtocolVersionEnactor.java	zw3rk	-	-	-
@@ -817,7 +815,6 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeService.java	node-app/src/main/java/com/zw3rk/bean/node/forge/ForgeService.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/LeadershipSchedule.java	node-app/src/main/java/com/zw3rk/bean/node/forge/LeadershipSchedule.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/LeadershipScheduleProvider.java	node-app/src/main/java/com/zw3rk/bean/node/forge/LeadershipScheduleProvider.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/LeiosVotingKey.java	node-app/src/main/java/com/zw3rk/bean/node/forge/LeiosVotingKey.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/PoolKeys.java	node-app/src/main/java/com/zw3rk/bean/node/forge/PoolKeys.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/forge/ProducerService.java	node-app/src/main/java/com/zw3rk/bean/node/forge/ProducerService.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/genesis/ByronGenesis.java	node-app/src/main/java/com/zw3rk/bean/node/genesis/ByronGenesis.java	zw3rk	-	-	-
@@ -950,7 +947,6 @@ classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSyncMain.java	node-app/src/main/java/com/zw3rk/bean/node/sync/FromGenesisSyncMain.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/HttpChunkSource.java	node-app/src/main/java/com/zw3rk/bean/node/sync/HttpChunkSource.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/LedgerPeerHarvest.java	node-app/src/main/java/com/zw3rk/bean/node/sync/LedgerPeerHarvest.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/PeerDiscovery.java	node-app/src/main/java/com/zw3rk/bean/node/sync/PeerDiscovery.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/PeerScoreboard.java	node-app/src/main/java/com/zw3rk/bean/node/sync/PeerScoreboard.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/ResidueLedgerStore.java	node-app/src/main/java/com/zw3rk/bean/node/sync/ResidueLedgerStore.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/main/java/com/zw3rk/bean/node/sync/SettledResidueSpan.java	node-app/src/main/java/com/zw3rk/bean/node/sync/SettledResidueSpan.java	zw3rk	-	-	-
@@ -990,7 +986,6 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/Catch
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/CertStateTrackerTest.java	node-app/src/test/java/com/zw3rk/bean/node/CertStateTrackerTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ChainDbReorgExecutorTest.java	node-app/src/test/java/com/zw3rk/bean/node/ChainDbReorgExecutorTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ChainSelectionTest.java	node-app/src/test/java/com/zw3rk/bean/node/ChainSelectionTest.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ChainSyncPipelineTest.java	node-app/src/test/java/com/zw3rk/bean/node/ChainSyncPipelineTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerRegistryTest.java	node-app/src/test/java/com/zw3rk/bean/node/ConsumerRegistryTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerSummaryLoggerTest.java	node-app/src/test/java/com/zw3rk/bean/node/ConsumerSummaryLoggerTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/ConsumerTrackingChainReaderTest.java	node-app/src/test/java/com/zw3rk/bean/node/ConsumerTrackingChainReaderTest.java	zw3rk	-	-	-
@@ -1140,7 +1135,6 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleProviderTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleProviderTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleTelemetryTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleTelemetryTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/LeadershipScheduleTest.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/LeiosVotingKeyTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/LeiosVotingKeyTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/PoolKeysTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/PoolKeysTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/ProducerServiceCsvTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/ProducerServiceCsvTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/forge/ProducerServiceRestartsCsvTest.java	node-app/src/test/java/com/zw3rk/bean/node/forge/ProducerServiceRestartsCsvTest.java	zw3rk	-	-	-
@@ -1384,7 +1378,6 @@ classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/FromGenesisSyncTest.java	node-app/src/test/java/com/zw3rk/bean/node/sync/FromGenesisSyncTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/HttpChunkSourceTest.java	node-app/src/test/java/com/zw3rk/bean/node/sync/HttpChunkSourceTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/LedgerPeerHarvestTest.java	node-app/src/test/java/com/zw3rk/bean/node/sync/LedgerPeerHarvestTest.java	zw3rk	-	-	-
-classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/PeerDiscoveryTest.java	node-app/src/test/java/com/zw3rk/bean/node/sync/PeerDiscoveryTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/PeerScoreboardTest.java	node-app/src/test/java/com/zw3rk/bean/node/sync/PeerScoreboardTest.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/Regression_19_turbo_residue_header_stream_coverage.java	node-app/src/test/java/com/zw3rk/bean/node/sync/Regression_19_turbo_residue_header_stream_coverage.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/test/java/com/zw3rk/bean/node/sync/Regression_200_turbo_residue_multipeer_coverage.java	node-app/src/test/java/com/zw3rk/bean/node/sync/Regression_200_turbo_residue_multipeer_coverage.java	zw3rk	-	-	-
