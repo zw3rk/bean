@@ -112,7 +112,7 @@ Kalxas/codebase sources:
   [schema.sql](../../config/sentry-clickhouse/schema.sql),
   [worker.ts](../../cloud/sentry-api-cf/src/worker.ts),
   [panels.ts](../../cloud/sentry-api-cf/src/panels.ts),
-  [Dex.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/Dex.java),
+  [Dex.java](../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/Dex.java),
   [DexRegistry.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexRegistry.java),
   [DexTradeTracker.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexTradeTracker.java),
   [DexCntEnricher.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/DexCntEnricher.java).
@@ -127,8 +127,8 @@ Kalxas/codebase sources:
   [sundae-v3-backfill.md](../runbooks/sundae-v3-backfill.md).
 - NFT and mempool primitives:
   [NftMarketplace.java](../../bean-index/src/main/java/com/zw3rk/bean/index/defi/NftMarketplace.java),
-  [PendingOrderDetector.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/PendingOrderDetector.java),
-  [PendingOrders.java](../../bean-index/src/main/java/com/zw3rk/bean/index/dex/PendingOrders.java),
+  [PendingOrderDetector.java](../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/PendingOrderDetector.java),
+  [PendingOrders.java](../../dex-pending/src/main/java/com/zw3rk/bean/dex/pending/PendingOrders.java),
   [PendingDexOrderPushSink.java](../../sentry-ingest/src/main/java/com/zw3rk/bean/sentry/ingest/PendingDexOrderPushSink.java),
   [LocalTxMonitorClient.java](../../network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorClient.java),
   [chain-hub-do.ts](../../cloud/sentry-api-cf/src/chain-hub-do.ts).
