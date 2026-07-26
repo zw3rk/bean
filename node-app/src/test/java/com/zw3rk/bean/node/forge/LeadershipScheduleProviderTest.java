@@ -22,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;

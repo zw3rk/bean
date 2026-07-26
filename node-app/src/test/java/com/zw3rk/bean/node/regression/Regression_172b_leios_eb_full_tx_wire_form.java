@@ -19,9 +19,9 @@ package com.zw3rk.bean.node.regression;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.node.localclient.UtxoBlockDiff;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.util.List;

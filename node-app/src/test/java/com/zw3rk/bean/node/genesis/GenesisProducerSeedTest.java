@@ -23,11 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.LeaderElection;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.util.HexFormat;

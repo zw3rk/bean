@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
-import com.zw3rk.bean.node.replay.ImmutableChunk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;

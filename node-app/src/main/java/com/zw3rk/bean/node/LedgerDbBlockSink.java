@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;

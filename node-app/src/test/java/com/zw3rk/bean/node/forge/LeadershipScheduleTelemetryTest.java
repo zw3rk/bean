@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider.BuildAttempt;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider.BuildResult;
 import java.util.HashMap;

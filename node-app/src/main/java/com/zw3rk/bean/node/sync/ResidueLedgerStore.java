@@ -19,12 +19,12 @@ package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ChainDb;
 import java.lang.foreign.MemorySegment;

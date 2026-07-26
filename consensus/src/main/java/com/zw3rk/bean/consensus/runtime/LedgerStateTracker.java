@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -131,7 +131,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
    * entering it, whose deposits {@link #advanceEpochTo} then returns inside the boundary's undo
    * frame. Left at the empty default (monitor-only) keeps the enacted return a no-op.
    */
-  synchronized void setEnactedIdsForEpoch(LongFunction<Collection<Governance.GovActionId>> source) {
+  public synchronized void setEnactedIdsForEpoch(LongFunction<Collection<Governance.GovActionId>> source) {
     this.enactedIdsForEpoch = source;
   }
 

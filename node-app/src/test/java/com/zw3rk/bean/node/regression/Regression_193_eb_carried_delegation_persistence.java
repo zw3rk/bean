@@ -20,10 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.node.FromGenesisCertStateReplay;
-import com.zw3rk.bean.node.LedgerStateTracker;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;

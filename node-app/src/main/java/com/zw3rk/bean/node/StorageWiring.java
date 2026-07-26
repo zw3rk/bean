@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.BloomFilter;

@@ -20,10 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;

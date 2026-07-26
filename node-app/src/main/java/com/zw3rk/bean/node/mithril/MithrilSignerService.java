@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.System.Logger.Level;

@@ -22,12 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.EpochSchedule;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;

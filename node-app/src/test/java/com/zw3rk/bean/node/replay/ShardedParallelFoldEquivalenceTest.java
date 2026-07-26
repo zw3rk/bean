@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;

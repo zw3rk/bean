@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;

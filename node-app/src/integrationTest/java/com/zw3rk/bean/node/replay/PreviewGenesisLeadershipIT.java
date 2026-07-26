@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.math.BigInteger;

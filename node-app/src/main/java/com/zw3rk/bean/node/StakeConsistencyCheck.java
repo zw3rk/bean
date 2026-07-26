@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
-import com.zw3rk.bean.node.localclient.LiveUtxo;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;

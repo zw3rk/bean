@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.localclient.UtxoBlockDiff;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.MultiForkUtxo;
 import com.zw3rk.bean.storage.SettledStore;

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayTx;

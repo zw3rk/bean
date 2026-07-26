@@ -21,13 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.node.localclient.SnapshotUtxoLsm;
 import com.zw3rk.bean.node.sync.ResidueLedgerStore;
 import com.zw3rk.bean.node.sync.SyntheticConwayChain;
 import com.zw3rk.bean.storage.BloomFilter;

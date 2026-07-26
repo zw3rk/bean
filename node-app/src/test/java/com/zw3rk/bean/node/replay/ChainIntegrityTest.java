@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;

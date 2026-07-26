@@ -21,10 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;

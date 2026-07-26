@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
-import com.zw3rk.bean.node.localclient.LiveUtxo;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;

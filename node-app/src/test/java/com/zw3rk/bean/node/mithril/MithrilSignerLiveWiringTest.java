@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
@@ -32,7 +33,6 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.HeaderMonitor;
-import com.zw3rk.bean.node.LedgerStateTracker;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

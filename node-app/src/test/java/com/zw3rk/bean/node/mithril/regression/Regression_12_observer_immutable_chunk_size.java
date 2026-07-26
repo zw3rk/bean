@@ -18,10 +18,10 @@ package com.zw3rk.bean.node.mithril.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.LedgerStateTracker;
 import com.zw3rk.bean.node.mithril.BeanMithrilChainObserver;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;

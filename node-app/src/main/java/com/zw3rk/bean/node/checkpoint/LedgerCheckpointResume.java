@@ -183,7 +183,7 @@ public final class LedgerCheckpointResume {
    * snapshotUtxo::forEachLiveOutput} → {@code ls::seedUtxo}); it is invoked with the fresh state so
    * the caller does not need to know the restore order. The returned {@link LedgerState} is at
    * {@code settledPoint} and ready to be wrapped in a {@link
-   * com.zw3rk.bean.node.LedgerStateTracker} that folds {@code (settledPoint, tip]}.
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker} that folds {@code (settledPoint, tip]}.
    */
   public static LedgerState restoreLedgerState(
       Validated validated, java.util.function.Consumer<LedgerState> reDeriveIncrementalStake) {

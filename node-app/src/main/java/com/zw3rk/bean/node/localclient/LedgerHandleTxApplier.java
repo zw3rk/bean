@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;

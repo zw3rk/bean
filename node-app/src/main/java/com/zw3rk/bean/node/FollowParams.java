@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;

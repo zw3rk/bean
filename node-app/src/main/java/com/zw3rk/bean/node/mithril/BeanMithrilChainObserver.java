@@ -16,11 +16,11 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;

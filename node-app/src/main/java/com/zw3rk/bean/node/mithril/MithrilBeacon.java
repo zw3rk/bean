@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+
 /**
  * The Mithril {@code CardanoDbBeacon} — what identifies a {@code CardanoDatabase} signed entity —
  * plus the {@code network} name mithril's own certificate metadata / registration messages carry
@@ -23,7 +24,7 @@ package com.zw3rk.bean.node.mithril;
  * Entity} table: {@code CardanoDbBeacon{epoch, immutable_file_number}}).
  *
  * @param network the canonical Cardano network name ({@code "mainnet"}/{@code "preprod"}/{@code
- *     "preview"} — {@link com.zw3rk.bean.node.EpochSchedule#networkName}), <b>not</b> the
+ *     "preview"} — {@link com.zw3rk.bean.consensus.runtime.EpochSchedule#networkName}), <b>not</b> the
  *     Mithril aggregator environment name ({@code "release-mainnet"}); see that method's Javadoc.
  * @param epoch the current epoch.
  * @param immutableFileNumber the highest immutable-file index bean's {@link

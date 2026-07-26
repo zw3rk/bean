@@ -14,8 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -39,10 +40,10 @@ import java.util.Map;
  *
  * <p><b>Shared, read-only arrays.</b> {@link #rawBlock} and the {@code Present} values inside
  * {@link #utxoDiff} reference the block's bytes verbatim (not copied) — exactly as the rest of the
- * UTxO path does ({@link com.zw3rk.bean.node.localclient.UtxoBlockDiff},
+ * UTxO path does ({@link com.zw3rk.bean.consensus.utxo.UtxoBlockDiff},
  * {@link com.zw3rk.bean.storage.LedgerHandle}). Treat them as immutable; never mutate them.
  * The decode functions ({@link BlockView#decode}, {@link ConwayShapedBody#of},
- * {@link com.zw3rk.bean.node.localclient.UtxoBlockDiff#of}) are pure and allocate fresh objects
+ * {@link com.zw3rk.bean.consensus.utxo.UtxoBlockDiff#of}) are pure and allocate fresh objects
  * per block — no shared mutable state — so computing this on many threads is safe, and the pool's
  * join establishes a happens-before to the serial apply.
  *

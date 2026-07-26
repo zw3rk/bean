@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import java.util.List;
 
 /**

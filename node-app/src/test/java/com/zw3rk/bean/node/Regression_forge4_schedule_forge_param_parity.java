@@ -21,10 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.forge.LeadershipSchedule;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
+import com.zw3rk.bean.node.forge.LeadershipSchedule;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import java.util.HashMap;
 import java.util.List;

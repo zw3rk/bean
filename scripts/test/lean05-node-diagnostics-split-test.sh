@@ -26,14 +26,26 @@ grep -Fq 'implementation(project(":node-diagnostics"))' node-app/build.gradle.kt
 if grep -Fq 'project(":node-app")' node-diagnostics/build.gradle.kts; then
   fail "node-diagnostics must not depend on node-app"
 fi
+for project in consensus node-diagnostics; do
+  if grep -Eq \
+    '^[[:space:]]*(api|implementation|compileOnly|runtimeOnly)[[:space:]]*[(][[:space:]]*project[(]":testkit"[)]' \
+    "$project/build.gradle.kts"; then
+    fail "$project production must not depend on testkit"
+  fi
+done
 
 for type in \
   BlockSink CompositeBlockSink ConwayShapedBody PreDecodedBlock EpochSchedule \
-  GovernanceTracker LedgerStateTracker PraosNonceCheckpoint; do
+  GovernanceTracker LedgerStateTracker; do
   require_file \
     "consensus/src/main/java/com/zw3rk/bean/consensus/runtime/$type.java"
   reject_path "node-app/src/main/java/com/zw3rk/bean/node/$type.java"
 done
+require_file \
+  consensus/src/main/java/com/zw3rk/bean/consensus/praos/PraosNonceCheckpoint.java
+reject_path node-app/src/main/java/com/zw3rk/bean/node/PraosNonceCheckpoint.java
+reject_path \
+  consensus/src/main/java/com/zw3rk/bean/consensus/runtime/PraosNonceCheckpoint.java
 
 for type in LiveUtxo SnapshotUtxoView SnapshotUtxoLsm UtxoBlockDiff; do
   require_file \

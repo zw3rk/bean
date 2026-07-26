@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import java.util.function.LongSupplier;
 
 /**

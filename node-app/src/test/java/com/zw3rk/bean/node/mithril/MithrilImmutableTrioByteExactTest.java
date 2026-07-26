@@ -18,9 +18,9 @@ package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.replay.ImmutableChunk;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;

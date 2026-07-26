@@ -164,7 +164,7 @@ public final class BlockValidator {
   }
 
   /**
-   * Wire the live governance state (the {@link com.zw3rk.bean.node.GovernanceTracker}) so the
+   * Wire the live governance state (the {@link com.zw3rk.bean.consensus.runtime.GovernanceTracker}) so the
    * GOV {@code DisallowedVoters} check can resolve each voted action's type. Set once during node
    * wiring; before it is set, vote checks defer (never reject).
    */

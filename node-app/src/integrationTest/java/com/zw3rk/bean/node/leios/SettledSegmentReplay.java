@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -27,7 +28,6 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
-import com.zw3rk.bean.node.localclient.UtxoBlockDiff;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -82,7 +82,7 @@ import java.util.Set;
  * store, deleted on completion); it never writes the captured segment.
  *
  * <h2>Bounded heap — the periodic settle (mirrors {@link
- * com.zw3rk.bean.node.localclient.SnapshotUtxoLsm}'s overlay bound)</h2>
+ * com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm}'s overlay bound)</h2>
  *
  * The fold accumulates one immutable {@link LedgerHandle} overlay layer <b>per applied transaction</b>
  * ({@link LedgerHandleTxApplier} stamps a layer for every EB tx; {@link #foldRbBody} / {@link
@@ -395,7 +395,7 @@ public final class SettledSegmentReplay {
     }
     try {
       Map<UtxoKey, UtxoLookup> diff =
-          UtxoBlockDiff.of(com.zw3rk.bean.node.ConwayShapedBody.of(BlockView.decode(sb.body())));
+          UtxoBlockDiff.of(com.zw3rk.bean.consensus.runtime.ConwayShapedBody.of(BlockView.decode(sb.body())));
       return diff.isEmpty() ? base : base.apply(diff, sb.slotNo());
     } catch (RuntimeException notFoldable) {
       return base; // a body we cannot shape as Conway txs contributes no UTxO here

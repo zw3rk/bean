@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.CostModels;
-import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.mithril.MithrilJson;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;

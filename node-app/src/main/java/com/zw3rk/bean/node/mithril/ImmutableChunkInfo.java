@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+
 /**
  * The cardano-node {@code ImmutableDB} chunk geometry — the single, chain-wide {@code ChunkSize}
  * that decides which chunk file a slot lands in and its relative-slot index within that file. This
@@ -50,7 +51,7 @@ package com.zw3rk.bean.node.mithril;
  *       empirically against a real preview {@code 27201} trio: block slot {@code 117508327 / 4320 =
  *       27201} (the file number) and relative slot {@code (slot mod 4320) + 1 = 8} (the first filled
  *       primary offset). Note this is the ImmutableDB <em>chunk</em> size (4320), <b>not</b> the
- *       preview <em>epoch</em> length (86400) that {@link com.zw3rk.bean.node.EpochSchedule}
+ *       preview <em>epoch</em> length (86400) that {@link com.zw3rk.bean.consensus.runtime.EpochSchedule}
  *       carries for the governance trigger — the two are different constants for a Byron-less net
  *       (this resolves the S3 {@code immutableFileNumber}-proxy gap flagged in {@link
  *       BeanMithrilChainObserver}).

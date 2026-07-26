@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.regression;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.node.NetworkTarget;
 import org.junit.jupiter.api.Test;
 

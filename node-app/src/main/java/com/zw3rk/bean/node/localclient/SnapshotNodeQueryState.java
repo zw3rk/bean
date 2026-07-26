@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -175,7 +179,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * Bind the read handle onto the live staking ledger (the {@link
-   * com.zw3rk.bean.node.LedgerStateTracker}'s {@code ledgerState}), enabling the staking LSQ
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the staking LSQ
    * queries. Called once from {@code FullNodeMain} after the tracker is built; idempotent for a
    * {@code null} source (leaves the queries answering empty).
    */
@@ -185,7 +189,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * Bind the read handle onto the live vote-delegation state (the {@link
-   * com.zw3rk.bean.node.GovernanceTracker}'s {@code delegationState}), enabling {@code
+   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}'s {@code delegationState}), enabling {@code
    * GetFilteredVoteDelegatees} (28). Called once from {@code FullNodeMain}; a {@code null} source
    * leaves the query answering the empty map.
    */

@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.sync;
 
-import com.zw3rk.bean.node.replay.ImmutableChunk;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;

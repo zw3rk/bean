@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.sun.management.ThreadMXBean;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import java.lang.foreign.MemorySegment;
 import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;

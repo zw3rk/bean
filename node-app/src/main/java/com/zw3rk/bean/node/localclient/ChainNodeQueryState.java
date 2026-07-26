@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -83,7 +86,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
 
   /**
    * Bind the read handle onto the live staking ledger (the {@link
-   * com.zw3rk.bean.node.LedgerStateTracker}'s {@code ledgerState}), enabling the {@code
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the {@code
    * LedgerState}-backed staking queries (tags 10/16/17) on the snapshot-less path. Called once from
    * {@code FullNodeMain} after the tracker is built; a {@code null} source leaves them answering
    * empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState}.

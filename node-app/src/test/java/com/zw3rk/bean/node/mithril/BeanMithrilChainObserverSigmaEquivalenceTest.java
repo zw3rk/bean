@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -29,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.node.LedgerStateTracker;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -50,7 +50,7 @@ import org.junit.jupiter.api.io.TempDir;
  * BeanMithrilChainObserver#stakeDistribution} returns <b>the same numbers</b> as {@link
  * com.zw3rk.bean.ledger.conway.PoolDistributionSource#poolDistributionForEpoch} — the exact
  * σ source Praos leader election / the header validator consume ({@code
- * com.zw3rk.bean.node.LedgerStateTracker}, which {@link
+ * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}, which {@link
  * com.zw3rk.bean.node.PeerHeaderValidator} reads).
  *
  * <p>This is deliberately <b>not</b> a live differential against {@code cardano-cli query

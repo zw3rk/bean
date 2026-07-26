@@ -14,7 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.runtime;
+
 
 /**
  * Converts an absolute slot to its epoch number — the per-network era schedule used to detect epoch

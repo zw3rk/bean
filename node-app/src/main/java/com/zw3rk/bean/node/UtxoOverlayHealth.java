@@ -27,7 +27,7 @@ import java.util.OptionalLong;
  * <p>The invariant: <b>the overlay point must never exceed the durable chain-store tip.</b> When it
  * does, a restart lost the chain store's volatile (&lt;k) blocks above its durable tip while the
  * overlay checkpoint persisted further; the follow then re-fetches the window the overlay raced
- * past but {@link com.zw3rk.bean.node.localclient.SnapshotUtxoLsm#apply}'s idempotency guard
+ * past but {@link com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm#apply}'s idempotency guard
  * would silently SKIP re-applying it — a permanent gap in {@code query utxo} (a real 10,000-ADA
  * funding UTxO vanished this way, root-caused live on magic-164, 2026-06-25). {@link Verdict#AHEAD}
  * flags exactly that.

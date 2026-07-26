@@ -14,10 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.localclient;
+package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -25,7 +26,6 @@ import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.ConwayShapedBody;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -397,7 +397,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * reproducing the serial path exactly.
    */
   @Override
-  public void applyDecoded(com.zw3rk.bean.node.PreDecodedBlock pre) {
+  public void applyDecoded(com.zw3rk.bean.consensus.runtime.PreDecodedBlock pre) {
     if (!pre.decoded()) {
       applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
       return;
@@ -412,7 +412,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * the overlay runs on the flush cadence (which keeps {@link #head}/{@link #volatilePoints}
    * bounded to the rollback window).
    */
-  synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
+  public synchronized void apply(LedgerPoint point, ConwayBlockBody body) {
     apply(point, body, List.of());
   }
 

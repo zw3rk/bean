@@ -20,10 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.node.BlockSink;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
-import com.zw3rk.bean.node.LedgerStateTracker;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;

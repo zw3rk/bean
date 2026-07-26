@@ -14,7 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.localclient;
+package com.zw3rk.bean.consensus.utxo;
+
 
 /**
  * The N2C read surface of the node's live UTxO: {@code GetUTxOByTxIn} / {@code GetUTxOByAddress},

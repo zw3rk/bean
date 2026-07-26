@@ -18,8 +18,8 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter;
 import java.security.MessageDigest;
 import java.time.Instant;
