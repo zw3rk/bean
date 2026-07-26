@@ -25,7 +25,6 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -51,8 +50,7 @@ final class PeerDiscoveryTest {
     PeerEndpoint b = endpoint("b", 2);
     PeerEndpoint c = endpoint("c", 3);
     PeerDiscovery.Query query =
-        (seed, magic, amount, timeout) ->
-            seed.equals(a) ? List.of(b, c, c) : List.of(a, c);
+        (seed, magic, amount, timeout) -> seed.equals(a) ? List.of(b, c, c) : List.of(a, c);
 
     assertEquals(List.of(a, b, c), PeerDiscovery.discover(List.of(a, b), 42, 30, query));
   }
@@ -69,7 +67,12 @@ final class PeerDiscoveryTest {
 
     List<PeerEndpoint> found =
         PeerDiscovery.discoverTransitive(
-            List.of(a, b), 42, 300, 4, 321, (seed, magic, amount, timeout) -> graph.getOrDefault(seed, List.of()));
+            List.of(a, b),
+            42,
+            300,
+            4,
+            321,
+            (seed, magic, amount, timeout) -> graph.getOrDefault(seed, List.of()));
 
     assertEquals(List.of(a, b, c, d), found);
     assertEquals(4, found.size());
@@ -121,8 +124,7 @@ final class PeerDiscoveryTest {
             .start(
                 () -> {
                   result.set(
-                      PeerDiscovery.discoverTransitive(
-                          List.of(seed), 42, 30, 5, 321, query));
+                      PeerDiscovery.discoverTransitive(List.of(seed), 42, 30, 5, 321, query));
                   callerInterrupted.set(Thread.currentThread().isInterrupted());
                 });
 

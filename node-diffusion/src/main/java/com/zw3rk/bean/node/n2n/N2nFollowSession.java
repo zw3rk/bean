@@ -39,9 +39,7 @@ public interface N2nFollowSession extends AutoCloseable {
     // Synchronous fallback: receiveNext() performs the combined request/receive.
   }
 
-  /**
-   * Receive one ChainSync reply, including an intermediate {@link ChainSyncMessage.AwaitReply}.
-   */
+  /** Receive one ChainSync reply, including an intermediate {@link ChainSyncMessage.AwaitReply}. */
   default ChainSyncMessage receiveNext() {
     return requestNext();
   }

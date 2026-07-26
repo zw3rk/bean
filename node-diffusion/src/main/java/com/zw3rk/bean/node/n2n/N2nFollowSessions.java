@@ -57,8 +57,7 @@ public final class N2nFollowSessions {
     HandshakeResult handshake;
     try {
       handshake =
-          HandshakeClient.negotiate(
-              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, true);
+          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, true);
     } catch (RuntimeException failed) {
       mux.close();
       throw failed;

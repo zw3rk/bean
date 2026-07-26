@@ -48,8 +48,8 @@ public final class ChainSyncPipeline {
   }
 
   /**
-   * Return the target window at {@code received}. At least one request remains in flight at the
-   * tip so the next block can arrive.
+   * Return the target window at {@code received}. At least one request remains in flight at the tip
+   * so the next block can arrive.
    */
   public int target(long received) {
     long distance =

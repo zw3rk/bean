@@ -77,13 +77,8 @@ public final class PeerDiscovery {
    * list itself is already larger.
    */
   public static List<PeerEndpoint> discoverTransitive(
-      List<PeerEndpoint> seeds,
-      long networkMagic,
-      int perPeer,
-      int targetSize,
-      int timeoutMillis) {
-    return discoverTransitive(
-        seeds, networkMagic, perPeer, targetSize, timeoutMillis, WIRE_QUERY);
+      List<PeerEndpoint> seeds, long networkMagic, int perPeer, int targetSize, int timeoutMillis) {
+    return discoverTransitive(seeds, networkMagic, perPeer, targetSize, timeoutMillis, WIRE_QUERY);
   }
 
   static List<PeerEndpoint> discoverTransitive(
@@ -112,10 +107,7 @@ public final class PeerDiscovery {
       queried.add(seed);
       try {
         addBounded(
-            query.request(seed, networkMagic, amount, SEED_TIMEOUT_MILLIS),
-            pool,
-            frontier,
-            limit);
+            query.request(seed, networkMagic, amount, SEED_TIMEOUT_MILLIS), pool, frontier, limit);
       } catch (RuntimeException ignored) {
         // An unreachable bootstrap is not fatal; try the remaining explicit roots.
       }
@@ -134,8 +126,7 @@ public final class PeerDiscovery {
         continue;
       }
 
-      AtomicReferenceArray<List<PeerEndpoint>> replies =
-          new AtomicReferenceArray<>(batch.size());
+      AtomicReferenceArray<List<PeerEndpoint>> replies = new AtomicReferenceArray<>(batch.size());
       List<Thread> probes = new ArrayList<>(batch.size());
       for (int i = 0; i < batch.size(); i++) {
         int index = i;
@@ -175,8 +166,7 @@ public final class PeerDiscovery {
   }
 
   /** Discover from one endpoint with the standard 15-second connect timeout. */
-  public static List<PeerEndpoint> discoverFrom(
-      PeerEndpoint seed, long networkMagic, int amount) {
+  public static List<PeerEndpoint> discoverFrom(PeerEndpoint seed, long networkMagic, int amount) {
     return discoverFrom(seed, networkMagic, amount, SEED_TIMEOUT_MILLIS);
   }
 
@@ -194,8 +184,7 @@ public final class PeerDiscovery {
           || accepted.data().peerSharing() == 0) {
         return List.of();
       }
-      PeerSharingClient client =
-          new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+      PeerSharingClient client = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
       List<PeerAddress> addresses = client.requestPeers(clampAmount(amount));
       client.done();
       List<PeerEndpoint> endpoints = new ArrayList<>(addresses.size());
@@ -251,7 +240,6 @@ public final class PeerDiscovery {
 
   @FunctionalInterface
   interface Query {
-    List<PeerEndpoint> request(
-        PeerEndpoint peer, long networkMagic, int amount, int timeoutMillis);
+    List<PeerEndpoint> request(PeerEndpoint peer, long networkMagic, int amount, int timeoutMillis);
   }
 }
