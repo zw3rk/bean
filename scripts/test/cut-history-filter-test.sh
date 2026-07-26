@@ -46,12 +46,18 @@ fixture="$TMP/source"
 cut_fixture_new_repository "$fixture"
 cut_sha=$(git -C "$fixture" rev-parse HEAD)
 map="$fixture/config/architecture/kalxas-history-filter.paths"
+bitgong_map="$fixture/config/architecture/bitgongjakso-history-filter.paths"
 
 "$MAP_GENERATOR" \
   --repository "$fixture" \
   --cut-sha "$cut_sha" \
   --owner kalxas \
   --output "$map"
+"$MAP_GENERATOR" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner bitgongjakso \
+  --output "$bitgong_map"
 grep -F $'history\tliteral\told/name.txt\tkalxas-product/current.txt\towned/current.txt\trename-detected' \
   "$map" >/dev/null || fail "history map omitted the pre-rename source"
 cut_fixture_commit "$fixture" "fixture: add checked Kalxas history map"
@@ -61,6 +67,11 @@ cut_sha=$(git -C "$fixture" rev-parse HEAD)
   --cut-sha "$cut_sha" \
   --owner kalxas \
   --check "$map"
+"$MAP_GENERATOR" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --owner bitgongjakso \
+  --check "$bitgong_map"
 
 "$KALXAS_FILTER" \
   --repository "$fixture" \
@@ -104,9 +115,33 @@ git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
 [[ $(git -C "$TMP/history-a" branch --show-current) == master ]] \
   || fail "filtered rehearsal did not normalize the local branch to master"
 
+"$BITGONG_FILTER" \
+  --repository "$fixture" \
+  --cut-sha "$cut_sha" \
+  --output "$TMP/bitgong-history" \
+  --evidence "$TMP/bitgong-history.evidence"
+[[ $(<"$TMP/bitgong-history/bitgong-product/app.txt") == "bitgong source" ]] \
+  || fail "Bitgongjakso history wrapper selected the wrong source"
+
 expect_failure "existing history output" "output already exists" \
   "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$cut_sha" \
   --output "$TMP/history-a" --evidence "$TMP/new-history-evidence"
+
+secret="$TMP/secret-source"
+git clone -q "$fixture" "$secret"
+git -C "$secret" config user.name "Historical secret fixture"
+git -C "$secret" config user.email "historical-secret@example.invalid"
+printf 'api_key = "Z5D31YJ7r1Qn8VgT2pL9mK4xC6bH0sWa"\n' \
+  >"$secret/owned/current.txt"
+cut_fixture_commit "$secret" "fixture: add historical detected secret"
+printf 'clean final revision\n' >"$secret/owned/current.txt"
+cut_fixture_commit "$secret" "fixture: remove historical detected secret"
+secret_sha=$(git -C "$secret" rev-parse HEAD)
+expect_failure "full history secret scan" "leaks found" \
+  "$KALXAS_FILTER" --repository "$secret" --cut-sha "$secret_sha" \
+  --output "$TMP/secret" --evidence "$TMP/secret.evidence"
+[[ ! -e "$TMP/secret" && ! -e "$TMP/secret.evidence" ]] \
+  || fail "history secret rejection left partial outputs"
 
 printf '# stale\n' >>"$map"
 cut_fixture_commit "$fixture" "fixture: stale checked map"

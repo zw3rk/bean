@@ -98,7 +98,7 @@ gitleaks detect --no-banner --redact --no-git --source "$stage" >/dev/null
 
 for root_file in settings.gradle.kts build.gradle.kts gradle.properties; do
   [[ -f "$stage/$root_file" ]] || continue
-  if grep -E 'SNAPSHOT|mavenLocal[[:space:]]*\\(|includeBuild[[:space:]]*\\(|flatDir|files[[:space:]]*\\(|\\.\\./' \
+  if grep -E 'SNAPSHOT|mavenLocal[[:space:]]*\(|includeBuild[[:space:]]*\(|flatDir|files[[:space:]]*\(|\.\./' \
     "$stage/$root_file" >/dev/null; then
     printf 'forbidden source/dependency fallback in committed root overlay: %s\n' "$root_file" >&2
     exit 1
@@ -110,4 +110,3 @@ mv "$stage" "$OUTPUT"
 trap - EXIT
 rm -rf "$temporary"
 printf 'PASS materialized %s rehearsal tree at CUT_SHA %s\n' "$OWNER" "$CUT_SHA"
-

@@ -136,6 +136,32 @@ expect_failure "unsafe symlink" "unsafe symlink target" \
   "$KALXAS" --repository "$unsafe" --cut-sha "$unsafe_sha" \
   --output "$TMP/unsafe" --evidence "$TMP/unsafe.evidence"
 
+secret="$TMP/secret-source"
+git clone -q "$fixture" "$secret"
+git -C "$secret" config user.name "Secret fixture"
+git -C "$secret" config user.email "secret@example.invalid"
+printf 'api_key = "Z5D31YJ7r1Qn8VgT2pL9mK4xC6bH0sWa"\n' \
+  >"$secret/config/architecture/kalxas-root-template/secret.env"
+cut_fixture_commit "$secret" "fixture: add detected secret"
+secret_sha=$(git -C "$secret" rev-parse HEAD)
+expect_failure "secret scan" "leaks found" \
+  "$KALXAS" --repository "$secret" --cut-sha "$secret_sha" \
+  --output "$TMP/secret" --evidence "$TMP/secret.evidence"
+[[ ! -e "$TMP/secret" && ! -e "$TMP/secret.evidence" ]] \
+  || fail "secret rejection left partial outputs"
+
+fallback="$TMP/fallback-source"
+git clone -q "$fixture" "$fallback"
+git -C "$fallback" config user.name "Fallback fixture"
+git -C "$fallback" config user.email "fallback@example.invalid"
+printf 'pluginManagement { includeBuild("../zw3rk") }\n' \
+  >"$fallback/config/architecture/kalxas-root-template/settings.gradle.kts"
+cut_fixture_commit "$fallback" "fixture: add sibling source fallback"
+fallback_sha=$(git -C "$fallback" rev-parse HEAD)
+expect_failure "source fallback" "forbidden source/dependency fallback" \
+  "$KALXAS" --repository "$fallback" --cut-sha "$fallback_sha" \
+  --output "$TMP/fallback" --evidence "$TMP/fallback.evidence"
+
 collision="$TMP/collision-source"
 git clone -q "$fixture" "$collision"
 git -C "$collision" config user.name "Collision fixture"
@@ -162,4 +188,3 @@ expect_failure "conditional manifest" "unresolved conditional paths" \
   --output "$TMP/conditional" --evidence "$TMP/conditional.evidence"
 
 printf 'PASS: deterministic three-owner snapshot materializers\n'
-

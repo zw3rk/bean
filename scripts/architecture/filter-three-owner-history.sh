@@ -139,6 +139,14 @@ perl "$ROOT/scripts/architecture/cut-materializer.pl" apply-overlay \
   --cut-sha "$CUT_SHA" \
   --resolution "$resolution" \
   --staging "$stage"
+for root_file in settings.gradle.kts build.gradle.kts gradle.properties; do
+  [[ -f "$stage/$root_file" ]] || continue
+  if grep -E 'SNAPSHOT|mavenLocal[[:space:]]*\(|includeBuild[[:space:]]*\(|flatDir|files[[:space:]]*\(|\.\./' \
+    "$stage/$root_file" >/dev/null; then
+    printf 'forbidden source/dependency fallback in committed root overlay: %s\n' "$root_file" >&2
+    exit 1
+  fi
+done
 git -C "$stage" add -A
 root_date=$(git -C "$REPOSITORY" show -s --format=%cI "$CUT_SHA")
 GIT_AUTHOR_NAME="Cardano Bean Split Coordinator" \
