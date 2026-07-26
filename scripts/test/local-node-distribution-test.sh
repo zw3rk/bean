@@ -7,6 +7,7 @@ VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
 EXTRACTOR="$ROOT/scripts/extract-local-node-distribution.sh"
 STAGER="$ROOT/scripts/stage-local-node-distribution.sh"
 MAKE_DIST="$ROOT/scripts/make-dist.sh"
+CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 OS=darwin
@@ -39,6 +40,17 @@ expect_failure() {
   assert_contains "$label" "$output" "$expected"
 }
 
+write_fixture_jar() {
+  local archive=$1
+  local entry=$2
+  local input
+  input=$(mktemp -d "$TMP/jar-input.XXXXXX")
+  mkdir -p "$input/${entry%/*}"
+  printf 'fixture bytecode\n' >"$input/$entry"
+  jar --create --file "$archive" --no-manifest --date=1980-01-01T00:00:02Z \
+    -C "$input" .
+}
+
 fresh_bundle() {
   local label=$1
   local bundle="$TMP/$label-bundle"
@@ -62,8 +74,9 @@ fresh_bundle() {
   printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
     >"$bundle/jdk/release"
   printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
-  printf 'node-app\n' >"$bundle/lib/node-app-$VERSION.jar"
-  printf 'dependency\n' >"$bundle/lib/dependency-1.0.jar"
+  write_fixture_jar "$bundle/lib/node-app-$VERSION.jar" \
+    com/zw3rk/bean/node/FullNodeMain.class
+  write_fixture_jar "$bundle/lib/dependency-1.0.jar" org/example/Dependency.class
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
@@ -107,6 +120,8 @@ PERL
 [[ -x "$EXTRACTOR" ]] || fail "missing node-distribution extractor: $EXTRACTOR"
 [[ -x "$STAGER" ]] || fail "missing node-distribution atomic staging wrapper: $STAGER"
 [[ -x "$MAKE_DIST" ]] || fail "missing node-distribution compatibility entrypoint: $MAKE_DIST"
+[[ -x "$CLOSURE_CHECKER" ]] \
+  || fail "missing node-distribution runtime closure checker: $CLOSURE_CHECKER"
 grep -Fq 'stage-local-node-distribution.sh' "$MAKE_DIST" \
   || fail "make-dist does not delegate to atomic staging"
 if grep -Eq 'git describe|rm -rf|(^|[^A-Za-z])dist/' "$MAKE_DIST"; then
@@ -261,7 +276,35 @@ missing_jar_repository="$TMP/missing-jar-repository"
 mkdir "$missing_jar_repository"
 expect_failure "missing node application" "missing node-app runtime jar" \
   "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-  --bundle "$missing_jar_bundle" --repository "$missing_jar_repository"
+    --bundle "$missing_jar_bundle" --repository "$missing_jar_repository"
+
+forge_bundle=$(fresh_bundle forbidden-forge)
+write_fixture_jar "$forge_bundle/lib/node-ops-forge-1.0.jar" org/example/Forge.class
+expect_failure "forge module closure" "forbidden module JAR: node-ops-forge-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$forge_bundle"
+
+commons_bundle=$(fresh_bundle forbidden-commons)
+write_fixture_jar "$commons_bundle/lib/bean-commons-1.0.jar" org/example/Commons.class
+expect_failure "commons module closure" "forbidden module JAR: bean-commons-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$commons_bundle"
+
+forkoracle_bundle=$(fresh_bundle forbidden-forkoracle)
+write_fixture_jar "$forkoracle_bundle/lib/fork-utility.jar" \
+  com/zw3rk/bean/node/forkoracle/ChainDag.class
+expect_failure "forkoracle package closure" "forbidden fork utility package" \
+  "$CLOSURE_CHECKER" --bundle "$forkoracle_bundle"
+
+network_fork_bundle=$(fresh_bundle forbidden-network-fork)
+write_fixture_jar "$network_fork_bundle/lib/network-fork.jar" \
+  com/zw3rk/bean/node/relay/NetworkForkMain.class
+expect_failure "NetworkForkMain closure" "forbidden NetworkForkMain class" \
+  "$CLOSURE_CHECKER" --bundle "$network_fork_bundle"
+
+provider_bundle=$(fresh_bundle forbidden-provider)
+write_fixture_jar "$provider_bundle/lib/optional-provider.jar" \
+  META-INF/services/com.zw3rk.bean.observability.tip.TipEventSinkProviderV1
+expect_failure "optional provider closure" "forbidden optional observability provider" \
+  "$CLOSURE_CHECKER" --bundle "$provider_bundle"
 
 mutable_bundle=$(fresh_bundle mutable)
 printf 'mutable\n' >"$mutable_bundle/lib/dependency-SNAPSHOT.jar"
