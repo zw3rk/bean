@@ -174,18 +174,38 @@ export GRADLE_USER_HOME
   "-Pzw3rkCutLedgerSha256=$LEDGER_SHA" \
   clean compileJava test installDist
 
+case "$(uname -s)" in
+  Darwin) sodium_leaf=libsodium.dylib ;;
+  Linux) sodium_leaf=libsodium.so ;;
+  *) fail "unsupported native-smoke host: $(uname -s)" ;;
+esac
+sodium_path=
+library_path="${CARDANO_BEAN_LIBSODIUM-}:${DYLD_FALLBACK_LIBRARY_PATH-}:${DYLD_LIBRARY_PATH-}:${LD_LIBRARY_PATH-}"
+IFS=: read -r -a library_directories <<<"$library_path"
+for directory in "${library_directories[@]}"; do
+  if [[ -n "$directory" && -f "$directory/$sodium_leaf" ]]; then
+    sodium_path="$directory/$sodium_leaf"
+    break
+  fi
+done
+[[ -n "$sodium_path" ]] || fail "native smoke requires an explicit Nix-provided $sodium_leaf"
+
 distribution="$FIXTURE/build/install/external-consumer-$OWNER"
 launcher="$distribution/bin/external-consumer-$OWNER"
 [[ -x "$launcher" && -d "$distribution/lib" ]] || fail "installDist output is incomplete"
-first_main=$("$launcher")
-second_main=$("$launcher")
+first_main=$(JAVA_OPTS="-Dcardano.bean.libsodium.path=$sodium_path" "$launcher")
+second_main=$(JAVA_OPTS="-Dcardano.bean.libsodium.path=$sodium_path" "$launcher")
 [[ "$first_main" == "$main_output" && "$second_main" == "$first_main" ]] \
   || fail "application smoke output is not deterministic: $first_main / $second_main"
 first_native=$(
-  java --enable-native-access=ALL-UNNAMED -cp "$distribution/lib/*" "$native_class"
+  java --enable-native-access=ALL-UNNAMED \
+    "-Dcardano.bean.libsodium.path=$sodium_path" \
+    -cp "$distribution/lib/*" "$native_class"
 )
 second_native=$(
-  java --enable-native-access=ALL-UNNAMED -cp "$distribution/lib/*" "$native_class"
+  java --enable-native-access=ALL-UNNAMED \
+    "-Dcardano.bean.libsodium.path=$sodium_path" \
+    -cp "$distribution/lib/*" "$native_class"
 )
 [[ "$first_native" == "$native_output" && "$second_native" == "$first_native" ]] \
   || fail "native smoke output is not deterministic: $first_native / $second_native"
