@@ -108,12 +108,12 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   `e04d995a4debd121684fad385b094d80e5f9dbcff8db4e6cb0a268607a96a141`,
   `30442d2cd21e520d28af445bd0d76a490043cf74ba0b70adb48b2f7e3bd17fdf`, and
   `5448a6f5b570afabf5367d2a88f8a27bb0db95e3ce2a62d9d52f39be8e7e3de0`.
-- The provisional lode catalog resolves 1,835 exact paths with zero lode conditionals: 1,029
+- The provisional lode catalog resolves 1,836 exact paths with zero lode conditionals: 1,029
   Kalxas moves, 64 Bitgongjakso moves, 650 zw3rk-retained paths, 71 repository-local replacements,
-  and 21 shared contracts. Its canonical row-set SHA-256 is
-  `8a25fcadac52809c30d43fedf0de6b18803c41b5cf433d6f06e987dd96a61c82`; the complete
+  and 22 shared contracts. Its canonical row-set SHA-256 is
+  `e4c37ef1a30215c90e6a4ee931bd79c40b892c651b70477a5b0117dc947402db`; the complete
   `config/architecture/lode-ownership.tsv` SHA-256 is
-  `610991265255ffd137c844bab84f953ee116fdecdf95650d0f46101e48b88f1b`.
+  `0de60d4ea6c8561282db34ebf14fdd305c51ed327cd245b4833b097bd3f497e7`.
 - The historical retirement-only predecessor was 30 projects, 88 production edges, 16 test edges,
   five exceptions, 11 applications, 18 unconditional libraries, and two conditional projects.
   Those values are not the current combined graph.
