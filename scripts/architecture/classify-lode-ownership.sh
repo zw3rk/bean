@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Resolve every tracked lode artifact to one subject owner or a repository-local generated index.
+# Resolve every tracked lode artifact to one subject owner, an exact shared contract, or a
+# repository-local generated index.
 #
 # The classifier is deliberately path-subject based. Mixed-subject paths must have an exact,
 # reviewed override; independently editable copies are never emitted.
@@ -89,6 +90,7 @@ fail("invalid override policy header: $policy_path")
 
 my %override;
 my $line_number = 1;
+my $previous_path;
 while (my $line = <$policy>) {
   $line_number++;
   chomp $line;
@@ -98,9 +100,13 @@ while (my $line = <$policy>) {
   my ($path, $owner, $reason) = @field;
   fail("$policy_path:$line_number: invalid path") unless $path =~ m{\Alode/};
   fail("$policy_path:$line_number: invalid owner '$owner'")
-    unless $owner eq "zw3rk" || $owner eq "bitgongjakso" || $owner eq "kalxas";
+    unless $owner eq "zw3rk" || $owner eq "bitgongjakso" || $owner eq "kalxas"
+      || $owner eq "shared";
   fail("$policy_path:$line_number: empty reason") if $reason eq "" || $reason eq "-";
   fail("$policy_path:$line_number: duplicate override '$path'") if exists $override{$path};
+  fail("$policy_path:$line_number: overrides are not in deterministic byte order")
+    if defined($previous_path) && $path lt $previous_path;
+  $previous_path = $path;
   $override{$path} = [$owner, $reason];
 }
 close $policy or fail("cannot close $policy_path: $!");
@@ -186,8 +192,13 @@ for my $path (sort { $a cmp $b } @paths) {
   } else {
     ($owner, $reason) = ("zw3rk", "default-node-or-split-provenance");
   }
-  push @row, join("\t", encode_path($path), "move", $owner, $reason);
-  $count{"move:$owner"}++;
+  if ($owner eq "shared") {
+    push @row, join("\t", encode_path($path), "shared", "split-coordinator", $reason);
+    $count{"shared:split-coordinator"}++;
+  } else {
+    push @row, join("\t", encode_path($path), "move", $owner, $reason);
+    $count{"move:$owner"}++;
+  }
 }
 
 print "path\tdisposition\towner\treason\n";

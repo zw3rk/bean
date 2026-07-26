@@ -19,9 +19,11 @@ printf 'node\n' >"$fixture/lode/plan/consensus-replay.md"
 printf 'index\n' >"$fixture/lode/plan/bean-index-backfill.md"
 printf 'relay\n' >"$fixture/lode/plan/relay-wavefront.md"
 printf 'mixed\n' >"$fixture/lode/reports/relay-sentry-audit.md"
+printf 'shared\n' >"$fixture/lode/reports/split-contract.md"
 printf '%s\n' \
   $'path\towner\treason' \
   $'lode/reports/relay-sentry-audit.md\tzw3rk\tmixed-historical-audit' \
+  $'lode/reports/split-contract.md\tshared\tcross-repository-contract' \
   >"$fixture/config/architecture/lode-owner-overrides.tsv"
 git -C "$fixture" add .
 git -C "$fixture" commit -qm fixture
@@ -41,6 +43,8 @@ grep -Fqx $'lode/plan/relay-wavefront.md\tmove\tbitgongjakso\tpath-subject-bitgo
   "$fixture/config/architecture/lode-ownership.tsv"
 grep -Fqx $'lode/reports/relay-sentry-audit.md\tmove\tzw3rk\tmixed-historical-audit' \
   "$fixture/config/architecture/lode-ownership.tsv"
+grep -Fqx $'lode/reports/split-contract.md\tshared\tsplit-coordinator\tcross-repository-contract' \
+  "$fixture/config/architecture/lode-ownership.tsv"
 
 printf 'stale\n' >>"$fixture/config/architecture/lode-ownership.tsv"
 if "$CLASSIFIER" --check "$fixture" >"$tmp/stale.out" 2>"$tmp/stale.err"; then
@@ -59,8 +63,9 @@ grep -Fq 'mixed-subject path requires exact override' "$tmp/conflict.err"
 
 printf '%s\n' \
   $'path\towner\treason' \
-  $'lode/reports/relay-sentry-audit.md\tzw3rk\tmixed-historical-audit' \
   $'lode/plan/consensus-replay.md\tkalxas\treviewed-subject-correction' \
+  $'lode/reports/relay-sentry-audit.md\tzw3rk\tmixed-historical-audit' \
+  $'lode/reports/split-contract.md\tshared\tcross-repository-contract' \
   >"$fixture/config/architecture/lode-owner-overrides.tsv"
 "$CLASSIFIER" --write "$fixture"
 grep -Fqx $'lode/plan/consensus-replay.md\tmove\tkalxas\treviewed-subject-correction' \
