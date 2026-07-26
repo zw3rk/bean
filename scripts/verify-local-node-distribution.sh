@@ -101,15 +101,17 @@ done
 if ! gzip -t "$REPOSITORY/$ARCHIVE"; then
   fail "node distribution archive is not valid gzip"
 fi
-if tar -tzf "$REPOSITORY/$ARCHIVE" \
+if ! tar -tzf "$REPOSITORY/$ARCHIVE" \
   | perl -ne '
       chomp;
-      exit 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
-      END { exit 0 }
+      $bad = 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
+      END { exit($bad ? 1 : 0) }
     '; then
-  :
-else
   fail "node distribution archive contains an unsafe path"
+fi
+if ! tar -tvzf "$REPOSITORY/$ARCHIVE" \
+  | awk 'substr($0, 1, 1) !~ /^[-d]$/ { bad = 1 } END { exit bad }'; then
+  fail "node distribution archive contains a forbidden archive member type"
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify.XXXXXX")

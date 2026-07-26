@@ -80,6 +80,27 @@ generate_repository() {
   printf '%s\n' "$repository"
 }
 
+refresh_repository_checksums() {
+  local repository=$1
+  local archive=$2
+  perl -MDigest::SHA - "$repository" "$archive" >"$repository/sha256sums.tsv" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA;
+
+my ($repository, $archive) = @ARGV;
+print "path\tsha256\n";
+for my $relative (sort ($archive, qw(contents.sha256.tsv provenance.properties sbom.cdx.json))) {
+  open my $fh, "<:raw", "$repository/$relative"
+    or die "cannot read $repository/$relative: $!\n";
+  my $digest = Digest::SHA->new(256);
+  $digest->addfile($fh);
+  close $fh or die "cannot close $repository/$relative: $!\n";
+  print "$relative\t" . $digest->hexdigest . "\n";
+}
+PERL
+}
+
 [[ -x "$GENERATOR" ]] || fail "missing node-distribution evidence generator: $GENERATOR"
 [[ -x "$VERIFIER" ]] || fail "missing node-distribution verifier: $VERIFIER"
 [[ -x "$EXTRACTOR" ]] || fail "missing node-distribution extractor: $EXTRACTOR"
@@ -164,6 +185,45 @@ expect_failure "wrong source SHA" "provenance source SHA mismatch" \
   "$VERIFIER" --source-sha "$wrong_sha" "$positive"
 expect_failure "short source SHA" "must be one exact lowercase 40-hex commit" \
   "$VERIFIER" --source-sha deadbeef "$positive"
+
+traversal_bundle=$(fresh_bundle traversal)
+traversal=$(generate_repository traversal "$traversal_bundle")
+mkdir "$TMP/traversal-member"
+printf 'escape\n' >"$TMP/traversal-member/file"
+tar -C "$TMP" --transform='s|traversal-member|../escape|' -czf \
+  "$traversal/$NAME.tar.gz" traversal-member 2>/dev/null
+refresh_repository_checksums "$traversal" "$NAME.tar.gz"
+expect_failure "traversal archive member" "unsafe path" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$traversal"
+
+absolute_bundle=$(fresh_bundle absolute)
+absolute=$(generate_repository absolute "$absolute_bundle")
+mkdir "$TMP/absolute-member"
+printf 'escape\n' >"$TMP/absolute-member/file"
+tar -C "$TMP" --transform='s|absolute-member|/absolute-escape|' -czf \
+  "$absolute/$NAME.tar.gz" absolute-member 2>/dev/null
+refresh_repository_checksums "$absolute" "$NAME.tar.gz"
+expect_failure "absolute archive member" "unsafe path" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$absolute"
+
+symlink_bundle=$(fresh_bundle symlink)
+symlink=$(generate_repository symlink "$symlink_bundle")
+mkdir -p "$TMP/symlink-member/$NAME"
+ln -s ../../outside "$TMP/symlink-member/$NAME/escape"
+tar -C "$TMP/symlink-member" -czf "$symlink/$NAME.tar.gz" "$NAME"
+refresh_repository_checksums "$symlink" "$NAME.tar.gz"
+expect_failure "symlink archive member" "forbidden archive member type" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$symlink"
+
+hardlink_bundle=$(fresh_bundle hardlink)
+hardlink=$(generate_repository hardlink "$hardlink_bundle")
+mkdir -p "$TMP/hardlink-member/$NAME"
+printf 'first\n' >"$TMP/hardlink-member/$NAME/first"
+ln "$TMP/hardlink-member/$NAME/first" "$TMP/hardlink-member/$NAME/second"
+tar -C "$TMP/hardlink-member" -czf "$hardlink/$NAME.tar.gz" "$NAME"
+refresh_repository_checksums "$hardlink" "$NAME.tar.gz"
+expect_failure "hardlink archive member" "forbidden archive member type" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$hardlink"
 
 for native in libsodium.dylib libblst.dylib libsecp256k1.dylib; do
   missing_bundle=$(fresh_bundle "missing-$native")

@@ -244,7 +244,8 @@ cp -R "$BUNDLE/." "$TMP_ARCHIVE/$NAME/"
 (
   cd "$TMP_ARCHIVE"
   LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
-    --numeric-owner -cf - "$NAME" | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
+    --numeric-owner --hard-dereference -cf - "$NAME" \
+    | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
 )
 
 perl - "$REPOSITORY" "$ARCHIVE" >"$REPOSITORY/sha256sums.tsv" <<'PERL'
