@@ -99,7 +99,7 @@ final class PipelinedFollowTest {
   @Test
   void explicitNonPipelinedAdapterCompletesOneRequest() {
     ChainSyncMessage finalReply = rollForward(1000);
-    N2nFollowSession session = N2nFollowSession.nonPipelined(new SynchronousSession(finalReply));
+    N2nFollowSession session = new NonPipelinedFollowAdapter(new SynchronousSession(finalReply));
 
     session.sendRequestNext();
 
@@ -109,7 +109,7 @@ final class PipelinedFollowTest {
   @Test
   void explicitNonPipelinedAdapterRejectsSecondSendBeforeReceive() {
     N2nFollowSession session =
-        N2nFollowSession.nonPipelined(new SynchronousSession(rollForward(1000)));
+        new NonPipelinedFollowAdapter(new SynchronousSession(rollForward(1000)));
     session.sendRequestNext();
 
     assertThrows(IllegalStateException.class, session::sendRequestNext);
@@ -118,7 +118,7 @@ final class PipelinedFollowTest {
   @Test
   void explicitNonPipelinedAdapterRejectsReceiveWithoutSend() {
     N2nFollowSession session =
-        N2nFollowSession.nonPipelined(new SynchronousSession(rollForward(1000)));
+        new NonPipelinedFollowAdapter(new SynchronousSession(rollForward(1000)));
 
     assertThrows(IllegalStateException.class, session::receiveNext);
   }
@@ -126,7 +126,7 @@ final class PipelinedFollowTest {
   @Test
   void explicitNonPipelinedAdapterRejectsAwaitReplyFromSynchronousDelegate() {
     N2nFollowSession session =
-        N2nFollowSession.nonPipelined(new SynchronousSession(new ChainSyncMessage.AwaitReply()));
+        new NonPipelinedFollowAdapter(new SynchronousSession(new ChainSyncMessage.AwaitReply()));
     session.sendRequestNext();
 
     assertThrows(ProtocolException.class, session::receiveNext);
@@ -167,7 +167,7 @@ final class PipelinedFollowTest {
     public void close() {}
   }
 
-  private static final class SynchronousSession implements N2nFollowSession.NonPipelined {
+  private static final class SynchronousSession implements NonPipelinedFollowAdapter.Delegate {
     private final ChainSyncMessage reply;
 
     SynchronousSession(ChainSyncMessage reply) {
