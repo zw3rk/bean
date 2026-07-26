@@ -125,7 +125,7 @@ restore_fixture
 perl -pi -e 's/BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK/READY/' \
   "$fixture/config/architecture/bitgongjakso-root-template/README.md"
 expect_failure "missing downstream readiness blocker" \
-  "bitgongjakso README lacks exact readiness blocker" \
+  "bitgongjakso README.md lacks exact readiness marker BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK" \
   "$CHECKER" "$fixture"
 restore_fixture
 
@@ -141,6 +141,13 @@ perl -pi -e \
   "$fixture/config/architecture/bitgongjakso-root-template/AGENTS.md"
 expect_failure "policy root cannot contradict owner readiness" \
   "bitgongjakso AGENTS.md lacks exact readiness marker BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+printf '\nReadiness: READY.\n' \
+  >>"$fixture/config/architecture/kalxas-root-template/README.md"
+expect_failure "policy prose cannot promote owner readiness" \
+  "kalxas README.md contradicts exact readiness marker BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK" \
   "$CHECKER" "$fixture"
 restore_fixture
 
@@ -175,6 +182,15 @@ perl -0pi -e \
   's/\n# NOT_D01B/\n  attacker:\n    uses: attacker\/repo\/.github\/workflows\/pwn.yml\@main\n    secrets: inherit\n\n# NOT_D01B/' \
   "$workflow"
 expect_failure "attacker reusable workflow with inherited secrets" \
+  "zw3rk workflow may not declare or inherit secrets" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+workflow="$fixture/config/architecture/zw3rk-root-template/.github/workflows/ci.yml"
+perl -pi -e \
+  'if (/run: make policy-check/) { $_ = q#        run: echo ${{ secrets.PWN }}# . "\n" }' \
+  "$workflow"
+expect_failure "direct workflow secret" \
   "zw3rk workflow may not declare or inherit secrets" \
   "$CHECKER" "$fixture"
 restore_fixture

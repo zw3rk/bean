@@ -36,8 +36,17 @@ Each owner overlay has the same exact 14-path policy/build/Nix/CI shape: read-fi
 shell, manual read-only CI policy, fail-closed Make targets, and repository-local ignore policy.
 The checker rejects missing or extra root paths, wrong or foreign projects, conditional inclusion,
 stale two-project claims, local/composite/sibling/file dependency fallbacks, snapshots or dynamic
-versions, actionable publish/deploy/live targets, mutable CI authority, and absent shared legal
-inputs.
+versions, actionable publish/deploy/live targets, and absent shared legal inputs. Every owner
+README, `AGENTS.md`, `CLAUDE.md`, Makefile, and CI policy must contain exactly that owner's
+readiness marker plus `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`; explicit READY prose or another
+owner's marker is rejected.
+
+The workflow grammar is closed: its only trigger is `workflow_dispatch`, permissions are exactly
+`contents: read`, its only job is `policy`, its sole action is the allowlisted checkout action at
+the pinned 40-hex identity, credentials are discarded, and its commands are exactly
+`make policy-check` plus the authority-sentinel comparison. Reusable workflow jobs, inherited or
+direct secrets, extra structure keys, commands, actions, jobs, triggers, and write permissions fail
+closed.
 
 ## Honest readiness
 
@@ -87,6 +96,10 @@ here.
 
 No Gradle execution is appropriate: downstream builds are intentionally blocked pending exact
 coordinate conversion and artifact lock.
+
+Negative fixtures include NOTICE/readiness promotion in policy prose, wrong owner and legal
+markers, `pull_request_target`, `actions: write`, an unpinned action, an extra command, and an
+attacker reusable workflow with `secrets: inherit`, plus direct secret interpolation.
 
 ## Next safe move
 

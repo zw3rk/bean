@@ -8,6 +8,7 @@ released zw3rk artifacts; sibling checkouts, copied zw3rk internals, composite s
 snapshots, and dynamic versions are forbidden.
 
 Downstream readiness is `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`.
+Legal readiness is `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 Marker: `NOT_D01B_NOT_CUT_AUTHORITY`.
 
 Do not run repository-wide formatters from feature worktrees. Format only edited files and verify

@@ -11,6 +11,7 @@ build readiness claim. Readiness: `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LO
 
 The shared `LICENSE`, source `NOTICE`, and license header remain materializer inputs. Owner-specific
 NOTICE assembly is separately blocked and is not guessed by this overlay.
+Legal readiness: `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 The manual CI workflow is intentionally read-only, static, and policy-only. All build, check,
 publish, release, deploy, and materialize Make targets fail closed. PKG-19B replaces the workflow

@@ -26,3 +26,5 @@ jobs:
 # NOT_D01B_NOT_CUT_AUTHORITY. This manual structural workflow deliberately has no secrets, write
 # permission, OIDC, packages, artifact publication, deployment, environment, schedule, push trigger,
 # product build, or live-system job. A separately accepted workflow must replace it before cut.
+# Readiness: BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK.
+# Legal readiness: BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
