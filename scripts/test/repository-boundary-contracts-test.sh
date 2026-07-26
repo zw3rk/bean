@@ -115,6 +115,45 @@ expect_failure "missing test command path" \
 restore_catalog
 
 perl -pi -e \
+  'if (/^WIRE-MUX-SDU-V1\t/) { chomp; @f = split(/\t/, $_, -1); $f[10] = "bash scripts/not-a-real-test.sh"; $f[11] = "bash scripts/not-a-real-test.sh"; $_ = join("\t", @f) . "\n" }' \
+  "$catalog"
+expect_failure "nonexistent positive and negative command" \
+  "command repository path is absent from the current worktree: scripts/not-a-real-test.sh" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^DEPLOY-SENTRY-FLY-V1\t/) { s#deploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green#deploy:FAKE-PRODUCER:owner=zw3rk:predicate=x# }' \
+  "$catalog"
+expect_failure "unauthorized deployment gate" \
+  "closed semantic mapping differs for DEPLOY-SENTRY-FLY-V1" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^API-JAVA-BITGONG-V0\t/) { s/\tsource-api\t/\tdeploy-surface\t/; s/\tSOURCE-BLOCKED$/\tDEPLOY-BLOCKED/; s#\tsource:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted\t#\tdeploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green\t# } elsif (/^DEPLOY-SENTRY-FLY-V1\t/) { s/\tdeploy-surface\t/\tsource-api\t/; s/\tDEPLOY-BLOCKED$/\tSOURCE-BLOCKED/; s#\tdeploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green\t#\tsource:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted\t# }' \
+  "$catalog"
+resort_catalog
+expect_failure "category and status swap preserves aggregate counts" \
+  "closed semantic mapping differs for API-JAVA-BITGONG-V0" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+perl -pi -e \
+  'if (/^WIRE-MUX-SDU-V1\t/) { s#repo:network-mux#repo:network-mux!not-a-path# }' \
+  "$catalog"
+expect_failure "malformed repository token" \
+  "malformed repository token 'repo:network-mux!not-a-path'" \
+  "$CHECKER" "$fixture"
+restore_catalog
+
+rm "$fixture/scripts/stage-local-node-distribution.sh"
+expect_failure "tracked but deleted current worktree path" \
+  "repository path is absent from the current worktree: scripts/stage-local-node-distribution.sh" \
+  "$CHECKER" "$fixture"
+git -C "$fixture" restore scripts/stage-local-node-distribution.sh
+
+perl -pi -e \
   'if (/^DEPLOY-COORDINATOR-CF-V1\t/) { s#deploy:PKG-12B:owner=kalxas:predicate=coordinator-canary-green#-# }' \
   "$catalog"
 expect_failure "blocked deployment predicate" \
