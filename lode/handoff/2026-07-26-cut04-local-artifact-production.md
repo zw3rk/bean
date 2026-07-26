@@ -12,7 +12,8 @@ status: provisional
 - Branch: `split/cut04-publication-653f6d4bd`
 - Worktree: `/Users/angerman/Projects/iohk/cardano-bean-cut04-publication`
 - Base: `653f6d4bde1aedcbdb6bade506510061fdaa7e69`
-- Verified implementation tip before this report/handoff integration: `9ce5324cd`
+- Verified pre-evidence consumer implementation tip:
+  `b5adfaad89476c1b94edd6cc3e57fe30648182c0`
 - Merge/push: not performed
 - Authority: `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
@@ -33,6 +34,12 @@ status: provisional
   evidence, and atomically installs only into a new directory outside the checkout.
 - The actual 13-coordinate repository passed POM/Gradle dependency parity and two complete staging
   runs were byte-identical.
+- Standalone Kalxas and Bitgongjakso fixtures are independent Gradle builds with strict checked
+  third-party verification metadata. Each passed the full missing/wrong property, tamper,
+  missing-checksum, and fallback negative corpus before a cold-cache compile/test/installDist,
+  deterministic application launch, and deterministic native smoke.
+- Per-run zw3rk verification entries are materialized only from a freshly verified producer ledger;
+  the exact version and ledger digest are mandatory consumer inputs.
 - Twenty-six Java files changed only in Javadoc/comment text to remove broken or upward links exposed
   by `javadocJar`; the report enumerates the module-by-module reasons.
 
@@ -42,8 +49,9 @@ status: provisional
 - The cross-host matrix is open: macOS/aarch64, Linux/x86_64, Linux/aarch64.
 - Re-run the checked table, platform, metadata, evidence, and reproducibility tests after LEAN-05,
   R5, and R6. Do not hand-edit the platform constraint set independently of the table.
-- Standalone downstream clean-cache compile/package/launch belongs to its consumer package, not this
-  production-only slice.
+- Re-materialize both fixtures' zw3rk checksum entries from the new producer ledger and rerun both
+  cold-cache owner consumers after every rebase or final-cut source change. Review any Maven Central
+  verification-metadata change independently rather than accepting generated metadata blindly.
 
 ## Verification already run
 
@@ -52,6 +60,11 @@ status: provisional
 - full 13-coordinate Gradle publication: PASS
 - real repository evidence and POM/Gradle parity verification: PASS
 - two clean-tree atomic staging runs and all-file SHA-256 comparison: PASS
+- standalone Kalxas and Bitgongjakso cold-cache consumer runners, including strict dependency
+  verification, fail-closed negative corpus, compile/test/installDist, deterministic application
+  launch, and deterministic native libsodium smoke: PASS at
+  `b5adfaad89476c1b94edd6cc3e57fe30648182c0`
+- standalone fixture structural/policy suite: PASS
 - comment-only Java staged-diff assertion: PASS
 - `:bean-platform:check` and all eight modules touched by the comment-only cleanup: PASS in one
   Nix/Gradle run with one worker

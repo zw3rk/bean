@@ -16,8 +16,9 @@ API authority.
 `LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08`
 
 The implementation branch started from
-`653f6d4bde1aedcbdb6bade506510061fdaa7e69`. Its verified pre-report implementation tip is
-`9ce5324cd` on `split/cut04-publication-653f6d4bd`; it is neither merged nor pushed by this package.
+`653f6d4bde1aedcbdb6bade506510061fdaa7e69`. Its verified pre-evidence consumer implementation tip
+is `b5adfaad89476c1b94edd6cc3e57fe30648182c0` on
+`split/cut04-publication-653f6d4bd`; it is neither merged nor pushed by this package.
 
 ## Checked provisional family
 
@@ -78,6 +79,37 @@ negative test exposed and fixed Gradle's initially retained `maven-metadata.xml.
 Both outputs were disposable temporary directories and were removed. No final repository or durable
 artifact was created.
 
+## Standalone owner consumers
+
+Two repository-local but root-build-independent fixtures close the mandatory consumer proof:
+
+- `architecture-tests/external-consumer-kalxas`
+- `architecture-tests/external-consumer-bitgongjakso`
+
+Each fixture owns its settings, build, Gradle properties, strict dependency-verification metadata,
+application, unit test, and native smoke. Neither fixture is included by the root settings or reads
+root `buildSrc`. The settings require an absolute existing repository, the exact immutable cut
+version, and the exact SHA-256 of the producer ledger. zw3rk coordinates resolve only through
+`exclusiveContent`; Maven Central explicitly excludes the zw3rk group. Dynamic/changing versions,
+`SNAPSHOT`, `mavenLocal`, composite builds, flat directories, file/project dependencies, source
+control, and dependency substitution are forbidden.
+
+The checked verification metadata contains the reviewed Maven Central closure. Before each run,
+`scripts/materialize-external-consumer-verification.sh` verifies the staged producer repository and
+mechanically adds the exact zw3rk `.jar`, `.pom`, and `.module` checksums from its producer
+`sha256sums.tsv`. This materialization must be repeated after every rebase or final cut; checked
+third-party metadata must not be regenerated silently.
+
+At `b5adfaad89476c1b94edd6cc3e57fe30648182c0`, each owner runner copied its fixture into a fresh
+directory, atomically staged a fresh external repository, and used a new empty
+`GRADLE_USER_HOME` with `--refresh-dependencies` and strict verification. Missing/wrong
+repository, version, and ledger properties; artifact checksum tampering; missing producer
+checksums; and fallback mechanisms all failed closed. Both positive paths then passed
+`clean compileJava test installDist`, deterministic application launch, and deterministic native
+libsodium smoke using the explicit Nix-provided library path. The verified version was
+`0.1.0-cut.b5adfaad8947`, with ledger SHA-256
+`51fca2ac17e68bbcaa81e02a2bb05c63481ef59ea52d665a0edf26bd55819b02`.
+
 ## Javadoc boundary cleanup
 
 Publishing Javadoc archives exposed stale links that normal compilation had never evaluated.
@@ -111,6 +143,10 @@ zero-context diff check rejected any non-comment Java line before the cleanup co
 - real repository evidence generation and semantic verification — PASS.
 - two clean-tree atomic staging runs followed by an all-file SHA-256 comparison — PASS,
   byte-identical.
+- standalone Kalxas consumer with a fresh stage/cache, strict verification, negative corpus,
+  compile/test/installDist, deterministic application, and deterministic native smoke — PASS.
+- standalone Bitgongjakso consumer with the same independent boundary — PASS.
+- standalone fixture structural/policy suite, including forbidden fallback injection — PASS.
 - `:bean-platform:check`, `:consensus:check`, `:ledger-conway:check`,
   `:ledger-dijkstra:check`, `:network-mux:check`, `:network-protocols:check`,
   `:node-diffusion:check`, `:plutus-uplc:check`, and `:storage:check` in one one-worker run — PASS.
@@ -139,8 +175,6 @@ mismatch. Exact details and the clean-tip reproducibility result belong in the
 - **D-08:** macOS/aarch64, Linux/x86_64, and Linux/aarch64 resolution/runtime cells remain open.
 - **D-06:** no durable endpoint, signing owner, credentials, retention, non-overwrite proof, or
   clean remote retrieval exists. PKG-16B remains blocked.
-- **Standalone consumers:** CUT-04's local production primitive is ready, but the independently
-  owned downstream clean-cache consumer packages remain separate work.
 
 Do not use these provisional artifacts as release inputs or mark CUT-04 complete in the
 cross-repository ledger until the applicable structural refresh and consumer/platform gates are
