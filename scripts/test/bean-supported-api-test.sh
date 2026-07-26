@@ -939,6 +939,7 @@ assert_contains "provider classpath smoke evidence" "$(<"$CHECKER")" \
 
 REFRESH="$ROOT/scripts/refresh-bean-supported-api.sh"
 R10_BASE=046d173cf97b72c10dcc4f87fc44eef93a166cfc
+R10_CENSUS=3919c7342bf706937e5a775661ed8960daac3194
 assert_contains "checker exact R10 pin" "$(<"$CHECKER")" "$R10_BASE"
 assert_contains "checker disables Gradle build cache" "$(<"$CHECKER")" \
   "--no-build-cache"
@@ -1035,8 +1036,8 @@ for immutable_r10_row in \
   CONFIG-RELAY.RUNTIME-TEST-FAMILY \
   CONFIG-TX.FUZZER-TEST-FAMILY; do
   expected_r10_row=$(
-    git -C "$TMP/r10-repository" show \
-      "$R10_BASE:config/architecture/bean-supported-api.tsv" \
+    git -C "$ROOT" show \
+      "$R10_CENSUS:config/architecture/bean-supported-api.tsv" \
       | awk -F '\t' -v id="$immutable_r10_row" '$1 == id'
   )
   actual_r10_row=$(
@@ -1044,7 +1045,9 @@ for immutable_r10_row in \
       "$TMP/refresh-1.tsv"
   )
   [[ -n "$expected_r10_row" && "$actual_r10_row" == "$expected_r10_row" ]] \
-    || fail "refresh changed immutable R10 row: $immutable_r10_row"
+    || fail "refresh changed immutable R10 row: $immutable_r10_row
+expected: $expected_r10_row
+actual:   $actual_r10_row"
 done
 if awk -F '\t' 'NR > 1 && $2 == "type" && $1 !~ /^API-R10-/ { found=1 } END { exit !found }' \
   "$TMP/refresh-1.tsv"; then
