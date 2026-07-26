@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LEAN-05 / R11b: Bitgongjakso owns the mechanically extractable node operator tools.
+# LEAN-05 / R11c: Bitgongjakso owns the complete node operator tool surface.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -38,14 +38,18 @@ fi
 
 moved_main=(
   FollowStallProbeMain.java
+  LedgerCheckpointRealDbSoak.java
   UtxoHealthMain.java
   leios/BlockCaptureMain.java
   leios/LeiosKeyGenMain.java
   leios/VoteMissReport.java
   localclient/StakingQueryCaptureMain.java
+  replay/EtaRefoldMain.java
   replay/EtaScheduleProbeMain.java
   replay/GenesisRatifyCompareMain.java
   replay/PParamsCompare.java
+  replay/V2CtxRcaMain.java
+  sync/GenesisSyncProbe.java
   sync/PeerDiscoveryMain.java
   replay/EtaContinueMain.java
 )
@@ -61,19 +65,15 @@ for path in \
   reject_path "node-app/src/test/java/com/zw3rk/bean/node/$path"
 done
 
-# The facade-blocked R11a tools remain in node-app until their narrow zw3rk diagnostics seams land.
-for path in \
-  LedgerCheckpointRealDbSoak.java \
-  replay/EtaRefoldMain.java \
-  replay/V2CtxRcaMain.java \
-  sync/GenesisSyncProbe.java; do
-  require_file "node-app/src/main/java/com/zw3rk/bean/node/$path"
-  reject_path "node-ops-tools/src/main/java/com/zw3rk/bean/node/$path"
-done
+require_file \
+  node-ops-tools/src/integrationTest/java/com/zw3rk/bean/node/Regression_157_realdb_verify_soak.java
+reject_path \
+  node-app/src/integrationTest/java/com/zw3rk/bean/node/Regression_157_realdb_verify_soak.java
 
 for task in \
   utxoHealth followStallProbe captureStakingQueries blockCapture leiosKeyGen \
-  voteMisses etaScheduleProbe etaContinue genesisRatifyCompare discoverPeers; do
+  voteMisses etaScheduleProbe etaContinue genesisRatifyCompare discoverPeers \
+  ledgerCheckpointRealDbSoak etaRefold v2CtxRca genesisSyncProbe; do
   grep -Fq "tasks.register<JavaExec>(\"$task\")" node-ops-tools/build.gradle.kts \
     || fail "node-ops-tools lacks preserved task $task"
   if grep -Fq "tasks.register<JavaExec>(\"$task\")" node-app/build.gradle.kts; then
@@ -94,16 +94,20 @@ require_file "$dispatcher"
 grep -Fq 'mainClass.set("com.zw3rk.bean.node.tools.NodeOpsToolsMain")' \
   node-ops-tools/build.gradle.kts \
   || fail "node-ops-tools installed distribution has the wrong main"
-for command in \
+dispatcher_commands=(
   follow-stall utxo-health block-capture leios-keygen vote-misses \
-  staking-capture eta-schedule genesis-ratify-compare discover-peers eta-continue; do
-  grep -Fq "\"$command\"" "$dispatcher" \
+  staking-capture eta-schedule genesis-ratify-compare discover-peers eta-continue \
+  checkpoint-soak eta-refold v2ctx-rca genesis-sync-probe
+)
+actual_command_count=$(
+  sed -n 's/^[[:space:]]*commands\.put("\([^"]*\)",.*$/\1/p' "$dispatcher" | wc -l | tr -d ' '
+)
+if [[ "$actual_command_count" -ne "${#dispatcher_commands[@]}" ]]; then
+  fail "dispatcher command cardinality is $actual_command_count, expected ${#dispatcher_commands[@]}"
+fi
+for command in "${dispatcher_commands[@]}"; do
+  grep -Fq "commands.put(\"$command\"," "$dispatcher" \
     || fail "dispatcher omits moved command $command"
-done
-for blocked in checkpoint-soak eta-refold v2ctx-rca genesis-sync-probe; do
-  if grep -Fq "\"$blocked\"" "$dispatcher"; then
-    fail "dispatcher prematurely exposes facade-blocked command $blocked"
-  fi
 done
 
 for forbidden in \
@@ -150,4 +154,4 @@ grep -Fq 'caller working directory' USAGE.md \
 grep -Fq 'rootProject.projectDir' USAGE.md \
   || fail "USAGE omits preserved Gradle alias working-directory semantics"
 
-echo "PASS: LEAN-05 R11b mechanical node-ops-tools split contract"
+echo "PASS: LEAN-05 R11c final node-ops-tools split contract"
