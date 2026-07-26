@@ -91,6 +91,26 @@ final class TipEventsTest {
   }
 
   @Test
+  @Timeout(10)
+  void snapshotAndAwaitReturnOneAtomicGenerationEventPair() {
+    TipEvents bus = new TipEvents();
+    TipEvent first = tip(100, 1);
+    bus.publish(first);
+
+    TipEvents.Snapshot observed = bus.snapshot();
+    assertEquals(1L, observed.generation());
+    assertSame(first, observed.event());
+
+    // A newer publish after the first atomic result must not be skipped by a separate generation
+    // read. Awaiting from that exact observed generation returns the newer event/generation pair.
+    TipEvent second = tip(101, 2);
+    bus.publish(second);
+    TipEvents.Snapshot newer = bus.awaitNext(observed.generation(), 5_000);
+    assertEquals(2L, newer.generation());
+    assertSame(second, newer.event());
+  }
+
+  @Test
   @Timeout(15)
   void onePublishBroadcastsToAllWaiters() throws Exception {
     TipEvents bus = new TipEvents();

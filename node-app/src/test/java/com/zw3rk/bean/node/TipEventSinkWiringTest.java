@@ -91,6 +91,23 @@ final class TipEventSinkWiringTest {
   }
 
   @Test
+  @Timeout(5)
+  void awaitTimeoutDoesNotRedispatchTheLatestAdoption() throws InterruptedException {
+    TipEvents tipEvents = new TipEvents();
+    LatchedSink sink = new LatchedSink(1);
+    AtomicBoolean running = new AtomicBoolean(true);
+
+    TipEventSinkWiring.start(tipEvents, List.of(sink::accept), running::get, 50L);
+    tipEvents.publish(new TipEvent(1L, 1L, HASH, 0L));
+    assertTrue(sink.latch.await(2, TimeUnit.SECONDS), "first adoption must be dispatched");
+
+    Thread.sleep(180L); // several liveness timeouts without a newer generation
+    assertEquals(1, sink.events.size(), "an unchanged generation must never be re-dispatched");
+    running.set(false);
+    tipEvents.publish(new TipEvent(2L, 2L, HASH, 0L)); // wake the subscriber so it can exit
+  }
+
+  @Test
   void noConfiguredSinksMeansNoSubscriberIsStarted() {
     // (−) an empty sink list (e.g. no provider artifact) must be a pure no-op: start()
     // returns immediately and never touches the bus.
