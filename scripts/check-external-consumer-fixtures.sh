@@ -42,11 +42,11 @@ for owner in kalxas bitgongjakso; do
   build="$fixture/build.gradle.kts"
   metadata="$fixture/gradle/verification-metadata.xml"
 
-  grep -Fq 'providers.gradleProperty("zw3rkCutRepository")' "$settings" \
+  grep -Fq 'requiredCutProperty("zw3rkCutRepository")' "$settings" \
     || fail "$owner settings must require -Pzw3rkCutRepository"
-  grep -Fq 'providers.gradleProperty("zw3rkCutVersion")' "$settings" \
+  grep -Fq 'requiredCutProperty("zw3rkCutVersion")' "$settings" \
     || fail "$owner settings must require -Pzw3rkCutVersion"
-  grep -Fq 'providers.gradleProperty("zw3rkCutLedgerSha256")' "$settings" \
+  grep -Fq 'requiredCutProperty("zw3rkCutLedgerSha256")' "$settings" \
     || fail "$owner settings must require -Pzw3rkCutLedgerSha256"
   grep -Fq 'exclusiveContent' "$settings" \
     || fail "$owner settings must use exclusiveContent"
@@ -59,8 +59,10 @@ for owner in kalxas bitgongjakso; do
   grep -Fq '0[.]1[.]0-cut[.][0-9a-f]{12}' "$settings" \
     || fail "$owner settings must enforce the exact immutable CUT-04 version shape"
 
-  grep -Fq 'com.zw3rk.bean:bean-platform' "$build" \
-    || fail "$owner build must import bean-platform"
+  if ! grep -Fq 'enforcedPlatform(' "$build" \
+    || ! grep -Fq ':bean-platform:' "$build"; then
+    fail "$owner build must import bean-platform"
+  fi
   grep -Fq 'failOnDynamicVersions()' "$build" \
     || fail "$owner build must fail on dynamic versions"
   grep -Fq 'failOnChangingVersions()' "$build" \
@@ -70,12 +72,25 @@ for owner in kalxas bitgongjakso; do
     || fail "$owner verification metadata must verify dependency metadata"
   grep -Fq '<!-- ZW3RK_CUT_COMPONENTS_FROM_LEDGER -->' "$metadata" \
     || fail "$owner verification metadata lacks the producer-ledger insertion point"
+  if grep -Eq '<trusted-artifacts|<trusted-keys|<ignored-keys|also-trust' "$metadata"; then
+    fail "$owner verification metadata must not bypass checksum verification"
+  fi
+  if grep -Fq '<component group="com.zw3rk.bean"' "$metadata"; then
+    fail "$owner checked metadata must derive commit-specific zw3rk checksums from the producer ledger"
+  fi
+  [[ "$(grep -c '<sha256 value=' "$metadata")" -ge 20 ]] \
+    || fail "$owner verification metadata lacks the reviewed third-party checksum closure"
 
   if grep -ERn \
-    'mavenLocal[[:space:]]*[(]|includeBuild[[:space:]]*[(]|flatDir[[:space:]]*[{(]|dependencySubstitution|sourceControl|files[[:space:]]*[(]|SNAPSHOT|latest[.]release|latest[.]integration|[0-9]+[.]\\+' \
+    'mavenLocal[[:space:]]*[(]|includeBuild[[:space:]]*[(]|flatDir[[:space:]]*[{(]|dependencySubstitution|sourceControl|files[[:space:]]*[(]|project[[:space:]]*[(]|SNAPSHOT|latest[.]release|latest[.]integration|[0-9]+[.][+]' \
     "$fixture" --include='*.kts' --include='*.gradle' --include='*.properties' >/dev/null; then
     fail "$owner fixture contains a forbidden repository/dependency fallback or mutable version"
   fi
 done
+
+cmp -s \
+  "$ROOT/architecture-tests/external-consumer-kalxas/gradle/verification-metadata.xml" \
+  "$ROOT/architecture-tests/external-consumer-bitgongjakso/gradle/verification-metadata.xml" \
+  || fail "the two consumers' identical third-party closure must use identical reviewed metadata"
 
 printf 'PASS: standalone CUT-04 consumer fixture boundary\n'
