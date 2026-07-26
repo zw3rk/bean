@@ -221,6 +221,15 @@ bitgong_tree=$(sed -n 's/^tree_sha256=//p' \
   printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree"
   printf 'status=ACCEPTED\n'
 } >"$base/inputs/downstream-validation.properties"
+printf 'external sentinel must survive\n' >"$base/inputs/external-sentinel"
+ln -s "$base/inputs/external-sentinel" \
+  "$base/coordinator/transaction/evidence/downstream-validation.sha256"
+expect_failure "archive-internal evidence symlink" \
+  "coordinator archive contains a symlink" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+[[ $(<"$base/inputs/external-sentinel") == "external sentinel must survive" ]] \
+  || fail "archive-internal evidence symlink overwrote its external sentinel"
+rm "$base/coordinator/transaction/evidence/downstream-validation.sha256"
 mv "$base/kalxas/cardano-bean" "$base/kalxas/cardano-bean.accepted"
 expect_failure "missing downstream before zw3rk stage" \
   "Kalxas target must be an existing regular directory" \
@@ -244,6 +253,74 @@ mv "$base/bitgongjakso/cardano-bean" \
   "$base/bitgongjakso/cardano-bean.replacement-preserved"
 mv "$base/bitgongjakso/cardano-bean.accepted" \
   "$base/bitgongjakso/cardano-bean"
+
+expect_failure "validation evidence promotion interruption" \
+  "injected fixture interruption after downstream validation promotion" \
+  env BEAN_SPLIT_RUNNER_TEST_INTERRUPT=after-downstream-validation-promotion \
+  bash -c '"$@"' _ "$RUNNER" stage-zw3rk-prune --fixture-mode \
+    --source-repository "$fixture" --cut-sha "$cut_sha" \
+    --artifact-repository "$base/artifacts" \
+    --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$base/coordinator/transaction" \
+    --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
+    --downstream-validation "$base/inputs/downstream-validation.properties"
+[[ ! -e "$base/zw3rk-prune-rehearsal" \
+  && ! -e "$base/coordinator/transaction/evidence/downstream-validation.properties" \
+  && ! -e "$base/coordinator/transaction/evidence/downstream-validation.sha256" ]] \
+  || fail "validation evidence interruption left a promoted or stale path"
+grep -Fxq 'state=DOWNSTREAM_PUBLISHED' \
+  "$base/coordinator/transaction/state.properties" \
+  || fail "validation evidence interruption did not restore DOWNSTREAM_PUBLISHED"
+
+validation_ready="$base/inputs/validation-promotion.ready"
+BEAN_SPLIT_RUNNER_TEST_BARRIER=after-downstream-validation-promotion \
+BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$validation_ready" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base" \
+  >"$base/validation-promotion.log" 2>&1 &
+validation_pid=$!
+for _ in {1..100}; do
+  [[ -f "$validation_ready" ]] && break
+  sleep 0.05
+done
+[[ -f "$validation_ready" ]] \
+  || fail "validation evidence replacement barrier was not reached"
+mv "$base/coordinator/transaction/evidence/downstream-validation.properties" \
+  "$base/inputs/downstream-validation.promoted-original"
+printf 'unexpected validation evidence replacement\n' \
+  >"$base/coordinator/transaction/evidence/downstream-validation.properties"
+kill -TERM "$validation_pid"
+set +e
+wait "$validation_pid"
+validation_status=$?
+set -e
+[[ "$validation_status" == 143 ]] \
+  || fail "validation evidence replacement TERM exited $validation_status"
+grep -Fq \
+  "unexpected replacement downstream validation evidence; preserved in place" \
+  "$base/validation-promotion.log" \
+  || fail "validation evidence replacement was not reported"
+[[ $(<"$base/coordinator/transaction/evidence/downstream-validation.properties") == \
+  "unexpected validation evidence replacement" ]] \
+  || fail "unexpected validation evidence replacement was not preserved"
+[[ ! -e "$base/zw3rk-prune-rehearsal" ]] \
+  || fail "validation evidence replacement left the zw3rk rehearsal path"
+grep -Fxq 'state=ZW3RK_REHEARSAL_STAGING' \
+  "$base/coordinator/transaction/state.properties" \
+  || fail "unsafe validation cleanup claimed DOWNSTREAM_PUBLISHED"
+mv "$base/coordinator/transaction/evidence/downstream-validation.properties" \
+  "$base/inputs/downstream-validation.replacement-preserved"
+expect_failure "validation evidence recovery stop" \
+  "recovered interrupted zw3rk rehearsal to DOWNSTREAM_PUBLISHED" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+grep -Fxq 'state=DOWNSTREAM_PUBLISHED' \
+  "$base/coordinator/transaction/state.properties" \
+  || fail "validation evidence recovery did not restore DOWNSTREAM_PUBLISHED"
 
 expect_failure "zw3rk staging interruption" \
   "injected fixture interruption after zw3rk rehearsal promotion" \
@@ -312,6 +389,33 @@ expect_failure "path collision" "split output paths collide" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
+protected_www=/Users/angerman/Projects/bitgongjakso/www
+protected_www_head=
+protected_www_status=
+if [[ -d "$protected_www/.git" ]]; then
+  protected_www_head=$(git -C "$protected_www" rev-parse HEAD)
+  protected_www_status=$(git -C "$protected_www" status --porcelain=v1 --untracked-files=all)
+fi
+expect_failure "protected Bitgongjakso www target" \
+  "target must not contain or be inside the protected Bitgongjakso www repository" \
+  "$RUNNER" prepare --fixture-mode \
+    --source-repository "$collision_fixture" --cut-sha "$collision_sha" \
+    --artifact-repository "$collision_base/artifacts" \
+    --artifact-tuple "$collision_base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$collision_base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$collision_base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$collision_base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$collision_base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$protected_www" \
+    --coordinator-archive "$collision_base/coordinator/transaction" \
+    --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
+if [[ -n "$protected_www_head" ]]; then
+  [[ $(git -C "$protected_www" rev-parse HEAD) == "$protected_www_head" \
+    && $(git -C "$protected_www" status --porcelain=v1 --untracked-files=all) == \
+      "$protected_www_status" ]] \
+    || fail "protected Bitgongjakso www repository changed"
+fi
 expect_failure "vertical-tab path" "contains a C0 or DEL byte" \
   "$RUNNER" prepare --fixture-mode \
     --source-repository "$collision_fixture" --cut-sha "$collision_sha" \
