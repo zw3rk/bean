@@ -130,6 +130,10 @@ Priority order = what the named cli commands actually need.
 
 ## The seam (from the LSQ-surface map)
 
+- `network-protocols/.../n2c/StakingLsqQueries.java` — the public, byte-exact client query builders
+  for all nine envelopes and their canonical credential/pool-set arguments. Operational consumers
+  run them through the existing `NodeToClientSession`; there is no staking-specific socket, mux,
+  handshake, or LSQ lifecycle client.
 - `node-app/.../localclient/LocalStateQueryDispatcher.java::queryIfCurrent` — add `case 16/10/22/17/19/20/37/(28/31)` to the inner-tag switch; add per-query encoder helpers (mirror `utxoOrEmpty`/`delegationsAndRewardsOrEmpty`).
 - `NodeQueryState` (interface) — add `stakePoolsCbor()`, `delegationsRewardsDepositsCbor(set)`, `poolParamsCbor(set)`, `poolStateCbor(maybeSet)`, `stakeSnapshotsCbor(maybeSet)`, `stakeDistributionCbor()` (default → null = "empty/unsynced").
 - `SnapshotNodeQueryState` — implement them by reading a `LedgerState` handle (NEW: pass `LedgerStateTracker.ledgerState()` in, alongside the existing `SnapshotUtxoView`). Each method encodes the existing `LedgerState` data per the CDDL above.
@@ -169,5 +173,6 @@ db is the oracle. Diff each LSQ reply byte-for-byte (same as M4.3 proved
 - `lode/plan/staking-ledger-from-genesis.md` (the from-genesis population track).
 - ouroboros-consensus `Ouroboros/Consensus/Shelley/Ledger/Query.hs` (@5c4e35539) — the authoritative query tags + result serialisers.
 - cardano-ledger `cardano-ledger-api/.../State/Query.hs`, `core/.../State/StakePool.hs`, `PoolDistr.hs`, `Credential.hs`, `Address.hs` — the reply types.
-- `node-app/.../localclient/{LocalStateQueryDispatcher,NodeQueryState,SnapshotNodeQueryState}.java` — the seam.
+- `network-protocols/.../n2c/{NodeToClientSession,StakingLsqQueries}.java` — the public client seam.
+- `node-app/.../localclient/{LocalStateQueryDispatcher,NodeQueryState,SnapshotNodeQueryState}.java` — the retained server seam.
 - `ledger-conway/.../LedgerState.java` — the data source.

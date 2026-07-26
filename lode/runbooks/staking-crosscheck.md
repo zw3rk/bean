@@ -22,11 +22,12 @@ GetFilteredVoteDelegatees (28), GetProposals (31), GetStakeDistribution2 (37).
 ## Why most of this is already offline-proven
 
 - **`StakingQueryLoopbackIT`** (`integrationTest`) stands up bean's own `NodeToClientServer` on a
-  loopback Unix socket and runs the `StakingQueryClient` / `StakingQueryCaptureMain` pipeline against
-  it, asserting the captured bytes equal the server's dispatcher output for all nine queries. This
-  proves the **capture client round-trip** (handshake + LSQ acquire/query/release + raw `MsgResult`
-  payload preservation) **without a stock node** — so the only remaining variable in the live
-  cross-check is the *server's* encoder.
+  loopback Unix socket and runs the public `NodeToClientSession` plus
+  `network-protocols`' `StakingLsqQueries` against it, asserting the returned bytes equal the
+  server's dispatcher output for all nine queries. This proves the shared **N2C session round-trip**
+  (handshake + LSQ acquire/query/release + raw `MsgResult` payload preservation) **without a stock
+  node** and without depending on the operational capture executable — so the only remaining
+  variable in the live cross-check is the *server's* encoder.
 - **`StakingQuerySpecGoldenTest`** (`test`) asserts the reply CBOR for GetStakePools (16),
   GetProposals (31) and GetFilteredDelegationsAndRewardAccounts (10) against **hand-derived spec
   goldens** (literal byte strings from the CBOR rules + the ouroboros-consensus serialisers), driven
