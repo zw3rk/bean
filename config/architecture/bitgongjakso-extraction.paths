@@ -138,6 +138,7 @@ classify	bitgongjakso-moved	literal	node-ops-perf/src/test/java/com/zw3rk/bean/b
 classify	bitgongjakso-moved	literal	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/ForgePerfTest.java	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/ForgePerfTest.java	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/JfrFieldsTest.java	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/JfrFieldsTest.java	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/MachPerfTest.java	node-ops-perf/src/test/java/com/zw3rk/bean/benchmark/perf/MachPerfTest.java	bitgongjakso	-	-	-
+classify	bitgongjakso-moved	literal	scripts/check-relay-proxy-proto.sh	scripts/check-relay-proxy-proto.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/darwin2-resource-sample.sh	scripts/darwin2-resource-sample.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/run.sh	scripts/devnet/run.sh	bitgongjakso	-	-	-
 classify	bitgongjakso-moved	literal	scripts/devnet/setup.sh	scripts/devnet/setup.sh	bitgongjakso	-	-	-

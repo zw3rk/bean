@@ -660,6 +660,7 @@ classify	zw3rk-retained	literal	lode/runbooks/staking-crosscheck.md	lode/runbook
 classify	zw3rk-retained	literal	lode/runbooks/sundae-v3-backfill.md	lode/runbooks/sundae-v3-backfill.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/runbooks/tech-debt-ritual.md	lode/runbooks/tech-debt-ritual.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/session-report/2026-06-22-from-genesis-turbo-sync.md	lode/session-report/2026-06-22-from-genesis-turbo-sync.md	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/build.gradle.kts	node-app/build.gradle.kts	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/BeanSigmaDriftReplayIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/BeanSigmaDriftReplayIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/DevnetForgeAsPoolIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/DevnetForgeAsPoolIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/DevnetInspectIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/DevnetInspectIT.java	zw3rk	-	-	-
@@ -683,6 +684,8 @@ classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/leios/SyntheticLeiosEbDivergenceIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/leios/SyntheticLeiosEbDivergenceIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/leios/SyntheticLeiosEbEnforceSoakIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/leios/SyntheticLeiosEbEnforceSoakIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/LocalChainSyncStreamIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/LocalChainSyncStreamIT.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryGoldenCrossCheckIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryGoldenCrossCheckIT.java	zw3rk	-	-	-
+classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryLoopbackIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/localclient/StakingQueryLoopbackIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/GenesisToShelleyReplayIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/GenesisToShelleyReplayIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/MainnetByronUtxoReplayIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/MainnetByronUtxoReplayIT.java	zw3rk	-	-	-
 classify	zw3rk-retained	literal	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/MainnetByronWitnessIT.java	node-app/src/integrationTest/java/com/zw3rk/bean/node/replay/MainnetByronWitnessIT.java	zw3rk	-	-	-
