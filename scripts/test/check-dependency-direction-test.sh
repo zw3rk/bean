@@ -53,6 +53,15 @@ expect_failure() {
   assert_contains "$label" "$output" "$expected"
 }
 
+add_private_testkit_project() {
+  local fixture_root=$1
+  printf '\ninclude("testkit")\n' >>"$fixture_root/settings.gradle.kts"
+  mkdir -p "$fixture_root/testkit"
+  printf 'plugins { java }\n' >"$fixture_root/testkit/build.gradle.kts"
+  printf 'testkit\t0\tzw3rk\ttest-fixture-library\tretain\t-\t-\t-\t-\n' \
+    >>"$fixture_root/config/architecture/module-layers.tsv"
+}
+
 # Regression: the former hand-written RANK loop returned success without inspecting every project.
 actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker failed: $actual_output"
 # D-04B/LEAN-07 retire two projects, the from-genesis composition's three production edges, and
@@ -168,6 +177,97 @@ assert_contains "test edge reported separately" "$positive_output" \
   $'TEST\tapp\ttestImplementation\tmid'
 assert_contains "live declared exception" "$positive_output" \
   $'EXCEPTION\texception-source\tapp\towner=kalxas\tremoval=PKG-99'
+
+private_testkit_literal=$(fresh_fixture private-testkit-literal)
+add_private_testkit_project "$private_testkit_literal"
+printf '\ndependencies { testImplementation(project(":testkit")) }\n' \
+  >>"$private_testkit_literal/app/build.gradle.kts"
+expect_failure "literal private testkit edge" "$private_testkit_literal" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_named=$(fresh_fixture private-testkit-named)
+add_private_testkit_project "$private_testkit_named"
+printf '\ndependencies { integrationTestImplementation(project(path = ":testkit")) }\n' \
+  >>"$private_testkit_named/compose/build.gradle.kts"
+expect_failure "named-path private testkit edge" "$private_testkit_named" \
+  "non-zw3rk project depends on private zw3rk testkit: compose (kalxas) -> testkit (integrationTestImplementation)"
+
+private_testkit_alias=$(fresh_fixture private-testkit-alias)
+add_private_testkit_project "$private_testkit_alias"
+cat >>"$private_testkit_alias/app/build.gradle.kts" <<'EOF'
+
+val privateFixtures = project(":testkit")
+dependencies { testImplementation(privateFixtures) }
+EOF
+expect_failure "alias private testkit edge" "$private_testkit_alias" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_add=$(fresh_fixture private-testkit-add)
+add_private_testkit_project "$private_testkit_add"
+printf '\ndependencies { add("testImplementation", project(":testkit")) }\n' \
+  >>"$private_testkit_add/app/build.gradle.kts"
+expect_failure "dependencies.add private testkit edge" "$private_testkit_add" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (testImplementation)"
+
+private_testkit_custom=$(fresh_fixture private-testkit-custom)
+add_private_testkit_project "$private_testkit_custom"
+printf '\ndependencies { "customTestClasspath"(project(":testkit")) }\n' \
+  >>"$private_testkit_custom/app/build.gradle.kts"
+expect_failure "custom-configuration private testkit edge" "$private_testkit_custom" \
+  "non-zw3rk project depends on private zw3rk testkit: app (bitgongjakso) -> testkit (customTestClasspath)"
+
+private_testkit_variable=$(fresh_fixture private-testkit-variable)
+add_private_testkit_project "$private_testkit_variable"
+cat >>"$private_testkit_variable/app/build.gradle.kts" <<'EOF'
+
+val privateFixturePath = ":testkit"
+dependencies { testImplementation(project(privateFixturePath)) }
+EOF
+expect_failure "variable private testkit path fails closed" "$private_testkit_variable" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_interpolation=$(fresh_fixture private-testkit-interpolation)
+add_private_testkit_project "$private_testkit_interpolation"
+cat >>"$private_testkit_interpolation/app/build.gradle.kts" <<'EOF'
+
+val privateFixtureName = "testkit"
+dependencies { testImplementation(project(":${privateFixtureName}")) }
+EOF
+expect_failure "interpolated private testkit path fails closed" \
+  "$private_testkit_interpolation" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_concatenation=$(fresh_fixture private-testkit-concatenation)
+add_private_testkit_project "$private_testkit_concatenation"
+printf '\ndependencies { testImplementation(project(":" + "testkit")) }\n' \
+  >>"$private_testkit_concatenation/app/build.gradle.kts"
+expect_failure "concatenated private testkit path fails closed" \
+  "$private_testkit_concatenation" \
+  "unsupported project dependency declaration in app/build.gradle.kts"
+
+private_testkit_groovy=$(fresh_fixture private-testkit-groovy)
+add_private_testkit_project "$private_testkit_groovy"
+rm "$private_testkit_groovy/app/build.gradle.kts"
+printf "dependencies { testImplementation project(':testkit') }\n" \
+  >"$private_testkit_groovy/app/build.gradle"
+expect_failure "Groovy private testkit path fails closed" "$private_testkit_groovy" \
+  "unsupported Groovy build file for settings project: app/build.gradle"
+
+private_testkit_zw3rk_main=$(fresh_fixture private-testkit-zw3rk-main)
+add_private_testkit_project "$private_testkit_zw3rk_main"
+printf '\ndependencies { implementation(project(":testkit")) }\n' \
+  >>"$private_testkit_zw3rk_main/mid/build.gradle.kts"
+expect_failure "zw3rk private testkit production scope" "$private_testkit_zw3rk_main" \
+  "zw3rk private testkit dependency must use test/integration scope: mid -> testkit (implementation)"
+
+private_testkit_zw3rk_test=$(fresh_fixture private-testkit-zw3rk-test)
+add_private_testkit_project "$private_testkit_zw3rk_test"
+printf '\ndependencies { testImplementation(project(":testkit")) }\n' \
+  >>"$private_testkit_zw3rk_test/mid/build.gradle.kts"
+private_testkit_zw3rk_output=$("$CHECKER" "$private_testkit_zw3rk_test" 2>&1) \
+  || fail "zw3rk private testkit test edge failed: $private_testkit_zw3rk_output"
+assert_contains "zw3rk private testkit test edge remains allowed" \
+  "$private_testkit_zw3rk_output" $'TEST\tmid\ttestImplementation\ttestkit'
 
 bitgong_fixture_edge=$(fresh_fixture bitgong-fixture-edge)
 perl -0pi -e \

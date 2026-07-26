@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKER="$ROOT/scripts/check-repository-boundary-contracts.sh"
+DEPENDENCY_CHECKER="$ROOT/scripts/check-dependency-direction.sh"
+PUBLICATION_CHECKER="$ROOT/scripts/check-local-artifact-publication.sh"
 CATALOG_REL=config/architecture/repository-boundary-contracts.tsv
 MANIFEST_REL=config/architecture/kalxas-extraction.paths
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-repository-contracts-test.XXXXXX")
@@ -33,10 +35,21 @@ expect_failure() {
 }
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
+[[ -x "$DEPENDENCY_CHECKER" ]] || fail "missing dependency-direction checker: $DEPENDENCY_CHECKER"
+[[ -x "$PUBLICATION_CHECKER" ]] || fail "missing artifact-publication checker: $PUBLICATION_CHECKER"
 
 if grep -q $'^ARTIFACT-TEST-FIXTURES-V0\t' "$ROOT/$CATALOG_REL"; then
   fail "retired cross-owner test-fixture contract remains in the catalog"
 fi
+
+dependency_output=$("$DEPENDENCY_CHECKER" "$ROOT" 2>&1) \
+  || fail "dependency-direction authority failed: $dependency_output"
+assert_contains "dependency-direction is the testkit-edge authority" "$dependency_output" \
+  "✓ dependency direction:"
+publication_output=$("$PUBLICATION_CHECKER" "$ROOT" 2>&1) \
+  || fail "artifact-publication boundary failed: $publication_output"
+assert_contains "publication still excludes private testkit" "$publication_output" \
+  "PASS: local artifact publication boundary"
 
 output=$("$CHECKER" "$ROOT" 2>&1) \
   || fail "current repository contract catalog failed: $output"
