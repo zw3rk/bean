@@ -304,6 +304,41 @@ printf '%s\n' '<!-- THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF -->' \
 expect_failure "pending metadata" "reviewed metadata contains the pending proof marker" \
   run_packager zw3rk "$candidate" "$TMP/pending-metadata.xml" "$TMP/pending-review"
 
+cp "$REVIEWED_METADATA" "$TMP/changed-hash-metadata.xml"
+perl -pi -e \
+  's/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/' \
+  "$TMP/changed-hash-metadata.xml"
+expect_failure "changed reviewed artifact hash" \
+  "reviewed metadata artifact SHA-256 set differs from candidate evidence" \
+  run_packager zw3rk "$candidate" "$TMP/changed-hash-metadata.xml" \
+    "$TMP/changed-hash-review"
+
+cp "$REVIEWED_METADATA" "$TMP/changed-artifact-metadata.xml"
+perl -pi -e 's/reviewed-library-1[.]0[.]jar/replaced-library-1.0.jar/' \
+  "$TMP/changed-artifact-metadata.xml"
+expect_failure "changed reviewed artifact name" \
+  "reviewed metadata artifact SHA-256 set differs from candidate evidence" \
+  run_packager zw3rk "$candidate" "$TMP/changed-artifact-metadata.xml" \
+    "$TMP/changed-artifact-review"
+
+cp "$REVIEWED_METADATA" "$TMP/omitted-artifact-metadata.xml"
+perl -0pi -e \
+  's#\s*<component group="org[.]example" name="reviewed-library".*?</component>##s' \
+  "$TMP/omitted-artifact-metadata.xml"
+expect_failure "omitted reviewed artifact" \
+  "reviewed metadata artifact SHA-256 set differs from candidate evidence" \
+  run_packager zw3rk "$candidate" "$TMP/omitted-artifact-metadata.xml" \
+    "$TMP/omitted-artifact-review"
+
+cp "$REVIEWED_METADATA" "$TMP/extra-artifact-metadata.xml"
+perl -0pi -e \
+  's#</artifact>\s*</component>#</artifact><artifact name="extra-1.0.jar"><sha256 value="dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" origin="Reviewed independent owner proof fixture"/></artifact></component>#' \
+  "$TMP/extra-artifact-metadata.xml"
+expect_failure "extra reviewed artifact" \
+  "reviewed metadata artifact SHA-256 set differs from candidate evidence" \
+  run_packager zw3rk "$candidate" "$TMP/extra-artifact-metadata.xml" \
+    "$TMP/extra-artifact-review"
+
 candidate=$(make_candidate zw3rk candidate-wrong-owner)
 expect_failure "wrong owner" "candidate file inventory differs" \
   run_packager kalxas "$candidate" "$REVIEWED_METADATA" "$TMP/wrong-owner"
