@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -44,6 +45,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -78,8 +80,7 @@ public final class LiveLedgerState implements AutoCloseable {
   private static final int DEFAULT_FLUSH_EVERY = 200; // blocks between settled-prefix flushes
 
   private final LsmUtxoStore utxo;
-  private volatile ProtocolParams pparams; // re-pinned on a governance ParameterChange (§3b)
-  private volatile String pparamsHash; // Blake2b-256 of the on-chain pparams CBOR, lowercase hex
+  private volatile ActiveProtocolParams pparams; // atomically re-pinned on a ParameterChange (§3b)
   private final LedgerPoint basePoint; // the snapshot point — the rollback floor
   private final int maxHistory; // bounded undo-journal depth (≥ k)
   private final int flushEvery;
@@ -93,6 +94,27 @@ public final class LiveLedgerState implements AutoCloseable {
   private LedgerPoint pendingSettled; // oldest block that fell out of the window — safe to flush
   private int sinceFlush;
   private Path checkpointFile; // §5b: persists the durable (flushed) resume point; null = no resume
+
+  /** Immutable raw-CBOR/hash pair used by one validation request. */
+  record ProtocolParamsSnapshot(byte[] cbor, String hash) {
+    public ProtocolParamsSnapshot {
+      cbor = Objects.requireNonNull(cbor, "cbor").clone();
+      hash = Objects.requireNonNull(hash, "hash");
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
+    }
+  }
+
+  /** Decoded and externally attributable forms swapped as one volatile value. */
+  private record ActiveProtocolParams(ProtocolParams decoded, ProtocolParamsSnapshot attributable) {
+    private ActiveProtocolParams {
+      Objects.requireNonNull(decoded, "decoded");
+      Objects.requireNonNull(attributable, "attributable");
+    }
+  }
 
   /** One block's overlay diff — the inverse ops a rollback replays (mirrors SnapshotUtxoLsm). */
   private static final class BlockDiff {
@@ -137,8 +159,7 @@ public final class LiveLedgerState implements AutoCloseable {
       int maxHistory,
       int flushEvery) {
     this.utxo = utxo;
-    this.pparams = pparams;
-    this.pparamsHash = HexFormat.of().formatHex(Blake2b.hash256(pparamsRaw.clone()));
+    this.pparams = activeProtocolParams(pparams, pparamsRaw);
     this.basePoint = basePoint;
     this.tip = basePoint;
     this.maxHistory = maxHistory;
@@ -243,6 +264,16 @@ public final class LiveLedgerState implements AutoCloseable {
   }
 
   /**
+   * Resolve an input through the provider facade as exact Conway TxOut CBOR. The store result is
+   * copied before it crosses the state boundary, so a validator cannot mutate the live view.
+   */
+  Optional<byte[]> resolveRaw(LedgerDryRun.InputRef in) {
+    Objects.requireNonNull(in, "in");
+    byte[] transactionId = in.transactionId();
+    return utxo.get(transactionId, in.index()).map(bytes -> bytes.clone());
+  }
+
+  /**
    * Resolve a set of inputs to a {@code Map<Input, UtxoEntry>} of those that resolve — the exact
    * shape {@link com.zw3rk.bean.ledger.conway.LedgerValidator} / {@code Phase2Validator}
    * consume. Inputs that do not resolve are simply absent from the map (the caller treats a missing
@@ -258,7 +289,7 @@ public final class LiveLedgerState implements AutoCloseable {
 
   /** The deployed protocol parameters at the current tip. */
   public ProtocolParams protocolParams() {
-    return pparams;
+    return pparams.decoded();
   }
 
   /**
@@ -270,15 +301,26 @@ public final class LiveLedgerState implements AutoCloseable {
    * rows) are judged under — and attributable to — the current parameter set.
    */
   public void repin(ProtocolParams pparams, byte[] pparamsRaw) {
-    this.pparams = pparams;
-    this.pparamsHash = HexFormat.of().formatHex(Blake2b.hash256(pparamsRaw.clone()));
+    this.pparams = activeProtocolParams(pparams, pparamsRaw);
+  }
+
+  /** The exact active protocol-parameter CBOR and its hash, read from one atomic snapshot. */
+  ProtocolParamsSnapshot protocolParamsSnapshot() {
+    return pparams.attributable();
   }
 
   /**
    * Blake2b-256 (lowercase hex) of the on-chain protocol-params CBOR — the verdict's pparams tag.
    */
   public String protocolParamsHash() {
-    return pparamsHash;
+    return pparams.attributable().hash();
+  }
+
+  private static ActiveProtocolParams activeProtocolParams(
+      ProtocolParams decoded, byte[] pparamsRaw) {
+    byte[] raw = Objects.requireNonNull(pparamsRaw, "pparamsRaw").clone();
+    String hash = HexFormat.of().formatHex(Blake2b.hash256(raw));
+    return new ActiveProtocolParams(decoded, new ProtocolParamsSnapshot(raw, hash));
   }
 
   /** The chain point the UTxO is current at, or empty at origin. */

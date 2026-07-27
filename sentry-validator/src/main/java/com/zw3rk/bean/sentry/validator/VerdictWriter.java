@@ -85,7 +85,9 @@ public final class VerdictWriter implements VerdictSink {
     b.append("\"settled\":")
         .append(v.settled() ? 1 : 0)
         .append(','); // 1 = reorg-proof; 0 = volatile
-    field(b, "reject_class", v.rejectClass()); // '' | unresolved_input | genuine (§6)
+    // Stable provider mapping: '' | unresolved_input | genuine | malformed_transaction |
+    // internal_error. In particular, internal failures stay outside settled-genuine alerting.
+    field(b, "reject_class", v.rejectClass());
     return b.append('}').toString();
   }
 

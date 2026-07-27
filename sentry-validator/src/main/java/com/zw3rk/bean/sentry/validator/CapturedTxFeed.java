@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
@@ -32,15 +32,16 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * The deep validator's <b>captured-tx ingestion</b> (ADR-0025, #87): replay the captured {@code
- * events.cbor.log}, fetch each {@code tx_body_seen}'s body from the coordinator (R2), decode it
- * with bean's own codec ({@link ConwayTx#decodeTransaction} — the standalone {@code [body, wits,
- * valid, aux]} wire form a mempool tx takes), and hand each decoded tx to a {@link Sink} for
- * validation.
+ * events.cbor.log}, fetch each {@code tx_body_seen}'s body from the coordinator (R2), prevalidate
+ * the standalone {@code [body, wits, valid, aux]} envelope through {@link
+ * LedgerTransactionProjection#fromStandalone}, derive its transaction id, and hand the exact
+ * standalone bytes to a {@link Sink} for validation.
  *
  * <p>It is the tx-level analogue of {@code sentry-enricher}'s {@code SentryValidator} block feed
  * and reuses its coordinator client ({@link BodyFetcher} / {@link HttpBodyFetcher}; the {@code
@@ -63,11 +64,23 @@ import java.util.Set;
 public final class CapturedTxFeed {
 
   /**
-   * A captured transaction ready for validation: its network, real txid (hex), and decoded form.
+   * A captured transaction ready for validation: its network, real txid (hex), and exact standalone
+   * envelope. The mutable bytes are copied at construction and access.
    */
-  public record CapturedTx(String network, String txId, ConwayTx.DecodedTransaction decoded) {}
+  public record CapturedTx(String network, String txId, byte[] standaloneCbor) {
+    public CapturedTx {
+      network = Objects.requireNonNull(network, "network");
+      txId = Objects.requireNonNull(txId, "txId");
+      standaloneCbor = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    }
 
-  /** Consumer of decoded captured txs (the dry-run validator). May throw to request a retry. */
+    @Override
+    public byte[] standaloneCbor() {
+      return standaloneCbor.clone();
+    }
+  }
+
+  /** Consumer of captured standalone txs (the dry-run validator). May throw to request a retry. */
   @FunctionalInterface
   public interface Sink {
     void accept(CapturedTx tx);
@@ -130,16 +143,18 @@ public final class CapturedTxFeed {
       if (body.isEmpty()) {
         continue; // not in R2 yet — order-independent, so skip and retry next pass (not a halt)
       }
-      ConwayTx.DecodedTransaction decoded;
+      LedgerTransactionProjection.TransactionView projected;
       try {
-        decoded = ConwayTx.decodeTransaction(body.get());
+        projected = LedgerTransactionProjection.fromStandalone(body.get());
       } catch (RuntimeException undecodable) {
         markProcessed(e.getKey()); // present but never decodes — don't retry forever
         done++;
         continue;
       }
-      String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
-      sink.accept(new CapturedTx(e.getValue(), txId, decoded)); // may throw → key left unmarked
+      String txId = HexFormat.of().formatHex(projected.txId());
+      sink.accept(
+          new CapturedTx(
+              e.getValue(), txId, projected.standaloneCbor())); // may throw → key left unmarked
       markProcessed(e.getKey());
       done++;
     }

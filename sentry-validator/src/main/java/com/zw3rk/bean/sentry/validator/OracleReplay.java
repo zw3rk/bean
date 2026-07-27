@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.validator.CapturedTxFeed.CapturedTx;
 import java.util.ArrayList;
@@ -67,20 +67,17 @@ public final class OracleReplay {
       String network,
       LiveLedgerState state,
       DryRunValidator validator,
-      List<ConwayBlockBody.BlockTransaction> txs,
+      List<TransactionView> txs,
       LedgerPoint point,
       int maxRejects) {
     long validated = 0;
     long rejected = 0;
     List<Reject> rejects = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction bt : txs) {
-      if (bt.valid()) {
-        String txId = HexFormat.of().formatHex(ConwayTx.txId(bt.bodyBytes()));
-        ConwayTx.DecodedTransaction decoded =
-            new ConwayTx.DecodedTransaction(
-                bt.tx(), bt.witnessSet(), bt.bodyBytes(), bt.witnessBytes(), bt.auxBytes(), true);
+    for (TransactionView tx : txs) {
+      if (tx.phase2Valid()) {
+        String txId = HexFormat.of().formatHex(tx.txId());
         DryRunValidator.Verdict v =
-            validator.validate(new CapturedTx(network, txId, decoded), state);
+            validator.validate(new CapturedTx(network, txId, tx.standaloneCbor()), state);
         validated++;
         if (v.result() == DryRunValidator.Result.REJECT) {
           rejected++;
@@ -89,7 +86,7 @@ public final class OracleReplay {
           }
         }
       }
-      state.applyTx(bt.bodyBytes(), bt.valid(), point.slot());
+      state.applyTx(tx.components().bodyCbor(), tx.phase2Valid(), point.slot());
     }
     state.advanceTip(point);
     return new Result(validated, rejected, rejects);
@@ -114,11 +111,11 @@ public final class OracleReplay {
       if (!view.isConway()) {
         continue;
       }
-      ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+      List<TransactionView> transactions =
+          LedgerTransactionProjection.fromBlockSegments(view.bodySegments());
       LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
       Result r =
-          replayBlock(
-              network, state, validator, body.transactions(), point, maxRejects - rejects.size());
+          replayBlock(network, state, validator, transactions, point, maxRejects - rejects.size());
       validated += r.validated();
       rejected += r.rejected();
       for (Reject rj : r.rejects()) {

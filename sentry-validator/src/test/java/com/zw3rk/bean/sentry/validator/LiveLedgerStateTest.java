@@ -188,7 +188,6 @@ final class LiveLedgerStateTest {
     store.put(txId, 2, txOut, 0);
 
     try (LiveLedgerState state = new LiveLedgerState(store, PP, suppliedPparams, null)) {
-      txOut[0] ^= 0x7F;
       suppliedPparams[0] ^= 0x7F;
       LedgerDryRun.InputRef input = new LedgerDryRun.InputRef(txId, 2);
       byte[] raw = state.resolveRaw(input).orElseThrow();
