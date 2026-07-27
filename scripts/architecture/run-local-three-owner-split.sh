@@ -816,6 +816,16 @@ run_committed_gates() {
   local gradle_executable
   gradle_executable=$(command -v gradle) \
     || fail "Gradle executable is unavailable for the R12 class build"
+  gradle_executable=$(
+    perl -MCwd=realpath -e '
+      my $physical = realpath($ARGV[0]);
+      die "cannot resolve Gradle executable\n" unless defined $physical;
+      print $physical;
+    ' "$gradle_executable"
+  ) || fail "Gradle executable cannot be resolved to one physical path"
+  [[ "$gradle_executable" == /* && -f "$gradle_executable" \
+    && -x "$gradle_executable" && ! -L "$gradle_executable" ]] \
+    || fail "resolved Gradle executable is not a physical executable"
   bash "$checkout/scripts/architecture/build-r12-census-classes.sh" \
     --repository "$checkout" \
     --source-sha "$cut_sha" \
