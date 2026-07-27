@@ -191,7 +191,7 @@ final class OutboundN2nCaptureTransportTest {
   @Test
   @Timeout(10)
   void explicitKeepAlivePolicyProbesImmediatelyThenAtItsOwnInterval() throws Exception {
-    Duration interval = Duration.ofMillis(80);
+    Duration interval = Duration.ofSeconds(1);
     try (KeepAlivePeer peer = KeepAlivePeer.responding();
         OutboundN2nCaptureTransport transport =
             OutboundN2nCaptureTransport.open(
@@ -202,16 +202,16 @@ final class OutboundN2nCaptureTransportTest {
       long activatedAt = System.nanoTime();
       connection.activate();
 
-      assertTrue(peer.awaitProbes(3, Duration.ofSeconds(2)), "three probes should arrive");
+      assertTrue(peer.awaitProbes(3, Duration.ofSeconds(4)), "three probes should arrive");
       List<Long> probes = peer.probeNanos();
       assertTrue(
           probes.getFirst() - activatedAt < Duration.ofMillis(500).toNanos(),
           "the first probe is immediate");
       assertTrue(
-          probes.get(1) - probes.getFirst() >= Duration.ofMillis(50).toNanos(),
+          probes.get(1) - probes.getFirst() >= Duration.ofMillis(750).toNanos(),
           "the configured interval separates successful probes");
       assertTrue(
-          probes.get(2) - probes.get(1) >= Duration.ofMillis(50).toNanos(),
+          probes.get(2) - probes.get(1) >= Duration.ofMillis(750).toNanos(),
           "the configured interval remains stable");
     }
   }
@@ -270,6 +270,63 @@ final class OutboundN2nCaptureTransportTest {
 
     assertThrows(
         IllegalArgumentException.class, () -> OutboundN2nCaptureTransport.open(settings, policy));
+  }
+
+  @Test
+  void keepAlivePolicyRejectsInvalidIntervalsWithStableExceptionTypes() {
+    Duration responseDeadline = Duration.ofMillis(100);
+
+    assertThrows(
+        NullPointerException.class,
+        () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(null, responseDeadline));
+    for (Duration interval :
+        List.of(
+            Duration.ZERO,
+            Duration.ofNanos(-1),
+            Duration.ofMillis((long) Integer.MAX_VALUE + 1),
+            Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(interval, responseDeadline));
+    }
+  }
+
+  @Test
+  void keepAlivePolicyRejectsInvalidResponseDeadlinesWithStableExceptionTypes() {
+    Duration interval = Duration.ofMillis(100);
+
+    assertThrows(
+        NullPointerException.class,
+        () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(interval, null));
+    for (Duration responseDeadline :
+        List.of(
+            Duration.ZERO,
+            Duration.ofNanos(-1),
+            Duration.ofMillis((long) Integer.MAX_VALUE + 1),
+            Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(interval, responseDeadline));
+    }
+  }
+
+  @Test
+  void explicitOpenAcceptsAResponseDeadlineEqualToTheReadTimeoutAndRejectsNulls() {
+    Duration readTimeout = Duration.ofMillis(250);
+    OutboundN2nCaptureTransport.Settings settings = settings(readTimeout, Duration.ofMillis(250));
+    OutboundN2nCaptureTransport.KeepAlivePolicy policy =
+        new OutboundN2nCaptureTransport.KeepAlivePolicy(Duration.ofMillis(100), readTimeout);
+
+    assertThrows(
+        NullPointerException.class,
+        () -> OutboundN2nCaptureTransport.open((OutboundN2nCaptureTransport.Settings) null));
+    assertThrows(NullPointerException.class, () -> OutboundN2nCaptureTransport.open(null, policy));
+    assertThrows(
+        NullPointerException.class, () -> OutboundN2nCaptureTransport.open(settings, null));
+    try (OutboundN2nCaptureTransport ignored =
+        assertDoesNotThrow(() -> OutboundN2nCaptureTransport.open(settings, policy))) {
+      // The equality boundary is valid; no connection is opened.
+    }
   }
 
   @Test
