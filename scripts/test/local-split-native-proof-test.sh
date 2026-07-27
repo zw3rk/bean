@@ -54,6 +54,26 @@ rehash_payload() {
   ' "$bundle/manifest.tsv"
 }
 
+rehash_run_entry() {
+  local bundle=$1
+  local relative=$2
+  local run=${relative#runs/}
+  run=${run%%/*}
+  local run_relative=${relative#runs/$run/}
+  local sha size mode tree_relative
+  sha=$(sha256_file "$bundle/$relative")
+  size=$(stat -f '%z' "$bundle/$relative" 2>/dev/null || stat -c '%s' "$bundle/$relative")
+  mode=$(stat -f '%Lp' "$bundle/$relative" 2>/dev/null || stat -c '%a' "$bundle/$relative")
+  MODE="$mode" RELATIVE="$run_relative" SHA="$sha" SIZE="$size" perl -0pi -e '
+    s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}\t[0-7]{4}\t[0-9]+$}{
+      sprintf("%s\t%s\t%04d\t%s", $ENV{RELATIVE}, $ENV{SHA}, $ENV{MODE}, $ENV{SIZE})
+    }me or die "run tree row not found\n";
+  ' "$bundle/runs/$run/tree.tsv"
+  rehash_payload "$bundle" "$relative"
+  tree_relative="runs/$run/tree.tsv"
+  rehash_payload "$bundle" "$tree_relative"
+}
+
 seal_tree() {
   local root=$1
   find -P "$root" -type f -exec chmod 0444 {} +
@@ -138,9 +158,9 @@ find "$tool_repository/fixture-native" "$source_repository/fixture-native" \
   -type f -exec chmod 0444 {} +
 
 tools="$TMP/tools"
-mkdir "$tools"
+mkdir -p "$tools/jdk/bin"
 fake_gradle="$tools/gradle"
-fake_java="$tools/java"
+fake_java="$tools/jdk/bin/java"
 fake_cargo="$tools/cargo"
 fake_rustc="$tools/rustc"
 system_git=$(command -v git)
@@ -151,6 +171,22 @@ cp "$system_git" "$fake_git"
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
+expected_java=${BEAN_NATIVE_PROOF_JAVA_EXECUTABLE:?}
+expected_git=${BEAN_NATIVE_PROOF_GIT_EXECUTABLE:?}
+child_git=${BEAN_NATIVE_PROOF_CHILD_GIT_SHIM:?}
+[[ "$JAVA_HOME/bin/java" == "$expected_java" && "$JDK25/bin/java" == "$expected_java" ]] || {
+  printf 'fake gradle: Java authority was not bound\n' >&2
+  exit 1
+}
+[[ -z "${JAVA_TOOL_OPTIONS-}${JDK_JAVA_OPTIONS-}${GRADLE_OPTS-}" ]] || {
+  printf 'fake gradle: Java or Gradle injection environment survived\n' >&2
+  exit 1
+}
+[[ "$(command -v git)" == "$child_git" && "$(readlink "$child_git")" == "$expected_git" ]] || {
+  printf 'fake gradle: bare git did not resolve through the bound shim\n' >&2
+  exit 1
+}
+git --version >/dev/null
 if [[ " $* " == *" --version "* ]]; then
   printf '%s\n' \
     '------------------------------------------------------------' \
@@ -257,6 +293,13 @@ fi
   exit 1
 }
 [[ -n "${CARGO_HOME-}" && -n "${CARGO_TARGET_DIR-}" ]] || exit 1
+[[ "$RUSTC" == "${BEAN_NATIVE_PROOF_RUSTC_EXECUTABLE:?}" ]] || exit 1
+[[ -z "${RUSTC_WRAPPER-}${RUSTC_WORKSPACE_WRAPPER-}${CARGO_BUILD_RUSTC_WRAPPER-}${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER-}${CARGO_ENCODED_RUSTFLAGS-}" ]] \
+  || {
+    printf 'fake cargo: Rust wrapper/config injection survived\n' >&2
+    exit 1
+  }
+[[ "$(command -v git)" == "${BEAN_NATIVE_PROOF_CHILD_GIT_SHIM:?}" ]] || exit 1
 mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR/release"
 printf 'fixture ed25519 batch cdylib\n' \
   >"$CARGO_TARGET_DIR/release/libed25519batch.${BEAN_NATIVE_PROOF_PLATFORM_EXT:?}"
@@ -270,6 +313,15 @@ set -euo pipefail
 printf '%s\n' 'rustc 1.93.0 (fixture)'
 FAKE_RUSTC
 chmod 0555 "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc" "$fake_git"
+
+path_shadow="$TMP/path-shadow"
+mkdir "$path_shadow"
+cat >"$path_shadow/git" <<'SHADOW_GIT'
+#!/usr/bin/env bash
+printf 'PATH-shadow git was executed\n' >&2
+exit 97
+SHADOW_GIT
+chmod 0555 "$path_shadow/git"
 
 output_parent="$TMP/output"
 mkdir "$output_parent"
@@ -309,7 +361,19 @@ common=(
   --output "$bundle"
 )
 
-"$coordinator" "${common[@]}" >"$TMP/positive.out"
+env \
+  PATH="$path_shadow:$PATH" \
+  JAVA_HOME=/poison/java-home \
+  JDK25=/poison/jdk25 \
+  JAVA_TOOL_OPTIONS=-javaagent:/poison/java-agent.jar \
+  JDK_JAVA_OPTIONS=-javaagent:/poison/jdk-java-agent.jar \
+  GRADLE_OPTS=-Dorg.gradle.java.home=/poison/gradle-jvm \
+  RUSTC_WRAPPER=/poison/rustc-wrapper \
+  RUSTC_WORKSPACE_WRAPPER=/poison/rustc-workspace-wrapper \
+  CARGO_BUILD_RUSTC_WRAPPER=/poison/cargo-rustc-wrapper \
+  CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=/poison/cargo-workspace-wrapper \
+  CARGO_ENCODED_RUSTFLAGS=poison \
+  "$coordinator" "${common[@]}" >"$TMP/positive.out"
 grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
   || fail "coordinator omitted its terminal marker"
 verify_fixture "$bundle" >"$TMP/verify.out"
@@ -376,6 +440,20 @@ expect_failure "clone shared inode" "fresh source clones share regular-file inod
   env BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_CLONES=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$output_parent/clone-hardlinks"
+expect_failure "tool root and run clone shared inode" \
+  "tool root and fresh source clone share regular-file inodes" \
+  env BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_TOOL_CLONE=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/tool-clone-hardlinks"
+expect_failure "late clone alternate" "fresh source clone retained Git alternates after execution" \
+  env BEAN_NATIVE_PROOF_FIXTURE_ADD_LATE_ALTERNATE=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/late-clone-alternate"
+expect_failure "work-root replacement cleanup" \
+  "work root identity changed; refusing recursive cleanup" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/work-root-replacement"
 native_mutation_repository="$TMP/native-mutation-source"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$native_mutation_repository"
 find "$native_mutation_repository/fixture-native" -type f -exec chmod 0444 {} +
@@ -451,6 +529,26 @@ rehash_payload "$negative_root/forged-suite" "$forged_relative"
 seal_tree "$negative_root/forged-suite"
 expect_failure "forged native suite" "JUnit testcase mismatch" \
   verify_fixture "$negative_root/forged-suite"
+
+make_mutable_copy "$bundle" "$negative_root/comment-forged-suite"
+comment_relative=runs/one/junit/TEST-com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest.xml
+CLASS=com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest perl -0pi -e '
+  my @name = qw(
+    acceptsAWholeBatchOfValidSignatures
+    rejectsABatchWithOneCorruptedSignature
+    rejectsABatchWithAWrongMessage
+    emptyBatchIsVacuouslyValid
+    mismatchedListSizesThrow
+  );
+  my $comment = "<!-- "
+    . join(" ", map { qq{<testcase name="$_" classname="$ENV{CLASS}"/>} } @name)
+    . " -->";
+  s{(?:\s*<testcase\b[^>]*/>){5}}{\n  $comment};
+' "$negative_root/comment-forged-suite/$comment_relative"
+rehash_run_entry "$negative_root/comment-forged-suite" "$comment_relative"
+seal_tree "$negative_root/comment-forged-suite"
+expect_failure "comment-forged native suite" "JUnit testcase structure mismatch" \
+  verify_fixture "$negative_root/comment-forged-suite"
 
 make_mutable_copy "$bundle" "$negative_root/missing-secp"
 secp_relative=runs/two/logs/node-smoke.log
