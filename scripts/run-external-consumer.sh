@@ -5,11 +5,16 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 STAGER="$ROOT/scripts/stage-local-artifact-repository.sh"
 MATERIALIZER="$ROOT/scripts/materialize-external-consumer-verification.sh"
+VERIFIER="$ROOT/scripts/verify-local-artifact-repository.sh"
 GRADLE=${GRADLE:-gradle}
 OWNER=
+ARTIFACT_REPOSITORY=
+ARTIFACT_TUPLE=
 
 usage() {
-  printf 'usage: scripts/run-external-consumer.sh --owner <kalxas|bitgongjakso>\n'
+  printf '%s\n' \
+    'usage: scripts/run-external-consumer.sh --owner <kalxas|bitgongjakso>' \
+    '       [--artifact-repository VERIFIED_REPOSITORY --artifact-tuple TUPLE_FILE]'
 }
 
 while (($#)); do
@@ -17,6 +22,14 @@ while (($#)); do
     --owner)
       shift
       OWNER=${1-}
+      ;;
+    --artifact-repository)
+      shift
+      ARTIFACT_REPOSITORY=${1-}
+      ;;
+    --artifact-tuple)
+      shift
+      ARTIFACT_TUPLE=${1-}
       ;;
     -h|--help)
       usage
@@ -56,7 +69,12 @@ esac
 
 FIXTURE_SOURCE="$ROOT/architecture-tests/external-consumer-$OWNER"
 [[ -d "$FIXTURE_SOURCE" ]] || fail "missing standalone fixture: $FIXTURE_SOURCE"
-[[ -x "$STAGER" && -x "$MATERIALIZER" ]] || fail "consumer prerequisites are not executable"
+[[ -x "$STAGER" && -x "$MATERIALIZER" && -x "$VERIFIER" ]] \
+  || fail "consumer prerequisites are not executable"
+if [[ -n "$ARTIFACT_REPOSITORY" || -n "$ARTIFACT_TUPLE" ]]; then
+  [[ -n "$ARTIFACT_REPOSITORY" && -n "$ARTIFACT_TUPLE" ]] \
+    || fail "--artifact-repository and --artifact-tuple must be supplied together"
+fi
 [[ -z "$(git -C "$ROOT" status --porcelain)" ]] \
   || fail "producer source tree must be clean for a standalone-consumer proof"
 
@@ -65,7 +83,13 @@ VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-external-consumer-$OWNER.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 FIXTURE="$TMP/fixture"
-REPOSITORY="$TMP/repository"
+if [[ -n "$ARTIFACT_REPOSITORY" ]]; then
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+    --artifact-tuple "$ARTIFACT_TUPLE" "$ARTIFACT_REPOSITORY" >/dev/null
+  REPOSITORY=$(cd "$ARTIFACT_REPOSITORY" && pwd -P)
+else
+  REPOSITORY="$TMP/repository"
+fi
 cp -R "$FIXTURE_SOURCE" "$FIXTURE"
 [[ ! -e "$FIXTURE/buildSrc" ]] || fail "fresh fixture unexpectedly contains buildSrc"
 if [[ "$OWNER" == bitgongjakso ]]; then
@@ -84,7 +108,9 @@ else
     || fail "exact Kalxas dex-pending source closure was not staged"
 fi
 
-"$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY" --gradle "$GRADLE"
+if [[ -z "$ARTIFACT_REPOSITORY" ]]; then
+  "$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY" --gradle "$GRADLE"
+fi
 LEDGER="$REPOSITORY/.bean-evidence/sha256sums.tsv"
 LEDGER_SHA=$(
   perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' "$LEDGER"
