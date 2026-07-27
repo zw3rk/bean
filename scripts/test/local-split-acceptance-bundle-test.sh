@@ -132,7 +132,11 @@ verifier="$coordinator/scripts/architecture/verify-local-split-acceptance-bundle
 
 proof="$TMP/proof"
 mkdir -p "$proof/r12" "$proof/artifacts/first" "$proof/artifacts/second" \
-  "$proof/caches/first" "$proof/caches/second" "$proof/owners" "$proof/output"
+  "$proof/caches/first" "$proof/caches/second" "$proof/caches/version" \
+  "$proof/owners" "$proof/output" "$proof/tools"
+printf '#!/usr/bin/env bash\nprintf "Gradle 9.4.1\\n"\n' \
+  >"$proof/tools/gradle"
+chmod 0555 "$proof/tools/gradle"
 printf 'artifact bytes\n' >"$proof/artifacts/first/artifact.bin"
 cp "$proof/artifacts/first/artifact.bin" "$proof/artifacts/second/artifact.bin"
 tree_sha=$(artifact_tree_sha256 "$proof/artifacts/first")
@@ -158,6 +162,7 @@ verifier_sha=$(sha256_file \
   "$coordinator/scripts/verify-local-artifact-repository.sh")
 coordinator_sha=$(sha256_file \
   "$coordinator/scripts/architecture/run-two-build-artifact-proof.sh")
+gradle_sha=$(sha256_file "$proof/tools/gradle")
 {
   printf 'format=bean-two-build-artifact-proof-v1\n'
   printf 'cut_sha=%s\n' "$source_sha"
@@ -169,6 +174,12 @@ coordinator_sha=$(sha256_file \
   printf 'artifact_stager_sha256=%s\n' "$stager_sha"
   printf 'artifact_verifier_sha256=%s\n' "$verifier_sha"
   printf 'coordinator_sha256=%s\n' "$coordinator_sha"
+  printf 'gradle_executable=%s\n' "$proof/tools/gradle"
+  printf 'gradle_executable_sha256=%s\n' "$gradle_sha"
+  printf 'gradle_version=9.4.1\n'
+  printf 'gradle_version_cache=%s\n' "$proof/caches/version"
+  printf 'gradle_version_cache_identity=%s\n' \
+    "$(path_identity "$proof/caches/version")"
   printf 'first_source_checkout=%s\n' "$source_repository"
   printf 'first_source_checkout_identity=%s\n' \
     "$(path_identity "$source_repository")"

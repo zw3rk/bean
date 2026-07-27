@@ -163,6 +163,12 @@ fake_gradle="$TMP/fake-gradle"
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1-}" == --version ]]; then
+  printf '%s\n' "$GRADLE_USER_HOME" >"$BEAN_TEST_GRADLE_VERSION_CAPTURE"
+  mkdir "$GRADLE_USER_HOME"
+  printf 'Gradle 9.4.1\n'
+  exit 0
+fi
 printf '%s\t%s\n' "$GRADLE_USER_HOME" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
 FAKE_GRADLE
 chmod 0755 "$fake_gradle"
@@ -175,15 +181,18 @@ first_repository="$TMP/outputs/first"
 second_repository="$TMP/outputs/second"
 first_cache="$TMP/caches/first"
 second_cache="$TMP/caches/second"
+version_cache="$TMP/caches/version"
 tuple_output="$TMP/tuples/exact.properties"
 proof_output="$TMP/tuples/two-build-proof.properties"
 stager_capture="$TMP/stager.capture"
 verifier_capture="$TMP/verifier.capture"
 gradle_capture="$TMP/gradle.capture"
+gradle_version_capture="$TMP/gradle-version.capture"
 
 export BEAN_TEST_STAGER_CAPTURE="$stager_capture"
 export BEAN_TEST_VERIFIER_CAPTURE="$verifier_capture"
 export BEAN_TEST_GRADLE_CAPTURE="$gradle_capture"
+export BEAN_TEST_GRADLE_VERSION_CAPTURE="$gradle_version_capture"
 export BEAN_TEST_EXPECTED_SOURCE="$first_source_checkout"
 export BEAN_TEST_EXPECTED_SHA="$source_sha"
 export BEAN_TEST_EXPECTED_FIRST_REPOSITORY="$first_repository"
@@ -199,6 +208,7 @@ common=(
   --second-repository "$second_repository"
   --first-gradle-cache "$first_cache"
   --second-gradle-cache "$second_cache"
+  --gradle-version-cache "$version_cache"
   --tuple-output "$tuple_output"
   --proof-output "$proof_output"
   --gradle "$fake_gradle"
@@ -216,6 +226,8 @@ assert_contains "positive run" "$(cat "$TMP/positive.out")" \
   || fail "source checkouts use forbidden object alternates"
 [[ -d "$first_cache" && -d "$second_cache" ]] \
   || fail "positive run did not use both cold Gradle caches"
+[[ -d "$version_cache" ]] \
+  || fail "positive run did not use the dedicated Gradle version cache"
 [[ -f "$tuple_output" ]] || fail "positive run did not create the exact tuple"
 [[ -f "$proof_output" ]] || fail "positive run did not create the two-build proof"
 expected_tuple_sha=$(shasum -a 256 "$tuple_output" | awk '{print $1}')
@@ -248,6 +260,13 @@ second_cache_identity=$(
     stat -f '%d:%i' "$second_cache"
   fi
 )
+version_cache_identity=$(
+  if stat -c '%d:%i' "$version_cache" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$version_cache"
+  else
+    stat -f '%d:%i' "$version_cache"
+  fi
+)
 first_source_identity=$(
   if stat -c '%d:%i' "$first_source_checkout" >/dev/null 2>&1; then
     stat -c '%d:%i' "$first_source_checkout"
@@ -268,6 +287,7 @@ stager_sha=$(shasum -a 256 \
 verifier_sha=$(shasum -a 256 \
   "$fixture/scripts/verify-local-artifact-repository.sh" | awk '{print $1}')
 coordinator_sha=$(shasum -a 256 "$coordinator" | awk '{print $1}')
+gradle_sha=$(shasum -a 256 "$fake_gradle" | awk '{print $1}')
 expected_proof=$(
   printf '%s\n' \
     'format=bean-two-build-artifact-proof-v1' \
@@ -280,6 +300,11 @@ expected_proof=$(
     "artifact_stager_sha256=$stager_sha" \
     "artifact_verifier_sha256=$verifier_sha" \
     "coordinator_sha256=$coordinator_sha" \
+    "gradle_executable=$fake_gradle" \
+    "gradle_executable_sha256=$gradle_sha" \
+    'gradle_version=9.4.1' \
+    "gradle_version_cache=$version_cache" \
+    "gradle_version_cache_identity=$version_cache_identity" \
     "first_source_checkout=$first_source_checkout" \
     "first_source_checkout_identity=$first_source_identity" \
     "first_source_checkout_head=$source_sha" \
@@ -312,6 +337,8 @@ expected_proof=$(
   || fail "positive run did not invoke the verifier exactly once"
 [[ "$(wc -l <"$gradle_capture" | tr -d ' ')" == 2 ]] \
   || fail "positive run did not invoke Gradle exactly twice"
+[[ "$(<"$gradle_version_capture")" == "$version_cache" ]] \
+  || fail "Gradle version check escaped its dedicated cache"
 [[ "$(grep -Fc -- '--no-build-cache --rerun-tasks synthetic-publish' \
   "$gradle_capture")" == 2 ]] \
   || fail "both Gradle invocations did not enforce no-cache task reruns"
@@ -332,6 +359,7 @@ negative_output_one="$TMP/outputs/negative-one"
 negative_output_two="$TMP/outputs/negative-two"
 negative_cache_one="$TMP/caches/negative-one"
 negative_cache_two="$TMP/caches/negative-two"
+negative_version_cache="$TMP/caches/negative-version"
 negative_tuple="$TMP/tuples/negative.properties"
 negative_proof="$TMP/tuples/negative-proof.properties"
 negative_first_checkout="$TMP/checkouts/negative-first"
@@ -345,6 +373,7 @@ negative_common=(
   --second-repository "$negative_output_two"
   --first-gradle-cache "$negative_cache_one"
   --second-gradle-cache "$negative_cache_two"
+  --gradle-version-cache "$negative_version_cache"
   --tuple-output "$negative_tuple"
   --proof-output "$negative_proof"
   --gradle "$fake_gradle"
@@ -376,6 +405,9 @@ expect_failure "checkout/repository collision" "proof paths must be pairwise dis
 expect_failure "repository/cache collision" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_cache_one/$negative_output_one}"
 
+expect_failure "version/build cache collision" "proof paths must be pairwise disjoint" \
+  "$coordinator" "${negative_common[@]/$negative_version_cache/$negative_cache_one}"
+
 expect_failure "repository/tuple collision" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_tuple/$negative_output_one}"
 
@@ -385,12 +417,23 @@ expect_failure "tuple/proof collision" "proof paths must be pairwise disjoint" \
 mkdir "$negative_cache_one"
 expect_failure "existing cache" "first Gradle cache must be absent" \
   "$coordinator" "${negative_common[@]}"
+rmdir "$negative_cache_one"
+
+mkdir "$negative_version_cache"
+expect_failure "existing version cache" "Gradle version cache must be absent" \
+  "$coordinator" "${negative_common[@]}"
+rmdir "$negative_version_cache"
+
+wrong_gradle="$TMP/wrong-gradle"
+sed 's/Gradle 9[.]4[.]1/Gradle 9.4.0/' "$fake_gradle" >"$wrong_gradle"
+chmod 0755 "$wrong_gradle"
+expect_failure "wrong Gradle version" "Gradle version must be exactly 9.4.1" \
+  "$coordinator" "${negative_common[@]/$fake_gradle/$wrong_gradle}"
 
 existing_checkout="$TMP/checkouts/existing"
 mkdir "$existing_checkout"
 expect_failure "existing checkout" "first source checkout must be absent" \
   "$coordinator" "${negative_common[@]/$negative_first_checkout/$existing_checkout}"
-rmdir "$negative_cache_one"
 
 mkdir "$negative_output_one"
 expect_failure "existing repository" "first repository must be absent" \
@@ -416,7 +459,8 @@ expect_failure "symlink parent" "first repository parent must not be a symlink" 
 
 [[ ! -e "$negative_output_one" && ! -e "$negative_output_two" ]] \
   || fail "preflight negatives created an output repository"
-[[ ! -e "$negative_cache_one" && ! -e "$negative_cache_two" ]] \
+[[ ! -e "$negative_cache_one" && ! -e "$negative_cache_two" \
+  && ! -e "$negative_version_cache" ]] \
   || fail "preflight negatives created a Gradle cache"
 [[ ! -e "$negative_tuple" ]] || fail "preflight negatives created a tuple"
 
