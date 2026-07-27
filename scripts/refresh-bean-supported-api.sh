@@ -949,19 +949,64 @@ BASE_MANIFEST="$TMP/base-kalxas-extraction.paths"
 GENERATED_MANIFEST="$TMP/generated-kalxas-extraction.paths"
 git -C "$ROOT" show "$BASE:config/architecture/kalxas-extraction.paths" \
   >"$BASE_MANIFEST"
-{
-  sed -n '1p' "$BASE_MANIFEST"
-  {
-    sed -n '2,$p' "$BASE_MANIFEST"
-    if [[ "$EPOCH" == R10 ]]; then
-      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-\n'
-      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-\n'
-    else
-      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-\n'
-      printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-\n'
-    fi
-  } | LC_ALL=C sort
-} >"$GENERATED_MANIFEST"
+if [[ "$EPOCH" == R10 ]]; then
+  REPORT_MANIFEST_ROWS=(
+    $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07b-api-remediation-fanout-r10-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-'
+    $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-pkg-07r10-supported-zw3rk-api-census-046d173cf.md\t-\tsplit-coordinator\t-\t-\t-'
+  )
+else
+  REPORT_MANIFEST_ROWS=(
+    $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-'
+    $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-'
+  )
+fi
+perl - "$BASE_MANIFEST" "$GENERATED_MANIFEST" \
+  "${REPORT_MANIFEST_ROWS[@]}" <<'PERL_MANIFEST'
+use strict;
+use warnings;
+use bytes;
+
+my ($base_path, $output_path, @addition) = @ARGV;
+my $header =
+  "record\tdisposition\tmatch\tsource\tdestination\tauthority"
+  . "\tresolver\tpredicate\tdeadline";
+sub fail {
+  die "✗ committed extraction manifest cannot accept exact census report rows: $_[0]\n";
+}
+open my $base, "<:raw", $base_path
+  or fail("cannot read $base_path: $!");
+local $/;
+my $bytes = <$base>;
+close $base or fail("cannot close $base_path: $!");
+fail("missing final newline") unless defined($bytes) && $bytes =~ /\n\z/;
+my @line = split(/\n/, $bytes);
+my $actual_header = shift @line;
+fail("invalid header")
+  unless defined($actual_header) && $actual_header eq $header;
+my %seen;
+for my $line (@line) {
+  my @field = split(/\t/, $line, -1);
+  fail("malformed or duplicate row")
+    unless @field == 9 && !$seen{$line}++;
+}
+my %addition_by_source = map {
+  my @field = split(/\t/, $_, -1);
+  fail("invalid census report row") unless @field == 9;
+  $field[3] => $_;
+} @addition;
+for my $line (@line) {
+  my @field = split(/\t/, $line, -1);
+  next unless exists $addition_by_source{$field[3]};
+  fail("conflicting census report row for $field[3]")
+    unless $line eq $addition_by_source{$field[3]};
+}
+my %output_line = map { $_ => 1 } @line;
+$output_line{$_} = 1 for @addition;
+open my $output, ">:raw", $output_path
+  or fail("cannot write $output_path: $!");
+print {$output} "$header\n", map { "$_\n" } sort keys %output_line;
+close $output or fail("cannot close $output_path: $!");
+PERL_MANIFEST
 if [[ -z "$PREVIOUS" ]]; then
   PREVIOUS="$TMP/previous.tsv"
   git -C "$ROOT" show "$BASE:config/architecture/bean-supported-api.tsv" >"$PREVIOUS" || {

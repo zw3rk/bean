@@ -658,14 +658,43 @@ sub census_relevant_path {
 
 sub validate_universal_manifest_delta {
   my ($base_bytes, $current_bytes) = @_;
+  my $manifest_header =
+    "record\tdisposition\tmatch\tsource\tdestination\tauthority"
+    . "\tresolver\tpredicate\tdeadline";
   fail("$universal_manifest delta is not the exact approved $epoch report rows")
     unless $base_bytes =~ /\n\z/ && $current_bytes =~ /\n\z/;
-  my @base_lines = split(/\n/, $base_bytes);
-  my $header = shift @base_lines;
-  my @expected_lines = sort(@base_lines, @allowed_universal_additions);
-  my $expected = join("\n", $header, @expected_lines) . "\n";
+  my @manifest;
+  for my $manifest_bytes ($base_bytes, $current_bytes) {
+    my @lines = split(/\n/, $manifest_bytes);
+    my $header = shift @lines;
+    fail("$universal_manifest delta is not the exact approved $epoch report rows")
+      unless defined($header) && $header eq $manifest_header;
+    my %seen;
+    for my $line (@lines) {
+      my @field = split(/\t/, $line, -1);
+      fail("$universal_manifest delta is not the exact approved $epoch report rows")
+        unless @field == 9 && !$seen{$line}++;
+    }
+    push @manifest, \@lines;
+  }
+  my ($base_lines, $current_lines) = @manifest;
+  my %allowed_by_source = map {
+    my @field = split(/\t/, $_, -1);
+    $field[3] => $_;
+  } @allowed_universal_additions;
+  for my $line (@{$base_lines}) {
+    my @field = split(/\t/, $line, -1);
+    next unless exists $allowed_by_source{$field[3]};
+    fail("$universal_manifest delta is not the exact approved $epoch report rows")
+      unless $line eq $allowed_by_source{$field[3]};
+  }
+  my %expected_line = map { $_ => 1 } @{$base_lines};
+  $expected_line{$_} = 1 for @allowed_universal_additions;
+  my @expected_lines = sort keys %expected_line;
+  my $expected = join("\n", $manifest_header, @expected_lines) . "\n";
+  my $current = join("\n", $manifest_header, @{$current_lines}) . "\n";
   fail("$universal_manifest delta is not the exact approved $epoch report rows")
-    unless $current_bytes eq $expected;
+    unless $current eq $expected;
 }
 
 sub validate_atom {
