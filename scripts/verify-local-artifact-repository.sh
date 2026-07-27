@@ -94,6 +94,15 @@ canonical_existing_file() {
   printf '%s\n' "$physical"
 }
 
+canonical_git_top_level() {
+  local path=$1
+  local label=$2
+  local top_level
+  top_level=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+    || fail "$label is not inside a readable Git worktree"
+  canonical_existing_directory "$top_level" "$label Git top-level"
+}
+
 assert_safe_repository_tree() {
   local repository=$1
   if find "$repository" -type l -print -quit | grep -q .; then
@@ -263,7 +272,8 @@ write_artifact_tuple() {
   parent=$(canonical_existing_directory "$parent" "tuple output parent")
   output="$parent/$name"
   case "$output" in
-    "$SOURCE_REPOSITORY"|"$SOURCE_REPOSITORY"/*|"$REPOSITORY"|"$REPOSITORY"/*)
+    "$ROOT"|"$ROOT"/*|"$SOURCE_REPOSITORY"|"$SOURCE_REPOSITORY"/*|\
+    "$REPOSITORY"|"$REPOSITORY"/*)
       fail "tuple output must be outside source and artifact repositories"
       ;;
   esac
@@ -305,9 +315,23 @@ if [[ -n "$COMPARE_REPOSITORY" || -n "$TUPLE_OUTPUT" ]]; then
   [[ -z "$ARTIFACT_TUPLE" ]] \
     || fail "--artifact-tuple cannot be combined with repository comparison"
 fi
+ROOT_TOP_LEVEL=$(canonical_git_top_level "$ROOT" "verifier script root")
+[[ "$ROOT" == "$ROOT_TOP_LEVEL" ]] \
+  || fail "verifier script root must name its Git top-level"
+root_head=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "verifier script root has no readable HEAD"
+[[ "$root_head" == "$SOURCE_SHA" ]] \
+  || fail "verifier script root HEAD does not equal source SHA"
+[[ -z "$(git -C "$ROOT" status --porcelain=v1 --untracked-files=all)" ]] \
+  || fail "verifier script root must be clean"
 SOURCE_REPOSITORY=$(
   canonical_existing_directory "$SOURCE_REPOSITORY" "verifier source repository"
 )
+SOURCE_TOP_LEVEL=$(
+  canonical_git_top_level "$SOURCE_REPOSITORY" "verifier source repository"
+)
+[[ "$SOURCE_REPOSITORY" == "$SOURCE_TOP_LEVEL" ]] \
+  || fail "verifier source repository must name its Git top-level"
 source_head=$(git -C "$SOURCE_REPOSITORY" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
   || fail "verifier source repository has no readable HEAD"
 [[ "$source_head" == "$SOURCE_SHA" ]] \
