@@ -64,8 +64,8 @@ public final class SettledBlockReader implements AutoCloseable {
     }
     try {
       return new SettledBlockReader(ImmutableDb.openReadOnly(root, settings.maximumBlocks()));
-    } catch (IllegalArgumentException invalid) {
-      throw new InvalidStoreRootException("invalid settled store root", invalid);
+    } catch (IllegalArgumentException corrupt) {
+      throw new CorruptStoreException("settled store violates its opening invariants", corrupt);
     } catch (StorageException corrupt) {
       throw new CorruptStoreException("cannot open settled store", corrupt);
     }
