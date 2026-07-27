@@ -40,8 +40,8 @@ Independent review rejected tip `953513f3abd3a4aa087a7d325c685400366fe617`: `_JA
 `JAVA_OPTS` remained injectable, symlinked Git object subdirectories escaped storage-independence
 checks, executable ancestry and cleanup still had replacement races, and included local Git
 configuration escaped the claimed rejection. The complete adversarial RED is
-`86f16ab29d243c6f35be89e09ad838fbca6ee9f4`; GREEN is
-`034bd0991f792d79c8f5055ca642512868b47a58`. This tip is not merged or pushed and must receive a
+`86f16ab29d3b4c1b09c31954396911a5f668ed17`; GREEN is
+`034bd0991752ab4cd3c14bd4408db63177c8719b`. This tip is not merged or pushed and must receive a
 fresh independent review.
 
 ## Read first
