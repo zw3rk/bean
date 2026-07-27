@@ -3,6 +3,46 @@
 set -euo pipefail
 unset BASH_ENV ENV CDPATH GLOBIGNORE POSIXLY_CORRECT || true
 
+bootstrap_trusted_path() {
+  local caller_path=${PATH-}
+  local trusted_path=/usr/bin:/bin
+  local candidate physical ancestor
+  while [[ -n "$caller_path" ]]; do
+    if [[ "$caller_path" == *:* ]]; then
+      candidate=${caller_path%%:*}
+      caller_path=${caller_path#*:}
+    else
+      candidate=$caller_path
+      caller_path=
+    fi
+    [[ "$candidate" == /* && ! -L "$candidate" && -d "$candidate" \
+      && ! -w "$candidate" ]] || continue
+    physical=$(cd "$candidate" 2>/dev/null && pwd -P) || continue
+    [[ "$physical" == "$candidate" ]] || continue
+    ancestor=$candidate
+    while [[ "$ancestor" != / ]]; do
+      [[ ! -L "$ancestor" && ! -w "$ancestor" ]] || {
+        ancestor=
+        break
+      }
+      ancestor=${ancestor%/*}
+      [[ -n "$ancestor" ]] || ancestor=/
+    done
+    [[ "$ancestor" == / && ! -w / ]] || continue
+    case ":$trusted_path:" in
+      *":$candidate:"*) ;;
+      *) trusted_path="$trusted_path:$candidate" ;;
+    esac
+  done
+  PATH=$trusted_path
+}
+
+bootstrap_trusted_path
+unset -f bootstrap_trusted_path
+export PATH
+hash -r
+RUNNER_TRUSTED_PATH=$PATH
+
 RUNNER_ARCHITECTURE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OWNER_PROOF_VERIFIER="$RUNNER_ARCHITECTURE_DIR/verify-owner-cold-proof-bundle.sh"
 
@@ -56,6 +96,8 @@ ARG_ARTIFACT_TUPLE=
 ARG_LOCAL_SPLIT_ACCEPTANCE=
 ARG_PROOF_TOOL_ROOT=
 ARG_EXPECTED_GIT=
+ARG_EXPECTED_GIT_FILTER_REPO=
+ARG_EXPECTED_GITLEAKS=
 ARG_EXPECTED_GRADLE=
 ARG_EXPECTED_JAVA=
 ARG_EXPECTED_CARGO=
@@ -66,6 +108,15 @@ ARG_EXPECTED_LIBBLST=
 ARG_EXPECTED_LIBSECP256K1=
 ARG_EXPECTED_GIT_IDENTITY=
 ARG_EXPECTED_GIT_SHA256=
+ARG_EXPECTED_GIT_FILTER_REPO_IDENTITY=
+ARG_EXPECTED_GIT_FILTER_REPO_SHA256=
+ARG_EXPECTED_GITLEAKS_IDENTITY=
+ARG_EXPECTED_GITLEAKS_SHA256=
+RUNNER_GIT_AUTHORITY_DIR=
+RUNNER_GIT_AUTHORITY_IDENTITY=
+RUNNER_GIT_CAPTURE_IDENTITY=
+RUNNER_GIT_FILTER_REPO_CAPTURE_IDENTITY=
+RUNNER_GITLEAKS_CAPTURE_IDENTITY=
 ARG_ZW3RK_NOTICE=
 ARG_BITGONG_NOTICE=
 ARG_KALXAS_NOTICE=
@@ -94,6 +145,8 @@ usage:
     --local-split-acceptance-bundle ABSOLUTE_IMMUTABLE_DIR
     --proof-tool-root CLEAN_EXACT_SHA_GIT_DIR
     --expected-git IMMUTABLE_EXECUTABLE
+    --expected-git-filter-repo IMMUTABLE_EXECUTABLE
+    --expected-gitleaks IMMUTABLE_EXECUTABLE
     --expected-gradle IMMUTABLE_EXECUTABLE
     --expected-java IMMUTABLE_EXECUTABLE
     --expected-cargo IMMUTABLE_EXECUTABLE
@@ -303,26 +356,107 @@ path_identity() {
   ' "$path" "$kind"
 }
 
+cleanup_git_authority() {
+  if [[ -n "$RUNNER_GIT_AUTHORITY_DIR" ]]; then
+    local expected_prefix=/tmp/bean-split-runner-git.
+    [[ "$RUNNER_GIT_AUTHORITY_DIR" == "$expected_prefix"* \
+      && "$RUNNER_GIT_AUTHORITY_DIR" != "$expected_prefix" \
+      && ! -L "$RUNNER_GIT_AUTHORITY_DIR" \
+      && -d "$RUNNER_GIT_AUTHORITY_DIR" ]] \
+      || {
+        printf '%s\n' \
+          'local split runner: refusing to remove an invalid Git authority directory' >&2
+        return 1
+      }
+    [[ "$(path_identity "$RUNNER_GIT_AUTHORITY_DIR" directory 2>/dev/null)" == \
+      "$RUNNER_GIT_AUTHORITY_IDENTITY" ]] \
+      || {
+        printf '%s\n' \
+          'local split runner: Git authority directory identity changed; preserved in place' >&2
+        return 1
+      }
+    rm -rf -- "$RUNNER_GIT_AUTHORITY_DIR"
+    RUNNER_GIT_AUTHORITY_DIR=
+    RUNNER_GIT_AUTHORITY_IDENTITY=
+    RUNNER_GIT_CAPTURE_IDENTITY=
+    RUNNER_GIT_FILTER_REPO_CAPTURE_IDENTITY=
+    RUNNER_GITLEAKS_CAPTURE_IDENTITY=
+  fi
+}
+
 assert_git_authority_unchanged() {
   [[ -n "$ARG_EXPECTED_GIT_IDENTITY" && -n "$ARG_EXPECTED_GIT_SHA256" \
+    && -n "$ARG_EXPECTED_GIT_FILTER_REPO_IDENTITY" \
+    && -n "$ARG_EXPECTED_GIT_FILTER_REPO_SHA256" \
+    && -n "$ARG_EXPECTED_GITLEAKS_IDENTITY" \
+    && -n "$ARG_EXPECTED_GITLEAKS_SHA256" \
+    && -n "$RUNNER_GIT_AUTHORITY_DIR" \
     && -f "$ARG_EXPECTED_GIT" && -x "$ARG_EXPECTED_GIT" \
-    && ! -L "$ARG_EXPECTED_GIT" ]] \
-    || fail "expected Git authority is incomplete"
+    && ! -L "$ARG_EXPECTED_GIT" \
+    && -f "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && -x "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && ! -L "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && -f "$ARG_EXPECTED_GITLEAKS" && -x "$ARG_EXPECTED_GITLEAKS" \
+    && ! -L "$ARG_EXPECTED_GITLEAKS" ]] \
+    || fail "expected repository tool authority is incomplete"
   [[ "$(path_identity "$ARG_EXPECTED_GIT" file 2>/dev/null)" == \
       "$ARG_EXPECTED_GIT_IDENTITY" \
-    && "$(sha256_file "$ARG_EXPECTED_GIT")" == "$ARG_EXPECTED_GIT_SHA256" ]] \
-    || fail "expected Git authority changed during the transaction"
+    && "$(sha256_file "$ARG_EXPECTED_GIT")" == "$ARG_EXPECTED_GIT_SHA256" \
+    && "$(path_identity "$ARG_EXPECTED_GIT_FILTER_REPO" file 2>/dev/null)" == \
+      "$ARG_EXPECTED_GIT_FILTER_REPO_IDENTITY" \
+    && "$(sha256_file "$ARG_EXPECTED_GIT_FILTER_REPO")" == \
+      "$ARG_EXPECTED_GIT_FILTER_REPO_SHA256" \
+    && "$(path_identity "$ARG_EXPECTED_GITLEAKS" file 2>/dev/null)" == \
+      "$ARG_EXPECTED_GITLEAKS_IDENTITY" \
+    && "$(sha256_file "$ARG_EXPECTED_GITLEAKS")" == \
+      "$ARG_EXPECTED_GITLEAKS_SHA256" ]] \
+    || fail "expected repository tool authority changed during the transaction"
+  [[ ! -L "$RUNNER_GIT_AUTHORITY_DIR" \
+    && -d "$RUNNER_GIT_AUTHORITY_DIR" \
+    && "$(path_identity "$RUNNER_GIT_AUTHORITY_DIR" directory 2>/dev/null)" == \
+      "$RUNNER_GIT_AUTHORITY_IDENTITY" \
+    && -f "$RUNNER_GIT_AUTHORITY_DIR/git" \
+    && ! -L "$RUNNER_GIT_AUTHORITY_DIR/git" \
+    && "$(path_identity "$RUNNER_GIT_AUTHORITY_DIR/git" file 2>/dev/null)" == \
+      "$RUNNER_GIT_CAPTURE_IDENTITY" \
+    && "$(sha256_file "$RUNNER_GIT_AUTHORITY_DIR/git")" == \
+      "$ARG_EXPECTED_GIT_SHA256" \
+    && -f "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" \
+    && ! -L "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" \
+    && "$(path_identity \
+      "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" file 2>/dev/null)" == \
+      "$RUNNER_GIT_FILTER_REPO_CAPTURE_IDENTITY" \
+    && "$(sha256_file "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo")" == \
+      "$ARG_EXPECTED_GIT_FILTER_REPO_SHA256" \
+    && -f "$RUNNER_GIT_AUTHORITY_DIR/gitleaks" \
+    && ! -L "$RUNNER_GIT_AUTHORITY_DIR/gitleaks" \
+    && "$(path_identity "$RUNNER_GIT_AUTHORITY_DIR/gitleaks" file 2>/dev/null)" == \
+      "$RUNNER_GITLEAKS_CAPTURE_IDENTITY" \
+    && "$(sha256_file "$RUNNER_GIT_AUTHORITY_DIR/gitleaks")" == \
+      "$ARG_EXPECTED_GITLEAKS_SHA256" \
+    && "$PATH" == "$RUNNER_GIT_AUTHORITY_DIR:$RUNNER_TRUSTED_PATH" ]] \
+    || fail "private repository command authority changed during the transaction"
   [[ -z "$(declare -F git 2>/dev/null || true)" \
     && "$(type -t git 2>/dev/null || true)" == file \
-    && "$(command -v git)" == "$ARG_EXPECTED_GIT" ]] \
-    || fail "Git command resolution differs from caller authority"
+    && "$(command -v git)" == "$RUNNER_GIT_AUTHORITY_DIR/git" \
+    && "$(command -v git-filter-repo)" == \
+      "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" \
+    && "$(command -v gitleaks)" == "$RUNNER_GIT_AUTHORITY_DIR/gitleaks" ]] \
+    || fail "repository command resolution differs from caller authority"
 }
 
 activate_git_authority() {
   [[ "${ARG_EXPECTED_GIT##*/}" == git \
     && -f "$ARG_EXPECTED_GIT" && -x "$ARG_EXPECTED_GIT" \
-    && ! -L "$ARG_EXPECTED_GIT" ]] \
-    || fail "expected Git must be a physical executable named git"
+    && ! -L "$ARG_EXPECTED_GIT" \
+    && "${ARG_EXPECTED_GIT_FILTER_REPO##*/}" == git-filter-repo \
+    && -f "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && -x "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && ! -L "$ARG_EXPECTED_GIT_FILTER_REPO" \
+    && "${ARG_EXPECTED_GITLEAKS##*/}" == gitleaks \
+    && -f "$ARG_EXPECTED_GITLEAKS" && -x "$ARG_EXPECTED_GITLEAKS" \
+    && ! -L "$ARG_EXPECTED_GITLEAKS" ]] \
+    || fail "expected repository tools must be physical, canonically named executables"
 
   local variable
   while IFS= read -r variable; do
@@ -343,13 +477,48 @@ activate_git_authority() {
   export GIT_CONFIG_COUNT=0
   export GIT_NO_REPLACE_OBJECTS=1
   export GIT_ATTR_NOSYSTEM=1
-  PATH="${ARG_EXPECTED_GIT%/*}:$PATH"
-  export PATH
-  hash -r
 
   ARG_EXPECTED_GIT_IDENTITY=$(path_identity "$ARG_EXPECTED_GIT" file) \
     || fail "cannot bind expected Git identity"
   ARG_EXPECTED_GIT_SHA256=$(sha256_file "$ARG_EXPECTED_GIT")
+  ARG_EXPECTED_GIT_FILTER_REPO_IDENTITY=$(
+    path_identity "$ARG_EXPECTED_GIT_FILTER_REPO" file
+  ) || fail "cannot bind expected git-filter-repo identity"
+  ARG_EXPECTED_GIT_FILTER_REPO_SHA256=$(
+    sha256_file "$ARG_EXPECTED_GIT_FILTER_REPO"
+  )
+  ARG_EXPECTED_GITLEAKS_IDENTITY=$(path_identity "$ARG_EXPECTED_GITLEAKS" file) \
+    || fail "cannot bind expected gitleaks identity"
+  ARG_EXPECTED_GITLEAKS_SHA256=$(sha256_file "$ARG_EXPECTED_GITLEAKS")
+  RUNNER_GIT_AUTHORITY_DIR=$(mktemp -d /tmp/bean-split-runner-git.XXXXXX)
+  RUNNER_GIT_AUTHORITY_IDENTITY=$(
+    path_identity "$RUNNER_GIT_AUTHORITY_DIR" directory
+  ) || {
+    rm -rf -- "$RUNNER_GIT_AUTHORITY_DIR"
+    RUNNER_GIT_AUTHORITY_DIR=
+    fail "cannot bind private Git command authority"
+  }
+  trap 'cleanup_git_authority' EXIT
+  cp "$ARG_EXPECTED_GIT" "$RUNNER_GIT_AUTHORITY_DIR/git"
+  cp \
+    "$ARG_EXPECTED_GIT_FILTER_REPO" "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo"
+  cp "$ARG_EXPECTED_GITLEAKS" "$RUNNER_GIT_AUTHORITY_DIR/gitleaks"
+  chmod 0500 \
+    "$RUNNER_GIT_AUTHORITY_DIR/git" \
+    "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" \
+    "$RUNNER_GIT_AUTHORITY_DIR/gitleaks"
+  RUNNER_GIT_CAPTURE_IDENTITY=$(
+    path_identity "$RUNNER_GIT_AUTHORITY_DIR/git" file
+  )
+  RUNNER_GIT_FILTER_REPO_CAPTURE_IDENTITY=$(
+    path_identity "$RUNNER_GIT_AUTHORITY_DIR/git-filter-repo" file
+  )
+  RUNNER_GITLEAKS_CAPTURE_IDENTITY=$(
+    path_identity "$RUNNER_GIT_AUTHORITY_DIR/gitleaks" file
+  )
+  PATH="$RUNNER_GIT_AUTHORITY_DIR:$RUNNER_TRUSTED_PATH"
+  export PATH
+  hash -r
   assert_git_authority_unchanged
 }
 
@@ -1202,6 +1371,8 @@ reset_common_args() {
   ARG_LOCAL_SPLIT_ACCEPTANCE=
   ARG_PROOF_TOOL_ROOT=
   ARG_EXPECTED_GIT=
+  ARG_EXPECTED_GIT_FILTER_REPO=
+  ARG_EXPECTED_GITLEAKS=
   ARG_EXPECTED_GRADLE=
   ARG_EXPECTED_JAVA=
   ARG_EXPECTED_CARGO=
@@ -1212,6 +1383,10 @@ reset_common_args() {
   ARG_EXPECTED_LIBSECP256K1=
   ARG_EXPECTED_GIT_IDENTITY=
   ARG_EXPECTED_GIT_SHA256=
+  ARG_EXPECTED_GIT_FILTER_REPO_IDENTITY=
+  ARG_EXPECTED_GIT_FILTER_REPO_SHA256=
+  ARG_EXPECTED_GITLEAKS_IDENTITY=
+  ARG_EXPECTED_GITLEAKS_SHA256=
   ARG_ZW3RK_NOTICE=
   ARG_BITGONG_NOTICE=
   ARG_KALXAS_NOTICE=
@@ -1245,6 +1420,11 @@ parse_common_args() {
         ;;
       --proof-tool-root) shift; ARG_PROOF_TOOL_ROOT=${1-} ;;
       --expected-git) shift; ARG_EXPECTED_GIT=${1-} ;;
+      --expected-git-filter-repo)
+        shift
+        ARG_EXPECTED_GIT_FILTER_REPO=${1-}
+        ;;
+      --expected-gitleaks) shift; ARG_EXPECTED_GITLEAKS=${1-} ;;
       --expected-gradle) shift; ARG_EXPECTED_GRADLE=${1-} ;;
       --expected-java) shift; ARG_EXPECTED_JAVA=${1-} ;;
       --expected-cargo) shift; ARG_EXPECTED_CARGO=${1-} ;;
@@ -1299,6 +1479,10 @@ parse_common_args() {
       || ARG_PROOF_TOOL_ROOT="$fixture_inputs/proof-tool-root"
     [[ -n "$ARG_EXPECTED_GIT" ]] \
       || ARG_EXPECTED_GIT="$fixture_inputs/runtime/tools/git"
+    [[ -n "$ARG_EXPECTED_GIT_FILTER_REPO" ]] \
+      || ARG_EXPECTED_GIT_FILTER_REPO="$fixture_inputs/runtime/tools/git-filter-repo"
+    [[ -n "$ARG_EXPECTED_GITLEAKS" ]] \
+      || ARG_EXPECTED_GITLEAKS="$fixture_inputs/runtime/tools/gitleaks"
     [[ -n "$ARG_EXPECTED_GRADLE" ]] \
       || ARG_EXPECTED_GRADLE="$fixture_inputs/runtime/tools/gradle"
     [[ -n "$ARG_EXPECTED_JAVA" ]] \
@@ -1319,7 +1503,8 @@ parse_common_args() {
   [[ -n "$ARG_LOCAL_SPLIT_ACCEPTANCE" ]] \
     || fail "$phase is missing --local-split-acceptance-bundle"
   for required_name in \
-    ARG_PROOF_TOOL_ROOT ARG_EXPECTED_GIT ARG_EXPECTED_GRADLE ARG_EXPECTED_JAVA \
+    ARG_PROOF_TOOL_ROOT ARG_EXPECTED_GIT ARG_EXPECTED_GIT_FILTER_REPO \
+    ARG_EXPECTED_GITLEAKS ARG_EXPECTED_GRADLE ARG_EXPECTED_JAVA \
     ARG_EXPECTED_CARGO ARG_EXPECTED_RUSTC ARG_EXPECTED_JAVA_HOME \
     ARG_EXPECTED_LIBSODIUM ARG_EXPECTED_LIBBLST ARG_EXPECTED_LIBSECP256K1; do
     if [[ -z "${!required_name}" ]]; then
@@ -1413,6 +1598,13 @@ validate_common_inputs() {
     canonical_existing_regular_directory "$ARG_PROOF_TOOL_ROOT" "proof tool root"
   )
   ARG_EXPECTED_GIT=$(canonical_file "$ARG_EXPECTED_GIT" "expected Git executable")
+  ARG_EXPECTED_GIT_FILTER_REPO=$(
+    canonical_file \
+      "$ARG_EXPECTED_GIT_FILTER_REPO" "expected git-filter-repo executable"
+  )
+  ARG_EXPECTED_GITLEAKS=$(
+    canonical_file "$ARG_EXPECTED_GITLEAKS" "expected gitleaks executable"
+  )
   activate_git_authority
   ARG_EXPECTED_GRADLE=$(
     canonical_file "$ARG_EXPECTED_GRADLE" "expected Gradle executable"
@@ -1572,7 +1764,9 @@ validate_common_inputs() {
       "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
       "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
       "$ARG_KALXAS_OWNER_PROOF" "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
-      "$ARG_PROOF_TOOL_ROOT" "$ARG_EXPECTED_GIT" "$ARG_EXPECTED_GRADLE" \
+      "$ARG_PROOF_TOOL_ROOT" "$ARG_EXPECTED_GIT" \
+      "$ARG_EXPECTED_GIT_FILTER_REPO" "$ARG_EXPECTED_GITLEAKS" \
+      "$ARG_EXPECTED_GRADLE" \
       "$ARG_EXPECTED_JAVA" "$ARG_EXPECTED_CARGO" "$ARG_EXPECTED_RUSTC" \
       "$ARG_EXPECTED_JAVA_HOME" "$ARG_EXPECTED_LIBSODIUM" \
       "$ARG_EXPECTED_LIBBLST" "$ARG_EXPECTED_LIBSECP256K1"; do
@@ -1644,12 +1838,15 @@ assert_plan_binding() {
     || fail "explicit local split acceptance differs from prepared authority"
   local binding argument
   for binding in \
-    proof_tool_root expected_git expected_gradle expected_java expected_cargo \
+    proof_tool_root expected_git expected_git_filter_repo expected_gitleaks \
+    expected_gradle expected_java expected_cargo \
     expected_rustc expected_java_home expected_libsodium expected_libblst \
     expected_libsecp256k1; do
     case "$binding" in
       proof_tool_root) argument=$ARG_PROOF_TOOL_ROOT ;;
       expected_git) argument=$ARG_EXPECTED_GIT ;;
+      expected_git_filter_repo) argument=$ARG_EXPECTED_GIT_FILTER_REPO ;;
+      expected_gitleaks) argument=$ARG_EXPECTED_GITLEAKS ;;
       expected_gradle) argument=$ARG_EXPECTED_GRADLE ;;
       expected_java) argument=$ARG_EXPECTED_JAVA ;;
       expected_cargo) argument=$ARG_EXPECTED_CARGO ;;
@@ -1662,6 +1859,12 @@ assert_plan_binding() {
     [[ $(property "$plan" "$binding") == "$argument" ]] \
       || fail "explicit machine proof authority differs from prepared binding: $binding"
   done
+  [[ $(property "$plan" expected_git_sha256) == "$ARG_EXPECTED_GIT_SHA256" \
+    && $(property "$plan" expected_git_filter_repo_sha256) == \
+      "$ARG_EXPECTED_GIT_FILTER_REPO_SHA256" \
+    && $(property "$plan" expected_gitleaks_sha256) == \
+      "$ARG_EXPECTED_GITLEAKS_SHA256" ]] \
+    || fail "repository tool bytes differ from prepared authority"
   [[ $(property "$plan" zw3rk_notice) == "$ARG_ZW3RK_NOTICE" ]] \
     || fail "explicit zw3rk NOTICE differs from prepared authority"
   [[ $(property "$plan" bitgongjakso_notice) == "$ARG_BITGONG_NOTICE" ]] \
@@ -1816,6 +2019,7 @@ handle_prepare_exit() {
   local exit_code=$1
   trap - EXIT
   cleanup_prepare_global
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -1823,6 +2027,7 @@ handle_prepare_signal() {
   local exit_code=$1
   trap - EXIT INT TERM HUP
   cleanup_prepare_global
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -1932,6 +2137,7 @@ handle_publish_exit() {
   if [[ "$PUBLISH_SUCCESS" == 0 ]]; then
     rollback_publish_global || true
   fi
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -1939,6 +2145,7 @@ handle_publish_signal() {
   local exit_code=$1
   trap - EXIT INT TERM HUP
   rollback_publish_global || true
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -2086,6 +2293,7 @@ handle_zw3rk_exit() {
   if [[ "$ZW3RK_STAGE_SUCCESS" == 0 ]]; then
     rollback_zw3rk_global || true
   fi
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -2093,6 +2301,7 @@ handle_zw3rk_signal() {
   local exit_code=$1
   trap - EXIT INT TERM HUP
   rollback_zw3rk_global || true
+  cleanup_git_authority || exit_code=1
   exit "$exit_code"
 }
 
@@ -2337,6 +2546,12 @@ prepare_split() {
         "$stage/inputs/local-split-acceptance/manifest.tsv")"
     printf 'proof_tool_root=%s\n' "$ARG_PROOF_TOOL_ROOT"
     printf 'expected_git=%s\n' "$ARG_EXPECTED_GIT"
+    printf 'expected_git_sha256=%s\n' "$ARG_EXPECTED_GIT_SHA256"
+    printf 'expected_git_filter_repo=%s\n' "$ARG_EXPECTED_GIT_FILTER_REPO"
+    printf 'expected_git_filter_repo_sha256=%s\n' \
+      "$ARG_EXPECTED_GIT_FILTER_REPO_SHA256"
+    printf 'expected_gitleaks=%s\n' "$ARG_EXPECTED_GITLEAKS"
+    printf 'expected_gitleaks_sha256=%s\n' "$ARG_EXPECTED_GITLEAKS_SHA256"
     printf 'expected_gradle=%s\n' "$ARG_EXPECTED_GRADLE"
     printf 'expected_java=%s\n' "$ARG_EXPECTED_JAVA"
     printf 'expected_cargo=%s\n' "$ARG_EXPECTED_CARGO"
@@ -2831,3 +3046,4 @@ case "$COMMAND" in
   -h|--help|"") usage; [[ -n "$COMMAND" ]] || exit 2 ;;
   *) fail "unknown command: $COMMAND" ;;
 esac
+cleanup_git_authority

@@ -39,6 +39,11 @@ Preparation requires all authority-bearing values on the command line:
 - an external immutable `bean-local-split-acceptance-bundle-v1` whose source, accepted R12 table,
   independently repeated artifact builds, candidate manifests, operator review-attestation bytes,
   and three owner proof manifests bind to that exact tuple and cut;
+- explicit physical Git, git-filter-repo, and gitleaks executables. Before its first external
+  command, the privileged runner drops every caller-writable or non-canonical `PATH` directory.
+  It byte-captures the three authorized repository tools into one private command directory,
+  verifies their identities and SHA-256 values throughout the phase, and records the three
+  original paths and hashes in the transaction plan for later-phase revalidation;
 - three regular, non-symlink owner-specific NOTICE files;
 - absent Kalxas and Bitgongjakso target paths;
 - an absent persistent coordinator archive path;
@@ -145,6 +150,11 @@ and repeats the identity check after hashing.
 Archive-boundary red `a818bb322` reproduces an external-sentinel overwrite through an
 archive-internal evidence symlink, a forbidden protected-`www` target, exact validation-evidence
 cleanup, and unexpected evidence replacement. Green `e554c562f` closes those paths.
+Startup-authority red `bc37f1c92` proves that a caller-writable `PATH` tool can otherwise execute
+inside the privileged transaction. Its green closes caller `PATH` inheritance, captures the
+three repository executables instead of exposing their sibling directory, binds their hashes in
+the journal, and corrects the fixture's signal tests to target the actual runner child rather
+than their background shell-function wrapper.
 
 The proof-bound amendment adds RED commits `392d1a8c3`, `5b05735db`, `5ee2b5e4e`, `5c98dcecd`,
 `5c192f7de`, and `772dd271b`, followed by GREEN commits `db44ca2ca`, `e4a091819`, `e21b41286`,

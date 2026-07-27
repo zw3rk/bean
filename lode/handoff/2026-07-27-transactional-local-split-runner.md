@@ -63,6 +63,11 @@ Proof-bound R12 amendment:
   exact plan hash; promotion binds the three recorded Git inodes, HEADs, tree ledgers, evidence,
   policy, and cold-consumer acceptance; fixture mode cannot write outside its marked fixture
   sandbox.
+- The privileged runner establishes a caller-nonwritable canonical `PATH` before its first
+  external command. Git, git-filter-repo, and gitleaks are explicit physical authorities whose
+  bytes are captured into a private command directory; their paths and SHA-256 values are bound
+  into the plan and revalidated in every later phase. Caller-writable sibling tools are never
+  exposed through `PATH`.
 - Preparation captures one immutable `bean-local-split-acceptance-bundle-v1`, re-verifies the
   captured copy against the captured artifact tuple and all three full owner proof bundles, builds
   the exact committed 22-project R12 class domain in a unique absent Gradle home, and only then

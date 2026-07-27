@@ -34,6 +34,12 @@ set -euo pipefail
 exit 0
 GITLEAKS
 chmod +x "$TMP/bin/gitleaks"
+cat >"$TMP/bin/git-filter-repo" <<'GIT_FILTER_REPO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1-}" == --version ]] && printf 'a40bce548d2c\n'
+GIT_FILTER_REPO
+chmod +x "$TMP/bin/git-filter-repo"
 {
   printf '#!/usr/bin/env bash\n'
   printf 'set -euo pipefail\n'
@@ -71,6 +77,12 @@ export PATH
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
+}
+
+direct_child_pid() {
+  local parent=$1
+  ps -axo pid=,ppid= \
+    | awk -v parent="$parent" '$2 == parent { print $1; exit }'
 }
 
 expect_failure() {
@@ -367,6 +379,17 @@ write_external_inputs() {
     printf 'fi\n'
     printf 'exec %q "$@"\n' "$REAL_GIT"
   } >"$base/inputs/runtime/tools/git"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'if [[ -n "${BEAN_SPLIT_RUNNER_TEST_PERL_SHADOW_LOG:-}" ]]; then\n'
+    printf '  printf "sibling perl invoked\\\\n" >>"$BEAN_SPLIT_RUNNER_TEST_PERL_SHADOW_LOG"\n'
+    printf 'fi\n'
+    printf 'exec %q "$@"\n' "$REAL_PERL"
+  } >"$base/inputs/runtime/tools/perl"
+  cp "$TMP/bin/git-filter-repo" \
+    "$base/inputs/runtime/tools/git-filter-repo"
+  cp "$TMP/bin/gitleaks" "$base/inputs/runtime/tools/gitleaks"
   for tool in java cargo rustc; do
     {
       printf '#!/usr/bin/env bash\n'
@@ -567,6 +590,9 @@ runner_prepare() {
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --proof-tool-root "$base/inputs/proof-tool-root" \
     --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-git-filter-repo \
+      "$base/inputs/runtime/tools/git-filter-repo" \
+    --expected-gitleaks "$base/inputs/runtime/tools/gitleaks" \
     --expected-gradle "$base/inputs/runtime/tools/gradle" \
     --expected-java "$base/inputs/runtime/tools/java" \
     --expected-cargo "$base/inputs/runtime/tools/cargo" \
@@ -603,6 +629,9 @@ runner_prepare_without_archive_authority() {
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --proof-tool-root "$base/inputs/proof-tool-root" \
     --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-git-filter-repo \
+      "$base/inputs/runtime/tools/git-filter-repo" \
+    --expected-gitleaks "$base/inputs/runtime/tools/gitleaks" \
     --expected-gradle "$base/inputs/runtime/tools/gradle" \
     --expected-java "$base/inputs/runtime/tools/java" \
     --expected-cargo "$base/inputs/runtime/tools/cargo" \
@@ -642,6 +671,9 @@ runner_publish() {
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --proof-tool-root "$base/inputs/proof-tool-root" \
     --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-git-filter-repo \
+      "$base/inputs/runtime/tools/git-filter-repo" \
+    --expected-gitleaks "$base/inputs/runtime/tools/gitleaks" \
     --expected-gradle "$base/inputs/runtime/tools/gradle" \
     --expected-java "$base/inputs/runtime/tools/java" \
     --expected-cargo "$base/inputs/runtime/tools/cargo" \
@@ -678,6 +710,9 @@ runner_stage_zw3rk() {
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --proof-tool-root "$base/inputs/proof-tool-root" \
     --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-git-filter-repo \
+      "$base/inputs/runtime/tools/git-filter-repo" \
+    --expected-gitleaks "$base/inputs/runtime/tools/gitleaks" \
     --expected-gradle "$base/inputs/runtime/tools/gradle" \
     --expected-java "$base/inputs/runtime/tools/java" \
     --expected-cargo "$base/inputs/runtime/tools/cargo" \
@@ -809,6 +844,8 @@ runtime_canonical=$(cd "$base/inputs/runtime" && pwd -P)
 for binding in \
   "proof_tool_root=$proof_tool_root_canonical" \
   "expected_git=$runtime_canonical/tools/git" \
+  "expected_git_filter_repo=$runtime_canonical/tools/git-filter-repo" \
+  "expected_gitleaks=$runtime_canonical/tools/gitleaks" \
   "expected_gradle=$runtime_canonical/tools/gradle" \
   "expected_java=$runtime_canonical/tools/java" \
   "expected_cargo=$runtime_canonical/tools/cargo" \
@@ -819,6 +856,12 @@ for binding in \
   "expected_libsecp256k1=$runtime_canonical/libsecp256k1"; do
   grep -Fxq "$binding" "$plan" \
     || fail "prepare plan omitted machine authority: $binding"
+done
+for tool in git git-filter-repo gitleaks; do
+  tool_sha=$(shasum -a 256 "$runtime_canonical/tools/$tool" | awk '{print $1}')
+  plan_key=${tool//-/_}
+  grep -Fxq "expected_${plan_key}_sha256=$tool_sha" "$plan" \
+    || fail "prepare plan omitted repository tool bytes: $tool"
 done
 [[ "$(shasum -a 256 \
     "$base/coordinator/transaction/inputs/local-split-acceptance/manifest.tsv" \
@@ -979,7 +1022,10 @@ mv "$base/coordinator/transaction/evidence/downstream-validation.properties" \
   "$base/inputs/downstream-validation.promoted-original"
 printf 'unexpected validation evidence replacement\n' \
   >"$base/coordinator/transaction/evidence/downstream-validation.properties"
-kill -TERM "$validation_pid"
+validation_runner_pid=$(direct_child_pid "$validation_pid")
+[[ -n "$validation_runner_pid" ]] \
+  || fail "validation evidence replacement runner child was not found"
+kill -TERM "$validation_runner_pid"
 set +e
 wait "$validation_pid"
 validation_status=$?
@@ -989,7 +1035,10 @@ set -e
 grep -Fq \
   "unexpected replacement downstream validation evidence; preserved in place" \
   "$base/validation-promotion.log" \
-  || fail "validation evidence replacement was not reported"
+  || {
+    cat "$base/validation-promotion.log" >&2
+    fail "validation evidence replacement was not reported"
+  }
 [[ $(<"$base/coordinator/transaction/evidence/downstream-validation.properties") == \
   "unexpected validation evidence replacement" ]] \
   || fail "unexpected validation evidence replacement was not preserved"
@@ -1411,7 +1460,9 @@ for _ in {1..400}; do
   sleep 0.05
 done
 [[ -f "$signal_ready" ]] || fail "real signal barrier was not reached"
-kill -TERM "$signal_pid"
+signal_runner_pid=$(direct_child_pid "$signal_pid")
+[[ -n "$signal_runner_pid" ]] || fail "publish signal runner child was not found"
+kill -TERM "$signal_runner_pid"
 set +e
 wait "$signal_pid"
 signal_status=$?
@@ -1446,7 +1497,10 @@ mv "$recovery_base/kalxas/cardano-bean" \
   "$recovery_base/kalxas/cardano-bean.original"
 mkdir "$recovery_base/kalxas/cardano-bean"
 printf 'unexpected replacement\n' >"$recovery_base/kalxas/cardano-bean/PRESERVE"
-kill -KILL "$recovery_pid"
+recovery_runner_pid=$(direct_child_pid "$recovery_pid")
+[[ -n "$recovery_runner_pid" ]] \
+  || fail "publish recovery runner child was not found"
+kill -KILL "$recovery_runner_pid"
 set +e
 wait "$recovery_pid" 2>/dev/null
 set -e
