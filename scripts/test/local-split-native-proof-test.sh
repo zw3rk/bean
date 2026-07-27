@@ -134,6 +134,8 @@ tool_repository="$TMP/tool-repository"
 source_repository="$TMP/source-repository"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$tool_repository"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$source_repository"
+find "$tool_repository/fixture-native" "$source_repository/fixture-native" \
+  -type f -exec chmod 0444 {} +
 
 tools="$TMP/tools"
 mkdir "$tools"
@@ -232,7 +234,7 @@ if [[ "${1-}" == "-version" ]]; then
   printf '%s\n' 'openjdk version "25.0.2" 2026-01-20' >&2
   exit 0
 fi
-[[ " $* " == *" NodeDistributionNativeSmokeMain "* ]] || {
+[[ " $* " == *" com.zw3rk.bean.node.NodeDistributionNativeSmokeMain "* ]] || {
   printf 'fake java: wrong main class\n' >&2
   exit 1
 }
@@ -274,6 +276,27 @@ mkdir "$output_parent"
 bundle="$output_parent/native-proof"
 coordinator="$tool_repository/scripts/architecture/run-local-split-native-proof.sh"
 verifier="$tool_repository/scripts/architecture/verify-local-split-native-proof.sh"
+verify_fixture() {
+  "$verifier" \
+    --allow-fixture \
+    --repository "$source_repository" \
+    --bundle "$1" \
+    --gradle "$fake_gradle" \
+    --java "$fake_java" \
+    --cargo "$fake_cargo" \
+    --rustc "$fake_rustc" \
+    --git "$fake_git"
+}
+verify_without_fixture_opt_in() {
+  "$verifier" \
+    --repository "$source_repository" \
+    --bundle "$1" \
+    --gradle "$fake_gradle" \
+    --java "$fake_java" \
+    --cargo "$fake_cargo" \
+    --rustc "$fake_rustc" \
+    --git "$fake_git"
+}
 common=(
   --fixture-mode
   --repository "$source_repository"
@@ -289,8 +312,7 @@ common=(
 "$coordinator" "${common[@]}" >"$TMP/positive.out"
 grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
   || fail "coordinator omitted its terminal marker"
-"$verifier" --allow-fixture --repository "$source_repository" --bundle "$bundle" \
-  >"$TMP/verify.out"
+verify_fixture "$bundle" >"$TMP/verify.out"
 grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   "$TMP/verify.out" || fail "verifier omitted exact native rows"
 [[ -z "$(find -P "$bundle" -perm -0222 -print -quit)" ]] \
@@ -324,10 +346,10 @@ done
   || fail "coordinator retained private build work"
 
 expect_failure "fixture proof needs opt-in" "fixture proof requires --allow-fixture" \
-  "$verifier" --repository "$source_repository" --bundle "$bundle"
+  verify_without_fixture_opt_in "$bundle"
 expect_failure "output collision" "output must be absent" \
   "$coordinator" "${common[@]}"
-expect_failure "output inside source" "outside the source repository" \
+expect_failure "output inside source" "output and source repository must be disjoint" \
   "$coordinator" "${common[@]:0:${#common[@]}-2}" \
     --output "$source_repository/forbidden-output"
 same_root_common=("${common[@]/$source_repository/$tool_repository}")
@@ -356,6 +378,7 @@ expect_failure "clone shared inode" "fresh source clones share regular-file inod
       --output "$output_parent/clone-hardlinks"
 native_mutation_repository="$TMP/native-mutation-source"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$native_mutation_repository"
+find "$native_mutation_repository/fixture-native" -type f -exec chmod 0444 {} +
 native_mutation_common=(
   --fixture-mode
   --repository "$native_mutation_repository"
@@ -396,24 +419,21 @@ perl -0pi -e 's/^source_sha=[0-9a-f]{40}$/source_sha=000000000000000000000000000
   "$negative_root/wrong-source/manifest.tsv"
 seal_tree "$negative_root/wrong-source"
 expect_failure "wrong source" "bundle source SHA differs" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/wrong-source"
+  verify_fixture "$negative_root/wrong-source"
 
 make_mutable_copy "$bundle" "$negative_root/wrong-platform"
-perl -0pi -e 's/^platform=fixture\\/fixture$/platform=darwin\\/aarch64/m' \
+perl -0pi -e 's{^platform=fixture/fixture$}{platform=darwin/aarch64}m' \
   "$negative_root/wrong-platform/manifest.tsv"
 seal_tree "$negative_root/wrong-platform"
 expect_failure "wrong platform" "fixture proof platform mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/wrong-platform"
+  verify_fixture "$negative_root/wrong-platform"
 
 make_mutable_copy "$bundle" "$negative_root/wrong-rows"
 perl -0pi -e 's/^rows=.*$/rows=NATIVE-CRYPTO,NATIVE-STORAGE/m' \
   "$negative_root/wrong-rows/manifest.tsv"
 seal_tree "$negative_root/wrong-rows"
 expect_failure "wrong rows" "native proof rows mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/wrong-rows"
+  verify_fixture "$negative_root/wrong-rows"
 
 make_mutable_copy "$bundle" "$negative_root/skipped"
 skipped_relative=runs/one/junit/TEST-com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest.xml
@@ -421,8 +441,7 @@ perl -0pi -e 's/skipped="0"/skipped="1"/' "$negative_root/skipped/$skipped_relat
 rehash_payload "$negative_root/skipped" "$skipped_relative"
 seal_tree "$negative_root/skipped"
 expect_failure "skipped native suite" "JUnit suite was skipped or failed" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/skipped"
+  verify_fixture "$negative_root/skipped"
 
 make_mutable_copy "$bundle" "$negative_root/forged-suite"
 forged_relative=runs/one/junit/TEST-com.zw3rk.bean.node.ProcessMemoryTest.xml
@@ -431,17 +450,15 @@ perl -0pi -e 's/residentIsPlausibleOnDarwinOrLinux/heapIsAlwaysReadable/' \
 rehash_payload "$negative_root/forged-suite" "$forged_relative"
 seal_tree "$negative_root/forged-suite"
 expect_failure "forged native suite" "JUnit testcase mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/forged-suite"
+  verify_fixture "$negative_root/forged-suite"
 
 make_mutable_copy "$bundle" "$negative_root/missing-secp"
 secp_relative=runs/two/logs/node-smoke.log
-perl -0pi -e 's/ secp256k1=[^\\n]+//' "$negative_root/missing-secp/$secp_relative"
+perl -0pi -e 's{ secp256k1=[^\r\n]+}{}' "$negative_root/missing-secp/$secp_relative"
 rehash_payload "$negative_root/missing-secp" "$secp_relative"
 seal_tree "$negative_root/missing-secp"
 expect_failure "missing secp marker" "node native smoke marker mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/missing-secp"
+  verify_fixture "$negative_root/missing-secp"
 
 make_mutable_copy "$bundle" "$negative_root/swapped-log"
 mv "$negative_root/swapped-log/runs/one/logs/crypto.log" \
@@ -454,44 +471,47 @@ rehash_payload "$negative_root/swapped-log" runs/one/logs/crypto.log
 rehash_payload "$negative_root/swapped-log" runs/two/logs/crypto.log
 seal_tree "$negative_root/swapped-log"
 expect_failure "swapped run logs" "execution log run marker mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/swapped-log"
+  verify_fixture "$negative_root/swapped-log"
+
+make_mutable_copy "$bundle" "$negative_root/forged-arguments"
+perl -0pi -e 's/--dependency-verification=strict/--dependency-verification=lenient/' \
+  "$negative_root/forged-arguments/actual-arguments.tsv"
+rehash_payload "$negative_root/forged-arguments" actual-arguments.tsv
+seal_tree "$negative_root/forged-arguments"
+expect_failure "forged tool arguments" "actual tool arguments mismatch" \
+  verify_fixture "$negative_root/forged-arguments"
 
 make_mutable_copy "$bundle" "$negative_root/extra-file"
 printf 'smuggled\n' >"$negative_root/extra-file/extra"
 seal_tree "$negative_root/extra-file"
 expect_failure "extra file" "bundle file inventory differs" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/extra-file"
+  verify_fixture "$negative_root/extra-file"
 
 make_mutable_copy "$bundle" "$negative_root/truncated"
 sed -i.bak '$d' "$negative_root/truncated/manifest.tsv"
 rm "$negative_root/truncated/manifest.tsv.bak"
 seal_tree "$negative_root/truncated"
 expect_failure "truncated manifest" "manifest payload inventory mismatch" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/truncated"
+  verify_fixture "$negative_root/truncated"
 
 make_mutable_copy "$bundle" "$negative_root/malformed"
 printf 'authority=smuggled\n' >>"$negative_root/malformed/manifest.tsv"
 seal_tree "$negative_root/malformed"
 expect_failure "malformed manifest" "manifest payload row is malformed" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/malformed"
+  verify_fixture "$negative_root/malformed"
 
 make_mutable_copy "$bundle" "$negative_root/writable"
+seal_tree "$negative_root/writable"
 chmod u+w "$negative_root/writable/runs/one/result.properties"
 expect_failure "writable payload" "proof entry must be immutable" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/writable"
+  verify_fixture "$negative_root/writable"
 
 make_mutable_copy "$bundle" "$negative_root/symlink"
 rm "$negative_root/symlink/runs/one/result.properties"
 ln -s ../two/result.properties "$negative_root/symlink/runs/one/result.properties"
 seal_tree "$negative_root/symlink"
 expect_failure "symlink payload" "symlink or special entry" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/symlink"
+  verify_fixture "$negative_root/symlink"
 
 make_mutable_copy "$bundle" "$negative_root/hardlink"
 rm "$negative_root/hardlink/runs/one/result.properties"
@@ -499,7 +519,6 @@ ln "$negative_root/hardlink/runs/two/result.properties" \
   "$negative_root/hardlink/runs/one/result.properties"
 seal_tree "$negative_root/hardlink"
 expect_failure "hardlink payload" "proof file must not be a hard link" \
-  "$verifier" --allow-fixture --repository "$source_repository" \
-    --bundle "$negative_root/hardlink"
+  verify_fixture "$negative_root/hardlink"
 
 printf 'PASS: local native proof coordinator and verifier fixtures\n'
