@@ -101,8 +101,8 @@ while IFS=$'\t' read -r owner source_project build_path edge_kind configuration 
   [[ "$required_coordinate" == \
     "com.zw3rk.bean:${published_artifact[$target_project]}:"'${ZW3RK_ARTIFACT_VERSION}' ]] \
     || fail "conversion row has the wrong immutable coordinate: $required_coordinate"
-  [[ "$status" == REQUIRED_NOT_CONVERTED ]] \
-    || fail "conversion row does not preserve the RED status: $status"
+  [[ "$status" == CONVERTED_DUAL_CONTEXT_PENDING_COLD_PROOF ]] \
+    || fail "conversion row does not record the GREEN implementation state: $status"
   ((conversion_count += 1))
   if [[ "$owner" == bitgongjakso ]]; then
     ((bitgongjakso_conversion_count += 1))
@@ -144,39 +144,73 @@ if ! cmp -s \
   fail "coordinate-conversion contract differs from the discovered owner frontier"
 fi
 
-# RED contract: an exact committed owner tree is not cold-buildable while one of these source
-# project dependencies survives. Do not satisfy this with dummy projects, dependency substitution,
-# an init script, or a generated/uncommitted rewrite of the materialized repository.
+# Every converted edge remains visible to the static dependency graph through the committed helper
+# call. The helper selects monorepo projects only for the exact cardano-bean root identity and exact
+# coordinates only for the two owner-root identities; project-presence probing is not a mode switch.
 while IFS=$'\t' read -r owner source_project build_path edge_kind configuration \
   target_project target_owner required_coordinate status; do
   [[ "$owner" == owner ]] && continue
+  grep -Fq "${configuration}(zw3rkDependency(\":$target_project\"))" "$ROOT/$build_path" \
+    || fail "converted helper edge is absent: $build_path $configuration :$target_project"
   if grep -Eq \
     "${configuration}[[:space:]]*\\([[:space:]]*project[[:space:]]*\\([[:space:]]*\\\"?:${target_project}\\\"?[[:space:]]*\\)[[:space:]]*\\)" \
     "$ROOT/$build_path"; then
-    fail "unconverted $owner edge: $build_path $configuration project(:$target_project)"
+    fail "unconverted $owner edge survives: $build_path $configuration project(:$target_project)"
   fi
 done <"$CONVERSIONS"
 
+helper_relative=buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt
+helper="$ROOT/$helper_relative"
+[[ -f "$helper" ]] || fail "missing committed dual-context dependency helper"
+for identity in \
+  cardano-bean bitgongjakso-cardano-operations kalxas-cardano-data; do
+  grep -Fq "\"$identity\"" "$helper" \
+    || fail "dependency helper lacks exact root identity: $identity"
+done
+grep -Fq 'rootProject.findProject(projectPath)' "$helper" \
+  || fail "monorepo mode does not require the exact in-tree zw3rk project"
+grep -Fq 'providers.environmentVariable("ZW3RK_ARTIFACT_VERSION")' "$helper" \
+  || fail "owner mode does not consume the exact immutable version"
+if grep -Eq 'includeBuild|dependencySubstitution|mavenLocal|flatDir|sourceControl|files[[:space:]]*\\(' \
+  "$helper"; then
+  fail "dependency helper contains a forbidden source or repository fallback"
+fi
+
 for owner in zw3rk bitgongjakso kalxas; do
   template="$ROOT/config/architecture/$owner-root-template"
+  cmp -s "$helper" "$template/$helper_relative" \
+    || fail "$owner template dependency helper differs from the checked source helper"
+  settings_policy="$template/gradle/zw3rk-cut-repository.settings.gradle.kts"
+  metadata="$template/gradle/verification-metadata.xml"
+  [[ -f "$settings_policy" && -f "$metadata" ]] \
+    || fail "$owner template lacks cut repository policy or strict verification metadata"
+  grep -Fq 'apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")' \
+    "$template/settings.gradle.kts" \
+    || fail "$owner settings do not apply the committed cut-repository policy"
   grep -Eq '^cut-cold-check:' "$template/Makefile" \
     || fail "$owner Makefile lacks cut-cold-check"
-  for variable in ZW3RK_ARTIFACT_REPOSITORY_URI ZW3RK_ARTIFACT_VERSION; do
+  for variable in \
+    ZW3RK_ARTIFACT_REPOSITORY_URI ZW3RK_ARTIFACT_VERSION ZW3RK_ARTIFACT_LEDGER_SHA256; do
     grep -Fq "$variable" "$template/Makefile" \
       || fail "$owner Makefile does not require $variable"
-    grep -Fq "$variable" "$template/settings.gradle.kts" \
-      || fail "$owner settings do not consume $variable"
+    grep -Fq "$variable" "$settings_policy" \
+      || fail "$owner repository policy does not consume $variable"
   done
-  grep -Fq 'RepositoriesMode.FAIL_ON_PROJECT_REPOS' "$template/settings.gradle.kts" \
+  grep -Fq 'RepositoriesMode.FAIL_ON_PROJECT_REPOS' "$settings_policy" \
     || fail "$owner settings do not fail on project repositories"
-  grep -Fq 'exclusiveContent' "$template/settings.gradle.kts" \
+  grep -Fq 'exclusiveContent' "$settings_policy" \
     || fail "$owner settings do not confine the zw3rk group"
-  grep -Fq 'includeGroup("com.zw3rk.bean")' "$template/settings.gradle.kts" \
+  grep -Fq 'includeGroup("com.zw3rk.bean")' "$settings_policy" \
     || fail "$owner settings do not confine the zw3rk group"
+  grep -Fq 'sha256sums.tsv' "$settings_policy" \
+    || fail "$owner settings do not verify the producer checksum ledger"
+  grep -Fq 'ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER' "$metadata" \
+    || fail "$owner verification metadata lacks the zw3rk ledger-binding marker"
   grep -Fq -- '--dependency-verification strict' "$template/Makefile" \
     || fail "$owner cold check does not require strict dependency verification"
-  grep -Fq 'READY_EXACT_IMMUTABLE_ARTIFACT_COLD_CHECK' "$template/README.md" \
-    || fail "$owner README does not record cold-check readiness"
+  grep -Fq 'COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF' \
+    "$template/README.md" \
+    || fail "$owner README does not preserve the cold-proof blocker"
 done
 
 fixture="$TMP/source"
