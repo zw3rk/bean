@@ -184,7 +184,8 @@ for module in "${projects[@]}"; do
   fi
 done
 if [[ "${FIXTURE_OMIT_LOCK:-0}" == 1 ]]; then
-  rm "$project/${projects[-1]}/gradle.lockfile"
+  last_index=$((${#projects[@]} - 1))
+  rm "$project/${projects[$last_index]}/gradle.lockfile"
 fi
 cat >"$project/gradle/verification-metadata.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -208,7 +209,7 @@ cat >"$project/gradle/verification-metadata.xml" <<'XML'
 XML
 if [[ "${FIXTURE_OMIT_METADATA_COMPONENT:-0}" == 1 ]]; then
   perl -0pi -e \
-    's#\\s*<component group="org\\.example" name="reviewed-plugin".*?</component>##s' \
+    's#\s*<component group="org\.example" name="reviewed-plugin".*?</component>##s' \
     "$project/gradle/verification-metadata.xml"
 fi
 SCRIPT
@@ -303,7 +304,7 @@ root_cache=$(sed -n '1s/\t.*//p' "$GRADLE_LOG")
 buildsrc_cache=$(sed -n '2s/\t.*//p' "$GRADLE_LOG")
 [[ -n "$root_cache" && -n "$buildsrc_cache" && "$root_cache" != "$buildsrc_cache" ]] \
   || fail "root and buildSrc Gradle caches were not distinct"
-[[ $(sort -u "$GRADLE_LOG" | sed 's/\t.*//' | wc -l | tr -d ' ') == 6 ]] \
+[[ $(cut -f1 "$GRADLE_LOG" | sort -u | wc -l | tr -d ' ') == 6 ]] \
   || fail "Gradle caches were reused across candidate runs"
 [[ $(wc -l <"$MATERIALIZER_LOG" | tr -d ' ') == 3 ]] \
   || fail "one committed-object materializer was not used per owner"

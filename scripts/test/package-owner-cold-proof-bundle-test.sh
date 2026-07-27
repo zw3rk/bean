@@ -240,7 +240,7 @@ expect_failure "pending metadata" "reviewed metadata contains the pending proof 
   run_packager zw3rk "$candidate" "$TMP/pending-metadata.xml" "$TMP/pending-review"
 
 candidate=$(make_candidate zw3rk candidate-wrong-owner)
-expect_failure "wrong owner" "candidate owner mismatch" \
+expect_failure "wrong owner" "candidate file inventory differs" \
   run_packager kalxas "$candidate" "$REVIEWED_METADATA" "$TMP/wrong-owner"
 
 candidate=$(make_candidate zw3rk candidate-tamper)

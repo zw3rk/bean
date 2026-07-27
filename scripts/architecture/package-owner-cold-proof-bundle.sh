@@ -1,0 +1,419 @@
+#!/usr/bin/env bash
+# Package immutable candidate locks with separately reviewed metadata.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+VERIFIER="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+repository=
+cut_sha=
+version=
+owner=
+candidate=
+reviewed_metadata=
+output=
+
+usage() {
+  cat <<'USAGE'
+Usage: package-owner-cold-proof-bundle.sh \
+  --repository CLEAN_GIT_TOP \
+  --cut-sha SHA \
+  --version VERSION \
+  --owner zw3rk|bitgongjakso|kalxas \
+  --candidate IMMUTABLE_CANDIDATE_DIRECTORY \
+  --reviewed-metadata INDEPENDENT_REVIEWED_METADATA_FILE \
+  --output ABSENT_ABSOLUTE_DIRECTORY
+
+The reviewed metadata must already satisfy the owner proof verifier. This command copies it
+byte-for-byte; it never rewrites Generated origins as Reviewed.
+USAGE
+}
+
+fail() {
+  printf 'package-owner-cold-proof-bundle: %s\n' "$*" >&2
+  exit 1
+}
+
+while (($#)); do
+  case "$1" in
+    --repository)
+      shift
+      repository=${1-}
+      ;;
+    --cut-sha)
+      shift
+      cut_sha=${1-}
+      ;;
+    --version)
+      shift
+      version=${1-}
+      ;;
+    --owner)
+      shift
+      owner=${1-}
+      ;;
+    --candidate)
+      shift
+      candidate=${1-}
+      ;;
+    --reviewed-metadata)
+      shift
+      reviewed_metadata=${1-}
+      ;;
+    --output)
+      shift
+      output=${1-}
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      fail "unknown option: $1"
+      ;;
+  esac
+  shift
+done
+
+[[ -n "$repository" ]] || fail "--repository is required"
+[[ -n "$cut_sha" ]] || fail "--cut-sha is required"
+[[ -n "$version" ]] || fail "--version is required"
+[[ -n "$owner" ]] || fail "--owner is required"
+[[ -n "$candidate" ]] || fail "--candidate is required"
+[[ -n "$reviewed_metadata" ]] || fail "--reviewed-metadata is required"
+[[ -n "$output" ]] || fail "--output is required"
+[[ "$owner" == zw3rk || "$owner" == bitgongjakso || "$owner" == kalxas ]] \
+  || fail "unsupported owner: $owner"
+[[ "$cut_sha" =~ ^[0-9a-f]{40}$ ]] \
+  || fail "CUT_SHA must be a full lowercase commit SHA"
+expected_version="0.1.0-cut.${cut_sha:0:12}"
+[[ "$version" == "$expected_version" ]] \
+  || fail "version must be derived from the full CUT_SHA as $expected_version"
+[[ -x "$VERIFIER" && -f "$VERIFIER" && ! -L "$VERIFIER" ]] \
+  || fail "landed owner proof verifier is absent, non-executable, or a symlink"
+
+canonical_existing_directory() {
+  local path=$1
+  local label=$2
+  [[ -n "$path" && -d "$path" && ! -L "$path" ]] \
+    || fail "$label must be an existing non-symlink directory"
+  (cd "$path" && pwd -P)
+}
+
+canonical_existing_file() {
+  local path=$1
+  local label=$2
+  [[ -n "$path" && -f "$path" && ! -L "$path" ]] \
+    || fail "$label must be an existing non-symlink regular file"
+  local name parent
+  name=${path##*/}
+  parent=${path%/*}
+  [[ "$parent" != "$path" ]] || parent=.
+  parent=$(canonical_existing_directory "$parent" "$label parent")
+  printf '%s/%s\n' "$parent" "$name"
+}
+
+canonical_absent_output() {
+  local path=$1
+  [[ "$path" == /* ]] || fail "output target must be absolute"
+  [[ "$path" != */ ]] || path=${path%/}
+  local name parent
+  name=${path##*/}
+  parent=${path%/*}
+  [[ -n "$name" && "$name" != "." && "$name" != ".." ]] \
+    || fail "output target is unsafe"
+  [[ -d "$parent" && ! -L "$parent" ]] \
+    || fail "output parent must be an existing non-symlink directory"
+  parent=$(cd "$parent" && pwd -P)
+  path="$parent/$name"
+  [[ ! -e "$path" && ! -L "$path" ]] || fail "output target must be absent"
+  printf '%s\n' "$path"
+}
+
+path_is_within() {
+  local path=$1
+  local root=$2
+  [[ "$path" == "$root" || "$path" == "$root/"* ]]
+}
+
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+entry_mode() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then
+    stat -c '%a' "$1"
+  else
+    stat -f '%Lp' "$1"
+  fi
+}
+
+entry_links() {
+  if stat -c '%h' "$1" >/dev/null 2>&1; then
+    stat -c '%h' "$1"
+  else
+    stat -f '%l' "$1"
+  fi
+}
+
+assert_immutable() {
+  local path=$1
+  local mode
+  mode=$(entry_mode "$path") || fail "cannot inspect candidate entry mode: $path"
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]] || fail "cannot parse candidate entry mode: $path"
+  (( (8#$mode & 8#222) == 0 )) || fail "candidate entry must be immutable: $path"
+}
+
+assert_safe_relative_path() {
+  local path=$1
+  [[ -n "$path" \
+    && "$path" != /* \
+    && "$path" != "." \
+    && "$path" != ".." \
+    && "$path" != ../* \
+    && "$path" != */.. \
+    && "$path" != */../* \
+    && "$path" != *//* \
+    && "$path" != */ \
+    && "$path" =~ ^[A-Za-z0-9._/-]+$ ]] \
+    || fail "candidate manifest contains an unsafe path: $path"
+}
+
+owner_projects() {
+  case "$1" in
+    zw3rk)
+      printf '%s\n' \
+        bean-platform benchmark cbor consensus crypto crypto-ffi-sodium \
+        ledger-byron ledger-conway ledger-dijkstra network-mux \
+        network-protocols node-app node-diagnostics node-diffusion \
+        node-observability-api plutus-uplc storage testkit
+      ;;
+    bitgongjakso)
+      printf '%s\n' \
+        bean-commons bean-wallet node-ops-forge node-ops-perf node-ops-tools \
+        relay-app relay-runtime tx-fuzzer
+      ;;
+    kalxas)
+      printf '%s\n' \
+        bean-index dex-pending kalxas-chain-adapter kalxas-chain-model \
+        sentry-agent sentry-coordinator sentry-domain sentry-enricher \
+        sentry-event sentry-forktracker sentry-ingest sentry-protocol \
+        sentry-spool sentry-validator
+      ;;
+  esac
+}
+
+repository=$(canonical_existing_directory "$repository" "repository")
+repository_top=$(git -C "$repository" rev-parse --show-toplevel 2>/dev/null) \
+  || fail "repository must be a Git worktree"
+repository_top=$(canonical_existing_directory "$repository_top" "repository Git top-level")
+[[ "$repository" == "$repository_top" ]] \
+  || fail "repository must be its true Git top-level"
+repository_head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "repository must have a valid HEAD"
+[[ "$repository_head" == "$cut_sha" ]] \
+  || fail "repository HEAD does not equal CUT_SHA"
+[[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "repository must be clean at CUT_SHA"
+
+candidate=$(canonical_existing_directory "$candidate" "candidate")
+reviewed_metadata=$(canonical_existing_file "$reviewed_metadata" "reviewed metadata")
+output=$(canonical_absent_output "$output")
+path_is_within "$candidate" "$repository" \
+  && fail "candidate must be outside the source repository"
+path_is_within "$reviewed_metadata" "$repository" \
+  && fail "reviewed metadata must be outside the source repository"
+path_is_within "$reviewed_metadata" "$candidate" \
+  && fail "reviewed metadata must be independent of the candidate directory"
+path_is_within "$output" "$repository" \
+  && fail "output target must be outside the source repository"
+path_is_within "$output" "$candidate" \
+  && fail "output target must be outside the candidate"
+
+grep -F 'Generated by Gradle' "$reviewed_metadata" >/dev/null \
+  && fail "reviewed metadata contains Generated by Gradle"
+grep -F 'THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF' \
+  "$reviewed_metadata" >/dev/null \
+  && fail "reviewed metadata contains the pending proof marker"
+LC_ALL=C perl -0777 -e '
+  my $bytes = <>;
+  exit(
+    ($bytes =~ /[\x00-\x08\x0b-\x1f\x7f]/ || $bytes !~ /\n\z/) ? 1 : 0
+  );
+' "$reviewed_metadata" \
+  || fail "reviewed metadata contains a control byte or lacks a final newline"
+reviewed_metadata_sha=$(sha256_file "$reviewed_metadata")
+
+assert_repository_unchanged() {
+  local head
+  head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+    || fail "repository changed during bundle packaging"
+  [[ "$head" == "$cut_sha" \
+    && -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
+    || fail "repository changed during bundle packaging"
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-package-verify.XXXXXX")
+stage=
+installed=0
+cleanup() {
+  find -P "$tmp" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  rm -rf "$tmp"
+  if [[ -n "$stage" && "$installed" == 0 ]]; then
+    find -P "$stage" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+    rm -rf "$stage"
+  fi
+}
+trap cleanup EXIT
+
+expected_payload="$tmp/expected-payload"
+{
+  printf '%s\n' buildSrc/gradle.lockfile gradle/verification-metadata.xml
+  while IFS= read -r project; do
+    printf '%s/gradle.lockfile\n' "$project"
+  done < <(owner_projects "$owner")
+} | LC_ALL=C sort >"$expected_payload"
+{
+  printf '%s\n' candidate-manifest.tsv
+  cat "$expected_payload"
+} | LC_ALL=C sort >"$tmp/expected-files"
+{
+  while IFS= read -r path; do
+    printf 'F\t%s\n' "$path"
+    while [[ "$path" == */* ]]; do
+      path=${path%/*}
+      printf 'D\t%s\n' "$path"
+    done
+  done <"$tmp/expected-files"
+} | LC_ALL=C sort -u >"$tmp/expected-entries"
+
+validate_candidate() {
+  local actual_entries="$tmp/actual-entries"
+  local manifest_paths="$tmp/manifest-paths"
+  local manifest="$candidate/candidate-manifest.tsv"
+  local relative path payload_sha actual_sha
+  assert_immutable "$candidate"
+  : >"$actual_entries"
+  while IFS= read -r -d '' entry; do
+    relative=${entry#"$candidate"/}
+    assert_safe_relative_path "$relative"
+    if [[ -L "$entry" || (! -f "$entry" && ! -d "$entry") ]]; then
+      fail "candidate contains a symlink or special entry: $relative"
+    fi
+    assert_immutable "$entry"
+    if [[ -f "$entry" ]]; then
+      [[ $(entry_links "$entry") == 1 ]] \
+        || fail "candidate contains a symlink, hard link, or special entry: $relative"
+      printf 'F\t%s\n' "$relative"
+    else
+      printf 'D\t%s\n' "$relative"
+    fi
+  done < <(find "$candidate" -mindepth 1 -print0) | LC_ALL=C sort >"$actual_entries"
+  cmp -s "$tmp/expected-entries" "$actual_entries" \
+    || fail "candidate file inventory differs from the exact $owner owner inventory"
+
+  [[ -f "$manifest" && ! -L "$manifest" ]] || fail "candidate manifest is missing"
+  exec 3<"$manifest"
+  IFS= read -r manifest_format <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_owner <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_cut <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_version <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_tuple <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_ledger <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_tree <&3 || fail "candidate manifest is truncated"
+  IFS= read -r manifest_columns <&3 || fail "candidate manifest is truncated"
+  [[ "$manifest_format" == "format=bean-owner-cold-proof-candidate-v1" ]] \
+    || fail "candidate manifest format mismatch"
+  [[ "$manifest_owner" == "owner=$owner" ]] || fail "candidate owner mismatch"
+  [[ "$manifest_cut" == "cut_sha=$cut_sha" ]] || fail "candidate CUT_SHA mismatch"
+  [[ "$manifest_version" == "version=$version" ]] || fail "candidate version mismatch"
+  [[ "$manifest_tuple" =~ ^artifact_tuple_sha256=[0-9a-f]{64}$ ]] \
+    || fail "candidate artifact tuple SHA-256 is malformed"
+  [[ "$manifest_ledger" =~ ^artifact_ledger_sha256=[0-9a-f]{64}$ ]] \
+    || fail "candidate artifact ledger SHA-256 is malformed"
+  [[ "$manifest_tree" =~ ^artifact_repository_tree_sha256=[0-9a-f]{64}$ ]] \
+    || fail "candidate artifact repository tree SHA-256 is malformed"
+  [[ "$manifest_columns" == $'path\tsha256' ]] \
+    || fail "candidate manifest columns mismatch"
+
+  : >"$manifest_paths"
+  while IFS= read -r row <&3; do
+    [[ "$row" == *$'\t'* ]] || fail "candidate manifest payload row is malformed"
+    path=${row%%$'\t'*}
+    payload_sha=${row#*$'\t'}
+    [[ "$payload_sha" != *$'\t'* && "$payload_sha" =~ ^[0-9a-f]{64}$ ]] \
+      || fail "candidate manifest payload row is malformed"
+    assert_safe_relative_path "$path"
+    printf '%s\n' "$path" >>"$manifest_paths"
+    [[ -f "$candidate/$path" && ! -L "$candidate/$path" ]] \
+      || fail "candidate payload is absent: $path"
+    actual_sha=$(sha256_file "$candidate/$path")
+    [[ "$actual_sha" == "$payload_sha" ]] \
+      || fail "candidate payload SHA-256 mismatch: $path"
+  done
+  exec 3<&-
+  cmp -s "$expected_payload" "$manifest_paths" \
+    || fail "candidate manifest payload order or inventory differs"
+}
+
+validate_candidate
+candidate_manifest_sha=$(sha256_file "$candidate/candidate-manifest.tsv")
+assert_repository_unchanged
+
+output_parent=${output%/*}
+output_name=${output##*/}
+stage=$(mktemp -d "$output_parent/.${output_name}.staging.XXXXXX")
+while IFS= read -r path; do
+  mkdir -p "$stage/${path%/*}"
+  if [[ "$path" == gradle/verification-metadata.xml ]]; then
+    install -m 0600 "$reviewed_metadata" "$stage/$path"
+  else
+    install -m 0600 "$candidate/$path" "$stage/$path"
+  fi
+done <"$expected_payload"
+[[ "$(sha256_file "$stage/gradle/verification-metadata.xml")" == \
+  "$reviewed_metadata_sha" ]] \
+  || fail "reviewed metadata changed while copying"
+
+manifest="$stage/manifest.tsv"
+{
+  printf 'format=bean-owner-cold-proof-bundle-v1\n'
+  printf 'owner=%s\n' "$owner"
+  printf 'cut_sha=%s\n' "$cut_sha"
+  printf 'version=%s\n' "$version"
+  printf 'path\tsha256\n'
+  while IFS= read -r path; do
+    printf '%s\t%s\n' "$path" "$(sha256_file "$stage/$path")"
+  done <"$expected_payload"
+} >"$manifest"
+find "$stage" -type f -exec chmod 0444 {} +
+find "$stage" -type d -exec chmod 0555 {} +
+
+validate_candidate
+[[ "$(sha256_file "$candidate/candidate-manifest.tsv")" == \
+  "$candidate_manifest_sha" ]] \
+  || fail "candidate changed during bundle packaging"
+[[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
+  || fail "reviewed metadata changed during bundle packaging"
+assert_repository_unchanged
+
+verifier_output=$(
+  "$VERIFIER" \
+    --repository "$repository" \
+    --bundle "$stage" \
+    --owner "$owner" \
+    --cut-sha "$cut_sha" \
+    --version "$version"
+) || fail "reviewed metadata or packaged bundle failed the landed verifier"
+
+validate_candidate
+[[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
+  || fail "reviewed metadata changed during bundle verification"
+assert_repository_unchanged
+mv "$stage" "$output"
+installed=1
+printf '%s\n' "$verifier_output"
+printf 'PASS: packaged reviewed owner cold-proof bundle: %s\n' "$output"
