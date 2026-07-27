@@ -126,7 +126,13 @@ cmp -s "$repository/artifact.bin" "$compare_repository/artifact.bin" || {
   printf 'fake verifier: repositories differ\n' >&2
   exit 1
 }
-printf 'synthetic exact tuple\n' >"$tuple_output"
+{
+  printf 'format=bean-local-split-artifact-tuple-v1\n'
+  printf 'cut_sha=%s\n' "$source_sha"
+  printf 'version=0.1.0-cut.%s\n' "${source_sha:0:12}"
+  printf 'ledger_sha256=%064d\n' 0
+  printf 'repository_tree_sha256=%064d\n' 1
+} >"$tuple_output"
 printf '%s\t%s\t%s\t%s\t%s\n' \
   "$source_repository" "$source_sha" "$repository" "$compare_repository" "$tuple_output" \
   >>"$BEAN_TEST_VERIFIER_CAPTURE"
@@ -158,6 +164,7 @@ second_repository="$TMP/outputs/second"
 first_cache="$TMP/caches/first"
 second_cache="$TMP/caches/second"
 tuple_output="$TMP/tuples/exact.properties"
+proof_output="$TMP/tuples/two-build-proof.properties"
 stager_capture="$TMP/stager.capture"
 verifier_capture="$TMP/verifier.capture"
 gradle_capture="$TMP/gradle.capture"
@@ -179,6 +186,7 @@ common=(
   --first-gradle-cache "$first_cache"
   --second-gradle-cache "$second_cache"
   --tuple-output "$tuple_output"
+  --proof-output "$proof_output"
   --gradle "$fake_gradle"
 )
 
@@ -190,6 +198,61 @@ assert_contains "positive run" "$(cat "$TMP/positive.out")" \
 [[ -d "$first_cache" && -d "$second_cache" ]] \
   || fail "positive run did not use both cold Gradle caches"
 [[ -f "$tuple_output" ]] || fail "positive run did not create the exact tuple"
+[[ -f "$proof_output" ]] || fail "positive run did not create the two-build proof"
+expected_tuple_sha=$(shasum -a 256 "$tuple_output" | awk '{print $1}')
+expected_tree_sha=$(printf '%064d' 1)
+first_repository_identity=$(
+  if stat -c '%d:%i' "$first_repository" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$first_repository"
+  else
+    stat -f '%d:%i' "$first_repository"
+  fi
+)
+second_repository_identity=$(
+  if stat -c '%d:%i' "$second_repository" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$second_repository"
+  else
+    stat -f '%d:%i' "$second_repository"
+  fi
+)
+first_cache_identity=$(
+  if stat -c '%d:%i' "$first_cache" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$first_cache"
+  else
+    stat -f '%d:%i' "$first_cache"
+  fi
+)
+second_cache_identity=$(
+  if stat -c '%d:%i' "$second_cache" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$second_cache"
+  else
+    stat -f '%d:%i' "$second_cache"
+  fi
+)
+expected_proof=$(
+  printf '%s\n' \
+    'format=bean-two-build-artifact-proof-v1' \
+    "cut_sha=$source_sha" \
+    "version=0.1.0-cut.${source_sha:0:12}" \
+    "artifact_tuple_sha256=$expected_tuple_sha" \
+    "ledger_sha256=$(printf '%064d' 0)" \
+    "repository_tree_sha256=$expected_tree_sha" \
+    "first_repository=$first_repository" \
+    "first_repository_identity=$first_repository_identity" \
+    "first_repository_tree_sha256=$expected_tree_sha" \
+    "second_repository=$second_repository" \
+    "second_repository_identity=$second_repository_identity" \
+    "second_repository_tree_sha256=$expected_tree_sha" \
+    "first_gradle_cache=$first_cache" \
+    "first_gradle_cache_identity=$first_cache_identity" \
+    "second_gradle_cache=$second_cache" \
+    "second_gradle_cache_identity=$second_cache_identity" \
+    'build_count=2' \
+    'gradle_cache_mode=distinct-absent' \
+    'build_cache=disabled'
+)
+[[ "$(<"$proof_output")" == "$expected_proof" ]] \
+  || fail "two-build proof differs from the exact schema"
 [[ "$(wc -l <"$stager_capture" | tr -d ' ')" == 2 ]] \
   || fail "positive run did not invoke the stager exactly twice"
 [[ "$(wc -l <"$verifier_capture" | tr -d ' ')" == 1 ]] \
@@ -212,6 +275,7 @@ negative_output_two="$TMP/outputs/negative-two"
 negative_cache_one="$TMP/caches/negative-one"
 negative_cache_two="$TMP/caches/negative-two"
 negative_tuple="$TMP/tuples/negative.properties"
+negative_proof="$TMP/tuples/negative-proof.properties"
 negative_common=(
   --source-repository "$source_repository"
   --source-sha "$source_sha"
@@ -220,6 +284,7 @@ negative_common=(
   --first-gradle-cache "$negative_cache_one"
   --second-gradle-cache "$negative_cache_two"
   --tuple-output "$negative_tuple"
+  --proof-output "$negative_proof"
   --gradle "$fake_gradle"
 )
 
@@ -248,6 +313,9 @@ expect_failure "repository/cache collision" "proof paths must be pairwise disjoi
 
 expect_failure "repository/tuple collision" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_tuple/$negative_output_one}"
+
+expect_failure "tuple/proof collision" "proof paths must be pairwise disjoint" \
+  "$coordinator" "${negative_common[@]/$negative_proof/$negative_tuple}"
 
 mkdir "$negative_cache_one"
 expect_failure "existing cache" "first Gradle cache must be absent" \
