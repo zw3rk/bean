@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Prepare and publish the zw3rk-only retained tree with an exact recoverable directory swap.
 set -euo pipefail
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_DIR GIT_INDEX_FILE \
+  GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE \
+  GIT_WORK_TREE
 export GIT_OPTIONAL_LOCKS=0
 export GIT_TERMINAL_PROMPT=0
 export GIT_PROTOCOL_FROM_USER=0
 export GIT_ALLOW_PROTOCOL=file
+export GIT_NO_REPLACE_OBJECTS=1
 
 COMMAND=${1-}
 [[ -n "$COMMAND" ]] && shift
@@ -625,18 +629,10 @@ validate_rehearsal() {
   fi
 }
 
-derive_final_commit() {
+hash_final_commit() {
   local tree_oid=$1
-  local epoch timezone
-  epoch=$(git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" \
-    show -s --format=%ct "$ARG_CUT_SHA" 2>/dev/null \
-    || git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
-      show -s --format=%ct "$(property "$ARG_ARCHIVE/plan.properties" zw3rk_rehearsal_head)")
-  timezone=$(git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" \
-    show -s --format=%ai "$ARG_CUT_SHA" 2>/dev/null | awk '{print $NF}')
-  if [[ -z "$timezone" ]]; then
-    timezone=+0000
-  fi
+  local epoch=$2
+  local timezone=$3
   {
     printf 'tree %s\n' "$tree_oid"
     printf 'parent %s\n' "$ARG_CUT_SHA"
@@ -646,6 +642,31 @@ derive_final_commit() {
       "$epoch" "$timezone"
     printf '\ncut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA"
   } | git hash-object -t commit --stdin
+}
+
+derive_final_commit() {
+  local tree_oid=$1
+  local plan="$ARG_ARCHIVE/finalization/plan.properties"
+  local repository epoch="" timezone=""
+  for repository in "$ARG_SOURCE" "$ARG_BACKUP" \
+    "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL"; do
+    if [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
+      && git -c core.hooksPath=/dev/null -C "$repository" \
+        cat-file -e "$ARG_CUT_SHA^{commit}" 2>/dev/null; then
+      epoch=$(git -c core.hooksPath=/dev/null -C "$repository" \
+        show -s --format=%ct "$ARG_CUT_SHA")
+      timezone=$(git -c core.hooksPath=/dev/null -C "$repository" \
+        show -s --format=%ai "$ARG_CUT_SHA" | awk '{print $NF}')
+      break
+    fi
+  done
+  if [[ -z "$epoch" && -f "$plan" && ! -L "$plan" ]]; then
+    epoch=$(property "$plan" cut_commit_epoch)
+    timezone=$(property "$plan" cut_commit_timezone)
+  fi
+  [[ "$epoch" =~ ^[0-9]+$ && "$timezone" =~ ^[+-][0-9]{4}$ ]] \
+    || fail "exact CUT commit timestamp is unavailable"
+  hash_final_commit "$tree_oid" "$epoch" "$timezone"
 }
 
 git_common_dir() {
@@ -691,7 +712,7 @@ write_hook_ledger() {
 validate_safe_config() {
   local repository=$1
   local origin_url=$2
-  local key value
+  local key value origin_urls origin_fetches
   while IFS= read -r key; do
     case "$key" in
       core.repositoryformatversion|core.filemode|core.bare|core.logallrefupdates|\
@@ -705,21 +726,27 @@ validate_safe_config() {
     esac
   done < <(git -c core.hooksPath=/dev/null -C "$repository" \
     config --local --name-only --list | LC_ALL=C sort -u)
-  [[ $(git -C "$repository" config --local --get core.bare) == false ]] \
+  [[ $(git -C "$repository" config --local --get-all core.bare) == false ]] \
     || fail "source core.bare must be false"
-  [[ $(git -C "$repository" config --local --get core.hooksPath) == \
+  [[ $(git -C "$repository" config --local --get-all core.hooksPath) == \
     "$ARG_SOURCE/.git/hooks" ]] \
     || fail "source core.hooksPath must be the exact final source hook directory"
-  [[ $(git -C "$repository" config --local --get branch.master.remote) == \
+  [[ $(git -C "$repository" config --local --get-all branch.master.remote) == \
     origin \
-    && $(git -C "$repository" config --local --get branch.master.merge) == \
+    && $(git -C "$repository" config --local --get-all branch.master.merge) == \
       refs/heads/master ]] \
     || fail "source master upstream config is unsafe"
+  origin_urls=$(git -C "$repository" config --local --get-all \
+    remote.origin.url || true)
+  [[ "$origin_urls" == "$origin_url" ]] \
+    || fail "source origin URL must occur exactly once"
+  origin_fetches=$(git -C "$repository" config --local --get-all \
+    remote.origin.fetch || true)
+  [[ "$origin_fetches" == '+refs/heads/*:refs/remotes/origin/*' ]] \
+    || fail "source origin fetch refspec must occur exactly once"
   [[ $(git -C "$repository" remote) == origin \
     && $(git -C "$repository" remote get-url origin) == "$origin_url" \
-    && $(git -C "$repository" remote get-url --push origin) == "$origin_url" \
-    && $(git -C "$repository" config --local --get-all remote.origin.fetch) == \
-      '+refs/heads/*:refs/remotes/origin/*' ]] \
+    && $(git -C "$repository" remote get-url --push origin) == "$origin_url" ]] \
     || fail "source origin config differs from authority"
   while IFS= read -r value; do
     [[ -z "$value" || "$value" == '!gh auth git-credential' ]] \
@@ -776,7 +803,16 @@ validate_safe_hooks() {
 validate_source_refs() {
   local repository=$1
   local cut_sha=$2
-  local ref commit
+  local ref commit origin_head origin_head_target
+  origin_head=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    rev-parse --path-format=absolute --git-path refs/remotes/origin/HEAD)
+  if [[ -e "$origin_head" || -L "$origin_head" ]]; then
+    origin_head_target=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) \
+      || fail "source origin HEAD must be symbolic"
+    [[ "$origin_head_target" == refs/remotes/origin/master ]] \
+      || fail "source origin HEAD must target refs/remotes/origin/master"
+  fi
   while IFS= read -r ref; do
     case "$ref" in
       refs/heads/master|refs/tags/*|refs/remotes/origin/master|\
@@ -805,7 +841,7 @@ validate_no_git_operation() {
   local gitdir="$repository/.git"
   local marker
   for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG \
-    index.lock packed-refs.lock shallow grafts; do
+    index.lock packed-refs.lock shallow; do
     [[ ! -e "$gitdir/$marker" && ! -L "$gitdir/$marker" ]] \
       || fail "source has an active Git operation or lock"
   done
@@ -816,6 +852,17 @@ validate_no_git_operation() {
   [[ ! -e "$gitdir/objects/info/alternates" \
     && ! -L "$gitdir/objects/info/alternates" ]] \
     || fail "source uses object alternates"
+  [[ ! -e "$gitdir/objects/info/http-alternates" \
+    && ! -L "$gitdir/objects/info/http-alternates" ]] \
+    || fail "source uses HTTP object alternates"
+  [[ ! -e "$gitdir/info/grafts" && ! -L "$gitdir/info/grafts" ]] \
+    || fail "source uses Git grafts"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" \
+    rev-parse --is-shallow-repository) == false ]] \
+    || fail "source is shallow"
+  [[ -z $(find -P "$gitdir/objects/pack" -maxdepth 1 \
+    -type f -name '*.promisor' -print -quit 2>/dev/null) ]] \
+    || fail "source uses promisor objects"
 }
 
 validate_source_repository() {
@@ -1040,6 +1087,24 @@ write_state() {
     printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
     printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
     printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
+    printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
+    printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
+    printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
+    printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
+    printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
+    printf 'runner_state_sha256=%s\n' "$(property "$plan" runner_state_sha256)"
+    printf 'downstream_validation_identity=%s\n' \
+      "$(property "$plan" downstream_validation_identity)"
+    printf 'downstream_validation_sha256=%s\n' \
+      "$(property "$plan" downstream_validation_sha256)"
+    printf 'downstream_validation_digest_identity=%s\n' \
+      "$(property "$plan" downstream_validation_digest_identity)"
+    printf 'downstream_validation_digest_sha256=%s\n' \
+      "$(property "$plan" downstream_validation_digest_sha256)"
+    printf 'artifact_tuple_identity=%s\n' \
+      "$(property "$plan" artifact_tuple_identity)"
+    printf 'artifact_tuple_sha256=%s\n' \
+      "$(property "$plan" artifact_tuple_sha256)"
   ) >"$temporary"
   chmod 0600 "$temporary"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
@@ -1051,6 +1116,21 @@ write_state() {
     "$temporary" "$FINALIZATION_ROOT/state.properties" \
     || fail "could not atomically replace finalization state"
   sync_path "$FINALIZATION_ROOT" finalization
+}
+
+assert_bound_archive_file() {
+  local path=$1
+  local identity_property=$2
+  local sha_property=$3
+  local identity_message=$4
+  local bytes_message=$5
+  local plan="$FINALIZATION_ROOT/plan.properties"
+  [[ -f "$path" && ! -L "$path" ]] \
+    || fail "$identity_message"
+  [[ $(path_identity "$path") == "$(property "$plan" "$identity_property")" ]] \
+    || fail "$identity_message"
+  [[ $(sha256_file "$path") == "$(property "$plan" "$sha_property")" ]] \
+    || fail "$bytes_message"
 }
 
 assert_finalization_plan() {
@@ -1070,7 +1150,9 @@ assert_finalization_plan() {
     && $(property "$plan" expected_final_tree) == \
       "$(property "$ARG_AUTHORITY" expected_final_tree)" \
     && $(property "$plan" expected_final_commit) == \
-      "$(property "$ARG_AUTHORITY" expected_final_commit)" ]] \
+      "$(property "$ARG_AUTHORITY" expected_final_commit)" \
+    && $(property "$plan" cut_commit_epoch) =~ ^[0-9]+$ \
+    && $(property "$plan" cut_commit_timezone) =~ ^[+-][0-9]{4}$ ]] \
     || fail "finalization plan differs from explicit authority"
   [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
     || fail "finalization plan/state integrity mismatch"
@@ -1080,6 +1162,33 @@ assert_finalization_plan() {
     || fail "authority bytes changed after prepare"
   [[ $(property "$plan" archive_inode) == "$(path_identity "$ARG_ARCHIVE")" ]] \
     || fail "coordinator archive inode changed"
+  [[ $(hash_final_commit "$(property "$plan" expected_final_tree)" \
+      "$(property "$plan" cut_commit_epoch)" \
+      "$(property "$plan" cut_commit_timezone)") == \
+      "$(property "$plan" expected_final_commit)" ]] \
+    || fail "finalization plan CUT timestamp does not derive the accepted commit"
+  assert_bound_archive_file "$ARG_ARCHIVE/plan.properties" \
+    runner_plan_identity runner_plan_sha256 \
+    "runner plan identity changed after prepare" \
+    "runner plan bytes changed after prepare"
+  assert_bound_archive_file "$ARG_ARCHIVE/state.properties" \
+    runner_state_identity runner_state_sha256 \
+    "runner state identity changed after prepare" \
+    "runner state bytes changed after prepare"
+  assert_bound_archive_file \
+    "$ARG_ARCHIVE/evidence/downstream-validation.properties" \
+    downstream_validation_identity downstream_validation_sha256 \
+    "downstream validation identity changed after prepare" \
+    "downstream validation bytes changed after prepare"
+  assert_bound_archive_file \
+    "$ARG_ARCHIVE/evidence/downstream-validation.sha256" \
+    downstream_validation_digest_identity downstream_validation_digest_sha256 \
+    "downstream validation digest identity changed after prepare" \
+    "downstream validation digest bytes changed after prepare"
+  assert_bound_archive_file "$ARG_ARCHIVE/inputs/artifact-tuple.properties" \
+    artifact_tuple_identity artifact_tuple_sha256 \
+    "artifact tuple identity changed after prepare" \
+    "artifact tuple bytes changed after prepare"
   [[ $(property "$plan" protected_www_inode) == \
       "$(path_identity "$ARG_PROTECTED_WWW")" \
     && $(property "$plan" protected_www_fingerprint) == \
@@ -1187,9 +1296,12 @@ prepare_finalization() {
   git -c core.hooksPath=/dev/null -C "$stage" fetch --quiet --no-tags \
     --no-write-fetch-head "$ARG_REHEARSAL" \
     "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
-  local tree_oid final_commit source_date
+  local tree_oid final_commit source_date source_epoch source_timezone
   tree_oid=$(property "$ARG_AUTHORITY" expected_final_tree)
   source_date=$(git -C "$ARG_SOURCE" show -s --format=%cI "$ARG_CUT_SHA")
+  source_epoch=$(git -C "$ARG_SOURCE" show -s --format=%ct "$ARG_CUT_SHA")
+  source_timezone=$(git -C "$ARG_SOURCE" show -s --format=%ai "$ARG_CUT_SHA" \
+    | awk '{print $NF}')
   final_commit=$(
     printf 'cut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA" \
       | GIT_AUTHOR_NAME="Cardano Bean Split Coordinator" \
@@ -1239,6 +1351,8 @@ prepare_finalization() {
     printf 'format=bean-zw3rk-source-finalization-plan-v1\n'
     printf 'fixture_mode=%s\n' "$ARG_FIXTURE_MODE"
     printf 'cut_sha=%s\n' "$ARG_CUT_SHA"
+    printf 'cut_commit_epoch=%s\n' "$source_epoch"
+    printf 'cut_commit_timezone=%s\n' "$source_timezone"
     printf 'source_repository=%s\n' "$ARG_SOURCE"
     printf 'source_inode=%s\n' "$(path_identity "$ARG_SOURCE")"
     printf 'source_config_sha256=%s\n' "$(sha256_file "$ARG_SOURCE/.git/config")"
@@ -1247,6 +1361,29 @@ prepare_finalization() {
     printf 'source_tree_fingerprint=%s\n' "$(tree_fingerprint "$ARG_SOURCE" 1)"
     printf 'coordinator_archive=%s\n' "$ARG_ARCHIVE"
     printf 'archive_inode=%s\n' "$(path_identity "$ARG_ARCHIVE")"
+    printf 'runner_plan_identity=%s\n' \
+      "$(path_identity "$ARG_ARCHIVE/plan.properties")"
+    printf 'runner_plan_sha256=%s\n' \
+      "$(sha256_file "$ARG_ARCHIVE/plan.properties")"
+    printf 'runner_state_identity=%s\n' \
+      "$(path_identity "$ARG_ARCHIVE/state.properties")"
+    printf 'runner_state_sha256=%s\n' \
+      "$(sha256_file "$ARG_ARCHIVE/state.properties")"
+    printf 'downstream_validation_identity=%s\n' \
+      "$(path_identity \
+        "$ARG_ARCHIVE/evidence/downstream-validation.properties")"
+    printf 'downstream_validation_sha256=%s\n' \
+      "$(sha256_file \
+        "$ARG_ARCHIVE/evidence/downstream-validation.properties")"
+    printf 'downstream_validation_digest_identity=%s\n' \
+      "$(path_identity \
+        "$ARG_ARCHIVE/evidence/downstream-validation.sha256")"
+    printf 'downstream_validation_digest_sha256=%s\n' \
+      "$(sha256_file "$ARG_ARCHIVE/evidence/downstream-validation.sha256")"
+    printf 'artifact_tuple_identity=%s\n' \
+      "$(path_identity "$ARG_ARCHIVE/inputs/artifact-tuple.properties")"
+    printf 'artifact_tuple_sha256=%s\n' \
+      "$(sha256_file "$ARG_ARCHIVE/inputs/artifact-tuple.properties")"
     printf 'rehearsal_repository=%s\n' "$ARG_REHEARSAL"
     printf 'rehearsal_inode=%s\n' "$(path_identity "$ARG_REHEARSAL")"
     printf 'rehearsal_head=%s\n' "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
@@ -1290,6 +1427,7 @@ prepare_finalization() {
   PREP_ROOT_INODE=
   trap - EXIT
   FINALIZATION_ROOT="$ARG_ARCHIVE/finalization"
+  assert_finalization_plan
   printf 'PASS prepared recoverable zw3rk source finalization\n'
   printf 'NEXT publish with the same exact authority arguments\n'
 }
@@ -1554,7 +1692,6 @@ parse_args "$@"
 validate_paths
 validate_authority
 validate_runner_archive
-validate_rehearsal
 
 case "$COMMAND" in
   prepare) prepare_finalization ;;

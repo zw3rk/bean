@@ -101,9 +101,11 @@ protected_profile_tree=<exact protected profile tree>
 
 Every command receives every path and `CUT_SHA` again. The prepare plan binds the authority path,
 device/inode, SHA-256, all explicit inputs, source/rehearsal/final root inodes, expected Git
-identities, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash,
-compiler identity, and compiled rename-helper hash. Publish and recovery require those bindings
-again.
+identities, the exact runner plan/state/downstream-validation/artifact-tuple file identities and
+hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash, compiler
+identity, and compiled rename-helper hash. The fsynced state journal repeats the runner bindings and
+the exact CUT epoch/timezone used to derive the final commit. Publish and recovery require those
+bindings again.
 
 ## Preconditions
 
@@ -112,9 +114,10 @@ The source must:
 - be a canonical, clean and sterile non-bare Git repository on symbolic `master` at exact
   `CUT_SHA`;
 - have one primary worktree and no linked worktrees, shallow state, alternates, active operation,
-  lock, stash, replacement, backup, or non-master local branch;
+  lock, stash, graft, replacement, promisor object, backup, or non-master local branch;
 - contain only tags and remote refs already absorbed by `CUT_SHA`;
-- have exactly one audited `origin`, exact master upstream, and a restricted local-config schema;
+- have exactly one audited `origin` URL and fetch refspec, exact master upstream, a restricted
+  local-config schema, and either no `origin/HEAD` or one targeting `origin/master`;
 - have only the exact tracked-safe `pre-commit`, `commit-msg`, and `pre-push` hooks, with active
   bytes and executable modes equal to `scripts/hooks/<name>` at `CUT_SHA`; and
 - pass full Git object closure verification.
@@ -181,15 +184,26 @@ identities. Unexpected source, backup, stage, failed-final, authority, or eviden
 remain in place. `rollback` restores original-at-source plus final-at-stage. `complete` produces
 final-at-source plus original-at-backup. Neither action deletes the backup.
 
+The rehearsal commit timestamp is never a recovery input. Prepare persists the exact CUT commit
+epoch/timezone and binds the resulting final commit. Recovery first validates that plan and then
+derives from an authority-bound source/backup/stage/failed repository that actually contains
+`CUT_SHA`, falling back only to the already-bound CUT identity. This remains valid while the source
+path is absent between the two renames.
+
 ## TDD and verification
 
 The synthetic suite covers:
 
 - deterministic parent/tree/commit identity and final symbolic master;
 - exact authority schema, owner/mode/link/identity/byte binding and expected-ID tampering;
+- deliberately different CUT and rehearsal timestamps across all four SIGKILL
+  rollback/complete paths;
 - accepted runner state, downstream evidence, and zw3rk final-tree-ledger tampering;
+- coherent post-prepare runner-plan/downstream-validation/artifact-tuple mutation and runner-state
+  inode replacement;
 - clean/sterile source, detached/wrong branch, linked worktree, extra/stash refs, operation state,
-  unsafe config, and mutated tracked hook rejection;
+  legacy graft, duplicate origin URL, unsafe `origin/HEAD`, unsafe config, and mutated tracked hook
+  rejection;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
 - exact origin, upstream, config, refs, hook, source inode, no-follow tree, and bundle preservation;
 - downstream and rehearsal changes after prepare;

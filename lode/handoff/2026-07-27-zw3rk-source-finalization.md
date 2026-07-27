@@ -8,9 +8,9 @@ date: 2026-07-27
 
 ## Landing state
 
-- Feature branch: `codex/zw3rk-source-finalization`.
+- Feature branch: `codex/zw3rk-finalization-recovery-hardening`.
 - Feature worktree:
-  `/Users/angerman/Projects/iohk/cardano-bean-zw3rk-finalization-codex`.
+  `/Users/angerman/Projects/iohk/cardano-bean-zw3rk-finalization-recovery`.
 - Requested base: `52dcf2188fc5f487c3ad6477d82e6e7f62d574cb`.
 - RED commits:
   - `bf7be596d` — initial recoverable finalization contract;
@@ -18,6 +18,12 @@ date: 2026-07-27
   - `a9fbc0856` — production-like audited Git config/hooks;
   - `cdc385503` — runner-faithful evidence and additional authority/recovery negatives;
   - `c105a679b` — no-replace/fsync/downstream/protected/recovery P0 closure.
+- Independent-review hardening:
+  - exact reviewed predecessor `2a1d8abf8e23af2dc23bc625eb204654b6c2ea8c`;
+  - RED `491e15e6c9f797bb9203d03feb904dc020119115`;
+  - promisor-history RED `83de26cf2f73065a03e0b980f093885ef238ace4`;
+  - recovery-binding RED `3d6d9d2523bfc9ddef8cb52c988ea63fe8395c5f`;
+  - GREEN subject `fix(split): harden finalizer recovery bindings`.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -37,6 +43,9 @@ date: 2026-07-27
   authority cannot be reused.
 - The final repository is a no-local/no-hardlink clone with a deterministic child of exact
   `CUT_SHA`; its tree is exact accepted zw3rk rehearsal tree.
+- The deterministic child uses the CUT commit timestamp, never the rehearsal timestamp. That
+  identity and the exact runner plan/state/downstream-validation/artifact-tuple identities and
+  hashes are repeated in the fsynced finalizer plan/journal and rechecked by publish and recovery.
 - The original repository is moved, never copied or deleted, to an external exact same-device
   backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
   bundle, and compiled no-replace helper.
@@ -72,9 +81,12 @@ The full synthetic suite passed on Darwin with:
 - no-replace destination-race preservation;
 - both catchable-failure and `TERM` rollback positions;
 - `SIGKILL` rollback and complete recovery from both rename positions;
+- deliberately different source/CUT and rehearsal commit timestamps for all four SIGKILL recovery
+  paths;
 - unexpected replacement preservation;
-- authority, archive evidence, rehearsal, downstream, source Git, hook/config, and protected-tree
-  tamper negatives; and
+- authority, bound runner-plan/state/downstream-validation/artifact-tuple, archive evidence,
+  rehearsal, downstream, source Git graft/promisor/origin/hook/config, and protected-tree tamper
+  negatives; and
 - independent clone, bundle, final ancestry/tree, origin/upstream, fsync journal ordering, and
   backup identity checks.
 
