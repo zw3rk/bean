@@ -106,6 +106,42 @@ final class RollbackUtxoStoreTest {
   }
 
   @Test
+  void bootstrapsTheSnapshotBaseThroughAnOwnedStreamingInput() {
+    Path root = temporaryDirectory.resolve("bootstrap");
+    RollbackUtxoStore.Point base = point(90, 0x29);
+    RollbackUtxoStore.OutputRef a = ref(0x2A, 0);
+    RollbackUtxoStore.OutputRef b = ref(0x2B, 1);
+    byte[] outputA = new byte[] {(byte) 0x82, 0x41, 0x11, 0x01};
+    byte[] outputB = new byte[] {(byte) 0x82, 0x41, 0x12, 0x02};
+    RollbackUtxoStore.Settings settings =
+        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.of(base), 8, 8, 16);
+
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.bootstrap(
+            root,
+            settings,
+            base,
+            List.of(
+                    new RollbackUtxoStore.CreatedOutput(a, outputA),
+                    new RollbackUtxoStore.CreatedOutput(b, outputB))
+                .iterator())) {
+      outputA[0] ^= 0x7F;
+      outputB[0] ^= 0x7F;
+      assertArrayEquals(new byte[] {(byte) 0x82, 0x41, 0x11, 0x01}, store.lookup(a).orElseThrow());
+      assertArrayEquals(new byte[] {(byte) 0x82, 0x41, 0x12, 0x02}, store.lookup(b).orElseThrow());
+      assertEquals(Optional.of(base), store.tip());
+      assertEquals(Optional.of(base), store.basePoint());
+      assertEquals(Optional.of(base), store.checkpoint().durablePoint());
+    }
+
+    assertThrows(
+        RollbackUtxoStore.InvalidStoreRootException.class,
+        () ->
+            RollbackUtxoStore.bootstrap(
+                root, settings, base, List.<RollbackUtxoStore.CreatedOutput>of().iterator()));
+  }
+
+  @Test
   void boundsTheUndoWindowAndCheckpointsOnlySettledState() {
     Path root = temporaryDirectory.resolve("checkpoint");
     RollbackUtxoStore.Settings create =
