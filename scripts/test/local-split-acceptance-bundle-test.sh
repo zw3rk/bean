@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 PACKAGER_SOURCE="$ROOT/scripts/architecture/package-local-split-acceptance-bundle.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-split-acceptance-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() {
@@ -198,6 +199,7 @@ coordinator_sha=$(sha256_file \
   printf 'build_cache=disabled\n'
   printf 'rerun_tasks=required\n'
 } >"$two_build_proof"
+chmod 0444 "$tuple" "$two_build_proof"
 
 table_header=$'id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path\tprovider_project\tprovider_symbol\tprovider_source\tclassification\tpurpose\tartifact\tcompatibility\tclosure\tevidence\tremediation\tdecision\tstatus'
 accepted_table="$proof/r12/accepted.tsv"
@@ -317,7 +319,7 @@ grep -Fq "source_sha=$source_sha" "$proof/verify.out" \
   || fail "acceptance verifier did not emit its source identity"
 grep -Fq 'machine_proof_scope=artifact+configuration+native+distribution+global-closure' \
   "$proof/verify.out" && fail "acceptance verifier overclaimed distribution proof"
-grep -Fq 'machine_proof_scope=artifact+configuration+native+global-closure' \
+grep -Fq 'machine_proof_scope=artifact+configuration+global-closure' \
   "$proof/verify.out" || fail "acceptance verifier emitted the wrong proof scope"
 
 forged="$TMP/forged"
@@ -385,6 +387,7 @@ done
 hardlink_common[${#hardlink_common[@]}-1]="$proof/output/hardlink"
 expect_failure "hardlinked attestation" "must not be a hard link" \
   "$packager" "${hardlink_common[@]}"
+rm "$hardlink_attestation"
 
 bad_proof="$TMP/bad-two-build-proof.properties"
 cp "$two_build_proof" "$bad_proof"
@@ -400,9 +403,12 @@ bad_proof_common[${#bad_proof_common[@]}-1]="$proof/output/bad-proof"
 expect_failure "forged two-build proof" "artifact tuple SHA-256 mismatch" \
   "$packager" "${bad_proof_common[@]}"
 
-git -C "$source_repository" -c user.name="Acceptance fixture" \
+git -C "$coordinator" -c user.name="Acceptance fixture" \
   -c user.email="acceptance@example.invalid" -c commit.gpgsign=false \
   commit --allow-empty -qm "fixture: advance source"
+advanced_sha=$(git -C "$coordinator" rev-parse HEAD)
+git -C "$source_repository" fetch -q "$coordinator" "$advanced_sha"
+git -C "$source_repository" checkout -q --detach "$advanced_sha"
 expect_failure "stale acceptance source" "source SHA differs from repository HEAD" \
   "$verifier" "${verify_common[@]}"
 

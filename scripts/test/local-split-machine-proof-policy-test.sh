@@ -32,7 +32,7 @@ header=$'id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path\tpr
   printf '%s\n' "$header"
   printf 'ARTIFACT-ADAPTER\tartifact\t%s\tkalxas\tbean-index\t-\tconsensus\tcandidate-artifact\tconsensus/build.gradle.kts\tadapter-needed\tprovider-artifact-budget\tproject::consensus@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\tPKG-07B,PKG-16B\tD-02A\tBLOCKED-D06\n' "$base"
   printf 'ARTIFACT-CBOR\tartifact\t%s\tkalxas\tbean-index\t-\tcbor\tcandidate-artifact\tcbor/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\tPKG-16B\tD-02A\tBLOCKED-D06\n' "$base"
-  printf 'ARTIFACT-DIAGNOSTICS\tartifact\t%s\tbitgongjakso\tnode-ops-tools\t-\tnode-diagnostics\tcandidate-artifact\tnode-diagnostics/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::node-diagnostics@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\t-\tD-02A\tBLOCKED-D06\n' "$base"
+  printf 'ARTIFACT-NODE.DIAGNOSTICS\tartifact\t%s\tbitgongjakso\tnode-ops-tools\t-\tnode-diagnostics\tcandidate-artifact\tnode-diagnostics/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::node-diagnostics@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\t-\tD-02A\tBLOCKED-D06\n' "$base"
   printf 'ARTIFACT-NODE.APP\tartifact\t%s\tbitgongjakso\tnode-ops-tools\t-\tnode-app\tcandidate-artifact\tnode-app/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::node-app@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\t-\tD-02A\tBLOCKED-D06\n' "$base"
   printf 'ARTIFACT-UNKNOWN\tartifact\t%s\tkalxas\tbean-index\t-\tunknown-provider\tcandidate-artifact\tunknown-provider/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::unknown-provider@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\t-\tD-02A\tBLOCKED-D06\n' "$base"
   printf 'CLOSURE-API-EXAMPLE\tclosure\t%s\tzw3rk\tcbor\tcbor/src/main/java/Example.java\tcbor\texample.Api\tcbor/src/main/java/Example.java\tproposed-supported\tapi-provider-signature\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' "$base"
@@ -56,7 +56,7 @@ header=$'id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path\tpr
 expected=$(
   printf '%s\n' \
     ARTIFACT-CBOR \
-    ARTIFACT-DIAGNOSTICS \
+    ARTIFACT-NODE.DIAGNOSTICS \
     CLOSURE-CURRENT \
     CONFIG-BEAN.INDEX-COMPILECLASSPATH \
     CONFIG-BEAN.WALLET-RUNTIMECLASSPATH
