@@ -339,6 +339,16 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
   "$CHECKER" >/dev/null
 
+# A later census starts from a committed evidence tree where the exact report rows already exist.
+# Reapplying the same epoch additions must be idempotent rather than demanding duplicate rows.
+BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-current.paths" \
+  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
+  "$CHECKER" >/dev/null
+
 expect_manifest_failure "missing all approved universal-manifest additions" \
   "$TMP/universal-base.paths"
 
@@ -1271,6 +1281,18 @@ git -C "$TMP/r12-unmarked-repository" \
 unmarked_base=$(git -C "$TMP/r12-unmarked-repository" rev-parse HEAD)
 R12_PRODUCTION_REPOSITORY="$TMP/r12-unmarked-repository"
 R12_PRODUCTION_BASE=$unmarked_base
+R12_FANOUT_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-'
+R12_CENSUS_MANIFEST_ROW=$'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-'
+for committed_report_row in \
+  "$R12_FANOUT_MANIFEST_ROW" "$R12_CENSUS_MANIFEST_ROW"; do
+  committed_report_count=$(
+    git -C "$R12_PRODUCTION_REPOSITORY" show \
+      "$R12_PRODUCTION_BASE:config/architecture/kalxas-extraction.paths" \
+      | grep -Fxc -- "$committed_report_row"
+  )
+  [[ "$committed_report_count" -eq 1 ]] \
+    || fail "R12 post-evidence fixture lacks one exact committed report row"
+done
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'bitgongjakso\tbean-wallet\tbean-wallet/src/main/java/com/zw3rk/bean/wallet/App.java\tproduction\tcbor\tcom.zw3rk.bean.cbor.CborReader\tcbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java\tfixture-r12\n'
@@ -1550,9 +1572,9 @@ r12_generated_manifest="$TMP/r12-generated-manifest.paths"
   {
     git -C "$R12_PRODUCTION_REPOSITORY" show \
       "$R12_PRODUCTION_BASE:config/architecture/kalxas-extraction.paths" | tail -n +2
-    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md\t-\tsplit-coordinator\t-\t-\t-\n'
-    printf 'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md\t-\tsplit-coordinator\t-\t-\t-\n'
-  } | LC_ALL=C sort
+    printf '%s\n' "$R12_FANOUT_MANIFEST_ROW"
+    printf '%s\n' "$R12_CENSUS_MANIFEST_ROW"
+  } | LC_ALL=C sort -u
 } >"$r12_generated_manifest"
 
 expect_r12_generated_validation_failure() {
