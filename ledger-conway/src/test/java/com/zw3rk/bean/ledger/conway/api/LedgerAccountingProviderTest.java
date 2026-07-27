@@ -196,7 +196,7 @@ final class LedgerAccountingProviderTest {
             rewardLedgerCheckpoint(),
             null,
             false);
-    LedgerAccountingProvider.CredentialRef delegator = credential(0x71);
+    LedgerAccountingProvider.CredentialRef poolRewardAccount = credential(0x72);
 
     LedgerAccountingProvider.ApplyResult result =
         provider.apply(
@@ -210,8 +210,10 @@ final class LedgerAccountingProviderTest {
 
     assertEquals(43L, result.state().currentEpoch());
     assertEquals(0L, result.state().pots().orElseThrow().fees(), "fees enter the reward pot");
-    assertTrue(provider.account(delegator).rewards() > 0, "the registered delegator is rewarded");
-    assertEquals(10L, result.state().lifetimeBlocks().get(bytesHex(28, 0x7A)));
+    assertTrue(
+        provider.account(poolRewardAccount).rewards() > 0,
+        "the registered pool reward account receives the boundary's leader reward");
+    assertEquals(4L, result.state().lifetimeBlocks().get(bytesHex(28, 0x7A)));
   }
 
   @Test
@@ -336,6 +338,10 @@ final class LedgerAccountingProviderTest {
                     List.of(),
                     List.of())),
         "the same block number with different data is not an exact redelivery");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> provider.apply(block(1L, p1, 42L, 0x7F, List.of(), List.of())),
+        "even at the same point, changed block data is not an exact redelivery");
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -726,9 +732,10 @@ final class LedgerAccountingProviderTest {
         Map.of(
             bytesHex(28, 0x7A),
             new PoolParameters(0L, 340_000_000L, Ratio.ZERO, rewardAccount, List.of())));
-    ledger.seedDelegations(Map.of(delegator, pool));
-    ledger.seedRewards(Map.of(delegator, 0L));
+    ledger.seedDelegations(Map.of(delegator, pool, rewardAccount, pool));
+    ledger.seedRewards(Map.of(delegator, 0L, rewardAccount, 0L));
     ledger.seedBlocksPrevEpoch(Map.of(bytesHex(28, 0x7A), 10L));
+    ledger.seedBlocksThisEpoch(Map.of(bytesHex(28, 0x7A), 4L));
     return LedgerStateCheckpointCodec.encode(ledger.snapshot());
   }
 
@@ -891,6 +898,7 @@ final class LedgerAccountingProviderTest {
         .writeArrayHeader(3)
         .writeUInt(0)
         .writeArrayHeader(2)
+        .writeMapHeader(0)
         .writeMapHeader(1)
         .writeBytes(bytes(28, 0x7A))
         .writeArrayHeader(8)
@@ -921,9 +929,7 @@ final class LedgerAccountingProviderTest {
         .writeUInt(0)
         .writeUInt(0)
         .writeEncoded(gov.toByteArray())
-        .writeMapHeader(1);
-    writeCredential(state, bytes(28, 0x71));
-    state.writeUInt(9_000_000L);
+        .writeMapHeader(0);
     state.writeArrayHeader(4).writeEncoded(snapshot.toByteArray()).writeUInt(0);
     state.writeArrayHeader(0);
     state
