@@ -42,7 +42,7 @@ final class LedgerSnapshotCodecTest {
   @Test
   void canonicalizesInlineDatumSemanticallyInsteadOfCopyingItsRawEncoding() {
     // Inline datum is the non-canonical/indefinite semantic value [_ 0], not canonical bytes.
-    byte[] memPack = HEX.parseHex("04" + ENTERPRISE + "0001" + "039f1800ff");
+    byte[] memPack = HEX.parseHex("04" + ENTERPRISE + "0001" + "049f1800ff");
     LedgerSnapshotReader.Output output = LedgerSnapshotCodec.decodeOutput(memPack, 0, generous());
     LedgerSnapshotReader.InlineDatum datum =
         (LedgerSnapshotReader.InlineDatum) output.datum();

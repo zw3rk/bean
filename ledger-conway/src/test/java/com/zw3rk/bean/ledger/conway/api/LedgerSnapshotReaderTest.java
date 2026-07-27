@@ -312,7 +312,7 @@ final class LedgerSnapshotReaderTest {
     assertCursorFormat(perValue, memPackLimit, 0);
 
     LedgerSnapshotReader.Limits datumLimit =
-        new LedgerSnapshotReader.Limits(1 << 20, 1 << 20, 1, 1 << 16, 1 << 16, 100, 1, 1 << 16);
+        new LedgerSnapshotReader.Limits(1 << 20, 1 << 20, 1, 1 << 16, 1 << 16, 100, 0, 1 << 16);
     assertCursorFormat(perValue, datumLimit, 0);
 
     LedgerSnapshotReader.Limits scriptLimit =
