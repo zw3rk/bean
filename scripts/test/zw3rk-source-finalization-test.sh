@@ -547,6 +547,13 @@ printf '%s\n' "$(<"$grafted/cut-sha")" \
 expect_failure "legacy grafts" "source uses Git grafts" \
   run_finalizer prepare "$grafted"
 
+promisor=$(new_fixture promisor)
+mkdir -p "$promisor/source/cardano-bean/.git/objects/pack"
+printf 'promisor\n' \
+  >"$promisor/source/cardano-bean/.git/objects/pack/fixture.promisor"
+expect_failure "promisor objects" "source uses promisor objects" \
+  run_finalizer prepare "$promisor"
+
 unsafe_config=$(new_fixture unsafe-config)
 git -C "$unsafe_config/source/cardano-bean" config alias.surprise status
 expect_failure "unsafe config" "source local config contains an unsafe key" \
