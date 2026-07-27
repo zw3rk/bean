@@ -226,6 +226,7 @@ first_repeat=$(fresh_repository first-repeat)
 second_repeat=$(fresh_repository second-repeat)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$first_repeat"
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$second_repeat"
+canonical_first_repeat="$(cd "$first_repeat" && pwd -P)"
 tuple="$TMP/artifact-tuple.properties"
 "$VERIFIER" --source-sha "$SOURCE_SHA" \
   --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat" \
@@ -320,7 +321,7 @@ for owner in kalxas bitgongjakso; do
     fail "$owner exact-tuple fixture unexpectedly completed with a rejecting fake Gradle"
   fi
 done
-[[ "$(grep -Fc -- "-Pzw3rkCutRepository=$first_repeat" "$gradle_capture")" -eq 2 ]] \
+[[ "$(grep -Fc -- "-Pzw3rkCutRepository=$canonical_first_repeat" "$gradle_capture")" -eq 2 ]] \
   || fail "both owners did not reach the positive cold build with one exact repository"
 [[ "$(grep -Fc -- "-Pzw3rkCutVersion=$VERSION" "$gradle_capture")" -eq 2 ]] \
   || fail "both owners did not consume one exact immutable version"
