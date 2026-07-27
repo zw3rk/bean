@@ -52,6 +52,7 @@ ARG_SOURCE=
 ARG_CUT_SHA=
 ARG_ARTIFACT_REPOSITORY=
 ARG_ARTIFACT_TUPLE=
+ARG_LOCAL_SPLIT_ACCEPTANCE=
 ARG_ZW3RK_NOTICE=
 ARG_BITGONG_NOTICE=
 ARG_KALXAS_NOTICE=
@@ -77,6 +78,7 @@ usage:
   run-local-three-owner-split.sh prepare [--fixture-mode]
     --source-repository ABSOLUTELY_CLEAN_GIT_DIR --cut-sha FULL_SHA
     --artifact-repository ABSOLUTE_DIR --artifact-tuple ABSOLUTE_FILE
+    --local-split-acceptance-bundle ABSOLUTE_IMMUTABLE_DIR
     --zw3rk-notice ABSOLUTE_FILE --bitgongjakso-notice ABSOLUTE_FILE
     --kalxas-notice ABSOLUTE_FILE
     --kalxas-target ABSENT_ABSOLUTE_PATH
@@ -469,6 +471,126 @@ verify_owner_proof_bundle() {
     --version "$version"
 }
 
+assert_immutable_bundle_tree() {
+  local bundle=$1
+  local label=$2
+  local error
+  error=$(
+    LC_ALL=C perl -MFile::Find -e '
+      use strict;
+      use warnings;
+      use File::Find;
+      my ($root) = @ARGV;
+      find(
+        {
+          no_chdir => 1,
+          follow => 0,
+          wanted => sub {
+            my $path = $File::Find::name;
+            my @stat = lstat($path);
+            die "cannot inspect $path\n" unless @stat;
+            die "writable entry: $path\n" if $stat[2] & 0222;
+            if (-f _) {
+              die "hardlinked file: $path\n" unless $stat[3] == 1;
+            } elsif (!-d _) {
+              die "symlink or special entry: $path\n";
+            }
+          },
+        },
+        $root,
+      );
+    ' "$bundle" 2>&1
+  ) || fail "$label must be an immutable link-free bundle: $error"
+}
+
+verify_local_split_acceptance() {
+  local repository=$1
+  local acceptance=$2
+  local tuple=$3
+  local zw3rk_bundle=$4
+  local bitgong_bundle=$5
+  local kalxas_bundle=$6
+  local verifier="$repository/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+  [[ -x "$verifier" && -f "$verifier" && ! -L "$verifier" ]] \
+    || fail "committed local split acceptance verifier is unavailable"
+  local verifier_output
+  verifier_output=$(
+    bash "$verifier" \
+      --repository "$repository" \
+      --bundle "$acceptance" \
+      --accepted-table \
+        "$repository/config/architecture/bean-supported-api.tsv" \
+      --artifact-tuple "$tuple" \
+      --zw3rk-owner-proof-bundle "$zw3rk_bundle" \
+      --bitgongjakso-owner-proof-bundle "$bitgong_bundle" \
+      --kalxas-owner-proof-bundle "$kalxas_bundle"
+  ) || fail "local split acceptance bundle failed exact source-bound verification"
+  [[ "$(printf '%s\n' "$verifier_output" \
+      | grep -c '^machine_proof_scope=artifact+configuration+global-closure$')" \
+      -eq 1 ]] \
+    || fail "local split acceptance verifier emitted an unsupported proof scope"
+  printf '%s\n' "$verifier_output"
+}
+
+capture_local_split_acceptance() {
+  local source=$1
+  local destination=$2
+  local expected_identity=$3
+  local before_identity after_identity
+  before_identity=$(path_identity "$source" directory 2>/dev/null) \
+    || fail "local split acceptance caller identity changed before capture"
+  [[ "$before_identity" == "$expected_identity" ]] \
+    || fail "local split acceptance caller identity changed before capture"
+  assert_immutable_bundle_tree "$source" "local split acceptance"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$source" "$ARG_ARTIFACT_TUPLE" \
+    "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+    "$ARG_KALXAS_OWNER_PROOF" >/dev/null
+  [[ ! -e "$destination" && ! -L "$destination" ]] \
+    || fail "local split acceptance private capture path must be absent"
+  mkdir -m 0700 "$destination"
+  cp -R "$source/." "$destination/"
+  find "$destination" -type f -exec chmod 0400 {} +
+  find "$destination" -type d -exec chmod 0500 {} +
+  assert_immutable_bundle_tree "$destination" "captured local split acceptance"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$destination" \
+    "$(dirname "$destination")/artifact-tuple.properties" \
+    "$(dirname "$destination")/zw3rk-owner-proof" \
+    "$(dirname "$destination")/bitgongjakso-owner-proof" \
+    "$(dirname "$destination")/kalxas-owner-proof" >/dev/null
+  after_identity=$(path_identity "$source" directory 2>/dev/null) \
+    || fail "local split acceptance caller identity changed during capture"
+  [[ "$after_identity" == "$expected_identity" ]] \
+    || fail "local split acceptance caller identity changed during capture"
+  assert_immutable_bundle_tree "$source" "local split acceptance"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$source" "$ARG_ARTIFACT_TUPLE" \
+    "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+    "$ARG_KALXAS_OWNER_PROOF" >/dev/null
+}
+
+assert_acceptance_unchanged() {
+  local bundle=$1
+  local expected_identity=$2
+  local expected_manifest_sha=$3
+  local actual_identity
+  actual_identity=$(path_identity "$bundle" directory 2>/dev/null) \
+    || fail "local split acceptance caller identity changed after prepare"
+  [[ "$actual_identity" == "$expected_identity" ]] \
+    || fail "local split acceptance caller identity changed after prepare"
+  assert_immutable_bundle_tree "$bundle" "local split acceptance"
+  [[ "$(sha256_file "$bundle/manifest.tsv")" == "$expected_manifest_sha" ]] \
+    || fail "local split acceptance caller bytes changed after prepare"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$bundle" "$ARG_ARTIFACT_TUPLE" \
+    "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+    "$ARG_KALXAS_OWNER_PROOF" >/dev/null
+  [[ "$(path_identity "$bundle" directory 2>/dev/null)" == \
+    "$expected_identity" ]] \
+    || fail "local split acceptance caller identity changed during revalidation"
+}
+
 capture_owner_proof_bundle() {
   local source=$1
   local destination=$2
@@ -653,6 +775,8 @@ require_committed_helpers() {
   for path in \
     scripts/architecture/cut-materializer.pl \
     scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/build-r12-census-classes.sh \
+    scripts/architecture/verify-local-split-acceptance-bundle.sh \
     scripts/architecture/verify-owner-cold-proof-bundle.sh \
     scripts/architecture/materialize-three-owner-rehearsal.sh \
     scripts/architecture/materialize-kalxas-rehearsal.sh \
@@ -667,6 +791,8 @@ run_committed_gates() {
   local checkout=$1
   local cut_sha=$2
   local artifact_repository=$3
+  local acceptance_bundle=$4
+  local gradle_user_home=$5
   local path
   for path in \
     scripts/check-three-owner-extraction-manifests.sh \
@@ -675,6 +801,7 @@ run_committed_gates() {
     scripts/check-bean-supported-api.sh \
     scripts/check-local-artifact-publication.sh \
     scripts/check-owner-root-templates.sh \
+    scripts/architecture/build-r12-census-classes.sh \
     scripts/architecture/check-cut-history-maps.sh \
     scripts/verify-local-artifact-repository.sh; do
     [[ -f "$checkout/$path" && ! -L "$checkout/$path" ]] \
@@ -686,8 +813,17 @@ run_committed_gates() {
     --require-cut-ready "$checkout"
   bash "$checkout/scripts/check-repository-boundary-contracts.sh" \
     --require-source-ready "$checkout"
+  local gradle_executable
+  gradle_executable=$(command -v gradle) \
+    || fail "Gradle executable is unavailable for the R12 class build"
+  bash "$checkout/scripts/architecture/build-r12-census-classes.sh" \
+    --repository "$checkout" \
+    --source-sha "$cut_sha" \
+    --gradle-user-home "$gradle_user_home" \
+    --gradle "$gradle_executable"
   bash "$checkout/scripts/check-bean-supported-api.sh" \
-    --epoch R12 --require-remediated "$checkout"
+    --epoch R12 --require-remediated \
+    --local-split-acceptance-bundle "$acceptance_bundle" "$checkout"
   bash "$checkout/scripts/check-local-artifact-publication.sh" "$checkout"
   bash "$checkout/scripts/check-owner-root-templates.sh" "$checkout"
   bash "$checkout/scripts/architecture/check-cut-history-maps.sh" \
@@ -956,6 +1092,7 @@ reset_common_args() {
   ARG_CUT_SHA=
   ARG_ARTIFACT_REPOSITORY=
   ARG_ARTIFACT_TUPLE=
+  ARG_LOCAL_SPLIT_ACCEPTANCE=
   ARG_ZW3RK_NOTICE=
   ARG_BITGONG_NOTICE=
   ARG_KALXAS_NOTICE=
@@ -983,6 +1120,10 @@ parse_common_args() {
       --cut-sha) shift; ARG_CUT_SHA=${1-} ;;
       --artifact-repository) shift; ARG_ARTIFACT_REPOSITORY=${1-} ;;
       --artifact-tuple) shift; ARG_ARTIFACT_TUPLE=${1-} ;;
+      --local-split-acceptance-bundle)
+        shift
+        ARG_LOCAL_SPLIT_ACCEPTANCE=${1-}
+        ;;
       --zw3rk-notice) shift; ARG_ZW3RK_NOTICE=${1-} ;;
       --bitgongjakso-notice) shift; ARG_BITGONG_NOTICE=${1-} ;;
       --kalxas-notice) shift; ARG_KALXAS_NOTICE=${1-} ;;
@@ -1017,6 +1158,14 @@ parse_common_args() {
   [[ -n "$ARG_ARTIFACT_REPOSITORY" ]] \
     || fail "$phase is missing --artifact-repository"
   [[ -n "$ARG_ARTIFACT_TUPLE" ]] || fail "$phase is missing --artifact-tuple"
+  if [[ -z "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+    && "$ARG_FIXTURE_MODE" == 1 ]]; then
+    ARG_LOCAL_SPLIT_ACCEPTANCE=$(
+      dirname "$ARG_ARTIFACT_TUPLE"
+    )/local-split-acceptance
+  fi
+  [[ -n "$ARG_LOCAL_SPLIT_ACCEPTANCE" ]] \
+    || fail "$phase is missing --local-split-acceptance-bundle"
   [[ -n "$ARG_ZW3RK_NOTICE" ]] || fail "$phase is missing --zw3rk-notice"
   [[ -n "$ARG_BITGONG_NOTICE" ]] \
     || fail "$phase is missing --bitgongjakso-notice"
@@ -1093,6 +1242,10 @@ validate_common_inputs() {
     canonical_existing_dir "$ARG_ARTIFACT_REPOSITORY" "artifact repository"
   )
   ARG_ARTIFACT_TUPLE=$(canonical_file "$ARG_ARTIFACT_TUPLE" "artifact tuple")
+  ARG_LOCAL_SPLIT_ACCEPTANCE=$(
+    canonical_existing_regular_directory \
+      "$ARG_LOCAL_SPLIT_ACCEPTANCE" "local split acceptance bundle"
+  )
   ARG_ZW3RK_NOTICE=$(canonical_file "$ARG_ZW3RK_NOTICE" "zw3rk NOTICE")
   ARG_BITGONG_NOTICE=$(
     canonical_file "$ARG_BITGONG_NOTICE" "Bitgongjakso NOTICE"
@@ -1147,6 +1300,7 @@ validate_common_inputs() {
   local protected_output
   for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
     "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
     "$ARG_KALXAS_OWNER_PROOF"; do
     if path_contains "$PROTECTED_BITGONG_WWW" "$protected_output" \
@@ -1164,7 +1318,8 @@ validate_common_inputs() {
   assert_distinct_paths \
     "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
     "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" "$ARG_ZW3RK_OWNER_PROOF" \
-    "$ARG_BITGONG_OWNER_PROOF" "$ARG_KALXAS_OWNER_PROOF"
+    "$ARG_BITGONG_OWNER_PROOF" "$ARG_KALXAS_OWNER_PROOF" \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE"
   validate_target_identities
   assert_outside_source \
     "$ARG_SOURCE" "$ARG_ARCHIVE_AUTHORITY" \
@@ -1176,6 +1331,9 @@ validate_common_inputs() {
     "Bitgongjakso owner proof bundle"
   assert_outside_source \
     "$ARG_SOURCE" "$ARG_KALXAS_OWNER_PROOF" "Kalxas owner proof bundle"
+  assert_outside_source \
+    "$ARG_SOURCE" "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+    "local split acceptance bundle"
   local output
   for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -1192,6 +1350,12 @@ validate_common_inputs() {
   verify_owner_proof_bundle \
     "$ARG_BITGONG_OWNER_PROOF" bitgongjakso >/dev/null
   verify_owner_proof_bundle "$ARG_KALXAS_OWNER_PROOF" kalxas >/dev/null
+  assert_immutable_bundle_tree \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" "local split acceptance"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$ARG_LOCAL_SPLIT_ACCEPTANCE" "$ARG_ARTIFACT_TUPLE" \
+    "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+    "$ARG_KALXAS_OWNER_PROOF" >/dev/null
   check_artifact_tuple \
     "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
   if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
@@ -1205,7 +1369,7 @@ validate_common_inputs() {
     for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
       "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
       "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
-      "$ARG_KALXAS_OWNER_PROOF"; do
+      "$ARG_KALXAS_OWNER_PROOF" "$ARG_LOCAL_SPLIT_ACCEPTANCE"; do
       path_contains "$fixture_root" "$output" \
         || fail "--fixture-mode output escapes the fixture sandbox: $output"
     done
@@ -1269,6 +1433,9 @@ assert_plan_binding() {
     || fail "explicit artifact repository differs from prepared authority"
   [[ $(property "$plan" artifact_tuple) == "$ARG_ARTIFACT_TUPLE" ]] \
     || fail "explicit artifact tuple differs from prepared authority"
+  [[ $(property "$plan" local_split_acceptance_bundle) == \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" ]] \
+    || fail "explicit local split acceptance differs from prepared authority"
   [[ $(property "$plan" zw3rk_notice) == "$ARG_ZW3RK_NOTICE" ]] \
     || fail "explicit zw3rk NOTICE differs from prepared authority"
   [[ $(property "$plan" bitgongjakso_notice) == "$ARG_BITGONG_NOTICE" ]] \
@@ -1309,6 +1476,10 @@ check_bound_inputs() {
   assert_caller_file_unchanged \
     "$ARG_ARTIFACT_TUPLE" "$(property "$plan" artifact_tuple_identity)" \
     "$(property "$plan" artifact_tuple_sha256)" "artifact tuple"
+  assert_acceptance_unchanged \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+    "$(property "$plan" local_split_acceptance_identity)" \
+    "$(property "$plan" local_split_acceptance_manifest_sha256)"
   assert_caller_file_unchanged \
     "$ARG_ZW3RK_NOTICE" "$(property "$plan" zw3rk_notice_identity)" \
     "$(property "$plan" zw3rk_notice_sha256)" "zw3rk NOTICE"
@@ -1352,6 +1523,21 @@ check_bound_inputs() {
       "$expected_manifest_sha" ]] \
       || fail "captured $owner owner proof differs from prepared authority"
   done
+  local captured_acceptance="$archive/inputs/local-split-acceptance"
+  [[ -d "$captured_acceptance" && ! -L "$captured_acceptance" \
+    && -O "$captured_acceptance" ]] \
+    || fail "captured local split acceptance is absent or a symlink"
+  assert_immutable_bundle_tree \
+    "$captured_acceptance" "captured local split acceptance"
+  [[ "$(sha256_file "$captured_acceptance/manifest.tsv")" == \
+    "$(property "$plan" local_split_acceptance_manifest_sha256)" ]] \
+    || fail "captured local split acceptance differs from prepared authority"
+  verify_local_split_acceptance \
+    "$ARG_SOURCE" "$captured_acceptance" \
+    "$archive/inputs/artifact-tuple.properties" \
+    "$archive/inputs/zw3rk-owner-proof" \
+    "$archive/inputs/bitgongjakso-owner-proof" \
+    "$archive/inputs/kalxas-owner-proof" >/dev/null
   local captured key expected label
   for key in artifact_tuple zw3rk_notice bitgongjakso_notice kalxas_notice \
     zw3rk_prune_authority coordinator_archive_authority; do
@@ -1703,6 +1889,7 @@ prepare_split() {
   local artifact_identity zw3rk_notice_identity bitgong_notice_identity
   local kalxas_notice_identity authority_identity archive_authority_identity
   local zw3rk_proof_identity bitgong_proof_identity kalxas_proof_identity
+  local acceptance_identity
   artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
   zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
   bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
@@ -1714,6 +1901,9 @@ prepare_split() {
     path_identity "$ARG_BITGONG_OWNER_PROOF" directory
   )
   kalxas_proof_identity=$(path_identity "$ARG_KALXAS_OWNER_PROOF" directory)
+  acceptance_identity=$(
+    path_identity "$ARG_LOCAL_SPLIT_ACCEPTANCE" directory
+  )
   capture_regular_file \
     "$ARG_ARTIFACT_TUPLE" "$stage/inputs/artifact-tuple.properties" \
     "artifact tuple"
@@ -1741,6 +1931,9 @@ prepare_split() {
   capture_owner_proof_bundle \
     "$ARG_KALXAS_OWNER_PROOF" "$stage/inputs/kalxas-owner-proof" kalxas \
     "$kalxas_proof_identity"
+  capture_local_split_acceptance \
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+    "$stage/inputs/local-split-acceptance" "$acceptance_identity"
   validate_prune_authority \
     "$stage/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
   validate_archive_authority \
@@ -1753,7 +1946,10 @@ prepare_split() {
   git clone --quiet --shared --no-checkout "$ARG_SOURCE" "$checkout"
   git -C "$checkout" checkout --quiet --detach "$ARG_CUT_SHA"
   check_source_identity "$checkout" "$ARG_CUT_SHA"
-  run_committed_gates "$checkout" "$ARG_CUT_SHA" "$ARG_ARTIFACT_REPOSITORY"
+  run_committed_gates \
+    "$checkout" "$ARG_CUT_SHA" "$ARG_ARTIFACT_REPOSITORY" \
+    "$stage/inputs/local-split-acceptance" \
+    "$stage/private/r12-census-gradle-user-home"
 
   local kalxas="$stage/staged/kalxas"
   local bitgong="$stage/staged/bitgongjakso"
@@ -1906,6 +2102,12 @@ prepare_split() {
     printf 'artifact_tuple_sha256=%s\n' \
       "$(sha256_file "$stage/inputs/artifact-tuple.properties")"
     printf 'artifact_version=%s\n' "$version"
+    printf 'local_split_acceptance_bundle=%s\n' \
+      "$ARG_LOCAL_SPLIT_ACCEPTANCE"
+    printf 'local_split_acceptance_identity=%s\n' "$acceptance_identity"
+    printf 'local_split_acceptance_manifest_sha256=%s\n' \
+      "$(sha256_file \
+        "$stage/inputs/local-split-acceptance/manifest.tsv")"
     printf 'zw3rk_notice=%s\n' "$ARG_ZW3RK_NOTICE"
     printf 'zw3rk_notice_identity=%s\n' "$zw3rk_notice_identity"
     printf 'zw3rk_notice_sha256=%s\n' "$(sha256_file "$stage/inputs/zw3rk.NOTICE")"

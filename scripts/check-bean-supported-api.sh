@@ -1356,6 +1356,7 @@ if ($observations_base ne "") {
   }
   my %census_package_path = map { $_ => 1 } (
     "config/architecture/bean-supported-api.tsv",
+    "config/architecture/r12-census-class-tasks.txt",
     "scripts/check-bean-supported-api.sh",
     "scripts/check-node-diagnostics-supported-api.sh",
     "scripts/refresh-bean-supported-api.sh",
@@ -2101,29 +2102,20 @@ PERL
 
 if [[ -n "$GENERATED_EVIDENCE_ROOT" ]]; then
   run_validation "$GENERATED_EVIDENCE_ROOT" 1
+  R12_CENSUS_TASKS=()
+  while IFS= read -r r12_census_task; do
+    [[ "$r12_census_task" =~ ^:[a-z0-9][a-z0-9-]*:classes$ ]] || {
+      printf '✗ malformed committed R12 census class task\n' >&2
+      exit 1
+    }
+    R12_CENSUS_TASKS+=("$r12_census_task")
+  done <"$SOURCE_ROOT/config/architecture/r12-census-class-tasks.txt"
+  [[ "${#R12_CENSUS_TASKS[@]}" -eq 22 ]] || {
+    printf '✗ committed R12 census class task count differs from 22\n' >&2
+    exit 1
+  }
   gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
-    :bean-commons:classes \
-    :bean-index:classes \
-    :bean-wallet:classes \
-    :dex-pending:classes \
-    :node-app:classes \
-    :node-diagnostics:classes \
-    :node-ops-forge:classes \
-    :node-ops-perf:classes \
-    :node-ops-tools:classes \
-    :relay-app:classes \
-    :relay-runtime:classes \
-    :sentry-agent:classes \
-    :sentry-coordinator:classes \
-    :sentry-domain:classes \
-    :sentry-enricher:classes \
-    :sentry-event:classes \
-    :sentry-forktracker:classes \
-    :sentry-ingest:classes \
-    :sentry-protocol:classes \
-    :sentry-spool:classes \
-    :sentry-validator:classes \
-    :tx-fuzzer:classes >&2
+    "${R12_CENSUS_TASKS[@]}" >&2
   verify_generated_evidence_postbuild
   run_validation "$GENERATED_EVIDENCE_ROOT" 0
   verify_generated_evidence_postbuild

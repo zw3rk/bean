@@ -28,8 +28,10 @@ expect_failure() {
   || fail "missing executable R12 census class helper: $HELPER_SOURCE"
 
 repository="$TMP/repository"
-mkdir -p "$repository/scripts/architecture"
+mkdir -p "$repository/scripts/architecture" "$repository/config/architecture"
 cp "$HELPER_SOURCE" "$repository/scripts/architecture/build-r12-census-classes.sh"
+cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
 printf 'build/\n.gradle/\n' >"$repository/.gitignore"
 git init -q "$repository"
 git -C "$repository" config user.name "R12 classes fixture"
@@ -44,6 +46,7 @@ cat >"$fake_gradle" <<'GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${1-}" == --version ]]; then
+  printf '%s\n' "$GRADLE_USER_HOME" >"$BEAN_TEST_VERSION_CACHE_CAPTURE"
   printf '%s\n' 'Gradle 9.4.1'
   exit 0
 fi
@@ -68,7 +71,9 @@ cache_parent="$TMP/caches"
 mkdir "$cache_parent"
 cache="$cache_parent/positive"
 capture="$TMP/gradle.capture"
+version_capture="$TMP/version-cache.capture"
 export BEAN_TEST_GRADLE_CAPTURE="$capture"
+export BEAN_TEST_VERSION_CACHE_CAPTURE="$version_capture"
 
 "$helper" \
   --repository "$repository" \
@@ -82,9 +87,11 @@ grep -Fq 'PASS: built exact R12 census classes' "$TMP/positive.out" \
 [[ "$(wc -l <"$capture" | tr -d ' ')" == 1 ]] \
   || fail "class helper did not invoke Gradle exactly once"
 expected_tasks=':bean-commons:classes :bean-index:classes :bean-wallet:classes :dex-pending:classes :node-app:classes :node-diagnostics:classes :node-ops-forge:classes :node-ops-perf:classes :node-ops-tools:classes :relay-app:classes :relay-runtime:classes :sentry-agent:classes :sentry-coordinator:classes :sentry-domain:classes :sentry-enricher:classes :sentry-event:classes :sentry-forktracker:classes :sentry-ingest:classes :sentry-protocol:classes :sentry-spool:classes :sentry-validator:classes :tx-fuzzer:classes'
-expected_args="--project-dir $repository --no-daemon --no-build-cache --rerun-tasks --max-workers=1 --console=plain $expected_tasks"
+expected_args="--project-dir $repository --no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --dependency-verification strict --max-workers=1 --console=plain $expected_tasks"
 [[ "$(<"$capture")" == "$cache"$'\t'"$expected_args" ]] \
   || fail "class helper Gradle invocation differs from the exact task/flag list"
+[[ "$(<"$version_capture")" == "$cache" ]] \
+  || fail "Gradle version check escaped the exact dedicated user home"
 
 existing_cache="$cache_parent/existing"
 mkdir "$existing_cache"

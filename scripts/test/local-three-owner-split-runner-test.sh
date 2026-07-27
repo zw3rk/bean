@@ -630,6 +630,17 @@ for owner in zw3rk bitgongjakso kalxas; do
   grep -Fxq "${owner}_owner_proof_manifest_sha256=$proof_sha" "$plan" \
     || fail "prepare plan did not bind the $owner proof manifest"
 done
+acceptance="$base/inputs/local-split-acceptance"
+acceptance_canonical=$(cd "$acceptance" && pwd -P)
+acceptance_sha=$(shasum -a 256 "$acceptance/manifest.tsv" | awk '{print $1}')
+grep -Fxq "local_split_acceptance_bundle=$acceptance_canonical" "$plan" \
+  || fail "prepare plan did not bind the external local split acceptance path"
+grep -Fxq "local_split_acceptance_manifest_sha256=$acceptance_sha" "$plan" \
+  || fail "prepare plan did not bind the local split acceptance manifest"
+[[ "$(shasum -a 256 \
+    "$base/coordinator/transaction/inputs/local-split-acceptance/manifest.tsv" \
+    | awk '{print $1}')" == "$acceptance_sha" ]] \
+  || fail "captured local split acceptance differs from the external bundle"
 [[ $(<"$base/coordinator/transaction/staged/kalxas/NOTICE") == \
   "Kalxas owner-specific notice" ]] || fail "Kalxas NOTICE bytes changed"
 [[ $(<"$base/coordinator/transaction/staged/bitgongjakso/NOTICE") == \
@@ -654,6 +665,17 @@ expect_failure "NOTICE swap" "Kalxas NOTICE caller identity changed after prepar
   runner_publish "$fixture" "$cut_sha" "$base"
 rm "$base/inputs/kalxas.NOTICE"
 mv "$base/inputs/kalxas.NOTICE.accepted" "$base/inputs/kalxas.NOTICE"
+
+mv "$acceptance" "$acceptance.accepted"
+cp -R "$acceptance.accepted" "$acceptance"
+expect_failure "acceptance swap" \
+  "local split acceptance caller identity changed after prepare" \
+  runner_publish "$fixture" "$cut_sha" "$base"
+find -P "$acceptance" -type d -exec chmod u+rwx {} +
+rm -rf "$acceptance"
+mv "$acceptance.accepted" "$acceptance"
+grep -Fxq 'state=PREPARED' "$state" \
+  || fail "acceptance swap rejection advanced the transaction state"
 
 kalxas_proof="$base/inputs/kalxas-owner-proof"
 mv "$kalxas_proof" "$kalxas_proof.accepted"
