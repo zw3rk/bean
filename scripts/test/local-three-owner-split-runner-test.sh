@@ -687,6 +687,16 @@ runner_stage_zw3rk() {
 
 [[ -x "$RUNNER" ]] || fail "missing executable runner: $RUNNER"
 
+bash_env_marker="$TMP/bash-env.marker"
+bash_env_hook="$TMP/bash-env.sh"
+printf 'printf "unexpected startup hook\\\\n" >%q\n' "$bash_env_marker" \
+  >"$bash_env_hook"
+chmod 0444 "$bash_env_hook"
+expect_failure "startup shell environment" "prepare is missing --source-repository" \
+  env BASH_ENV="$bash_env_hook" "$RUNNER" prepare
+[[ ! -e "$bash_env_marker" ]] \
+  || fail "runner executed BASH_ENV before establishing its authority boundary"
+
 fixture=$(prepare_fixture positive)
 cut_sha=$(git -C "$fixture" rev-parse HEAD)
 base="$TMP/positive/run"
