@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-local-split-distribution-proof.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-distribution-proof-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() {
@@ -44,6 +45,7 @@ cp "$VERIFIER_SOURCE" \
   "$source_repository/scripts/architecture/verify-local-split-distribution-proof.sh"
 printf '%s\n' bean-local-split-distribution-proof-fixture-v1 \
   >"$source_repository/.bean-local-split-distribution-proof-fixture"
+printf '%s\n' '**/build/' >"$source_repository/.gitignore"
 
 cat >"$source_repository/scripts/verify-local-artifact-repository.sh" <<'FAKE'
 #!/usr/bin/env bash
@@ -94,6 +96,7 @@ FAKE
 cat >"$source_repository/scripts/stage-local-node-distribution.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 source_sha=
 output=
 gradle=
@@ -106,6 +109,7 @@ while (($#)); do
   esac
   shift
 done
+cd "$ROOT"
 "$gradle" --no-daemon :node-app:installDist --max-workers=1 --console=plain
 mkdir "$output"
 version="0.1.0-cut.${source_sha:0:12}"
@@ -315,6 +319,8 @@ if [[ "${1-}" == --version ]]; then
   printf 'Gradle 9.4.1\n'
   exit 0
 fi
+test -n "${GRADLE_USER_HOME:-}"
+mkdir -p "$GRADLE_USER_HOME"
 printf '%s\t%s\n' "$PWD" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
 for argument in "$@"; do
   case "$argument" in
@@ -443,7 +449,7 @@ for index in "${!wrong_owner_args[@]}"; do
     wrong_owner_args[$index]="$TMP/kalxas-proof"
   fi
 done
-expect_failure "swapped owner proof" "owner mismatch" \
+expect_failure "swapped owner proof" "zw3rk owner proof failed" \
   "$coordinator" "${wrong_owner_args[@]}" --output "$TMP/swapped-proof"
 
 BEAN_DIST_PROOF_TEST_OMIT_APP=bean-wallet \
