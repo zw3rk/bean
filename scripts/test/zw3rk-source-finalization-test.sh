@@ -768,6 +768,31 @@ wait "$pid" 2>/dev/null || true
 run_finalizer recover "$killed_source" --action rollback >/dev/null
 assert_prepared "$killed_source"
 
+recovery_binding=$(new_fixture recovery-binding)
+run_finalizer prepare "$recovery_binding" >/dev/null
+ready="$recovery_binding/after-source.ready"
+set_finalizer_args "$recovery_binding"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-source-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+printf 'unbound_during_recovery=unsafe\n' \
+  >>"$recovery_binding/coordinator/transaction/plan.properties"
+{
+  printf 'state=ZW3RK_PRUNE_REHEARSAL_STAGED\n'
+  printf 'plan_sha256=%s\n' \
+    "$(sha256_file "$recovery_binding/coordinator/transaction/plan.properties")"
+} >"$recovery_binding/coordinator/transaction/state.properties"
+expect_failure "runner plan mutation before recovery" \
+  "runner plan bytes changed after prepare" \
+  run_finalizer recover "$recovery_binding" --action rollback
+[[ ! -e "$recovery_binding/source/cardano-bean" \
+  && -d "$recovery_binding/backup/cardano-bean-original/.git" ]] \
+  || fail "recovery binding failure mutated the interrupted layout"
+
 killed_source_complete=$(new_fixture killed-source-complete)
 run_finalizer prepare "$killed_source_complete" >/dev/null
 ready="$killed_source_complete/after-source.ready"
