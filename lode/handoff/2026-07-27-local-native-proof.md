@@ -32,8 +32,10 @@ rejected tip `b596f1d0025cba664484f19b2597001006f8c25f` is frozen at
 `backup/local-native-proof-shell-git-rejected-b596f1d00`. Its repair is on
 `split/local-native-proof-shell-git-repair-b596f1d00`, with RED
 `bec455ba84509853408ffad66788fbc4bcc7a9ff` and GREEN
-`cb1b34f4ca5062284a06ab4fbc17d9d21732b975`. It is not merged or pushed and must receive a fresh
-independent review.
+`cb1b34f4ca5062284a06ab4fbc17d9d21732b975`. A final case-normalization audit added RED
+`5d516a94e77347267cd483f8febcd6d4a8609351` and GREEN
+`624cbcb69cd1300aed84f26e6cf5b5fa482ec8a6` for canonical lowercase partial-clone keys. It is not
+merged or pushed and must receive a fresh independent review.
 
 ## Read first
 
