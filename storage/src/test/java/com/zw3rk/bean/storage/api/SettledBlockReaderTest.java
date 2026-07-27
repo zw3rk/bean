@@ -36,7 +36,6 @@ import java.lang.reflect.WildcardType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -67,11 +66,7 @@ final class SettledBlockReaderTest {
     try (ImmutableDb db = new ImmutableDb(root)) {
       db.append(40, 100, hash0, header0, body0);
       db.append(
-          41,
-          101,
-          hash1,
-          new byte[] {(byte) 0x81, 0x01},
-          new byte[] {(byte) 0x82, 0x01, 0x02});
+          41, 101, hash1, new byte[] {(byte) 0x81, 0x01}, new byte[] {(byte) 0x82, 0x01, 0x02});
     }
 
     try (SettledBlockReader reader = SettledBlockReader.open(root)) {
@@ -93,20 +88,16 @@ final class SettledBlockReaderTest {
       assertEquals(first, firstRead.block());
       assertEquals(new SettledBlockReader.Cursor(41), firstRead.nextCursor());
       SettledBlockReader.Next secondRead =
-          assertInstanceOf(
-              SettledBlockReader.Next.class, reader.read(firstRead.nextCursor()));
+          assertInstanceOf(SettledBlockReader.Next.class, reader.read(firstRead.nextCursor()));
       SettledBlockReader.EndOfStream end =
           assertInstanceOf(
               SettledBlockReader.EndOfStream.class, reader.read(secondRead.nextCursor()));
       assertEquals(new SettledBlockReader.Cursor(42), end.cursor());
 
       SettledBlockReader.Point point = new SettledBlockReader.Point(100, hash0);
-      assertEquals(
-          new SettledBlockReader.Cursor(41), reader.cursorAfter(point).orElseThrow());
+      assertEquals(new SettledBlockReader.Cursor(41), reader.cursorAfter(point).orElseThrow());
       assertTrue(
-          reader
-              .cursorAfter(new SettledBlockReader.Point(999, hash0))
-              .isEmpty(),
+          reader.cursorAfter(new SettledBlockReader.Point(999, hash0)).isEmpty(),
           "a matching hash at the wrong slot is not the requested point");
 
       byte[] leakedHash = first.point().hash();
@@ -135,8 +126,7 @@ final class SettledBlockReaderTest {
       assertTrue(reader.find(filled(32, 0x22)).isEmpty());
       assertTrue(reader.blockNumber(filled(32, 0x22)).isEmpty());
       SettledBlockReader.EndOfStream end =
-          assertInstanceOf(
-              SettledBlockReader.EndOfStream.class, reader.read(reader.firstCursor()));
+          assertInstanceOf(SettledBlockReader.EndOfStream.class, reader.read(reader.firstCursor()));
       assertEquals(reader.firstCursor(), end.cursor());
     }
   }
@@ -144,7 +134,8 @@ final class SettledBlockReaderTest {
   @Test
   void openingIsReadOnlyBoundedAndFailClosed() throws IOException {
     Path missing = temporaryDirectory.resolve("missing");
-    assertThrows(SettledBlockReader.InvalidStoreRootException.class, () -> SettledBlockReader.open(missing));
+    assertThrows(
+        SettledBlockReader.InvalidStoreRootException.class, () -> SettledBlockReader.open(missing));
 
     Path regularFile = temporaryDirectory.resolve("not-a-directory");
     Files.writeString(regularFile, "not a store");
@@ -159,15 +150,13 @@ final class SettledBlockReaderTest {
     Path symlink = temporaryDirectory.resolve("link");
     Files.createSymbolicLink(symlink, target);
     assertThrows(
-        SettledBlockReader.InvalidStoreRootException.class,
-        () -> SettledBlockReader.open(symlink));
+        SettledBlockReader.InvalidStoreRootException.class, () -> SettledBlockReader.open(symlink));
 
     Path corrupt = temporaryDirectory.resolve("corrupt");
     Files.createDirectories(corrupt);
     Files.write(corrupt.resolve("seg-00000000.dat"), new byte[] {0x01, 0x02, 0x03});
     assertThrows(
-        SettledBlockReader.CorruptStoreException.class,
-        () -> SettledBlockReader.open(corrupt));
+        SettledBlockReader.CorruptStoreException.class, () -> SettledBlockReader.open(corrupt));
 
     Path tooLarge = temporaryDirectory.resolve("too-large");
     try (ImmutableDb db = new ImmutableDb(tooLarge)) {
@@ -176,9 +165,7 @@ final class SettledBlockReaderTest {
     }
     assertThrows(
         SettledBlockReader.CorruptStoreException.class,
-        () ->
-            SettledBlockReader.open(
-                tooLarge, new SettledBlockReader.Settings(1)));
+        () -> SettledBlockReader.open(tooLarge, new SettledBlockReader.Settings(1)));
   }
 
   @Test

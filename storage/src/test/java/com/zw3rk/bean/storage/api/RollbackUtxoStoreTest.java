@@ -86,9 +86,7 @@ final class RollbackUtxoStoreTest {
 
       store.apply(
           new RollbackUtxoStore.BlockChanges(
-              point2,
-              List.of(a),
-              List.of(new RollbackUtxoStore.CreatedOutput(b, outputB))));
+              point2, List.of(a), List.of(new RollbackUtxoStore.CreatedOutput(b, outputB))));
       assertTrue(store.lookup(a).isEmpty());
       assertArrayEquals(outputB, store.lookup(b).orElseThrow());
 
@@ -102,7 +100,8 @@ final class RollbackUtxoStoreTest {
       assertArrayEquals(outputA, store.lookup(a).orElseThrow());
       assertTrue(store.lookup(b).isEmpty());
       assertInstanceOf(
-          RollbackUtxoStore.AlreadyAt.class, store.rollbackTo(new RollbackUtxoStore.Point(100, filled(32, 0x31))));
+          RollbackUtxoStore.AlreadyAt.class,
+          store.rollbackTo(new RollbackUtxoStore.Point(100, filled(32, 0x31))));
     }
   }
 
@@ -130,12 +129,7 @@ final class RollbackUtxoStoreTest {
     }
 
     RollbackUtxoStore.Settings reopen =
-        settings(
-            RollbackUtxoStore.OpenMode.OPEN_EXISTING,
-            checkpoint.durablePoint(),
-            1,
-            1,
-            16);
+        settings(RollbackUtxoStore.OpenMode.OPEN_EXISTING, checkpoint.durablePoint(), 1, 1, 16);
     try (RollbackUtxoStore restored = RollbackUtxoStore.createOrOpen(root, reopen)) {
       assertEquals(checkpoint.durablePoint(), restored.tip());
       assertArrayEquals(filled(4, 0x61), restored.lookup(a).orElseThrow());
@@ -167,10 +161,7 @@ final class RollbackUtxoStoreTest {
           RollbackUtxoStore.InvalidChangesException.class,
           () ->
               store.apply(
-                  new RollbackUtxoStore.BlockChanges(
-                      point(1, 0x01),
-                      List.of(a, a),
-                      List.of())));
+                  new RollbackUtxoStore.BlockChanges(point(1, 0x01), List.of(a, a), List.of())));
       assertThrows(
           RollbackUtxoStore.InvalidChangesException.class,
           () ->
@@ -185,8 +176,7 @@ final class RollbackUtxoStoreTest {
 
       store.apply(changes(point(2, 0x02), a, 1));
       assertInstanceOf(
-          RollbackUtxoStore.AlreadyApplied.class,
-          store.apply(changes(point(2, 0x02), b, 2)));
+          RollbackUtxoStore.AlreadyApplied.class, store.apply(changes(point(2, 0x02), b, 2)));
       assertThrows(
           RollbackUtxoStore.InvalidChangesException.class,
           () -> store.apply(changes(point(2, 0x03), c, 3)));
@@ -250,20 +240,14 @@ final class RollbackUtxoStoreTest {
               ExecutionException.class,
               () ->
                   executor
-                      .submit(
-                          () ->
-                              store.apply(
-                                  changes(point(2, 0x14), ref(0x15, 0), 0x16)))
+                      .submit(() -> store.apply(changes(point(2, 0x14), ref(0x15, 0), 0x16)))
                       .get());
-      assertInstanceOf(
-          RollbackUtxoStore.WrongWriterException.class, failure.getCause());
+      assertInstanceOf(RollbackUtxoStore.WrongWriterException.class, failure.getCause());
     }
 
     store.close();
     store.close();
-    assertThrows(
-        RollbackUtxoStore.ClosedStoreException.class,
-        () -> store.lookup(ref(0x12, 0)));
+    assertThrows(RollbackUtxoStore.ClosedStoreException.class, () -> store.lookup(ref(0x12, 0)));
   }
 
   @Test
@@ -284,9 +268,7 @@ final class RollbackUtxoStoreTest {
   private static RollbackUtxoStore.BlockChanges changes(
       RollbackUtxoStore.Point point, RollbackUtxoStore.OutputRef ref, int value) {
     return new RollbackUtxoStore.BlockChanges(
-        point,
-        List.of(),
-        List.of(new RollbackUtxoStore.CreatedOutput(ref, filled(4, value))));
+        point, List.of(), List.of(new RollbackUtxoStore.CreatedOutput(ref, filled(4, value))));
   }
 
   private static RollbackUtxoStore.Point point(long slot, int marker) {
