@@ -22,21 +22,21 @@ assert_contains() {
 write_family() {
   local repository=$1
   {
-    printf 'project\tartifact_id\tkind\tstatus\trefresh_after\n'
-    printf 'bean-platform\tbean-platform\tplatform\tprovisional\tLEAN05+R5+R6\n'
-    printf 'cbor\tcbor\tlibrary\tprovisional\tR5+R6\n'
-    printf 'consensus\tconsensus\tlibrary\tprovisional\tLEAN05+R5+R6\n'
-    printf 'crypto\tcrypto\tlibrary\tprovisional\tR5+R6\n'
-    printf 'crypto-ffi-sodium\tcrypto-ffi-sodium\tlibrary\tprovisional\tR5+R6\n'
-    printf 'ledger-byron\tledger-byron\tlibrary\tprovisional\tR5+R6\n'
-    printf 'ledger-conway\tledger-conway\tlibrary\tprovisional\tR5+R6\n'
-    printf 'ledger-dijkstra\tledger-dijkstra\tlibrary\tprovisional\tR5+R6\n'
-    printf 'network-mux\tnetwork-mux\tlibrary\tprovisional\tR5+R6\n'
-    printf 'network-protocols\tnetwork-protocols\tlibrary\tprovisional\tR5+R6\n'
-    printf 'node-diffusion\tnode-diffusion\tlibrary\tprovisional\tLEAN05+R5+R6\n'
-    printf 'node-observability-api\tnode-observability-api\tlibrary\tprovisional\tLEAN05+R6\n'
-    printf 'plutus-uplc\tplutus-uplc\tlibrary\tprovisional\tR5+R6\n'
-    printf 'storage\tstorage\tlibrary\tprovisional\tLEAN05+R5+R6\n'
+    printf 'project\tartifact_id\tkind\tstatus\tacceptance_basis\n'
+    printf 'bean-platform\tbean-platform\tplatform\taccepted\tADR-0041+LEAN05+R12\n'
+    printf 'cbor\tcbor\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'consensus\tconsensus\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
+    printf 'crypto\tcrypto\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'crypto-ffi-sodium\tcrypto-ffi-sodium\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'ledger-byron\tledger-byron\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'ledger-conway\tledger-conway\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'ledger-dijkstra\tledger-dijkstra\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'network-mux\tnetwork-mux\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'network-protocols\tnetwork-protocols\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'node-diffusion\tnode-diffusion\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
+    printf 'node-observability-api\tnode-observability-api\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
+    printf 'plutus-uplc\tplutus-uplc\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'storage\tstorage\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
   } >"$repository/config/architecture/zw3rk-artifact-family.tsv"
 }
 
@@ -64,14 +64,18 @@ fresh_positive() {
     printf '"node-diffusion", "node-observability-api", "plutus-uplc", "storage")\n'
   } >"$repository/settings.gradle.kts"
   {
+    printf 'val sourceSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+    # shellcheck disable=SC2016
+    printf 'val cutVersion = "0.1.0-cut.${sourceSha.take(12)}"\n'
     printf 'allprojects {\n'
     printf '  group = "com.zw3rk.bean"\n'
-    printf '  version = "0.1.0-cut.aaaaaaaaaaaa"\n'
+    printf '  version = cutVersion\n'
     printf '}\n'
   } >"$repository/build.gradle.kts"
   {
     # shellcheck disable=SC2016
     printf 'plugins { `maven-publish` }\n'
+    printf 'artifactId = familyRow.artifactId\n'
     printf 'publishing.repositories.maven {\n'
     printf '  url = rootProject.layout.buildDirectory.dir("cut04/maven-staging").get().asFile.toURI()\n'
     printf '}\n'
@@ -81,6 +85,12 @@ fresh_positive() {
     printf 'plugins { `java-platform`; id("cardano-bean.local-publication") }\n'
     printf 'val family = rootProject.file("config/architecture/zw3rk-artifact-family.tsv")\n'
     printf 'check(family.isFile)\n'
+    printf 'dependencies { constraints {\n'
+    printf '  family.forEach { library ->\n'
+    # shellcheck disable=SC2016
+    printf '    api("${project.group}:${library.artifactId}:${project.version}")\n'
+    printf '  }\n'
+    printf '} }\n'
   } >"$repository/bean-platform/build.gradle.kts"
   local module
   for module in \
@@ -110,9 +120,36 @@ positive_output=$("$CHECKER" "$positive" 2>&1) \
 assert_contains "positive fixture" "$positive_output" \
   "PASS: local artifact publication boundary"
 
+provisional=$(fresh_positive provisional)
+sed 's/\taccepted\t/\tprovisional\t/g' \
+  "$provisional/config/architecture/zw3rk-artifact-family.tsv" \
+  >"$provisional/config/architecture/zw3rk-artifact-family.tsv.next"
+mv "$provisional/config/architecture/zw3rk-artifact-family.tsv.next" \
+  "$provisional/config/architecture/zw3rk-artifact-family.tsv"
+expect_failure "provisional family" "$provisional" \
+  "artifact status must be accepted: provisional"
+
+mixed=$(fresh_positive mixed)
+sed 's/^cbor\tcbor\tlibrary\taccepted\t/cbor\tcbor\tlibrary\tprovisional\t/' \
+  "$mixed/config/architecture/zw3rk-artifact-family.tsv" \
+  >"$mixed/config/architecture/zw3rk-artifact-family.tsv.next"
+mv "$mixed/config/architecture/zw3rk-artifact-family.tsv.next" \
+  "$mixed/config/architecture/zw3rk-artifact-family.tsv"
+expect_failure "mixed family status" "$mixed" \
+  "artifact status must be accepted: provisional"
+
+unknown=$(fresh_positive unknown-status)
+sed 's/^cbor\tcbor\tlibrary\taccepted\t/cbor\tcbor\tlibrary\tapproved\t/' \
+  "$unknown/config/architecture/zw3rk-artifact-family.tsv" \
+  >"$unknown/config/architecture/zw3rk-artifact-family.tsv.next"
+mv "$unknown/config/architecture/zw3rk-artifact-family.tsv.next" \
+  "$unknown/config/architecture/zw3rk-artifact-family.tsv"
+expect_failure "unknown family status" "$unknown" \
+  "artifact status must be accepted: approved"
+
 for forbidden in node-app testkit bean-commons bean-wallet bean-index relay-app sentry-agent; do
   fixture=$(fresh_positive "forbidden-$forbidden")
-  printf '%s\t%s\tlibrary\tprovisional\tR5+R6\n' "$forbidden" "$forbidden" \
+  printf '%s\t%s\tlibrary\taccepted\tADR-0041+R12\n' "$forbidden" "$forbidden" \
     >>"$fixture/config/architecture/zw3rk-artifact-family.tsv"
   expect_failure "forbidden project $forbidden" "$fixture" \
     "forbidden publication project: $forbidden"
@@ -136,7 +173,7 @@ expect_failure "observability seam is mandatory" "$missing_observability" \
   "required publication project missing: node-observability-api"
 
 duplicate=$(fresh_positive duplicate)
-printf 'storage\tstorage\tlibrary\tprovisional\tLEAN05+R5+R6\n' \
+printf 'storage\tstorage\tlibrary\taccepted\tADR-0041+LEAN05+R12\n' \
   >>"$duplicate/config/architecture/zw3rk-artifact-family.tsv"
 expect_failure "duplicate row" "$duplicate" "duplicate publication project: storage"
 
@@ -163,12 +200,69 @@ write_module "$extra_plugin" bean-wallet
 expect_failure "unlisted module applies plugin" "$extra_plugin" \
   "unlisted project applies local-publication plugin: bean-wallet"
 
-for forbidden_token in mavenLocal includeBuild dependencySubstitution; do
+wrong_group=$(fresh_positive wrong-group)
+sed 's/group = "com.zw3rk.bean"/group = "example.invalid"/' \
+  "$wrong_group/build.gradle.kts" >"$wrong_group/build.gradle.kts.next"
+mv "$wrong_group/build.gradle.kts.next" "$wrong_group/build.gradle.kts"
+expect_failure "publication group drift" "$wrong_group" \
+  "publication group must be com.zw3rk.bean"
+
+wrong_version=$(fresh_positive wrong-version)
+sed 's/0.1.0-cut/0.2.0-cut/' \
+  "$wrong_version/build.gradle.kts" >"$wrong_version/build.gradle.kts.next"
+mv "$wrong_version/build.gradle.kts.next" "$wrong_version/build.gradle.kts"
+expect_failure "publication version drift" "$wrong_version" \
+  "publication version must derive from exact source SHA"
+
+missing_platform_plugin=$(fresh_positive missing-platform-plugin)
+sed 's/`java-platform`;//' "$missing_platform_plugin/bean-platform/build.gradle.kts" \
+  >"$missing_platform_plugin/bean-platform/build.gradle.kts.next"
+mv "$missing_platform_plugin/bean-platform/build.gradle.kts.next" \
+  "$missing_platform_plugin/bean-platform/build.gradle.kts"
+expect_failure "missing java-platform plugin" "$missing_platform_plugin" \
+  "bean-platform lacks java-platform plugin"
+
+missing_platform_constraint=$(fresh_positive missing-platform-constraint)
+sed '/api("${project.group}:${library.artifactId}:${project.version}")/d' \
+  "$missing_platform_constraint/bean-platform/build.gradle.kts" \
+  >"$missing_platform_constraint/bean-platform/build.gradle.kts.next"
+mv "$missing_platform_constraint/bean-platform/build.gradle.kts.next" \
+  "$missing_platform_constraint/bean-platform/build.gradle.kts"
+expect_failure "missing immutable platform constraint" "$missing_platform_constraint" \
+  "bean-platform lacks immutable family constraints"
+
+missing_publish_plugin=$(fresh_positive missing-publish-plugin)
+sed 's/`maven-publish`/`java-library`/' \
+  "$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts" \
+  >"$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts.next"
+mv "$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts.next" \
+  "$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts"
+expect_failure "missing maven-publish plugin" "$missing_publish_plugin" \
+  "local-publication convention lacks maven-publish plugin"
+
+for forbidden_token in mavenLocal includeBuild dependencySubstitution flatDir sourceControl; do
   fixture=$(fresh_positive "fallback-$forbidden_token")
   printf '%s()\n' "$forbidden_token" >>"$fixture/settings.gradle.kts"
   expect_failure "forbidden fallback $forbidden_token" "$fixture" \
     "forbidden publication fallback token: $forbidden_token"
 done
+
+sibling=$(fresh_positive sibling-fallback)
+printf 'maven { url = uri("../sibling-repository") }\n' >>"$sibling/settings.gradle.kts"
+expect_failure "sibling repository fallback" "$sibling" \
+  "forbidden sibling repository fallback"
+
+project_fallback=$(fresh_positive project-fallback)
+printf 'dependencies { api(project(":cbor")) }\n' \
+  >>"$project_fallback/bean-platform/build.gradle.kts"
+expect_failure "platform project fallback" "$project_fallback" \
+  "bean-platform must constrain immutable coordinates, not projects"
+
+file_fallback=$(fresh_positive file-fallback)
+printf 'dependencies { api(files("../cbor.jar")) }\n' \
+  >>"$file_fallback/bean-platform/build.gradle.kts"
+expect_failure "platform file fallback" "$file_fallback" \
+  "forbidden publication fallback token: files("
 
 for mutable in '0.1.+' 'latest.release' '[0.1,0.2]' '0.1.0-SNAPSHOT'; do
   fixture=$(fresh_positive "mutable-${mutable//[^A-Za-z0-9]/-}")

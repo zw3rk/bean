@@ -114,7 +114,7 @@ positive=$(fresh_repository positive)
 positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
   || fail "positive repository failed: $positive_output"
 assert_contains "positive repository" "$positive_output" \
-  "PASS: verified provisional local artifact repository"
+  "PASS: verified accepted local artifact repository"
 
 tampered=$(fresh_repository tampered)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$tampered"
@@ -166,6 +166,24 @@ sed -i.bak 's/^source_sha=.*/source_sha=0000000000000000000000000000000000000000
 rm "$wrong_source/.bean-evidence/provenance.properties.bak"
 expect_failure "wrong provenance" "provenance source SHA mismatch" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" "$wrong_source"
+
+missing_family_status=$(fresh_repository missing-family-status)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$missing_family_status"
+sed -i.bak '/^artifact_family_status=/d' \
+  "$missing_family_status/.bean-evidence/provenance.properties"
+rm "$missing_family_status/.bean-evidence/provenance.properties.bak"
+expect_failure "missing accepted family status" \
+  "provenance accepted artifact-family status missing" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$missing_family_status"
+
+provisional_family_status=$(fresh_repository provisional-family-status)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$provisional_family_status"
+sed -i.bak 's/^artifact_family_status=.*/artifact_family_status=provisional/' \
+  "$provisional_family_status/.bean-evidence/provenance.properties"
+rm "$provisional_family_status/.bean-evidence/provenance.properties.bak"
+expect_failure "provisional artifact family provenance" \
+  "provenance accepted artifact-family status missing" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$provisional_family_status"
 
 bad_sbom=$(fresh_repository bad-sbom)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$bad_sbom"
