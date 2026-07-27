@@ -9,6 +9,7 @@ version=
 owner=
 candidate=
 reviewed_metadata=
+review_attestation=
 output=
 
 usage() {
@@ -20,6 +21,7 @@ Usage: package-owner-cold-proof-bundle.sh \
   --owner zw3rk|bitgongjakso|kalxas \
   --candidate IMMUTABLE_CANDIDATE_DIRECTORY \
   --reviewed-metadata INDEPENDENT_REVIEWED_METADATA_FILE \
+  --review-attestation IMMUTABLE_EXTERNAL_ATTESTATION_FILE \
   --output ABSENT_ABSOLUTE_DIRECTORY
 
 The reviewed metadata must already satisfy the owner proof verifier. This command copies it
@@ -58,6 +60,10 @@ while (($#)); do
       shift
       reviewed_metadata=${1-}
       ;;
+    --review-attestation)
+      shift
+      review_attestation=${1-}
+      ;;
     --output)
       shift
       output=${1-}
@@ -79,6 +85,7 @@ done
 [[ -n "$owner" ]] || fail "--owner is required"
 [[ -n "$candidate" ]] || fail "--candidate is required"
 [[ -n "$reviewed_metadata" ]] || fail "--reviewed-metadata is required"
+[[ -n "$review_attestation" ]] || fail "--review-attestation is required"
 [[ -n "$output" ]] || fail "--output is required"
 [[ "$owner" == zw3rk || "$owner" == bitgongjakso || "$owner" == kalxas ]] \
   || fail "unsupported owner: $owner"
@@ -256,6 +263,9 @@ VERIFIER=$committed_verifier
 
 candidate=$(canonical_existing_directory "$candidate" "candidate")
 reviewed_metadata=$(canonical_existing_file "$reviewed_metadata" "reviewed metadata")
+review_attestation=$(
+  canonical_existing_file "$review_attestation" "review attestation"
+)
 output=$(canonical_absent_output "$output")
 path_is_within "$candidate" "$repository" \
   && fail "candidate must be outside the source repository"
@@ -271,6 +281,16 @@ if [[ "$packager_root" != "$repository" ]]; then
 fi
 path_is_within "$reviewed_metadata" "$candidate" \
   && fail "reviewed metadata must be independent of the candidate directory"
+path_is_within "$review_attestation" "$repository" \
+  && fail "review attestation must be outside the source repository"
+if [[ "$packager_root" != "$repository" ]]; then
+  path_is_within "$review_attestation" "$packager_root" \
+    && fail "review attestation must be outside the packager script root"
+fi
+path_is_within "$review_attestation" "$candidate" \
+  && fail "review attestation must be independent of the candidate directory"
+[[ "$review_attestation" != "$reviewed_metadata" ]] \
+  || fail "review attestation and reviewed metadata must be distinct files"
 path_is_within "$output" "$repository" \
   && fail "output target must be outside the source repository"
 if [[ "$packager_root" != "$repository" ]]; then
@@ -293,6 +313,15 @@ LC_ALL=C perl -0777 -e '
 ' "$reviewed_metadata" \
   || fail "reviewed metadata contains a control byte or lacks a final newline"
 reviewed_metadata_sha=$(sha256_file "$reviewed_metadata")
+attestation_mode=$(entry_mode "$review_attestation") \
+  || fail "cannot inspect review attestation mode"
+[[ "$attestation_mode" =~ ^[0-7]{3,4}$ ]] \
+  || fail "cannot parse review attestation mode"
+(( (8#$attestation_mode & 8#222) == 0 )) \
+  || fail "review attestation must be immutable"
+[[ $(entry_links "$review_attestation") == 1 ]] \
+  || fail "review attestation must not be a hard link"
+review_attestation_sha=$(sha256_file "$review_attestation")
 
 assert_source_roots_unchanged() {
   local head
@@ -506,6 +535,50 @@ validate_candidate() {
 
 validate_candidate
 candidate_manifest_sha=$(sha256_file "$candidate/candidate-manifest.tsv")
+verify_review_attestation() {
+  local attestation=$1
+  local format_row owner_row cut_row version_row candidate_row metadata_row
+  local reviewer_row reviewed_at_row extra
+  LC_ALL=C perl -0777 -e '
+    my $bytes = <>;
+    exit(
+      ($bytes =~ /[\x00-\x08\x0b-\x1f\x7f]/ || $bytes !~ /\n\z/) ? 1 : 0
+    );
+  ' "$attestation" \
+    || fail "review attestation contains a control byte or lacks a final newline"
+  exec 3<"$attestation"
+  IFS= read -r format_row <&3 || fail "review attestation is truncated"
+  IFS= read -r owner_row <&3 || fail "review attestation is truncated"
+  IFS= read -r cut_row <&3 || fail "review attestation is truncated"
+  IFS= read -r version_row <&3 || fail "review attestation is truncated"
+  IFS= read -r candidate_row <&3 || fail "review attestation is truncated"
+  IFS= read -r metadata_row <&3 || fail "review attestation is truncated"
+  IFS= read -r reviewer_row <&3 || fail "review attestation is truncated"
+  IFS= read -r reviewed_at_row <&3 || fail "review attestation is truncated"
+  IFS= read -r extra <&3 || true
+  exec 3<&-
+  [[ -z "$extra" ]] || fail "review attestation is malformed"
+  [[ "$format_row" == \
+    "format=bean-owner-cold-proof-review-attestation-v1" ]] \
+    || fail "review attestation format mismatch"
+  [[ "$owner_row" == "owner=$owner" ]] || fail "review attestation owner mismatch"
+  [[ "$cut_row" == "cut_sha=$cut_sha" ]] \
+    || fail "review attestation CUT_SHA mismatch"
+  [[ "$version_row" == "version=$version" ]] \
+    || fail "review attestation version mismatch"
+  [[ "$candidate_row" == \
+    "candidate_manifest_sha256=$candidate_manifest_sha" ]] \
+    || fail "review attestation candidate manifest SHA-256 mismatch"
+  [[ "$metadata_row" == \
+    "reviewed_metadata_sha256=$reviewed_metadata_sha" ]] \
+    || fail "review attestation reviewed metadata SHA-256 mismatch"
+  [[ "$reviewer_row" =~ ^reviewer=[A-Za-z0-9][A-Za-z0-9._@+-]{2,127}$ ]] \
+    || fail "review attestation reviewer identity is malformed"
+  [[ "$reviewed_at_row" =~ \
+    ^reviewed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || fail "review attestation timestamp is malformed"
+}
+verify_review_attestation "$review_attestation"
 write_metadata_artifact_ledger \
   "$candidate/gradle/verification-metadata.xml" \
   "$tmp/candidate-artifacts.tsv"
@@ -549,6 +622,8 @@ validate_candidate
   || fail "candidate changed during bundle packaging"
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle packaging"
+[[ "$(sha256_file "$review_attestation")" == "$review_attestation_sha" ]] \
+  || fail "review attestation changed during bundle packaging"
 assert_source_roots_unchanged
 
 stage_verifier_output=$(
@@ -565,6 +640,8 @@ stage_verifier_output=$(
 validate_candidate
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle verification"
+[[ "$(sha256_file "$review_attestation")" == "$review_attestation_sha" ]] \
+  || fail "review attestation changed during bundle verification"
 assert_source_roots_unchanged
 [[ ! -e "$output" && ! -L "$output" ]] \
   || fail "output target was claimed during bundle publication"
@@ -593,8 +670,11 @@ verifier_output=$(
 validate_candidate
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle publication"
+[[ "$(sha256_file "$review_attestation")" == "$review_attestation_sha" ]] \
+  || fail "review attestation changed during bundle publication"
 assert_source_roots_unchanged
 installed=1
 reservation_active=0
+printf 'review_attestation_sha256=%s\n' "$review_attestation_sha"
 printf '%s\n' "$verifier_output"
 printf 'PASS: packaged reviewed owner cold-proof bundle: %s\n' "$output"
