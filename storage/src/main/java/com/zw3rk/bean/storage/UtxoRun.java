@@ -26,6 +26,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -190,6 +191,117 @@ public final class UtxoRun implements AutoCloseable {
     fsync(idxPath);
     fsync(bloomPath);
     return open(dir, name);
+  }
+
+  /**
+   * Build from an already strictly sorted, duplicate-free stream with an exact declared count.
+   *
+   * <p>Unlike {@link #build}, this path never collects index records: data, fixed-width index and
+   * bloom are written in one pass, so heap is bounded by the bloom plus the current entry. It is
+   * the internal provider bootstrap sink after the facade's bounded external sort.
+   */
+  static UtxoRun buildSorted(
+      Path dir, String name, Iterator<Entry> sortedEntries, long expectedCount, int bitsPerKey)
+      throws IOException {
+    if (expectedCount < 0) {
+      throw new IllegalArgumentException("expectedCount must be non-negative");
+    }
+    Files.createDirectories(dir);
+    Path datPath = dir.resolve(name + ".dat");
+    Path idxPath = dir.resolve(name + ".idx");
+    Path bloomPath = dir.resolve(name + ".bloom");
+    if (Files.exists(datPath, LinkOption.NOFOLLOW_LINKS)
+        || Files.exists(idxPath, LinkOption.NOFOLLOW_LINKS)
+        || Files.exists(bloomPath, LinkOption.NOFOLLOW_LINKS)) {
+      throw new StorageException("refusing to replace existing run files for " + name);
+    }
+
+    BloomFilter bloom = BloomFilter.create(expectedCount, bitsPerKey);
+    long count = 0;
+    long offset = 0;
+    byte[] previousKey = null;
+    try (OutputStream data =
+            new BufferedOutputStream(
+                Files.newOutputStream(
+                    datPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE));
+        DataOutputStream index =
+            new DataOutputStream(
+                new BufferedOutputStream(
+                    Files.newOutputStream(
+                        idxPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)))) {
+      index.writeInt(MAGIC);
+      index.writeInt(VERSION);
+      index.writeLong(expectedCount);
+      while (sortedEntries.hasNext()) {
+        if (count >= expectedCount) {
+          throw new StorageException("sorted run input exceeds declared count " + expectedCount);
+        }
+        Entry entry = sortedEntries.next();
+        byte[] key = key(entry.txId(), entry.ix());
+        if (previousKey != null && compareKey(previousKey, key) >= 0) {
+          throw new StorageException("sorted run input is out of order or contains a duplicate");
+        }
+        previousKey = key;
+        int length;
+        long valueOffset;
+        if (entry.tombstone()) {
+          valueOffset = 0;
+          length = TOMBSTONE_LEN;
+        } else {
+          byte[] value = entry.value();
+          valueOffset = offset;
+          length = value.length;
+          data.write(value);
+          offset = Math.addExact(offset, value.length);
+        }
+        index.write(key);
+        index.writeLong(valueOffset);
+        index.writeInt(length);
+        bloom.add(h1(key), h2(key));
+        count++;
+      }
+      if (count != expectedCount) {
+        throw new StorageException(
+            "sorted run input count " + count + " != declared " + expectedCount);
+      }
+    } catch (IOException | RuntimeException | Error failure) {
+      deleteBuildFile(datPath);
+      deleteBuildFile(idxPath);
+      deleteBuildFile(bloomPath);
+      throw failure;
+    }
+
+    try (DataOutputStream out =
+        new DataOutputStream(
+            new BufferedOutputStream(
+                Files.newOutputStream(
+                    bloomPath, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)))) {
+      bloom.writeTo(out);
+    } catch (IOException | RuntimeException | Error failure) {
+      deleteBuildFile(datPath);
+      deleteBuildFile(idxPath);
+      deleteBuildFile(bloomPath);
+      throw failure;
+    }
+    try {
+      fsync(datPath);
+      fsync(idxPath);
+      fsync(bloomPath);
+      return open(dir, name);
+    } catch (IOException | RuntimeException | Error failure) {
+      deleteBuildFile(datPath);
+      deleteBuildFile(idxPath);
+      deleteBuildFile(bloomPath);
+      throw failure;
+    }
+  }
+
+  private static void deleteBuildFile(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException ignored) {
+      // The caller's owned bootstrap staging root remains quarantined and will be removed.
+    }
   }
 
   private static void fsync(Path file) throws IOException {

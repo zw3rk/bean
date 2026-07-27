@@ -227,6 +227,31 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
   }
 
+  /**
+   * Internal provider bootstrap from a strictly sorted, exact-count stream.
+   *
+   * <p>The supported facade performs the bounded external sort and owns the staging root; this
+   * adapter preserves that boundedness through the final run build.
+   */
+  public static LsmUtxoStore bootstrapSorted(
+      Path dir, int bitsPerKey, Iterator<UtxoRun.Entry> sortedBase, long entryCount, long baseSlot)
+      throws IOException {
+    DirLock lock = acquireDirLock(dir);
+    try {
+      Files.deleteIfExists(dir.resolve(Manifest.FILE));
+      deleteRunFilesNotIn(dir, Set.of());
+      UtxoRun run0 = UtxoRun.buildSorted(dir, runName(0), sortedBase, entryCount, bitsPerKey);
+      RunRef ref = new RunRef(run0, 0, 0, baseSlot, entryCount);
+      LsmUtxoStore store =
+          new LsmUtxoStore(dir, bitsPerKey, DEFAULT_FANOUT, List.of(ref), 1, baseSlot, lock);
+      store.persistManifest();
+      return store;
+    } catch (IOException | RuntimeException | Error failure) {
+      lock.release();
+      throw failure;
+    }
+  }
+
   // -------------------------------------------------------------------- write
 
   /** Record the present value at {@code (txId, ix)} produced at {@code slot}. Single writer. */

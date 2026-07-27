@@ -26,6 +26,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Read-only provider API for Bean's settled block history.
@@ -43,10 +44,13 @@ public final class SettledBlockReader implements AutoCloseable {
   /** Default maximum accepted settled-block count for a read-only open. */
   private static final long DEFAULT_MAX_BLOCKS = 1_000_000_000L;
 
+  private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
+  private final Runnable beforeRead;
   private ImmutableDb store;
 
-  private SettledBlockReader(ImmutableDb store) {
+  private SettledBlockReader(ImmutableDb store, Runnable beforeRead) {
     this.store = Objects.requireNonNull(store, "store");
+    this.beforeRead = Objects.requireNonNull(beforeRead, "beforeRead");
   }
 
   /** Open a settled store read-only with the default bounded block-count limit. */
@@ -63,10 +67,25 @@ public final class SettledBlockReader implements AutoCloseable {
           "settled store root must be an existing non-symbolic-link directory");
     }
     try {
-      return new SettledBlockReader(ImmutableDb.openReadOnly(root, settings.maximumBlocks()));
+      return new SettledBlockReader(
+          ImmutableDb.openReadOnly(root, settings.maximumBlocks()), () -> {});
     } catch (IllegalArgumentException corrupt) {
       throw new CorruptStoreException("settled store violates its opening invariants", corrupt);
     } catch (StorageException corrupt) {
+      throw new CorruptStoreException("cannot open settled store", corrupt);
+    }
+  }
+
+  static SettledBlockReader openForTest(Path root, Runnable beforeRead) {
+    Objects.requireNonNull(beforeRead, "beforeRead");
+    Objects.requireNonNull(root, "root");
+    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+      throw new InvalidStoreRootException(
+          "settled store root must be an existing non-symbolic-link directory");
+    }
+    try {
+      return new SettledBlockReader(ImmutableDb.openReadOnly(root, DEFAULT_MAX_BLOCKS), beforeRead);
+    } catch (IllegalArgumentException | StorageException corrupt) {
       throw new CorruptStoreException("cannot open settled store", corrupt);
     }
   }
@@ -152,6 +171,20 @@ public final class SettledBlockReader implements AutoCloseable {
     }
   }
 
+  /** Exact retained settled range without exposing provider offsets or segment layout. */
+  public record Frontier(long blockCount, Optional<Point> first, Optional<Point> tip) {
+    public Frontier {
+      if (blockCount < 0) {
+        throw new IllegalArgumentException("blockCount must be non-negative");
+      }
+      first = Objects.requireNonNull(first, "first");
+      tip = Objects.requireNonNull(tip, "tip");
+      if ((blockCount == 0) != first.isEmpty() || (blockCount == 0) != tip.isEmpty()) {
+        throw new IllegalArgumentException("frontier endpoints must match blockCount");
+      }
+    }
+  }
+
   /** Immutable position of the next block a cursor read will attempt. */
   public record Cursor(long nextBlockNumber) {
     public Cursor {
@@ -185,6 +218,28 @@ public final class SettledBlockReader implements AutoCloseable {
   /** Number of retained settled blocks. */
   public long size() {
     return call(() -> current().size());
+  }
+
+  /** Retained count and exact first/tip points. */
+  public Frontier frontier() {
+    return call(
+        () -> {
+          ImmutableDb db = current();
+          if (db.size() == 0) {
+            return new Frontier(0, Optional.empty(), Optional.empty());
+          }
+          ImmutableDb.StoredBlock first =
+              db.next(null)
+                  .orElseThrow(
+                      () -> new CorruptStoreException("non-empty store has no first block"));
+          ImmutableDb.StoredBlock tip =
+              db.tip()
+                  .orElseThrow(() -> new CorruptStoreException("non-empty store has no tip block"));
+          return new Frontier(
+              db.size(),
+              Optional.of(new Point(first.slotNo(), first.hash())),
+              Optional.of(new Point(tip.slotNo(), tip.hash())));
+        });
   }
 
   /** Read a retained block by block number. */
@@ -275,20 +330,25 @@ public final class SettledBlockReader implements AutoCloseable {
 
   /** Close the owned read-only handle. Repeated close is a no-op. */
   @Override
-  public synchronized void close() {
-    if (store == null) {
-      return;
-    }
-    ImmutableDb closing = store;
-    store = null;
+  public void close() {
+    lifecycle.writeLock().lock();
     try {
-      closing.close();
-    } catch (StorageException failure) {
-      throw new CorruptStoreException("closing settled store failed", failure);
+      if (store == null) {
+        return;
+      }
+      ImmutableDb closing = store;
+      store = null;
+      try {
+        closing.close();
+      } catch (StorageException failure) {
+        throw new CorruptStoreException("closing settled store failed", failure);
+      }
+    } finally {
+      lifecycle.writeLock().unlock();
     }
   }
 
-  private synchronized ImmutableDb current() {
+  private ImmutableDb current() {
     if (store == null) {
       throw new ClosedStoreException("settled store is closed");
     }
@@ -296,12 +356,19 @@ public final class SettledBlockReader implements AutoCloseable {
   }
 
   private <T> T call(Operation<T> operation) {
+    lifecycle.readLock().lock();
     try {
+      current();
+      beforeRead.run();
       return operation.run();
-    } catch (ClosedStoreException | CorruptStoreException | IllegalArgumentException failure) {
+    } catch (ClosedStoreException | CorruptStoreException failure) {
       throw failure;
+    } catch (IllegalArgumentException malformed) {
+      throw new CorruptStoreException("settled store contains a malformed value", malformed);
     } catch (StorageException failure) {
       throw new CorruptStoreException("settled store read failed", failure);
+    } finally {
+      lifecycle.readLock().unlock();
     }
   }
 

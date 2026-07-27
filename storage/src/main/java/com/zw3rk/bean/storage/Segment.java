@@ -171,7 +171,7 @@ final class Segment implements AutoCloseable {
    * to the end of the last intact record, so the next append overwrites the garbage tail.
    */
   List<Located> scan() {
-    return scan(Long.MAX_VALUE);
+    return scan(Long.MAX_VALUE, false);
   }
 
   /**
@@ -179,6 +179,18 @@ final class Segment implements AutoCloseable {
    * allocating its prefix/hash or publishing it to the caller.
    */
   List<Located> scan(long maximumRecords) {
+    return scan(maximumRecords, false);
+  }
+
+  /**
+   * Read-only audit scan: unlike writable crash recovery, any bytes after the last complete record
+   * are corruption rather than a tail to discard.
+   */
+  List<Located> scanStrict(long maximumRecords) {
+    return scan(maximumRecords, true);
+  }
+
+  private List<Located> scan(long maximumRecords, boolean strict) {
     if (maximumRecords < 0) {
       throw new IllegalArgumentException("maximumRecords must be non-negative");
     }
@@ -196,6 +208,19 @@ final class Segment implements AutoCloseable {
         long blockNo = prefix.getLong();
         long slotNo = prefix.getLong();
         int hashLen = prefix.getInt();
+        if (strict && (blockNo < 0 || slotNo < 0 || hashLen != 32)) {
+          throw new StorageException(
+              "invalid settled record identity in "
+                  + file
+                  + " at "
+                  + pos
+                  + ": block="
+                  + blockNo
+                  + " slot="
+                  + slotNo
+                  + " hashLen="
+                  + hashLen);
+        }
         long hashAt = pos + RECORD_PREFIX;
         if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt > fileSize - hashLen - Integer.BYTES) {
           break; // truncated or corrupt tail
@@ -218,6 +243,10 @@ final class Segment implements AutoCloseable {
             new Located(blockNo, slotNo, hashBuf.array(), headerAt, headerLen, bodyAt, bodyLen));
         observe(blockNo, slotNo);
         pos = bodyAt + bodyLen;
+      }
+      if (strict && pos != fileSize) {
+        throw new StorageException(
+            "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
       appendOffset = pos;
       return out;

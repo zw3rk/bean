@@ -176,8 +176,26 @@ public final class ImmutableDb implements AutoCloseable {
         migrateLegacyFileIfPresent(dir);
         Files.createDirectories(dir);
       }
-      if (!loadIndex(maximumBlocks)) {
-        openAndScanSegments(maximumBlocks);
+      if (readOnly) {
+        boolean indexed = loadIndex(maximumBlocks);
+        if (indexed && blockCount == 0) {
+          List<Integer> present = listSegmentIds(dir, true, maximumSegmentCount(maximumBlocks));
+          if (!present.equals(new ArrayList<>(segments.keySet()))) {
+            throw new StorageException(
+                "empty immutable metadata is inconsistent with present segment files");
+          }
+          return; // a valid empty store is identified by its checked sidecar metadata
+        }
+        if (indexed) {
+          clearPartialOpen(); // nonempty diagnostics audit the record bytes, never trust offsets
+        }
+        openAndScanSegments(maximumBlocks, true);
+        if (blockCount == 0) {
+          throw new StorageException(
+              "read-only ImmutableDb has no valid empty-store metadata or settled records");
+        }
+      } else if (!loadIndex(maximumBlocks)) {
+        openAndScanSegments(maximumBlocks, false);
       }
     } catch (IOException e) {
       clearPartialOpen();
@@ -550,6 +568,10 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Scan every present segment (ascending id) to rebuild the indices; open the tail as active. */
   private void openAndScanSegments(long maxBlocks) throws IOException {
+    openAndScanSegments(maxBlocks, false);
+  }
+
+  private void openAndScanSegments(long maxBlocks, boolean strict) throws IOException {
     List<Integer> ids = listSegmentIds(dir, readOnly, maximumSegmentCount(maxBlocks));
     if (ids.isEmpty()) {
       if (!readOnly) {
@@ -559,12 +581,34 @@ public final class ImmutableDb implements AutoCloseable {
       return;
     }
     long attemptedRecords = 0;
+    Long previousBlock = null;
+    Long previousSlot = null;
+    Integer previousSegment = null;
     for (int id : ids) {
+      if (strict && previousSegment != null && id != previousSegment + 1) {
+        throw new StorageException(
+            "discontinuous immutable segment ids: " + previousSegment + " then " + id);
+      }
+      previousSegment = id;
       Segment seg = openSegment(id);
       long remaining = maxBlocks - attemptedRecords;
-      for (Segment.Located loc : seg.scan(remaining)) {
+      List<Segment.Located> located = strict ? seg.scanStrict(remaining) : seg.scan(remaining);
+      for (Segment.Located loc : located) {
+        if (strict
+            && previousBlock != null
+            && loc.blockNo() != previousBlock
+            && (previousBlock == Long.MAX_VALUE || loc.blockNo() != previousBlock + 1)) {
+          throw new StorageException(
+              "discontinuous immutable block numbers: " + previousBlock + " then " + loc.blockNo());
+        }
+        if (strict && previousSlot != null && loc.slotNo() <= previousSlot) {
+          throw new StorageException(
+              "non-increasing immutable slots: " + previousSlot + " then " + loc.slotNo());
+        }
         attemptedRecords++;
         indexLocated(id, loc);
+        previousBlock = loc.blockNo();
+        previousSlot = loc.slotNo();
       }
     }
     active = segments.get(ids.get(ids.size() - 1)); // highest id is the tail
