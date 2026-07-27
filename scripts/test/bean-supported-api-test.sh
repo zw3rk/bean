@@ -313,21 +313,26 @@ write_manifest_from_base() {
   } >"$output"
 }
 
-expect_manifest_failure() {
+expect_manifest_failure_from_base() {
   local label=$1
-  local current=$2
+  local base=$2
+  local current=$3
   local output
   if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
     BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/positive/observations.tsv" \
     BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
     BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
-    BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-base.paths" \
+    BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$base" \
     BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$current" \
     "$CHECKER" 2>&1); then
     fail "$label passed"
   fi
   assert_contains "$label" "$output" \
     "delta is not the exact approved R10 report rows"
+}
+
+expect_manifest_failure() {
+  expect_manifest_failure_from_base "$1" "$TMP/universal-base.paths" "$2"
 }
 
 write_manifest_from_base "$TMP/universal-current.paths" "${APPROVED_MANIFEST_ADDITIONS[@]}"
@@ -346,8 +351,29 @@ BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
   BEAN_SUPPORTED_API_FIXTURE_CHANGED_PATHS="config/architecture/kalxas-extraction.paths" \
   BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_BASE="$TMP/universal-current.paths" \
-  BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
+BEAN_SUPPORTED_API_FIXTURE_UNIVERSAL_CURRENT="$TMP/universal-current.paths" \
   "$CHECKER" >/dev/null
+
+write_manifest_from_base "$TMP/universal-preaccepted-duplicate.paths" \
+  "${APPROVED_MANIFEST_ADDITIONS[@]}" "${APPROVED_MANIFEST_ADDITIONS[0]}"
+expect_manifest_failure_from_base \
+  "duplicate preaccepted universal-manifest report row" \
+  "$TMP/universal-preaccepted-duplicate.paths" \
+  "$TMP/universal-preaccepted-duplicate.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-preaccepted-conflict.paths"
+perl -0pi -e \
+  's#(pkg-07r10-supported-zw3rk-api-census-046d173cf[.]md\t-\t)split-coordinator#$1zw3rk#' \
+  "$TMP/universal-preaccepted-conflict.paths"
+expect_manifest_failure_from_base \
+  "conflicting preaccepted universal-manifest report row" \
+  "$TMP/universal-preaccepted-conflict.paths" \
+  "$TMP/universal-preaccepted-conflict.paths"
+
+cp "$TMP/universal-current.paths" "$TMP/universal-malformed.paths"
+printf 'malformed\tmanifest\trow\n' >>"$TMP/universal-malformed.paths"
+expect_manifest_failure "malformed universal-manifest row" \
+  "$TMP/universal-malformed.paths"
 
 expect_manifest_failure "missing all approved universal-manifest additions" \
   "$TMP/universal-base.paths"
