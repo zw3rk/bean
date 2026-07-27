@@ -55,6 +55,7 @@ ARG_KALXAS_NOTICE=
 ARG_KALXAS_TARGET=
 ARG_BITGONG_TARGET=
 ARG_ARCHIVE=
+ARG_ARCHIVE_AUTHORITY=
 ARG_ZW3RK_PRUNE=
 ARG_PRUNE_AUTHORITY=
 ARG_DOWNSTREAM_VALIDATION=
@@ -75,6 +76,7 @@ usage:
     --kalxas-target ABSENT_ABSOLUTE_PATH
     --bitgongjakso-target ABSENT_ABSOLUTE_PATH
     --coordinator-archive ABSENT_ABSOLUTE_PATH
+    --coordinator-archive-authority ABSOLUTE_PRIVATE_FILE
     --zw3rk-prune-staging ABSENT_ABSOLUTE_PATH
     --zw3rk-prune-authority ABSOLUTE_FILE
 
@@ -237,13 +239,20 @@ property() {
 write_state() {
   local archive=$1
   local state=$2
+  local plan="$archive/plan.properties"
   local temporary="$archive/.state.properties.tmp.$$"
-  [[ -f "$archive/plan.properties" && ! -L "$archive/plan.properties" ]] \
+  [[ -f "$plan" && ! -L "$plan" ]] \
     || fail "cannot write state without a regular plan"
   (
     umask 077
     printf 'state=%s\n' "$state"
-    printf 'plan_sha256=%s\n' "$(sha256_file "$archive/plan.properties")"
+    printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
+    printf 'coordinator_archive_authority=%s\n' \
+      "$(property "$plan" coordinator_archive_authority)"
+    printf 'coordinator_archive_authority_sha256=%s\n' \
+      "$(property "$plan" coordinator_archive_authority_sha256)"
+    printf 'coordinator_archive_approved_path=%s\n' \
+      "$(property "$plan" coordinator_archive_approved_path)"
   ) >"$temporary"
   mv "$temporary" "$archive/state.properties"
 }
@@ -276,6 +285,51 @@ assert_private_archive_root() {
         && ($stat[2] & 07777) == 0700;
   ' "$archive" \
     || fail "coordinator archive root must be owned by the current caller with mode 0700"
+}
+
+assert_private_archive_authority_file() {
+  local authority=$1
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    my @stat = lstat($path);
+    exit 1
+      unless @stat
+        && S_ISREG($stat[2])
+        && !S_ISLNK($stat[2])
+        && $stat[4] == $>
+        && ($stat[2] & 07777) == 0600;
+  ' "$authority" \
+    || fail "coordinator archive authority must be owned by the current caller with mode 0600"
+}
+
+validate_archive_authority() {
+  local authority=$1
+  local archive=$2
+  assert_private_archive_authority_file "$authority"
+  LC_ALL=C perl -e '
+    use strict;
+    use warnings;
+    local $/;
+    my $bytes = <>;
+    my @line = split(/\n/, $bytes, -1);
+    exit 1 unless @line == 3 && pop(@line) eq "";
+    exit 1 unless $line[0] eq "format=bean-coordinator-archive-authority-v1";
+    exit 1 unless $line[1] =~ /^approved_archive=.+$/;
+  ' "$authority" \
+    || fail "coordinator archive authority must contain exactly the version and approved path"
+  [[ $(property "$authority" format) == \
+    bean-coordinator-archive-authority-v1 ]] \
+    || fail "coordinator archive authority has the wrong format"
+  local approved canonical
+  approved=$(property "$authority" approved_archive)
+  canonical=$(canonical_destination_path \
+    "$approved" "coordinator archive authority approved path")
+  [[ "$approved" == "$canonical" ]] \
+    || fail "coordinator archive authority approved path must be canonical"
+  [[ "$archive" == "$approved" ]] \
+    || fail "coordinator archive differs from approved external authority"
 }
 
 capture_regular_file() {
@@ -731,6 +785,7 @@ reset_common_args() {
   ARG_KALXAS_TARGET=
   ARG_BITGONG_TARGET=
   ARG_ARCHIVE=
+  ARG_ARCHIVE_AUTHORITY=
   ARG_ZW3RK_PRUNE=
   ARG_PRUNE_AUTHORITY=
   ARG_DOWNSTREAM_VALIDATION=
@@ -754,6 +809,10 @@ parse_common_args() {
       --kalxas-target) shift; ARG_KALXAS_TARGET=${1-} ;;
       --bitgongjakso-target) shift; ARG_BITGONG_TARGET=${1-} ;;
       --coordinator-archive) shift; ARG_ARCHIVE=${1-} ;;
+      --coordinator-archive-authority)
+        shift
+        ARG_ARCHIVE_AUTHORITY=${1-}
+        ;;
       --zw3rk-prune-staging) shift; ARG_ZW3RK_PRUNE=${1-} ;;
       --zw3rk-prune-authority) shift; ARG_PRUNE_AUTHORITY=${1-} ;;
       --downstream-validation)
@@ -780,6 +839,8 @@ parse_common_args() {
   [[ -n "$ARG_BITGONG_TARGET" ]] \
     || fail "$phase is missing --bitgongjakso-target"
   [[ -n "$ARG_ARCHIVE" ]] || fail "$phase is missing --coordinator-archive"
+  [[ -n "$ARG_ARCHIVE_AUTHORITY" ]] \
+    || fail "$phase is missing --coordinator-archive-authority"
   [[ -n "$ARG_ZW3RK_PRUNE" ]] || fail "$phase is missing --zw3rk-prune-staging"
   [[ -n "$ARG_PRUNE_AUTHORITY" ]] \
     || fail "$phase is missing --zw3rk-prune-authority"
@@ -848,6 +909,10 @@ validate_common_inputs() {
   ARG_PRUNE_AUTHORITY=$(
     canonical_file "$ARG_PRUNE_AUTHORITY" "zw3rk prune authority"
   )
+  ARG_ARCHIVE_AUTHORITY=$(
+    canonical_file \
+      "$ARG_ARCHIVE_AUTHORITY" "coordinator archive authority"
+  )
   ARG_KALXAS_TARGET=$(
     canonical_destination_path "$ARG_KALXAS_TARGET" "Kalxas target"
   )
@@ -871,6 +936,10 @@ validate_common_inputs() {
     ARG_ARCHIVE=$(canonical_existing_dir "$ARG_ARCHIVE" "coordinator archive")
     assert_private_archive_root "$ARG_ARCHIVE"
   fi
+  validate_archive_authority "$ARG_ARCHIVE_AUTHORITY" "$ARG_ARCHIVE"
+  if path_contains "$ARG_ARCHIVE" "$ARG_ARCHIVE_AUTHORITY"; then
+    fail "coordinator archive authority must remain external to the archive"
+  fi
   local protected_output
   for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -890,6 +959,9 @@ validate_common_inputs() {
     "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
     "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
   validate_target_identities
+  assert_outside_source \
+    "$ARG_SOURCE" "$ARG_ARCHIVE_AUTHORITY" \
+    "coordinator archive authority"
   local output
   for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -954,6 +1026,14 @@ validate_archive() {
   [[ $(property "$archive/state.properties" plan_sha256) == \
     "$(sha256_file "$archive/plan.properties")" ]] \
     || fail "coordinator archive plan/state integrity mismatch"
+  local key
+  for key in coordinator_archive_authority \
+    coordinator_archive_authority_sha256 \
+    coordinator_archive_approved_path; do
+    [[ $(property "$archive/state.properties" "$key") == \
+      "$(property "$archive/plan.properties" "$key")" ]] \
+      || fail "coordinator archive plan/state authority binding mismatch"
+  done
   assert_archive_symlink_free "$archive"
 }
 
@@ -981,6 +1061,11 @@ assert_plan_binding() {
     || fail "explicit Bitgongjakso target differs from prepared authority"
   [[ $(property "$plan" coordinator_archive) == "$ARG_ARCHIVE" ]] \
     || fail "explicit coordinator archive differs from prepared authority"
+  [[ $(property "$plan" coordinator_archive_authority) == \
+    "$ARG_ARCHIVE_AUTHORITY" ]] \
+    || fail "explicit coordinator archive authority differs from prepared authority"
+  [[ $(property "$plan" coordinator_archive_approved_path) == "$ARG_ARCHIVE" ]] \
+    || fail "prepared archive approval differs from explicit coordinator archive"
   [[ $(property "$plan" zw3rk_prune_staging) == "$ARG_ZW3RK_PRUNE" ]] \
     || fail "explicit zw3rk prune staging differs from prepared authority"
   [[ $(property "$plan" zw3rk_prune_authority) == "$ARG_PRUNE_AUTHORITY" ]] \
@@ -1008,9 +1093,14 @@ check_bound_inputs() {
   assert_caller_file_unchanged \
     "$ARG_PRUNE_AUTHORITY" "$(property "$plan" zw3rk_prune_authority_identity)" \
     "$(property "$plan" zw3rk_prune_authority_sha256)" "zw3rk prune authority"
+  assert_caller_file_unchanged \
+    "$ARG_ARCHIVE_AUTHORITY" \
+    "$(property "$plan" coordinator_archive_authority_identity)" \
+    "$(property "$plan" coordinator_archive_authority_sha256)" \
+    "coordinator archive authority"
   local captured key expected label
   for key in artifact_tuple zw3rk_notice bitgongjakso_notice kalxas_notice \
-    zw3rk_prune_authority; do
+    zw3rk_prune_authority coordinator_archive_authority; do
     case "$key" in
       artifact_tuple)
         captured="$archive/inputs/artifact-tuple.properties"
@@ -1026,6 +1116,10 @@ check_bound_inputs() {
         captured="$archive/inputs/zw3rk-prune-authority.properties"
         label="zw3rk prune authority"
         ;;
+      coordinator_archive_authority)
+        captured="$archive/inputs/coordinator-archive-authority.properties"
+        label="coordinator archive authority"
+        ;;
     esac
     [[ -f "$captured" && ! -L "$captured" && -O "$captured" ]] \
       || fail "captured $label is absent, non-regular, or a symlink"
@@ -1035,6 +1129,9 @@ check_bound_inputs() {
   done
   validate_prune_authority \
     "$archive/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
+  validate_archive_authority \
+    "$archive/inputs/coordinator-archive-authority.properties" "$ARG_ARCHIVE"
+  validate_archive_authority "$ARG_ARCHIVE_AUTHORITY" "$ARG_ARCHIVE"
   check_artifact_tuple \
     "$archive/inputs/artifact-tuple.properties" "$ARG_ARTIFACT_REPOSITORY" \
     "$ARG_CUT_SHA"
@@ -1349,12 +1446,13 @@ prepare_split() {
   trap 'handle_prepare_signal 129' HUP
   mkdir -p "$stage/private" "$stage/inputs" "$stage/staged" "$stage/evidence"
   local artifact_identity zw3rk_notice_identity bitgong_notice_identity
-  local kalxas_notice_identity authority_identity
+  local kalxas_notice_identity authority_identity archive_authority_identity
   artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
   zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
   bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
   kalxas_notice_identity=$(path_identity "$ARG_KALXAS_NOTICE" file)
   authority_identity=$(path_identity "$ARG_PRUNE_AUTHORITY" file)
+  archive_authority_identity=$(path_identity "$ARG_ARCHIVE_AUTHORITY" file)
   capture_regular_file \
     "$ARG_ARTIFACT_TUPLE" "$stage/inputs/artifact-tuple.properties" \
     "artifact tuple"
@@ -1368,8 +1466,14 @@ prepare_split() {
   capture_regular_file \
     "$ARG_PRUNE_AUTHORITY" \
     "$stage/inputs/zw3rk-prune-authority.properties" "zw3rk prune authority"
+  capture_regular_file \
+    "$ARG_ARCHIVE_AUTHORITY" \
+    "$stage/inputs/coordinator-archive-authority.properties" \
+    "coordinator archive authority"
   validate_prune_authority \
     "$stage/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
+  validate_archive_authority \
+    "$stage/inputs/coordinator-archive-authority.properties" "$ARG_ARCHIVE"
   check_artifact_tuple \
     "$stage/inputs/artifact-tuple.properties" "$ARG_ARTIFACT_REPOSITORY" \
     "$ARG_CUT_SHA"
@@ -1466,6 +1570,11 @@ prepare_split() {
     "$ARG_PRUNE_AUTHORITY" "$authority_identity" \
     "$(sha256_file "$stage/inputs/zw3rk-prune-authority.properties")" \
     "zw3rk prune authority"
+  assert_private_archive_authority_file "$ARG_ARCHIVE_AUTHORITY"
+  assert_caller_file_unchanged \
+    "$ARG_ARCHIVE_AUTHORITY" "$archive_authority_identity" \
+    "$(sha256_file "$stage/inputs/coordinator-archive-authority.properties")" \
+    "coordinator archive authority"
 
   local git_version filter_version gitleaks_version perl_version
   local kalxas_tree bitgong_tree zw3rk_tree
@@ -1508,6 +1617,12 @@ prepare_split() {
     printf 'kalxas_target=%s\n' "$ARG_KALXAS_TARGET"
     printf 'bitgongjakso_target=%s\n' "$ARG_BITGONG_TARGET"
     printf 'coordinator_archive=%s\n' "$ARG_ARCHIVE"
+    printf 'coordinator_archive_authority=%s\n' "$ARG_ARCHIVE_AUTHORITY"
+    printf 'coordinator_archive_authority_identity=%s\n' \
+      "$archive_authority_identity"
+    printf 'coordinator_archive_authority_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/coordinator-archive-authority.properties")"
+    printf 'coordinator_archive_approved_path=%s\n' "$ARG_ARCHIVE"
     printf 'zw3rk_prune_staging=%s\n' "$ARG_ZW3RK_PRUNE"
     printf 'zw3rk_prune_authority=%s\n' "$ARG_PRUNE_AUTHORITY"
     printf 'zw3rk_prune_authority_identity=%s\n' "$authority_identity"

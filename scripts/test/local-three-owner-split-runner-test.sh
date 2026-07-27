@@ -179,11 +179,19 @@ write_external_inputs() {
 write_archive_authority() {
   local path=$1
   local approved_archive=$2
+  approved_archive=$(canonical_fixture_destination "$approved_archive")
   {
     printf 'format=bean-coordinator-archive-authority-v1\n'
     printf 'approved_archive=%s\n' "$approved_archive"
   } >"$path"
   chmod 0600 "$path"
+}
+
+canonical_fixture_destination() {
+  local path=$1
+  local parent
+  parent=$(cd "$(dirname "$path")" && pwd -P)
+  printf '%s/%s\n' "$parent" "$(basename "$path")"
 }
 
 runner_prepare() {
@@ -203,6 +211,25 @@ runner_prepare() {
     --coordinator-archive "$base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
+    --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
+}
+
+runner_prepare_without_archive_authority() {
+  local fixture=$1
+  local cut_sha=$2
+  local base=$3
+  "$RUNNER" prepare --fixture-mode \
+    --source-repository "$fixture" \
+    --cut-sha "$cut_sha" \
+    --artifact-repository "$base/artifacts" \
+    --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
+    --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
+    --kalxas-notice "$base/inputs/kalxas.NOTICE" \
+    --kalxas-target "$base/kalxas/cardano-bean" \
+    --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
+    --coordinator-archive "$base/coordinator/transaction" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -275,20 +302,24 @@ runner_prepare "$fixture" "$cut_sha" "$base"
 grep -Fxq 'state=PREPARED' "$base/coordinator/transaction/state.properties" \
   || fail "prepare state is not PREPARED"
 authority="$base/inputs/coordinator-archive-authority.properties"
+authority_canonical=$(canonical_fixture_destination "$authority")
+archive_canonical=$(
+  canonical_fixture_destination "$base/coordinator/transaction"
+)
 authority_sha=$(shasum -a 256 "$authority" | awk '{print $1}')
 plan="$base/coordinator/transaction/plan.properties"
 state="$base/coordinator/transaction/state.properties"
-grep -Fxq "coordinator_archive_authority=$authority" "$plan" \
+grep -Fxq "coordinator_archive_authority=$authority_canonical" "$plan" \
   || fail "prepare plan did not bind the external archive authority path"
 grep -Fxq "coordinator_archive_authority_sha256=$authority_sha" "$plan" \
   || fail "prepare plan did not bind the external archive authority hash"
-grep -Fxq "coordinator_archive_approved_path=$base/coordinator/transaction" "$plan" \
+grep -Fxq "coordinator_archive_approved_path=$archive_canonical" "$plan" \
   || fail "prepare plan did not bind the approved archive path"
-grep -Fxq "coordinator_archive_authority=$authority" "$state" \
+grep -Fxq "coordinator_archive_authority=$authority_canonical" "$state" \
   || fail "prepare state did not bind the external archive authority path"
 grep -Fxq "coordinator_archive_authority_sha256=$authority_sha" "$state" \
   || fail "prepare state did not bind the external archive authority hash"
-grep -Fxq "coordinator_archive_approved_path=$base/coordinator/transaction" "$state" \
+grep -Fxq "coordinator_archive_approved_path=$archive_canonical" "$state" \
   || fail "prepare state did not bind the approved archive path"
 [[ $(<"$base/coordinator/transaction/staged/kalxas/NOTICE") == \
   "Kalxas owner-specific notice" ]] || fail "Kalxas NOTICE bytes changed"
@@ -300,6 +331,11 @@ write_archive_authority "$authority" "$base/coordinator/transaction"
 expect_failure "archive authority swap" \
   "coordinator archive authority caller identity changed after prepare" \
   runner_publish "$fixture" "$cut_sha" "$base"
+grep -Fxq 'state=PREPARED' "$state" \
+  || fail "archive authority rejection advanced the transaction state"
+[[ ! -e "$base/kalxas/cardano-bean" \
+  && ! -e "$base/bitgongjakso/cardano-bean" ]] \
+  || fail "archive authority rejection published a downstream target"
 rm "$authority"
 mv "$authority.accepted" "$authority"
 
@@ -316,9 +352,13 @@ grep -Fxq 'state=DOWNSTREAM_PUBLISHED' "$base/coordinator/transaction/state.prop
   || fail "publish state is not DOWNSTREAM_PUBLISHED"
 
 printf 'tampered=1\n' >>"$authority"
-expect_failure "archive authority bytes before zw3rk stage" \
-  "coordinator archive authority caller bytes changed after prepare" \
+expect_failure "malformed archive authority before zw3rk stage" \
+  "coordinator archive authority must contain exactly the version and approved path" \
   runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+grep -Fxq 'state=DOWNSTREAM_PUBLISHED' "$state" \
+  || fail "malformed archive authority advanced the transaction state"
+[[ ! -e "$base/zw3rk-prune-rehearsal" ]] \
+  || fail "malformed archive authority published the zw3rk rehearsal"
 write_archive_authority "$authority" "$base/coordinator/transaction"
 
 kalxas_tree=$(sed -n 's/^tree_sha256=//p' \
@@ -484,6 +524,12 @@ mkdir -p "$authority_base/kalxas" "$authority_base/bitgongjakso" \
   "$authority_base/coordinator"
 write_external_inputs "$authority_base" "$authority_sha_cut" "$authority_fixture"
 authority_file="$authority_base/inputs/coordinator-archive-authority.properties"
+expect_failure "missing archive authority" \
+  "prepare is missing --coordinator-archive-authority" \
+  runner_prepare_without_archive_authority \
+    "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "missing archive authority rejection created the archive"
 chmod 0644 "$authority_file"
 expect_failure "permissive archive authority" \
   "coordinator archive authority must be owned by the current caller with mode 0600" \
@@ -506,6 +552,18 @@ expect_failure "unapproved coordinator archive" \
   runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
 [[ ! -e "$authority_base/coordinator/transaction" ]] \
   || fail "unapproved archive rejection created the archive"
+write_archive_authority "$authority_file" "$authority_base/coordinator/transaction"
+{
+  printf 'format=bean-coordinator-archive-authority-v1\n'
+  printf 'approved_archive=%s\n' \
+    "$authority_base/coordinator/../coordinator/transaction"
+} >"$authority_file"
+chmod 0600 "$authority_file"
+expect_failure "non-canonical archive approval" \
+  "coordinator archive authority approved path must be canonical" \
+  runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "non-canonical archive authority rejection created the archive"
 write_archive_authority "$authority_file" "$authority_base/coordinator/transaction"
 printf 'unexpected=property\n' >>"$authority_file"
 expect_failure "extended archive authority format" \
@@ -641,11 +699,12 @@ cp -R "$publish_base/coordinator/transaction" "$alternate_archive"
 chmod 0700 "$alternate_archive"
 alternate_plan="$alternate_archive/plan.properties"
 alternate_state="$alternate_archive/state.properties"
+alternate_canonical=$(canonical_fixture_destination "$alternate_archive")
 perl -pi -e \
-  "s#^coordinator_archive=.*#coordinator_archive=$alternate_archive#;" \
+  "s#^coordinator_archive=.*#coordinator_archive=$alternate_canonical#;" \
   "$alternate_plan"
 perl -pi -e \
-  "s#^coordinator_archive_approved_path=.*#coordinator_archive_approved_path=$alternate_archive#;" \
+  "s#^coordinator_archive_approved_path=.*#coordinator_archive_approved_path=$alternate_canonical#;" \
   "$alternate_plan" "$alternate_state"
 alternate_plan_sha=$(shasum -a 256 "$alternate_plan" | awk '{print $1}')
 perl -pi -e "s/^plan_sha256=.*/plan_sha256=$alternate_plan_sha/" \
