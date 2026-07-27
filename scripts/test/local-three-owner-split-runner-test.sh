@@ -15,6 +15,13 @@ set -euo pipefail
 exit 0
 GITLEAKS
 chmod +x "$TMP/bin/gitleaks"
+cat >"$TMP/bin/gradle" <<'GRADLE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'fixture Gradle must be invoked through the committed class helper\n' >&2
+exit 1
+GRADLE
+chmod +x "$TMP/bin/gradle"
 PATH="$TMP/bin:$PATH"
 export PATH
 
@@ -55,6 +62,7 @@ set -euo pipefail
 
 epoch=
 require_remediated=0
+acceptance_bundle=
 repository=
 while (($#)); do
   case "$1" in
@@ -64,6 +72,10 @@ while (($#)); do
       ;;
     --require-remediated)
       require_remediated=1
+      ;;
+    --local-split-acceptance-bundle)
+      shift
+      acceptance_bundle=${1-}
       ;;
     -*)
       printf 'fixture API gate: unknown option: %s\n' "$1" >&2
@@ -92,8 +104,88 @@ done
   printf 'fixture API gate: repository is required\n' >&2
   exit 1
 }
+if [[ -n "$acceptance_bundle" ]]; then
+  [[ -d "$acceptance_bundle" && -f "$acceptance_bundle/manifest.tsv" ]] || {
+    printf 'fixture API gate: acceptance bundle is required\n' >&2
+    exit 1
+  }
+  [[ -f "$repository/build/r12-classes.marker" ]] || {
+    printf 'fixture API gate: R12 classes were not built before the checker\n' >&2
+    exit 1
+  }
+fi
 printf 'PASS fixture api\n'
 GATE
+  chmod +x "$path"
+}
+
+write_r12_class_helper() {
+  local path=$1
+  mkdir -p "$(dirname "$path")"
+  cat >"$path" <<'HELPER'
+#!/usr/bin/env bash
+set -euo pipefail
+repository=
+source_sha=
+cache=
+gradle=
+while (($#)); do
+  case "$1" in
+    --repository) shift; repository=${1-} ;;
+    --source-sha) shift; source_sha=${1-} ;;
+    --gradle-user-home) shift; cache=${1-} ;;
+    --gradle) shift; gradle=${1-} ;;
+    *) printf 'fixture class helper: unknown option: %s\n' "$1" >&2; exit 1 ;;
+  esac
+  shift
+done
+[[ "$(git -C "$repository" rev-parse HEAD)" == "$source_sha" ]] || exit 1
+[[ ! -e "$cache" && ! -L "$cache" ]] || exit 1
+[[ -x "$gradle" ]] || exit 1
+mkdir "$cache" "$repository/build"
+printf 'compiled before checker\n' >"$repository/build/r12-classes.marker"
+printf 'PASS fixture R12 classes\n'
+HELPER
+  chmod +x "$path"
+}
+
+write_acceptance_verifier() {
+  local path=$1
+  mkdir -p "$(dirname "$path")"
+  cat >"$path" <<'VERIFIER'
+#!/usr/bin/env bash
+set -euo pipefail
+repository=
+bundle=
+accepted_table=
+tuple=
+zw3rk=
+bitgong=
+kalxas=
+while (($#)); do
+  case "$1" in
+    --repository) shift; repository=${1-} ;;
+    --bundle) shift; bundle=${1-} ;;
+    --accepted-table) shift; accepted_table=${1-} ;;
+    --artifact-tuple) shift; tuple=${1-} ;;
+    --zw3rk-owner-proof-bundle) shift; zw3rk=${1-} ;;
+    --bitgongjakso-owner-proof-bundle) shift; bitgong=${1-} ;;
+    --kalxas-owner-proof-bundle) shift; kalxas=${1-} ;;
+    *) printf 'fixture acceptance verifier: unknown option: %s\n' "$1" >&2; exit 1 ;;
+  esac
+  shift
+done
+[[ -d "$repository" && -d "$bundle" && -f "$bundle/manifest.tsv" ]] || exit 1
+[[ -f "$accepted_table" && -f "$tuple" ]] || exit 1
+[[ -f "$zw3rk/manifest.tsv" && -f "$bitgong/manifest.tsv" \
+  && -f "$kalxas/manifest.tsv" ]] || exit 1
+grep -Fxq 'format=bean-local-split-acceptance-bundle-v1-fixture' \
+  "$bundle/manifest.tsv"
+printf 'source_sha=%s\n' "$(git -C "$repository" rev-parse HEAD)"
+printf 'machine_proof_scope=artifact+configuration+global-closure\n'
+printf 'acceptance_bundle_sha256=%s\n' \
+  "$(shasum -a 256 "$bundle/manifest.tsv" | awk '{print $1}')"
+VERIFIER
   chmod +x "$path"
 }
 
@@ -105,6 +197,7 @@ prepare_fixture() {
   printf 'Apache License fixture\n' >"$fixture/LICENSE"
   printf 'bean-local-three-owner-split-fixture-v1\n' \
     >"$fixture/.bean-split-runner-fixture"
+  printf 'build/\n' >>"$fixture/.gitignore"
   mkdir -p "$fixture/config"
   printf 'Copyright fixture\n' >"$fixture/config/license-header.txt"
   for path in \
@@ -158,6 +251,12 @@ MAKE
   write_gate "$fixture/scripts/check-shared-path-placement.sh" "placement"
   write_gate "$fixture/scripts/check-repository-boundary-contracts.sh" "contracts"
   write_supported_api_gate "$fixture/scripts/check-bean-supported-api.sh"
+  write_r12_class_helper \
+    "$fixture/scripts/architecture/build-r12-census-classes.sh"
+  write_acceptance_verifier \
+    "$fixture/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+  printf 'fixture accepted table\n' \
+    >"$fixture/config/architecture/bean-supported-api.tsv"
   write_gate "$fixture/scripts/check-local-artifact-publication.sh" "publication"
   write_gate "$fixture/scripts/check-owner-root-templates.sh" "roots"
   write_gate "$fixture/scripts/architecture/check-cut-history-maps.sh" "history maps"
@@ -208,6 +307,11 @@ write_external_inputs() {
   for owner in zw3rk bitgongjakso kalxas; do
     write_owner_proof_bundle "$base/inputs/$owner-owner-proof" "$owner" "$cut_sha"
   done
+  mkdir "$base/inputs/local-split-acceptance"
+  printf 'format=bean-local-split-acceptance-bundle-v1-fixture\n' \
+    >"$base/inputs/local-split-acceptance/manifest.tsv"
+  chmod 0400 "$base/inputs/local-split-acceptance/manifest.tsv"
+  chmod 0500 "$base/inputs/local-split-acceptance"
 }
 
 owner_proof_projects() {
@@ -357,6 +461,7 @@ runner_prepare() {
     --cut-sha "$cut_sha" \
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -382,6 +487,7 @@ runner_prepare_without_archive_authority() {
     --cut-sha "$cut_sha" \
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -410,6 +516,7 @@ runner_publish() {
     --cut-sha "$cut_sha" \
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -435,6 +542,7 @@ runner_stage_zw3rk() {
     --cut-sha "$cut_sha" \
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
+    --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
