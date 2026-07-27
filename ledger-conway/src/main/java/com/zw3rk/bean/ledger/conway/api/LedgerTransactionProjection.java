@@ -117,6 +117,33 @@ public final class LedgerTransactionProjection {
         snapshot);
   }
 
+  /**
+   * Project one exact Conway or Dijkstra standalone transaction envelope.
+   *
+   * <p>Conway's envelope is {@code [body, witnesses, is_valid, auxiliary/null]}; Dijkstra removes
+   * the phase-2 validity field and is {@code [body, witnesses, auxiliary/null]}. This method
+   * accepts exactly those definite three- and four-element forms, consumes the complete input, and
+   * preserves the exact caller bytes. A three-element Dijkstra transaction is projected as
+   * phase-2-valid because that era has no top-level {@code is_valid} field. Call {@link
+   * #fromStandalone(byte[])} when a consumer specifically requires the four-element Conway form.
+   *
+   * @param standaloneCbor exact standalone transaction CBOR
+   * @return its immutable, era-neutral value projection
+   * @throws RuntimeException if the envelope is malformed, incomplete, trailing, or not arity 3/4
+   */
+  public static TransactionView fromEraNeutralStandalone(byte[] standaloneCbor) {
+    byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    StrictTxArityCheck.inspect(snapshot);
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(snapshot);
+    return project(
+        decoded.body(),
+        decoded.rawBody(),
+        decoded.rawWitnessSet(),
+        decoded.rawAuxiliaryData(),
+        decoded.valid(),
+        snapshot);
+  }
+
   static TransactionView projectBlockTransaction(ConwayBlockBody.BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
     byte[] standalone =

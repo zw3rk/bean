@@ -145,7 +145,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       }
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(resp.body());
       LedgerTransactionProjection.TransactionView projected =
-          LedgerTransactionProjection.fromStandalone(resp.body());
+          LedgerTransactionProjection.fromEraNeutralStandalone(resp.body());
       String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
       if (seenTx.txId().length > 0 && !txId.equals(HexFormat.of().formatHex(seenTx.txId()))) {
         return; // do not stream an order for a body whose announced id disagrees

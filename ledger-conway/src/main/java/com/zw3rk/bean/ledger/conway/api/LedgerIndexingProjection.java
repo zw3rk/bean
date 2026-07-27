@@ -170,15 +170,38 @@ public final class LedgerIndexingProjection {
       boolean phase2Valid,
       boolean hasExactRawBody) {
     WitnessArtifacts artifacts = projectArtifacts(witnesses);
+    DeclaredBody declared = declaredBody(body, rawBody, hasExactRawBody);
     AppliedEffects effects =
         phase2Valid
-            ? validEffects(body, rawBody, hasExactRawBody, artifacts.redeemers())
-            : invalidEffects(body, rawBody, hasExactRawBody);
-    return new IndexingView(transaction, effects, artifacts);
+            ? validEffects(body, declared, artifacts.redeemers())
+            : invalidEffects(body, declared);
+    return new IndexingView(transaction, declared, effects, artifacts);
+  }
+
+  private static DeclaredBody declaredBody(
+      Transaction transaction, byte[] rawBody, boolean hasExactRawBody) {
+    List<byte[]> rawOutputs = hasExactRawBody ? ConwayTx.rawOutputs(rawBody) : List.of();
+    List<Output> outputs = new ArrayList<>(transaction.outputs().size());
+    for (int i = 0; i < transaction.outputs().size(); i++) {
+      byte[] rawOutput = i < rawOutputs.size() ? rawOutputs.get(i) : null;
+      outputs.add(projectOutput(transaction.outputs().get(i), rawOutput));
+    }
+    Optional<Output> collateralReturn =
+        Optional.ofNullable(transaction.collateral().returnOutput())
+            .map(
+                output ->
+                    projectOutput(
+                        output, hasExactRawBody ? ConwayTx.rawCollateralReturn(rawBody) : null));
+    List<LedgerTransactionProjection.Asset> mint =
+        transaction.mint().quantities().entrySet().stream()
+            .map(LedgerIndexingProjection::projectAsset)
+            .sorted(ASSET_ORDER)
+            .toList();
+    return new DeclaredBody(outputs, collateralReturn, mint);
   }
 
   private static AppliedEffects validEffects(
-      Transaction transaction, byte[] rawBody, boolean hasExactRawBody, List<Redeemer> redeemers) {
+      Transaction transaction, DeclaredBody declared, List<Redeemer> redeemers) {
     Map<Integer, Redeemer> spendRedeemers = new HashMap<>();
     for (Redeemer redeemer : redeemers) {
       if (redeemer.purpose() == RedeemerPurpose.SPEND && redeemer.cbor().length > 0) {
@@ -193,39 +216,23 @@ public final class LedgerIndexingProjection {
           new Spend(projectInput(sortedInputs.get(i)), Optional.ofNullable(spendRedeemers.get(i))));
     }
 
-    List<byte[]> rawOutputs = hasExactRawBody ? ConwayTx.rawOutputs(rawBody) : List.of();
-    List<CreatedOutput> outputs = new ArrayList<>(transaction.outputs().size());
-    for (int i = 0; i < transaction.outputs().size(); i++) {
-      byte[] rawOutput = i < rawOutputs.size() ? rawOutputs.get(i) : null;
-      outputs.add(new CreatedOutput(i, projectOutput(transaction.outputs().get(i), rawOutput)));
+    List<CreatedOutput> outputs = new ArrayList<>(declared.outputs().size());
+    for (int i = 0; i < declared.outputs().size(); i++) {
+      outputs.add(new CreatedOutput(i, declared.outputs().get(i)));
     }
-
-    List<LedgerTransactionProjection.Asset> mint =
-        transaction.mint().quantities().entrySet().stream()
-            .map(LedgerIndexingProjection::projectAsset)
-            .sorted(ASSET_ORDER)
-            .toList();
-    return new AppliedEffects(spends, outputs, mint, stakeChanges(transaction));
+    return new AppliedEffects(spends, outputs, declared.mint(), stakeChanges(transaction));
   }
 
-  private static AppliedEffects invalidEffects(
-      Transaction transaction, byte[] rawBody, boolean hasExactRawBody) {
+  private static AppliedEffects invalidEffects(Transaction transaction, DeclaredBody declared) {
     List<Spend> spends =
         transaction.collateral().inputs().stream()
             .map(input -> new Spend(projectInput(input), Optional.empty()))
             .toList();
-    List<CreatedOutput> outputs;
-    if (transaction.collateral().returnOutput() == null) {
-      outputs = List.of();
-    } else {
-      outputs =
-          List.of(
-              new CreatedOutput(
-                  transaction.outputs().size(),
-                  projectOutput(
-                      transaction.collateral().returnOutput(),
-                      hasExactRawBody ? ConwayTx.rawCollateralReturn(rawBody) : null)));
-    }
+    List<CreatedOutput> outputs =
+        declared
+            .collateralReturn()
+            .map(output -> List.of(new CreatedOutput(declared.outputs().size(), output)))
+            .orElseGet(List::of);
     return new AppliedEffects(spends, outputs, List.of(), List.of());
   }
 
@@ -474,16 +481,37 @@ public final class LedgerIndexingProjection {
     return snapshot;
   }
 
-  /** One trusted transaction, its applied effects, and its retained witness artifacts. */
+  /** One trusted transaction, its declared body, applied effects, and retained witness artifacts. */
   public record IndexingView(
       LedgerTransactionProjection.TransactionView transaction,
+      DeclaredBody declared,
       AppliedEffects effects,
       WitnessArtifacts artifacts) {
 
     public IndexingView {
       Objects.requireNonNull(transaction, "transaction");
+      Objects.requireNonNull(declared, "declared");
       Objects.requireNonNull(effects, "effects");
       Objects.requireNonNull(artifacts, "artifacts");
+    }
+  }
+
+  /**
+   * Values declared by the transaction body, independently of whether phase-2 makes them apply.
+   *
+   * <p>Ordinary outputs preserve body order. The collateral return is separate because it applies
+   * only to a phase-2-invalid transaction, while declared mint remains visible even though invalid
+   * transactions apply no mint.
+   */
+  public record DeclaredBody(
+      List<Output> outputs,
+      Optional<Output> collateralReturn,
+      List<LedgerTransactionProjection.Asset> mint) {
+
+    public DeclaredBody {
+      outputs = List.copyOf(Objects.requireNonNull(outputs, "outputs"));
+      collateralReturn = collateralReturn == null ? Optional.empty() : collateralReturn;
+      mint = List.copyOf(Objects.requireNonNull(mint, "mint"));
     }
   }
 

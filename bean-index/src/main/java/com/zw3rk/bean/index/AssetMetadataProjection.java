@@ -144,7 +144,7 @@ public final class AssetMetadataProjection implements Cip25RecordSource {
       }
       Map<AssetId, BigInteger> minted =
           LedgerValueAdapter.multiAsset(
-                  new LedgerTransactionProjection.Value(0, projected.effects().mint()))
+                  new LedgerTransactionProjection.Value(0, projected.declared().mint()))
               .quantities();
       for (Map.Entry<AssetId, Cip25Metadata> e : cip25.entrySet()) {
         BigInteger qty = minted.get(e.getKey());
