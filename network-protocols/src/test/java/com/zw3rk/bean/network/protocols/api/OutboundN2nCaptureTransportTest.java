@@ -307,6 +307,70 @@ final class OutboundN2nCaptureTransportTest {
   }
 
   @Test
+  void peerDiscoveryOverflowIsAttributedToTheDiscoveringPeer() throws Exception {
+    try (OutboundN2nCaptureTransport transport =
+        OutboundN2nCaptureTransport.fromDialer(
+            settingsWithEventCapacity(1), (peer, ignored) -> Optional.of(link(peer)))) {
+      PeerSelectionRuntime.Connection connection = transport.connect(PEER).orElseThrow();
+
+      connection.discover(1);
+      connection.discover(1);
+
+      OutboundN2nCaptureTransport.Event.Violation overflow =
+          assertInstanceOf(
+              OutboundN2nCaptureTransport.Event.Violation.class,
+              transport.poll(Duration.ZERO).orElseThrow());
+      assertEquals(OutboundN2nCaptureTransport.FailureKind.OVERFLOW, overflow.kind());
+      assertEquals(PEER, overflow.peer());
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void handshakeRefusalOverflowIsAttributedToTheRefusingPeer() throws Exception {
+    try (KeepAlivePeer accepted = KeepAlivePeer.responding();
+        ServerSocket listener = new ServerSocket(0)) {
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      Thread server =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try (Socket socket = listener.accept()) {
+                      Mux mux =
+                          new Mux(
+                              new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+                      try {
+                        mux.start();
+                        var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+                        handshake.receive(Handshake::decodeProposal);
+                        handshake.send(Handshake.refuseVersionMismatch(List.of(6)));
+                      } finally {
+                        mux.close();
+                      }
+                    } catch (Throwable serverFailure) {
+                      failure.set(serverFailure);
+                    }
+                  });
+      PeerDeliveryObserver.Peer refused =
+          new PeerDeliveryObserver.Peer(
+              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+
+      try (OutboundN2nCaptureTransport transport =
+          OutboundN2nCaptureTransport.open(settingsWithEventCapacity(1))) {
+        assertTrue(transport.connect(accepted.peer()).isPresent());
+        assertTrue(transport.connect(refused).isEmpty());
+        OutboundN2nCaptureTransport.Event.Violation overflow =
+            assertInstanceOf(
+                OutboundN2nCaptureTransport.Event.Violation.class,
+                transport.poll(Duration.ZERO).orElseThrow());
+        assertEquals(OutboundN2nCaptureTransport.FailureKind.OVERFLOW, overflow.kind());
+        assertEquals(refused, overflow.peer());
+      }
+      awaitServer(server, failure);
+    }
+  }
+
+  @Test
   @Timeout(10)
   void explicitKeepAlivePolicyProbesImmediatelyThenAtItsOwnInterval() throws Exception {
     Duration interval = Duration.ofSeconds(1);
@@ -632,6 +696,18 @@ final class OutboundN2nCaptureTransportTest {
 
   private static OutboundN2nCaptureTransport.Settings settings() {
     return settings(Duration.ofSeconds(1), Duration.ofSeconds(1));
+  }
+
+  private static OutboundN2nCaptureTransport.Settings settingsWithEventCapacity(int eventCapacity) {
+    return new OutboundN2nCaptureTransport.Settings(
+        2,
+        Duration.ofSeconds(1),
+        Duration.ofSeconds(1),
+        Duration.ofSeconds(1),
+        Duration.ofSeconds(1),
+        eventCapacity,
+        2,
+        List.of());
   }
 
   private static OutboundN2nCaptureTransport.Settings settings(
