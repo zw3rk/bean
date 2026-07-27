@@ -236,6 +236,82 @@ public final class UtxoRun implements AutoCloseable {
     }
   }
 
+  static UtxoRun build(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<Entry> entries,
+      int bitsPerKey)
+      throws IOException {
+    String datName = name + ".dat";
+    String idxName = name + ".idx";
+    String bloomName = name + ".bloom";
+    if (directory.exists(datName) || directory.exists(idxName) || directory.exists(bloomName)) {
+      throw new StorageException("refusing to replace existing run files for " + name);
+    }
+    List<Rec> recs = new ArrayList<>();
+    long offset = 0;
+    boolean datCreated = false;
+    boolean idxCreated = false;
+    boolean bloomCreated = false;
+    try {
+      try (OutputStream out = new BufferedOutputStream(directory.createOutput(datName))) {
+        datCreated = true;
+        directory.pinNewRegular(datName);
+        while (entries.hasNext()) {
+          Entry entry = entries.next();
+          byte[] key = key(entry.txId(), entry.ix());
+          if (entry.tombstone()) {
+            recs.add(new Rec(key, 0, TOMBSTONE_LEN));
+          } else {
+            byte[] value = entry.value();
+            out.write(value);
+            recs.add(new Rec(key, offset, value.length));
+            offset = Math.addExact(offset, value.length);
+          }
+        }
+      }
+      recs.sort((left, right) -> compareKey(left.key, right.key));
+      BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
+      for (Rec record : recs) {
+        bloom.add(h1(record.key), h2(record.key));
+      }
+      try (DataOutputStream out =
+          new DataOutputStream(new BufferedOutputStream(directory.createOutput(idxName)))) {
+        idxCreated = true;
+        directory.pinNewRegular(idxName);
+        out.writeInt(MAGIC);
+        out.writeInt(VERSION);
+        out.writeLong(recs.size());
+        for (Rec record : recs) {
+          out.write(record.key);
+          out.writeLong(record.offset);
+          out.writeInt(record.len);
+        }
+      }
+      try (DataOutputStream out =
+          new DataOutputStream(new BufferedOutputStream(directory.createOutput(bloomName)))) {
+        bloomCreated = true;
+        directory.pinNewRegular(bloomName);
+        bloom.writeTo(out);
+      }
+      forceProviderFile(directory, datName);
+      forceProviderFile(directory, idxName);
+      forceProviderFile(directory, bloomName);
+      directory.requireRegular(datName);
+      directory.requireRegular(idxName);
+      directory.requireRegular(bloomName);
+      directory.forceDirectory();
+      return open(directory, name);
+    } catch (IOException | RuntimeException | Error failure) {
+      deleteProviderBuildFiles(
+          directory,
+          datCreated ? datName : null,
+          idxCreated ? idxName : null,
+          bloomCreated ? bloomName : null);
+      throw failure;
+    }
+  }
+
   /**
    * Build from an already strictly sorted, duplicate-free stream with an exact declared count.
    *
@@ -339,6 +415,119 @@ public final class UtxoRun implements AutoCloseable {
     }
   }
 
+  static UtxoRun buildSorted(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<Entry> sortedEntries,
+      long expectedCount,
+      int bitsPerKey)
+      throws IOException {
+    if (expectedCount < 0) {
+      throw new IllegalArgumentException("expectedCount must be non-negative");
+    }
+    String datName = name + ".dat";
+    String idxName = name + ".idx";
+    String bloomName = name + ".bloom";
+    if (directory.exists(datName) || directory.exists(idxName) || directory.exists(bloomName)) {
+      throw new StorageException("refusing to replace existing run files for " + name);
+    }
+    BloomFilter bloom = BloomFilter.create(expectedCount, bitsPerKey);
+    long count = 0;
+    long offset = 0;
+    byte[] previousKey = null;
+    boolean datCreated = false;
+    boolean idxCreated = false;
+    boolean bloomCreated = false;
+    try {
+      try (OutputStream data = new BufferedOutputStream(directory.createOutput(datName));
+          DataOutputStream index =
+              new DataOutputStream(new BufferedOutputStream(directory.createOutput(idxName)))) {
+        datCreated = true;
+        idxCreated = true;
+        directory.pinNewRegular(datName);
+        directory.pinNewRegular(idxName);
+        index.writeInt(MAGIC);
+        index.writeInt(VERSION);
+        index.writeLong(expectedCount);
+        while (sortedEntries.hasNext()) {
+          if (count >= expectedCount) {
+            throw new StorageException("sorted run input exceeds declared count " + expectedCount);
+          }
+          Entry entry = sortedEntries.next();
+          byte[] key = key(entry.txId(), entry.ix());
+          if (previousKey != null && compareKey(previousKey, key) >= 0) {
+            throw new StorageException("sorted run input is out of order or contains a duplicate");
+          }
+          previousKey = key;
+          int length;
+          long valueOffset;
+          if (entry.tombstone()) {
+            valueOffset = 0;
+            length = TOMBSTONE_LEN;
+          } else {
+            byte[] value = entry.value();
+            valueOffset = offset;
+            length = value.length;
+            data.write(value);
+            offset = Math.addExact(offset, value.length);
+          }
+          index.write(key);
+          index.writeLong(valueOffset);
+          index.writeInt(length);
+          bloom.add(h1(key), h2(key));
+          count++;
+        }
+        if (count != expectedCount) {
+          throw new StorageException(
+              "sorted run input count " + count + " != declared " + expectedCount);
+        }
+      }
+      try (DataOutputStream out =
+          new DataOutputStream(new BufferedOutputStream(directory.createOutput(bloomName)))) {
+        bloomCreated = true;
+        directory.pinNewRegular(bloomName);
+        bloom.writeTo(out);
+      }
+      forceProviderFile(directory, datName);
+      forceProviderFile(directory, idxName);
+      forceProviderFile(directory, bloomName);
+      directory.requireRegular(datName);
+      directory.requireRegular(idxName);
+      directory.requireRegular(bloomName);
+      directory.forceDirectory();
+      return open(directory, name);
+    } catch (IOException | RuntimeException | Error failure) {
+      deleteProviderBuildFiles(
+          directory,
+          datCreated ? datName : null,
+          idxCreated ? idxName : null,
+          bloomCreated ? bloomName : null);
+      throw failure;
+    }
+  }
+
+  private static void forceProviderFile(
+      RollbackUtxoStoreSupport.SecureDirectory directory, String name) throws IOException {
+    try (FileChannel channel =
+        directory.openFileChannel(name, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+      channel.force(true);
+    }
+  }
+
+  private static void deleteProviderBuildFiles(
+      RollbackUtxoStoreSupport.SecureDirectory directory, String... names) {
+    try {
+      for (String name : names) {
+        if (name != null) {
+          directory.deleteIfExists(name, false);
+        }
+      }
+      directory.forceDirectory();
+    } catch (IOException | RuntimeException ignored) {
+      // The provider recovery path treats any surviving unpublished names as orphans.
+    }
+  }
+
   private static void deleteBuildFile(Path file) {
     try {
       Files.deleteIfExists(file);
@@ -404,11 +593,66 @@ public final class UtxoRun implements AutoCloseable {
     }
   }
 
+  static UtxoRun open(RollbackUtxoStoreSupport.SecureDirectory directory, String name)
+      throws IOException {
+    String idxName = name + ".idx";
+    String datName = name + ".dat";
+    String bloomName = name + ".bloom";
+    Arena arena = Arena.ofShared();
+    try {
+      MemorySegment idx = mapReadOnly(arena, directory, idxName);
+      if (idx.byteSize() < HEADER_BYTES) {
+        throw new StorageException("run index " + idxName + " is truncated");
+      }
+      int magic = idx.get(INT_BE, 0);
+      int version = idx.get(INT_BE, 4);
+      long count = idx.get(LONG_BE, 8);
+      if (magic != MAGIC || version != VERSION) {
+        throw new StorageException(
+            "run index " + idxName + " bad header (magic/version): " + magic + "/" + version);
+      }
+      if (count < 0) {
+        throw new StorageException("run index " + idxName + " has negative count: " + count);
+      }
+      long expect;
+      try {
+        expect = Math.addExact((long) HEADER_BYTES, Math.multiplyExact(count, (long) RECORD_BYTES));
+      } catch (ArithmeticException overflow) {
+        throw new StorageException("run index " + idxName + " count too large: " + count);
+      }
+      if (idx.byteSize() < expect) {
+        throw new StorageException(
+            "run index " + idxName + " is short: " + idx.byteSize() + " < " + expect);
+      }
+      long dataSize = directory.regularFileSize(datName);
+      MemorySegment dat =
+          dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, directory, datName);
+      BloomFilter bloom = BloomFilter.open(mapReadOnly(arena, directory, bloomName));
+      directory.requireRegular(idxName);
+      directory.requireRegular(datName);
+      directory.requireRegular(bloomName);
+      return new UtxoRun(name, arena, idx, dat, bloom, count);
+    } catch (IOException | RuntimeException failure) {
+      arena.close();
+      throw failure;
+    }
+  }
+
   private static MemorySegment mapReadOnly(Arena arena, Path file) throws IOException {
     regularFileSize(file);
     try (FileChannel ch =
         FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
+    }
+  }
+
+  private static MemorySegment mapReadOnly(
+      Arena arena, RollbackUtxoStoreSupport.SecureDirectory directory, String name)
+      throws IOException {
+    directory.requireRegular(name);
+    try (FileChannel channel =
+        directory.openFileChannel(name, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+      return channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
     }
   }
 

@@ -55,12 +55,36 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
   // so
   // rejecting it caps the ArrayList presize and stops a hostile count driving a startup OOM.
   private static final int MIN_ENTRY_BYTES = 30;
+  private static final long MAXIMUM_BYTES = 64L * 1024 * 1024;
 
   /** A run's persisted metadata (the open handle is held separately at runtime). */
   record Entry(String name, int level, long minSlot, long maxSlot, long entryCount) {}
 
   /** Write the manifest to {@code dir/MANIFEST} atomically (temp + fsync + atomic rename). */
   void write(Path dir) throws IOException {
+    byte[] encoded = encode();
+    Path tmp = dir.resolve(FILE + ".tmp");
+    try (FileChannel ch =
+        FileChannel.open(
+            tmp,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.TRUNCATE_EXISTING)) {
+      ch.write(java.nio.ByteBuffer.wrap(encoded));
+      ch.force(true);
+    }
+    Files.move(
+        tmp,
+        dir.resolve(FILE),
+        StandardCopyOption.ATOMIC_MOVE,
+        StandardCopyOption.REPLACE_EXISTING);
+  }
+
+  void write(RollbackUtxoStoreSupport.SecureDirectory directory) {
+    directory.writeAtomicRaw(FILE, FILE + ".tmp", encode(), null, null, null, "provider manifest");
+  }
+
+  private byte[] encode() {
     ByteArrayOutputStream bos = new ByteArrayOutputStream();
     try (DataOutputStream out = new DataOutputStream(bos)) {
       out.writeInt(MAGIC);
@@ -77,22 +101,10 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
         out.writeShort(name.length);
         out.write(name);
       }
+    } catch (IOException impossible) {
+      throw new java.io.UncheckedIOException(impossible);
     }
-    Path tmp = dir.resolve(FILE + ".tmp");
-    try (FileChannel ch =
-        FileChannel.open(
-            tmp,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.TRUNCATE_EXISTING)) {
-      ch.write(java.nio.ByteBuffer.wrap(bos.toByteArray()));
-      ch.force(true);
-    }
-    Files.move(
-        tmp,
-        dir.resolve(FILE),
-        StandardCopyOption.ATOMIC_MOVE,
-        StandardCopyOption.REPLACE_EXISTING);
+    return bos.toByteArray();
   }
 
   /**
@@ -108,15 +120,46 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
    */
   static Manifest read(Path dir) throws IOException {
     Path file = dir.resolve(FILE);
-    if (!Files.isRegularFile(file)) {
+    if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       return new Manifest(0, -1, List.of());
     }
     long fileSize = Files.size(file);
-    try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+    if (fileSize > MAXIMUM_BYTES) {
+      throw new StorageException("manifest " + file + " exceeds its fixed size bound");
+    }
+    byte[] encoded = Files.readAllBytes(file);
+    if (encoded.length != fileSize) {
+      throw new StorageException("manifest " + file + " changed while being read");
+    }
+    return decode(dir, file.toString(), encoded);
+  }
+
+  static Manifest read(RollbackUtxoStoreSupport.SecureDirectory directory) {
+    if (!directory.exists(FILE)) {
+      return new Manifest(0, -1, List.of());
+    }
+    byte[] encoded = directory.readRegular(FILE, 0, MAXIMUM_BYTES, "provider manifest");
+    return decode(directory.root, directory.root.resolve(FILE).toString(), encoded);
+  }
+
+  static boolean inspectTemporary(RollbackUtxoStoreSupport.SecureDirectory directory) {
+    String temporary = FILE + ".tmp";
+    if (!directory.exists(temporary)) {
+      return false;
+    }
+    byte[] encoded =
+        directory.readRegular(temporary, 0, MAXIMUM_BYTES, "provider manifest temporary");
+    decode(directory.root, directory.root.resolve(temporary).toString(), encoded);
+    return true;
+  }
+
+  private static Manifest decode(Path dir, String label, byte[] encoded) {
+    long fileSize = encoded.length;
+    try (DataInputStream in = new DataInputStream(new java.io.ByteArrayInputStream(encoded))) {
       int magic = in.readInt();
       int version = in.readInt();
       if (magic != MAGIC || version != VERSION) {
-        throw new StorageException("manifest " + file + " bad header: " + magic + "/" + version);
+        throw new StorageException("manifest " + label + " bad header: " + magic + "/" + version);
       }
       long nextRunSeq = in.readLong();
       long highestFlushedSlot = in.readLong();
@@ -127,7 +170,7 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
       long maxEntries = Math.max(0, (fileSize - FIXED_HEADER_BYTES) / MIN_ENTRY_BYTES);
       if (count < 0 || count > maxEntries) {
         throw new StorageException(
-            "manifest " + file + " bad entry count " + count + " (max " + maxEntries + ")");
+            "manifest " + label + " bad entry count " + count + " (max " + maxEntries + ")");
       }
       List<Entry> runs = new ArrayList<>(count);
       for (int i = 0; i < count; i++) {
@@ -139,17 +182,19 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
         byte[] name = new byte[nameLen];
         in.readFully(name);
         String runName = new String(name, StandardCharsets.UTF_8);
-        validateRunName(dir, file, runName);
+        validateRunName(dir, Path.of(label), runName);
         runs.add(new Entry(runName, level, minSlot, maxSlot, entryCount));
       }
       // A well-formed manifest ends exactly at the last entry; extra bytes mean corruption.
       if (in.read() != -1) {
         throw new StorageException(
-            "manifest " + file + " has trailing bytes after " + count + " entries");
+            "manifest " + label + " has trailing bytes after " + count + " entries");
       }
       return new Manifest(nextRunSeq, highestFlushedSlot, runs);
     } catch (EOFException truncated) {
-      throw new StorageException("manifest " + file + " is truncated", truncated);
+      throw new StorageException("manifest " + label + " is truncated", truncated);
+    } catch (IOException impossible) {
+      throw new StorageException("manifest " + label + " could not be decoded", impossible);
     }
   }
 

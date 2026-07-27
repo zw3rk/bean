@@ -280,7 +280,10 @@ final class RollbackUtxoStoreSupportTest {
         new RollbackUtxoStore.BootstrapLimits(20, 2, 2, 1_000_000);
     try (RollbackUtxoStoreSupport.PreparedBootstrap first =
         RollbackUtxoStoreSupport.prepareBootstrap(
-            temporaryDirectory, "first", List.<RollbackUtxoStore.CreatedOutput>of().iterator(), 0,
+            temporaryDirectory,
+            "first",
+            List.<RollbackUtxoStore.CreatedOutput>of().iterator(),
+            0,
             limits)) {
       assertThrows(
           RollbackUtxoStore.InvalidBootstrapException.class,

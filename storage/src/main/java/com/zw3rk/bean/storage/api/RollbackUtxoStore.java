@@ -94,9 +94,11 @@ public final class RollbackUtxoStore implements AutoCloseable {
   /**
    * Build a new exact snapshot base with bounded heap, fan-in, output count, and temporary bytes.
    *
-   * <p>All work happens in one provider-owned sibling directory. Only a completely built store is
-   * atomically published to {@code root}; a failed source or violated bound leaves {@code root}
-   * absent.
+   * <p>All work happens in one provider-owned sibling directory. The parent must be private to the
+   * service account, and cooperative Bean publishers are serialized by a parent lock. Java/POSIX
+   * cannot exclude a hostile same-UID process that ignores that lock. Within this explicit threat
+   * model, only a completely built store is atomically published to {@code root}; a failed source
+   * or violated bound leaves {@code root} absent.
    */
   public static RollbackUtxoStore bootstrap(
       Path root,
@@ -135,13 +137,13 @@ public final class RollbackUtxoStore implements AutoCloseable {
               settings.bootstrapLimits());
       stagingStore =
           LsmUtxoStore.bootstrapSorted(
-              prepared.stagingRootForTest(),
+              prepared.secureDirectory(),
               BloomFilter.DEFAULT_BITS_PER_KEY,
               prepared.sortedEntries(),
               prepared.outputCount(),
               basePoint.slot());
       RollbackUtxoStoreSupport.writeMetadata(
-          prepared.stagingRootForTest(),
+          prepared.secureDirectory(),
           new RollbackUtxoStoreSupport.ChainMetadata(
               settings.chainIdentity(), basePoint, basePoint, NO_DELTA_FINGERPRINT));
       stagingStore.close();
@@ -203,9 +205,9 @@ public final class RollbackUtxoStore implements AutoCloseable {
               0,
               settings.bootstrapLimits());
       stagingStore =
-          LsmUtxoStore.create(prepared.stagingRootForTest(), BloomFilter.DEFAULT_BITS_PER_KEY);
+          LsmUtxoStore.create(prepared.secureDirectory(), BloomFilter.DEFAULT_BITS_PER_KEY);
       RollbackUtxoStoreSupport.writeMetadata(
-          prepared.stagingRootForTest(),
+          prepared.secureDirectory(),
           new RollbackUtxoStoreSupport.ChainMetadata(
               settings.chainIdentity(), Origin.INSTANCE, Origin.INSTANCE, NO_DELTA_FINGERPRINT));
       stagingStore.close();
@@ -258,23 +260,28 @@ public final class RollbackUtxoStore implements AutoCloseable {
       guard.requireRegular(LsmUtxoStore.LOCK_FILE);
       guard.requireRegular(Manifest.FILE);
       guard.requireRegular(RollbackUtxoStoreSupport.METADATA_FILE);
-      if (Files.exists(
-          absolute.resolve(RollbackUtxoStoreSupport.TRANSITION_FILE), LinkOption.NOFOLLOW_LINKS)) {
+      if (guard.exists(RollbackUtxoStoreSupport.TRANSITION_FILE)) {
         guard.requireRegular(RollbackUtxoStoreSupport.TRANSITION_FILE);
       }
-      if (Files.exists(
-          absolute.resolve(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE),
-          LinkOption.NOFOLLOW_LINKS)) {
+      if (guard.exists(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE)) {
         guard.requireRegular(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE);
       }
-      Manifest providerManifest = Manifest.read(absolute);
+      if (guard.exists(RollbackUtxoStoreSupport.METADATA_TEMP_FILE)) {
+        guard.requireRegular(RollbackUtxoStoreSupport.METADATA_TEMP_FILE);
+      }
+      Manifest providerManifest = Manifest.read(guard);
+      boolean manifestTemporary = Manifest.inspectTemporary(guard);
       guard.validateManifestFiles(providerManifest);
-      opened = LsmUtxoStore.open(absolute, BloomFilter.DEFAULT_BITS_PER_KEY);
+      RollbackUtxoStoreSupport.RecoveryInspection inspection =
+          RollbackUtxoStoreSupport.inspectRecovery(
+              guard, settings.chainIdentity(), providerManifest.highestFlushedSlot());
+      opened =
+          LsmUtxoStore.open(
+              guard, BloomFilter.DEFAULT_BITS_PER_KEY, providerManifest, manifestTemporary);
       guard.requireOwned();
       guard.validateManifestFiles(providerManifest);
       RollbackUtxoStoreSupport.ChainMetadata metadata =
-          RollbackUtxoStoreSupport.recoverTransition(
-              guard, settings.chainIdentity(), opened.highestFlushedSlot());
+          RollbackUtxoStoreSupport.recoverTransition(guard, inspection);
       if (!metadata.chainIdentity().equals(settings.chainIdentity())) {
         throw new CorruptStoreException("provider metadata belongs to another chain");
       }
@@ -288,7 +295,7 @@ public final class RollbackUtxoStore implements AutoCloseable {
         throw new CorruptStoreException(
             "provider manifest does not match exact durable metadata frontier");
       }
-      guard.refreshManifestFiles(Manifest.read(absolute));
+      guard.refreshManifestFiles(Manifest.read(guard));
       return new RollbackUtxoStore(
           absolute,
           guard,
@@ -584,8 +591,7 @@ public final class RollbackUtxoStore implements AutoCloseable {
             delta.fingerprint());
     try {
       rootGuard.requireOwned();
-      rootGuard.validateManifestFiles(Manifest.read(root));
-      rootGuard.requireAbsent(Manifest.FILE + ".tmp");
+      rootGuard.validateManifestFiles(Manifest.read(rootGuard));
       RollbackUtxoStoreSupport.writeTransition(rootGuard, transition);
       rootGuard.requireOwned();
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.BEFORE_LSM);
@@ -615,7 +621,7 @@ public final class RollbackUtxoStore implements AutoCloseable {
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_PROMOTION);
       RollbackUtxoStoreSupport.completeTransition(rootGuard);
       rootGuard.requireOwned();
-      Manifest committedManifest = Manifest.read(root);
+      Manifest committedManifest = Manifest.read(rootGuard);
       if (committedManifest.highestFlushedSlot() != changes.point().slot()) {
         throw new CorruptStoreException("settlement manifest does not identify the promoted point");
       }

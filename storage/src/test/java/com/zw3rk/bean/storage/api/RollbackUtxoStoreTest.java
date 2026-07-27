@@ -288,7 +288,8 @@ final class RollbackUtxoStoreTest {
               })) {
         assertThrows(
             RollbackUtxoStoreSupport.InjectedFailure.class,
-            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+            () -> store.apply(changes(point2, point1, List.of(), List.of())),
+            fault.name());
       }
       store.close();
 
@@ -320,7 +321,12 @@ final class RollbackUtxoStoreTest {
       RollbackUtxoStore store =
           RollbackUtxoStore.createOrOpen(
               root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
-      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      store.apply(
+          changes(
+              point1,
+              RollbackUtxoStore.Origin.INSTANCE,
+              List.of(),
+              List.of(created(ref(0x67, 0), 0x67))));
       try (AutoCloseable ignored =
           RollbackUtxoStoreSupport.runAtForTest(
               fault,
@@ -329,7 +335,8 @@ final class RollbackUtxoStoreTest {
               })) {
         assertThrows(
             RollbackUtxoStoreSupport.InjectedFailure.class,
-            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+            () -> store.apply(changes(point2, point1, List.of(), List.of())),
+            fault.name());
       }
       store.close();
       try (RollbackUtxoStore recovered =
@@ -358,12 +365,17 @@ final class RollbackUtxoStoreTest {
       RollbackUtxoStore store =
           RollbackUtxoStore.createOrOpen(
               root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
-      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
-      try (AutoCloseable ignored =
-          RollbackUtxoStoreSupport.crashAtForTest(fault)) {
+      store.apply(
+          changes(
+              point1,
+              RollbackUtxoStore.Origin.INSTANCE,
+              List.of(),
+              List.of(created(ref(0x67, 0), 0x67))));
+      try (AutoCloseable ignored = RollbackUtxoStoreSupport.crashAtForTest(fault)) {
         assertThrows(
             RollbackUtxoStoreSupport.InjectedFailure.class,
-            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+            () -> store.apply(changes(point2, point1, List.of(), List.of())),
+            fault.name());
       }
       store.close();
       RollbackUtxoStore.ChainPoint expected =
@@ -378,9 +390,7 @@ final class RollbackUtxoStoreTest {
   @Test
   void corruptControlFilesAreInspectedBeforeLsmPrunesOrphans() throws Exception {
     for (String corruptName :
-        List.of(
-            RollbackUtxoStoreSupport.METADATA_FILE,
-            RollbackUtxoStoreSupport.TRANSITION_FILE)) {
+        List.of(RollbackUtxoStoreSupport.METADATA_FILE, RollbackUtxoStoreSupport.TRANSITION_FILE)) {
       Path root = temporaryDirectory.resolve("inspect-first-" + corruptName.toLowerCase());
       try (RollbackUtxoStore ignored =
           RollbackUtxoStore.createOrOpen(
@@ -426,12 +436,7 @@ final class RollbackUtxoStoreTest {
       }
       RollbackUtxoStore.Point expected = previous;
       RollbackUtxoStore.Point point5 = point(50, 0x35);
-      try (AutoCloseable ignored =
-          RollbackUtxoStoreSupport.runAtForTest(
-              fault,
-              () -> {
-                throw new RollbackUtxoStoreSupport.InjectedFailure(fault.name());
-              })) {
+      try (AutoCloseable ignored = RollbackUtxoStoreSupport.crashAtForTest(fault)) {
         assertThrows(
             RollbackUtxoStoreSupport.InjectedFailure.class,
             () ->
@@ -523,8 +528,13 @@ final class RollbackUtxoStoreTest {
     RollbackUtxoStore.Point point3 = point(30, 0x69);
     RollbackUtxoStore store =
         RollbackUtxoStore.createOrOpen(root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
-    store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
-    store.apply(changes(point2, point1, List.of(), List.of()));
+    store.apply(
+        changes(
+            point1,
+            RollbackUtxoStore.Origin.INSTANCE,
+            List.of(),
+            List.of(created(ref(0x6A, 0), 0x6A))));
+    store.apply(changes(point2, point1, List.of(), List.of(created(ref(0x6B, 0), 0x6B))));
     String surviving = Manifest.read(root).runs().getFirst().name() + ".dat";
     Path file = root.resolve(surviving);
     byte[] contents = Files.readAllBytes(file);

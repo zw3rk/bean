@@ -238,6 +238,32 @@ public final class SettledBlockReader implements AutoCloseable {
     }
   }
 
+  /** Explicit result of positioning immediately after a point. */
+  public sealed interface CursorAfter permits FollowingCursor, TerminalPoint, UnknownPoint {}
+
+  /** The retained point has a representable following cursor. */
+  public record FollowingCursor(Cursor cursor) implements CursorAfter {
+    public FollowingCursor {
+      Objects.requireNonNull(cursor, "cursor");
+    }
+  }
+
+  /**
+   * The retained point is block {@link Long#MAX_VALUE}, so no following cursor is representable.
+   */
+  public record TerminalPoint(Point point) implements CursorAfter {
+    public TerminalPoint {
+      Objects.requireNonNull(point, "point");
+    }
+  }
+
+  /** The hash is absent or its retained slot does not match the requested point. */
+  public record UnknownPoint(Point point) implements CursorAfter {
+    public UnknownPoint {
+      Objects.requireNonNull(point, "point");
+    }
+  }
+
   /** Number of retained settled blocks. */
   public long size() {
     return call(() -> current().size());
@@ -310,23 +336,25 @@ public final class SettledBlockReader implements AutoCloseable {
   /**
    * Position a cursor immediately after a retained point.
    *
-   * <p>Empty means either that the hash is unknown or that its stored slot does not equal the
-   * requested point's slot.
+   * <p>The result distinguishes a following cursor, the terminal block-number boundary, and an
+   * unknown or slot-mismatched point.
    */
-  public Optional<Cursor> cursorAfter(Point point) {
+  public CursorAfter cursorAfter(Point point) {
     Objects.requireNonNull(point, "point");
     return call(
         () -> {
           ImmutableDb db = current();
           OptionalLong number = db.blockNo(point.hash());
           if (number.isEmpty()) {
-            return Optional.empty();
+            return new UnknownPoint(point);
           }
           Optional<ImmutableDb.StoredBlock> block = db.atNumber(number.getAsLong());
           if (block.isEmpty() || block.orElseThrow().slotNo() != point.slot()) {
-            return Optional.empty();
+            return new UnknownPoint(point);
           }
-          return Optional.of(new Cursor(Math.addExact(number.getAsLong(), 1)));
+          return number.getAsLong() == Long.MAX_VALUE
+              ? new TerminalPoint(point)
+              : new FollowingCursor(new Cursor(number.getAsLong() + 1));
         });
   }
 
