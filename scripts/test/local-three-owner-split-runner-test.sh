@@ -37,6 +37,57 @@ write_gate() {
   chmod +x "$path"
 }
 
+write_supported_api_gate() {
+  local path=$1
+  mkdir -p "$(dirname "$path")"
+  cat >"$path" <<'GATE'
+#!/usr/bin/env bash
+set -euo pipefail
+
+epoch=
+require_remediated=0
+repository=
+while (($#)); do
+  case "$1" in
+    --epoch)
+      shift
+      epoch=${1-}
+      ;;
+    --require-remediated)
+      require_remediated=1
+      ;;
+    -*)
+      printf 'fixture API gate: unknown option: %s\n' "$1" >&2
+      exit 1
+      ;;
+    *)
+      [[ -z "$repository" ]] || {
+        printf 'fixture API gate: only one repository is allowed\n' >&2
+        exit 1
+      }
+      repository=$1
+      ;;
+  esac
+  shift
+done
+
+[[ "$epoch" == R12 ]] || {
+  printf 'fixture API gate: explicit accepted epoch --epoch R12 is required\n' >&2
+  exit 1
+}
+[[ "$require_remediated" == 1 ]] || {
+  printf 'fixture API gate: --require-remediated is required\n' >&2
+  exit 1
+}
+[[ -n "$repository" && -d "$repository" ]] || {
+  printf 'fixture API gate: repository is required\n' >&2
+  exit 1
+}
+printf 'PASS fixture api\n'
+GATE
+  chmod +x "$path"
+}
+
 prepare_fixture() {
   local name=$1
   local fixture="$TMP/$name/source"
@@ -75,7 +126,7 @@ MAKE
 
   write_gate "$fixture/scripts/check-shared-path-placement.sh" "placement"
   write_gate "$fixture/scripts/check-repository-boundary-contracts.sh" "contracts"
-  write_gate "$fixture/scripts/check-bean-supported-api.sh" "api"
+  write_supported_api_gate "$fixture/scripts/check-bean-supported-api.sh"
   write_gate "$fixture/scripts/check-local-artifact-publication.sh" "publication"
   write_gate "$fixture/scripts/check-owner-root-templates.sh" "roots"
   write_gate "$fixture/scripts/architecture/check-cut-history-maps.sh" "history maps"
@@ -186,6 +237,15 @@ cut_sha=$(git -C "$fixture" rev-parse HEAD)
 base="$TMP/positive/run"
 mkdir -p "$base/kalxas" "$base/bitgongjakso" "$base/coordinator"
 write_external_inputs "$base" "$cut_sha" "$fixture"
+
+api_gate="$fixture/scripts/check-bean-supported-api.sh"
+expect_failure "API gate rejects an omitted/default epoch" \
+  "explicit accepted epoch --epoch R12 is required" \
+  "$api_gate" --require-remediated "$fixture"
+expect_failure "API gate rejects the wrong epoch" \
+  "explicit accepted epoch --epoch R12 is required" \
+  "$api_gate" --epoch R10 --require-remediated "$fixture"
+"$api_gate" --epoch R12 --require-remediated "$fixture" >/dev/null
 
 runner_prepare "$fixture" "$cut_sha" "$base"
 [[ -d "$base/coordinator/transaction" ]] || fail "prepare did not publish coordinator archive"
