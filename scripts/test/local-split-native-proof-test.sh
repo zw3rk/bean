@@ -171,6 +171,14 @@ cp "$system_git" "$fake_git"
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ " $* " == *" --version "* ]]; then
+  printf '%s\n' \
+    '------------------------------------------------------------' \
+    'Gradle 9.4.1' \
+    '------------------------------------------------------------' \
+    'JVM: 25 (Fixture)'
+  exit 0
+fi
 expected_java=${BEAN_NATIVE_PROOF_JAVA_EXECUTABLE:?}
 expected_git=${BEAN_NATIVE_PROOF_GIT_EXECUTABLE:?}
 child_git=${BEAN_NATIVE_PROOF_CHILD_GIT_SHIM:?}
@@ -187,14 +195,6 @@ child_git=${BEAN_NATIVE_PROOF_CHILD_GIT_SHIM:?}
   exit 1
 }
 git --version >/dev/null
-if [[ " $* " == *" --version "* ]]; then
-  printf '%s\n' \
-    '------------------------------------------------------------' \
-    'Gradle 9.4.1' \
-    '------------------------------------------------------------' \
-    'JVM: 25 (Fixture)'
-  exit 0
-fi
 for required in \
   --no-daemon --no-build-cache --rerun-tasks --refresh-dependencies \
   --max-workers=1 --console=plain --dependency-verification=strict; do
@@ -203,6 +203,7 @@ for required in \
     exit 1
   }
 done
+printf 'NATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=%s\n' "$JAVA_HOME"
 xml() {
   local module=$1
   local class=$2
@@ -221,6 +222,7 @@ xml() {
 }
 case " $* " in
   *" :crypto-ffi-sodium:test "*)
+    printf 'NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=%s\n' "$expected_java"
     xml crypto-ffi-sodium com.zw3rk.bean.crypto.sodium.SodiumEd25519Test \
       agreesWithBouncyCastleOnManyHonestSignatures \
       rejectsACorruptedSignature \
@@ -243,11 +245,13 @@ case " $* " in
     printf 'NATIVE_CRYPTO_JUNIT_OK libsodium blst ed25519batch\n'
     ;;
   *" :node-app:test "*)
+    printf 'NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=%s\n' "$expected_java"
     xml node-app com.zw3rk.bean.node.ProcessMemoryTest \
       residentIsPlausibleOnDarwinOrLinux
     printf 'NATIVE_DIFFUSION_JUNIT_OK process-memory\n'
     ;;
   *" :storage:test "*)
+    printf 'NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=%s\n' "$expected_java"
     xml storage com.zw3rk.bean.storage.RawUtxoStoreTest reopenPersisted
     printf 'NATIVE_STORAGE_JUNIT_OK ffm-mmap\n'
     ;;
@@ -476,6 +480,15 @@ shared_common=(
 expect_failure "authority roots share Git common object store" \
   "tool root and source repository share Git common object store" \
   "$shared_coordinator" "${shared_common[@]}"
+
+cargo_config_parent="$TMP/cargo-config-parent"
+mkdir -p "$cargo_config_parent/.cargo" "$cargo_config_parent/output"
+printf '%s\n' '[build]' 'rustc-wrapper = "/poison/rustc-wrapper"' \
+  >"$cargo_config_parent/.cargo/config.toml"
+expect_failure "parent Cargo configuration injection" \
+  "parent Cargo configuration is forbidden" \
+  "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+    --output "$cargo_config_parent/output/native-proof"
 
 expect_failure "colliding cold caches" "proof work paths must be pairwise disjoint" \
   env BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_CACHES=1 \
