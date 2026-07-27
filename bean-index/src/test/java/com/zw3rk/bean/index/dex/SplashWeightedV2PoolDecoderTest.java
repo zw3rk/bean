@@ -359,7 +359,7 @@ final class SplashWeightedV2PoolDecoderTest {
             0,
             0,
             null,
-            new Transaction.Output.OutputDatum(null, inlineDatum));
+            inlineDatum == null ? null : new Transaction.Output.OutputDatum(null, inlineDatum));
     return new IngestBlock(
         Fixtures.point(blockNo, hashFill),
         blockNo,

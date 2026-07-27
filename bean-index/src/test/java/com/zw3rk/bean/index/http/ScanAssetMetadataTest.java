@@ -199,7 +199,7 @@ final class ScanAssetMetadataTest {
     // lacks.
     OffChainTokenMetadataSource registry =
         asset ->
-            asset.equals(bean)
+            asset.equals(KalxasFixtures.asset(bean))
                 ? Optional.of(
                     new OffChainTokenMetadata(
                         "Bean Token", "BEAN", null, 6, "https://bean.io", "iVBORw0"))
