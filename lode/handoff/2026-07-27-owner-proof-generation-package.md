@@ -9,13 +9,14 @@ status: implementation-ready; real Gradle generation and external review pending
 
 ## Landing state
 
-- Base owner-proof tip: `ac2f29846283c22c696729b7dead03471b25e546`.
+- Rebased owner-proof tip: `6cdb1359325d11b81c78fe259bb4c51ee85cd1bb`.
 - Branch/worktree:
   `split/owner-proof-generation-ac2f29846` /
   `/Users/angerman/Projects/iohk/cardano-bean-owner-proof-generation`.
-- TDD RED: `f79570dfa`.
-- Generator/packager GREEN: `f0288701a`.
-- Base backup: `backup/owner-proof-generation-base-ac2f29846`.
+- Rebased TDD RED: `b9737e0f5`.
+- Rebased generator/packager GREEN: `cfa551e8e`.
+- Pre-rebase completed-tip backup: `backup/owner-proof-generation-67a3ae04c`.
+- Rebased base backup: `backup/owner-proof-generation-base-6cdb13593`.
 - Merge, rebase, real Gradle generation, external review, final packaging, publication, push, and
   deployment: not performed.
 - Authority remains `NOT_D01B_NOT_CUT_AUTHORITY`.
