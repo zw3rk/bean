@@ -1,7 +1,14 @@
+import org.gradle.api.artifacts.dsl.LockMode
+
 plugins {
     `kotlin-dsl`
 }
 
 repositories {
-    mavenCentral()
+    gradlePluginPortal()
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode.set(LockMode.STRICT)
 }

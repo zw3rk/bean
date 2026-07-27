@@ -1,9 +1,16 @@
+import org.gradle.api.artifacts.dsl.LockMode
+
 val exactZw3rkArtifactVersion =
     providers.environmentVariable("ZW3RK_ARTIFACT_VERSION").get()
 
 allprojects {
     group = "com.zw3rk.bean"
     version = "0.0.0-structural"
+
+    dependencyLocking {
+        lockAllConfigurations()
+        lockMode.set(LockMode.STRICT)
+    }
 }
 
 subprojects {

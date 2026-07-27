@@ -1,11 +1,20 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help policy-check cut-cold-check build check publish release deploy materialize
+GRADLE ?= nix develop -c gradle
+OWNER_PROJECTS := \
+	bean-platform benchmark cbor consensus crypto crypto-ffi-sodium ledger-byron ledger-conway \
+	ledger-dijkstra network-mux network-protocols node-app node-diagnostics node-diffusion \
+	node-observability-api plutus-uplc storage testkit
+COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
+	buildSrc/gradle.lockfile \
+	gradle/verification-metadata.xml
+
+.PHONY: help policy-check cut-cold-preflight cut-cold-check build check publish release deploy materialize
 
 help:
 	@printf '%s\n' \
 	  'policy-check  Validate structural no-cut/no-publish root policy' \
-	  'cut-cold-check  Fail-closed cold dependency proof (currently metadata-blocked)' \
+	  'cut-cold-preflight/cut-cold-check  Fail-closed cold dependency proof (currently metadata-blocked)' \
 	  'build/check/publish/release/deploy/materialize  Intentionally blocked'
 
 policy-check:
@@ -27,7 +36,7 @@ policy-check:
 	@printf '%s\n' 'READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
 	@printf '%s\n' 'NOT_D01B_NOT_CUT_AUTHORITY'
 
-cut-cold-check: policy-check
+cut-cold-preflight: policy-check
 	@test -n "$$ZW3RK_ARTIFACT_REPOSITORY_URI"
 	@test -n "$$ZW3RK_ARTIFACT_VERSION"
 	@test -n "$$ZW3RK_ARTIFACT_LEDGER_SHA256"
@@ -39,7 +48,23 @@ cut-cold-check: policy-check
 	  printf '%s\n' 'COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF' >&2; \
 	  exit 1; \
 	fi
-	nix develop -c gradle --no-daemon --max-workers=1 --refresh-dependencies \
+	@for input in $(COLD_PROOF_INPUTS); do \
+	  if ! test -f "$$input" || test -L "$$input"; then \
+	    printf '%s\n' "MISSING_COLD_PROOF_INPUT $$input" >&2; \
+	    exit 1; \
+	  fi; \
+	done
+	@test -n "$$GRADLE_USER_HOME" || { \
+	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_REQUIRED' >&2; \
+	  exit 1; \
+	}
+	@if test -n "$$(find "$$GRADLE_USER_HOME" -mindepth 1 -print -quit 2>/dev/null)"; then \
+	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY' >&2; \
+	  exit 1; \
+	fi
+
+cut-cold-check: cut-cold-preflight
+	$(GRADLE) --no-daemon --no-build-cache --max-workers=1 --refresh-dependencies \
 	  --dependency-verification strict clean check
 
 build check publish release deploy materialize:

@@ -1,3 +1,9 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = "kalxas-cardano-data"
 apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")
 

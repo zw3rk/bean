@@ -1,3 +1,9 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = "bitgongjakso-cardano-operations"
 apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")
 

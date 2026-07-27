@@ -107,7 +107,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "c63e59be0ffce51db097c79c787646efce653e2c7a10197981f2a8534436e944",
     "Makefile" =>
-      "381a0121720a777e7a54f6853d39eb63a12d4d8c0c594c2102bbd2a16d620518",
+      "7d3a9fa09052aad11e4d2a444fbaebc10b8e01124cc72341fcaf7bdb6160a190",
   },
   bitgongjakso => {
     "README.md" =>
@@ -117,7 +117,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "c2057644fa25dc785188ccd0f4a258ce59faefacf38197ad8f06d972ce13e7e3",
     "Makefile" =>
-      "b80b57ea9a2e2dd96654d97d9a20c6cd0530345eaac217344ad15d009cfc044f",
+      "64f13c16b63324f9cfff1cc9f8e24189cdbf421a9e800e51d99670dcefd0facb",
   },
   kalxas => {
     "README.md" =>
@@ -127,7 +127,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "8b0c6e5a24678ab9743df038ab607cd81a897eae2ecf2bc6fc751028f28a9183",
     "Makefile" =>
-      "b80b57ea9a2e2dd96654d97d9a20c6cd0530345eaac217344ad15d009cfc044f",
+      "c17aba8b4b38c5436826dc5350bef25eed7ed9896e4c75810d4a9d84b19ba601",
   },
 );
 my $canonical_workflow_template = <<'WORKFLOW';
@@ -161,11 +161,55 @@ jobs:
 # Readiness: __OWNER_READINESS__.
 # Legal readiness: READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
 WORKFLOW
+my $canonical_buildsrc_build = <<'BUILDSRC';
+import org.gradle.api.artifacts.dsl.LockMode
+
+plugins {
+    `kotlin-dsl`
+}
+
+repositories {
+    gradlePluginPortal()
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode.set(LockMode.STRICT)
+}
+BUILDSRC
+my $canonical_verification_metadata = <<'VERIFICATION';
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification"
+   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
+         <trust group="com.zw3rk.bean"
+            reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <!-- THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF -->
+      <component group="org.bouncycastle" name="bcprov-jdk18on" version="1.78.1">
+         <artifact name="bcprov-jdk18on-1.78.1.jar">
+            <sha256 value="add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7"
+               origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+         <artifact name="bcprov-jdk18on-1.78.1.pom">
+            <sha256 value="28912d139f9eed141c394371fbe5ba6ffff91e78f1c9cb8348f944a24d204ed2"
+               origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>
+VERIFICATION
 my $checked_helper = read_file(
   "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
 );
 my $canonical_repository_policy;
-my $canonical_verification_metadata;
 
 sub fail {
   print STDERR "owner roots: $_[0]\n";
@@ -369,12 +413,17 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   my @settings_code = grep { $_ !~ /\A\s*(?:\/\/.*)?\z/ }
     split(/\n/, $settings, -1);
   fail("$owner settings contains conditional or environment-dependent project syntax")
-    unless @settings_code == 3
-      && $settings_code[0] =~
+    unless @settings_code == 8
+      && $settings_code[0] eq 'pluginManagement {'
+      && $settings_code[1] eq '    repositories {'
+      && $settings_code[2] eq '        gradlePluginPortal()'
+      && $settings_code[3] eq '    }'
+      && $settings_code[4] eq '}'
+      && $settings_code[5] =~
         /\A\s*rootProject[.]name\s*=\s*"\Q$root_name{$owner}\E"\s*\z/
-      && $settings_code[1] eq
+      && $settings_code[6] eq
         'apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")'
-      && $settings_code[2] =~ /\A\s*include\s*\([^)]*\)\s*\z/;
+      && $settings_code[7] =~ /\A\s*include\s*\([^)]*\)\s*\z/;
   my @included;
   while ($settings =~ /\binclude\s*\(([^)]*)\)/g) {
     my $arguments = $1;
@@ -424,6 +473,15 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       && $build =~ /\bfailOnChangingVersions\s*\(\)/
       && index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
       && index($build, 'requested.group == "com.zw3rk.bean"') >= 0;
+  fail("$owner build root does not lock every project in strict mode")
+    unless index($build, "import org.gradle.api.artifacts.dsl.LockMode\n") == 0
+      && (() = $build =~ /\bdependencyLocking\s*\{/g) == 1
+      && $build =~
+        /allprojects\s*\{\s*group\s*=\s*"\Q$group{$owner}\E"\s*version\s*=\s*"0[.]0[.]0-structural"\s*dependencyLocking\s*\{\s*lockAllConfigurations\s*\(\)\s*lockMode[.]set\s*\(\s*LockMode[.]STRICT\s*\)\s*\}\s*\}/s;
+
+  my $buildsrc_build = $content{"buildSrc/build.gradle.kts"};
+  fail("$owner buildSrc build must use only the exact Plugin Portal and strict locking")
+    unless $buildsrc_build eq $canonical_buildsrc_build;
 
   my $helper_relative =
     "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt";
@@ -451,7 +509,6 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   my $verification_metadata = $content{"gradle/verification-metadata.xml"};
   if ($owner eq "zw3rk") {
     $canonical_repository_policy = $repository_policy;
-    $canonical_verification_metadata = $verification_metadata;
   }
   for my $variable (
     "ZW3RK_ARTIFACT_REPOSITORY_URI",
@@ -500,9 +557,22 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   if ($owner ne "zw3rk") {
     fail("$owner cut repository policy differs from the zw3rk template")
       unless $repository_policy eq $canonical_repository_policy;
-    fail("$owner dependency verification metadata differs from the zw3rk template")
-      unless $verification_metadata eq $canonical_verification_metadata;
   }
+  my @verify_metadata_values =
+    $verification_metadata =~
+      m{<verify-metadata>\s*([^<]+?)\s*</verify-metadata>}g;
+  fail("$owner dependency verification metadata must set verify-metadata=true exactly once")
+    unless @verify_metadata_values == 1
+      && $verify_metadata_values[0] eq "true";
+  my @trust_declarations =
+    $verification_metadata =~ m{<trust\b[^>]*?/>}g;
+  my $exact_zw3rk_trust =
+    '<trust group="com.zw3rk.bean"'
+    . "\n"
+    . '            reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>';
+  fail("$owner dependency verification metadata must trust only the exact zw3rk group")
+    unless @trust_declarations == 1
+      && $trust_declarations[0] eq $exact_zw3rk_trust;
   fail("$owner dependency verification metadata lacks settings-ledger binding")
     unless index(
       $verification_metadata,
@@ -513,6 +583,8 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       $verification_metadata,
       "THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF",
     ) >= 0;
+  fail("$owner dependency verification metadata differs from reviewed exact component declarations")
+    unless $verification_metadata eq $canonical_verification_metadata;
 
   for my $relative (
     "settings.gradle.kts",
@@ -532,13 +604,32 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   }
 
   my $makefile = $content{"Makefile"};
+  my ($owner_project_block) =
+    $makefile =~
+      /^OWNER_PROJECTS := \\\n((?:\t[^\n]*\n)+)COLD_PROOF_INPUTS :=/m;
+  fail("$owner Makefile lacks the exact injected project lock inventory")
+    unless defined($owner_project_block);
+  $owner_project_block =~ s/\\\n/ /g;
+  $owner_project_block =~ s/\s+/ /g;
+  $owner_project_block =~ s/\A\s+|\s+\z//g;
+  my @make_project = split(/ /, $owner_project_block);
+  compare_set(
+    "$owner Makefile injected project lock inventory mismatch",
+    [sorted_list(@make_project)],
+    \@inventory_project,
+  );
+  fail("$owner Makefile lacks the exact injected cold-proof input set")
+    unless $makefile =~
+      /^COLD_PROOF_INPUTS := \$\(addsuffix \/gradle[.]lockfile,\$\(OWNER_PROJECTS\)\) \\\n\tbuildSrc\/gradle[.]lockfile \\\n\tgradle\/verification-metadata[.]xml$/m;
   fail("$owner Makefile lacks the exact fail-closed aggregate target")
     unless $makefile =~
       /^build check publish release deploy materialize:\n(?:\t[^\n]*\n)+?\t\@exit 1$/m
       && index($makefile, $sentinel) >= 0;
   fail("$owner Makefile lacks the fail-closed cold dependency target")
-    unless $makefile =~ /^cut-cold-check:\s+policy-check$/m
+    unless $makefile =~ /^cut-cold-preflight:\s+policy-check$/m
+      && $makefile =~ /^cut-cold-check:\s+cut-cold-preflight$/m
       && index($makefile, '--dependency-verification strict') >= 0
+      && index($makefile, '--no-build-cache') >= 0
       && index(
         $makefile,
         "THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF",
@@ -547,6 +638,20 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
         $makefile,
         "COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF",
       ) >= 0;
+  fail("$owner Makefile does not reject absent or symbolic-link cold-proof inputs")
+    unless index($makefile, 'for input in $(COLD_PROOF_INPUTS)') >= 0
+      && index($makefile, 'test -f "$$input"') >= 0
+      && index($makefile, 'test -L "$$input"') >= 0
+      && index($makefile, 'MISSING_COLD_PROOF_INPUT') >= 0;
+  my $pending_marker_position =
+    index($makefile, "THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF");
+  my $cache_position = index($makefile, "GRADLE_USER_HOME");
+  fail("$owner Makefile does not preserve the pending proof marker before any cache access")
+    unless $pending_marker_position >= 0
+      && $cache_position > $pending_marker_position;
+  fail("$owner Makefile does not require a fresh isolated Gradle user home")
+    unless index($makefile, "COLD_PROOF_GRADLE_USER_HOME_REQUIRED") >= 0
+      && index($makefile, "COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY") >= 0;
   for my $variable (
     "ZW3RK_ARTIFACT_REPOSITORY_URI",
     "ZW3RK_ARTIFACT_VERSION",
