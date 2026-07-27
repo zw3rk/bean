@@ -6,6 +6,17 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 repository=
 bundle=
 accepted_table=
+proof_tool_root=
+artifact_repository=
+expected_git=
+expected_gradle=
+expected_java=
+expected_cargo=
+expected_rustc=
+expected_java_home=
+expected_libsodium=
+expected_libblst=
+expected_libsecp256k1=
 artifact_tuple=
 zw3rk_owner_proof_bundle=
 bitgongjakso_owner_proof_bundle=
@@ -17,6 +28,16 @@ Usage: verify-local-split-acceptance-bundle.sh \
   --repository CLEAN_GIT_TOP \
   --bundle IMMUTABLE_ACCEPTANCE_BUNDLE \
   --accepted-table ACCEPTED_R12_TABLE \
+  --proof-tool-root CLEAN_EXACT_SHA_GIT_TOP \
+  --artifact-repository VERIFIED_ARTIFACT_REPOSITORY \
+  --expected-git IMMUTABLE_EXECUTABLE \
+  --expected-gradle IMMUTABLE_EXECUTABLE \
+  --expected-java IMMUTABLE_EXECUTABLE \
+  --expected-cargo IMMUTABLE_EXECUTABLE \
+  --expected-rustc IMMUTABLE_EXECUTABLE \
+  --expected-java-home IMMUTABLE_JDK \
+  --expected-libsodium DIRECTORY --expected-libblst DIRECTORY \
+  --expected-libsecp256k1 DIRECTORY \
   [--artifact-tuple ARTIFACT_TUPLE \
    --zw3rk-owner-proof-bundle ZW3RK_BUNDLE \
    --bitgongjakso-owner-proof-bundle BITGONGJAKSO_BUNDLE \
@@ -46,6 +67,23 @@ while (($#)); do
       shift
       accepted_table=${1-}
       ;;
+    --proof-tool-root)
+      shift
+      proof_tool_root=${1-}
+      ;;
+    --artifact-repository)
+      shift
+      artifact_repository=${1-}
+      ;;
+    --expected-git) shift; expected_git=${1-} ;;
+    --expected-gradle) shift; expected_gradle=${1-} ;;
+    --expected-java) shift; expected_java=${1-} ;;
+    --expected-cargo) shift; expected_cargo=${1-} ;;
+    --expected-rustc) shift; expected_rustc=${1-} ;;
+    --expected-java-home) shift; expected_java_home=${1-} ;;
+    --expected-libsodium) shift; expected_libsodium=${1-} ;;
+    --expected-libblst) shift; expected_libblst=${1-} ;;
+    --expected-libsecp256k1) shift; expected_libsecp256k1=${1-} ;;
     --artifact-tuple)
       shift
       artifact_tuple=${1-}
@@ -76,6 +114,12 @@ done
 [[ -n "$repository" ]] || fail "--repository is required"
 [[ -n "$bundle" ]] || fail "--bundle is required"
 [[ -n "$accepted_table" ]] || fail "--accepted-table is required"
+for required in \
+  proof_tool_root artifact_repository expected_git expected_gradle expected_java \
+  expected_cargo expected_rustc expected_java_home expected_libsodium \
+  expected_libblst expected_libsecp256k1; do
+  [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
+done
 
 external_count=0
 for external in \
@@ -136,8 +180,28 @@ sha256_file() {
 
 ROOT=$(canonical_git_top_level "$ROOT" "verifier script root")
 repository=$(canonical_git_top_level "$repository" "repository")
+proof_tool_root=$(canonical_git_top_level "$proof_tool_root" "proof tool root")
 bundle=$(canonical_existing_directory "$bundle" "acceptance bundle")
 accepted_table=$(canonical_existing_file "$accepted_table" "accepted R12 table")
+artifact_repository=$(
+  canonical_existing_directory "$artifact_repository" "artifact repository"
+)
+expected_git=$(canonical_existing_file "$expected_git" "expected Git executable")
+expected_gradle=$(canonical_existing_file "$expected_gradle" "expected Gradle executable")
+expected_java=$(canonical_existing_file "$expected_java" "expected Java executable")
+expected_cargo=$(canonical_existing_file "$expected_cargo" "expected Cargo executable")
+expected_rustc=$(canonical_existing_file "$expected_rustc" "expected Rust compiler")
+expected_java_home=$(canonical_existing_directory "$expected_java_home" "expected Java home")
+expected_libsodium=$(
+  canonical_existing_directory "$expected_libsodium" "expected libsodium directory"
+)
+expected_libblst=$(
+  canonical_existing_directory "$expected_libblst" "expected libblst directory"
+)
+expected_libsecp256k1=$(
+  canonical_existing_directory \
+    "$expected_libsecp256k1" "expected libsecp256k1 directory"
+)
 
 source_sha=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
   || fail "repository has no readable HEAD"
@@ -147,16 +211,30 @@ root_sha=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
   || fail "verifier script root has no readable HEAD"
 [[ "$root_sha" == "$source_sha" ]] \
   || fail "verifier script root HEAD differs from repository HEAD"
+proof_tool_sha=$(git -C "$proof_tool_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "proof tool root has no readable HEAD"
+[[ "$proof_tool_root" == "$ROOT" && "$proof_tool_sha" == "$source_sha" ]] \
+  || fail "proof tool root must be the executing exact-SHA verifier root"
+[[ "$proof_tool_root" != "$repository" ]] \
+  || fail "proof tool root and candidate repository must be distinct"
 [[ -z $(git -C "$ROOT" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "verifier script root must be clean"
+[[ -z $(git -C "$proof_tool_root" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "proof tool root must be clean"
 
 root_verifier="$ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
 committed_verifier="$repository/scripts/architecture/verify-local-split-acceptance-bundle.sh"
 root_owner_verifier="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 committed_owner_verifier="$repository/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+root_native_verifier="$proof_tool_root/scripts/architecture/verify-local-split-native-proof.sh"
+committed_native_verifier="$repository/scripts/architecture/verify-local-split-native-proof.sh"
+root_distribution_verifier="$proof_tool_root/scripts/architecture/verify-local-split-distribution-proof.sh"
+committed_distribution_verifier="$repository/scripts/architecture/verify-local-split-distribution-proof.sh"
 for binding in \
   "$root_verifier" "$committed_verifier" \
-  "$root_owner_verifier" "$committed_owner_verifier"; do
+  "$root_owner_verifier" "$committed_owner_verifier" \
+  "$root_native_verifier" "$committed_native_verifier" \
+  "$root_distribution_verifier" "$committed_distribution_verifier"; do
   [[ -x "$binding" && -f "$binding" && ! -L "$binding" ]] \
     || fail "a source-bound verifier is absent, non-executable, or a symlink"
 done
@@ -165,6 +243,12 @@ done
 [[ "$(sha256_file "$root_owner_verifier")" == \
   "$(sha256_file "$committed_owner_verifier")" ]] \
   || fail "committed owner verifier differs from the executing verifier"
+[[ "$(sha256_file "$root_native_verifier")" == \
+  "$(sha256_file "$committed_native_verifier")" ]] \
+  || fail "committed native verifier differs from the executing verifier"
+[[ "$(sha256_file "$root_distribution_verifier")" == \
+  "$(sha256_file "$committed_distribution_verifier")" ]] \
+  || fail "committed distribution verifier differs from the executing verifier"
 
 if [[ "$external_count" -eq 4 ]]; then
   artifact_tuple=$(canonical_existing_file "$artifact_tuple" "external artifact tuple")
@@ -352,7 +436,7 @@ sub validate_observations {
   }
 }
 
-my @payload = sort qw(
+my @base_payload = sort qw(
   inputs/artifact-tuple.properties
   inputs/two-build-proof.properties
   owners/bitgongjakso/bundle-manifest.tsv
@@ -368,13 +452,7 @@ my @payload = sort qw(
   r12/observations.tsv
   r12/refresh-table.tsv
 );
-my %expected_file = map { $_ => 1 } ("manifest.tsv", @payload);
-my %expected_dir;
-for my $path (keys %expected_file) {
-  while ($path =~ s{/[^/]+\z}{}) {
-    $expected_dir{$path} = 1;
-  }
-}
+my %base_payload = map { $_ => 1 } @base_payload;
 
 my (%actual_file, %actual_dir);
 my @root_stat = lstat($bundle);
@@ -405,10 +483,29 @@ find(
   },
   $bundle,
 );
-die "acceptance bundle file inventory differs from the exact schema\n"
-  unless join("\0", sort keys %actual_file) eq join("\0", sort keys %expected_file);
+for my $path (keys %actual_file) {
+  next
+    if $path eq "manifest.tsv"
+      || $base_payload{$path}
+      || $path =~ m{\Aproofs/(?:native|distribution)/};
+  die "acceptance bundle file inventory differs from the exact schema\n";
+}
+for my $path (@base_payload, qw(
+  manifest.tsv proofs/native/manifest.tsv proofs/distribution/manifest.tsv
+)) {
+  die "acceptance bundle file inventory differs from the exact schema\n"
+    unless $actual_file{$path};
+}
+my %expected_dir;
+for my $file (keys %actual_file) {
+  my $path = $file;
+  while ($path =~ s{/[^/]+\z}{}) {
+    $expected_dir{$path} = 1;
+  }
+}
 die "acceptance bundle directory inventory differs from the exact schema\n"
   unless join("\0", sort keys %actual_dir) eq join("\0", sort keys %expected_dir);
+my @payload = sort grep { $_ ne "manifest.tsv" } keys %actual_file;
 
 my $manifest_path = "$bundle/manifest.tsv";
 my $manifest = bytes($manifest_path, "acceptance manifest");
@@ -441,7 +538,8 @@ die "acceptance authority decision mismatch\n"
   unless $manifest_metadata{decision} eq "ADR-0041";
 die "acceptance authority scope mismatch\n"
   unless $manifest_metadata{authority_scope} eq "LOCAL_THREE_REPOSITORY_SPLIT_ONLY";
-my $machine_scope = "artifact+configuration+global-closure";
+my $machine_scope =
+  "artifact+configuration+native+distribution+global-closure";
 die "acceptance machine proof scope mismatch\n"
   unless $manifest_metadata{machine_proof_scope} eq $machine_scope;
 die "acceptance manifest columns mismatch\n"
@@ -683,6 +781,48 @@ census_base_sha=$(awk -F= '$1 == "census_base_sha" { print $2 }' \
 git -C "$repository" merge-base --is-ancestor "$census_base_sha" "$source_sha" \
   || fail "acceptance census base is not an ancestor of repository HEAD"
 
+native_output=$(
+  "$root_native_verifier" \
+    --repository "$repository" \
+    --bundle "$bundle/proofs/native" \
+    --gradle "$expected_gradle" \
+    --java "$expected_java" \
+    --cargo "$expected_cargo" \
+    --rustc "$expected_rustc" \
+    --git "$expected_git"
+) || fail "captured native proof failed source-bound verification"
+native_rows=$(
+  printf '%s\n' "$native_output" \
+    | awk -F= '$1 == "verified_rows" { print $2 }'
+)
+[[ "$native_rows" == "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE" \
+  && "$(printf '%s\n' "$native_output" | grep -c "^source_sha=$source_sha$")" \
+    -eq 1 \
+  && "$(printf '%s\n' "$native_output" | grep -c '^verified_rows=')" -eq 1 ]] \
+  || fail "captured native proof emitted unsupported source or row authority"
+
+distribution_output=$(
+  "$root_distribution_verifier" \
+    --repository "$repository" \
+    --bundle "$bundle/proofs/distribution" \
+    --artifact-repository "$artifact_repository" \
+    --expected-git "$expected_git" \
+    --expected-gradle "$expected_gradle" \
+    --expected-java-home "$expected_java_home" \
+    --expected-libsodium "$expected_libsodium" \
+    --expected-libblst "$expected_libblst" \
+    --expected-libsecp256k1 "$expected_libsecp256k1"
+) || fail "captured distribution proof failed source-bound verification"
+distribution_rows=$(
+  printf '%s\n' "$distribution_output" \
+    | awk -F= '$1 == "verified_rows" { print $2 }'
+)
+[[ "$distribution_rows" == "DIST-BITGONG,DIST-KALXAS" \
+  && "$(printf '%s\n' "$distribution_output" \
+    | grep -c "^source_sha=$source_sha$")" -eq 1 \
+  && "$(printf '%s\n' "$distribution_output" | grep -c '^verified_rows=')" -eq 1 ]] \
+  || fail "captured distribution proof emitted unsupported source or row authority"
+
 if [[ "$external_count" -eq 4 ]]; then
   version="0.1.0-cut.${source_sha:0:12}"
   for owner in zw3rk bitgongjakso kalxas; do
@@ -702,3 +842,5 @@ if [[ "$external_count" -eq 4 ]]; then
 fi
 
 printf '%s\n' "$validation_output"
+printf 'native_rows=%s\n' "$native_rows"
+printf 'distribution_rows=%s\n' "$distribution_rows"

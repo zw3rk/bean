@@ -5,6 +5,18 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 repository=
 source_sha=
+proof_tool_root=
+native_proof_bundle=
+distribution_proof_bundle=
+git_tool=
+gradle=
+java=
+cargo=
+rustc=
+java_home=
+libsodium=
+libblst=
+libsecp256k1=
 accepted_table=
 first_refresh_table=
 first_observations=
@@ -31,6 +43,13 @@ usage() {
   cat <<'USAGE'
 Usage: package-local-split-acceptance-bundle.sh \
   --repository CLEAN_GIT_TOP --source-sha SHA \
+  --proof-tool-root CLEAN_EXACT_SHA_GIT_TOP \
+  --native-proof-bundle IMMUTABLE_NATIVE_PROOF \
+  --distribution-proof-bundle IMMUTABLE_DISTRIBUTION_PROOF \
+  --git IMMUTABLE_EXECUTABLE --gradle IMMUTABLE_EXECUTABLE \
+  --java IMMUTABLE_EXECUTABLE --cargo IMMUTABLE_EXECUTABLE \
+  --rustc IMMUTABLE_EXECUTABLE --java-home IMMUTABLE_JDK \
+  --libsodium DIRECTORY --libblst DIRECTORY --libsecp256k1 DIRECTORY \
   --accepted-table ACCEPTED_R12_TABLE \
   --first-refresh-table TABLE --first-observations OBSERVATIONS \
   --second-refresh-table TABLE --second-observations OBSERVATIONS \
@@ -45,8 +64,8 @@ Usage: package-local-split-acceptance-bundle.sh \
   --kalxas-owner-proof-bundle DIRECTORY \
   --output ABSENT_ABSOLUTE_DIRECTORY
 
-This bundle proves artifact/configuration/fresh-census closure only. Native and distribution rows
-remain fatal until a source-bound bean-local-split-distribution-proof-v1 is integrated.
+The native and distribution proof bundles are copied into the immutable acceptance bundle and
+reverified from the independent exact-SHA proof tool root with caller-authoritative runtime tools.
 USAGE
 }
 
@@ -59,6 +78,18 @@ while (($#)); do
   case "$1" in
     --repository) shift; repository=${1-} ;;
     --source-sha) shift; source_sha=${1-} ;;
+    --proof-tool-root) shift; proof_tool_root=${1-} ;;
+    --native-proof-bundle) shift; native_proof_bundle=${1-} ;;
+    --distribution-proof-bundle) shift; distribution_proof_bundle=${1-} ;;
+    --git) shift; git_tool=${1-} ;;
+    --gradle) shift; gradle=${1-} ;;
+    --java) shift; java=${1-} ;;
+    --cargo) shift; cargo=${1-} ;;
+    --rustc) shift; rustc=${1-} ;;
+    --java-home) shift; java_home=${1-} ;;
+    --libsodium) shift; libsodium=${1-} ;;
+    --libblst) shift; libblst=${1-} ;;
+    --libsecp256k1) shift; libsecp256k1=${1-} ;;
     --accepted-table) shift; accepted_table=${1-} ;;
     --first-refresh-table) shift; first_refresh_table=${1-} ;;
     --first-observations) shift; first_observations=${1-} ;;
@@ -98,7 +129,10 @@ while (($#)); do
 done
 
 for required_name in \
-  repository source_sha accepted_table first_refresh_table first_observations \
+  repository source_sha proof_tool_root native_proof_bundle \
+  distribution_proof_bundle git_tool gradle java cargo rustc java_home \
+  libsodium libblst libsecp256k1 \
+  accepted_table first_refresh_table first_observations \
   second_refresh_table second_observations first_artifact_repository \
   second_artifact_repository first_gradle_cache second_gradle_cache artifact_tuple \
   two_build_proof zw3rk_candidate zw3rk_review_attestation zw3rk_owner_proof_bundle \
@@ -206,6 +240,18 @@ artifact_tree_sha256() {
     find . -type f -print0 \
       | LC_ALL=C sort -z \
       | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+}
+
+immutable_tree_sha256() {
+  local root=$1
+  (
+    cd "$root"
+    find -P . -type f -print0 \
+      | LC_ALL=C sort -z \
+      | while IFS= read -r -d '' path; do
+        printf '%s\t%s\n' "${path#./}" "$(sha256_file "$path")"
+      done
   ) | shasum -a 256 | awk '{print $1}'
 }
 
@@ -394,22 +440,39 @@ PERL
 
 ROOT=$(canonical_git_top_level "$ROOT" "packager script root")
 repository=$(canonical_git_top_level "$repository" "repository")
+proof_tool_root=$(canonical_git_top_level "$proof_tool_root" "proof tool root")
 root_head=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
   || fail "packager script root has no readable HEAD"
 repository_head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
   || fail "repository has no readable HEAD"
-[[ "$root_head" == "$source_sha" && "$repository_head" == "$source_sha" ]] \
-  || fail "packager script root and repository must be at source SHA"
+proof_tool_head=$(git -C "$proof_tool_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "proof tool root has no readable HEAD"
+[[ "$root_head" == "$source_sha" && "$repository_head" == "$source_sha" \
+  && "$proof_tool_head" == "$source_sha" ]] \
+  || fail "packager, proof tool, and repository roots must be at source SHA"
+[[ "$proof_tool_root" == "$ROOT" ]] \
+  || fail "proof tool root must equal the executing packager root"
+[[ "$proof_tool_root" != "$repository" ]] \
+  || fail "proof tool root and candidate repository must be distinct"
 [[ -z $(git -C "$ROOT" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "packager script root must be clean"
 [[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "repository must be clean"
+[[ -z $(git -C "$proof_tool_root" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "proof tool root must be clean"
 
 PACKAGER="$ROOT/scripts/architecture/package-local-split-acceptance-bundle.sh"
 VERIFIER="$ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
 OWNER_VERIFIER="$repository/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 ARTIFACT_VERIFIER="$repository/scripts/verify-local-artifact-repository.sh"
-for tool in "$PACKAGER" "$VERIFIER" "$OWNER_VERIFIER" "$ARTIFACT_VERIFIER"; do
+NATIVE_VERIFIER="$proof_tool_root/scripts/architecture/verify-local-split-native-proof.sh"
+DISTRIBUTION_VERIFIER=$(
+  printf '%s\n' \
+    "$proof_tool_root/scripts/architecture/verify-local-split-distribution-proof.sh"
+)
+for tool in \
+  "$PACKAGER" "$VERIFIER" "$OWNER_VERIFIER" "$ARTIFACT_VERIFIER" \
+  "$NATIVE_VERIFIER" "$DISTRIBUTION_VERIFIER"; do
   [[ -x "$tool" && -f "$tool" && ! -L "$tool" ]] \
     || fail "a required source-bound proof tool is absent or not executable"
 done
@@ -420,6 +483,23 @@ for relative in \
     || fail "committed acceptance tool differs from executing script root: $relative"
 done
 
+native_proof_bundle=$(
+  canonical_existing_directory "$native_proof_bundle" "native proof bundle"
+)
+distribution_proof_bundle=$(
+  canonical_existing_directory "$distribution_proof_bundle" "distribution proof bundle"
+)
+git_tool=$(canonical_existing_file "$git_tool" "Git executable")
+gradle=$(canonical_existing_file "$gradle" "Gradle executable")
+java=$(canonical_existing_file "$java" "Java executable")
+cargo=$(canonical_existing_file "$cargo" "Cargo executable")
+rustc=$(canonical_existing_file "$rustc" "Rust compiler")
+java_home=$(canonical_existing_directory "$java_home" "Java home")
+libsodium=$(canonical_existing_directory "$libsodium" "libsodium directory")
+libblst=$(canonical_existing_directory "$libblst" "libblst directory")
+libsecp256k1=$(
+  canonical_existing_directory "$libsecp256k1" "libsecp256k1 directory"
+)
 accepted_table=$(canonical_existing_file "$accepted_table" "accepted R12 table")
 first_refresh_table=$(
   canonical_existing_file "$first_refresh_table" "first refreshed R12 table"
@@ -475,7 +555,8 @@ kalxas_owner_proof_bundle=$(
 output=$(canonical_absent_output "$output")
 
 all_input_roots=(
-  "$ROOT" "$repository"
+  "$ROOT" "$repository" "$native_proof_bundle" "$distribution_proof_bundle"
+  "$java_home" "$libsodium" "$libblst" "$libsecp256k1"
   "$first_artifact_repository" "$second_artifact_repository"
   "$first_gradle_cache" "$second_gradle_cache"
   "$zw3rk_candidate" "$zw3rk_owner_proof_bundle"
@@ -489,6 +570,44 @@ for input_root in "${all_input_roots[@]}"; do
       ;;
   esac
 done
+
+assert_immutable_tree "$native_proof_bundle" "native proof bundle"
+assert_immutable_tree "$distribution_proof_bundle" "distribution proof bundle"
+native_proof_tree_sha=$(immutable_tree_sha256 "$native_proof_bundle")
+distribution_proof_tree_sha=$(immutable_tree_sha256 "$distribution_proof_bundle")
+
+native_output=$(
+  "$NATIVE_VERIFIER" \
+    --repository "$repository" \
+    --bundle "$native_proof_bundle" \
+    --gradle "$gradle" \
+    --java "$java" \
+    --cargo "$cargo" \
+    --rustc "$rustc" \
+    --git "$git_tool"
+) || fail "native proof bundle failed source-bound verification"
+[[ "$(printf '%s\n' "$native_output" | grep -c "^source_sha=$source_sha$")" -eq 1 \
+  && "$(printf '%s\n' "$native_output" \
+    | grep -c '^verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE$')" \
+    -eq 1 ]] || fail "native proof verifier emitted unsupported source or row authority"
+
+distribution_output=$(
+  "$DISTRIBUTION_VERIFIER" \
+    --repository "$repository" \
+    --bundle "$distribution_proof_bundle" \
+    --artifact-repository "$first_artifact_repository" \
+    --expected-git "$git_tool" \
+    --expected-gradle "$gradle" \
+    --expected-java-home "$java_home" \
+    --expected-libsodium "$libsodium" \
+    --expected-libblst "$libblst" \
+    --expected-libsecp256k1 "$libsecp256k1"
+) || fail "distribution proof bundle failed source-bound verification"
+[[ "$(printf '%s\n' "$distribution_output" | grep -c "^source_sha=$source_sha$")" \
+    -eq 1 \
+  && "$(printf '%s\n' "$distribution_output" \
+    | grep -c '^verified_rows=DIST-BITGONG,DIST-KALXAS$')" -eq 1 ]] \
+  || fail "distribution proof verifier emitted unsupported source or row authority"
 
 cmp -s "$first_refresh_table" "$second_refresh_table" \
   || fail "independent refreshed R12 tables differ"
@@ -603,6 +722,8 @@ for artifact_repository in \
 done
 
 input_files=(
+  "$native_proof_bundle/manifest.tsv"
+  "$distribution_proof_bundle/manifest.tsv"
   "$accepted_table"
   "$first_refresh_table"
   "$first_observations"
@@ -643,7 +764,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$stage/inputs" "$stage/r12"
+mkdir -p "$stage/inputs" "$stage/r12" "$stage/proofs/native" \
+  "$stage/proofs/distribution"
 for owner in zw3rk bitgongjakso kalxas; do
   mkdir -p "$stage/owners/$owner"
 done
@@ -652,6 +774,18 @@ install -m 0400 "$two_build_proof" "$stage/inputs/two-build-proof.properties"
 install -m 0400 "$accepted_table" "$stage/r12/accepted-table.tsv"
 install -m 0400 "$first_refresh_table" "$stage/r12/refresh-table.tsv"
 install -m 0400 "$first_observations" "$stage/r12/observations.tsv"
+cp -R "$native_proof_bundle/." "$stage/proofs/native/"
+cp -R "$distribution_proof_bundle/." "$stage/proofs/distribution/"
+find "$stage/proofs" -type f -exec chmod 0400 {} +
+find "$stage/proofs" -type d -exec chmod 0500 {} +
+assert_immutable_tree "$stage/proofs/native" "captured native proof bundle"
+assert_immutable_tree "$stage/proofs/distribution" \
+  "captured distribution proof bundle"
+[[ "$(immutable_tree_sha256 "$stage/proofs/native")" == "$native_proof_tree_sha" ]] \
+  || fail "captured native proof bytes differ from the caller bundle"
+[[ "$(immutable_tree_sha256 "$stage/proofs/distribution")" == \
+  "$distribution_proof_tree_sha" ]] \
+  || fail "captured distribution proof bytes differ from the caller bundle"
 for owner in zw3rk bitgongjakso kalxas; do
   eval "candidate=\${${owner}_candidate}"
   eval "attestation=\${${owner}_review_attestation}"
@@ -673,11 +807,12 @@ manifest="$stage/manifest.tsv"
   printf 'version=%s\n' "$version"
   printf 'decision=ADR-0041\n'
   printf 'authority_scope=LOCAL_THREE_REPOSITORY_SPLIT_ONLY\n'
-  printf 'machine_proof_scope=artifact+configuration+global-closure\n'
+  printf \
+    'machine_proof_scope=artifact+configuration+native+distribution+global-closure\n'
   printf 'path\tsha256\n'
   (
     cd "$stage"
-    find inputs owners r12 -type f -print \
+    find inputs owners proofs r12 -type f -print \
       | LC_ALL=C sort \
       | while IFS= read -r path; do
         printf '%s\t%s\n' "$path" "$(sha256_file "$stage/$path")"
@@ -692,6 +827,17 @@ stage_output=$(
     --repository "$repository" \
     --bundle "$stage" \
     --accepted-table "$accepted_table" \
+    --proof-tool-root "$proof_tool_root" \
+    --artifact-repository "$first_artifact_repository" \
+    --expected-git "$git_tool" \
+    --expected-gradle "$gradle" \
+    --expected-java "$java" \
+    --expected-cargo "$cargo" \
+    --expected-rustc "$rustc" \
+    --expected-java-home "$java_home" \
+    --expected-libsodium "$libsodium" \
+    --expected-libblst "$libblst" \
+    --expected-libsecp256k1 "$libsecp256k1" \
     --artifact-tuple "$artifact_tuple" \
     --zw3rk-owner-proof-bundle "$zw3rk_owner_proof_bundle" \
     --bitgongjakso-owner-proof-bundle "$bitgongjakso_owner_proof_bundle" \
@@ -702,6 +848,13 @@ for index in "${!input_files[@]}"; do
   [[ "$(sha256_file "${input_files[$index]}")" == "${input_hashes[$index]}" ]] \
     || fail "proof input changed during acceptance packaging"
 done
+assert_immutable_tree "$native_proof_bundle" "native proof bundle"
+assert_immutable_tree "$distribution_proof_bundle" "distribution proof bundle"
+[[ "$(immutable_tree_sha256 "$native_proof_bundle")" == "$native_proof_tree_sha" ]] \
+  || fail "native proof caller bytes changed during acceptance packaging"
+[[ "$(immutable_tree_sha256 "$distribution_proof_bundle")" == \
+  "$distribution_proof_tree_sha" ]] \
+  || fail "distribution proof caller bytes changed during acceptance packaging"
 [[ ! -e "$output" && ! -L "$output" ]] \
   || fail "output target was claimed during acceptance publication"
 mkdir -m 0700 "$output" 2>/dev/null \
@@ -719,6 +872,17 @@ published_output=$(
     --repository "$repository" \
     --bundle "$output" \
     --accepted-table "$accepted_table" \
+    --proof-tool-root "$proof_tool_root" \
+    --artifact-repository "$first_artifact_repository" \
+    --expected-git "$git_tool" \
+    --expected-gradle "$gradle" \
+    --expected-java "$java" \
+    --expected-cargo "$cargo" \
+    --expected-rustc "$rustc" \
+    --expected-java-home "$java_home" \
+    --expected-libsodium "$libsodium" \
+    --expected-libblst "$libblst" \
+    --expected-libsecp256k1 "$libsecp256k1" \
     --artifact-tuple "$artifact_tuple" \
     --zw3rk-owner-proof-bundle "$zw3rk_owner_proof_bundle" \
     --bitgongjakso-owner-proof-bundle "$bitgongjakso_owner_proof_bundle" \
