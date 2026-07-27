@@ -64,6 +64,7 @@ classify	zw3rk-retained	literal	lode/handoff/2026-07-23-mempool-scalability-prof
 classify	zw3rk-retained	literal	lode/handoff/2026-07-23-pre-split-worktree-audit.md	lode/handoff/2026-07-23-pre-split-worktree-audit.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/handoff/2026-07-23-repository-boundaries-execution-refresh.md	lode/handoff/2026-07-23-repository-boundaries-execution-refresh.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/handoff/2026-07-23-three-owner-repository-boundary.md	lode/handoff/2026-07-23-three-owner-repository-boundary.md	zw3rk	-	-	-
+classify	zw3rk-retained	literal	lode/handoff/2026-07-27-artifact-bom-v0-readiness.md	lode/handoff/2026-07-27-artifact-bom-v0-readiness.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/plan/157-ledger-checkpoint-resume.md	lode/plan/157-ledger-checkpoint-resume.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/plan/anchor-reresolution-reasons.md	lode/plan/anchor-reresolution-reasons.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/plan/bean-native-mithril.md	lode/plan/bean-native-mithril.md	zw3rk	-	-	-
@@ -217,6 +218,7 @@ classify	zw3rk-retained	literal	lode/reports/2026-07-23-tech-debt-sweep-73.md	lo
 classify	zw3rk-retained	literal	lode/reports/2026-07-23-three-owner-repository-boundary.md	lode/reports/2026-07-23-three-owner-repository-boundary.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	lode/reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	zw3rk	-	-	-
+classify	zw3rk-retained	literal	lode/reports/2026-07-27-artifact-bom-v0-readiness.md	lode/reports/2026-07-27-artifact-bom-v0-readiness.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-27-tech-debt-sweep-75.md	lode/reports/2026-07-27-tech-debt-sweep-75.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/command-status.tsv	lode/reports/local-verification-only-20260630T044434Z/command-status.tsv	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/logs/01-wingriders-v2-backfill-load.log	lode/reports/local-verification-only-20260630T044434Z/logs/01-wingriders-v2-backfill-load.log	zw3rk	-	-	-
