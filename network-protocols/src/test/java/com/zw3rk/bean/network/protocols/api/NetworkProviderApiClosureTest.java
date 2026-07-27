@@ -75,6 +75,18 @@ final class NetworkProviderApiClosureTest {
     }
   }
 
+  @Test
+  void captureDeliveryIsAClosedOwnerNeutralOpenOverload() throws ReflectiveOperationException {
+    assertTrue(
+        OutboundN2nCaptureTransport.CaptureDelivery.class.isAnnotationPresent(
+            FunctionalInterface.class));
+    OutboundN2nCaptureTransport.class.getMethod(
+        "open",
+        OutboundN2nCaptureTransport.Settings.class,
+        OutboundN2nCaptureTransport.KeepAlivePolicy.class,
+        OutboundN2nCaptureTransport.CaptureDelivery.class);
+  }
+
   private static void assertAllowed(Type type, String owner) {
     switch (type) {
       case Class<?> value -> {

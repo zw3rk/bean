@@ -40,8 +40,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -371,6 +374,137 @@ final class OutboundN2nCaptureTransportTest {
   }
 
   @Test
+  void callbackModeIsSynchronousOrderedLosslessAndRetainsFetchAndPoll() throws Exception {
+    List<OutboundN2nCaptureTransport.CaptureEvent> delivered = new ArrayList<>();
+    AtomicReference<byte[]> fetched = new AtomicReference<>();
+    AtomicReference<OutboundN2nCaptureTransport.Event> polled = new AtomicReference<>();
+    OutboundN2nCaptureTransport[] holder = new OutboundN2nCaptureTransport[1];
+    OutboundN2nCaptureTransport.CaptureDelivery delivery =
+        event -> {
+          delivered.add(event);
+          switch (event) {
+            case OutboundN2nCaptureTransport.CaptureEvent.RollForward forward ->
+                fetched.set(
+                    holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow());
+            case OutboundN2nCaptureTransport.CaptureEvent.Rollback ignored ->
+                polled.set(pollUnchecked(holder[0]).orElseThrow());
+          }
+        };
+    try (OutboundN2nCaptureTransport transport =
+        OutboundN2nCaptureTransport.fromDialer(
+            settingsWithEventCapacity(1),
+            (peer, ignored) ->
+                Optional.of(link(peer, () -> {}, Optional.of(new byte[] {7, 8, 9}))),
+            delivery)) {
+      holder[0] = transport;
+      PeerSelectionRuntime.Connection connection = transport.connect(PEER).orElseThrow();
+      connection.discover(1); // Fill the legacy telemetry queue before either capture delivery.
+      byte[] raw = {1, 2, 3};
+
+      transport.emit(rollForward(PEER, 1, raw));
+      assertEquals(1, delivered.size(), "delivery is complete before emit returns");
+      transport.emit(rollback(PEER, 0));
+
+      assertInstanceOf(
+          OutboundN2nCaptureTransport.CaptureEvent.RollForward.class, delivered.get(0));
+      assertInstanceOf(
+          OutboundN2nCaptureTransport.CaptureEvent.Rollback.class, delivered.get(1));
+      OutboundN2nCaptureTransport.CaptureEvent.RollForward forward =
+          (OutboundN2nCaptureTransport.CaptureEvent.RollForward) delivered.getFirst();
+      raw[0] = 9;
+      forward.rawHeaderCbor()[1] = 9;
+      assertArrayEquals(new byte[] {1, 2, 3}, forward.rawHeaderCbor());
+      assertArrayEquals(new byte[] {7, 8, 9}, fetched.get(), "delivery may fetch the block");
+      assertInstanceOf(
+          OutboundN2nCaptureTransport.Event.PeerDiscovery.class,
+          polled.get(),
+          "delivery may poll legacy telemetry without deadlocking");
+      assertTrue(transport.poll(Duration.ZERO).isEmpty(), "capture bypasses the bounded queue");
+    }
+  }
+
+  @Test
+  void callbackFailureIsExplicitlyClassifiedAsDeliveryFailure() throws Exception {
+    try (OutboundN2nCaptureTransport transport =
+        OutboundN2nCaptureTransport.fromDialer(
+            settings(), (peer, ignored) -> Optional.of(link(peer)), event -> {
+              throw new IllegalStateException("delivery failed");
+            })) {
+      assertThrows(RuntimeException.class, () -> transport.emit(rollback(PEER, 0)));
+      OutboundN2nCaptureTransport.Event.Violation violation =
+          assertInstanceOf(
+              OutboundN2nCaptureTransport.Event.Violation.class,
+              transport.poll(Duration.ZERO).orElseThrow());
+      assertEquals(OutboundN2nCaptureTransport.FailureKind.DELIVERY, violation.kind());
+      assertEquals(PEER, violation.peer());
+      assertEquals("delivery failed", violation.detail());
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void concurrentPeerCallbacksCanCloseReentrantlyWithoutAJoinCycle() throws Exception {
+    PeerDeliveryObserver.Peer other =
+        new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 2}, 3002);
+    CountDownLatch entered = new CountDownLatch(2);
+    Map<PeerDeliveryObserver.Peer, Thread> callbackThreads = new ConcurrentHashMap<>();
+    Map<PeerDeliveryObserver.Peer, CountDownLatch> returned =
+        Map.of(PEER, new CountDownLatch(1), other, new CountDownLatch(1));
+    List<OutboundN2nCaptureTransport.Event> terminalEvents = new CopyOnWriteArrayList<>();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    OutboundN2nCaptureTransport[] holder = new OutboundN2nCaptureTransport[1];
+    OutboundN2nCaptureTransport.CaptureDelivery delivery =
+        event -> {
+          callbackThreads.put(event.peer(), Thread.currentThread());
+          entered.countDown();
+          awaitUnchecked(entered);
+          try {
+            holder[0].close();
+            pollUnchecked(holder[0]).ifPresent(terminalEvents::add);
+          } finally {
+            returned.get(event.peer()).countDown();
+          }
+        };
+    OutboundN2nCaptureTransport transport =
+        OutboundN2nCaptureTransport.fromDialer(
+            settings(),
+            (peer, ignored) ->
+                Optional.of(
+                    link(
+                        peer,
+                        () -> {
+                          if (callbackThreads.get(peer) != Thread.currentThread()) {
+                            awaitUnchecked(returned.get(peer));
+                          }
+                        },
+                        Optional.empty())),
+            delivery);
+    holder[0] = transport;
+    transport.connect(PEER).orElseThrow();
+    transport.connect(other).orElseThrow();
+
+    Thread first =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    emitCapturingFailure(
+                        transport, rollForward(PEER, 1, new byte[] {1}), failure));
+    Thread second =
+        Thread.ofVirtual()
+            .start(() -> emitCapturingFailure(transport, rollback(other, 0), failure));
+    first.join(3_000);
+    second.join(3_000);
+
+    assertFalse(first.isAlive(), "the first callback must not join itself or its peer");
+    assertFalse(second.isAlive(), "the concurrent callback must not await the closing callback");
+    assertTrue(failure.get() == null, () -> "callback failed: " + failure.get());
+    assertEquals(1, terminalEvents.size(), "callback mode retains exactly one CLOSED queue event");
+    assertInstanceOf(
+        OutboundN2nCaptureTransport.Event.Closed.class, terminalEvents.getFirst());
+    assertTrue(transport.poll(Duration.ZERO).isEmpty());
+  }
+
+  @Test
   @Timeout(10)
   void explicitKeepAlivePolicyProbesImmediatelyThenAtItsOwnInterval() throws Exception {
     Duration interval = Duration.ofSeconds(1);
@@ -654,6 +788,11 @@ final class OutboundN2nCaptureTransportTest {
   }
 
   private static OutboundN2nCaptureTransport.Link link(PeerDeliveryObserver.Peer peer) {
+    return link(peer, () -> {}, Optional.empty());
+  }
+
+  private static OutboundN2nCaptureTransport.Link link(
+      PeerDeliveryObserver.Peer peer, Runnable onClose, Optional<byte[]> block) {
     AtomicBoolean closed = new AtomicBoolean();
     return new OutboundN2nCaptureTransport.Link() {
       @Override
@@ -684,14 +823,60 @@ final class OutboundN2nCaptureTransportTest {
 
       @Override
       public Optional<byte[]> fetchBlock(N2nResponderSession.Point point) {
-        return Optional.empty();
+        return block;
       }
 
       @Override
       public void close() {
-        closed.set(true);
+        if (closed.compareAndSet(false, true)) {
+          onClose.run();
+        }
       }
     };
+  }
+
+  private static OutboundN2nCaptureTransport.Event.RollForward rollForward(
+      PeerDeliveryObserver.Peer peer, long slot, byte[] raw) {
+    N2nResponderSession.Point point = N2nResponderSession.Point.at(slot, new byte[32]);
+    return new OutboundN2nCaptureTransport.Event.RollForward(
+        peer, point, new N2nResponderSession.Tip(point, slot), raw, Instant.EPOCH);
+  }
+
+  private static OutboundN2nCaptureTransport.Event.Rollback rollback(
+      PeerDeliveryObserver.Peer peer, long slot) {
+    N2nResponderSession.Point point = N2nResponderSession.Point.at(slot, new byte[32]);
+    return new OutboundN2nCaptureTransport.Event.Rollback(
+        peer, point, new N2nResponderSession.Tip(point, slot), Instant.EPOCH);
+  }
+
+  private static Optional<OutboundN2nCaptureTransport.Event> pollUnchecked(
+      OutboundN2nCaptureTransport transport) {
+    try {
+      return transport.poll(Duration.ZERO);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(interrupted);
+    }
+  }
+
+  private static void awaitUnchecked(CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(interrupted);
+    }
+  }
+
+  private static void emitCapturingFailure(
+      OutboundN2nCaptureTransport transport,
+      OutboundN2nCaptureTransport.Event event,
+      AtomicReference<Throwable> failure) {
+    try {
+      transport.emit(event);
+    } catch (Throwable callbackFailure) {
+      failure.compareAndSet(null, callbackFailure);
+    }
   }
 
   private static OutboundN2nCaptureTransport.Settings settings() {
