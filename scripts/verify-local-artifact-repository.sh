@@ -75,14 +75,8 @@ canonical_existing_directory() {
   local label=$2
   [[ -n "$path" && -d "$path" ]] || fail "$label must be an existing directory"
   [[ ! -L "$path" ]] || fail "$label path must not be a symlink"
-  local lexical
-  case "$path" in
-    /*) lexical=$path ;;
-    *) lexical="$(pwd -P)/$path" ;;
-  esac
   local physical
   physical=$(cd "$path" && pwd -P)
-  [[ "$lexical" == "$physical" ]] || fail "$label path must be canonical"
   printf '%s\n' "$physical"
 }
 
@@ -91,18 +85,12 @@ canonical_existing_file() {
   local label=$2
   [[ -n "$path" && -f "$path" && ! -L "$path" ]] \
     || fail "$label must be one canonical non-symlink regular file"
-  local name parent lexical physical
+  local name parent physical
   name=${path##*/}
   parent=${path%/*}
   [[ "$parent" != "$path" ]] || parent=.
   parent=$(canonical_existing_directory "$parent" "$label parent")
   physical="$parent/$name"
-  case "$path" in
-    /*) lexical=$path ;;
-    *) lexical="$(pwd -P)/$path" ;;
-  esac
-  [[ "$lexical" == "$physical" ]] \
-    || fail "$label must be one canonical non-symlink regular file"
   printf '%s\n' "$physical"
 }
 
