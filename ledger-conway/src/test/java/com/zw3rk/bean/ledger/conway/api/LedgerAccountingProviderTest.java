@@ -20,12 +20,15 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
@@ -72,13 +75,30 @@ final class LedgerAccountingProviderTest {
         () -> LedgerAccountingProvider.restore(identity(), trailing),
         "trailing data is not another checkpoint version");
 
-    var wrong =
-        new LedgerAccountingProvider.ChainIdentity(
-            "preview", 0, 2L, bytes(32, 0x22));
+    var wrong = new LedgerAccountingProvider.ChainIdentity("preview", 0, 2L, bytes(32, 0x22));
     assertThrows(
         IllegalArgumentException.class,
         () -> LedgerAccountingProvider.restore(wrong, second),
         "a checkpoint is bound to its exact chain identity");
+
+    CborReader reader = new CborReader(MemorySegment.ofArray(second));
+    assertEquals(4L, reader.readArrayHeader());
+    String magic = reader.readTextString();
+    long version = reader.readUInt();
+    byte[] payload = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] unknownVersion =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeText(magic)
+            .writeUInt(version + 1)
+            .writeBytes(payload)
+            .writeBytes(hash)
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class,
+        () -> LedgerAccountingProvider.restore(identity(), unknownVersion),
+        "an unknown checkpoint version must fail closed");
   }
 
   @Test
@@ -100,14 +120,14 @@ final class LedgerAccountingProviderTest {
     assertArrayEquals(
         direct, restored.checkpoint(), "checkpoint restore preserves the replay frontier");
     assertEquals(secondPoint, restored.state().tip().orElseThrow());
-    assertEquals(2L, restored.state().blocksThisEpoch().values().stream().mapToLong(Long::longValue).sum());
+    assertEquals(
+        2L, restored.state().blocksThisEpoch().values().stream().mapToLong(Long::longValue).sum());
   }
 
   @Test
   void identityPointsAndCollectionsAreDefensivelyOwned() {
     byte[] genesis = bytes(32, 0x11);
-    var identity =
-        new LedgerAccountingProvider.ChainIdentity("preview", 0, 2L, genesis);
+    var identity = new LedgerAccountingProvider.ChainIdentity("preview", 0, 2L, genesis);
     genesis[0] = 0x7f;
     assertEquals(0x11, Byte.toUnsignedInt(identity.genesisHash()[0]));
 
@@ -115,38 +135,26 @@ final class LedgerAccountingProviderTest {
     byte[] issuer = bytes(28, 0x61);
     var point = new LedgerAccountingProvider.Point(2_000L, pointHash);
     var block =
-        new LedgerAccountingProvider.Block(
-            "CONWAY", 1L, point, 42L, issuer, List.of(), List.of());
+        new LedgerAccountingProvider.Block("CONWAY", 1L, point, 42L, issuer, List.of(), List.of());
     pointHash[0] = 0;
     issuer[0] = 0;
 
     LedgerAccountingProvider provider =
         LedgerAccountingProvider.fromLedgerCheckpoint(
-            identity,
-            "CONWAY",
-            configuration(),
-            seededLedgerCheckpoint(),
-            null,
-            false);
+            identity, "CONWAY", configuration(), seededLedgerCheckpoint(), null, false);
     provider.apply(block);
     var state = provider.state();
     assertEquals(0x51, Byte.toUnsignedInt(state.tip().orElseThrow().hash()[0]));
     assertEquals(0x61, Byte.toUnsignedInt(block.issuerPoolId()[0]));
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> state.blocksThisEpoch().put("mutated", 1L));
+        UnsupportedOperationException.class, () -> state.blocksThisEpoch().put("mutated", 1L));
   }
 
   @Test
   void publicContractDoesNotLeakMutableLedgerOrCallbackTypes() {
     List<String> forbidden =
         List.of(
-            "LedgerState",
-            "ProtocolParams",
-            "Governance",
-            "Ratify",
-            "Enact",
-            "java.util.function");
+            "LedgerState", "ProtocolParams", "Governance", "Ratify", "Enact", "java.util.function");
 
     for (Method method : LedgerAccountingProvider.class.getDeclaredMethods()) {
       if (!java.lang.reflect.Modifier.isPublic(method.getModifiers())) {
@@ -157,6 +165,9 @@ final class LedgerAccountingProviderTest {
           name -> assertFalse(signature.contains(name), () -> "leaked from " + signature));
     }
     for (Class<?> nested : LedgerAccountingProvider.class.getDeclaredClasses()) {
+      if (!java.lang.reflect.Modifier.isPublic(nested.getModifiers())) {
+        continue;
+      }
       for (Constructor<?> constructor : nested.getDeclaredConstructors()) {
         if (!java.lang.reflect.Modifier.isPublic(constructor.getModifiers())) {
           continue;
@@ -177,12 +188,7 @@ final class LedgerAccountingProviderTest {
 
   private static LedgerAccountingProvider provider() {
     return LedgerAccountingProvider.fromLedgerCheckpoint(
-        identity(),
-        "CONWAY",
-        configuration(),
-        seededLedgerCheckpoint(),
-        null,
-        false);
+        identity(), "CONWAY", configuration(), seededLedgerCheckpoint(), null, false);
   }
 
   private static LedgerAccountingProvider.Configuration configuration() {
@@ -190,8 +196,7 @@ final class LedgerAccountingProviderTest {
   }
 
   private static LedgerAccountingProvider.ChainIdentity identity() {
-    return new LedgerAccountingProvider.ChainIdentity(
-        "preview", 0, 2L, bytes(32, 0x11));
+    return new LedgerAccountingProvider.ChainIdentity("preview", 0, 2L, bytes(32, 0x11));
   }
 
   private static LedgerAccountingProvider.Block block(
