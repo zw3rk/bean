@@ -9,21 +9,24 @@ status: implementation-ready; real Gradle generation and external review pending
 
 ## Landing state
 
-- Rebased owner-proof tip: `6cdb1359325d11b81c78fe259bb4c51ee85cd1bb`.
+- Final owner-proof/hardlink base: `52dcf2188fc5f487c3ad6477d82e6e7f62d574cb`.
 - Branch/worktree:
   `split/owner-proof-generation-ac2f29846` /
   `/Users/angerman/Projects/iohk/cardano-bean-owner-proof-generation`.
-- Rebased TDD RED: `b9737e0f5`.
-- Rebased generator/packager GREEN: `cfa551e8e`.
-- Source-binding review RED/GREEN: `9d4d7caf1` / `bdad504b0`.
+- Final TDD RED: `f79313692`.
+- Final generator/packager GREEN: `c7a630f2c`.
+- Source-binding review RED/GREEN: `9bc81661b` / `fd9e36628`.
 - Generator-root artifact-input confinement RED/GREEN:
-  `6c764402a` / `84945cb5c`.
-- Candidate/review artifact identity RED/GREEN: `53e243b5e` / `7d2b51a27`.
-- Concurrent output-claim RED/GREEN: `adbe679ad` / `fb5aac637`.
-- External review-attestation RED/GREEN: `532704fcc` / `0788b0d01`.
-- Stronger synthetic Gradle semantics: `039df7ad5`.
+  `3ae0331a7` / `f3a029a4d`.
+- Candidate/review artifact identity RED/GREEN: `030723c9b` / `b95ae337d`.
+- Concurrent output-claim RED/GREEN: `eea7ba6a5` / `1cc7444d7`.
+- External review-attestation RED/GREEN: `c44efa04f` / `fce0bc386`.
+- Stronger synthetic Gradle semantics: `601a921e1`.
 - Pre-rebase completed-tip backup: `backup/owner-proof-generation-67a3ae04c`.
 - Rebased base backup: `backup/owner-proof-generation-base-6cdb13593`.
+- Final hardlink-stack rebase backups:
+  `backup/owner-proof-generation-pre-hardlink-rebase-56f08b4d9` /
+  `backup/owner-proof-generation-post-hardlink-rebase-ddefeb9cb`.
 - Merge, rebase, real Gradle generation, external review, final packaging, publication, push, and
   deployment: not performed.
 - Authority remains `NOT_D01B_NOT_CUT_AUTHORITY`.
