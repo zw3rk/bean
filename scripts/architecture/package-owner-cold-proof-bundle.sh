@@ -555,9 +555,11 @@ verify_review_attestation() {
   IFS= read -r metadata_row <&3 || fail "review attestation is truncated"
   IFS= read -r reviewer_row <&3 || fail "review attestation is truncated"
   IFS= read -r reviewed_at_row <&3 || fail "review attestation is truncated"
-  IFS= read -r extra <&3 || true
+  if IFS= read -r extra <&3; then
+    exec 3<&-
+    fail "review attestation is malformed"
+  fi
   exec 3<&-
-  [[ -z "$extra" ]] || fail "review attestation is malformed"
   [[ "$format_row" == \
     "format=bean-owner-cold-proof-review-attestation-v1" ]] \
     || fail "review attestation format mismatch"
