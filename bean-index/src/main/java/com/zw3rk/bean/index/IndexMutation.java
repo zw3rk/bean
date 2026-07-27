@@ -53,8 +53,6 @@ public sealed interface IndexMutation
       Match.DatumRef datum,
       IndexPoint createdAt) {
     Objects.requireNonNull(output, "output");
-    byte[] scriptHash =
-        output.referenceScript().map(LedgerIndexingProjection.Script::hash).orElse(null);
     return new CreateOutput(
         Match.created(
             ref,
@@ -63,7 +61,7 @@ public sealed interface IndexMutation
             output.value().lovelace(),
             projectedAssets(output.value()),
             datum,
-            scriptHash,
+            output.referenceScriptHash(),
             createdAt));
   }
 

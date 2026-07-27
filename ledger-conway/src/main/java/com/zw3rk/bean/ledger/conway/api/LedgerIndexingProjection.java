@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -50,8 +51,10 @@ import java.util.Optional;
  *   <li>the exact datum, script, and redeemer artifacts carried by the witness set.
  * </ul>
  *
- * <p>Every mutable input is copied, every collection is unmodifiable, and no public signature
- * exposes a private ledger model type.
+ * <p>Every mutable result is copied and every result collection is unmodifiable. The sole
+ * provider-owned input seam is {@link #fromBlockTransaction}: it accepts the ledger's decoded block
+ * transaction so era-aware callers do not have to re-decode it under Conway-only rules, but its
+ * returned projection remains owner-neutral.
  */
 public final class LedgerIndexingProjection {
 
@@ -114,6 +117,28 @@ public final class LedgerIndexingProjection {
   }
 
   /**
+   * Project one already-decoded block transaction without re-decoding it under Conway-only rules.
+   *
+   * <p>This trusted provider entry preserves the supplied transaction identity and decoded
+   * pre-Conway/Byron semantics. Exact raw components remain snapshotted in the transaction view;
+   * when a raw body is one complete CBOR map, it is also used to retain native and Plutus reference
+   * script bodies.
+   */
+  public static IndexingView fromBlockTransaction(
+      ConwayBlockBody.BlockTransaction blockTransaction) {
+    Objects.requireNonNull(blockTransaction, "blockTransaction");
+    LedgerTransactionProjection.TransactionView transaction =
+        LedgerTransactionProjection.projectBlockTransaction(blockTransaction);
+    return projectDecoded(
+        transaction,
+        blockTransaction.tx(),
+        blockTransaction.witnessSet(),
+        transaction.components().bodyCbor(),
+        blockTransaction.valid(),
+        hasExactRawBody(transaction.components().bodyCbor()));
+  }
+
+  /**
    * Project an existing owner-neutral transaction view.
    *
    * <p>The exact standalone envelope is decoded again through the trusted transaction projection,
@@ -128,21 +153,35 @@ public final class LedgerIndexingProjection {
   private static IndexingView projectTrusted(
       LedgerTransactionProjection.TransactionView transaction) {
     ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(transaction.standaloneCbor());
-    Transaction body = decoded.body();
-    WitnessSet witnesses = decoded.witnessSet();
+    return projectDecoded(
+        transaction,
+        decoded.body(),
+        decoded.witnessSet(),
+        decoded.rawBody(),
+        decoded.valid(),
+        true);
+  }
+
+  private static IndexingView projectDecoded(
+      LedgerTransactionProjection.TransactionView transaction,
+      Transaction body,
+      WitnessSet witnesses,
+      byte[] rawBody,
+      boolean phase2Valid,
+      boolean hasExactRawBody) {
     WitnessArtifacts artifacts = projectArtifacts(witnesses);
     AppliedEffects effects =
-        decoded.valid()
-            ? validEffects(body, decoded.rawBody(), artifacts.redeemers())
-            : invalidEffects(body, decoded.rawBody());
+        phase2Valid
+            ? validEffects(body, rawBody, hasExactRawBody, artifacts.redeemers())
+            : invalidEffects(body, rawBody, hasExactRawBody);
     return new IndexingView(transaction, effects, artifacts);
   }
 
   private static AppliedEffects validEffects(
-      Transaction transaction, byte[] rawBody, List<Redeemer> redeemers) {
+      Transaction transaction, byte[] rawBody, boolean hasExactRawBody, List<Redeemer> redeemers) {
     Map<Integer, Redeemer> spendRedeemers = new HashMap<>();
     for (Redeemer redeemer : redeemers) {
-      if (redeemer.purpose() == RedeemerPurpose.SPEND) {
+      if (redeemer.purpose() == RedeemerPurpose.SPEND && redeemer.cbor().length > 0) {
         spendRedeemers.put(redeemer.index(), redeemer);
       }
     }
@@ -154,7 +193,7 @@ public final class LedgerIndexingProjection {
           new Spend(projectInput(sortedInputs.get(i)), Optional.ofNullable(spendRedeemers.get(i))));
     }
 
-    List<byte[]> rawOutputs = ConwayTx.rawOutputs(rawBody);
+    List<byte[]> rawOutputs = hasExactRawBody ? ConwayTx.rawOutputs(rawBody) : List.of();
     List<CreatedOutput> outputs = new ArrayList<>(transaction.outputs().size());
     for (int i = 0; i < transaction.outputs().size(); i++) {
       byte[] rawOutput = i < rawOutputs.size() ? rawOutputs.get(i) : null;
@@ -169,7 +208,8 @@ public final class LedgerIndexingProjection {
     return new AppliedEffects(spends, outputs, mint, stakeChanges(transaction));
   }
 
-  private static AppliedEffects invalidEffects(Transaction transaction, byte[] rawBody) {
+  private static AppliedEffects invalidEffects(
+      Transaction transaction, byte[] rawBody, boolean hasExactRawBody) {
     List<Spend> spends =
         transaction.collateral().inputs().stream()
             .map(input -> new Spend(projectInput(input), Optional.empty()))
@@ -184,7 +224,7 @@ public final class LedgerIndexingProjection {
                   transaction.outputs().size(),
                   projectOutput(
                       transaction.collateral().returnOutput(),
-                      ConwayTx.rawCollateralReturn(rawBody))));
+                      hasExactRawBody ? ConwayTx.rawCollateralReturn(rawBody) : null)));
     }
     return new AppliedEffects(spends, outputs, List.of(), List.of());
   }
@@ -217,6 +257,10 @@ public final class LedgerIndexingProjection {
   }
 
   private static Redeemer projectRedeemer(WitnessSet.Redeemer redeemer) {
+    byte[] cbor = redeemer.redeemerCbor();
+    if (cbor == null || cbor.length == 0) {
+      cbor = redeemer.datum();
+    }
     return new Redeemer(
         switch (redeemer.tag()) {
           case SPEND -> RedeemerPurpose.SPEND;
@@ -227,7 +271,7 @@ public final class LedgerIndexingProjection {
           case PROPOSE -> RedeemerPurpose.PROPOSE;
         },
         redeemer.index(),
-        redeemer.redeemerCbor(),
+        cbor == null ? new byte[0] : cbor,
         redeemer.exUnitsMem(),
         redeemer.exUnitsSteps());
   }
@@ -289,11 +333,25 @@ public final class LedgerIndexingProjection {
   }
 
   private static Output projectOutput(Transaction.Output output, byte[] rawOutput) {
+    Script referenceScript = referenceScript(rawOutput);
+    if (referenceScript == null && output.referenceScript() != null) {
+      WitnessSet.PlutusScript decoded = output.referenceScript();
+      ScriptLanguage language =
+          switch (decoded.language()) {
+            case V1 -> ScriptLanguage.PLUTUS_V1;
+            case V2 -> ScriptLanguage.PLUTUS_V2;
+            case V3 -> ScriptLanguage.PLUTUS_V3;
+          };
+      referenceScript = new Script(language, decoded.scriptHash(), decoded.cbor());
+    }
+    byte[] referenceScriptHash =
+        referenceScript == null ? output.referenceScriptHash() : referenceScript.hash();
     return new Output(
         output.address(),
         projectValue(output.value()),
         projectDatum(output.datum()),
-        Optional.ofNullable(referenceScript(rawOutput)));
+        referenceScriptHash,
+        Optional.ofNullable(referenceScript));
   }
 
   private static Optional<OutputDatum> projectDatum(Transaction.Output.OutputDatum datum) {
@@ -390,6 +448,22 @@ public final class LedgerIndexingProjection {
     return Integer.compare(left.length, right.length);
   }
 
+  private static boolean hasExactRawBody(byte[] rawBody) {
+    if (rawBody == null || rawBody.length == 0) {
+      return false;
+    }
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(rawBody));
+      if (reader.peekMajorType() != 5) {
+        return false;
+      }
+      reader.readRawItem();
+      return !reader.hasRemaining();
+    } catch (RuntimeException malformedOrUnavailable) {
+      return false;
+    }
+  }
+
   private static byte[] exactComponent(byte[] cbor, String name) {
     byte[] snapshot = Objects.requireNonNull(cbor, name).clone();
     CborReader reader = new CborReader(MemorySegment.ofArray(snapshot));
@@ -464,18 +538,25 @@ public final class LedgerIndexingProjection {
       byte[] address,
       LedgerTransactionProjection.Value value,
       Optional<OutputDatum> datum,
+      byte[] referenceScriptHash,
       Optional<Script> referenceScript) {
 
     public Output {
       address = Objects.requireNonNull(address, "address").clone();
       Objects.requireNonNull(value, "value");
       datum = datum == null ? Optional.empty() : datum;
+      referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
       referenceScript = referenceScript == null ? Optional.empty() : referenceScript;
     }
 
     @Override
     public byte[] address() {
       return address.clone();
+    }
+
+    @Override
+    public byte[] referenceScriptHash() {
+      return referenceScriptHash == null ? null : referenceScriptHash.clone();
     }
   }
 

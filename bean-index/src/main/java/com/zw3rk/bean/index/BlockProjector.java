@@ -52,11 +52,7 @@ public final class BlockProjector {
       long blockNumber,
       int blockIndex) {
     LedgerIndexingProjection.IndexingView projected =
-        LedgerIndexingProjection.fromComponents(
-            blockTransaction.bodyBytes(),
-            blockTransaction.witnessBytes(),
-            blockTransaction.valid(),
-            blockTransaction.auxBytes());
+        LedgerIndexingProjection.fromBlockTransaction(blockTransaction);
     byte[] transactionId = projected.transaction().txId();
 
     output.add(

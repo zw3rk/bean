@@ -117,8 +117,8 @@ public final class LedgerTransactionProjection {
         snapshot);
   }
 
-  private static TransactionView projectBlockTransaction(
-      ConwayBlockBody.BlockTransaction transaction) {
+  static TransactionView projectBlockTransaction(ConwayBlockBody.BlockTransaction transaction) {
+    Objects.requireNonNull(transaction, "transaction");
     byte[] standalone =
         standalone(
             transaction.bodyBytes(),
