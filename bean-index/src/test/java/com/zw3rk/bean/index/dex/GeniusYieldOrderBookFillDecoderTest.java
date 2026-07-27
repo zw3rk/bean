@@ -27,15 +27,16 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ScriptEntry;
 import com.zw3rk.bean.index.TxRecord;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -59,9 +60,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
     return DECODER.decode(slot, blockNo, tx, DexTestProjection.of(tx), index);
   }
 
-  private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
-  private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
-  private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
+  private static final AssetId NIGHT = KalxasFixtures.asset(0xA1, "NIGHT");
+  private static final AssetId USDA = KalxasFixtures.asset(0xB2, "USDA");
+  private static final AssetId EXTRA = KalxasFixtures.asset(0xE3, "EXTRA");
   private static final byte[] ORDER_NFT_NAME = HEX.parseHex("4f52444552303031");
   private static final byte[] ORDER_NFT_NAME_TWO = HEX.parseHex("4f52444552303032");
   private static final byte[] WRONG_ORDER_NFT_NAME = HEX.parseHex("4f52444552303033");
@@ -184,11 +185,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     CREATOR,
-                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
+                    transactionValue(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
                 new Transaction.Output(
                     CREATOR_TWO,
-                    new Transaction.Value(
-                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    transactionValue(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         firstOrderRef,
@@ -261,11 +261,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     CREATOR,
-                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
+                    transactionValue(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
                 new Transaction.Output(
                     CREATOR_TWO,
-                    new Transaction.Value(
-                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    transactionValue(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         firstNoiseRef,
@@ -827,7 +826,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
               s.tx().referenceInputs(),
               List.of(
                   new Transaction.Output(
-                      CREATOR, new Transaction.Value(MIN_DEPOSIT, new MultiAsset(assets)))));
+                      CREATOR, transactionValue(MIN_DEPOSIT, new MultiAsset(assets)))));
 
       assertTrue(
           decode(s.slot(), s.blockNo(), pollutedPayout, s.index()).isEmpty(),
@@ -959,8 +958,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
         tx(
             inputs,
             referenceInputs,
-            List.of(
-                new Transaction.Output(CREATOR, new Transaction.Value(payoutCoin, payoutAssets))));
+            List.of(new Transaction.Output(CREATOR, transactionValue(payoutCoin, payoutAssets))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         orderRef,
@@ -1026,8 +1024,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     CREATOR,
-                    new Transaction.Value(
-                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    transactionValue(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Match order =
         spentOrder(
             orderRef,
@@ -1102,6 +1099,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
     return tx(Fixtures.txId(0xD1), inputs, referenceInputs, outputs);
   }
 
+  private static Transaction.Value transactionValue(long coin, MultiAsset assets) {
+    return new Transaction.Value(coin, KalxasFixtures.toLedger(assets));
+  }
+
   private static Transaction tx(
       byte[] txId,
       List<Transaction.Input> inputs,
@@ -1118,7 +1119,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
         Transaction.Collateral.NONE,
         List.of(),
         Transaction.ValidityInterval.ALWAYS,
-        MultiAsset.EMPTY,
+        com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY,
         referenceInputs,
         -1,
         -1,

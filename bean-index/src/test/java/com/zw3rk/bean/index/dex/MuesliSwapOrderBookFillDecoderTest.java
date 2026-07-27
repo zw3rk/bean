@@ -28,6 +28,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
@@ -37,9 +38,9 @@ import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.DexApi;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;
@@ -72,8 +73,8 @@ final class MuesliSwapOrderBookFillDecoderTest {
     return DECODER.decode(slot, blockNo, tx, DexTestProjection.of(tx), index);
   }
 
-  private static final AssetId MILK = Fixtures.asset(0xA1, "MILK");
-  private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
+  private static final AssetId MILK = KalxasFixtures.asset(0xA1, "MILK");
+  private static final AssetId EXTRA = KalxasFixtures.asset(0xE3, "EXTRA");
   private static final BigInteger MILK_AMOUNT = BigInteger.valueOf(50_000_000L);
   private static final BigInteger ADA_AMOUNT = BigInteger.valueOf(12_000_000L);
   private static final long NATIVE_OFFER_MIN_ADA = 1_900_000L;
@@ -150,11 +151,11 @@ final class MuesliSwapOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     creator,
-                    new Transaction.Value(
+                    transactionValue(
                         NATIVE_PAYOUT_ADA, new MultiAsset(Map.of(cardogeo, cardogeoAmount)))),
                 new Transaction.Output(
                     CREATOR_B,
-                    new Transaction.Value(
+                    transactionValue(
                         adaAmount.add(BigInteger.valueOf(NATIVE_PAYOUT_ADA)).longValueExact(),
                         MultiAsset.EMPTY))),
             0L);
@@ -848,8 +849,11 @@ final class MuesliSwapOrderBookFillDecoderTest {
   private static Transaction.Output output(Properties p, String prefix) {
     return new Transaction.Output(
         address(p, prefix + "_address"),
-        new Transaction.Value(
-            Long.parseLong(required(p, prefix + "_coin")), outputAssets(p, prefix)));
+        transactionValue(Long.parseLong(required(p, prefix + "_coin")), outputAssets(p, prefix)));
+  }
+
+  private static Transaction.Value transactionValue(long coin, MultiAsset assets) {
+    return new Transaction.Value(coin, KalxasFixtures.toLedger(assets));
   }
 
   private static MultiAsset outputAssets(Properties p, String prefix) {
@@ -970,11 +974,11 @@ final class MuesliSwapOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     CREATOR_A,
-                    new Transaction.Value(
+                    transactionValue(
                         adaPayout.add(BigInteger.valueOf(NATIVE_PAYOUT_ADA)).longValueExact(),
                         MultiAsset.EMPTY)),
                 new Transaction.Output(
-                    CREATOR_B, new Transaction.Value(nativePayoutAda, nativePayoutAssets))),
+                    CREATOR_B, transactionValue(nativePayoutAda, nativePayoutAssets))),
             0L);
     Match orderAMatch =
         spentOrder(
