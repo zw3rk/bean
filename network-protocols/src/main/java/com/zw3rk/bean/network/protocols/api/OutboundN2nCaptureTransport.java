@@ -908,7 +908,9 @@ public final class OutboundN2nCaptureTransport
 
   private static void requirePositive(Duration duration, String field) {
     Objects.requireNonNull(duration, field);
-    if (duration.isNegative() || duration.isZero() || duration.toMillis() > Integer.MAX_VALUE) {
+    if (duration.isNegative()
+        || duration.isZero()
+        || duration.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
       throw new IllegalArgumentException(field + " must be positive and fit milliseconds");
     }
   }

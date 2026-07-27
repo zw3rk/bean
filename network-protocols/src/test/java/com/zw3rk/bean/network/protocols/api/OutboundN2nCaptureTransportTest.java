@@ -211,8 +211,14 @@ final class OutboundN2nCaptureTransportTest {
           probes.get(1) - probes.getFirst() >= Duration.ofMillis(750).toNanos(),
           "the configured interval separates successful probes");
       assertTrue(
+          probes.get(1) - probes.getFirst() < Duration.ofMillis(1_750).toNanos(),
+          "the probe cadence uses the policy interval instead of the bearer read timeout");
+      assertTrue(
           probes.get(2) - probes.get(1) >= Duration.ofMillis(750).toNanos(),
           "the configured interval remains stable");
+      assertTrue(
+          probes.get(2) - probes.get(1) < Duration.ofMillis(1_750).toNanos(),
+          "the policy interval remains the steady-state cadence");
     }
   }
 
@@ -279,6 +285,10 @@ final class OutboundN2nCaptureTransportTest {
     assertThrows(
         NullPointerException.class,
         () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(null, responseDeadline));
+    assertDoesNotThrow(
+        () ->
+            new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                Duration.ofMillis(Integer.MAX_VALUE), responseDeadline));
     for (Duration interval :
         List.of(
             Duration.ZERO,
@@ -298,6 +308,10 @@ final class OutboundN2nCaptureTransportTest {
     assertThrows(
         NullPointerException.class,
         () -> new OutboundN2nCaptureTransport.KeepAlivePolicy(interval, null));
+    assertDoesNotThrow(
+        () ->
+            new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                interval, Duration.ofMillis(Integer.MAX_VALUE)));
     for (Duration responseDeadline :
         List.of(
             Duration.ZERO,
