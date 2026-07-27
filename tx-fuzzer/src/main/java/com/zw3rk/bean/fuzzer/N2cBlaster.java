@@ -17,19 +17,9 @@
 package com.zw3rk.bean.fuzzer;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.network.mux.Mux;
-import com.zw3rk.bean.network.mux.MuxChannel;
-import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionClient;
-import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmissionMessage;
+import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import java.io.IOException;
-import java.net.StandardProtocolFamily;
-import java.net.UnixDomainSocketAddress;
-import java.nio.channels.Channels;
-import java.nio.channels.SocketChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.ExecutionException;
@@ -42,8 +32,8 @@ import java.util.concurrent.TimeoutException;
 /**
  * Blasts a running cardano-bean node's N2C {@code LocalTxSubmission} (mux protocol 6) with
  * adversarial transactions over the real Unix-socket + mux + handshake + GenTx-unwrap path — the
- * over-the-wire complement to the in-process {@link MempoolOracleTest}. The connection mirrors the
- * wallet's {@code BeanConnection}.
+ * over-the-wire complement to the in-process {@link MempoolOracleTest}. The supported {@link
+ * NodeToClientSession} owns the Unix socket, mux, handshake, and raw submission protocol.
  *
  * <p>Each submission is bounded by a timeout so a node that <em>hangs</em> on a hostile input is
  * detected (not merely a clean reject). The caller classifies the {@link BlastResult}s; the
@@ -52,13 +42,6 @@ import java.util.concurrent.TimeoutException;
  * fundamentally-invalid transaction.
  */
 public final class N2cBlaster implements AutoCloseable {
-
-  /** N2C mux protocol ids. */
-  private static final int PROTOCOL_HANDSHAKE = 0;
-
-  private static final int PROTOCOL_LOCAL_TX_SUBMISSION = 6;
-  private static final int SUN_PATH_MAX =
-      104; // sockaddr_un.sun_path ceiling (macOS 104 / Linux 108)
 
   /** The mempool's verdict on one submission. */
   public enum Verdict {
@@ -73,14 +56,12 @@ public final class N2cBlaster implements AutoCloseable {
   /** The outcome of one submission. */
   public record BlastResult(Verdict verdict, String detail) {}
 
-  private final Mux mux;
-  private final MuxChannel submitChannel;
+  private final NodeToClientSession session;
   private final ExecutorService submitter =
       Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
 
-  private N2cBlaster(Mux mux, MuxChannel submitChannel) {
-    this.mux = mux;
-    this.submitChannel = submitChannel;
+  private N2cBlaster(NodeToClientSession session) {
+    this.session = session;
   }
 
   /**
@@ -103,35 +84,21 @@ public final class N2cBlaster implements AutoCloseable {
    * Connect to a node at {@code socket}, perform the N2C handshake, and open the submit channel.
    */
   public static N2cBlaster connect(Path socket, long networkMagic) throws IOException {
-    UnixDomainSocketAddress address =
-        UnixDomainSocketAddress.of(shortestSocketPath(socket).toString());
-    SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX);
-    ch.connect(address);
-    StreamBearer bearer =
-        new StreamBearer(Channels.newInputStream(ch), Channels.newOutputStream(ch));
-    Mux mux = new Mux(bearer);
-    mux.start();
-    NodeToClientHandshake.Result hs =
-        NodeToClientHandshake.negotiate(mux.channel(PROTOCOL_HANDSHAKE), networkMagic);
-    if (!hs.accepted()) {
-      mux.close();
-      throw new IOException("N2C handshake refused: " + hs.refuseReason());
-    }
-    return new N2cBlaster(mux, mux.channel(PROTOCOL_LOCAL_TX_SUBMISSION));
+    return new N2cBlaster(NodeToClientSession.connect(socket, networkMagic));
   }
 
   /** Submit one already-wrapped GenTx and classify the reply, bounded by {@code timeout}. */
   public BlastResult submit(byte[] genTx, Duration timeout) {
-    Future<LocalTxSubmissionMessage> reply =
-        submitter.submit(() -> LocalTxSubmissionClient.submit(submitChannel, genTx));
+    Future<NodeToClientSession.SubmissionResult> reply =
+        submitter.submit(() -> session.submit(genTx));
     try {
-      LocalTxSubmissionMessage msg = reply.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-      return switch (msg) {
-        case LocalTxSubmissionMessage.AcceptTx a -> new BlastResult(Verdict.ACCEPTED, "");
-        case LocalTxSubmissionMessage.RejectTx r ->
-            new BlastResult(Verdict.REJECTED, r.reason() == null ? "" : (r.reason().length + "B"));
-        default ->
-            new BlastResult(Verdict.DROPPED, "unexpected reply " + msg.getClass().getSimpleName());
+      NodeToClientSession.SubmissionResult result =
+          reply.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+      return switch (result) {
+        case NodeToClientSession.SubmissionResult.Accepted ignored ->
+            new BlastResult(Verdict.ACCEPTED, "");
+        case NodeToClientSession.SubmissionResult.Rejected rejected ->
+            new BlastResult(Verdict.REJECTED, rejected.reasonCbor().length + "B");
       };
     } catch (TimeoutException e) {
       reply.cancel(true);
@@ -147,35 +114,6 @@ public final class N2cBlaster implements AutoCloseable {
   @Override
   public void close() {
     submitter.shutdownNow();
-    mux.close();
-  }
-
-  /**
-   * The shortest representation of {@code socketPath} addressing the same socket — a deeply-nested
-   * path (e.g. a git worktree) can overflow {@code sun_path}; the kernel resolves a relative path
-   * against the CWD, reaching the same inode with a shorter address (mirrors BeanConnection).
-   */
-  static Path shortestSocketPath(Path socketPath) {
-    Path best = socketPath;
-    int bestLen = bytes(socketPath);
-    try {
-      Path relative =
-          Path.of("").toAbsolutePath().relativize(socketPath.toAbsolutePath().normalize());
-      if (bytes(relative) < bestLen) {
-        best = relative;
-      }
-    } catch (IllegalArgumentException differentRoots) {
-      // keep the path as given
-    }
-    if (bytes(best) >= SUN_PATH_MAX) {
-      System.err.printf(
-          "⚠️  socket path is %d bytes, at/over the ~%d-byte OS limit; run from a shorter dir%n",
-          bytes(best), SUN_PATH_MAX);
-    }
-    return best;
-  }
-
-  private static int bytes(Path p) {
-    return p.toString().getBytes(StandardCharsets.UTF_8).length;
+    session.close();
   }
 }
