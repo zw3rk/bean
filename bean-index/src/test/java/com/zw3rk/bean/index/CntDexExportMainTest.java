@@ -1968,7 +1968,6 @@ final class CntDexExportMainTest {
   }
 
   private static void buildOneAssetIndex(Path indexDir, AssetId asset) throws IOException {
-    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
       index.apply(
           new IngestBlock(
@@ -1981,14 +1980,15 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
-                          rawValue)))));
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
+                          KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))))));
       index.compact();
     }
   }
 
   private static void buildOneAssetRocksIndex(Path indexDir, AssetId asset) throws IOException {
-    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
       index.apply(
           new IngestBlock(
@@ -2001,14 +2001,15 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
-                          rawValue)))));
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
+                          KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))))));
     }
   }
 
   private static void buildOneAssetRocksCheckpoint(Path indexDir, Path checkpointDir, AssetId asset)
       throws IOException {
-    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
       index.apply(
           new IngestBlock(
@@ -2021,8 +2022,10 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
-                          rawValue)))));
+                                  Fixtures.baseAddress(0x01, 0x02),
+                                  2_000_000L,
+                                  KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
+                          KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))))));
       // Freeze the tip on the live writer, then let the export open the checkpoint read-only.
       index.checkpoint(checkpointDir);
     }
