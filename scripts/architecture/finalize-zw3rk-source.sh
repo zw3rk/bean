@@ -1,5 +1,10 @@
-#!/bin/bash
+#!/bin/bash -p
 # Prepare and publish the zw3rk-only retained tree with an exact recoverable directory swap.
+if [[ $- != *p* ]]; then
+  printf '%s\n' \
+    'zw3rk source finalizer: must be executed directly (the privileged shebang is required)' >&2
+  exit 2
+fi
 set -euo pipefail
 AMBIENT_PATH=${PATH-}
 AMBIENT_GIT_FUNCTION=0
@@ -8,7 +13,7 @@ AMBIENT_CC_FUNCTION=0
 declare -F git >/dev/null && AMBIENT_GIT_FUNCTION=1
 declare -F make >/dev/null && AMBIENT_MAKE_FUNCTION=1
 declare -F cc >/dev/null && AMBIENT_CC_FUNCTION=1
-unset -f git make cc 2>/dev/null || true
+unset -f git make cc gradle java 2>/dev/null || true
 while IFS= read -r git_environment_variable; do
   unset "$git_environment_variable"
 done < <(compgen -e GIT_ || true)
@@ -60,6 +65,16 @@ ARG_CC_TOOL_MODE=
 ARG_CC_TOOL_IDENTITY=
 ARG_CC_TOOL_SHA256=
 ARG_CC_TOOL_VERSION=
+ARG_GRADLE_TOOL=
+ARG_GRADLE_TOOL_MODE=
+ARG_GRADLE_TOOL_IDENTITY=
+ARG_GRADLE_TOOL_SHA256=
+ARG_JAVA_HOME=
+ARG_JAVA_HOME_IDENTITY=
+ARG_JAVA_TOOL=
+ARG_JAVA_TOOL_MODE=
+ARG_JAVA_TOOL_IDENTITY=
+ARG_JAVA_TOOL_SHA256=
 ARG_PROTECTED_WWW=
 ARG_PROTECTED_PROFILE=
 ARG_ACTION=
@@ -72,6 +87,10 @@ PREP_ROOT_INODE=
 GIT_TOOL=
 MAKE_TOOL=
 CC_TOOL=
+GRADLE_TOOL=
+JAVA_HOME_TOOL=
+JAVA_TOOL=
+SYSTEM_BIN_TOOL=
 
 PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
 PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
@@ -94,6 +113,11 @@ usage:
     --make-tool-sha256 SHA256 --make-tool-version VERSION
     --cc-tool PATH --cc-tool-mode MODE --cc-tool-identity DEV:INO
     --cc-tool-sha256 SHA256 --cc-tool-version VERSION
+    --gradle-tool PATH --gradle-tool-mode MODE --gradle-tool-identity DEV:INO
+    --gradle-tool-sha256 SHA256
+    --java-home PATH --java-home-identity DEV:INO
+    --java-tool PATH --java-tool-mode MODE --java-tool-identity DEV:INO
+    --java-tool-sha256 SHA256
     --protected-www-repository ABSOLUTE_GIT_DIR
     --protected-profile-tree ABSOLUTE_DIR
 
@@ -316,6 +340,41 @@ assert_immutable_tool() {
     || fail "$label tool path components must be physical and immutable"
 }
 
+assert_immutable_directory() {
+  local label=$1 directory=$2
+  canonical_existing_directory "$directory" "$label directory" >/dev/null
+  [[ -d "$directory" && ! -w "$directory" ]] \
+    || fail "$label directory must be immutable to the caller"
+  perl -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    my @part = grep { length } split(m{/+}, $path);
+    my $current = "";
+    for my $part (@part) {
+      $current .= "/$part";
+      my @s = lstat($current);
+      die "missing path component\n" unless @s;
+      die "symlink path component\n" if -l _;
+      die "non-directory component\n" unless -d _;
+      die "caller-writable path component\n" if -w _;
+    }
+  ' "$directory" 2>/dev/null \
+    || fail "$label directory path components must be physical and immutable"
+}
+
+validate_bound_executable() {
+  local label=$1 tool=$2 expected_mode=$3 expected_identity=$4
+  local expected_sha=$5
+  assert_immutable_tool "$label" "$tool"
+  [[ $(file_mode "$tool") == "$expected_mode" ]] \
+    || fail "$label tool mode differs from authority"
+  [[ $(path_identity "$tool") == "$expected_identity" ]] \
+    || fail "$label tool identity differs from authority"
+  [[ $(sha256_file "$tool") == "$expected_sha" ]] \
+    || fail "$label tool bytes differ from authority"
+}
+
 validate_one_runtime_tool() {
   local label=$1 tool=$2 expected_mode=$3 expected_identity=$4
   local expected_sha=$5 expected_version=$6 ambient_function=$7
@@ -344,9 +403,29 @@ validate_runtime_tools() {
   validate_one_runtime_tool cc "$ARG_CC_TOOL" "$ARG_CC_TOOL_MODE" \
     "$ARG_CC_TOOL_IDENTITY" "$ARG_CC_TOOL_SHA256" "$ARG_CC_TOOL_VERSION" \
     "$AMBIENT_CC_FUNCTION"
+  validate_bound_executable gradle "$ARG_GRADLE_TOOL" \
+    "$ARG_GRADLE_TOOL_MODE" "$ARG_GRADLE_TOOL_IDENTITY" \
+    "$ARG_GRADLE_TOOL_SHA256"
+  assert_immutable_directory "Java home" "$ARG_JAVA_HOME"
+  [[ $(path_identity "$ARG_JAVA_HOME") == "$ARG_JAVA_HOME_IDENTITY" ]] \
+    || fail "Java home identity differs from authority"
+  [[ "$ARG_JAVA_TOOL" == "$ARG_JAVA_HOME/bin/java" ]] \
+    || fail "Java tool must be the authority-bound Java home executable"
+  validate_bound_executable java "$ARG_JAVA_TOOL" "$ARG_JAVA_TOOL_MODE" \
+    "$ARG_JAVA_TOOL_IDENTITY" "$ARG_JAVA_TOOL_SHA256"
+  assert_immutable_directory "system /usr/bin command path" /usr/bin
+  SYSTEM_BIN_TOOL=$(physical_path /bin) \
+    || fail "system /bin command path is unavailable"
+  assert_immutable_directory "physical system /bin command path" \
+    "$SYSTEM_BIN_TOOL"
+  [[ -x /bin/sh && ! -w /bin/sh ]] \
+    || fail "system recipe shell must be immutable /bin/sh"
   GIT_TOOL=$ARG_GIT_TOOL
   MAKE_TOOL=$ARG_MAKE_TOOL
   CC_TOOL=$ARG_CC_TOOL
+  GRADLE_TOOL=$ARG_GRADLE_TOOL
+  JAVA_HOME_TOOL=$ARG_JAVA_HOME
+  JAVA_TOOL=$ARG_JAVA_TOOL
 }
 
 assert_private_authority() {
@@ -533,6 +612,16 @@ parse_args() {
       --cc-tool-identity) shift; (($#)) || fail "missing --cc-tool-identity value"; ARG_CC_TOOL_IDENTITY=$1 ;;
       --cc-tool-sha256) shift; (($#)) || fail "missing --cc-tool-sha256 value"; ARG_CC_TOOL_SHA256=$1 ;;
       --cc-tool-version) shift; (($#)) || fail "missing --cc-tool-version value"; ARG_CC_TOOL_VERSION=$1 ;;
+      --gradle-tool) shift; (($#)) || fail "missing --gradle-tool value"; ARG_GRADLE_TOOL=$1 ;;
+      --gradle-tool-mode) shift; (($#)) || fail "missing --gradle-tool-mode value"; ARG_GRADLE_TOOL_MODE=$1 ;;
+      --gradle-tool-identity) shift; (($#)) || fail "missing --gradle-tool-identity value"; ARG_GRADLE_TOOL_IDENTITY=$1 ;;
+      --gradle-tool-sha256) shift; (($#)) || fail "missing --gradle-tool-sha256 value"; ARG_GRADLE_TOOL_SHA256=$1 ;;
+      --java-home) shift; (($#)) || fail "missing --java-home value"; ARG_JAVA_HOME=$1 ;;
+      --java-home-identity) shift; (($#)) || fail "missing --java-home-identity value"; ARG_JAVA_HOME_IDENTITY=$1 ;;
+      --java-tool) shift; (($#)) || fail "missing --java-tool value"; ARG_JAVA_TOOL=$1 ;;
+      --java-tool-mode) shift; (($#)) || fail "missing --java-tool-mode value"; ARG_JAVA_TOOL_MODE=$1 ;;
+      --java-tool-identity) shift; (($#)) || fail "missing --java-tool-identity value"; ARG_JAVA_TOOL_IDENTITY=$1 ;;
+      --java-tool-sha256) shift; (($#)) || fail "missing --java-tool-sha256 value"; ARG_JAVA_TOOL_SHA256=$1 ;;
       --protected-www-repository) shift; (($#)) || fail "missing --protected-www-repository value"; ARG_PROTECTED_WWW=$1 ;;
       --protected-profile-tree) shift; (($#)) || fail "missing --protected-profile-tree value"; ARG_PROTECTED_PROFILE=$1 ;;
       --action) shift; (($#)) || fail "missing --action value"; ARG_ACTION=$1 ;;
@@ -551,6 +640,10 @@ parse_args() {
     ARG_MAKE_TOOL_SHA256 ARG_MAKE_TOOL_VERSION \
     ARG_CC_TOOL ARG_CC_TOOL_MODE ARG_CC_TOOL_IDENTITY \
     ARG_CC_TOOL_SHA256 ARG_CC_TOOL_VERSION \
+    ARG_GRADLE_TOOL ARG_GRADLE_TOOL_MODE ARG_GRADLE_TOOL_IDENTITY \
+    ARG_GRADLE_TOOL_SHA256 \
+    ARG_JAVA_HOME ARG_JAVA_HOME_IDENTITY ARG_JAVA_TOOL \
+    ARG_JAVA_TOOL_MODE ARG_JAVA_TOOL_IDENTITY ARG_JAVA_TOOL_SHA256 \
     ARG_PROTECTED_WWW ARG_PROTECTED_PROFILE; do
     [[ -n "${!name}" ]] || fail "missing required option for $name"
   done
@@ -575,6 +668,29 @@ parse_args() {
       || fail "$tool_label tool SHA-256 must be lowercase 64-hex"
     validate_record_value "${!version_name}" "$tool_label tool version"
   done
+  local mode identity sha
+  for tool_label in gradle java; do
+    case "$tool_label" in
+      gradle)
+        mode=$ARG_GRADLE_TOOL_MODE
+        identity=$ARG_GRADLE_TOOL_IDENTITY
+        sha=$ARG_GRADLE_TOOL_SHA256
+        ;;
+      java)
+        mode=$ARG_JAVA_TOOL_MODE
+        identity=$ARG_JAVA_TOOL_IDENTITY
+        sha=$ARG_JAVA_TOOL_SHA256
+        ;;
+    esac
+    [[ "$mode" =~ ^0[0-7]{3}$ ]] \
+      || fail "$tool_label tool mode must be four octal digits"
+    [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]] \
+      || fail "$tool_label tool identity must be DEV:INO"
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] \
+      || fail "$tool_label tool SHA-256 must be lowercase 64-hex"
+  done
+  [[ "$ARG_JAVA_HOME_IDENTITY" =~ ^[0-9]+:[0-9]+$ ]] \
+    || fail "Java home identity must be DEV:INO"
   if [[ "$COMMAND" == recover ]]; then
     [[ "$ARG_ACTION" == rollback || "$ARG_ACTION" == complete ]] \
       || fail "recover requires --action rollback or --action complete"
@@ -587,7 +703,8 @@ validate_paths() {
   local path label
   for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
     "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" "$ARG_AUTHORITY" \
-    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL" \
+    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL" "$ARG_GRADLE_TOOL" \
+    "$ARG_JAVA_HOME" "$ARG_JAVA_TOOL" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE"; do
     validate_lexical_absolute_path "$path" "finalization path"
     assert_path_components_safe "$path" "finalization path"
@@ -595,6 +712,9 @@ validate_paths() {
   canonical_existing_directory "$ARG_ARCHIVE" "coordinator archive" >/dev/null
   canonical_existing_directory "$ARG_REHEARSAL" "zw3rk rehearsal repository" >/dev/null
   canonical_existing_file "$ARG_AUTHORITY" "finalization authority" >/dev/null
+  canonical_existing_file "$ARG_GRADLE_TOOL" "Gradle tool" >/dev/null
+  canonical_existing_directory "$ARG_JAVA_HOME" "Java home" >/dev/null
+  canonical_existing_file "$ARG_JAVA_TOOL" "Java tool" >/dev/null
   canonical_existing_directory "$ARG_PROTECTED_WWW" "protected www repository" >/dev/null
   canonical_existing_directory "$ARG_PROTECTED_PROFILE" "protected profile tree" >/dev/null
   canonical_existing_directory "$(dirname "$ARG_SOURCE")" "source parent" >/dev/null
@@ -607,7 +727,16 @@ validate_paths() {
   assert_disjoint "finalization" \
     "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" "$ARG_BACKUP" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" "$ARG_AUTHORITY" \
-    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL"
+    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL" "$ARG_GRADLE_TOOL" \
+    "$ARG_JAVA_TOOL"
+  for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
+    "$ARG_BACKUP" "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" \
+    "$ARG_AUTHORITY"; do
+    if path_contains "$ARG_JAVA_HOME" "$path" \
+      || path_contains "$path" "$ARG_JAVA_HOME"; then
+      fail "Java home overlaps a finalization path: $ARG_JAVA_HOME / $path"
+    fi
+  done
   assert_disjoint "protected" \
     "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL" "$ARG_PROTECTED_WWW" \
     "$ARG_PROTECTED_PROFILE"
@@ -654,6 +783,9 @@ validate_authority() {
       git_tool_path git_tool_mode git_tool_identity git_tool_sha256 git_tool_version
       make_tool_path make_tool_mode make_tool_identity make_tool_sha256 make_tool_version
       cc_tool_path cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version
+      gradle_tool_path gradle_tool_mode gradle_tool_identity gradle_tool_sha256
+      java_home java_home_identity
+      java_tool_path java_tool_mode java_tool_identity java_tool_sha256
       protected_www_repository protected_profile_tree
     );
     my $expected = join("", map { "$key[$_]=$value[$_]\n" } 0..$#key);
@@ -672,6 +804,10 @@ validate_authority() {
     "$ARG_MAKE_TOOL_SHA256" "$ARG_MAKE_TOOL_VERSION" \
     "$ARG_CC_TOOL" "$ARG_CC_TOOL_MODE" "$ARG_CC_TOOL_IDENTITY" \
     "$ARG_CC_TOOL_SHA256" "$ARG_CC_TOOL_VERSION" \
+    "$ARG_GRADLE_TOOL" "$ARG_GRADLE_TOOL_MODE" "$ARG_GRADLE_TOOL_IDENTITY" \
+    "$ARG_GRADLE_TOOL_SHA256" "$ARG_JAVA_HOME" "$ARG_JAVA_HOME_IDENTITY" \
+    "$ARG_JAVA_TOOL" "$ARG_JAVA_TOOL_MODE" "$ARG_JAVA_TOOL_IDENTITY" \
+    "$ARG_JAVA_TOOL_SHA256" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" \
     || fail "authority must use the exact v1 schema"
   [[ $(property "$ARG_AUTHORITY" format) == \
@@ -686,6 +822,9 @@ validate_authority() {
     git_tool_sha256 git_tool_version make_tool_path make_tool_mode \
     make_tool_identity make_tool_sha256 make_tool_version cc_tool_path \
     cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version \
+    gradle_tool_path gradle_tool_mode gradle_tool_identity gradle_tool_sha256 \
+    java_home java_home_identity java_tool_path java_tool_mode \
+    java_tool_identity java_tool_sha256 \
     protected_www_repository protected_profile_tree; do
     local expected=
     case "$key" in
@@ -711,6 +850,16 @@ validate_authority() {
       cc_tool_identity) expected=$ARG_CC_TOOL_IDENTITY ;;
       cc_tool_sha256) expected=$ARG_CC_TOOL_SHA256 ;;
       cc_tool_version) expected=$ARG_CC_TOOL_VERSION ;;
+      gradle_tool_path) expected=$ARG_GRADLE_TOOL ;;
+      gradle_tool_mode) expected=$ARG_GRADLE_TOOL_MODE ;;
+      gradle_tool_identity) expected=$ARG_GRADLE_TOOL_IDENTITY ;;
+      gradle_tool_sha256) expected=$ARG_GRADLE_TOOL_SHA256 ;;
+      java_home) expected=$ARG_JAVA_HOME ;;
+      java_home_identity) expected=$ARG_JAVA_HOME_IDENTITY ;;
+      java_tool_path) expected=$ARG_JAVA_TOOL ;;
+      java_tool_mode) expected=$ARG_JAVA_TOOL_MODE ;;
+      java_tool_identity) expected=$ARG_JAVA_TOOL_IDENTITY ;;
+      java_tool_sha256) expected=$ARG_JAVA_TOOL_SHA256 ;;
       protected_www_repository) expected=$ARG_PROTECTED_WWW ;;
       protected_profile_tree) expected=$ARG_PROTECTED_PROFILE ;;
     esac
@@ -1171,25 +1320,70 @@ validate_downstream_repository() {
 cold_verify() {
   local repository=$1
   local owner=$2
-  local temporary checkout cache
+  local temporary checkout cache child_tmp child_path marker
+  local fixture_environment=(
+    "BEAN_ZW3RK_FINALIZER_COLD_ENVIRONMENT=1"
+  )
   temporary=$(mktemp -d "${TMPDIR:-/tmp}/bean-finalizer-cold-$owner.XXXXXX")
   checkout="$temporary/repository"
   cache="$temporary/gradle-user-home"
+  child_tmp="$temporary/tmp"
+  mkdir -m 0700 "$child_tmp"
   "$GIT_TOOL" -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
     "$repository" "$checkout"
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    marker=${BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER:-}
+    if [[ -n "$marker" ]]; then
+      validate_lexical_absolute_path "$marker" "fixture cold-check recipe marker"
+      assert_path_components_safe "$marker" "fixture cold-check recipe marker"
+      path_contains "$ARG_FIXTURE_ROOT" "$marker" \
+        || fail "fixture cold-check recipe marker escapes its sandbox"
+      fixture_environment+=(
+        "BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER=$marker"
+      )
+    fi
+    if [[ "${BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV:-}" == 1 ]]; then
+      fixture_environment+=(
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE=$GRADLE_TOOL"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME=$JAVA_HOME_TOOL"
+      )
+    fi
+  fi
+  child_path="${GRADLE_TOOL%/*}:${JAVA_TOOL%/*}:${GIT_TOOL%/*}"
+  child_path="$child_path:${MAKE_TOOL%/*}:${CC_TOOL%/*}"
+  child_path="$child_path:/usr/bin:$SYSTEM_BIN_TOOL"
+  local clean_environment=(
+    /usr/bin/env -i
+    "PATH=$child_path"
+    "LC_ALL=C"
+    "LANG=C"
+    "TMPDIR=$child_tmp"
+    "JAVA_HOME=$JAVA_HOME_TOOL"
+    "GRADLE=$GRADLE_TOOL"
+    "GIT_OPTIONAL_LOCKS=0"
+    "GIT_TERMINAL_PROMPT=0"
+    "GIT_PROTOCOL_FROM_USER=0"
+    "GIT_ALLOW_PROTOCOL=file"
+    "GIT_NO_REPLACE_OBJECTS=1"
+    "GIT_CONFIG_NOSYSTEM=1"
+    "GIT_CONFIG_GLOBAL=/dev/null"
+  )
   (
     trap 'rm -rf "$temporary"' EXIT
-    env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
-      -u MAKELEVEL -u MAKE_RESTARTS \
-      "$MAKE_TOOL" -C "$checkout" policy-check >/dev/null
+    "${clean_environment[@]}" "${fixture_environment[@]}" \
+      "$MAKE_TOOL" -C "$checkout" GRADLE="$GRADLE_TOOL" \
+      SHELL=/bin/sh '.SHELLFLAGS=-c' \
+      policy-check >/dev/null
     local tuple="$ARG_ARCHIVE/inputs/artifact-tuple.properties"
-    env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
-      -u MAKELEVEL -u MAKE_RESTARTS \
+    "${clean_environment[@]}" "${fixture_environment[@]}" \
       ZW3RK_ARTIFACT_REPOSITORY_URI="file://$(property "$ARG_ARCHIVE/plan.properties" artifact_repository)" \
       ZW3RK_ARTIFACT_VERSION="$(property "$ARG_ARCHIVE/plan.properties" artifact_version)" \
       ZW3RK_ARTIFACT_LEDGER_SHA256="$(property "$tuple" ledger_sha256)" \
       GRADLE_USER_HOME="$cache" \
-        "$MAKE_TOOL" -C "$checkout" cut-cold-check >/dev/null
+      "$MAKE_TOOL" -C "$checkout" GRADLE="$GRADLE_TOOL" \
+      SHELL=/bin/sh '.SHELLFLAGS=-c' \
+      cut-cold-check >/dev/null
   )
 }
 
@@ -1363,6 +1557,16 @@ write_state() {
     printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
     printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
     printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
+    printf 'gradle_tool_path=%s\n' "$(property "$plan" gradle_tool_path)"
+    printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
+    printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
+    printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
+    printf 'java_home=%s\n' "$(property "$plan" java_home)"
+    printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
+    printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
+    printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
+    printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
+    printf 'java_tool_sha256=%s\n' "$(property "$plan" java_tool_sha256)"
     printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
     printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
     printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
@@ -1442,7 +1646,17 @@ assert_finalization_plan() {
     && $(property "$plan" cc_tool_mode) == "$ARG_CC_TOOL_MODE" \
     && $(property "$plan" cc_tool_identity) == "$ARG_CC_TOOL_IDENTITY" \
     && $(property "$plan" cc_tool_sha256) == "$ARG_CC_TOOL_SHA256" \
-    && $(property "$plan" cc_tool_version) == "$ARG_CC_TOOL_VERSION" ]] \
+    && $(property "$plan" cc_tool_version) == "$ARG_CC_TOOL_VERSION" \
+    && $(property "$plan" gradle_tool_path) == "$ARG_GRADLE_TOOL" \
+    && $(property "$plan" gradle_tool_mode) == "$ARG_GRADLE_TOOL_MODE" \
+    && $(property "$plan" gradle_tool_identity) == "$ARG_GRADLE_TOOL_IDENTITY" \
+    && $(property "$plan" gradle_tool_sha256) == "$ARG_GRADLE_TOOL_SHA256" \
+    && $(property "$plan" java_home) == "$ARG_JAVA_HOME" \
+    && $(property "$plan" java_home_identity) == "$ARG_JAVA_HOME_IDENTITY" \
+    && $(property "$plan" java_tool_path) == "$ARG_JAVA_TOOL" \
+    && $(property "$plan" java_tool_mode) == "$ARG_JAVA_TOOL_MODE" \
+    && $(property "$plan" java_tool_identity) == "$ARG_JAVA_TOOL_IDENTITY" \
+    && $(property "$plan" java_tool_sha256) == "$ARG_JAVA_TOOL_SHA256" ]] \
     || fail "finalization plan differs from explicit authority"
   validate_runtime_tools
   [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
@@ -1708,6 +1922,16 @@ prepare_finalization() {
     printf 'cc_tool_identity=%s\n' "$ARG_CC_TOOL_IDENTITY"
     printf 'cc_tool_sha256=%s\n' "$ARG_CC_TOOL_SHA256"
     printf 'cc_tool_version=%s\n' "$ARG_CC_TOOL_VERSION"
+    printf 'gradle_tool_path=%s\n' "$ARG_GRADLE_TOOL"
+    printf 'gradle_tool_mode=%s\n' "$ARG_GRADLE_TOOL_MODE"
+    printf 'gradle_tool_identity=%s\n' "$ARG_GRADLE_TOOL_IDENTITY"
+    printf 'gradle_tool_sha256=%s\n' "$ARG_GRADLE_TOOL_SHA256"
+    printf 'java_home=%s\n' "$ARG_JAVA_HOME"
+    printf 'java_home_identity=%s\n' "$ARG_JAVA_HOME_IDENTITY"
+    printf 'java_tool_path=%s\n' "$ARG_JAVA_TOOL"
+    printf 'java_tool_mode=%s\n' "$ARG_JAVA_TOOL_MODE"
+    printf 'java_tool_identity=%s\n' "$ARG_JAVA_TOOL_IDENTITY"
+    printf 'java_tool_sha256=%s\n' "$ARG_JAVA_TOOL_SHA256"
   } >"$plan"
   chmod 0600 "$plan"
   validate_runtime_tools

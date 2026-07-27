@@ -61,15 +61,25 @@ tool_version() {
 GIT_TOOL=$(physical_tool "$(command -v git)")
 MAKE_TOOL=$(physical_tool "$(command -v make)")
 CC_TOOL=$(physical_tool "$(command -v cc)")
+GRADLE_TOOL=$(physical_tool /usr/bin/true)
+JAVA_HOME=/usr
+JAVA_HOME_IDENTITY=$(path_identity "$JAVA_HOME")
+JAVA_TOOL=$(physical_tool "$JAVA_HOME/bin/java")
 GIT_TOOL_MODE=$(file_mode "$GIT_TOOL")
 MAKE_TOOL_MODE=$(file_mode "$MAKE_TOOL")
 CC_TOOL_MODE=$(file_mode "$CC_TOOL")
+GRADLE_TOOL_MODE=$(file_mode "$GRADLE_TOOL")
+JAVA_TOOL_MODE=$(file_mode "$JAVA_TOOL")
 GIT_TOOL_IDENTITY=$(path_identity "$GIT_TOOL")
 MAKE_TOOL_IDENTITY=$(path_identity "$MAKE_TOOL")
 CC_TOOL_IDENTITY=$(path_identity "$CC_TOOL")
+GRADLE_TOOL_IDENTITY=$(path_identity "$GRADLE_TOOL")
+JAVA_TOOL_IDENTITY=$(path_identity "$JAVA_TOOL")
 GIT_TOOL_SHA256=$(sha256_file "$GIT_TOOL")
 MAKE_TOOL_SHA256=$(sha256_file "$MAKE_TOOL")
 CC_TOOL_SHA256=$(sha256_file "$CC_TOOL")
+GRADLE_TOOL_SHA256=$(sha256_file "$GRADLE_TOOL")
+JAVA_TOOL_SHA256=$(sha256_file "$JAVA_TOOL")
 GIT_TOOL_VERSION=$(tool_version "$GIT_TOOL")
 MAKE_TOOL_VERSION=$(tool_version "$MAKE_TOOL")
 CC_TOOL_VERSION=$(tool_version "$CC_TOOL")
@@ -138,6 +148,7 @@ cut-cold-check:
 	  test -z "$$NIX_CONFIG"; \
 	  test -z "$$NIX_PATH"; \
 	  ! env | grep -q '^ORG_GRADLE_PROJECT_'; \
+	  bash -c ':'; \
 	fi
 	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; then \
 	  : >"$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; \
@@ -233,6 +244,16 @@ write_authority() {
     printf 'cc_tool_identity=%s\n' "$CC_TOOL_IDENTITY"
     printf 'cc_tool_sha256=%s\n' "$CC_TOOL_SHA256"
     printf 'cc_tool_version=%s\n' "$CC_TOOL_VERSION"
+    printf 'gradle_tool_path=%s\n' "$GRADLE_TOOL"
+    printf 'gradle_tool_mode=%s\n' "$GRADLE_TOOL_MODE"
+    printf 'gradle_tool_identity=%s\n' "$GRADLE_TOOL_IDENTITY"
+    printf 'gradle_tool_sha256=%s\n' "$GRADLE_TOOL_SHA256"
+    printf 'java_home=%s\n' "$JAVA_HOME"
+    printf 'java_home_identity=%s\n' "$JAVA_HOME_IDENTITY"
+    printf 'java_tool_path=%s\n' "$JAVA_TOOL"
+    printf 'java_tool_mode=%s\n' "$JAVA_TOOL_MODE"
+    printf 'java_tool_identity=%s\n' "$JAVA_TOOL_IDENTITY"
+    printf 'java_tool_sha256=%s\n' "$JAVA_TOOL_SHA256"
     printf 'protected_www_repository=%s\n' "$base/protected/www"
     printf 'protected_profile_tree=%s\n' "$base/protected/profile"
   } >"$base/zw3rk-source-finalization-authority.properties"
@@ -431,6 +452,16 @@ set_finalizer_args() {
     --cc-tool-identity "$CC_TOOL_IDENTITY" \
     --cc-tool-sha256 "$CC_TOOL_SHA256" \
     --cc-tool-version "$CC_TOOL_VERSION" \
+    --gradle-tool "$GRADLE_TOOL" \
+    --gradle-tool-mode "$GRADLE_TOOL_MODE" \
+    --gradle-tool-identity "$GRADLE_TOOL_IDENTITY" \
+    --gradle-tool-sha256 "$GRADLE_TOOL_SHA256" \
+    --java-home "$JAVA_HOME" \
+    --java-home-identity "$JAVA_HOME_IDENTITY" \
+    --java-tool "$JAVA_TOOL" \
+    --java-tool-mode "$JAVA_TOOL_MODE" \
+    --java-tool-identity "$JAVA_TOOL_IDENTITY" \
+    --java-tool-sha256 "$JAVA_TOOL_SHA256" \
     --protected-www-repository "$base/protected/www" \
     --protected-profile-tree "$base/protected/profile" \
   )
@@ -756,9 +787,9 @@ assert_prepared "$makeflags_environment"
 gradle_environment=$(new_fixture gradle-environment)
 set_finalizer_args "$gradle_environment"
 BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1 \
-BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE="$MAKE_TOOL" \
-BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME=/usr \
-GRADLE=/usr/bin/true \
+BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE="$GRADLE_TOOL" \
+BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME="$JAVA_HOME" \
+GRADLE=/usr/bin/false \
 JAVA_HOME="$gradle_environment/attacker-jdk" \
 JAVA_TOOL_OPTIONS=-Dattacker.java_tool_options=true \
 JDK_JAVA_OPTIONS=-Dattacker.jdk_java_options=true \
@@ -771,9 +802,32 @@ ORG_GRADLE_PROJECT_attacker=true \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
 assert_prepared "$gradle_environment"
 
+child_bash_shadow=$(new_fixture child-bash-shadow)
+mkdir "$child_bash_shadow/tool-shadow"
+child_bash_marker="$child_bash_shadow/child-bash-shadow-ran"
+child_bash_hook="$child_bash_shadow/child-bash-hook.sh"
+printf ': >%q\n' "$child_bash_marker" >"$child_bash_hook"
+{
+  printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+  printf ': >%q\n' "$child_bash_marker"
+  printf '%s\n' 'exec /bin/bash "$@"'
+} >"$child_bash_shadow/tool-shadow/bash"
+chmod 0555 "$child_bash_shadow/tool-shadow" \
+  "$child_bash_shadow/tool-shadow/bash"
+set_finalizer_args "$child_bash_shadow"
+env PATH="$child_bash_shadow/tool-shadow:$PATH" \
+  SHELL="$child_bash_shadow/tool-shadow/bash" \
+  BASH_ENV="$child_bash_hook" \
+  BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1 \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+[[ ! -e "$child_bash_marker" ]] \
+  || fail "caller-owned child bash or startup hook entered the cold-check"
+assert_prepared "$child_bash_shadow"
+
 make_44=
 for candidate in /nix/store/*-gnumake-4.4.1/bin/make; do
-  if [[ -x "$candidate" && ! -w "$candidate" ]]; then
+  if [[ -x "$candidate" && ! -w "$candidate" ]] \
+    && "$candidate" --version >/dev/null 2>&1; then
     make_44=$candidate
     break
   fi
@@ -873,6 +927,26 @@ set_finalizer_args "$tool_sha_binding"
 expect_failure "authority-bound git bytes" "git tool bytes differ from authority" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --git-tool-sha256 "$bogus_tool_sha"
+
+gradle_sha_binding=$(new_fixture gradle-sha-binding)
+sed -i.bak "s/^gradle_tool_sha256=.*/gradle_tool_sha256=$bogus_tool_sha/" \
+  "$gradle_sha_binding/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$gradle_sha_binding"
+expect_failure "authority-bound Gradle bytes" \
+  "gradle tool bytes differ from authority" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --gradle-tool-sha256 "$bogus_tool_sha"
+
+java_home_binding=$(new_fixture java-home-binding)
+bogus_java_home_identity=999999:999999
+sed -i.bak \
+  "s/^java_home_identity=.*/java_home_identity=$bogus_java_home_identity/" \
+  "$java_home_binding/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$java_home_binding"
+expect_failure "authority-bound Java home identity" \
+  "Java home identity differs from authority" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --java-home-identity "$bogus_java_home_identity"
 
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
