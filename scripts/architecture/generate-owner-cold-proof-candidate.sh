@@ -226,6 +226,12 @@ path_is_within "$artifact_tuple" "$repository" \
   && fail "artifact tuple must be outside the source repository"
 path_is_within "$artifact_tuple" "$artifact_repository" \
   && fail "artifact tuple must be outside the artifact repository"
+if [[ "$generator_root" != "$repository" ]]; then
+  path_is_within "$artifact_repository" "$generator_root" \
+    && fail "artifact repository must be outside the generator script root"
+  path_is_within "$artifact_tuple" "$generator_root" \
+    && fail "artifact tuple must be outside the generator script root"
+fi
 
 read_tuple() {
   local tuple=$1
