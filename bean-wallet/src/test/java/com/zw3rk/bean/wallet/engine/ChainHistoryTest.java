@@ -19,12 +19,13 @@ package com.zw3rk.bean.wallet.engine;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Input;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Output;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Value;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.TxHistory;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -51,15 +52,28 @@ final class ChainHistoryTest {
     return a;
   }
 
-  /** A block from transactions; each gets distinct body bytes (so distinct tx ids). */
-  private static ConwayBlockBody block(Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts = new ArrayList<>();
-    for (int i = 0; i < txs.length; i++) {
-      bts.add(
-          new ConwayBlockBody.BlockTransaction(
-              txs[i], filled(8, i + 1), new WitnessSet(List.of()), filled(2, 0), null, true));
-    }
-    return new ConwayBlockBody(bts);
+  private static List<TransactionView> block(TransactionView... txs) {
+    return List.of(txs);
+  }
+
+  private static Input input(int transactionIdByte, long index) {
+    return new Input(filled(32, transactionIdByte), index);
+  }
+
+  private static Output output(byte[] address, long lovelace) {
+    return new Output(address, new Value(lovelace, List.of()));
+  }
+
+  private static TransactionView transaction(
+      int transactionIdByte, List<Input> inputs, List<Output> outputs, long fee) {
+    return new TransactionView(
+        filled(32, transactionIdByte),
+        inputs,
+        outputs,
+        fee,
+        true,
+        new LedgerTransactionProjection.Components(new byte[] {1}, new byte[] {2}, null),
+        new byte[] {3});
   }
 
   @Test
@@ -71,26 +85,14 @@ final class ChainHistoryTest {
     ChainHistory history = new ChainHistory(ourAddrs, seed, 100);
 
     // Incoming: pays 5 ADA to one of our addresses.
-    Transaction incoming =
-        new Transaction(
-            filled(32, 1),
-            List.of(new Transaction.Input(filled(32, 0xBB), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(5_000_000))),
-            200_000);
+    TransactionView incoming =
+        transaction(1, List.of(input(0xBB, 0)), List.of(output(mine, 5_000_000)), 200_000);
     // Outgoing: spends our 10-ADA UTxO into a foreign address.
-    Transaction outgoing =
-        new Transaction(
-            filled(32, 2),
-            List.of(new Transaction.Input(filled(32, 0xAA), 0)),
-            List.of(new Transaction.Output(addr(0x77), Transaction.Value.ada(9_800_000))),
-            200_000);
+    TransactionView outgoing =
+        transaction(2, List.of(input(0xAA, 0)), List.of(output(addr(0x77), 9_800_000)), 200_000);
     // A third, unrelated transaction (neither input nor output is ours) — must be ignored.
-    Transaction other =
-        new Transaction(
-            filled(32, 3),
-            List.of(new Transaction.Input(filled(32, 0xCC), 0)),
-            List.of(new Transaction.Output(addr(0x99), Transaction.Value.ada(1_000_000))),
-            200_000);
+    TransactionView other =
+        transaction(3, List.of(input(0xCC, 0)), List.of(output(addr(0x99), 1_000_000)), 200_000);
 
     history.applyBlock(100, 1000, block(incoming, outgoing, other), 105);
     TxHistory snap = history.snapshot();
@@ -122,22 +124,14 @@ final class ChainHistoryTest {
     byte[] mine = addr(0x11);
     ChainHistory history = new ChainHistory(Map.of(HEX.formatHex(mine), 0), Map.of(), 8);
 
-    Transaction first =
-        new Transaction(
-            filled(32, 1),
-            List.of(new Transaction.Input(filled(32, 0xBB), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(5_000_000))),
-            0);
+    TransactionView first =
+        transaction(1, List.of(input(0xBB, 0)), List.of(output(mine, 5_000_000)), 0);
     history.applyBlock(1, 10, block(first), 1000);
     for (int b = 2; b <= 500; b++) {
       history.applyBlock(b, b * 10L, block(), 1000); // empty blocks advance the chain far
     }
-    Transaction last =
-        new Transaction(
-            filled(32, 2),
-            List.of(new Transaction.Input(filled(32, 0xCC), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(7_000_000))),
-            0);
+    TransactionView last =
+        transaction(2, List.of(input(0xCC, 0)), List.of(output(mine, 7_000_000)), 0);
     history.applyBlock(501, 5010, block(last), 1000);
 
     assertEquals(
@@ -168,12 +162,8 @@ final class ChainHistoryTest {
     assertEquals(1, history.snapshot().txs().size(), "resumed history shows at once");
 
     // A new tx arrives this session in a later block; both are now shown (newest first).
-    Transaction fresh =
-        new Transaction(
-            filled(32, 9),
-            List.of(new Transaction.Input(filled(32, 0xEE), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(4_000_000))),
-            0);
+    TransactionView fresh =
+        transaction(9, List.of(input(0xEE, 0)), List.of(output(mine, 4_000_000)), 0);
     history.applyBlock(100, 1000, block(fresh), 100);
     assertEquals(2, history.snapshot().txs().size());
 
@@ -189,18 +179,10 @@ final class ChainHistoryTest {
     byte[] mine = addr(0x11);
     ChainHistory history = new ChainHistory(Map.of(HEX.formatHex(mine), 0), Map.of(), 100);
 
-    Transaction t1 =
-        new Transaction(
-            filled(32, 1),
-            List.of(new Transaction.Input(filled(32, 0xBB), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(5_000_000))),
-            0);
-    Transaction t2 =
-        new Transaction(
-            filled(32, 2),
-            List.of(new Transaction.Input(filled(32, 0xCC), 0)),
-            List.of(new Transaction.Output(mine, Transaction.Value.ada(7_000_000))),
-            0);
+    TransactionView t1 =
+        transaction(1, List.of(input(0xBB, 0)), List.of(output(mine, 5_000_000)), 0);
+    TransactionView t2 =
+        transaction(2, List.of(input(0xCC, 0)), List.of(output(mine, 7_000_000)), 0);
     history.applyBlock(100, 1000, block(t1), 100);
     history.applyBlock(101, 1010, block(t2), 101);
     assertEquals(2, history.snapshot().txs().size());
