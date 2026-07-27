@@ -14,8 +14,6 @@ dependencies {
     implementation(project(":kalxas-chain-adapter"))
     implementation(project(":cbor"))
     implementation(project(":crypto"))
-    implementation(project(":kalxas-chain-adapter"))
-    implementation(project(":kalxas-chain-model"))
     implementation(project(":ledger-byron"))
     implementation(project(":ledger-conway"))
     implementation(project(":plutus-uplc"))
