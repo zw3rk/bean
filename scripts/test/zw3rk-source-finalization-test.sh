@@ -153,6 +153,12 @@ cut-cold-check:
 	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; then \
 	  : >"$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; \
 	fi
+	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY"; then \
+	  : >"$$BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY"; \
+	  while test ! -e "$$BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_RELEASE"; do \
+	    sleep 0.02; \
+	  done; \
+	fi
 	@printf 'PASS fixture cold check\n'
 MAKE
 }
@@ -552,6 +558,24 @@ source_inode_before=$(path_identity "$positive/source/cardano-bean")
 source_config_before=$(sha256_file "$positive/source/cardano-bean/.git/config")
 pre_commit_before=$(sha256_file \
   "$positive/source/cardano-bean/.git/hooks/pre-commit")
+
+parent_path_shadow=$(new_fixture parent-path-shadow)
+mkdir "$parent_path_shadow/tool-shadow"
+parent_perl_marker="$parent_path_shadow/parent-perl-shadow-ran"
+{
+  printf '%s\n' '#!/bin/sh'
+  printf ': >%q\n' "$parent_perl_marker"
+  printf '%s\n' 'exec /usr/bin/perl "$@"'
+} >"$parent_path_shadow/tool-shadow/perl"
+chmod 0555 "$parent_path_shadow/tool-shadow" \
+  "$parent_path_shadow/tool-shadow/perl"
+set_finalizer_args "$parent_path_shadow"
+env PATH="$parent_path_shadow/tool-shadow:$PATH" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+[[ ! -e "$parent_perl_marker" ]] \
+  || fail "caller-owned mode-0555 PATH executed a parent-process tool"
+assert_prepared "$parent_path_shadow"
+
 run_finalizer prepare "$positive" >/dev/null
 assert_prepared "$positive"
 run_finalizer publish "$positive" >/dev/null
@@ -947,6 +971,30 @@ expect_failure "authority-bound Java home identity" \
   "Java home identity differs from authority" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --java-home-identity "$bogus_java_home_identity"
+
+caller_owned_gradle=$(new_fixture caller-owned-gradle)
+mkdir "$caller_owned_gradle/authority-tools"
+cp /usr/bin/true "$caller_owned_gradle/authority-tools/gradle"
+chmod 0555 "$caller_owned_gradle/authority-tools" \
+  "$caller_owned_gradle/authority-tools/gradle"
+caller_gradle="$caller_owned_gradle/authority-tools/gradle"
+caller_gradle_mode=$(file_mode "$caller_gradle")
+caller_gradle_identity=$(path_identity "$caller_gradle")
+caller_gradle_sha=$(sha256_file "$caller_gradle")
+sed -i.bak \
+  -e "s|^gradle_tool_path=.*|gradle_tool_path=$caller_gradle|" \
+  -e "s/^gradle_tool_mode=.*/gradle_tool_mode=$caller_gradle_mode/" \
+  -e "s/^gradle_tool_identity=.*/gradle_tool_identity=$caller_gradle_identity/" \
+  -e "s/^gradle_tool_sha256=.*/gradle_tool_sha256=$caller_gradle_sha/" \
+  "$caller_owned_gradle/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$caller_owned_gradle"
+expect_failure "caller-owned apparently immutable Gradle" \
+  "gradle tool must be root-owned" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --gradle-tool "$caller_gradle" \
+    --gradle-tool-mode "$caller_gradle_mode" \
+    --gradle-tool-identity "$caller_gradle_identity" \
+    --gradle-tool-sha256 "$caller_gradle_sha"
 
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
@@ -1345,5 +1393,188 @@ expect_failure "unexpected replacement" "unexpected source path; preserved in pl
 rm -rf "$replacement/source/cardano-bean"
 run_finalizer recover "$replacement" --action rollback >/dev/null
 assert_prepared "$replacement"
+
+publish_source_swap=$(new_fixture publish-source-operand-swap)
+run_finalizer prepare "$publish_source_swap" >/dev/null
+ready="$publish_source_swap/publish-source.ready"
+release="$publish_source_swap/publish-source.release"
+set_finalizer_args "$publish_source_swap"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-rename-source-to-backup \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+mv "$publish_source_swap/source/cardano-bean" \
+  "$publish_source_swap/source/cardano-bean.accepted"
+mkdir "$publish_source_swap/source/cardano-bean"
+printf 'preserve source replacement\n' \
+  >"$publish_source_swap/source/cardano-bean/replacement"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "publish source-operand swap unexpectedly passed"
+fi
+[[ -d "$publish_source_swap/source/cardano-bean.accepted/.git" \
+  && -f "$publish_source_swap/source/cardano-bean/replacement" \
+  && ! -e "$publish_source_swap/backup/cardano-bean-original" ]] \
+  || fail "publish moved or lost a swapped source operand"
+
+publish_stage_swap=$(new_fixture publish-stage-operand-swap)
+run_finalizer prepare "$publish_stage_swap" >/dev/null
+ready="$publish_stage_swap/publish-stage.ready"
+release="$publish_stage_swap/publish-stage.release"
+set_finalizer_args "$publish_stage_swap"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-rename-stage-to-source \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+stage="$publish_stage_swap/coordinator/transaction/finalization/staged/zw3rk-final"
+mv "$stage" "$stage.accepted"
+mkdir "$stage"
+printf 'preserve stage replacement\n' >"$stage/replacement"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "publish stage-operand swap unexpectedly passed"
+fi
+[[ -d "$publish_stage_swap/source/cardano-bean/.git" \
+  && ! -e "$publish_stage_swap/backup/cardano-bean-original" \
+  && -d "$stage.accepted/.git" \
+  && -f "$stage/replacement" ]] \
+  || fail "publish stage swap did not restore the exact original source"
+
+exercise_recovery_source_swap() {
+  local name=$1 action=$2 audit=$3 layout=$4 from_relative=$5
+  local base ready release from accepted
+  base=$(new_fixture "$name")
+  run_finalizer prepare "$base" >/dev/null
+  case "$layout" in
+    final-at-source)
+      mv "$base/source/cardano-bean" "$base/backup/cardano-bean-original"
+      mv "$base/coordinator/transaction/finalization/staged/zw3rk-final" \
+        "$base/source/cardano-bean"
+      ;;
+    original-at-backup)
+      mv "$base/source/cardano-bean" "$base/backup/cardano-bean-original"
+      ;;
+    final-at-failed)
+      mv "$base/coordinator/transaction/finalization/staged/zw3rk-final" \
+        "$base/coordinator/transaction/finalization/failed/zw3rk-final"
+      ;;
+    original-at-backup-final-at-failed)
+      mv "$base/source/cardano-bean" "$base/backup/cardano-bean-original"
+      mv "$base/coordinator/transaction/finalization/staged/zw3rk-final" \
+        "$base/coordinator/transaction/finalization/failed/zw3rk-final"
+      ;;
+    prepared) ;;
+    *) fail "unknown recovery swap layout: $layout" ;;
+  esac
+  ready="$base/recovery-swap.ready"
+  release="$base/recovery-swap.release"
+  set_finalizer_args "$base"
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER="before-rename-$audit" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+    "$FINALIZER" recover "${FINALIZER_ARGS[@]}" --action "$action" \
+    >/dev/null 2>&1 &
+  pid=$!
+  wait_for_barrier "$ready" "$pid"
+  from="$base/$from_relative"
+  accepted="$from.accepted"
+  mv "$from" "$accepted"
+  mkdir "$from"
+  printf 'preserve recovery replacement\n' >"$from/replacement"
+  printf 'release\n' >"$release"
+  if wait "$pid"; then
+    fail "$name source-operand swap unexpectedly passed"
+  fi
+  [[ -d "$accepted/.git" && -f "$from/replacement" ]] \
+    || fail "$name moved or lost a swapped recovery operand"
+}
+
+exercise_recovery_source_swap \
+  recovery-swap-final-to-failed rollback final-to-failed \
+  final-at-source source/cardano-bean
+exercise_recovery_source_swap \
+  recovery-swap-backup-to-source rollback backup-to-source \
+  original-at-backup backup/cardano-bean-original
+exercise_recovery_source_swap \
+  recovery-swap-failed-to-stage rollback failed-to-stage \
+  final-at-failed coordinator/transaction/finalization/failed/zw3rk-final
+exercise_recovery_source_swap \
+  recovery-swap-source-to-backup complete source-to-backup \
+  prepared source/cardano-bean
+exercise_recovery_source_swap \
+  recovery-swap-stage-to-source complete stage-to-source \
+  original-at-backup coordinator/transaction/finalization/staged/zw3rk-final
+exercise_recovery_source_swap \
+  recovery-swap-failed-to-source complete failed-to-source \
+  original-at-backup-final-at-failed \
+  coordinator/transaction/finalization/failed/zw3rk-final
+
+state_symlink=$(new_fixture state-temp-symlink)
+run_finalizer prepare "$state_symlink" >/dev/null
+ready="$state_symlink/state-write.ready"
+release="$state_symlink/state-write.release"
+sentinel="$state_symlink/state-symlink-sentinel"
+printf 'preserve state sentinel\n' >"$sentinel"
+set_finalizer_args "$state_symlink"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-write \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+ln -s "$sentinel" \
+  "$state_symlink/coordinator/transaction/finalization/.state.properties.tmp.$pid"
+printf 'release\n' >"$release"
+wait "$pid"
+[[ $(<"$sentinel") == "preserve state sentinel" ]] \
+  || fail "predictable state temporary followed an attacker symlink"
+
+cleanup_swap=$(new_fixture prepare-cleanup-replacement)
+ready="$cleanup_swap/cleanup.ready"
+release="$cleanup_swap/cleanup.release"
+set_finalizer_args "$cleanup_swap"
+BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT=after-prepare-root \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-prepare-cleanup \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+prep_root="$cleanup_swap/coordinator/transaction/.finalization.preparing.$pid"
+mv "$prep_root" "$prep_root.accepted"
+mkdir "$prep_root"
+printf 'preserve cleanup replacement\n' >"$prep_root/replacement"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "prepare cleanup replacement fixture unexpectedly passed"
+fi
+[[ -d "$prep_root.accepted" \
+  && $(<"$prep_root/replacement") == "preserve cleanup replacement" ]] \
+  || fail "prepare cleanup deleted a path replacement"
+
+cold_cleanup_swap=$(new_fixture cold-cleanup-replacement)
+ready="$cold_cleanup_swap/cold-cleanup.ready"
+release="$cold_cleanup_swap/cold-cleanup.release"
+set_finalizer_args "$cold_cleanup_swap"
+BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_RELEASE="$release" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+cold_root=$(find "$cold_cleanup_swap/private-finalizer-temporaries" \
+  -mindepth 1 -maxdepth 1 -type d -name 'bean-finalizer-cold-*' -print -quit)
+[[ -n "$cold_root" ]] || fail "cold cleanup fixture lacks a private cold root"
+mv "$cold_root" "$cold_root.accepted"
+mkdir "$cold_root"
+printf 'preserve cold cleanup replacement\n' >"$cold_root/replacement"
+printf 'release\n' >"$release"
+wait "$pid"
+[[ -d "$cold_root.accepted" \
+  && $(<"$cold_root/replacement") == "preserve cold cleanup replacement" ]] \
+  || fail "cold verification cleanup deleted a path replacement"
 
 printf 'PASS zw3rk source finalization synthetic transaction suite\n'
