@@ -428,6 +428,55 @@ nested_root_common=("${nested_root_common[@]:0:${#nested_root_common[@]}-2}" \
   --output "$output_parent/nested-root")
 expect_failure "nested tool and source roots" "tool root and source repository must be disjoint" \
   "$coordinator" "${nested_root_common[@]}"
+
+alternate_source="$TMP/alternate-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$alternate_source"
+find "$alternate_source/fixture-native" -type f -exec chmod 0444 {} +
+alternate_git_dir=$(git -C "$alternate_source" rev-parse --absolute-git-dir)
+printf '%s\n' "$seed_repository/.git/objects" \
+  >"$alternate_git_dir/objects/info/alternates"
+alternate_common=("${common[@]/$source_repository/$alternate_source}")
+alternate_common=("${alternate_common[@]:0:${#alternate_common[@]}-2}" \
+  --output "$output_parent/authority-alternate")
+expect_failure "candidate authority ordinary alternate" \
+  "source repository has Git alternates" \
+  "$coordinator" "${alternate_common[@]}"
+
+http_alternate_source="$TMP/http-alternate-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$http_alternate_source"
+find "$http_alternate_source/fixture-native" -type f -exec chmod 0444 {} +
+http_alternate_git_dir=$(git -C "$http_alternate_source" rev-parse --absolute-git-dir)
+printf '%s\n' 'https://example.invalid/objects' \
+  >"$http_alternate_git_dir/objects/info/http-alternates"
+http_alternate_common=("${common[@]/$source_repository/$http_alternate_source}")
+http_alternate_common=("${http_alternate_common[@]:0:${#http_alternate_common[@]}-2}" \
+  --output "$output_parent/authority-http-alternate")
+expect_failure "candidate authority HTTP alternate" \
+  "source repository has Git HTTP alternates" \
+  "$coordinator" "${http_alternate_common[@]}"
+
+shared_tool_repository="$TMP/shared-tool-repository"
+shared_source_repository="$TMP/shared-source-repository"
+git -C "$seed_repository" worktree add -q --detach "$shared_tool_repository" "$source_sha"
+git -C "$seed_repository" worktree add -q --detach "$shared_source_repository" "$source_sha"
+find "$shared_tool_repository/fixture-native" "$shared_source_repository/fixture-native" \
+  -type f -exec chmod 0444 {} +
+shared_coordinator="$shared_tool_repository/scripts/architecture/run-local-split-native-proof.sh"
+shared_common=(
+  --fixture-mode
+  --repository "$shared_source_repository"
+  --source-sha "$source_sha"
+  --gradle "$fake_gradle"
+  --java "$fake_java"
+  --cargo "$fake_cargo"
+  --rustc "$fake_rustc"
+  --git "$fake_git"
+  --output "$output_parent/shared-common-object-store"
+)
+expect_failure "authority roots share Git common object store" \
+  "tool root and source repository share Git common object store" \
+  "$shared_coordinator" "${shared_common[@]}"
+
 expect_failure "colliding cold caches" "proof work paths must be pairwise disjoint" \
   env BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_CACHES=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
@@ -454,6 +503,38 @@ expect_failure "work-root replacement cleanup" \
   env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$output_parent/work-root-replacement"
+
+wrong_row_seed="$TMP/wrong-row-seed"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
+git -C "$wrong_row_seed" config user.name "Native proof fixture"
+git -C "$wrong_row_seed" config user.email "native-proof@example.invalid"
+perl -0pi -e \
+  's/RawUtxoStoreTest[.]reopenPersisted/RawUtxoStoreTest.buildGetRoundTrip/' \
+  "$wrong_row_seed/config/architecture/r12-native-proof-rows.tsv"
+git -C "$wrong_row_seed" add config/architecture/r12-native-proof-rows.tsv
+git -C "$wrong_row_seed" -c commit.gpgsign=false commit -qm "fixture: corrupt native row contract"
+wrong_row_sha=$(git -C "$wrong_row_seed" rev-parse HEAD)
+wrong_row_tool="$TMP/wrong-row-tool"
+wrong_row_source="$TMP/wrong-row-source"
+git clone -q --no-local --no-hardlinks "$wrong_row_seed" "$wrong_row_tool"
+git clone -q --no-local --no-hardlinks "$wrong_row_seed" "$wrong_row_source"
+find "$wrong_row_tool/fixture-native" "$wrong_row_source/fixture-native" \
+  -type f -exec chmod 0444 {} +
+wrong_row_common=(
+  --fixture-mode
+  --repository "$wrong_row_source"
+  --source-sha "$wrong_row_sha"
+  --gradle "$fake_gradle"
+  --java "$fake_java"
+  --cargo "$fake_cargo"
+  --rustc "$fake_rustc"
+  --git "$fake_git"
+  --output "$output_parent/wrong-row-contract"
+)
+expect_failure "semantic native row contract" "native row contract mismatch" \
+  "$wrong_row_tool/scripts/architecture/run-local-split-native-proof.sh" \
+    "${wrong_row_common[@]}"
+
 native_mutation_repository="$TMP/native-mutation-source"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$native_mutation_repository"
 find "$native_mutation_repository/fixture-native" -type f -exec chmod 0444 {} +
