@@ -127,6 +127,18 @@ cut-cold-check:
 	@test -n "$$GRADLE_USER_HOME"
 	@test ! -e "$$GRADLE_USER_HOME"
 	@mkdir "$$GRADLE_USER_HOME"
+	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV"; then \
+	  test "$$GRADLE" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE"; \
+	  test "$$JAVA_HOME" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME"; \
+	  test -z "$$JAVA_TOOL_OPTIONS"; \
+	  test -z "$$JDK_JAVA_OPTIONS"; \
+	  test -z "$$_JAVA_OPTIONS"; \
+	  test -z "$$JAVA_OPTS"; \
+	  test -z "$$GRADLE_OPTS"; \
+	  test -z "$$NIX_CONFIG"; \
+	  test -z "$$NIX_PATH"; \
+	  ! env | grep -q '^ORG_GRADLE_PROJECT_'; \
+	fi
 	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; then \
 	  : >"$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; \
 	fi
@@ -490,6 +502,18 @@ assert_log_order() {
 
 [[ -x "$FINALIZER" ]] || fail "missing executable finalizer: $FINALIZER"
 
+startup_hook="$TMP/startup-hook.sh"
+startup_marker="$TMP/startup-hook-ran"
+printf ': >%q\n' "$startup_marker" >"$startup_hook"
+if env BASH_ENV="$startup_hook" "$FINALIZER" >/dev/null 2>&1; then
+  fail "argument-free finalizer invocation unexpectedly passed"
+fi
+[[ ! -e "$startup_marker" ]] \
+  || fail "BASH_ENV executed before the finalizer hardened its environment"
+expect_failure "non-privileged bash finalizer invocation" \
+  "must be executed directly" \
+  /bin/bash "$FINALIZER"
+
 positive=$(new_fixture positive)
 www_before=$(git -C "$positive/protected/www" rev-parse HEAD)
 profile_before=$(sha256_file "$positive/protected/profile/profile.jfr")
@@ -728,6 +752,59 @@ BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER="$recipe_marker" \
 [[ -f "$recipe_marker" && ! -L "$recipe_marker" ]] \
   || fail "MAKEFLAGS=-n bypassed the cold-check recipes"
 assert_prepared "$makeflags_environment"
+
+gradle_environment=$(new_fixture gradle-environment)
+set_finalizer_args "$gradle_environment"
+BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1 \
+BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE="$MAKE_TOOL" \
+BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME=/usr \
+GRADLE=/usr/bin/true \
+JAVA_HOME="$gradle_environment/attacker-jdk" \
+JAVA_TOOL_OPTIONS=-Dattacker.java_tool_options=true \
+JDK_JAVA_OPTIONS=-Dattacker.jdk_java_options=true \
+_JAVA_OPTIONS=-Dattacker._java_options=true \
+JAVA_OPTS=-Dattacker.java_opts=true \
+GRADLE_OPTS=-Dattacker.gradle_opts=true \
+NIX_CONFIG='accept-flake-config = true' \
+NIX_PATH="$gradle_environment/attacker-nix-path" \
+ORG_GRADLE_PROJECT_attacker=true \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+assert_prepared "$gradle_environment"
+
+make_44=
+for candidate in /nix/store/*-gnumake-4.4.1/bin/make; do
+  if [[ -x "$candidate" && ! -w "$candidate" ]]; then
+    make_44=$candidate
+    break
+  fi
+done
+if [[ -n "$make_44" ]]; then
+  saved_make_tool=$MAKE_TOOL
+  saved_make_tool_mode=$MAKE_TOOL_MODE
+  saved_make_tool_identity=$MAKE_TOOL_IDENTITY
+  saved_make_tool_sha256=$MAKE_TOOL_SHA256
+  saved_make_tool_version=$MAKE_TOOL_VERSION
+  MAKE_TOOL=$(physical_tool "$make_44")
+  MAKE_TOOL_MODE=$(file_mode "$MAKE_TOOL")
+  MAKE_TOOL_IDENTITY=$(path_identity "$MAKE_TOOL")
+  MAKE_TOOL_SHA256=$(sha256_file "$MAKE_TOOL")
+  MAKE_TOOL_VERSION=$(tool_version "$MAKE_TOOL")
+  shellflags_environment=$(new_fixture shellflags-environment)
+  set_finalizer_args "$shellflags_environment"
+  shellflags_marker="$shellflags_environment/cold-check-recipe-ran"
+  env PATH="$(dirname "$MAKE_TOOL"):$PATH" \
+    '.SHELLFLAGS=-c true' \
+    BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER="$shellflags_marker" \
+    "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+  [[ -f "$shellflags_marker" && ! -L "$shellflags_marker" ]] \
+    || fail ".SHELLFLAGS bypassed the GNU make 4.4 cold-check recipes"
+  assert_prepared "$shellflags_environment"
+  MAKE_TOOL=$saved_make_tool
+  MAKE_TOOL_MODE=$saved_make_tool_mode
+  MAKE_TOOL_IDENTITY=$saved_make_tool_identity
+  MAKE_TOOL_SHA256=$saved_make_tool_sha256
+  MAKE_TOOL_VERSION=$saved_make_tool_version
+fi
 
 real_git=$(command -v git)
 real_make=$(command -v make)
