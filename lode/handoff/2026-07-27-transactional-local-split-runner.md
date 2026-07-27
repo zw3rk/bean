@@ -32,6 +32,9 @@ Proof-bound R12 amendment:
 - Independent-build and exact-Gradle RED/GREEN:
   `5b05735db`, `db44ca2ca`, `772dd271b`, `e21b41286`.
 - Pristine-compile/runner RED/GREEN: `5c98dcecd`, `5c192f7de`, `cd99e04ba`.
+- Production Gradle-path RED/GREEN: `6add6e71a`, `cbdc9a31b`. The runner now resolves the pinned
+  development-shell `gradle` symlink to its physical executable before calling the class helper,
+  whose no-symlink contract remains unchanged.
 - Merge, rebase, push, normal prepare, owner materialization, final-path creation, zw3rk prune, and
   deployment remain unperformed.
 
@@ -116,10 +119,14 @@ Proof-bound R12 amendment:
   fixtures: PASS;
 - amended full runner fixture: PASS, including compile-before-checker ordering, acceptance
   capture, plan binding, and caller-inode swap rejection.
+- the exact 22-project production R12 class helper at `691fa47eb46e2f50bfb1d16e48f51cecc53606aa`:
+  PASS with a canonical initially absent Gradle home, physical Gradle 9.4.1 executable, strict
+  dependency verification, disabled build cache, rerun tasks, one worker, and 53 executed tasks;
+- symlinked-Gradle runner RED plus the full post-fix transactional fixture: expected RED at the
+  physical-executable helper boundary, then PASS through the complete prepare/publish/recovery
+  suite; focused Bash syntax, ShellCheck, and diff checks PASS.
 
-The real 22-task Gradle compile-helper run was deferred because the scheduled
-`scripts/regen-forge-pdfs.sh` process was active at the required immediate preflight check. No
-competing Gradle, live process, final path, or deployment was started.
+No live process, final path, remote mutation, or deployment was started.
 
 ## Next safe move
 
