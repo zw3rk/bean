@@ -170,6 +170,7 @@ title: "reports/ index"
 - [PKG-15 neutral Kalxas sentry domain at `9196949a6`](2026-07-26-pkg-15-sentry-domain-9196949a6.md)
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)
 - [CUT-05B complete owner root overlays](2026-07-27-cut05b-owner-root-overlays.md)
+- [P3 ledger-accounting provider exact R12 frontier](2026-07-27-p3-ledger-accounting-provider-r12-frontier.md)
 - [PKG-06B repository boundary contract catalog](2026-07-27-pkg-06b-repository-boundary-contracts.md)
 - [PKG-07B-R12 API-remediation fan-out at `c7a7927b1`](2026-07-27-pkg-07b-api-remediation-fanout-r12.md)
 - [PKG-07R12 proposed zw3rk API census at `c7a7927b1`](2026-07-27-pkg-07r12-supported-zw3rk-api-census.md)
