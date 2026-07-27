@@ -72,15 +72,22 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
 # diffusion/protocol seams. PKG-08B adds the narrow Kalxas DEX leaf and replaces sentry-ingest's
 # application edge to Bean Index with that leaf. KVM-0 adds the dependency-free Kalxas chain-model
-# leaf. R10 adds the retained node-diagnostics library, its eight production dependencies, the
-# retained node edge, and two test edges. R11 adds the Bitgongjakso-owned node-ops-tools
-# application, its seven supported production dependencies, and the diagnostics facade's Byron
-# dependency needed by the moved genesis-sync probe. CUT-04 then removes tx-fuzzer's in-process
-# node integration edge in favor of its external distribution test.
+# leaf; KVM1C adds its owner-local adapter over the neutral zw3rk ledger projection. R10 adds the
+# retained node-diagnostics library, its eight production dependencies, the retained node edge, and
+# two test edges. R11 adds the Bitgongjakso-owned node-ops-tools application, its seven supported
+# production dependencies, and the diagnostics facade's Byron dependency needed by the moved
+# genesis-sync probe. CUT-04 then removes tx-fuzzer's in-process node integration edge in favor of
+# its external distribution test.
 assert_contains "current project count" "$actual_output" \
-  "39 projects; 113 direct main edges; 18 declared test/integration edges"
+  "40 projects; 115 direct main edges; 18 declared test/integration edges"
 assert_contains "Kalxas chain model is a dependency-free owner-local leaf" "$actual_output" \
   $'PROJECT\tkalxas-chain-model\tlayer=0\towner=kalxas\trole=chain-model-library\tdisposition=move'
+assert_contains "Kalxas chain adapter is owner-local" "$actual_output" \
+  $'PROJECT\tkalxas-chain-adapter\tlayer=4\towner=kalxas\trole=chain-adapter-library\tdisposition=move'
+assert_contains "Kalxas chain adapter consumes the owner-neutral ledger API" "$actual_output" \
+  $'MAIN\tkalxas-chain-adapter\tapi\tledger-conway'
+assert_contains "Kalxas chain adapter returns owner-local values" "$actual_output" \
+  $'MAIN\tkalxas-chain-adapter\tapi\tkalxas-chain-model'
 assert_contains "node diagnostics is retained" "$actual_output" \
   $'PROJECT\tnode-diagnostics\tlayer=5\towner=zw3rk\trole=node-diagnostics-library\tdisposition=retain'
 assert_contains "retained node consumes diagnostics facade" "$actual_output" \

@@ -44,7 +44,7 @@ assert_contains "zw3rk project scope" "$output" \
 assert_contains "Bitgongjakso project scope" "$output" \
   $'OWNER\tbitgongjakso\tprojects=8\treadiness=BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK'
 assert_contains "Kalxas project scope" "$output" \
-  $'OWNER\tkalxas\tprojects=12\treadiness=BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK'
+  $'OWNER\tkalxas\tprojects=14\treadiness=BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK'
 assert_contains "legal assembly readiness" "$output" \
   $'LEGAL\tshared-inputs=3\treadiness=READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
 assert_contains "zw3rk notice identity" "$output" \

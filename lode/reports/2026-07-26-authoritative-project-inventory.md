@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 39 |
-| Direct production edges | 113 |
+| Projects | 40 |
+| Direct production edges | 115 |
 | Direct test/integration edges | 18 |
 | Live temporary exceptions | 0 |
 | Application distributions | 13 |
-| Unconditional libraries | 26 |
+| Unconditional libraries | 27 |
 | Conditional bridge/tool/library projects | 1 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
@@ -56,6 +56,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
 | `crypto-ffi-sodium` | 1 | zw3rk | core-native-library | retain | library | — |
 | `dex-pending` | 4 | kalxas | dex-library | move | library | — |
+| `kalxas-chain-adapter` | 4 | kalxas | chain-adapter-library | move | library | — |
 | `kalxas-chain-model` | 0 | kalxas | chain-model-library | move | library | — |
 | `ledger-byron` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-conway` | 3 | zw3rk | core-library | retain | library | — |
@@ -121,6 +122,8 @@ not transitive.
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
 | `dex-pending` | `api` | `ledger-conway` |
 | `dex-pending` | `implementation` | `cbor` |
+| `kalxas-chain-adapter` | `api` | `kalxas-chain-model` |
+| `kalxas-chain-adapter` | `api` | `ledger-conway` |
 | `ledger-byron` | `implementation` | `cbor` |
 | `ledger-byron` | `implementation` | `crypto` |
 | `ledger-conway` | `api` | `cbor` |
@@ -253,6 +256,7 @@ graph TD
   crypto["crypto<br/>zw3rk · core-library · library"]
   crypto_ffi_sodium["crypto-ffi-sodium<br/>zw3rk · core-native-library · library"]
   dex_pending["dex-pending<br/>kalxas · dex-library · library"]
+  kalxas_chain_adapter["kalxas-chain-adapter<br/>kalxas · chain-adapter-library · library"]
   kalxas_chain_model["kalxas-chain-model<br/>kalxas · chain-model-library · library"]
   ledger_byron["ledger-byron<br/>zw3rk · core-library · library"]
   ledger_conway["ledger-conway<br/>zw3rk · core-library · library"]
@@ -310,6 +314,8 @@ graph TD
   crypto_ffi_sodium -->|implementation| crypto
   dex_pending -->|api| ledger_conway
   dex_pending -->|implementation| cbor
+  kalxas_chain_adapter -->|api| kalxas_chain_model
+  kalxas_chain_adapter -->|api| ledger_conway
   ledger_byron -->|implementation| cbor
   ledger_byron -->|implementation| crypto
   ledger_conway -->|api| cbor

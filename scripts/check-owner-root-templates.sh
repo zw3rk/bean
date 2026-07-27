@@ -74,8 +74,9 @@ my %expected_project = (
     relay-runtime tx-fuzzer
   )],
   kalxas => [qw(
-    bean-index dex-pending sentry-agent sentry-coordinator sentry-domain sentry-enricher
-    sentry-event sentry-forktracker sentry-ingest sentry-protocol sentry-spool sentry-validator
+    bean-index dex-pending kalxas-chain-adapter kalxas-chain-model sentry-agent
+    sentry-coordinator sentry-domain sentry-enricher sentry-event sentry-forktracker
+    sentry-ingest sentry-protocol sentry-spool sentry-validator
   )],
 );
 my %root_name = (
@@ -116,7 +117,7 @@ my %approved_policy_sha256 = (
   },
   kalxas => {
     "README.md" =>
-      "193785359a1a34ed3db9ef1465a061fb4e77c6314dd2c80d4a7d20f8bc0c43fb",
+      "bff932aecd34717c88ca6418bd9f7abf903f835c376861fad7606f8b25f9d7a4",
     "AGENTS.md" =>
       "f17a56fb54c384c59f8c25bb4bdce050a1e0a31ddf1b3070cace56dbfedc4e25",
     "CLAUDE.md" =>
