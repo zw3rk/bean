@@ -1,9 +1,9 @@
 # Kalxas Cardano data — structural root overlay
 
 This CUT-05B overlay defines the complete Kalxas project root: `bean-index`, `dex-pending`,
-`sentry-agent`, `sentry-coordinator`, `sentry-domain`, `sentry-enricher`, `sentry-event`,
-`sentry-forktracker`, `sentry-ingest`, `sentry-protocol`, `sentry-spool`, and `sentry-validator`.
-The list is exact and unconditional.
+`kalxas-chain-model`, `sentry-agent`, `sentry-coordinator`, `sentry-domain`, `sentry-enricher`,
+`sentry-event`, `sentry-forktracker`, `sentry-ingest`, `sentry-protocol`, `sentry-spool`, and
+`sentry-validator`. The list is exact and unconditional.
 
 This is a root-policy overlay, not a materialized repository or build-ready consumer. Project build
 files still contain monorepo project relationships. They must be converted to exact immutable zw3rk

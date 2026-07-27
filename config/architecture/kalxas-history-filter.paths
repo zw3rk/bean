@@ -1117,6 +1117,7 @@ current	tree	cloud/sentry-api-cf	cloud/sentry-api-cf	cloud/sentry-api-cf	manifes
 current	tree	cloud/sentry-fly	cloud/sentry-fly	cloud/sentry-fly	manifest
 current	tree	config/sentry-clickhouse	config/sentry-clickhouse	config/sentry-clickhouse	manifest
 current	tree	dex-pending	dex-pending	dex-pending	manifest
+current	tree	kalxas-chain-model	kalxas-chain-model	kalxas-chain-model	manifest
 current	tree	sentry-agent	sentry-agent	sentry-agent	manifest
 current	tree	sentry-coordinator	sentry-coordinator	sentry-coordinator	manifest
 current	tree	sentry-domain	sentry-domain	sentry-domain	manifest

@@ -2880,6 +2880,7 @@ classify	kalxas-moved	tree	cloud/sentry-api-cf	cloud/sentry-api-cf	kalxas	-	-	-
 classify	kalxas-moved	tree	cloud/sentry-fly	cloud/sentry-fly	kalxas	-	-	-
 classify	kalxas-moved	tree	config/sentry-clickhouse	config/sentry-clickhouse	kalxas	-	-	-
 classify	kalxas-moved	tree	dex-pending	dex-pending	kalxas	-	-	-
+classify	kalxas-moved	tree	kalxas-chain-model	kalxas-chain-model	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-agent	sentry-agent	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-coordinator	sentry-coordinator	kalxas	-	-	-
 classify	kalxas-moved	tree	sentry-domain	sentry-domain	kalxas	-	-	-
@@ -3032,6 +3033,7 @@ require	kalxas-moved	tree	cloud/coordinator-cf	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	cloud/sentry-api-cf	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	cloud/sentry-fly	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	config/sentry-clickhouse	-	split-coordinator	-	-	-
+require	kalxas-moved	tree	kalxas-chain-model	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	sentry-agent	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	sentry-coordinator	-	split-coordinator	-	-	-
 require	kalxas-moved	tree	sentry-domain	-	split-coordinator	-	-	-

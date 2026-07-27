@@ -3,6 +3,7 @@ bean-commons	0	bitgongjakso	leaf-library	move	-	-	-	-
 bean-platform	0	zw3rk	publication-platform	retain	-	-	-	-
 cbor	0	zw3rk	core-library	retain	-	-	-	-
 crypto	0	zw3rk	core-library	retain	-	-	-	-
+kalxas-chain-model	0	kalxas	chain-model-library	move	-	-	-	-
 node-observability-api	0	zw3rk	observability-api-library	retain	-	-	-	-
 sentry-domain	0	kalxas	sentry-domain-library	move	-	-	-	-
 sentry-spool	0	kalxas	sentry-library	move	-	-	-	-

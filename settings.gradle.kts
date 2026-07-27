@@ -11,6 +11,9 @@ include(
     // leaf — depends on NO other bean module — so any module may adopt it downward. See
     // lode/handoff/2026-07-15-remediation-implementation-handoff.md §G2.
     "bean-commons",
+    // Kalxas-owned immutable Cardano value identifiers. A pure-JDK leaf: owner adapters convert
+    // provider DTOs here rather than exposing the zw3rk ledger's private value model.
+    "kalxas-chain-model",
     "crypto-ffi-sodium",
     "network-mux",
     "network-protocols",

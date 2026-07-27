@@ -29,12 +29,12 @@ classification change, edge change, or application-root change makes verificatio
 
 | Measure | Count |
 |---|---:|
-| Projects | 38 |
+| Projects | 39 |
 | Direct production edges | 113 |
 | Direct test/integration edges | 18 |
 | Live temporary exceptions | 0 |
 | Application distributions | 13 |
-| Unconditional libraries | 25 |
+| Unconditional libraries | 26 |
 | Conditional bridge/tool/library projects | 1 |
 
 Kinds are derived mechanically: Gradle application projects are `application`; D-10 composition
@@ -56,6 +56,7 @@ roles are `conditional-bridge`; mixed benchmark and integration-application role
 | `crypto` | 0 | zw3rk | core-library | retain | library | — |
 | `crypto-ffi-sodium` | 1 | zw3rk | core-native-library | retain | library | — |
 | `dex-pending` | 4 | kalxas | dex-library | move | library | — |
+| `kalxas-chain-model` | 0 | kalxas | chain-model-library | move | library | — |
 | `ledger-byron` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-conway` | 3 | zw3rk | core-library | retain | library | — |
 | `ledger-dijkstra` | 4 | zw3rk | core-library | retain | library | — |
@@ -252,6 +253,7 @@ graph TD
   crypto["crypto<br/>zw3rk · core-library · library"]
   crypto_ffi_sodium["crypto-ffi-sodium<br/>zw3rk · core-native-library · library"]
   dex_pending["dex-pending<br/>kalxas · dex-library · library"]
+  kalxas_chain_model["kalxas-chain-model<br/>kalxas · chain-model-library · library"]
   ledger_byron["ledger-byron<br/>zw3rk · core-library · library"]
   ledger_conway["ledger-conway<br/>zw3rk · core-library · library"]
   ledger_dijkstra["ledger-dijkstra<br/>zw3rk · core-library · library"]

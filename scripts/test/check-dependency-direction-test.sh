@@ -71,13 +71,16 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # CUT-04 adds the zw3rk publication platform. LEAN-05 then adds the pure-JDK observability leaf and
 # two Bitgongjakso operator tools. The forge tool consumes the neutral leaf plus the public zw3rk
 # diffusion/protocol seams. PKG-08B adds the narrow Kalxas DEX leaf and replaces sentry-ingest's
-# application edge to Bean Index with that leaf. R10 adds the retained node-diagnostics library,
-# its eight production dependencies, the retained node edge, and two test edges. R11 adds the
-# Bitgongjakso-owned node-ops-tools application, its seven supported production dependencies, and
-# the diagnostics facade's Byron dependency needed by the moved genesis-sync probe. CUT-04 then
-# removes tx-fuzzer's in-process node integration edge in favor of its external distribution test.
+# application edge to Bean Index with that leaf. KVM-0 adds the dependency-free Kalxas chain-model
+# leaf. R10 adds the retained node-diagnostics library, its eight production dependencies, the
+# retained node edge, and two test edges. R11 adds the Bitgongjakso-owned node-ops-tools
+# application, its seven supported production dependencies, and the diagnostics facade's Byron
+# dependency needed by the moved genesis-sync probe. CUT-04 then removes tx-fuzzer's in-process
+# node integration edge in favor of its external distribution test.
 assert_contains "current project count" "$actual_output" \
-  "38 projects; 113 direct main edges; 18 declared test/integration edges"
+  "39 projects; 113 direct main edges; 18 declared test/integration edges"
+assert_contains "Kalxas chain model is a dependency-free owner-local leaf" "$actual_output" \
+  $'PROJECT\tkalxas-chain-model\tlayer=0\towner=kalxas\trole=chain-model-library\tdisposition=move'
 assert_contains "node diagnostics is retained" "$actual_output" \
   $'PROJECT\tnode-diagnostics\tlayer=5\towner=zw3rk\trole=node-diagnostics-library\tdisposition=retain'
 assert_contains "retained node consumes diagnostics facade" "$actual_output" \
