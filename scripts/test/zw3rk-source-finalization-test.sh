@@ -89,6 +89,9 @@ cut-cold-check:
 	@test -n "$$GRADLE_USER_HOME"
 	@test ! -e "$$GRADLE_USER_HOME"
 	@mkdir "$$GRADLE_USER_HOME"
+	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; then \
+	  : >"$$BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER"; \
+	fi
 	@printf 'PASS fixture cold check\n'
 MAKE
 }
@@ -107,10 +110,11 @@ new_downstream_repository() {
 git_commit_all() {
   local repository=$1
   local message=$2
-  local commit_date=${3:-2026-07-27T01:02:03+00:00}
+  local author_date=${3:-2026-07-27T01:02:03+00:00}
+  local committer_date=${4:-$author_date}
   git -C "$repository" add -A
-  GIT_AUTHOR_DATE="$commit_date" \
-  GIT_COMMITTER_DATE="$commit_date" \
+  GIT_AUTHOR_DATE="$author_date" \
+  GIT_COMMITTER_DATE="$committer_date" \
     git -C "$repository" commit -qm "$message"
 }
 
@@ -133,7 +137,7 @@ expected_final_commit() {
   local tree_oid=$3
   local epoch timezone
   epoch=$(git -C "$source" show -s --format=%ct "$cut_sha")
-  timezone=$(git -C "$source" show -s --format=%ai "$cut_sha" | awk '{print $NF}')
+  timezone=$(git -C "$source" show -s --format=%ci "$cut_sha" | awk '{print $NF}')
   {
     printf 'tree %s\n' "$tree_oid"
     printf 'parent %s\n' "$cut_sha"
@@ -173,6 +177,8 @@ write_authority() {
 new_fixture() {
   local name=$1
   local base="$TMP/$name"
+  local source_author_date=${FIXTURE_SOURCE_AUTHOR_DATE:-2026-07-27T01:02:03+00:00}
+  local source_committer_date=${FIXTURE_SOURCE_COMMITTER_DATE:-$source_author_date}
   local source="$base/source/cardano-bean"
   local rehearsal="$base/zw3rk-prune-rehearsal"
   local archive="$base/coordinator/transaction"
@@ -195,7 +201,8 @@ new_fixture() {
   mkdir -p "$source/scripts/architecture"
   cp "$ROOT/scripts/architecture/rename-no-replace.c" \
     "$source/scripts/architecture/rename-no-replace.c"
-  git_commit_all "$source" "fixture: combined cut"
+  git_commit_all "$source" "fixture: combined cut" \
+    "$source_author_date" "$source_committer_date"
   git -C "$source" remote add origin \
     https://example.invalid/zw3rk/cardano-bean.git
   git -C "$source" config branch.master.remote origin
@@ -482,6 +489,14 @@ assert_log_order "$fsync_log" \
   state:FINAL_PUBLISHED_UNVERIFIED \
   state:ZW3RK_SOURCE_FINALIZED
 
+distinct_cut_timezone=$(
+  FIXTURE_SOURCE_AUTHOR_DATE=2026-07-27T01:02:03+05:30 \
+  FIXTURE_SOURCE_COMMITTER_DATE=2026-07-27T04:05:06-03:30 \
+    new_fixture distinct-cut-timezone
+)
+run_finalizer prepare "$distinct_cut_timezone" >/dev/null
+assert_prepared "$distinct_cut_timezone"
+
 wrong_tree=$(new_fixture wrong-tree)
 write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddd \
   "$(<"$wrong_tree/expected-commit")"
@@ -572,6 +587,16 @@ expect_failure "unsafe origin HEAD" \
   "source origin HEAD must target refs/remotes/origin/master" \
   run_finalizer prepare "$unsafe_origin_head"
 
+packed_direct_origin_head=$(new_fixture packed-direct-origin-head)
+git -C "$packed_direct_origin_head/source/cardano-bean" update-ref \
+  refs/remotes/origin/HEAD "$(<"$packed_direct_origin_head/cut-sha")"
+git -C "$packed_direct_origin_head/source/cardano-bean" pack-refs --all
+[[ ! -e "$packed_direct_origin_head/source/cardano-bean/.git/refs/remotes/origin/HEAD" ]] \
+  || fail "packed direct origin HEAD fixture retained a loose ref"
+expect_failure "packed direct origin HEAD" \
+  "source origin HEAD must be symbolic" \
+  run_finalizer prepare "$packed_direct_origin_head"
+
 active_hook=$(new_fixture active-hook)
 printf '#!/usr/bin/env bash\nprintf unsafe\n' \
   >"$active_hook/source/cardano-bean/.git/hooks/pre-commit"
@@ -602,6 +627,24 @@ git -C "$stash_ref/source/cardano-bean" add stash.txt
 git -C "$stash_ref/source/cardano-bean" stash push -q
 expect_failure "stash ref" "source contains a forbidden ref" \
   run_finalizer prepare "$stash_ref"
+
+git_config_environment=$(new_fixture git-config-environment)
+set_finalizer_args "$git_config_environment"
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=core.bare \
+GIT_CONFIG_VALUE_0=true \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+assert_prepared "$git_config_environment"
+
+makeflags_environment=$(new_fixture makeflags-environment)
+set_finalizer_args "$makeflags_environment"
+recipe_marker="$makeflags_environment/cold-check-recipe-ran"
+MAKEFLAGS=-n \
+BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER="$recipe_marker" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null
+[[ -f "$recipe_marker" && ! -L "$recipe_marker" ]] \
+  || fail "MAKEFLAGS=-n bypassed the cold-check recipes"
+assert_prepared "$makeflags_environment"
 
 authority_swap=$(new_fixture authority-swap)
 run_finalizer prepare "$authority_swap" >/dev/null
@@ -677,6 +720,26 @@ printf 'unbound_after_prepare=unsafe\n' \
 expect_failure "artifact tuple mutation after prepare" \
   "artifact tuple bytes changed after prepare" \
   run_finalizer publish "$artifact_tuple_mutation"
+
+staged_graft=$(new_fixture staged-graft)
+run_finalizer prepare "$staged_graft" >/dev/null
+printf '%s\n' "$(<"$staged_graft/cut-sha")" \
+  >"$staged_graft/coordinator/transaction/finalization/staged/zw3rk-final/.git/info/grafts"
+expect_failure "staged final graft" "final repository uses Git grafts" \
+  run_finalizer publish "$staged_graft"
+[[ -d "$staged_graft/source/cardano-bean/.git" \
+  && ! -e "$staged_graft/backup/cardano-bean-original" ]] \
+  || fail "staged graft rejection changed the prepared layout"
+
+staged_promisor=$(new_fixture staged-promisor)
+run_finalizer prepare "$staged_promisor" >/dev/null
+printf 'promisor\n' \
+  >"$staged_promisor/coordinator/transaction/finalization/staged/zw3rk-final/.git/objects/pack/fixture.promisor"
+expect_failure "staged final promisor" "final repository uses promisor objects" \
+  run_finalizer publish "$staged_promisor"
+[[ -d "$staged_promisor/source/cardano-bean/.git" \
+  && ! -e "$staged_promisor/backup/cardano-bean-original" ]] \
+  || fail "staged promisor rejection changed the prepared layout"
 
 accepted_evidence_tamper=$(new_fixture accepted-evidence-tamper)
 printf 'tamper\n' \
@@ -792,6 +855,45 @@ expect_failure "runner plan mutation before recovery" \
 [[ ! -e "$recovery_binding/source/cardano-bean" \
   && -d "$recovery_binding/backup/cardano-bean-original/.git" ]] \
   || fail "recovery binding failure mutated the interrupted layout"
+
+dirty_original_recovery=$(new_fixture dirty-original-recovery)
+run_finalizer prepare "$dirty_original_recovery" >/dev/null
+mv "$dirty_original_recovery/source/cardano-bean" \
+  "$dirty_original_recovery/backup/cardano-bean-original"
+printf 'dirty after interruption\n' \
+  >>"$dirty_original_recovery/backup/cardano-bean-original/node.txt"
+expect_failure "dirty original recovery" \
+  "source repository is not clean and sterile" \
+  run_finalizer recover "$dirty_original_recovery" --action rollback
+[[ ! -e "$dirty_original_recovery/source/cardano-bean" \
+  && -d "$dirty_original_recovery/backup/cardano-bean-original/.git" ]] \
+  || fail "dirty original recovery mutated the interrupted layout"
+
+dirty_final_recovery=$(new_fixture dirty-final-recovery)
+run_finalizer prepare "$dirty_final_recovery" >/dev/null
+printf 'dirty after interruption\n' \
+  >>"$dirty_final_recovery/coordinator/transaction/finalization/staged/zw3rk-final/node.txt"
+expect_failure "dirty final recovery" \
+  "final repository is not clean and sterile" \
+  run_finalizer recover "$dirty_final_recovery" --action complete
+[[ -d "$dirty_final_recovery/source/cardano-bean/.git" \
+  && ! -e "$dirty_final_recovery/backup/cardano-bean-original" \
+  && -d "$dirty_final_recovery/coordinator/transaction/finalization/staged/zw3rk-final/.git" ]] \
+  || fail "dirty final recovery mutated the prepared layout"
+
+failed_final_graft=$(new_fixture failed-final-graft)
+run_finalizer prepare "$failed_final_graft" >/dev/null
+mv "$failed_final_graft/coordinator/transaction/finalization/staged/zw3rk-final" \
+  "$failed_final_graft/coordinator/transaction/finalization/failed/zw3rk-final"
+printf '%s\n' "$(<"$failed_final_graft/cut-sha")" \
+  >"$failed_final_graft/coordinator/transaction/finalization/failed/zw3rk-final/.git/info/grafts"
+expect_failure "failed-final graft recovery" "final repository uses Git grafts" \
+  run_finalizer recover "$failed_final_graft" --action complete
+[[ -d "$failed_final_graft/source/cardano-bean/.git" \
+  && ! -e "$failed_final_graft/backup/cardano-bean-original" \
+  && ! -e "$failed_final_graft/coordinator/transaction/finalization/staged/zw3rk-final" \
+  && -d "$failed_final_graft/coordinator/transaction/finalization/failed/zw3rk-final/.git" ]] \
+  || fail "failed-final graft recovery mutated the interrupted layout"
 
 killed_source_complete=$(new_fixture killed-source-complete)
 run_finalizer prepare "$killed_source_complete" >/dev/null
