@@ -221,6 +221,25 @@ final class ScriptedRollbackPeerTest {
     assertEquals(before, immutableFileState(immutable));
   }
 
+  @Test
+  void rejectsNonPositiveForwardCountsBeforeCreatingTheEventLog(
+      @TempDir Path temporaryDirectory) throws Exception {
+    Path immutable = writeImmutable(temporaryDirectory, 1);
+    Path lsmDir = writeManifest(temporaryDirectory, 0, hash(0));
+
+    for (int forwardCount : List.of(0, -1)) {
+      Path eventLog = temporaryDirectory.resolve("events/rollback-" + forwardCount + ".log");
+
+      IllegalArgumentException failure =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> runDriver(lsmDir, immutable, eventLog, forwardCount));
+
+      assertTrue(failure.getMessage().contains("at least 1"));
+      assertFalse(Files.exists(eventLog));
+    }
+  }
+
   private static SettledBlockReader.Block settledBlock(
       long blockNumber, long slot, byte[] hash, byte[] header, byte[] body) {
     return new SettledBlockReader.Block(
