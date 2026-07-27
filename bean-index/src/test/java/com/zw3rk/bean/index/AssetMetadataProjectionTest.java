@@ -104,6 +104,22 @@ final class AssetMetadataProjectionTest {
   }
 
   @Test
+  void phaseTwoInvalidTransactionRetainsPriorDeclaredMintMetadataSemantics() {
+    AssetMetadataProjection meta = new AssetMetadataProjection();
+    Transaction tx =
+        Fixtures.txMint(0x10, List.of(), List.of(), Fixtures.oneAsset(bean, 1));
+    BlockTransaction invalid =
+        Fixtures.btx(tx, Fixtures.emptyWits(), aux721(bean, "declared", "ipfs://declared"), false);
+
+    meta.apply(new IngestBlock(Fixtures.point(100, 0xA1), 7, List.of(invalid)));
+
+    assertEquals(
+        "declared",
+        meta.cip25(bean).orElseThrow().name(),
+        "the ownership migration must not change the historical declared-body fold");
+  }
+
+  @Test
   void latestPositiveMintWins() {
     AssetMetadataProjection meta = new AssetMetadataProjection();
     meta.apply(
