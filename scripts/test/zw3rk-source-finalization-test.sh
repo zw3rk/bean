@@ -662,7 +662,7 @@ git -C "$packed_direct_origin_head/source/cardano-bean" pack-refs --all
 [[ ! -e "$packed_direct_origin_head/source/cardano-bean/.git/refs/remotes/origin/HEAD" ]] \
   || fail "packed direct origin HEAD fixture retained a loose ref"
 expect_failure "packed direct origin HEAD" \
-  "source origin HEAD must be symbolic" \
+  "source origin HEAD must not have a packed direct row" \
   run_finalizer prepare "$packed_direct_origin_head"
 
 hidden_packed_origin_head=$(new_fixture hidden-packed-origin-head)

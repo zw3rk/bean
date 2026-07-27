@@ -1,12 +1,23 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Prepare and publish the zw3rk-only retained tree with an exact recoverable directory swap.
 set -euo pipefail
-unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_DIR GIT_INDEX_FILE \
-  GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE \
-  GIT_WORK_TREE
-while IFS= read -r git_config_variable; do
-  unset "$git_config_variable"
-done < <(compgen -e GIT_CONFIG_ || true)
+AMBIENT_PATH=${PATH-}
+AMBIENT_GIT_FUNCTION=0
+AMBIENT_MAKE_FUNCTION=0
+AMBIENT_CC_FUNCTION=0
+declare -F git >/dev/null && AMBIENT_GIT_FUNCTION=1
+declare -F make >/dev/null && AMBIENT_MAKE_FUNCTION=1
+declare -F cc >/dev/null && AMBIENT_CC_FUNCTION=1
+unset -f git make cc 2>/dev/null || true
+while IFS= read -r git_environment_variable; do
+  unset "$git_environment_variable"
+done < <(compgen -e GIT_ || true)
+while IFS= read -r loader_environment_variable; do
+  unset "$loader_environment_variable"
+done < <(compgen -e DYLD_ || true)
+while IFS= read -r loader_environment_variable; do
+  unset "$loader_environment_variable"
+done < <(compgen -e LD_ || true)
 export GIT_OPTIONAL_LOCKS=0
 export GIT_TERMINAL_PROMPT=0
 export GIT_PROTOCOL_FROM_USER=0
@@ -14,6 +25,12 @@ export GIT_ALLOW_PROTOCOL=file
 export GIT_NO_REPLACE_OBJECTS=1
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
+unset AWKLIBPATH AWKPATH BASH_ENV CDPATH ENV GLOBIGNORE PERL5LIB PERL5OPT \
+  MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEFILES MAKELEVEL MAKE_RESTARTS \
+  CC CFLAGS CPPFLAGS LDFLAGS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH \
+  OBJC_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX \
+  DEVELOPER_DIR SDKROOT MACOSX_DEPLOYMENT_TARGET CCC_ADD_ARGS \
+  CCC_OVERRIDE_OPTIONS CLANG_CONFIG_FILE
 
 COMMAND=${1-}
 [[ -n "$COMMAND" ]] && shift
@@ -28,6 +45,21 @@ ARG_FINAL_STAGE=
 ARG_BACKUP=
 ARG_FAILED_FINAL=
 ARG_AUTHORITY=
+ARG_GIT_TOOL=
+ARG_GIT_TOOL_MODE=
+ARG_GIT_TOOL_IDENTITY=
+ARG_GIT_TOOL_SHA256=
+ARG_GIT_TOOL_VERSION=
+ARG_MAKE_TOOL=
+ARG_MAKE_TOOL_MODE=
+ARG_MAKE_TOOL_IDENTITY=
+ARG_MAKE_TOOL_SHA256=
+ARG_MAKE_TOOL_VERSION=
+ARG_CC_TOOL=
+ARG_CC_TOOL_MODE=
+ARG_CC_TOOL_IDENTITY=
+ARG_CC_TOOL_SHA256=
+ARG_CC_TOOL_VERSION=
 ARG_PROTECTED_WWW=
 ARG_PROTECTED_PROFILE=
 ARG_ACTION=
@@ -37,9 +69,9 @@ PUBLISH_ACTIVE=0
 PUBLISH_SUCCESS=0
 PREP_ROOT=
 PREP_ROOT_INODE=
-COMPILER_PATH=
-COMPILER_VERSION=
-COMPILER_SHA256=
+GIT_TOOL=
+MAKE_TOOL=
+CC_TOOL=
 
 PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
 PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
@@ -56,6 +88,12 @@ usage:
     --backup-repository ABSENT_ABSOLUTE_PATH
     --failed-final-repository ABSENT_ABSOLUTE_PATH
     --authority ABSOLUTE_PRIVATE_FILE
+    --git-tool PATH --git-tool-mode MODE --git-tool-identity DEV:INO
+    --git-tool-sha256 SHA256 --git-tool-version VERSION
+    --make-tool PATH --make-tool-mode MODE --make-tool-identity DEV:INO
+    --make-tool-sha256 SHA256 --make-tool-version VERSION
+    --cc-tool PATH --cc-tool-mode MODE --cc-tool-identity DEV:INO
+    --cc-tool-sha256 SHA256 --cc-tool-version VERSION
     --protected-www-repository ABSOLUTE_GIT_DIR
     --protected-profile-tree ABSOLUTE_DIR
 
@@ -73,6 +111,26 @@ EOF
 fail() {
   printf 'zw3rk source finalizer: %s\n' "$*" >&2
   exit 1
+}
+
+seal_runtime_path() {
+  local sealed="" candidate canonical
+  local components=()
+  IFS=: read -r -a components <<<"$AMBIENT_PATH"
+  for candidate in "${components[@]}"; do
+    [[ "$candidate" == /* && -d "$candidate" && ! -w "$candidate" ]] \
+      || continue
+    canonical=$(cd "$candidate" && pwd -P) || continue
+    [[ -d "$canonical" && ! -w "$canonical" ]] || continue
+    case ":$sealed:" in
+      *":$canonical:"*) ;;
+      *) sealed="${sealed:+$sealed:}$canonical" ;;
+    esac
+  done
+  [[ -n "$sealed" ]] || fail "ambient PATH has no immutable tool directories"
+  PATH=$sealed
+  export PATH
+  hash -r
 }
 
 sha256_file() {
@@ -191,6 +249,104 @@ path_identity() {
     exit 1 unless @s;
     print "$s[0]:$s[1]\n";
   ' "$1"
+}
+
+physical_path() {
+  perl -MCwd=realpath -e '
+    my $path = realpath($ARGV[0]);
+    exit 1 unless defined $path;
+    print "$path\n";
+  ' "$1"
+}
+
+file_mode() {
+  perl -MFcntl=:mode -e '
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2]);
+    printf "%04o\n", $s[2] & 07777;
+  ' "$1"
+}
+
+runtime_tool_version() {
+  local output
+  output=$("$1" --version) || fail "$2 --version failed"
+  printf '%s\n' "${output%%$'\n'*}"
+}
+
+ambient_tool_path() {
+  local name=$1 candidate resolved
+  local components=()
+  IFS=: read -r -a components <<<"$AMBIENT_PATH"
+  for candidate in "${components[@]}"; do
+    [[ -n "$candidate" ]] || candidate=.
+    if [[ -f "$candidate/$name" && -x "$candidate/$name" ]]; then
+      resolved=$(physical_path "$candidate/$name") \
+        || fail "ambient $name does not resolve to a physical file"
+      printf '%s\n' "$resolved"
+      return
+    fi
+  done
+  fail "ambient PATH does not resolve $name"
+}
+
+assert_immutable_tool() {
+  local label=$1 tool=$2
+  canonical_existing_file "$tool" "$label tool" >/dev/null
+  [[ $(physical_path "$tool") == "$tool" ]] \
+    || fail "$label tool must name its exact physical path"
+  [[ -x "$tool" && ! -w "$tool" ]] \
+    || fail "$label tool must be executable and immutable to the caller"
+  perl -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    my @part = grep { length } split(m{/+}, $path);
+    my $current = "";
+    for my $part (@part) {
+      $current .= "/$part";
+      my @s = lstat($current);
+      die "missing path component\n" unless @s;
+      die "symlink path component\n" if -l _;
+      if ($current ne $path) {
+        die "non-directory component\n" unless -d _;
+        die "caller-writable path component\n" if -w _;
+      }
+    }
+  ' "$tool" 2>/dev/null \
+    || fail "$label tool path components must be physical and immutable"
+}
+
+validate_one_runtime_tool() {
+  local label=$1 tool=$2 expected_mode=$3 expected_identity=$4
+  local expected_sha=$5 expected_version=$6 ambient_function=$7
+  [[ "$ambient_function" == 0 ]] \
+    || fail "ambient $label shell function is forbidden"
+  assert_immutable_tool "$label" "$tool"
+  [[ $(ambient_tool_path "$label") == "$tool" ]] \
+    || fail "ambient $label resolution differs from authority"
+  [[ $(file_mode "$tool") == "$expected_mode" ]] \
+    || fail "$label tool mode differs from authority"
+  [[ $(path_identity "$tool") == "$expected_identity" ]] \
+    || fail "$label tool identity differs from authority"
+  [[ $(sha256_file "$tool") == "$expected_sha" ]] \
+    || fail "$label tool bytes differ from authority"
+  [[ $(runtime_tool_version "$tool" "$label") == "$expected_version" ]] \
+    || fail "$label tool version differs from authority"
+}
+
+validate_runtime_tools() {
+  validate_one_runtime_tool git "$ARG_GIT_TOOL" "$ARG_GIT_TOOL_MODE" \
+    "$ARG_GIT_TOOL_IDENTITY" "$ARG_GIT_TOOL_SHA256" "$ARG_GIT_TOOL_VERSION" \
+    "$AMBIENT_GIT_FUNCTION"
+  validate_one_runtime_tool make "$ARG_MAKE_TOOL" "$ARG_MAKE_TOOL_MODE" \
+    "$ARG_MAKE_TOOL_IDENTITY" "$ARG_MAKE_TOOL_SHA256" "$ARG_MAKE_TOOL_VERSION" \
+    "$AMBIENT_MAKE_FUNCTION"
+  validate_one_runtime_tool cc "$ARG_CC_TOOL" "$ARG_CC_TOOL_MODE" \
+    "$ARG_CC_TOOL_IDENTITY" "$ARG_CC_TOOL_SHA256" "$ARG_CC_TOOL_VERSION" \
+    "$AMBIENT_CC_FUNCTION"
+  GIT_TOOL=$ARG_GIT_TOOL
+  MAKE_TOOL=$ARG_MAKE_TOOL
+  CC_TOOL=$ARG_CC_TOOL
 }
 
 assert_private_authority() {
@@ -362,6 +518,21 @@ parse_args() {
       --backup-repository) shift; (($#)) || fail "missing --backup-repository value"; ARG_BACKUP=$1 ;;
       --failed-final-repository) shift; (($#)) || fail "missing --failed-final-repository value"; ARG_FAILED_FINAL=$1 ;;
       --authority) shift; (($#)) || fail "missing --authority value"; ARG_AUTHORITY=$1 ;;
+      --git-tool) shift; (($#)) || fail "missing --git-tool value"; ARG_GIT_TOOL=$1 ;;
+      --git-tool-mode) shift; (($#)) || fail "missing --git-tool-mode value"; ARG_GIT_TOOL_MODE=$1 ;;
+      --git-tool-identity) shift; (($#)) || fail "missing --git-tool-identity value"; ARG_GIT_TOOL_IDENTITY=$1 ;;
+      --git-tool-sha256) shift; (($#)) || fail "missing --git-tool-sha256 value"; ARG_GIT_TOOL_SHA256=$1 ;;
+      --git-tool-version) shift; (($#)) || fail "missing --git-tool-version value"; ARG_GIT_TOOL_VERSION=$1 ;;
+      --make-tool) shift; (($#)) || fail "missing --make-tool value"; ARG_MAKE_TOOL=$1 ;;
+      --make-tool-mode) shift; (($#)) || fail "missing --make-tool-mode value"; ARG_MAKE_TOOL_MODE=$1 ;;
+      --make-tool-identity) shift; (($#)) || fail "missing --make-tool-identity value"; ARG_MAKE_TOOL_IDENTITY=$1 ;;
+      --make-tool-sha256) shift; (($#)) || fail "missing --make-tool-sha256 value"; ARG_MAKE_TOOL_SHA256=$1 ;;
+      --make-tool-version) shift; (($#)) || fail "missing --make-tool-version value"; ARG_MAKE_TOOL_VERSION=$1 ;;
+      --cc-tool) shift; (($#)) || fail "missing --cc-tool value"; ARG_CC_TOOL=$1 ;;
+      --cc-tool-mode) shift; (($#)) || fail "missing --cc-tool-mode value"; ARG_CC_TOOL_MODE=$1 ;;
+      --cc-tool-identity) shift; (($#)) || fail "missing --cc-tool-identity value"; ARG_CC_TOOL_IDENTITY=$1 ;;
+      --cc-tool-sha256) shift; (($#)) || fail "missing --cc-tool-sha256 value"; ARG_CC_TOOL_SHA256=$1 ;;
+      --cc-tool-version) shift; (($#)) || fail "missing --cc-tool-version value"; ARG_CC_TOOL_VERSION=$1 ;;
       --protected-www-repository) shift; (($#)) || fail "missing --protected-www-repository value"; ARG_PROTECTED_WWW=$1 ;;
       --protected-profile-tree) shift; (($#)) || fail "missing --protected-profile-tree value"; ARG_PROTECTED_PROFILE=$1 ;;
       --action) shift; (($#)) || fail "missing --action value"; ARG_ACTION=$1 ;;
@@ -374,11 +545,36 @@ parse_args() {
   local name
   for name in ARG_SOURCE ARG_CUT_SHA ARG_ARCHIVE ARG_REHEARSAL \
     ARG_FINAL_STAGE ARG_BACKUP ARG_FAILED_FINAL ARG_AUTHORITY \
+    ARG_GIT_TOOL ARG_GIT_TOOL_MODE ARG_GIT_TOOL_IDENTITY \
+    ARG_GIT_TOOL_SHA256 ARG_GIT_TOOL_VERSION \
+    ARG_MAKE_TOOL ARG_MAKE_TOOL_MODE ARG_MAKE_TOOL_IDENTITY \
+    ARG_MAKE_TOOL_SHA256 ARG_MAKE_TOOL_VERSION \
+    ARG_CC_TOOL ARG_CC_TOOL_MODE ARG_CC_TOOL_IDENTITY \
+    ARG_CC_TOOL_SHA256 ARG_CC_TOOL_VERSION \
     ARG_PROTECTED_WWW ARG_PROTECTED_PROFILE; do
     [[ -n "${!name}" ]] || fail "missing required option for $name"
   done
   [[ "$ARG_CUT_SHA" =~ ^[0-9a-f]{40}$ ]] \
     || fail "CUT_SHA must be full lowercase 40-hex"
+  local tool_label tool_prefix mode_name identity_name sha_name version_name
+  for tool_label in git make cc; do
+    case "$tool_label" in
+      git) tool_prefix=ARG_GIT_TOOL ;;
+      make) tool_prefix=ARG_MAKE_TOOL ;;
+      cc) tool_prefix=ARG_CC_TOOL ;;
+    esac
+    mode_name="${tool_prefix}_MODE"
+    identity_name="${tool_prefix}_IDENTITY"
+    sha_name="${tool_prefix}_SHA256"
+    version_name="${tool_prefix}_VERSION"
+    [[ "${!mode_name}" =~ ^0[0-7]{3}$ ]] \
+      || fail "$tool_label tool mode must be four octal digits"
+    [[ "${!identity_name}" =~ ^[0-9]+:[0-9]+$ ]] \
+      || fail "$tool_label tool identity must be DEV:INO"
+    [[ "${!sha_name}" =~ ^[0-9a-f]{64}$ ]] \
+      || fail "$tool_label tool SHA-256 must be lowercase 64-hex"
+    validate_record_value "${!version_name}" "$tool_label tool version"
+  done
   if [[ "$COMMAND" == recover ]]; then
     [[ "$ARG_ACTION" == rollback || "$ARG_ACTION" == complete ]] \
       || fail "recover requires --action rollback or --action complete"
@@ -391,6 +587,7 @@ validate_paths() {
   local path label
   for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
     "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" "$ARG_AUTHORITY" \
+    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE"; do
     validate_lexical_absolute_path "$path" "finalization path"
     assert_path_components_safe "$path" "finalization path"
@@ -409,7 +606,8 @@ validate_paths() {
     || fail "failed final must use the exact archive finalization path"
   assert_disjoint "finalization" \
     "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" "$ARG_BACKUP" \
-    "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" "$ARG_AUTHORITY"
+    "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" "$ARG_AUTHORITY" \
+    "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL"
   assert_disjoint "protected" \
     "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL" "$ARG_PROTECTED_WWW" \
     "$ARG_PROTECTED_PROFILE"
@@ -453,6 +651,9 @@ validate_authority() {
       format scope cut_sha source_repository coordinator_archive
       zw3rk_rehearsal_repository final_stage_repository backup_repository
       failed_final_repository expected_final_tree expected_final_commit origin_url
+      git_tool_path git_tool_mode git_tool_identity git_tool_sha256 git_tool_version
+      make_tool_path make_tool_mode make_tool_identity make_tool_sha256 make_tool_version
+      cc_tool_path cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version
       protected_www_repository protected_profile_tree
     );
     my $expected = join("", map { "$key[$_]=$value[$_]\n" } 0..$#key);
@@ -465,6 +666,12 @@ validate_authority() {
     "$(property "$ARG_AUTHORITY" expected_final_tree)" \
     "$(property "$ARG_AUTHORITY" expected_final_commit)" \
     "$(property "$ARG_AUTHORITY" origin_url)" \
+    "$ARG_GIT_TOOL" "$ARG_GIT_TOOL_MODE" "$ARG_GIT_TOOL_IDENTITY" \
+    "$ARG_GIT_TOOL_SHA256" "$ARG_GIT_TOOL_VERSION" \
+    "$ARG_MAKE_TOOL" "$ARG_MAKE_TOOL_MODE" "$ARG_MAKE_TOOL_IDENTITY" \
+    "$ARG_MAKE_TOOL_SHA256" "$ARG_MAKE_TOOL_VERSION" \
+    "$ARG_CC_TOOL" "$ARG_CC_TOOL_MODE" "$ARG_CC_TOOL_IDENTITY" \
+    "$ARG_CC_TOOL_SHA256" "$ARG_CC_TOOL_VERSION" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" \
     || fail "authority must use the exact v1 schema"
   [[ $(property "$ARG_AUTHORITY" format) == \
@@ -475,7 +682,11 @@ validate_authority() {
   local key
   for key in cut_sha source_repository coordinator_archive \
     zw3rk_rehearsal_repository final_stage_repository backup_repository \
-    failed_final_repository protected_www_repository protected_profile_tree; do
+    failed_final_repository git_tool_path git_tool_mode git_tool_identity \
+    git_tool_sha256 git_tool_version make_tool_path make_tool_mode \
+    make_tool_identity make_tool_sha256 make_tool_version cc_tool_path \
+    cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version \
+    protected_www_repository protected_profile_tree; do
     local expected=
     case "$key" in
       cut_sha) expected=$ARG_CUT_SHA ;;
@@ -485,6 +696,21 @@ validate_authority() {
       final_stage_repository) expected=$ARG_FINAL_STAGE ;;
       backup_repository) expected=$ARG_BACKUP ;;
       failed_final_repository) expected=$ARG_FAILED_FINAL ;;
+      git_tool_path) expected=$ARG_GIT_TOOL ;;
+      git_tool_mode) expected=$ARG_GIT_TOOL_MODE ;;
+      git_tool_identity) expected=$ARG_GIT_TOOL_IDENTITY ;;
+      git_tool_sha256) expected=$ARG_GIT_TOOL_SHA256 ;;
+      git_tool_version) expected=$ARG_GIT_TOOL_VERSION ;;
+      make_tool_path) expected=$ARG_MAKE_TOOL ;;
+      make_tool_mode) expected=$ARG_MAKE_TOOL_MODE ;;
+      make_tool_identity) expected=$ARG_MAKE_TOOL_IDENTITY ;;
+      make_tool_sha256) expected=$ARG_MAKE_TOOL_SHA256 ;;
+      make_tool_version) expected=$ARG_MAKE_TOOL_VERSION ;;
+      cc_tool_path) expected=$ARG_CC_TOOL ;;
+      cc_tool_mode) expected=$ARG_CC_TOOL_MODE ;;
+      cc_tool_identity) expected=$ARG_CC_TOOL_IDENTITY ;;
+      cc_tool_sha256) expected=$ARG_CC_TOOL_SHA256 ;;
+      cc_tool_version) expected=$ARG_CC_TOOL_VERSION ;;
       protected_www_repository) expected=$ARG_PROTECTED_WWW ;;
       protected_profile_tree) expected=$ARG_PROTECTED_PROFILE ;;
     esac
@@ -503,8 +729,8 @@ write_git_tree_ledger() {
   perl -MDigest::SHA -e '
     use strict;
     use warnings;
-    my ($repository, $commit, $output) = @ARGV;
-    open(my $ls, "-|", "git", "-c", "core.hooksPath=/dev/null", "-C",
+    my ($git, $repository, $commit, $output) = @ARGV;
+    open(my $ls, "-|", $git, "-c", "core.hooksPath=/dev/null", "-C",
       $repository, "ls-tree", "-rz", "--full-tree", $commit)
       or die "cannot run git ls-tree: $!\n";
     local $/ = "\0";
@@ -515,7 +741,7 @@ write_git_tree_ledger() {
       my ($meta, $path) = split(/\t/, $record, 2);
       my ($mode, $type, $object) = split(/ /, $meta, 3);
       die "unexpected tree entry\n" unless defined $path && $type eq "blob";
-      open(my $cat, "-|", "git", "-c", "core.hooksPath=/dev/null", "-C",
+      open(my $cat, "-|", $git, "-c", "core.hooksPath=/dev/null", "-C",
         $repository, "cat-file", "blob", $object)
         or die "cannot read blob: $!\n";
       binmode($cat, ":raw");
@@ -533,7 +759,7 @@ write_git_tree_ledger() {
     print {$out} "mode\ttype\tpath\tsha256\tgit_object\n";
     print {$out} $_->[1], "\n" for sort { $a->[0] cmp $b->[0] } @row;
     close($out) or die "cannot close ledger: $!\n";
-  ' "$repository" "$commit" "$output" \
+  ' "$GIT_TOOL" "$repository" "$commit" "$output" \
     || fail "could not generate Git tree ledger"
 }
 
@@ -555,7 +781,7 @@ validate_runner_owner_evidence() {
     || fail "$owner accepted evidence properties mismatch"
   [[ $(sha256_file "$evidence/final-tree.tsv") == "$expected_tree_sha" ]] \
     || fail "$([[ "$owner" == zw3rk ]] && printf zw3rk || printf %s "$owner") final tree evidence SHA-256 mismatch"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
     "$expected_head" ]] || fail "$owner repository HEAD differs from accepted evidence"
   local temporary
   temporary=$(mktemp "${TMPDIR:-/tmp}/bean-final-tree.XXXXXX")
@@ -615,20 +841,20 @@ validate_runner_archive() {
 validate_rehearsal() {
   [[ -d "$ARG_REHEARSAL/.git" && ! -L "$ARG_REHEARSAL/.git" ]] \
     || fail "zw3rk rehearsal is not an independent Git repository"
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
     status --porcelain=v1 --untracked-files=all) ]] \
     || fail "zw3rk rehearsal repository is not clean"
   local expected_tree expected_commit actual_tree derived
   expected_tree=$(property "$ARG_AUTHORITY" expected_final_tree)
   expected_commit=$(property "$ARG_AUTHORITY" expected_final_commit)
-  actual_tree=$(git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
+  actual_tree=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
     rev-parse 'HEAD^{tree}')
   [[ "$actual_tree" == "$expected_tree" ]] \
     || fail "rehearsal tree differs from authority"
   derived=$(derive_final_commit "$actual_tree")
   [[ "$derived" == "$expected_commit" ]] \
     || fail "derived final commit differs from authority"
-  if git -C "$ARG_REHEARSAL" ls-tree -r HEAD \
+  if "$GIT_TOOL" -C "$ARG_REHEARSAL" ls-tree -r HEAD \
     | awk '$1 == "120000" { found=1 } END { exit found ? 0 : 1 }'; then
     fail "zw3rk rehearsal contains a symlink"
   fi
@@ -646,7 +872,7 @@ hash_final_commit() {
     printf 'committer Cardano Bean Split Coordinator <split-coordinator@example.invalid> %s %s\n' \
       "$epoch" "$timezone"
     printf '\ncut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA"
-  } | git hash-object -t commit --stdin
+  } | "$GIT_TOOL" hash-object -t commit --stdin
 }
 
 derive_final_commit() {
@@ -656,11 +882,11 @@ derive_final_commit() {
   for repository in "$ARG_SOURCE" "$ARG_BACKUP" \
     "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL"; do
     if [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
-      && git -c core.hooksPath=/dev/null -C "$repository" \
+      && "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
         cat-file -e "$ARG_CUT_SHA^{commit}" 2>/dev/null; then
-      epoch=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      epoch=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
         show -s --format=%ct "$ARG_CUT_SHA")
-      timezone=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      timezone=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
         show -s --format=%ci "$ARG_CUT_SHA" | awk '{print $NF}')
       break
     fi
@@ -677,7 +903,7 @@ derive_final_commit() {
 git_common_dir() {
   local repository=$1
   local common
-  common=$(git -c core.hooksPath=/dev/null -C "$repository" rev-parse \
+  common=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse \
     --path-format=absolute --git-common-dir)
   printf '%s\n' "$common"
 }
@@ -685,7 +911,7 @@ git_common_dir() {
 write_ref_ledger() {
   local repository=$1
   local output=$2
-  git -c core.hooksPath=/dev/null -C "$repository" for-each-ref \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" for-each-ref \
     --format='%(refname)%09%(objectname)%09%(objecttype)%09%(symref)' refs \
     | LC_ALL=C sort >"$output"
 }
@@ -705,9 +931,9 @@ write_hook_ledger() {
     else
       kind=regular
     fi
-    object=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    object=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
       rev-parse "$cut_sha:scripts/hooks/$hook")
-    mode=$(git -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
+    mode=$("$GIT_TOOL" -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
       | awk '{print $1}')
     printf '%s\t%s\t%s\t%s\t%s\n' \
       "$hook" "$kind" "$target" "$mode" "$object" >>"$output"
@@ -729,34 +955,34 @@ validate_safe_config() {
       lfs.repositoryformatversion) ;;
       *) fail "source local config contains an unsafe key: $key" ;;
     esac
-  done < <(git -c core.hooksPath=/dev/null -C "$repository" \
+  done < <("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     config --local --name-only --list | LC_ALL=C sort -u)
-  [[ $(git -C "$repository" config --local --get-all core.bare) == false ]] \
+  [[ $("$GIT_TOOL" -C "$repository" config --local --get-all core.bare) == false ]] \
     || fail "source core.bare must be false"
-  [[ $(git -C "$repository" config --local --get-all core.hooksPath) == \
+  [[ $("$GIT_TOOL" -C "$repository" config --local --get-all core.hooksPath) == \
     "$ARG_SOURCE/.git/hooks" ]] \
     || fail "source core.hooksPath must be the exact final source hook directory"
-  [[ $(git -C "$repository" config --local --get-all branch.master.remote) == \
+  [[ $("$GIT_TOOL" -C "$repository" config --local --get-all branch.master.remote) == \
     origin \
-    && $(git -C "$repository" config --local --get-all branch.master.merge) == \
+    && $("$GIT_TOOL" -C "$repository" config --local --get-all branch.master.merge) == \
       refs/heads/master ]] \
     || fail "source master upstream config is unsafe"
-  origin_urls=$(git -C "$repository" config --local --get-all \
+  origin_urls=$("$GIT_TOOL" -C "$repository" config --local --get-all \
     remote.origin.url || true)
   [[ "$origin_urls" == "$origin_url" ]] \
     || fail "source origin URL must occur exactly once"
-  origin_fetches=$(git -C "$repository" config --local --get-all \
+  origin_fetches=$("$GIT_TOOL" -C "$repository" config --local --get-all \
     remote.origin.fetch || true)
   [[ "$origin_fetches" == '+refs/heads/*:refs/remotes/origin/*' ]] \
     || fail "source origin fetch refspec must occur exactly once"
-  [[ $(git -C "$repository" remote) == origin \
-    && $(git -C "$repository" remote get-url origin) == "$origin_url" \
-    && $(git -C "$repository" remote get-url --push origin) == "$origin_url" ]] \
+  [[ $("$GIT_TOOL" -C "$repository" remote) == origin \
+    && $("$GIT_TOOL" -C "$repository" remote get-url origin) == "$origin_url" \
+    && $("$GIT_TOOL" -C "$repository" remote get-url --push origin) == "$origin_url" ]] \
     || fail "source origin config differs from authority"
   while IFS= read -r value; do
     [[ -z "$value" || "$value" == '!gh auth git-credential' ]] \
       || fail "source credential helper is not the audited safe value"
-  done < <(git -C "$repository" config --local --get-all credential.helper || true)
+  done < <("$GIT_TOOL" -C "$repository" config --local --get-all credential.helper || true)
   [[ ! -e "$repository/.git/config.worktree" \
     && ! -L "$repository/.git/config.worktree" ]] \
     || fail "source has unexpected worktree-local config"
@@ -792,13 +1018,13 @@ validate_safe_hooks() {
       [[ "$resolved" == "$expected" ]] \
         || fail "source active hook resolves outside its tracked CUT hook"
     fi
-    object=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    object=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
       rev-parse "$cut_sha:scripts/hooks/$hook" 2>/dev/null) \
       || fail "source tracked hook is not committed at CUT"
-    [[ $(git hash-object "$path") == "$object" \
-      && $(git hash-object "$expected") == "$object" ]] \
+    [[ $("$GIT_TOOL" hash-object "$path") == "$object" \
+      && $("$GIT_TOOL" hash-object "$expected") == "$object" ]] \
       || fail "source active hook differs from its tracked CUT hook"
-    actual_mode=$(git -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
+    actual_mode=$("$GIT_TOOL" -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
       | awk '{print $1}')
     [[ "$actual_mode" == 100755 && -x "$path" && -x "$expected" ]] \
       || fail "source approved hook mode differs from tracked CUT"
@@ -809,11 +1035,22 @@ validate_source_refs() {
   local repository=$1
   local cut_sha=$2
   local ref commit origin_head origin_head_ref origin_head_target
-  origin_head=$(git -c core.hooksPath=/dev/null -C "$repository" \
+  if [[ -e "$repository/.git/packed-refs" \
+    || -L "$repository/.git/packed-refs" ]]; then
+    [[ -f "$repository/.git/packed-refs" \
+      && ! -L "$repository/.git/packed-refs" ]] \
+      || fail "source packed-refs must be a regular no-follow file"
+  fi
+  if [[ -f "$repository/.git/packed-refs" ]] \
+    && awk '$1 !~ /^[#^]/ && $2 == "refs/remotes/origin/HEAD" { found=1 }
+      END { exit found ? 0 : 1 }' "$repository/.git/packed-refs"; then
+    fail "source origin HEAD must not have a packed direct row"
+  fi
+  origin_head=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     rev-parse --path-format=absolute --git-path refs/remotes/origin/HEAD)
-  origin_head_ref=$(git -c core.hooksPath=/dev/null -C "$repository" \
+  origin_head_ref=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     for-each-ref --format='%(refname)' refs/remotes/origin/HEAD)
-  origin_head_target=$(git -c core.hooksPath=/dev/null -C "$repository" \
+  origin_head_target=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null || true)
   if [[ -n "$origin_head_target" ]]; then
     [[ "$origin_head_target" == refs/remotes/origin/master ]] \
@@ -829,17 +1066,17 @@ validate_source_refs() {
       *) fail "source contains a forbidden ref: $ref" ;;
     esac
     if [[ "$ref" == refs/tags/* || "$ref" == refs/remotes/origin/master ]]; then
-      commit=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      commit=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
         rev-list -n 1 "$ref" 2>/dev/null) \
         || fail "source ref does not resolve to a commit: $ref"
-      git -c core.hooksPath=/dev/null -C "$repository" merge-base \
+      "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" merge-base \
         --is-ancestor "$commit" "$cut_sha" \
         || fail "source ref is not absorbed by CUT: $ref"
     fi
-  done < <(git -c core.hooksPath=/dev/null -C "$repository" \
+  done < <("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     for-each-ref --format='%(refname)' refs)
   local heads
-  heads=$(git -C "$repository" for-each-ref --format='%(refname)' refs/heads)
+  heads=$("$GIT_TOOL" -C "$repository" for-each-ref --format='%(refname)' refs/heads)
   [[ "$heads" == refs/heads/master ]] \
     || fail "source has a non-master local branch"
 }
@@ -869,13 +1106,13 @@ validate_no_git_operation() {
     || fail "$label uses HTTP object alternates"
   [[ ! -e "$gitdir/info/grafts" && ! -L "$gitdir/info/grafts" ]] \
     || fail "$label uses Git grafts"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     rev-parse --is-shallow-repository) == false ]] \
     || fail "$label is shallow"
   [[ -z $(find -P "$gitdir/objects/pack" -maxdepth 1 \
     -type f -name '*.promisor' -print -quit 2>/dev/null) ]] \
     || fail "$label uses promisor objects"
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     for-each-ref --format='%(refname)' refs/replace) ]] \
     || fail "$label uses Git replacement refs"
 }
@@ -887,19 +1124,19 @@ validate_source_repository() {
     || fail "source must have a real .git directory"
   [[ $(git_common_dir "$repository") == "$repository/.git" ]] \
     || fail "source Git common directory differs from its .git directory"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD \
     2>/dev/null) == refs/heads/master ]] \
     || fail "source HEAD must be symbolic master"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
     "$ARG_CUT_SHA" ]] || fail "source HEAD differs from CUT"
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     status --porcelain=v1 --untracked-files=all) \
-    && -z $(git -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
+    && -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
     || fail "source repository is not clean and sterile"
   local count path
-  count=$(git -c core.hooksPath=/dev/null -C "$repository" \
+  count=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     worktree list --porcelain | awk '/^worktree / { count++ } END { print count+0 }')
-  path=$(git -c core.hooksPath=/dev/null -C "$repository" \
+  path=$("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     worktree list --porcelain | awk '/^worktree / { sub(/^worktree /,""); print; exit }')
   [[ "$count" == 1 && "$path" == "$repository" ]] \
     || fail "source has linked Git worktrees"
@@ -907,7 +1144,7 @@ validate_source_repository() {
   validate_source_refs "$repository" "$ARG_CUT_SHA"
   validate_safe_config "$repository" "$(property "$ARG_AUTHORITY" origin_url)"
   validate_safe_hooks "$repository" "$ARG_CUT_SHA"
-  git -c core.hooksPath=/dev/null -C "$repository" fsck --full \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" fsck --full \
     --no-dangling >/dev/null || fail "source Git object closure failed fsck"
   if [[ -n "$expected_inode" ]]; then
     [[ $(path_identity "$repository") == "$expected_inode" ]] \
@@ -922,7 +1159,7 @@ validate_downstream_repository() {
   local repository
   repository=$(property "$plan" "${owner}_target")
   canonical_existing_directory "$repository" "$label repository" >/dev/null
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     status --porcelain=v1 --untracked-files=all) ]] \
     || fail "$label repository is not clean"
   validate_runner_owner_evidence "$owner" "$repository" \
@@ -938,13 +1175,13 @@ cold_verify() {
   temporary=$(mktemp -d "${TMPDIR:-/tmp}/bean-finalizer-cold-$owner.XXXXXX")
   checkout="$temporary/repository"
   cache="$temporary/gradle-user-home"
-  git -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
     "$repository" "$checkout"
   (
     trap 'rm -rf "$temporary"' EXIT
     env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
       -u MAKELEVEL -u MAKE_RESTARTS \
-      make -C "$checkout" policy-check >/dev/null
+      "$MAKE_TOOL" -C "$checkout" policy-check >/dev/null
     local tuple="$ARG_ARCHIVE/inputs/artifact-tuple.properties"
     env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
       -u MAKELEVEL -u MAKE_RESTARTS \
@@ -952,7 +1189,7 @@ cold_verify() {
       ZW3RK_ARTIFACT_VERSION="$(property "$ARG_ARCHIVE/plan.properties" artifact_version)" \
       ZW3RK_ARTIFACT_LEDGER_SHA256="$(property "$tuple" ledger_sha256)" \
       GRADLE_USER_HOME="$cache" \
-        make -C "$checkout" cut-cold-check >/dev/null
+        "$MAKE_TOOL" -C "$checkout" cut-cold-check >/dev/null
   )
 }
 
@@ -997,19 +1234,19 @@ recreate_remote_refs() {
   local ref object symref
   while IFS=$'\t' read -r ref symref; do
     if [[ -n "$symref" ]]; then
-      git -c core.hooksPath=/dev/null -C "$repository" \
+      "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
         symbolic-ref --delete "$ref"
     else
-      git -c core.hooksPath=/dev/null -C "$repository" update-ref -d "$ref"
+      "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" update-ref -d "$ref"
     fi
-  done < <(git -C "$repository" for-each-ref \
+  done < <("$GIT_TOOL" -C "$repository" for-each-ref \
     --format='%(refname)%09%(symref)' refs/remotes)
   while IFS=$'\t' read -r ref object _ symref; do
     [[ "$ref" == refs/remotes/* ]] || continue
     if [[ -n "$symref" ]]; then
-      git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref "$ref" "$symref"
+      "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" symbolic-ref "$ref" "$symref"
     else
-      git -c core.hooksPath=/dev/null -C "$repository" update-ref "$ref" "$object"
+      "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" update-ref "$ref" "$object"
     fi
   done <"$source_ledger"
 }
@@ -1032,20 +1269,20 @@ validate_final_repository() {
   [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
     || fail "final repository is not an independent Git repository"
   validate_no_git_operation "$repository" "final repository"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD) == \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD) == \
     refs/heads/master ]] || fail "final repository HEAD is not symbolic master"
-  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+  [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
     "$(property "$ARG_AUTHORITY" expected_final_commit)" \
-    && $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^') == \
+    && $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^') == \
       "$ARG_CUT_SHA" \
-    && $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^{tree}') == \
+    && $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^{tree}') == \
       "$(property "$ARG_AUTHORITY" expected_final_tree)" ]] \
     || fail "final repository commit/tree/parent tuple mismatch"
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" \
     status --porcelain=v1 --untracked-files=all) \
-    && -z $(git -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
+    && -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
     || fail "final repository is not clean and sterile"
-  git -c core.hooksPath=/dev/null -C "$repository" fsck --full \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" fsck --full \
     --no-dangling >/dev/null || fail "final repository fsck failed"
   [[ $(sha256_file "$repository/.git/config") == \
     "$(property "$finalization/plan.properties" final_config_sha256)" ]] \
@@ -1111,6 +1348,21 @@ write_state() {
       "$(property "$plan" final_tree_fingerprint)"
     printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
     printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
+    printf 'git_tool_path=%s\n' "$(property "$plan" git_tool_path)"
+    printf 'git_tool_mode=%s\n' "$(property "$plan" git_tool_mode)"
+    printf 'git_tool_identity=%s\n' "$(property "$plan" git_tool_identity)"
+    printf 'git_tool_sha256=%s\n' "$(property "$plan" git_tool_sha256)"
+    printf 'git_tool_version=%s\n' "$(property "$plan" git_tool_version)"
+    printf 'make_tool_path=%s\n' "$(property "$plan" make_tool_path)"
+    printf 'make_tool_mode=%s\n' "$(property "$plan" make_tool_mode)"
+    printf 'make_tool_identity=%s\n' "$(property "$plan" make_tool_identity)"
+    printf 'make_tool_sha256=%s\n' "$(property "$plan" make_tool_sha256)"
+    printf 'make_tool_version=%s\n' "$(property "$plan" make_tool_version)"
+    printf 'cc_tool_path=%s\n' "$(property "$plan" cc_tool_path)"
+    printf 'cc_tool_mode=%s\n' "$(property "$plan" cc_tool_mode)"
+    printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
+    printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
+    printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
     printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
     printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
     printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
@@ -1175,8 +1427,24 @@ assert_finalization_plan() {
       "$(property "$ARG_AUTHORITY" expected_final_commit)" \
     && $(property "$plan" final_tree_fingerprint) =~ ^[0-9a-f]{64}$ \
     && $(property "$plan" cut_commit_epoch) =~ ^[0-9]+$ \
-    && $(property "$plan" cut_commit_timezone) =~ ^[+-][0-9]{4}$ ]] \
+    && $(property "$plan" cut_commit_timezone) =~ ^[+-][0-9]{4}$ \
+    && $(property "$plan" git_tool_path) == "$ARG_GIT_TOOL" \
+    && $(property "$plan" git_tool_mode) == "$ARG_GIT_TOOL_MODE" \
+    && $(property "$plan" git_tool_identity) == "$ARG_GIT_TOOL_IDENTITY" \
+    && $(property "$plan" git_tool_sha256) == "$ARG_GIT_TOOL_SHA256" \
+    && $(property "$plan" git_tool_version) == "$ARG_GIT_TOOL_VERSION" \
+    && $(property "$plan" make_tool_path) == "$ARG_MAKE_TOOL" \
+    && $(property "$plan" make_tool_mode) == "$ARG_MAKE_TOOL_MODE" \
+    && $(property "$plan" make_tool_identity) == "$ARG_MAKE_TOOL_IDENTITY" \
+    && $(property "$plan" make_tool_sha256) == "$ARG_MAKE_TOOL_SHA256" \
+    && $(property "$plan" make_tool_version) == "$ARG_MAKE_TOOL_VERSION" \
+    && $(property "$plan" cc_tool_path) == "$ARG_CC_TOOL" \
+    && $(property "$plan" cc_tool_mode) == "$ARG_CC_TOOL_MODE" \
+    && $(property "$plan" cc_tool_identity) == "$ARG_CC_TOOL_IDENTITY" \
+    && $(property "$plan" cc_tool_sha256) == "$ARG_CC_TOOL_SHA256" \
+    && $(property "$plan" cc_tool_version) == "$ARG_CC_TOOL_VERSION" ]] \
     || fail "finalization plan differs from explicit authority"
+  validate_runtime_tools
   [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
     || fail "finalization plan/state integrity mismatch"
   [[ $(property "$plan" authority_identity) == "$(path_identity "$ARG_AUTHORITY")" ]] \
@@ -1244,21 +1512,12 @@ compile_rename_helper() {
   local c_source="$prep_root/private/rename-no-replace.c"
   local binary="$prep_root/bin/rename-no-replace"
   mkdir -p "$prep_root/private" "$prep_root/bin"
-  git -c core.hooksPath=/dev/null -C "$source_repository" \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$source_repository" \
     cat-file blob "$ARG_CUT_SHA:scripts/architecture/rename-no-replace.c" \
     >"$c_source" \
     || fail "CUT lacks committed rename-no-replace.c"
-  local compiler
-  compiler=$(command -v cc) || fail "pinned development shell lacks cc"
-  [[ "$compiler" == /* && -x "$compiler" ]] || fail "cc must resolve to an executable absolute path"
-  COMPILER_PATH=$compiler
-  COMPILER_VERSION=$(
-    env -u CC -u CFLAGS -u CPPFLAGS -u LDFLAGS \
-      "$compiler" --version | head -n 1
-  )
-  COMPILER_SHA256=$(sha256_file "$compiler")
   env -u CC -u CFLAGS -u CPPFLAGS -u LDFLAGS \
-    "$compiler" -std=c11 -O2 -Wall -Wextra -Werror \
+    "$CC_TOOL" -std=c11 -O2 -Wall -Wextra -Werror \
       "$c_source" -o "$binary" \
     || fail "could not compile no-replace rename helper"
   chmod 0500 "$binary"
@@ -1305,25 +1564,25 @@ prepare_finalization() {
   local bundle="$prep_root/evidence/source-before-finalization.bundle"
   write_ref_ledger "$ARG_SOURCE" "$source_refs"
   write_hook_ledger "$ARG_SOURCE" "$ARG_CUT_SHA" "$source_hooks"
-  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle create "$bundle" --all
-  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify "$bundle" \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle create "$bundle" --all
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify "$bundle" \
     >/dev/null || fail "source recovery bundle failed verification"
   cp "$ARG_SOURCE/.git/config" "$prep_root/evidence/source-config"
   chmod 0600 "$prep_root"/evidence/*
 
   local stage="$prep_root/staged/zw3rk-final"
-  git -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
     --no-checkout "$ARG_SOURCE" "$stage"
   [[ ! -e "$stage/.git/objects/info/alternates" ]] \
     || fail "independent final stage retained object alternates"
-  git -c core.hooksPath=/dev/null -C "$stage" fetch --quiet --no-tags \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" fetch --quiet --no-tags \
     --no-write-fetch-head "$ARG_REHEARSAL" \
-    "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
+    "$("$GIT_TOOL" -C "$ARG_REHEARSAL" rev-parse HEAD)"
   local tree_oid final_commit source_date source_epoch source_timezone
   tree_oid=$(property "$ARG_AUTHORITY" expected_final_tree)
-  source_date=$(git -C "$ARG_SOURCE" show -s --format=%cI "$ARG_CUT_SHA")
-  source_epoch=$(git -C "$ARG_SOURCE" show -s --format=%ct "$ARG_CUT_SHA")
-  source_timezone=$(git -C "$ARG_SOURCE" show -s --format=%ci "$ARG_CUT_SHA" \
+  source_date=$("$GIT_TOOL" -C "$ARG_SOURCE" show -s --format=%cI "$ARG_CUT_SHA")
+  source_epoch=$("$GIT_TOOL" -C "$ARG_SOURCE" show -s --format=%ct "$ARG_CUT_SHA")
+  source_timezone=$("$GIT_TOOL" -C "$ARG_SOURCE" show -s --format=%ci "$ARG_CUT_SHA" \
     | awk '{print $NF}')
   final_commit=$(
     printf 'cut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA" \
@@ -1333,14 +1592,14 @@ prepare_finalization() {
         GIT_COMMITTER_NAME="Cardano Bean Split Coordinator" \
         GIT_COMMITTER_EMAIL="split-coordinator@example.invalid" \
         GIT_COMMITTER_DATE="$source_date" \
-        git -c core.hooksPath=/dev/null -C "$stage" \
+        "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" \
           commit-tree "$tree_oid" -p "$ARG_CUT_SHA"
   )
   [[ "$final_commit" == "$(property "$ARG_AUTHORITY" expected_final_commit)" ]] \
     || fail "derived final commit differs from authority"
-  git -c core.hooksPath=/dev/null -C "$stage" update-ref \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" update-ref \
     refs/heads/master "$final_commit" "$ARG_CUT_SHA"
-  git -c core.hooksPath=/dev/null -C "$stage" reset --hard -q "$final_commit"
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" reset --hard -q "$final_commit"
   recreate_remote_refs "$source_refs" "$stage"
   cp "$ARG_SOURCE/.git/config" "$stage/.git/config"
   chmod 0600 "$stage/.git/config"
@@ -1349,13 +1608,13 @@ prepare_finalization() {
   write_hook_ledger "$stage" "$ARG_CUT_SHA" "$final_hooks"
   chmod 0600 "$final_refs" "$final_hooks"
   assert_no_shared_inodes "$stage" "$ARG_SOURCE" "$ARG_REHEARSAL"
-  [[ -z $(git -c core.hooksPath=/dev/null -C "$stage" clean -ndx) ]] \
+  [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" clean -ndx) ]] \
     || fail "independent final stage is not sterile"
   if [[ "$ARG_FIXTURE_MODE" == 0 ]]; then
     gitleaks git --no-banner --redact "$stage" >/dev/null
   fi
   cold_verify "$stage" zw3rk
-  git -c core.hooksPath=/dev/null -C "$stage" fsck --full \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" fsck --full \
     --no-dangling >/dev/null
 
   local expected_refs="$prep_root/evidence/expected-final-refs.tsv"
@@ -1409,7 +1668,7 @@ prepare_finalization() {
       "$(sha256_file "$ARG_ARCHIVE/inputs/artifact-tuple.properties")"
     printf 'rehearsal_repository=%s\n' "$ARG_REHEARSAL"
     printf 'rehearsal_inode=%s\n' "$(path_identity "$ARG_REHEARSAL")"
-    printf 'rehearsal_head=%s\n' "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
+    printf 'rehearsal_head=%s\n' "$("$GIT_TOOL" -C "$ARG_REHEARSAL" rev-parse HEAD)"
     printf 'final_stage_repository=%s\n' "$ARG_FINAL_STAGE"
     printf 'final_stage_inode=%s\n' "$(path_identity "$stage")"
     printf 'backup_repository=%s\n' "$ARG_BACKUP"
@@ -1434,11 +1693,24 @@ prepare_finalization() {
     printf 'source_bundle_sha256=%s\n' "$(sha256_file "$bundle")"
     printf 'rename_helper_sha256=%s\n' \
       "$(sha256_file "$prep_root/bin/rename-no-replace")"
-    printf 'compiler_path=%s\n' "$COMPILER_PATH"
-    printf 'compiler_version=%s\n' "$COMPILER_VERSION"
-    printf 'compiler_sha256=%s\n' "$COMPILER_SHA256"
+    printf 'git_tool_path=%s\n' "$ARG_GIT_TOOL"
+    printf 'git_tool_mode=%s\n' "$ARG_GIT_TOOL_MODE"
+    printf 'git_tool_identity=%s\n' "$ARG_GIT_TOOL_IDENTITY"
+    printf 'git_tool_sha256=%s\n' "$ARG_GIT_TOOL_SHA256"
+    printf 'git_tool_version=%s\n' "$ARG_GIT_TOOL_VERSION"
+    printf 'make_tool_path=%s\n' "$ARG_MAKE_TOOL"
+    printf 'make_tool_mode=%s\n' "$ARG_MAKE_TOOL_MODE"
+    printf 'make_tool_identity=%s\n' "$ARG_MAKE_TOOL_IDENTITY"
+    printf 'make_tool_sha256=%s\n' "$ARG_MAKE_TOOL_SHA256"
+    printf 'make_tool_version=%s\n' "$ARG_MAKE_TOOL_VERSION"
+    printf 'cc_tool_path=%s\n' "$ARG_CC_TOOL"
+    printf 'cc_tool_mode=%s\n' "$ARG_CC_TOOL_MODE"
+    printf 'cc_tool_identity=%s\n' "$ARG_CC_TOOL_IDENTITY"
+    printf 'cc_tool_sha256=%s\n' "$ARG_CC_TOOL_SHA256"
+    printf 'cc_tool_version=%s\n' "$ARG_CC_TOOL_VERSION"
   } >"$plan"
   chmod 0600 "$plan"
+  validate_runtime_tools
   FINALIZATION_ROOT=$prep_root
   write_state FINAL_PREPARED
   assert_regular_no_follow_tree "$prep_root" "prepared finalization namespace"
@@ -1465,7 +1737,7 @@ kind_at() {
   if [[ -d "$path/.git" && ! -L "$path/.git" \
     && $(path_identity "$path" 2>/dev/null) == \
       "$(property "$FINALIZATION_ROOT/plan.properties" source_inode)" \
-    && $(git -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
+    && $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
       "$ARG_CUT_SHA" ]]; then
     printf 'original\n'
     return
@@ -1473,7 +1745,7 @@ kind_at() {
   if [[ -d "$path/.git" && ! -L "$path/.git" \
     && $(path_identity "$path" 2>/dev/null) == \
       "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)" \
-    && $(git -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
+    && $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
       "$(property "$ARG_AUTHORITY" expected_final_commit)" ]]; then
     printf 'final\n'
     return
@@ -1673,7 +1945,7 @@ publish_finalization() {
   [[ ! -e "$ARG_BACKUP" && ! -L "$ARG_BACKUP" \
     && ! -e "$ARG_FAILED_FINAL" && ! -L "$ARG_FAILED_FINAL" ]] \
     || fail "backup and failed-final paths must remain absent before publish"
-  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify \
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify \
     "$FINALIZATION_ROOT/evidence/source-before-finalization.bundle" >/dev/null \
     || fail "source recovery bundle no longer verifies"
   [[ $(sha256_file "$FINALIZATION_ROOT/evidence/source-before-finalization.bundle") == \
@@ -1731,9 +2003,11 @@ recover_finalization() {
   printf 'PASS explicit zw3rk finalization recovery: %s\n' "$ARG_ACTION"
 }
 
+seal_runtime_path
 parse_args "$@"
 validate_paths
 validate_authority
+validate_runtime_tools
 validate_runner_archive
 
 case "$COMMAND" in
