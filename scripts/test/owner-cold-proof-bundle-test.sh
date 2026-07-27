@@ -320,6 +320,15 @@ expect_failure "symlink payload" "bundle contains a symlink or special entry" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
+bundle=$(make_bundle zw3rk hardlink-entry)
+chmod u+w "$bundle/cbor"
+rm "$bundle/cbor/gradle.lockfile"
+ln "$bundle/consensus/gradle.lockfile" "$bundle/cbor/gradle.lockfile"
+chmod a-w "$bundle/cbor"
+expect_failure "hardlink payload" "bundle contains a symlink or special entry" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
 bundle=$(make_bundle zw3rk mutable-entry)
 chmod 0644 "$bundle/cbor/gradle.lockfile"
 expect_failure "mutable payload" "bundle entry must be immutable" \
