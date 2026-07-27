@@ -42,8 +42,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,16 +66,20 @@ public final class OutboundN2nCaptureTransport
 
   private final Settings settings;
   private final Dialer dialer;
+  private final Optional<CaptureDelivery> captureDelivery;
   private final BlockingQueue<Event> events;
+  private final Set<Thread> deliveringThreads = ConcurrentHashMap.newKeySet();
   private final Object lifecycle = new Object();
   private final Map<PeerDeliveryObserver.Peer, TrackedLink> links = new LinkedHashMap<>();
   private boolean closed;
   private boolean closeComplete;
   private int inFlightDials;
 
-  private OutboundN2nCaptureTransport(Settings settings, Dialer dialer) {
+  private OutboundN2nCaptureTransport(
+      Settings settings, Dialer dialer, Optional<CaptureDelivery> captureDelivery) {
     this.settings = Objects.requireNonNull(settings, "settings");
     this.dialer = Objects.requireNonNull(dialer, "dialer");
+    this.captureDelivery = Objects.requireNonNull(captureDelivery, "captureDelivery");
     events = new ArrayBlockingQueue<>(settings.eventCapacity());
   }
 
@@ -83,7 +89,8 @@ public final class OutboundN2nCaptureTransport
     return open(
         settings,
         new KeepAlivePolicy(settings.readTimeout(), KeepAliveClient.DEFAULT_RESPONSE_TIMEOUT),
-        false);
+        false,
+        Optional.empty());
   }
 
   /**
@@ -95,13 +102,36 @@ public final class OutboundN2nCaptureTransport
    */
   public static OutboundN2nCaptureTransport open(
       Settings settings, KeepAlivePolicy keepAlivePolicy) {
-    return open(settings, keepAlivePolicy, true);
+    return open(settings, keepAlivePolicy, true, Optional.empty());
+  }
+
+  /**
+   * Construct the real provider-owned transport with lossless capture delivery.
+   *
+   * <p>Roll-forward and rollback callbacks run synchronously on that peer's owned follow task, so
+   * one peer is ordered and backpressured while different peers remain concurrent. Capture events
+   * bypass the bounded poll queue; handshake, discovery, violation, disconnect, and the single
+   * terminal {@link Event.Closed} remain available through {@link #poll}. A callback may call
+   * {@link #fetchBlock}, {@link #poll}, or {@link #close}; reentrant close never joins the
+   * callback's own task.
+   */
+  public static OutboundN2nCaptureTransport open(
+      Settings settings, KeepAlivePolicy keepAlivePolicy, CaptureDelivery captureDelivery) {
+    return open(
+        settings,
+        keepAlivePolicy,
+        true,
+        Optional.of(Objects.requireNonNull(captureDelivery, "captureDelivery")));
   }
 
   private static OutboundN2nCaptureTransport open(
-      Settings settings, KeepAlivePolicy keepAlivePolicy, boolean validateAgainstReadTimeout) {
+      Settings settings,
+      KeepAlivePolicy keepAlivePolicy,
+      boolean validateAgainstReadTimeout,
+      Optional<CaptureDelivery> captureDelivery) {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(keepAlivePolicy, "keepAlivePolicy");
+    Objects.requireNonNull(captureDelivery, "captureDelivery");
     if (validateAgainstReadTimeout
         && keepAlivePolicy.responseDeadline().compareTo(settings.readTimeout()) > 0) {
       throw new IllegalArgumentException("keepalive responseDeadline must not exceed readTimeout");
@@ -111,15 +141,22 @@ public final class OutboundN2nCaptureTransport
         new OutboundN2nCaptureTransport(
             settings,
             (peer, configured) ->
-                RealLink.connect(
-                    peer, configured, keepAlivePolicy, event -> holder[0].emit(event)));
+                RealLink.connect(peer, configured, keepAlivePolicy, event -> holder[0].emit(event)),
+            captureDelivery);
     holder[0] = transport;
     return transport;
   }
 
   /** Package-private deterministic factory for offline tests. */
   static OutboundN2nCaptureTransport fromDialer(Settings settings, Dialer dialer) {
-    return new OutboundN2nCaptureTransport(settings, dialer);
+    return new OutboundN2nCaptureTransport(settings, dialer, Optional.empty());
+  }
+
+  /** Package-private deterministic callback-mode factory for offline lifecycle tests. */
+  static OutboundN2nCaptureTransport fromDialer(
+      Settings settings, Dialer dialer, CaptureDelivery captureDelivery) {
+    return new OutboundN2nCaptureTransport(
+        settings, dialer, Optional.of(Objects.requireNonNull(captureDelivery, "captureDelivery")));
   }
 
   @Override
@@ -178,7 +215,12 @@ public final class OutboundN2nCaptureTransport
     return Optional.ofNullable(accepted);
   }
 
-  /** Poll a copied capture/lifecycle event. */
+  /**
+   * Poll a copied legacy capture or lifecycle event.
+   *
+   * <p>In callback mode capture events bypass this bounded queue, while lifecycle and diagnostic
+   * telemetry retain it.
+   */
   public Optional<Event> poll(Duration timeout) throws InterruptedException {
     requireNonNegative(timeout, "timeout");
     return Optional.ofNullable(events.poll(timeout.toNanos(), TimeUnit.NANOSECONDS));
@@ -203,6 +245,11 @@ public final class OutboundN2nCaptureTransport
     List<TrackedLink> snapshot;
     synchronized (lifecycle) {
       if (closed) {
+        if (deliveringThreads.contains(Thread.currentThread())) {
+          // Another callback is coordinating close and may be joining this callback's RealLink.
+          // Waiting for closeComplete here would complete that cross-link join cycle.
+          return;
+        }
         awaitCloseComplete();
         return;
       }
@@ -233,10 +280,34 @@ public final class OutboundN2nCaptureTransport
     }
   }
 
-  private void emit(Event event) {
+  void emit(Event event) {
+    Objects.requireNonNull(event, "event");
     synchronized (lifecycle) {
       if (closed) {
         return;
+      }
+    }
+    if (captureDelivery.isPresent()) {
+      switch (event) {
+        case Event.RollForward forward -> {
+          deliver(
+              new CaptureEvent.RollForward(
+                  forward.peer(),
+                  forward.point(),
+                  forward.tip(),
+                  forward.rawHeaderCbor(),
+                  forward.at()));
+          return;
+        }
+        case Event.Rollback rollback -> {
+          deliver(
+              new CaptureEvent.Rollback(
+                  rollback.peer(), rollback.point(), rollback.tip(), rollback.at()));
+          return;
+        }
+        default -> {
+          // Lifecycle and diagnostic telemetry retains the legacy bounded poll queue.
+        }
       }
     }
     if (!events.offer(event)) {
@@ -247,6 +318,19 @@ public final class OutboundN2nCaptureTransport
               FailureKind.OVERFLOW,
               "outbound N2N capture event capacity exceeded",
               Instant.now()));
+    }
+  }
+
+  private void deliver(CaptureEvent event) {
+    Thread current = Thread.currentThread();
+    deliveringThreads.add(current);
+    try {
+      captureDelivery.orElseThrow().deliver(event);
+    } catch (RuntimeException failure) {
+      emit(new Event.Violation(event.peer(), FailureKind.DELIVERY, detail(failure), Instant.now()));
+      throw new DeliveryFailure(failure);
+    } finally {
+      deliveringThreads.remove(current);
     }
   }
 
@@ -357,7 +441,63 @@ public final class OutboundN2nCaptureTransport
     CORRUPTION,
     PROTOCOL,
     DISCONNECTED,
-    OVERFLOW
+    OVERFLOW,
+    DELIVERY
+  }
+
+  /** Owner-neutral lossless capture values delivered outside the bounded telemetry queue. */
+  public sealed interface CaptureEvent {
+    PeerDeliveryObserver.Peer peer();
+
+    Instant at();
+
+    record RollForward(
+        PeerDeliveryObserver.Peer peer,
+        N2nResponderSession.Point point,
+        N2nResponderSession.Tip tip,
+        byte[] rawHeaderCbor,
+        Instant at)
+        implements CaptureEvent {
+      public RollForward {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(point, "point");
+        Objects.requireNonNull(tip, "tip");
+        Objects.requireNonNull(rawHeaderCbor, "rawHeaderCbor");
+        Objects.requireNonNull(at, "at");
+        rawHeaderCbor = rawHeaderCbor.clone();
+      }
+
+      @Override
+      public byte[] rawHeaderCbor() {
+        return rawHeaderCbor.clone();
+      }
+    }
+
+    record Rollback(
+        PeerDeliveryObserver.Peer peer,
+        N2nResponderSession.Point point,
+        N2nResponderSession.Tip tip,
+        Instant at)
+        implements CaptureEvent {
+      public Rollback {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(point, "point");
+        Objects.requireNonNull(tip, "tip");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+  }
+
+  /**
+   * Synchronous per-peer capture delivery.
+   *
+   * <p>Returning acknowledges the event and lets that peer request its next ChainSync update.
+   * Throwing fails the link with {@link FailureKind#DELIVERY}; the provider never skips ahead after
+   * a rejected event.
+   */
+  @FunctionalInterface
+  public interface CaptureDelivery {
+    void deliver(CaptureEvent event);
   }
 
   /** Immutable copied events. */
@@ -750,6 +890,8 @@ public final class OutboundN2nCaptureTransport
               () -> {
                 try {
                   body.run();
+                } catch (DeliveryFailure ignored) {
+                  // deliver already published the owner-attributed DELIVERY violation.
                 } catch (RuntimeException failure) {
                   events.emit(
                       new Event.Violation(
@@ -959,6 +1101,12 @@ public final class OutboundN2nCaptureTransport
 
   private static String detail(RuntimeException failure) {
     return failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+  }
+
+  private static final class DeliveryFailure extends RuntimeException {
+    private DeliveryFailure(RuntimeException cause) {
+      super(cause.getMessage(), cause);
+    }
   }
 
   private static PeerDeliveryObserver.Peer peerOf(Event event) {
