@@ -75,6 +75,7 @@ MATERIALIZER_LOG="$TMP/materializer.log"
 mkdir -p "$SOURCE/scripts/architecture" "$ARTIFACT_REPOSITORY/.bean-evidence"
 cp "$GENERATOR_SOURCE" \
   "$SOURCE/scripts/architecture/generate-owner-cold-proof-candidate.sh"
+printf '/ignored-proof-inputs/\n' >"$SOURCE/.gitignore"
 
 cat >"$SOURCE/scripts/verify-local-artifact-repository.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -368,6 +369,26 @@ expect_failure "inside-generator-root output" \
     --artifact-repository "$ARTIFACT_REPOSITORY" \
     --artifact-tuple "$ARTIFACT_TUPLE" \
     --output "$SOURCE/inside-generator-root" --gradle "$FAKE_GRADLE"
+
+IGNORED_INPUTS="$SOURCE/ignored-proof-inputs"
+mkdir -p "$IGNORED_INPUTS/artifact-repository/.bean-evidence"
+cp "$ARTIFACT_REPOSITORY/.bean-evidence/sha256sums.tsv" \
+  "$IGNORED_INPUTS/artifact-repository/.bean-evidence/sha256sums.tsv"
+cp "$ARTIFACT_TUPLE" "$IGNORED_INPUTS/artifact-tuple.properties"
+expect_failure "inside-generator-root artifact repository" \
+  "artifact repository must be outside the generator script root" \
+  "$GENERATOR" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$IGNORED_INPUTS/artifact-repository" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$TMP/inside-root-artifact-repository" --gradle "$FAKE_GRADLE"
+expect_failure "inside-generator-root artifact tuple" \
+  "artifact tuple must be outside the generator script root" \
+  "$GENERATOR" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$IGNORED_INPUTS/artifact-tuple.properties" \
+    --output "$TMP/inside-root-artifact-tuple" --gradle "$FAKE_GRADLE"
 
 expect_failure "wrong source SHA" "generator script root HEAD does not equal CUT_SHA" \
   "$GENERATOR" --repository "$SOURCE" \
