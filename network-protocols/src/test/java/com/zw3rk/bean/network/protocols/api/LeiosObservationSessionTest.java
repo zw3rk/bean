@@ -34,7 +34,7 @@ final class LeiosObservationSessionTest {
     LeiosObservationSession.Observation observation =
         new LeiosObservationSession.Observation(
             LeiosObservationSession.EXPERIMENTAL_VERSION,
-            LeiosObservationSession.Kind.ENDORser_BLOCK,
+            LeiosObservationSession.Kind.ENDORSER_BLOCK,
             OptionalLong.of(42),
             id,
             raw);
