@@ -222,4 +222,20 @@ class LsmUtxoStoreTest {
       assertTrue(store.get(txId(blocks * perBlock + 1), 0).isEmpty());
     }
   }
+
+  @Test
+  void sortedBootstrapUsesTheDeclaredCountAndExactBaseFrontier(@TempDir Path dir) throws Exception {
+    var entries =
+        java.util.List.of(
+            UtxoRun.Entry.of(txId(1), 0, new byte[] {1, 2}),
+            UtxoRun.Entry.of(txId(2), 3, new byte[] {3, 4}));
+
+    try (LsmUtxoStore store =
+        LsmUtxoStore.bootstrapSorted(dir, BPK, entries.iterator(), entries.size(), 500)) {
+      assertEquals(500, store.highestFlushedSlot());
+      assertEquals(1, store.runCount());
+      assertArrayEquals(new byte[] {1, 2}, store.get(txId(1), 0).orElseThrow());
+      assertArrayEquals(new byte[] {3, 4}, store.get(txId(2), 3).orElseThrow());
+    }
+  }
 }

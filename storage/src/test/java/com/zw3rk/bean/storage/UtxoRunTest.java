@@ -148,6 +148,62 @@ class UtxoRunTest {
   }
 
   @Test
+  void sortedKnownCountBuildStreamsAndPreservesExactBytes(@TempDir Path dir) throws Exception {
+    List<UtxoRun.Entry> entries =
+        List.of(
+            UtxoRun.Entry.of(txId(1), 0, new byte[] {1, 2, 3}),
+            UtxoRun.Entry.tombstone(txId(2), 0),
+            UtxoRun.Entry.of(txId(3), 7, new byte[] {4, 5}));
+
+    try (UtxoRun run =
+        UtxoRun.buildSorted(dir, "sorted", entries.iterator(), entries.size(), BPK)) {
+      assertEquals(3, run.size());
+      assertArrayEquals(new byte[] {1, 2, 3}, value(run.get(txId(1), 0)));
+      assertInstanceOf(UtxoLookup.Tombstone.class, run.get(txId(2), 0));
+      assertArrayEquals(new byte[] {4, 5}, value(run.get(txId(3), 7)));
+    }
+  }
+
+  @Test
+  void sortedKnownCountBuildRejectsOrderDuplicatesAndCountMismatch(@TempDir Path dir) {
+    UtxoRun.Entry first = UtxoRun.Entry.of(txId(1), 0, new byte[] {1});
+    UtxoRun.Entry second = UtxoRun.Entry.of(txId(2), 0, new byte[] {2});
+
+    assertThrows(
+        StorageException.class,
+        () -> UtxoRun.buildSorted(dir, "unsorted", List.of(second, first).iterator(), 2, BPK));
+    assertThrows(
+        StorageException.class,
+        () -> UtxoRun.buildSorted(dir, "duplicate", List.of(first, first).iterator(), 2, BPK));
+    assertThrows(
+        StorageException.class,
+        () -> UtxoRun.buildSorted(dir, "short", List.of(first).iterator(), 2, BPK));
+    assertThrows(
+        StorageException.class,
+        () -> UtxoRun.buildSorted(dir, "long", List.of(first, second).iterator(), 1, BPK));
+  }
+
+  @Test
+  void sortedKnownCountBuildNeverOverwritesExistingRunFiles(@TempDir Path dir) throws Exception {
+    Path existing = dir.resolve("same.idx");
+    java.nio.file.Files.createDirectories(dir);
+    java.nio.file.Files.writeString(existing, "sentinel");
+
+    assertThrows(
+        StorageException.class,
+        () ->
+            UtxoRun.buildSorted(
+                dir,
+                "same",
+                List.of(UtxoRun.Entry.of(txId(1), 0, new byte[] {1})).iterator(),
+                1,
+                BPK));
+    assertEquals("sentinel", java.nio.file.Files.readString(existing));
+    assertFalse(java.nio.file.Files.exists(dir.resolve("same.dat")));
+    assertFalse(java.nio.file.Files.exists(dir.resolve("same.bloom")));
+  }
+
+  @Test
   void openRejectsBadHeader(@TempDir Path dir) throws Exception {
     UtxoRun.build(dir, "r", List.of(UtxoRun.Entry.of(txId(1), 0, new byte[] {1})).iterator(), BPK)
         .close();

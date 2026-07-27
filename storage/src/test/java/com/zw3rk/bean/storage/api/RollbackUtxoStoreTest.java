@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
@@ -35,8 +34,8 @@ import java.lang.reflect.WildcardType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -58,217 +57,281 @@ final class RollbackUtxoStoreTest {
           "java.util.concurrent.locks.Lock",
           "java.lang.Thread");
 
+  private static final RollbackUtxoStore.ChainIdentity CHAIN =
+      new RollbackUtxoStore.ChainIdentity(filled(32, 0x01));
+
   @TempDir Path temporaryDirectory;
 
   @Test
-  void appliesAndDeterministicallyUndoesVerbatimOutputs() {
-    Path root = temporaryDirectory.resolve("apply");
-    RollbackUtxoStore.Settings settings =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.empty(), 8, 8, 16);
+  void exactRedeliveryRequiresTheFullDeltaAndAnExactPredecessor() {
+    Path root = temporaryDirectory.resolve("lineage");
     RollbackUtxoStore.OutputRef a = ref(0x11, 0);
-    RollbackUtxoStore.OutputRef b = ref(0x22, 1);
-    byte[] outputA = new byte[] {(byte) 0x82, 0x41, 0x01, 0x01};
-    byte[] outputB = new byte[] {(byte) 0x82, 0x41, 0x02, 0x02};
-    RollbackUtxoStore.Point point1 = point(100, 0x31);
-    RollbackUtxoStore.Point point2 = point(101, 0x32);
+    RollbackUtxoStore.OutputRef b = ref(0x12, 0);
+    RollbackUtxoStore.Point point1 = point(100, 0x21);
+    RollbackUtxoStore.Point point2 = point(105, 0x22);
+    RollbackUtxoStore.BlockChanges first =
+        changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of(created(a, 0x31)));
 
-    try (RollbackUtxoStore store = RollbackUtxoStore.createOrOpen(root, settings)) {
-      RollbackUtxoStore.Applied first =
-          assertInstanceOf(
-              RollbackUtxoStore.Applied.class,
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 8))) {
+      assertInstanceOf(RollbackUtxoStore.Applied.class, store.apply(first));
+      assertInstanceOf(RollbackUtxoStore.AlreadyApplied.class, store.apply(first));
+
+      assertThrows(
+          RollbackUtxoStore.InvalidChangesException.class,
+          () ->
               store.apply(
-                  new RollbackUtxoStore.BlockChanges(
+                  changes(
                       point1,
+                      RollbackUtxoStore.Origin.INSTANCE,
                       List.of(),
-                      List.of(new RollbackUtxoStore.CreatedOutput(a, outputA)))));
-      assertEquals(point1, first.tip());
-      assertArrayEquals(outputA, store.lookup(a).orElseThrow());
+                      List.of(created(a, 0x32)))));
+      assertThrows(
+          RollbackUtxoStore.InvalidChangesException.class,
+          () ->
+              store.apply(changes(point2, point(99, 0x7A), List.of(), List.of(created(b, 0x33)))));
+      assertThrows(
+          RollbackUtxoStore.InvalidChangesException.class,
+          () ->
+              store.apply(
+                  changes(
+                      point2,
+                      RollbackUtxoStore.Origin.INSTANCE,
+                      List.of(),
+                      List.of(created(b, 0x33)))));
 
-      store.apply(
-          new RollbackUtxoStore.BlockChanges(
-              point2, List.of(a), List.of(new RollbackUtxoStore.CreatedOutput(b, outputB))));
-      assertTrue(store.lookup(a).isEmpty());
-      assertArrayEquals(outputB, store.lookup(b).orElseThrow());
-
-      byte[] leaked = store.lookup(b).orElseThrow();
-      leaked[0] ^= 0x7F;
-      assertArrayEquals(outputB, store.lookup(b).orElseThrow());
-
-      RollbackUtxoStore.RolledBack rollback =
-          assertInstanceOf(RollbackUtxoStore.RolledBack.class, store.rollbackTo(point1));
-      assertEquals(point1, rollback.tip());
-      assertArrayEquals(outputA, store.lookup(a).orElseThrow());
-      assertTrue(store.lookup(b).isEmpty());
       assertInstanceOf(
-          RollbackUtxoStore.AlreadyAt.class,
-          store.rollbackTo(new RollbackUtxoStore.Point(100, filled(32, 0x31))));
+          RollbackUtxoStore.Applied.class,
+          store.apply(changes(point2, point1, List.of(), List.of(created(b, 0x33)))));
     }
   }
 
   @Test
-  void bootstrapsTheSnapshotBaseThroughAnOwnedStreamingInput() {
-    Path root = temporaryDirectory.resolve("bootstrap");
-    RollbackUtxoStore.Point base = point(90, 0x29);
-    RollbackUtxoStore.OutputRef a = ref(0x2A, 0);
-    RollbackUtxoStore.OutputRef b = ref(0x2B, 1);
-    byte[] outputA = new byte[] {(byte) 0x82, 0x41, 0x11, 0x01};
-    byte[] outputB = new byte[] {(byte) 0x82, 0x41, 0x12, 0x02};
-    RollbackUtxoStore.Settings settings =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.of(base), 8, 8, 16);
+  void rollbackReachesOriginBeforeSettlementAndTheExactSettledFloorAfter() {
+    Path originRoot = temporaryDirectory.resolve("origin-floor");
+    RollbackUtxoStore.Point point1 = point(10, 0x41);
+    RollbackUtxoStore.Point point2 = point(20, 0x42);
+    RollbackUtxoStore.Point point3 = point(30, 0x43);
+
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            originRoot, createSettings(RollbackUtxoStore.Origin.INSTANCE, 3))) {
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      store.apply(changes(point2, point1, List.of(), List.of()));
+      assertInstanceOf(
+          RollbackUtxoStore.RolledBack.class, store.rollbackTo(RollbackUtxoStore.Origin.INSTANCE));
+      assertEquals(RollbackUtxoStore.Origin.INSTANCE, store.tip());
+    }
+
+    Path settledRoot = temporaryDirectory.resolve("settled-floor");
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            settledRoot, createSettings(RollbackUtxoStore.Origin.INSTANCE, 2))) {
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      store.apply(changes(point2, point1, List.of(), List.of()));
+      store.apply(changes(point3, point2, List.of(), List.of()));
+      assertEquals(point1, store.settledPoint());
+      assertInstanceOf(RollbackUtxoStore.RolledBack.class, store.rollbackTo(point1));
+      assertEquals(point1, store.tip());
+      assertInstanceOf(
+          RollbackUtxoStore.OutsideWindow.class,
+          store.rollbackTo(RollbackUtxoStore.Origin.INSTANCE));
+    }
+  }
+
+  @Test
+  void checkpointReopenReplayConvergesAcrossCreateThenSpend() {
+    Path root = temporaryDirectory.resolve("create-spend");
+    RollbackUtxoStore.OutputRef a = ref(0x51, 0);
+    RollbackUtxoStore.OutputRef b = ref(0x52, 0);
+    RollbackUtxoStore.Point point1 = point(100, 0x53);
+    RollbackUtxoStore.Point point2 = point(101, 0x54);
+    RollbackUtxoStore.BlockChanges createA =
+        changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of(created(a, 0x61)));
+    RollbackUtxoStore.BlockChanges spendA =
+        changes(point2, point1, List.of(a), List.of(created(b, 0x62)));
+
+    RollbackUtxoStore.Checkpoint checkpoint;
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {
+      store.apply(createA);
+      store.apply(spendA);
+      checkpoint = store.checkpoint();
+      assertEquals(point1, checkpoint.durablePoint());
+      assertTrue(store.lookup(a).isEmpty());
+      assertArrayEquals(output(0x62), store.lookup(b).orElseThrow());
+    }
+
+    try (RollbackUtxoStore restored =
+        RollbackUtxoStore.createOrOpen(root, openSettings(point1, 1))) {
+      assertArrayEquals(output(0x61), restored.lookup(a).orElseThrow());
+      assertTrue(restored.lookup(b).isEmpty());
+      restored.apply(spendA);
+      assertTrue(restored.lookup(a).isEmpty());
+      assertArrayEquals(output(0x62), restored.lookup(b).orElseThrow());
+    }
+  }
+
+  @Test
+  void checkpointReopenReplayConvergesAcrossSpendThenCreateAndPreservesRollback() {
+    Path root = temporaryDirectory.resolve("spend-create");
+    RollbackUtxoStore.OutputRef baseOutput = ref(0x71, 0);
+    RollbackUtxoStore.OutputRef replacement = ref(0x72, 0);
+    RollbackUtxoStore.OutputRef later = ref(0x73, 0);
+    RollbackUtxoStore.Point base = point(50, 0x74);
+    RollbackUtxoStore.Point point1 = point(60, 0x75);
+    RollbackUtxoStore.Point point2 = point(70, 0x76);
+    RollbackUtxoStore.BlockChanges replace =
+        changes(point1, base, List.of(baseOutput), List.of(created(replacement, 0x77)));
+    RollbackUtxoStore.BlockChanges spendReplacement =
+        changes(point2, point1, List.of(replacement), List.of(created(later, 0x78)));
 
     try (RollbackUtxoStore store =
         RollbackUtxoStore.bootstrap(
             root,
-            settings,
+            createSettings(base, 1),
             base,
-            List.of(
-                    new RollbackUtxoStore.CreatedOutput(a, outputA),
-                    new RollbackUtxoStore.CreatedOutput(b, outputB))
-                .iterator())) {
-      outputA[0] ^= 0x7F;
-      outputB[0] ^= 0x7F;
-      assertArrayEquals(new byte[] {(byte) 0x82, 0x41, 0x11, 0x01}, store.lookup(a).orElseThrow());
-      assertArrayEquals(new byte[] {(byte) 0x82, 0x41, 0x12, 0x02}, store.lookup(b).orElseThrow());
-      assertEquals(Optional.of(base), store.tip());
-      assertEquals(Optional.of(base), store.basePoint());
-      assertEquals(Optional.of(base), store.checkpoint().durablePoint());
+            1,
+            List.of(created(baseOutput, 0x79)).iterator())) {
+      store.apply(replace);
+      store.apply(spendReplacement);
+      assertEquals(point1, store.checkpoint().durablePoint());
+      assertInstanceOf(RollbackUtxoStore.RolledBack.class, store.rollbackTo(point1));
+      assertTrue(store.lookup(baseOutput).isEmpty());
+      assertArrayEquals(output(0x77), store.lookup(replacement).orElseThrow());
+      assertTrue(store.lookup(later).isEmpty());
     }
 
-    assertThrows(
-        RollbackUtxoStore.InvalidStoreRootException.class,
-        () ->
-            RollbackUtxoStore.bootstrap(
-                root, settings, base, List.<RollbackUtxoStore.CreatedOutput>of().iterator()));
-  }
-
-  @Test
-  void boundsTheUndoWindowAndCheckpointsOnlySettledState() {
-    Path root = temporaryDirectory.resolve("checkpoint");
-    RollbackUtxoStore.Settings create =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.empty(), 1, 1, 16);
-    RollbackUtxoStore.OutputRef a = ref(0x41, 0);
-    RollbackUtxoStore.OutputRef b = ref(0x42, 0);
-    RollbackUtxoStore.Point point1 = point(200, 0x51);
-    RollbackUtxoStore.Point point2 = point(201, 0x52);
-
-    RollbackUtxoStore.Checkpoint checkpoint;
-    try (RollbackUtxoStore store = RollbackUtxoStore.createOrOpen(root, create)) {
-      store.apply(changes(point1, a, 0x61));
-      store.apply(changes(point2, b, 0x62));
-      assertEquals(Optional.of(point1), store.settledPoint());
-      assertInstanceOf(RollbackUtxoStore.OutsideWindow.class, store.rollbackTo(point1));
-      checkpoint = store.checkpoint();
-      assertEquals(Optional.of(point1), checkpoint.durablePoint());
-      assertEquals(200, checkpoint.highestFlushedSlot());
-      assertArrayEquals(filled(4, 0x61), store.lookup(a).orElseThrow());
-      assertArrayEquals(filled(4, 0x62), store.lookup(b).orElseThrow());
-    }
-
-    RollbackUtxoStore.Settings reopen =
-        settings(RollbackUtxoStore.OpenMode.OPEN_EXISTING, checkpoint.durablePoint(), 1, 1, 16);
-    try (RollbackUtxoStore restored = RollbackUtxoStore.createOrOpen(root, reopen)) {
-      assertEquals(checkpoint.durablePoint(), restored.tip());
-      assertArrayEquals(filled(4, 0x61), restored.lookup(a).orElseThrow());
-      assertTrue(
-          restored.lookup(b).isEmpty(),
-          "volatile state newer than the durable point is replayed by the consumer");
+    try (RollbackUtxoStore restored =
+        RollbackUtxoStore.createOrOpen(root, openSettings(point1, 1))) {
+      assertTrue(restored.lookup(baseOutput).isEmpty());
+      assertArrayEquals(output(0x77), restored.lookup(replacement).orElseThrow());
+      restored.apply(spendReplacement);
+      assertTrue(restored.lookup(replacement).isEmpty());
+      assertArrayEquals(output(0x78), restored.lookup(later).orElseThrow());
     }
   }
 
   @Test
-  void rejectsAmbiguousOrUnboundedMutation() {
-    Path root = temporaryDirectory.resolve("bounded");
-    RollbackUtxoStore.Settings settings =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.empty(), 2, 2, 2);
-    RollbackUtxoStore.OutputRef a = ref(0x71, 0);
-    RollbackUtxoStore.OutputRef b = ref(0x72, 0);
-    RollbackUtxoStore.OutputRef c = ref(0x73, 0);
-
-    try (RollbackUtxoStore store = RollbackUtxoStore.createOrOpen(root, settings)) {
-      assertThrows(
-          RollbackUtxoStore.InvalidChangesException.class,
-          () ->
-              store.apply(
-                  new RollbackUtxoStore.BlockChanges(
-                      point(1, 0x01),
-                      List.of(a),
-                      List.of(new RollbackUtxoStore.CreatedOutput(a, filled(4, 1))))));
-      assertThrows(
-          RollbackUtxoStore.InvalidChangesException.class,
-          () ->
-              store.apply(
-                  new RollbackUtxoStore.BlockChanges(point(1, 0x01), List.of(a, a), List.of())));
-      assertThrows(
-          RollbackUtxoStore.InvalidChangesException.class,
-          () ->
-              store.apply(
-                  new RollbackUtxoStore.BlockChanges(
-                      point(1, 0x01),
-                      List.of(),
-                      List.of(
-                          new RollbackUtxoStore.CreatedOutput(a, filled(4, 1)),
-                          new RollbackUtxoStore.CreatedOutput(b, filled(4, 2)),
-                          new RollbackUtxoStore.CreatedOutput(c, filled(4, 3))))));
-
-      store.apply(changes(point(2, 0x02), a, 1));
-      assertInstanceOf(
-          RollbackUtxoStore.AlreadyApplied.class, store.apply(changes(point(2, 0x02), b, 2)));
-      assertThrows(
-          RollbackUtxoStore.InvalidChangesException.class,
-          () -> store.apply(changes(point(2, 0x03), c, 3)));
+  void durableMetadataBindsChainAndExactPointAndRejectsManufacturedState() throws Exception {
+    Path root = temporaryDirectory.resolve("metadata");
+    RollbackUtxoStore.Point point1 = point(10, 0x41);
+    RollbackUtxoStore.Point point2 = point(11, 0x42);
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      store.apply(changes(point2, point1, List.of(), List.of()));
+      assertEquals(point1, store.checkpoint().durablePoint());
     }
-  }
+    assertTrue(Files.isRegularFile(root.resolve(RollbackUtxoStoreSupport.METADATA_FILE)));
+    assertFalse(Files.exists(root.resolve(RollbackUtxoStoreSupport.METADATA_TEMP_FILE)));
 
-  @Test
-  void createAndOpenAreFailClosed() throws IOException {
-    Path root = temporaryDirectory.resolve("modes");
-    RollbackUtxoStore.Settings create =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.empty(), 2, 2, 16);
-    try (RollbackUtxoStore ignored = RollbackUtxoStore.createOrOpen(root, create)) {
-      // created
-    }
-    assertThrows(
-        RollbackUtxoStore.InvalidStoreRootException.class,
-        () -> RollbackUtxoStore.createOrOpen(root, create));
-
-    Path missing = temporaryDirectory.resolve("missing");
-    RollbackUtxoStore.Settings open =
-        settings(RollbackUtxoStore.OpenMode.OPEN_EXISTING, Optional.empty(), 2, 2, 16);
-    assertThrows(
-        RollbackUtxoStore.InvalidStoreRootException.class,
-        () -> RollbackUtxoStore.createOrOpen(missing, open));
-
-    Path regularFile = temporaryDirectory.resolve("file");
-    Files.writeString(regularFile, "not a directory");
-    assertThrows(
-        RollbackUtxoStore.InvalidStoreRootException.class,
-        () -> RollbackUtxoStore.createOrOpen(regularFile, open));
-
-    Path target = temporaryDirectory.resolve("target");
-    try (RollbackUtxoStore ignored = RollbackUtxoStore.createOrOpen(target, create)) {
-      // valid target
-    }
-    Path symlink = temporaryDirectory.resolve("link");
-    Files.createSymbolicLink(symlink, target);
-    assertThrows(
-        RollbackUtxoStore.InvalidStoreRootException.class,
-        () -> RollbackUtxoStore.createOrOpen(symlink, open));
-
-    Path corrupt = temporaryDirectory.resolve("corrupt");
-    Files.createDirectories(corrupt);
-    Files.writeString(corrupt.resolve("MANIFEST"), "not a manifest");
     assertThrows(
         RollbackUtxoStore.CorruptStoreException.class,
-        () -> RollbackUtxoStore.createOrOpen(corrupt, open));
+        () ->
+            RollbackUtxoStore.createOrOpen(
+                root, openSettings(new RollbackUtxoStore.Point(10, filled(32, 0x7F)), 1)));
+    RollbackUtxoStore.ChainIdentity foreign = new RollbackUtxoStore.ChainIdentity(filled(32, 0x7E));
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () ->
+            RollbackUtxoStore.createOrOpen(
+                root, settings(RollbackUtxoStore.OpenMode.OPEN_EXISTING, foreign, point1, 1)));
+
+    Path manufactured = temporaryDirectory.resolve("manufactured");
+    assertThrows(
+        RollbackUtxoStore.InvalidStoreRootException.class,
+        () -> RollbackUtxoStore.createOrOpen(manufactured, createSettings(point1, 1)));
+    assertFalse(Files.exists(manufactured));
+
+    Path metadata = root.resolve(RollbackUtxoStoreSupport.METADATA_FILE);
+    byte[] tampered = Files.readAllBytes(metadata);
+    tampered[tampered.length / 2] ^= 0x7F;
+    Files.write(metadata, tampered);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStore.createOrOpen(root, openSettings(point1, 1)));
+  }
+
+  @Test
+  void bootstrapRejectsCountDuplicatesBoundsAndCleansOwnedPartialState() {
+    RollbackUtxoStore.Point base = point(90, 0x29);
+    RollbackUtxoStore.OutputRef a = ref(0x2A, 0);
+    RollbackUtxoStore.CreatedOutput output = created(a, 0x2B);
+
+    assertBootstrapFails(
+        "short",
+        base,
+        2,
+        List.of(output).iterator(),
+        RollbackUtxoStore.InvalidBootstrapException.class);
+    assertBootstrapFails(
+        "long",
+        base,
+        0,
+        List.of(output).iterator(),
+        RollbackUtxoStore.InvalidBootstrapException.class);
+    assertBootstrapFails(
+        "duplicate",
+        base,
+        2,
+        List.of(output, output).iterator(),
+        RollbackUtxoStore.InvalidBootstrapException.class);
+
+    RollbackUtxoStore.BootstrapLimits tiny = new RollbackUtxoStore.BootstrapLimits(1, 1, 2, 64);
+    Path bounded = temporaryDirectory.resolve("bounded");
+    assertThrows(
+        RollbackUtxoStore.InvalidBootstrapException.class,
+        () ->
+            RollbackUtxoStore.bootstrap(
+                bounded,
+                settings(RollbackUtxoStore.OpenMode.CREATE_NEW, CHAIN, base, 1, 16, tiny),
+                base,
+                2,
+                List.of(output, created(ref(0x2C, 0), 0x2D)).iterator()));
+    assertFalse(Files.exists(bounded));
+
+    Path failed = temporaryDirectory.resolve("partial");
+    Iterator<RollbackUtxoStore.CreatedOutput> broken =
+        new Iterator<>() {
+          private int index;
+
+          @Override
+          public boolean hasNext() {
+            return index < 2;
+          }
+
+          @Override
+          public RollbackUtxoStore.CreatedOutput next() {
+            if (index++ == 0) {
+              return output;
+            }
+            throw new IllegalStateException("source failed");
+          }
+        };
+    assertThrows(
+        RollbackUtxoStore.InvalidBootstrapException.class,
+        () -> RollbackUtxoStore.bootstrap(failed, createSettings(base, 1), base, 2, broken));
+    assertFalse(Files.exists(failed));
+    try (var siblings = Files.list(temporaryDirectory)) {
+      assertTrue(
+          siblings.noneMatch(
+              path -> path.getFileName().toString().startsWith(".partial.bootstrap-")));
+    } catch (java.io.IOException failure) {
+      throw new AssertionError(failure);
+    }
   }
 
   @Test
   void enforcesSingleWriterAndExplicitClose() throws Exception {
     Path root = temporaryDirectory.resolve("single-writer");
-    RollbackUtxoStore.Settings settings =
-        settings(RollbackUtxoStore.OpenMode.CREATE_NEW, Optional.empty(), 2, 2, 16);
-    RollbackUtxoStore store = RollbackUtxoStore.createOrOpen(root, settings);
-    store.apply(changes(point(1, 0x11), ref(0x12, 0), 0x13));
+    RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 2));
+    RollbackUtxoStore.Point point1 = point(1, 0x11);
+    store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
 
     try (var executor = Executors.newSingleThreadExecutor()) {
       ExecutionException failure =
@@ -276,35 +339,84 @@ final class RollbackUtxoStoreTest {
               ExecutionException.class,
               () ->
                   executor
-                      .submit(() -> store.apply(changes(point(2, 0x14), ref(0x15, 0), 0x16)))
+                      .submit(
+                          () -> store.apply(changes(point(2, 0x12), point1, List.of(), List.of())))
                       .get());
       assertInstanceOf(RollbackUtxoStore.WrongWriterException.class, failure.getCause());
     }
 
     store.close();
     store.close();
-    assertThrows(RollbackUtxoStore.ClosedStoreException.class, () -> store.lookup(ref(0x12, 0)));
+    assertThrows(RollbackUtxoStore.ClosedStoreException.class, store::tip);
   }
 
   @Test
-  void publicContractContainsOnlyJdkAndFacadeOwnedTypes() {
-    assertPublicSurfaceHasNoForbiddenTypes(RollbackUtxoStore.class);
+  void publicContractContainsOnlyJdkAndFacadeOwnedTypesRecursively() {
+    assertPublicSurfaceHasNoForbiddenTypes(RollbackUtxoStore.class, Set.of());
+  }
+
+  private void assertBootstrapFails(
+      String name,
+      RollbackUtxoStore.Point base,
+      long declared,
+      Iterator<RollbackUtxoStore.CreatedOutput> outputs,
+      Class<? extends Throwable> expected) {
+    Path root = temporaryDirectory.resolve(name);
+    assertThrows(
+        expected,
+        () -> RollbackUtxoStore.bootstrap(root, createSettings(base, 1), base, declared, outputs));
+    assertFalse(Files.exists(root));
+  }
+
+  private static RollbackUtxoStore.Settings createSettings(
+      RollbackUtxoStore.ChainPoint restore, int rollbackBlocks) {
+    return settings(RollbackUtxoStore.OpenMode.CREATE_NEW, CHAIN, restore, rollbackBlocks);
+  }
+
+  private static RollbackUtxoStore.Settings openSettings(
+      RollbackUtxoStore.ChainPoint restore, int rollbackBlocks) {
+    return settings(RollbackUtxoStore.OpenMode.OPEN_EXISTING, CHAIN, restore, rollbackBlocks);
   }
 
   private static RollbackUtxoStore.Settings settings(
       RollbackUtxoStore.OpenMode mode,
-      Optional<RollbackUtxoStore.Point> restorePoint,
-      int maxRollbackBlocks,
-      int flushEveryBlocks,
-      int maxChangesPerBlock) {
-    return new RollbackUtxoStore.Settings(
-        mode, restorePoint, maxRollbackBlocks, flushEveryBlocks, maxChangesPerBlock);
+      RollbackUtxoStore.ChainIdentity chain,
+      RollbackUtxoStore.ChainPoint restore,
+      int rollbackBlocks) {
+    return settings(
+        mode,
+        chain,
+        restore,
+        rollbackBlocks,
+        16,
+        new RollbackUtxoStore.BootstrapLimits(10_000, 128, 8, 64L * 1024 * 1024));
+  }
+
+  private static RollbackUtxoStore.Settings settings(
+      RollbackUtxoStore.OpenMode mode,
+      RollbackUtxoStore.ChainIdentity chain,
+      RollbackUtxoStore.ChainPoint restore,
+      int rollbackBlocks,
+      int maxChanges,
+      RollbackUtxoStore.BootstrapLimits limits) {
+    return new RollbackUtxoStore.Settings(mode, chain, restore, rollbackBlocks, maxChanges, limits);
   }
 
   private static RollbackUtxoStore.BlockChanges changes(
-      RollbackUtxoStore.Point point, RollbackUtxoStore.OutputRef ref, int value) {
-    return new RollbackUtxoStore.BlockChanges(
-        point, List.of(), List.of(new RollbackUtxoStore.CreatedOutput(ref, filled(4, value))));
+      RollbackUtxoStore.Point point,
+      RollbackUtxoStore.ChainPoint predecessor,
+      List<RollbackUtxoStore.OutputRef> spent,
+      List<RollbackUtxoStore.CreatedOutput> created) {
+    return new RollbackUtxoStore.BlockChanges(point, predecessor, spent, created);
+  }
+
+  private static RollbackUtxoStore.CreatedOutput created(
+      RollbackUtxoStore.OutputRef reference, int marker) {
+    return new RollbackUtxoStore.CreatedOutput(reference, output(marker));
+  }
+
+  private static byte[] output(int marker) {
+    return filled(4, marker);
   }
 
   private static RollbackUtxoStore.Point point(long slot, int marker) {
@@ -315,52 +427,59 @@ final class RollbackUtxoStoreTest {
     return new RollbackUtxoStore.OutputRef(filled(32, marker), index);
   }
 
-  private static void assertPublicSurfaceHasNoForbiddenTypes(Class<?> root) {
+  private static void assertPublicSurfaceHasNoForbiddenTypes(Class<?> root, Set<Class<?>> visited) {
+    if (visited.contains(root)) {
+      return;
+    }
+    Set<Class<?>> nextVisited = new java.util.HashSet<>(visited);
+    nextVisited.add(root);
     for (Constructor<?> constructor : root.getDeclaredConstructors()) {
       if (Modifier.isPublic(constructor.getModifiers())) {
         for (Type type : constructor.getGenericParameterTypes()) {
-          assertAllowed(type);
+          assertAllowed(type, nextVisited);
         }
       }
     }
     for (Method method : root.getDeclaredMethods()) {
       if (Modifier.isPublic(method.getModifiers())) {
-        assertAllowed(method.getGenericReturnType());
+        assertAllowed(method.getGenericReturnType(), nextVisited);
         for (Type type : method.getGenericParameterTypes()) {
-          assertAllowed(type);
+          assertAllowed(type, nextVisited);
         }
       }
     }
     for (Field field : root.getDeclaredFields()) {
       if (Modifier.isPublic(field.getModifiers())) {
-        assertAllowed(field.getGenericType());
+        assertAllowed(field.getGenericType(), nextVisited);
       }
     }
     for (Class<?> nested : root.getDeclaredClasses()) {
       if (Modifier.isPublic(nested.getModifiers())) {
-        assertPublicSurfaceHasNoForbiddenTypes(nested);
+        assertPublicSurfaceHasNoForbiddenTypes(nested, nextVisited);
       }
     }
   }
 
-  private static void assertAllowed(Type type) {
+  private static void assertAllowed(Type type, Set<Class<?>> visited) {
     if (type instanceof Class<?> clazz) {
       assertFalse(
           FORBIDDEN_PUBLIC_TYPE_NAMES.contains(clazz.getName()),
           () -> "forbidden public type " + clazz.getName());
       if (clazz.isArray()) {
-        assertAllowed(clazz.getComponentType());
+        assertAllowed(clazz.getComponentType(), visited);
+      } else if (clazz.getName().startsWith("com.zw3rk.bean.storage.api.")) {
+        assertPublicSurfaceHasNoForbiddenTypes(clazz, visited);
       }
     } else if (type instanceof ParameterizedType parameterized) {
-      assertAllowed(parameterized.getRawType());
+      assertAllowed(parameterized.getRawType(), visited);
       for (Type argument : parameterized.getActualTypeArguments()) {
-        assertAllowed(argument);
+        assertAllowed(argument, visited);
       }
     } else if (type instanceof GenericArrayType array) {
-      assertAllowed(array.getGenericComponentType());
+      assertAllowed(array.getGenericComponentType(), visited);
     } else if (type instanceof WildcardType wildcard) {
-      Arrays.stream(wildcard.getUpperBounds()).forEach(RollbackUtxoStoreTest::assertAllowed);
-      Arrays.stream(wildcard.getLowerBounds()).forEach(RollbackUtxoStoreTest::assertAllowed);
+      Arrays.stream(wildcard.getUpperBounds()).forEach(bound -> assertAllowed(bound, visited));
+      Arrays.stream(wildcard.getLowerBounds()).forEach(bound -> assertAllowed(bound, visited));
     }
   }
 

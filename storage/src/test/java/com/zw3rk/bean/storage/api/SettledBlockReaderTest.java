@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
@@ -36,7 +37,11 @@ import java.lang.reflect.WildcardType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -71,6 +76,12 @@ final class SettledBlockReaderTest {
 
     try (SettledBlockReader reader = SettledBlockReader.open(root)) {
       assertEquals(2, reader.size());
+      assertEquals(
+          new SettledBlockReader.Frontier(
+              2,
+              Optional.of(new SettledBlockReader.Point(100, hash0)),
+              Optional.of(new SettledBlockReader.Point(101, hash1))),
+          reader.frontier());
       SettledBlockReader.Block first = reader.first().orElseThrow();
       assertEquals(40, first.blockNumber());
       assertEquals(100, first.point().slot());
@@ -171,6 +182,72 @@ final class SettledBlockReaderTest {
   }
 
   @Test
+  void rejectsForeignEmptyRootsTruncatedTailsAndMalformedStoredValues() throws Exception {
+    Path foreign = temporaryDirectory.resolve("foreign");
+    Files.createDirectories(foreign);
+    Files.writeString(foreign.resolve("README"), "not a settled store");
+    assertThrows(
+        SettledBlockReader.CorruptStoreException.class, () -> SettledBlockReader.open(foreign));
+
+    Path truncated = temporaryDirectory.resolve("truncated");
+    try (ImmutableDb db = new ImmutableDb(truncated)) {
+      db.append(0, 10, filled(32, 0x51), new byte[] {1}, new byte[] {2, 3});
+      db.append(1, 11, filled(32, 0x52), new byte[] {4}, new byte[] {5, 6});
+    }
+    Files.delete(truncated.resolve("index"));
+    Path segment = truncated.resolve("seg-00000000.dat");
+    try (var channel =
+        java.nio.channels.FileChannel.open(segment, java.nio.file.StandardOpenOption.WRITE)) {
+      channel.truncate(Files.size(segment) - 1);
+    }
+    assertThrows(
+        SettledBlockReader.CorruptStoreException.class, () -> SettledBlockReader.open(truncated));
+
+    Path malformed = temporaryDirectory.resolve("malformed");
+    writeRawSegment(malformed, 0, -1, filled(31, 0x61), new byte[] {1}, new byte[] {2});
+    assertThrows(
+        SettledBlockReader.CorruptStoreException.class,
+        () -> {
+          try (SettledBlockReader reader = SettledBlockReader.open(malformed)) {
+            reader.tip();
+          }
+        });
+  }
+
+  @Test
+  void closeWaitsForAnActiveReadBeforeReleasingTheStore() throws Exception {
+    Path root = temporaryDirectory.resolve("serialized-close");
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(0, 1, filled(32, 0x71), new byte[] {1}, new byte[] {2});
+    }
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    SettledBlockReader reader =
+        SettledBlockReader.openForTest(
+            root,
+            () -> {
+              entered.countDown();
+              try {
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+              }
+            });
+
+    try (var executor = Executors.newFixedThreadPool(2)) {
+      var read = executor.submit(() -> reader.read(0).orElseThrow());
+      assertTrue(entered.await(5, TimeUnit.SECONDS));
+      var close = executor.submit(reader::close);
+      Thread.sleep(50);
+      assertFalse(close.isDone(), "close must wait for the active materialisation");
+      release.countDown();
+      assertEquals(0, read.get().blockNumber());
+      close.get();
+    }
+  }
+
+  @Test
   void closeIsIdempotentAndClosedOperationsAreExplicit() {
     Path root = temporaryDirectory.resolve("close");
     try (ImmutableDb ignored = new ImmutableDb(root)) {
@@ -187,55 +264,82 @@ final class SettledBlockReaderTest {
 
   @Test
   void publicContractContainsOnlyJdkAndFacadeOwnedTypes() {
-    assertPublicSurfaceHasNoForbiddenTypes(SettledBlockReader.class);
+    assertPublicSurfaceHasNoForbiddenTypes(SettledBlockReader.class, Set.of());
   }
 
-  private static void assertPublicSurfaceHasNoForbiddenTypes(Class<?> root) {
+  private static void assertPublicSurfaceHasNoForbiddenTypes(Class<?> root, Set<Class<?>> visited) {
+    if (visited.contains(root)) {
+      return;
+    }
+    Set<Class<?>> nextVisited = new java.util.HashSet<>(visited);
+    nextVisited.add(root);
     for (Constructor<?> constructor : root.getDeclaredConstructors()) {
       if (Modifier.isPublic(constructor.getModifiers())) {
         for (Type type : constructor.getGenericParameterTypes()) {
-          assertAllowed(type);
+          assertAllowed(type, nextVisited);
         }
       }
     }
     for (Method method : root.getDeclaredMethods()) {
       if (Modifier.isPublic(method.getModifiers())) {
-        assertAllowed(method.getGenericReturnType());
+        assertAllowed(method.getGenericReturnType(), nextVisited);
         for (Type type : method.getGenericParameterTypes()) {
-          assertAllowed(type);
+          assertAllowed(type, nextVisited);
         }
       }
     }
     for (Field field : root.getDeclaredFields()) {
       if (Modifier.isPublic(field.getModifiers())) {
-        assertAllowed(field.getGenericType());
+        assertAllowed(field.getGenericType(), nextVisited);
       }
     }
     for (Class<?> nested : root.getDeclaredClasses()) {
       if (Modifier.isPublic(nested.getModifiers())) {
-        assertPublicSurfaceHasNoForbiddenTypes(nested);
+        assertPublicSurfaceHasNoForbiddenTypes(nested, nextVisited);
       }
     }
   }
 
-  private static void assertAllowed(Type type) {
+  private static void assertAllowed(Type type, Set<Class<?>> visited) {
     if (type instanceof Class<?> clazz) {
       assertFalse(
           FORBIDDEN_PUBLIC_TYPE_NAMES.contains(clazz.getName()),
           () -> "forbidden public type " + clazz.getName());
       if (clazz.isArray()) {
-        assertAllowed(clazz.getComponentType());
+        assertAllowed(clazz.getComponentType(), visited);
+      } else if (clazz.getName().startsWith("com.zw3rk.bean.storage.api.")) {
+        assertPublicSurfaceHasNoForbiddenTypes(clazz, visited);
       }
     } else if (type instanceof ParameterizedType parameterized) {
-      assertAllowed(parameterized.getRawType());
+      assertAllowed(parameterized.getRawType(), visited);
       for (Type argument : parameterized.getActualTypeArguments()) {
-        assertAllowed(argument);
+        assertAllowed(argument, visited);
       }
     } else if (type instanceof GenericArrayType array) {
-      assertAllowed(array.getGenericComponentType());
+      assertAllowed(array.getGenericComponentType(), visited);
     } else if (type instanceof WildcardType wildcard) {
-      Arrays.stream(wildcard.getUpperBounds()).forEach(SettledBlockReaderTest::assertAllowed);
-      Arrays.stream(wildcard.getLowerBounds()).forEach(SettledBlockReaderTest::assertAllowed);
+      Arrays.stream(wildcard.getUpperBounds()).forEach(bound -> assertAllowed(bound, visited));
+      Arrays.stream(wildcard.getLowerBounds()).forEach(bound -> assertAllowed(bound, visited));
+    }
+  }
+
+  private static void writeRawSegment(
+      Path root, long blockNumber, long slot, byte[] hash, byte[] header, byte[] body) {
+    try {
+      Files.createDirectories(root);
+      try (var out =
+          new java.io.DataOutputStream(Files.newOutputStream(root.resolve("seg-00000000.dat")))) {
+        out.writeLong(blockNumber);
+        out.writeLong(slot);
+        out.writeInt(hash.length);
+        out.write(hash);
+        out.writeInt(header.length);
+        out.write(header);
+        out.writeInt(body.length);
+        out.write(body);
+      }
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
     }
   }
 

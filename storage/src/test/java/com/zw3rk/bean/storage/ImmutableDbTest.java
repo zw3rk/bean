@@ -313,6 +313,89 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void readOnlyOpenRejectsATruncatedTailThatWritableRecoveryDrops(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+    }
+    Files.delete(store.resolve("index"));
+    Path segment = store.resolve("seg-00000000.dat");
+    try (var channel =
+        java.nio.channels.FileChannel.open(segment, java.nio.file.StandardOpenOption.WRITE)) {
+      channel.truncate(Files.size(segment) - 2);
+    }
+
+    assertThrows(
+        StorageException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 10)) {
+            // diagnostics must not silently rewrite history by dropping a corrupt tail
+          }
+        });
+
+    try (ImmutableDb recovered = new ImmutableDb(store)) {
+      assertEquals(1, recovered.size(), "the writable crash-recovery path still drops the tail");
+    }
+  }
+
+  @Test
+  void readOnlyOpenRejectsForeignEmptyRootsButAcceptsValidEmptyMetadata(@TempDir Path dir)
+      throws Exception {
+    Path foreign = dir.resolve("foreign");
+    Files.createDirectories(foreign);
+    Files.writeString(foreign.resolve("README"), "not an ImmutableDb");
+    assertThrows(
+        StorageException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(foreign, 10)) {
+            // an arbitrary directory is not a valid empty settled store
+          }
+        });
+
+    Path valid = dir.resolve("valid-empty");
+    try (ImmutableDb ignored = new ImmutableDb(valid)) {
+      // close persists the provider's valid empty index metadata
+    }
+    try (ImmutableDb opened = ImmutableDb.openReadOnly(valid, 10)) {
+      assertEquals(0, opened.size());
+      assertTrue(opened.tip().isEmpty());
+    }
+  }
+
+  @Test
+  void readOnlyOpenRejectsDiscontinuousAndDuplicateChainIdentity(@TempDir Path dir)
+      throws Exception {
+    Path gap = dir.resolve("gap");
+    writeSegment(gap, 0, 0, 100, hash(0));
+    writeSegment(gap, 1, 2, 300, hash(2));
+    assertThrows(
+        StorageException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(gap, 10)) {}
+        });
+
+    Path duplicateNumber = dir.resolve("duplicate-number");
+    writeSegment(duplicateNumber, 0, 0, 100, hash(0));
+    writeSegment(duplicateNumber, 1, 0, 200, hash(1));
+    assertThrows(
+        StorageException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(duplicateNumber, 10)) {}
+        });
+
+    Path duplicateHash = dir.resolve("duplicate-hash");
+    writeSegment(duplicateHash, 0, 0, 100, hash(7));
+    writeSegment(duplicateHash, 1, 1, 200, hash(7));
+    assertThrows(
+        StorageException.class,
+        () -> {
+          try (ImmutableDb ignored = ImmutableDb.openReadOnly(duplicateHash, 10)) {}
+        });
+  }
+
+  @Test
   void emptyHeaderAndBody(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       db.append(0, 100, hash(0), new byte[0], new byte[0]);
