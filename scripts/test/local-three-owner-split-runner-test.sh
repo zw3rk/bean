@@ -534,6 +534,28 @@ publish_base="$TMP/publish/run"
 mkdir -p "$publish_base/kalxas" "$publish_base/bitgongjakso" "$publish_base/coordinator"
 write_external_inputs "$publish_base" "$publish_sha" "$publish_fixture"
 runner_prepare "$publish_fixture" "$publish_sha" "$publish_base"
+
+mode_fixture=$(prepare_fixture archive-mode)
+mode_sha=$(git -C "$mode_fixture" rev-parse HEAD)
+mode_base="$TMP/archive-mode/run"
+mkdir -p "$mode_base/kalxas" "$mode_base/bitgongjakso" "$mode_base/coordinator"
+write_external_inputs "$mode_base" "$mode_sha" "$mode_fixture"
+runner_prepare "$mode_fixture" "$mode_sha" "$mode_base"
+mode_archive="$mode_base/coordinator/transaction"
+mode_state_sha=$(shasum -a 256 "$mode_archive/state.properties" | awk '{print $1}')
+chmod 0755 "$mode_archive"
+expect_failure "permissive coordinator archive root" \
+  "coordinator archive root must be owned by the current caller with mode 0700" \
+  runner_publish "$mode_fixture" "$mode_sha" "$mode_base"
+[[ $(shasum -a 256 "$mode_archive/state.properties" | awk '{print $1}') == \
+  "$mode_state_sha" ]] \
+  || fail "archive-mode rejection mutated the transaction state"
+grep -Fxq 'state=PREPARED' "$mode_archive/state.properties" \
+  || fail "archive-mode rejection advanced the transaction state"
+[[ ! -e "$mode_base/kalxas/cardano-bean" \
+  && ! -e "$mode_base/bitgongjakso/cardano-bean" ]] \
+  || fail "archive-mode rejection published a downstream target"
+
 cp "$publish_base/coordinator/transaction/plan.properties" \
   "$publish_base/coordinator/transaction/plan.properties.saved"
 printf 'tampered=1\n' >>"$publish_base/coordinator/transaction/plan.properties"
