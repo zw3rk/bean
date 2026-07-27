@@ -1,0 +1,103 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.api;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.OptionalLong;
+import org.junit.jupiter.api.Test;
+
+final class LeiosObservationSessionTest {
+
+  @Test
+  void observationIsExplicitlyExperimentalRawAndOwned() {
+    byte[] id = new byte[32];
+    byte[] raw = {0x01, 0x02};
+    LeiosObservationSession.Observation observation =
+        new LeiosObservationSession.Observation(
+            LeiosObservationSession.EXPERIMENTAL_VERSION,
+            LeiosObservationSession.Kind.ENDORser_BLOCK,
+            OptionalLong.of(42),
+            id,
+            raw);
+    id[0] = 9;
+    raw[0] = 9;
+    observation.objectId()[1] = 9;
+    observation.rawCbor()[1] = 9;
+
+    assertTrue(observation.experimentalVersion().contains("pre-freeze"));
+    assertArrayEquals(new byte[32], observation.objectId());
+    assertArrayEquals(new byte[] {0x01, 0x02}, observation.rawCbor());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosObservationSession.Observation(
+                "stable-v1",
+                LeiosObservationSession.Kind.VOTE,
+                OptionalLong.empty(),
+                new byte[32],
+                new byte[] {1}));
+  }
+
+  @Test
+  void deterministicSourceSurfacesCorruptionAndCloseWithoutDialing() throws Exception {
+    LeiosObservationSession.Source source =
+        new LeiosObservationSession.Source() {
+          private boolean closed;
+
+          @Override
+          public LeiosObservationSession.Item poll(Duration timeout) {
+            return closed
+                ? new LeiosObservationSession.Item.Failure(
+                    LeiosObservationSession.FailureKind.CLOSED, "closed")
+                : new LeiosObservationSession.Item.Failure(
+                    LeiosObservationSession.FailureKind.CORRUPTION, "bad cbor");
+          }
+
+          @Override
+          public void close() {
+            closed = true;
+          }
+        };
+
+    try (LeiosObservationSession session = LeiosObservationSession.fromSource(source)) {
+      LeiosObservationSession.ObservationException error =
+          assertThrows(
+              LeiosObservationSession.ObservationException.class,
+              () -> session.poll(Duration.ZERO));
+      assertEquals(LeiosObservationSession.FailureKind.CORRUPTION, error.kind());
+    }
+  }
+
+  @Test
+  void settingsRejectUnboundedCreditAndQueueInputs() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosObservationSession.Settings(
+                "peer", 3001, 164, 0, 64, Duration.ofSeconds(1), Duration.ofSeconds(1)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosObservationSession.Settings(
+                "peer", 3001, 164, 1, 0, Duration.ofSeconds(1), Duration.ofSeconds(1)));
+  }
+}
