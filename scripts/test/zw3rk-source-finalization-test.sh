@@ -597,6 +597,21 @@ expect_failure "packed direct origin HEAD" \
   "source origin HEAD must be symbolic" \
   run_finalizer prepare "$packed_direct_origin_head"
 
+hidden_packed_origin_head=$(new_fixture hidden-packed-origin-head)
+git -C "$hidden_packed_origin_head/source/cardano-bean" update-ref \
+  refs/remotes/origin/master "$(<"$hidden_packed_origin_head/cut-sha")"
+git -C "$hidden_packed_origin_head/source/cardano-bean" update-ref \
+  refs/remotes/origin/HEAD "$(<"$hidden_packed_origin_head/cut-sha")"
+git -C "$hidden_packed_origin_head/source/cardano-bean" pack-refs --all
+git -C "$hidden_packed_origin_head/source/cardano-bean" symbolic-ref \
+  refs/remotes/origin/HEAD refs/remotes/origin/master
+[[ -n $(awk '$2 == "refs/remotes/origin/HEAD" { print }' \
+  "$hidden_packed_origin_head/source/cardano-bean/.git/packed-refs") ]] \
+  || fail "hidden packed origin HEAD fixture lacks its direct packed row"
+expect_failure "hidden packed direct origin HEAD" \
+  "source origin HEAD must not have a packed direct row" \
+  run_finalizer prepare "$hidden_packed_origin_head"
+
 active_hook=$(new_fixture active-hook)
 printf '#!/usr/bin/env bash\nprintf unsafe\n' \
   >"$active_hook/source/cardano-bean/.git/hooks/pre-commit"
@@ -645,6 +660,65 @@ BEAN_ZW3RK_FINALIZER_TEST_RECIPE_MARKER="$recipe_marker" \
 [[ -f "$recipe_marker" && ! -L "$recipe_marker" ]] \
   || fail "MAKEFLAGS=-n bypassed the cold-check recipes"
 assert_prepared "$makeflags_environment"
+
+real_git=$(command -v git)
+real_make=$(command -v make)
+real_cc=$(command -v cc)
+
+shadow_git=$(new_fixture shadow-git)
+mkdir "$shadow_git/tool-shadow"
+{
+  printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+  printf 'exec %q "$@"\n' "$real_git"
+} >"$shadow_git/tool-shadow/git"
+chmod 0755 "$shadow_git/tool-shadow/git"
+set_finalizer_args "$shadow_git"
+expect_failure "PATH-shadow git" "ambient git resolution differs from authority" \
+  env PATH="$shadow_git/tool-shadow:$PATH" \
+    "$FINALIZER" prepare "${FINALIZER_ARGS[@]}"
+
+shadow_make=$(new_fixture shadow-make)
+mkdir "$shadow_make/tool-shadow"
+{
+  printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+  printf '%s\n' 'if [[ "${1-}" == --version ]]; then'
+  printf '  exec %q --version\n' "$real_make"
+  printf '%s\n' 'fi' 'exit 0'
+} >"$shadow_make/tool-shadow/make"
+chmod 0755 "$shadow_make/tool-shadow/make"
+set_finalizer_args "$shadow_make"
+expect_failure "PATH-shadow make bypass" \
+  "ambient make resolution differs from authority" \
+  env PATH="$shadow_make/tool-shadow:$PATH" \
+    "$FINALIZER" prepare "${FINALIZER_ARGS[@]}"
+
+shadow_cc=$(new_fixture shadow-cc)
+mkdir "$shadow_cc/tool-shadow"
+{
+  printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
+  printf '%s\n' 'if [[ "${1-}" == --version ]]; then'
+  printf '  exec %q --version\n' "$real_cc"
+  printf '%s\n' 'fi' 'output='
+  printf '%s\n' \
+    'while (($#)); do' \
+    '  if [[ "$1" == -o ]]; then shift; output=$1; break; fi' \
+    '  shift' \
+    'done' \
+    '[[ -n "$output" ]]'
+  printf '%s\n' \
+    '#!/bin/bash' \
+    'if (($# == 0)); then exit 2; fi' \
+    'exec /bin/mv "$1" "$2"' \
+    >"$shadow_cc/malicious-helper"
+  printf '/bin/cp %q "$output"\n' "$shadow_cc/malicious-helper"
+  printf '%s\n' '/bin/chmod 0500 "$output"'
+} >"$shadow_cc/tool-shadow/cc"
+chmod 0755 "$shadow_cc/tool-shadow/cc"
+set_finalizer_args "$shadow_cc"
+expect_failure "PATH-shadow cc malicious helper" \
+  "ambient cc resolution differs from authority" \
+  env PATH="$shadow_cc/tool-shadow:$PATH" \
+    "$FINALIZER" prepare "${FINALIZER_ARGS[@]}"
 
 authority_swap=$(new_fixture authority-swap)
 run_finalizer prepare "$authority_swap" >/dev/null
