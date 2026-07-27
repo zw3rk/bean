@@ -737,17 +737,19 @@ grep -Fxq "local_split_acceptance_bundle=$acceptance_canonical" "$plan" \
   || fail "prepare plan did not bind the external local split acceptance path"
 grep -Fxq "local_split_acceptance_manifest_sha256=$acceptance_sha" "$plan" \
   || fail "prepare plan did not bind the local split acceptance manifest"
+proof_tool_root_canonical=$(cd "$base/inputs/proof-tool-root" && pwd -P)
+runtime_canonical=$(cd "$base/inputs/runtime" && pwd -P)
 for binding in \
-  "proof_tool_root=$base/inputs/proof-tool-root" \
-  "expected_git=$base/inputs/runtime/tools/git" \
-  "expected_gradle=$base/inputs/runtime/tools/gradle" \
-  "expected_java=$base/inputs/runtime/tools/java" \
-  "expected_cargo=$base/inputs/runtime/tools/cargo" \
-  "expected_rustc=$base/inputs/runtime/tools/rustc" \
-  "expected_java_home=$base/inputs/runtime/java-home" \
-  "expected_libsodium=$base/inputs/runtime/libsodium" \
-  "expected_libblst=$base/inputs/runtime/libblst" \
-  "expected_libsecp256k1=$base/inputs/runtime/libsecp256k1"; do
+  "proof_tool_root=$proof_tool_root_canonical" \
+  "expected_git=$runtime_canonical/tools/git" \
+  "expected_gradle=$runtime_canonical/tools/gradle" \
+  "expected_java=$runtime_canonical/tools/java" \
+  "expected_cargo=$runtime_canonical/tools/cargo" \
+  "expected_rustc=$runtime_canonical/tools/rustc" \
+  "expected_java_home=$runtime_canonical/java-home" \
+  "expected_libsodium=$runtime_canonical/libsodium" \
+  "expected_libblst=$runtime_canonical/libblst" \
+  "expected_libsecp256k1=$runtime_canonical/libsecp256k1"; do
   grep -Fxq "$binding" "$plan" \
     || fail "prepare plan omitted machine authority: $binding"
 done
