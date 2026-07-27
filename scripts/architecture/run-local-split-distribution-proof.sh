@@ -110,6 +110,19 @@ canonical_git_top() {
   printf '%s\n' "$path"
 }
 
+canonical_git_common_directory() {
+  local repository_root=$1
+  local label=$2
+  local common
+  common=$("$git_executable" -C "$repository_root" rev-parse --git-common-dir 2>/dev/null) \
+    || fail "$label Git common directory is unreadable"
+  case "$common" in
+    /*) ;;
+    *) common="$repository_root/$common" ;;
+  esac
+  canonical_directory "$common" "$label Git common directory"
+}
+
 canonical_executable() {
   local path=$1
   local label=$2
@@ -162,6 +175,26 @@ path_contains() {
   local parent=$1
   local child=$2
   [[ "$child" == "$parent" || "$child" == "$parent"/* ]]
+}
+
+assert_pairwise_disjoint_paths() {
+  local label=$1
+  shift
+  local -a roots=("$@")
+  local left right
+  for ((left = 0; left < ${#roots[@]}; left++)); do
+    for ((right = left + 1; right < ${#roots[@]}; right++)); do
+      if path_contains "${roots[$left]}" "${roots[$right]}" \
+        || path_contains "${roots[$right]}" "${roots[$left]}"; then
+        fail "$label must be pairwise disjoint"
+      fi
+      if [[ -e "${roots[$left]}" && -e "${roots[$right]}" \
+        && "$(path_identity "${roots[$left]}")" == \
+          "$(path_identity "${roots[$right]}")" ]]; then
+        fail "$label must have distinct filesystem identities"
+      fi
+    done
+  done
 }
 
 path_identity() {
@@ -251,18 +284,28 @@ assert_no_alternates() {
 file_identity_ledger() {
   local root=$1
   local output_file=$2
-  (
-    cd "$root"
-    find . -type f -exec sh -c '
-      for path do
-        if stat -c "%d:%i" "$path" >/dev/null 2>&1; then
-          stat -c "%d:%i" "$path"
-        else
-          stat -f "%d:%i" "$path"
-        fi
-      done
-    ' sh {} +
-  ) | LC_ALL=C sort -u >"$output_file"
+  LC_ALL=C perl -MFile::Find - "$root" "$output_file" <<'PERL'
+use strict;
+use warnings;
+use File::Find;
+my ($root, $output) = @ARGV;
+my %identity;
+find(
+  {
+    no_chdir => 1,
+    follow => 0,
+    wanted => sub {
+      my @stat = lstat($File::Find::name);
+      die "cannot inspect proof file identity\n" unless @stat;
+      $identity{"$stat[0]:$stat[1]"} = 1 if -f _;
+    },
+  },
+  $root,
+);
+open my $out, ">:raw", $output or die "cannot write file-identity ledger: $!\n";
+print {$out} "$_\n" for sort keys %identity;
+close $out or die "cannot close file-identity ledger: $!\n";
+PERL
 }
 
 assert_no_shared_regular_inodes() {
@@ -373,9 +416,78 @@ make_tree_removable_no_follow() {
   find -P "$root" -type d -exec chmod u+rwx {} + 2>/dev/null || true
 }
 
+write_git_path_shim() {
+  local target=$1
+  local destination=$2
+  LC_ALL=C perl - "$target" "$destination" <<'PERL'
+use strict;
+use warnings;
+my ($target, $destination) = @ARGV;
+die "unsafe Git authority path\n" if $target =~ /[\x00-\x1f\x7f]/;
+(my $quoted = $target) =~ s/'/'"'"'/g;
+open my $out, ">:raw", $destination or die "cannot write Git PATH shim: $!\n";
+print {$out} "#!/bin/sh\nexec '$quoted' \"\$@\"\n";
+close $out or die "cannot close Git PATH shim: $!\n";
+PERL
+}
+
+write_git_path_authority() {
+  local destination=$1
+  printf 'role\tpath\tidentity\tmode\tsha256\ttarget\n' >"$destination"
+  printf 'git_path_directory\t%s\t%s\t%s\t-\t-\n' \
+    "$git_path_directory" "$(path_identity "$git_path_directory")" \
+    "$(entry_mode "$git_path_directory")" >>"$destination"
+  printf 'git_path_executable\t%s\t%s\t%s\t%s\t%s\n' \
+    "$git_path_executable" "$(path_identity "$git_path_executable")" \
+    "$(entry_mode "$git_path_executable")" \
+    "$(sha256_file "$git_path_executable")" "$git_executable" >>"$destination"
+}
+
+assert_git_path_authority_unchanged() {
+  local label=$1
+  local observed="$work/private/git-path-authority-observed.tsv"
+  write_git_path_authority "$observed"
+  cmp -s "$git_path_authority_baseline" "$observed" \
+    || fail "Git PATH authority changed during $label"
+  rm -f "$observed"
+  [[ "$(command -v git)" == "$git_path_executable" ]] \
+    || fail "Git PATH authority was bypassed during $label"
+}
+
+activate_git_path_authority() {
+  git_path_directory="$work/private/tool-path"
+  git_path_executable="$git_path_directory/git"
+  mkdir "$git_path_directory"
+  write_git_path_shim "$git_executable" "$git_path_executable"
+  chmod 0555 "$git_path_executable" "$git_path_directory"
+  assert_immutable_executable_file "$git_path_executable" "Git PATH shim"
+
+  unset -f git 2>/dev/null || true
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_NAMESPACE \
+    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+    GIT_QUARANTINE_PATH GIT_OPTIONAL_LOCKS GIT_REPLACE_REF_BASE \
+    GIT_SHALLOW_FILE GIT_CONFIG_PARAMETERS GIT_EXEC_PATH \
+    GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS || true
+  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_COUNT=0
+  PATH="$git_path_directory:$PATH"
+  export PATH
+  hash -r
+  [[ "$(command -v git)" == "$git_path_executable" ]] \
+    || fail "private Git PATH authority could not be activated"
+  [[ "$(git --version)" == "$("$git_executable" --version)" ]] \
+    || fail "private Git PATH authority does not execute the expected Git"
+
+  git_path_authority_baseline="$work/private/git-path-authority-baseline.tsv"
+  write_git_path_authority "$git_path_authority_baseline"
+  assert_git_path_authority_unchanged "Git PATH authority initialization"
+}
+
 write_runtime_tools() {
   local destination=$1
-  printf 'role\tpath\tidentity\tmode\tsha256\tversion\n' >"$destination"
+  printf 'role\tpath\tidentity\tmode\tsha256\tobservation\n' >"$destination"
   local index
   for index in "${!runtime_roles[@]}"; do
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
@@ -384,7 +496,7 @@ write_runtime_tools() {
       "$(path_identity "${runtime_paths[$index]}")" \
       "$(entry_mode "${runtime_paths[$index]}")" \
       "$(sha256_file "${runtime_paths[$index]}")" \
-      "${runtime_versions[$index]}" \
+      "${runtime_observations[$index]}" \
       >>"$destination"
   done
 }
@@ -396,6 +508,7 @@ assert_runtime_tools_unchanged() {
   cmp -s "$runtime_tools_baseline" "$observed" \
     || fail "runtime tool authority changed during $label"
   rm -f "$observed"
+  assert_git_path_authority_unchanged "$label"
 }
 
 resolve_runtime_library() {
@@ -482,6 +595,10 @@ for external in \
     fail "output must be disjoint from every proof input"
   fi
 done
+assert_pairwise_disjoint_paths "proof roots" \
+  "$ROOT" "$repository" "$output" "$artifact_repository" "$artifact_tuple" \
+  "$zw3rk_owner_proof_bundle" "$bitgongjakso_owner_proof_bundle" \
+  "$kalxas_owner_proof_bundle" "$git_executable" "$gradle"
 
 coordinator="$ROOT/scripts/architecture/run-local-split-distribution-proof.sh"
 verifier="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
@@ -549,6 +666,12 @@ for runtime_input in \
     fail "output must be disjoint from every runtime input"
   fi
 done
+assert_pairwise_disjoint_paths "proof and runtime roots" \
+  "$ROOT" "$repository" "$output" "$artifact_repository" "$artifact_tuple" \
+  "$zw3rk_owner_proof_bundle" "$bitgongjakso_owner_proof_bundle" \
+  "$kalxas_owner_proof_bundle" "$git_executable" "$gradle" \
+  "$JAVA_HOME" "$CARDANO_BEAN_LIBSODIUM" "$CARDANO_BEAN_LIBBLST" \
+  "$CARDANO_BEAN_LIBSECP256K1"
 
 git_executable_sha=$(sha256_file "$git_executable")
 gradle_executable_sha=$(sha256_file "$gradle")
@@ -591,13 +714,6 @@ PERL
 [[ "$tuple_ledger" =~ ^[0-9a-f]{64}$ && "$tuple_tree" =~ ^[0-9a-f]{64}$ ]] \
   || fail "artifact tuple SHA-256 is malformed"
 
-"$artifact_verifier" \
-  --source-repository "$repository" \
-  --source-sha "$source_sha" \
-  --artifact-tuple "$artifact_tuple" \
-  "$artifact_repository" >/dev/null \
-  || fail "artifact repository or tuple failed source-bound verification"
-
 owner_bundle_for() {
   case "$1" in
     zw3rk) printf '%s\n' "$zw3rk_owner_proof_bundle" ;;
@@ -606,16 +722,6 @@ owner_bundle_for() {
     *) return 1 ;;
   esac
 }
-
-for owner in zw3rk bitgongjakso kalxas; do
-  "$owner_verifier" \
-    --repository "$repository" \
-    --bundle "$(owner_bundle_for "$owner")" \
-    --owner "$owner" \
-    --cut-sha "$source_sha" \
-    --version "$version" >/dev/null \
-    || fail "$owner owner proof failed source-bound verification"
-done
 
 output_parent=${output%/*}
 output_name=${output##*/}
@@ -627,6 +733,11 @@ work_identity=$(path_identity "$work")
 mkdir -p "$work/private" "$work/proof/inputs/owner-proofs" \
   "$work/proof/node/run-1/evidence" "$work/proof/node/run-2/evidence" \
   "$work/proof/owners"
+proof_tmp="$work/private/tmp"
+mkdir "$proof_tmp"
+proof_tmp_identity=$(path_identity "$proof_tmp")
+TMPDIR="$proof_tmp"
+export TMPDIR
 published=0
 cleanup() {
   local status=$1
@@ -648,8 +759,51 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 trap 'cleanup 129' HUP
 
+activate_git_path_authority
+
 assert_no_shared_regular_inodes \
   "$ROOT" "$repository" "coordinator and candidate source repositories"
+coordinator_git_common=$(
+  canonical_git_common_directory "$ROOT" "coordinator repository"
+)
+source_git_common=$(
+  canonical_git_common_directory "$repository" "candidate source repository"
+)
+if path_contains "$coordinator_git_common" "$source_git_common" \
+  || path_contains "$source_git_common" "$coordinator_git_common"; then
+  fail "coordinator and candidate Git common directories must be disjoint"
+fi
+[[ "$(path_identity "$coordinator_git_common")" != \
+  "$(path_identity "$source_git_common")" ]] \
+  || fail "coordinator and candidate Git common directories must have distinct identities"
+coordinator_git_objects=$(
+  canonical_directory "$coordinator_git_common/objects" \
+    "coordinator Git object store"
+)
+source_git_objects=$(
+  canonical_directory "$source_git_common/objects" "candidate Git object store"
+)
+assert_no_shared_regular_inodes \
+  "$coordinator_git_objects" "$source_git_objects" \
+  "coordinator and candidate Git object stores"
+
+"$artifact_verifier" \
+  --source-repository "$repository" \
+  --source-sha "$source_sha" \
+  --artifact-tuple "$artifact_tuple" \
+  "$artifact_repository" >/dev/null \
+  || fail "artifact repository or tuple failed source-bound verification"
+
+for owner in zw3rk bitgongjakso kalxas; do
+  "$owner_verifier" \
+    --repository "$repository" \
+    --bundle "$(owner_bundle_for "$owner")" \
+    --owner "$owner" \
+    --cut-sha "$source_sha" \
+    --version "$version" >/dev/null \
+    || fail "$owner owner proof failed source-bound verification"
+done
+assert_git_path_authority_unchanged "initial source-bound input verification"
 
 version_cache="$work/private/gradle-version-cache"
 [[ ! -e "$version_cache" && ! -L "$version_cache" ]] \
@@ -695,14 +849,14 @@ runtime_paths=(
 )
 java_version=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$jdk_release")
 [[ -n "$java_version" ]] || fail "JDK release metadata omits JAVA_VERSION"
-runtime_versions=(
-  "$("$git_executable" --version | sed 's/^git version //')"
-  "$gradle_version"
-  "$java_version"
-  "$java_version"
-  packaged-input
-  packaged-input
-  packaged-input
+runtime_observations=(
+  "git-version:$("$git_executable" --version | sed 's/^git version //')"
+  "gradle-version:$gradle_version"
+  "jdk-release-java-version:$java_version"
+  "jdk-release-java-version:$java_version"
+  content-addressed-packaged-input
+  content-addressed-packaged-input
+  content-addressed-packaged-input
 )
 runtime_tools_baseline="$work/private/runtime-tools-baseline.tsv"
 write_runtime_tools "$runtime_tools_baseline"
@@ -746,6 +900,7 @@ assert_artifact_snapshot_unchanged() {
     --artifact-tuple "$artifact_tuple" \
     "$artifact_snapshot" >/dev/null \
     || fail "artifact repository snapshot verification changed during $label"
+  assert_git_path_authority_unchanged "$label"
 }
 assert_artifact_snapshot_unchanged "artifact snapshot initialization"
 
@@ -758,20 +913,43 @@ for clone in "$clone_one" "$clone_two"; do
   assert_no_alternates "$clone"
   assert_clean_exact_repository "$clone" "fresh source clone"
 done
-assert_no_shared_regular_inodes "$clone_one" "$clone_two" "fresh source clones"
+assert_pairwise_disjoint_paths "coordinator, candidate, and run source roots" \
+  "$ROOT" "$repository" "$clone_one" "$clone_two"
+source_roots=("$ROOT" "$repository" "$clone_one" "$clone_two")
+source_root_labels=(coordinator candidate run-1 run-2)
+for ((left = 0; left < ${#source_roots[@]}; left++)); do
+  for ((right = left + 1; right < ${#source_roots[@]}; right++)); do
+    assert_no_shared_regular_inodes \
+      "${source_roots[$left]}" "${source_roots[$right]}" \
+      "${source_root_labels[$left]} and ${source_root_labels[$right]} source roots"
+  done
+done
 
-common_git_dir=$("$git_executable" -C "$repository" rev-parse --git-common-dir)
-case "$common_git_dir" in
-  /*) ;;
-  *) common_git_dir="$repository/$common_git_dir" ;;
-esac
-common_git_dir=$(cd "$common_git_dir" && pwd -P)
-assert_no_shared_regular_inodes \
-  "$common_git_dir/objects" "$clone_one/.git/objects" \
-  "source and first clone Git objects"
-assert_no_shared_regular_inodes \
-  "$common_git_dir/objects" "$clone_two/.git/objects" \
-  "source and second clone Git objects"
+clone_one_git_common=$(
+  canonical_git_common_directory "$clone_one" "first run clone"
+)
+clone_two_git_common=$(
+  canonical_git_common_directory "$clone_two" "second run clone"
+)
+git_common_directories=(
+  "$coordinator_git_common" "$source_git_common"
+  "$clone_one_git_common" "$clone_two_git_common"
+)
+assert_pairwise_disjoint_paths "all proof Git common directories" \
+  "${git_common_directories[@]}"
+git_object_directories=(
+  "$coordinator_git_objects" "$source_git_objects"
+  "$(canonical_directory "$clone_one_git_common/objects" "first run Git object store")"
+  "$(canonical_directory "$clone_two_git_common/objects" "second run Git object store")"
+)
+for ((left = 0; left < ${#git_object_directories[@]}; left++)); do
+  for ((right = left + 1; right < ${#git_object_directories[@]}; right++)); do
+    assert_no_shared_regular_inodes \
+      "${git_object_directories[$left]}" "${git_object_directories[$right]}" \
+      "${source_root_labels[$left]} and ${source_root_labels[$right]} Git object stores"
+  done
+done
+assert_git_path_authority_unchanged "source clone independence checks"
 
 export BEAN_DISTRIBUTION_PROOF_GRADLE="$gradle"
 bean_distribution_proof_gradle() {
@@ -1024,6 +1202,20 @@ for path in "${tool_paths[@]}"; do
 done
 
 cp "$runtime_tools_baseline" "$work/proof/runtime-tools.tsv"
+cp "$git_path_authority_baseline" "$work/proof/git-path-authority.tsv"
+
+git_stores="$work/proof/git-stores.tsv"
+printf 'role\troot\tcommon_dir\tcommon_identity\tobjects_dir\tobjects_identity\n' \
+  >"$git_stores"
+for index in "${!source_roots[@]}"; do
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "${source_root_labels[$index]}" "${source_roots[$index]}" \
+    "${git_common_directories[$index]}" \
+    "$(path_identity "${git_common_directories[$index]}")" \
+    "${git_object_directories[$index]}" \
+    "$(path_identity "${git_object_directories[$index]}")" \
+    >>"$git_stores"
+done
 
 census_rows="$work/proof/census-rows.tsv"
 {
@@ -1080,6 +1272,7 @@ for role_path in \
   "work_root:$work" \
   "artifact_repository_input:$artifact_repository" \
   "artifact_repository_snapshot:$artifact_snapshot" \
+  "proof_tmp:$proof_tmp" \
   "source_clone_1:$clone_one" "source_clone_2:$clone_two" \
   "node_repository_1:$node_repo_one" "node_repository_2:$node_repo_two" \
   "node_extracted_1:$node_extract_one" "node_extracted_2:$node_extract_two" \
@@ -1142,6 +1335,9 @@ execution="$work/proof/execution.properties"
   printf 'census_authority=DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08\n'
   printf 'runtime_tools_sha256=%s\n' \
     "$(sha256_file "$work/proof/runtime-tools.tsv")"
+  printf 'git_path_authority_sha256=%s\n' \
+    "$(sha256_file "$work/proof/git-path-authority.tsv")"
+  printf 'git_stores_sha256=%s\n' "$(sha256_file "$git_stores")"
   printf 'artifact_snapshot_tree_sha256=%s\n' \
     "$(sha256_file "$artifact_snapshot_ledger")"
   printf 'census_rows_sha256=%s\n' "$(sha256_file "$census_rows")"
@@ -1153,6 +1349,9 @@ execution="$work/proof/execution.properties"
 
 assert_runtime_tools_unchanged "proof publication"
 assert_artifact_snapshot_unchanged "proof publication"
+[[ -d "$proof_tmp" && ! -L "$proof_tmp" \
+  && "$(path_identity "$proof_tmp")" == "$proof_tmp_identity" ]] \
+  || fail "proof temporary root identity changed before publication"
 assert_clean_exact_repository "$ROOT" "coordinator script root"
 assert_clean_exact_repository "$repository" "repository"
 
@@ -1211,6 +1410,9 @@ fi
 [[ -d "$work" && ! -L "$work" \
   && "$(path_identity "$work" 2>/dev/null || true)" == "$work_identity" ]] \
   || fail "proof work identity changed before cleanup"
+[[ -d "$proof_tmp" && ! -L "$proof_tmp" \
+  && "$(path_identity "$proof_tmp" 2>/dev/null || true)" == "$proof_tmp_identity" ]] \
+  || fail "proof temporary root identity changed before cleanup"
 published=1
 trap - EXIT INT TERM HUP
 make_tree_removable_no_follow "$work"

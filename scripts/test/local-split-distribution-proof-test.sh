@@ -552,9 +552,11 @@ printf '%s\t%s\t%s\t%s\n' \
 if [[ "${1-}" == --version ]]; then
   if [[ -n "${BEAN_TEST_SWAP_VERIFIER_TMP_WITH:-}" ]]; then
     runtime_root=${GRADLE_USER_HOME%/*}
-    rm -rf "$runtime_root"
+    mv "$runtime_root" "$runtime_root.original"
     mv "$BEAN_TEST_SWAP_VERIFIER_TMP_WITH" "$runtime_root"
     printf '%s\n' "$runtime_root" >"$BEAN_TEST_SWAPPED_RUNTIME_CAPTURE"
+    printf '%s\n' "$runtime_root.original" \
+      >"$BEAN_TEST_SWAPPED_RUNTIME_CAPTURE.original"
   fi
   printf 'Gradle 9.4.1\n'
   exit 0
@@ -951,6 +953,9 @@ swapped_runtime_root=$(<"$cleanup_capture")
   || fail "verifier deleted a replacement temporary root"
 chmod -R u+rwX "$swapped_runtime_root"
 rm -rf "$swapped_runtime_root"
+original_runtime_root=$(<"$cleanup_capture.original")
+chmod -R u+rwX "$original_runtime_root"
+rm -rf "$original_runtime_root"
 
 wrong_runtime="$TMP/wrong-runtime"
 make_mutable_copy "$proof_output" "$wrong_runtime"
@@ -968,6 +973,22 @@ seal_tree "$wrong_runtime"
 expect_failure "coherently forged runtime authority" \
   "runtime tool authority differs from explicit expected tools" \
   "$verifier" "${verify_common[@]}" --bundle "$wrong_runtime"
+
+forged_runtime_observation="$TMP/forged-runtime-observation"
+make_mutable_copy "$proof_output" "$forged_runtime_observation"
+perl -0pi -e '
+  s{\tcontent-addressed-packaged-input$}{\tnative-version:forged}m
+    or die "native runtime observation not found\n";
+' "$forged_runtime_observation/runtime-tools.tsv"
+set_property "$forged_runtime_observation/execution.properties" \
+  runtime_tools_sha256 \
+  "$(sha256_file "$forged_runtime_observation/runtime-tools.tsv")"
+rehash_manifest_entry "$forged_runtime_observation" runtime-tools.tsv
+rehash_manifest_entry "$forged_runtime_observation" execution.properties
+seal_tree "$forged_runtime_observation"
+expect_failure "coherently forged native runtime observation" \
+  "runtime tool authority differs from explicit expected tools" \
+  "$verifier" "${verify_common[@]}" --bundle "$forged_runtime_observation"
 
 grep -Fxq $'role\tpath\tidentity\tmode\tsha256\tobservation' \
   "$proof_output/runtime-tools.tsv" \
@@ -1114,7 +1135,7 @@ for index in "${!wrong_owner_args[@]}"; do
     wrong_owner_args[index]="$TMP/kalxas-proof"
   fi
 done
-expect_failure "swapped owner proof" "zw3rk owner proof failed" \
+expect_failure "swapped owner proof" "proof roots must be pairwise disjoint" \
   "$coordinator" "${wrong_owner_args[@]}" --output "$TMP/swapped-proof"
 
 BEAN_DIST_PROOF_TEST_OMIT_APP=bean-wallet \
