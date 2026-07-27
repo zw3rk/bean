@@ -82,13 +82,24 @@ final class LedgerAccountingCheckpointCodec {
   }
 
   static void validateLiveStake(
-      Map<Credential, Long> byCredential, Map<Transaction.Input, IncrementalStake.StakeRef> index) {
+      Map<Credential, Long> byCredential,
+      Map<Transaction.Input, IncrementalStake.StakeRef> index,
+      Map<Transaction.Input, Long> liveOutputCoins) {
     Map<Credential, Long> derived = new HashMap<>();
-    for (IncrementalStake.StakeRef ref : index.values()) {
+    for (Map.Entry<Transaction.Input, IncrementalStake.StakeRef> entry : index.entrySet()) {
+      IncrementalStake.StakeRef ref = entry.getValue();
       if (ref.coin() < 0) {
         throw new IllegalStateException("checkpoint live-stake index contains a negative coin");
       }
+      Long outputCoin = liveOutputCoins.get(entry.getKey());
+      if (outputCoin == null || outputCoin.longValue() != ref.coin()) {
+        throw new IllegalStateException(
+            "checkpoint live-stake input is missing or differs in the all-output coin index");
+      }
       derived.merge(ref.credential(), ref.coin(), Math::addExact);
+    }
+    if (liveOutputCoins.values().stream().anyMatch(coin -> coin < 0)) {
+      throw new IllegalStateException("checkpoint live-output index contains a negative coin");
     }
     derived.entrySet().removeIf(entry -> entry.getValue() == 0);
     Map<Credential, Long> normalized = new HashMap<>();

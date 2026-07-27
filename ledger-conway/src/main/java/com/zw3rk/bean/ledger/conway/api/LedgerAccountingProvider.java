@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
@@ -79,7 +80,7 @@ import java.util.Set;
  */
 public final class LedgerAccountingProvider {
 
-  private static final int CHECKPOINT_PAYLOAD_ARITY = 15;
+  private static final int CHECKPOINT_PAYLOAD_ARITY = 17;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
   private static final Comparator<Credential> CREDENTIAL_ORDER =
@@ -95,6 +96,7 @@ public final class LedgerAccountingProvider {
   private final Deque<LocalUndo> localJournal = new ArrayDeque<>();
   private final Map<String, Long> lifetimeBlocks = new HashMap<>();
   private final Map<String, Long> lifetimePoolRewards = new HashMap<>();
+  private final Map<Transaction.Input, Long> liveOutputCoins = new HashMap<>();
 
   private String era;
   private Frontier frontier = Frontier.origin();
@@ -105,6 +107,7 @@ public final class LedgerAccountingProvider {
   private GovState govState;
   private VoteDelegationState voteDelegation;
   private GovRelation relation;
+  private long pendingTreasuryDonation;
 
   private LedgerAccountingProvider(
       ChainIdentity identity,
@@ -126,6 +129,10 @@ public final class LedgerAccountingProvider {
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
     validateProtocol(this.rawProtocol, protocolComplete);
+    if (this.rawProtocol != null) {
+      ledger.seedPoolDeposit(
+          SnapshotLoader.protocolParamsFromArray(this.rawProtocol).poolDeposit());
+    }
     ledger.enableJournal(configuration.maxRollbackDepth());
   }
 
@@ -143,14 +150,19 @@ public final class LedgerAccountingProvider {
       boolean protocolComplete,
       Frontier settledFrontier,
       BoundaryStateSeed boundarySeed,
-      Iterable<UtxoSeed> liveUtxo) {
+      Iterable<UtxoSeed> liveUtxo,
+      long pendingTreasuryDonation) {
     Objects.requireNonNull(ledgerCheckpoint, "ledgerCheckpoint");
     Objects.requireNonNull(settledFrontier, "settledFrontier");
     Objects.requireNonNull(boundarySeed, "boundarySeed");
     Objects.requireNonNull(liveUtxo, "liveUtxo");
+    if (pendingTreasuryDonation < 0) {
+      throw new IllegalArgumentException("pending treasury donation must be non-negative");
+    }
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint.clone()));
-    LedgerAccountingSnapshotSeed.seedExactUtxo(ledger, liveUtxo, null);
+    Map<Transaction.Input, Long> liveOutputCoins =
+        LedgerAccountingSnapshotSeed.seedExactUtxo(ledger, liveUtxo, null);
     LedgerAccountingSnapshotSeed.BoundaryState boundary =
         LedgerAccountingSnapshotSeed.fromBoundarySeed(boundarySeed);
     LedgerAccountingProvider provider =
@@ -165,6 +177,8 @@ public final class LedgerAccountingProvider {
             boundary.voteDelegation(),
             boundary.relation());
     provider.frontier = settledFrontier;
+    provider.liveOutputCoins.putAll(liveOutputCoins);
+    provider.pendingTreasuryDonation = pendingTreasuryDonation;
     return provider;
   }
 
@@ -203,6 +217,8 @@ public final class LedgerAccountingProvider {
               + expectedFrontier);
     }
     provider.frontier = seed.frontier();
+    provider.liveOutputCoins.putAll(seed.liveOutputCoins());
+    provider.pendingTreasuryDonation = seed.pendingTreasuryDonation();
     return provider;
   }
 
@@ -240,11 +256,16 @@ public final class LedgerAccountingProvider {
     byte[] ledgerCheckpoint = bytes(r.readByteString());
     Map<Credential, Long> liveStake = readCredentialLongMap(r);
     Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex = readLiveIndex(r);
+    Map<Transaction.Input, Long> liveOutputCoins = readInputLongMap(r, "live-output coins");
+    long pendingTreasuryDonation = r.readUInt();
+    if (pendingTreasuryDonation < 0) {
+      throw new IllegalStateException("checkpoint pending treasury donation exceeds signed coin");
+    }
     byte[] lastBlockFingerprint = readOptionalBytes(r);
     byte[] boundaryCheckpoint = bytes(r.readByteString());
     requireConsumed(r, "accounting provider checkpoint payload");
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
-    LedgerAccountingCheckpointCodec.validateLiveStake(liveStake, liveIndex);
+    LedgerAccountingCheckpointCodec.validateLiveStake(liveStake, liveIndex, liveOutputCoins);
 
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
@@ -267,6 +288,8 @@ public final class LedgerAccountingProvider {
     provider.lifetimeBlocks.putAll(lifetimeBlocks);
     provider.lifetimePoolRewards.putAll(lifetimeRewards);
     provider.lastBlockFingerprint = lastBlockFingerprint;
+    provider.liveOutputCoins.putAll(liveOutputCoins);
+    provider.pendingTreasuryDonation = pendingTreasuryDonation;
     return provider;
   }
 
@@ -285,7 +308,7 @@ public final class LedgerAccountingProvider {
           "block era " + block.era() + " does not match provider era " + era);
     }
     byte[] fingerprint = blockFingerprint(block);
-    long currentBlockNo = frontier.blockNo().orElse(0L);
+    long currentBlockNo = frontier.blockNo().orElse(-1L);
     Point tip = frontier.point().orElse(null);
     if (block.blockNo() <= currentBlockNo) {
       if (block.blockNo() == currentBlockNo
@@ -340,7 +363,7 @@ public final class LedgerAccountingProvider {
 
     List<DecodedEffects> transactions = decodeTransactions(block);
     Frontier appliedFrontier = Frontier.at(block.point(), block.blockNo());
-    LocalUndo before = snapshotLocal(appliedFrontier);
+    LocalUndo before = snapshotLocal(appliedFrontier, transactions);
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
     try {
       List<BoundaryResult> boundaryResults = new ArrayList<>();
@@ -356,6 +379,7 @@ public final class LedgerAccountingProvider {
         }
         txThisEpoch = 0;
         ledger.tickEpoch(rewards);
+        transferPendingTreasuryDonation();
         BoundaryInput input = boundaries.get(completedEpoch + 1);
         if (input != null) {
           boundaryResults.add(evaluateBoundary(input));
@@ -371,6 +395,8 @@ public final class LedgerAccountingProvider {
           Transaction transaction = decoded.body();
           ledger.applyTransaction(transaction);
           ledger.accrueFees(transaction.fee());
+          foldValidOutputs(transaction);
+          pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
           TxStakeCerts certificates = effects.stakeCertificates();
           if (!certificates.isEmpty()) {
             ledger.applyStakeCerts(certificates);
@@ -378,8 +404,10 @@ public final class LedgerAccountingProvider {
           govState = govState.applyTx(transaction.txId(), effects.governance());
           voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
         } else {
+          long collateralFee = collateralFee(effects);
           ledger.applyInvalidTransactionCollateral(decoded.body());
-          ledger.accrueFees(decoded.body().collateral().total());
+          ledger.accrueFees(collateralFee);
+          foldInvalidCollateral(decoded.body());
         }
       }
       ledger.commitBlock();
@@ -465,12 +493,14 @@ public final class LedgerAccountingProvider {
     payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
     writeCredentialLongMap(payload, ledger.incrementalStakeByCredential());
     writeLiveIndex(payload, ledger.incrementalStakeIndex());
+    writeInputLongMap(payload, liveOutputCoins);
+    payload.writeUInt(pendingTreasuryDonation);
     writeOptionalBytes(payload, lastBlockFingerprint);
     payload.writeBytes(GovStateCheckpointCodec.encode(govState, voteDelegation));
     byte[] payloadBytes = payload.toByteArray();
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     LedgerAccountingCheckpointCodec.validateLiveStake(
-        ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex());
+        ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex(), liveOutputCoins);
     return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
   }
 
@@ -493,7 +523,8 @@ public final class LedgerAccountingProvider {
         lifetimePoolRewards,
         pots,
         ledger.circulation(configuration.maxLovelaceSupply()),
-        protocol);
+        protocol,
+        Optional.of(pendingTreasuryDonation));
   }
 
   /** Immutable accounting data for one staking credential. */
@@ -601,6 +632,7 @@ public final class LedgerAccountingProvider {
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
             govState, rawProtocol, relation, input.enteredEpoch(), inputs);
+    ledger.returnEnactedProposalDeposits(outcome.enactedIds());
     relation = outcome.enacted();
     List<GovActionId> removed = new ArrayList<>(outcome.enactedIds());
     removed.addAll(outcome.expiredIds());
@@ -609,6 +641,7 @@ public final class LedgerAccountingProvider {
     if (input.enforce()) {
       rawProtocol = candidate.clone();
       protocolComplete = true;
+      ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(candidate).poolDeposit());
     }
     return new BoundaryResult(
         input.enteredEpoch(),
@@ -630,7 +663,95 @@ public final class LedgerAccountingProvider {
         .orElse(null);
   }
 
-  private LocalUndo snapshotLocal(Frontier appliedFrontier) {
+  private void transferPendingTreasuryDonation() {
+    if (pendingTreasuryDonation == 0) {
+      return;
+    }
+    Pots pots =
+        ledger
+            .pots()
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "cannot transfer treasury donations without exact pots"));
+    ledger.seedPots(
+        new Pots(
+            Math.addExact(pots.treasury(), pendingTreasuryDonation), pots.reserves(), pots.fees()));
+    pendingTreasuryDonation = 0;
+  }
+
+  private long collateralFee(DecodedEffects effects) {
+    Transaction transaction = effects.transaction().body();
+    long collateralInputs = 0;
+    for (Transaction.Input input : transaction.collateral().inputs()) {
+      Long coin = liveOutputCoins.get(input);
+      if (coin == null) {
+        throw new IllegalStateException(
+            "cannot derive invalid transaction collateral from missing live output " + input);
+      }
+      collateralInputs = Math.addExact(collateralInputs, coin);
+    }
+    Transaction.Output returned = transaction.collateral().returnOutput();
+    long returnCoin = returned == null ? 0 : returned.value().coin();
+    long derived = Math.subtractExact(collateralInputs, returnCoin);
+    if (derived < 0) {
+      throw new IllegalStateException("invalid transaction collateral return exceeds its inputs");
+    }
+    if (effects.explicitTotalCollateral().isPresent()
+        && effects.explicitTotalCollateral().orElseThrow() != derived) {
+      throw new IllegalStateException(
+          "explicit total collateral "
+              + effects.explicitTotalCollateral().orElseThrow()
+              + " does not match inputs minus return "
+              + derived);
+    }
+    return derived;
+  }
+
+  private void foldValidOutputs(Transaction transaction) {
+    transaction.inputs().forEach(liveOutputCoins::remove);
+    for (int index = 0; index < transaction.outputs().size(); index++) {
+      Transaction.Output output = transaction.outputs().get(index);
+      liveOutputCoins.put(new Transaction.Input(transaction.txId(), index), output.value().coin());
+    }
+  }
+
+  private void foldInvalidCollateral(Transaction transaction) {
+    transaction.collateral().inputs().forEach(liveOutputCoins::remove);
+    Transaction.Output returned = transaction.collateral().returnOutput();
+    if (returned != null) {
+      liveOutputCoins.put(
+          new Transaction.Input(transaction.txId(), transaction.outputs().size()),
+          returned.value().coin());
+    }
+  }
+
+  private LocalUndo snapshotLocal(Frontier appliedFrontier, List<DecodedEffects> transactions) {
+    Set<Transaction.Input> touched = new LinkedHashSet<>();
+    for (DecodedEffects effects : transactions) {
+      Transaction transaction = effects.transaction().body();
+      if (effects.transaction().valid()) {
+        touched.addAll(transaction.inputs());
+        for (int index = 0; index < transaction.outputs().size(); index++) {
+          touched.add(new Transaction.Input(transaction.txId(), index));
+        }
+      } else {
+        touched.addAll(transaction.collateral().inputs());
+        if (transaction.collateral().returnOutput() != null) {
+          touched.add(new Transaction.Input(transaction.txId(), transaction.outputs().size()));
+        }
+      }
+    }
+    Map<Transaction.Input, Long> priorOutputCoins = new HashMap<>();
+    Set<Transaction.Input> absentOutputCoins = new LinkedHashSet<>();
+    for (Transaction.Input input : touched) {
+      Long prior = liveOutputCoins.get(input);
+      if (prior == null) {
+        absentOutputCoins.add(input);
+      } else {
+        priorOutputCoins.put(input, prior);
+      }
+    }
     return new LocalUndo(
         appliedFrontier,
         era,
@@ -643,7 +764,12 @@ public final class LedgerAccountingProvider {
         govState,
         voteDelegation,
         relation,
-        copy(lastBlockFingerprint));
+        copy(lastBlockFingerprint),
+        pendingTreasuryDonation,
+        ledger.pots(),
+        ledger.poolDeposit(),
+        Map.copyOf(priorOutputCoins),
+        Set.copyOf(absentOutputCoins));
   }
 
   private void restoreLocal(LocalUndo undo) {
@@ -660,6 +786,11 @@ public final class LedgerAccountingProvider {
     voteDelegation = undo.voteDelegation();
     relation = undo.relation();
     lastBlockFingerprint = copy(undo.lastBlockFingerprint());
+    pendingTreasuryDonation = undo.pendingTreasuryDonation();
+    undo.pots().ifPresent(ledger::seedPots);
+    ledger.seedPoolDeposit(undo.poolDeposit());
+    undo.absentOutputCoins().forEach(liveOutputCoins::remove);
+    liveOutputCoins.putAll(undo.priorOutputCoins());
   }
 
   private static List<DecodedEffects> decodeTransactions(Block block) {
@@ -679,9 +810,30 @@ public final class LedgerAccountingProvider {
               transaction,
               StakeDelegationCerts.fromTxBody(rawBody),
               DelegationCerts.fromTxBody(rawBody),
-              Governance.fromTxBody(rawBody)));
+              Governance.fromTxBody(rawBody),
+              explicitTotalCollateral(rawBody)));
     }
     return List.copyOf(decoded);
+  }
+
+  private static OptionalLong explicitTotalCollateral(byte[] rawBody) {
+    CborReader reader = reader(rawBody);
+    long count = reader.readMapHeader();
+    boolean indefinite = count < 0;
+    OptionalLong total = OptionalLong.empty();
+    for (long index = 0; indefinite ? !reader.tryReadBreak() : index < count; index++) {
+      long key = reader.readUInt();
+      if (key == 17L) {
+        if (total.isPresent()) {
+          throw new IllegalStateException("duplicate transaction_body key 17");
+        }
+        total = OptionalLong.of(reader.readUInt());
+      } else {
+        reader.skipValue();
+      }
+    }
+    requireConsumed(reader, "transaction body");
+    return total;
   }
 
   private static byte[] blockFingerprint(Block block) {
@@ -1014,6 +1166,33 @@ public final class LedgerAccountingProvider {
     return out;
   }
 
+  private static void writeInputLongMap(CborWriter w, Map<Transaction.Input, Long> values) {
+    List<Transaction.Input> keys = values.keySet().stream().sorted(INPUT_ORDER).toList();
+    w.writeMapHeader(keys.size());
+    for (Transaction.Input input : keys) {
+      w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
+      w.writeUInt(values.get(input));
+    }
+  }
+
+  private static Map<Transaction.Input, Long> readInputLongMap(CborReader r, String label) {
+    long count = r.readMapHeader();
+    Map<Transaction.Input, Long> out = new LinkedHashMap<>(capacity(count));
+    Transaction.Input previous = null;
+    for (long i = 0; i < count; i++) {
+      requireArray(r, 2, label + " input");
+      Transaction.Input input = new Transaction.Input(bytes(r.readByteString()), r.readUInt());
+      if (previous != null && INPUT_ORDER.compare(previous, input) >= 0) {
+        throw new IllegalStateException(label + " inputs are not in strict order");
+      }
+      if (out.put(input, r.readUInt()) != null) {
+        throw new IllegalStateException(label + " contains a duplicate input");
+      }
+      previous = input;
+    }
+    return out;
+  }
+
   private static void writeCredential(CborWriter w, Credential credential) {
     w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
   }
@@ -1080,7 +1259,8 @@ public final class LedgerAccountingProvider {
       ConwayTx.DecodedTransaction transaction,
       TxStakeCerts stakeCertificates,
       DelegationCerts.TxDelegations voteDelegations,
-      Governance.TxGovernance governance) {}
+      Governance.TxGovernance governance,
+      OptionalLong explicitTotalCollateral) {}
 
   private record LocalUndo(
       Frontier appliedFrontier,
@@ -1094,11 +1274,19 @@ public final class LedgerAccountingProvider {
       GovState govState,
       VoteDelegationState voteDelegation,
       GovRelation relation,
-      byte[] lastBlockFingerprint) {
+      byte[] lastBlockFingerprint,
+      long pendingTreasuryDonation,
+      Optional<Pots> pots,
+      long poolDeposit,
+      Map<Transaction.Input, Long> priorOutputCoins,
+      Set<Transaction.Input> absentOutputCoins) {
 
     private LocalUndo {
       rawProtocol = copy(rawProtocol);
       lastBlockFingerprint = copy(lastBlockFingerprint);
+      pots = pots == null ? Optional.empty() : pots;
+      priorOutputCoins = Map.copyOf(priorOutputCoins);
+      absentOutputCoins = Set.copyOf(absentOutputCoins);
     }
 
     @Override
@@ -1204,8 +1392,8 @@ public final class LedgerAccountingProvider {
         throw new IllegalArgumentException(
             "frontier point and block number must either both be present or both be absent");
       }
-      if (blockNo.isPresent() && blockNo.orElseThrow() <= 0) {
-        throw new IllegalArgumentException("frontier block number must be positive");
+      if (blockNo.isPresent() && blockNo.orElseThrow() < 0) {
+        throw new IllegalArgumentException("frontier block number must be non-negative");
       }
     }
 
@@ -1641,7 +1829,8 @@ public final class LedgerAccountingProvider {
       Map<String, Long> lifetimePoolRewards,
       Optional<PotsView> pots,
       Optional<Long> circulation,
-      Optional<ProtocolIdentity> protocol) {
+      Optional<ProtocolIdentity> protocol,
+      Optional<Long> pendingTreasuryDonation) {
 
     public StateView {
       Objects.requireNonNull(chain, "chain");
@@ -1653,6 +1842,11 @@ public final class LedgerAccountingProvider {
       pots = pots == null ? Optional.empty() : pots;
       circulation = circulation == null ? Optional.empty() : circulation;
       protocol = protocol == null ? Optional.empty() : protocol;
+      pendingTreasuryDonation =
+          pendingTreasuryDonation == null ? Optional.empty() : pendingTreasuryDonation;
+      if (pendingTreasuryDonation.isPresent() && pendingTreasuryDonation.orElseThrow() < 0) {
+        throw new IllegalArgumentException("pending treasury donation must be non-negative");
+      }
     }
 
     /** Convenience view of the frontier point; empty only at origin. */

@@ -460,7 +460,7 @@ final class LedgerAccountingProviderTest {
         () ->
             provider.apply(
                 block(
-                    1L,
+                    0L,
                     new LedgerAccountingProvider.Point(40_000L, bytes(32, 0x71)),
                     42L,
                     0x41,
@@ -477,7 +477,7 @@ final class LedgerAccountingProviderTest {
         () ->
             provider.apply(
                 block(
-                    1L,
+                    0L,
                     new LedgerAccountingProvider.Point(40_001L, bytes(32, 0x72)),
                     42L,
                     0x41,
@@ -575,8 +575,7 @@ final class LedgerAccountingProviderTest {
 
     LedgerAccountingProvider.Point first =
         new LedgerAccountingProvider.Point(70_000L, bytes(32, 0x20));
-    LedgerAccountingProvider.Block canonical =
-        block(0L, first, 42L, 0x41, List.of(), List.of());
+    LedgerAccountingProvider.Block canonical = block(0L, first, 42L, 0x41, List.of(), List.of());
     provider.apply(canonical);
     assertEquals(provider.state(), provider.apply(canonical).state());
     assertEquals(LedgerAccountingProvider.Frontier.at(first, 0L), provider.state().frontier());
@@ -922,10 +921,8 @@ final class LedgerAccountingProviderTest {
   void enactedProposalDepositsReturnOnceAndSurviveCheckpointRollbackReplay() {
     byte[] committeeHot = bytes(28, 0x61);
     SeededProposal proposal =
-        parameterChangeSeed(
-            Optional.empty(), committeeHot, 10L, 1L, 0x51, 2_000_000L, 0x73);
-    LedgerAccountingProvider registered =
-        providerWithProposalDeposit(proposal, true, committeeHot);
+        parameterChangeSeed(Optional.empty(), committeeHot, 10L, 1L, 0x51, 2_000_000L, 0x73);
+    LedgerAccountingProvider registered = providerWithProposalDeposit(proposal, true, committeeHot);
     byte[] before = registered.checkpoint();
     LedgerAccountingProvider.Point point =
         new LedgerAccountingProvider.Point(110_000L, bytes(32, 0x60));
@@ -973,8 +970,7 @@ final class LedgerAccountingProviderTest {
   void snapshotPoolDepositTracksEnactmentAndRetirementAcrossRollbackRestore() {
     byte[] committeeHot = bytes(28, 0x61);
     SeededProposal update =
-        parameterChangeSeed(
-            Optional.empty(), committeeHot, 6L, 700_000_000L, 0x52, 0L, 0x73);
+        parameterChangeSeed(Optional.empty(), committeeHot, 6L, 700_000_000L, 0x52, 0L, 0x73);
     LedgerAccountingProvider.Point snapshotPoint =
         new LedgerAccountingProvider.Point(50_000L, bytes(32, 0x73));
     LedgerAccountingProvider provider =
@@ -994,8 +990,7 @@ final class LedgerAccountingProviderTest {
         .transactions()
         .forEach(transaction -> transactions.add(transaction.standaloneTransaction()));
     transactions.add(poolRetirementTx(0x7A, 44L));
-    provider.apply(
-        blockWithParent(1L, snapshotPoint, tabled, 42L, 0x41, transactions, List.of()));
+    provider.apply(blockWithParent(1L, snapshotPoint, tabled, 42L, 0x41, transactions, List.of()));
     LedgerAccountingProvider.Point enactedPoint =
         new LedgerAccountingProvider.Point(50_002L, bytes(32, 0x75));
     provider.apply(
@@ -1043,35 +1038,25 @@ final class LedgerAccountingProviderTest {
             LedgerAccountingProvider.Frontier.origin(),
             LedgerAccountingProvider.BoundaryStateSeed.empty(),
             List.of(
-                new LedgerAccountingProvider.UtxoSeed(
-                    seedTxId, 0L, baseAddress(0x71), 6_000_000L)),
+                new LedgerAccountingProvider.UtxoSeed(seedTxId, 0L, baseAddress(0x71), 6_000_000L)),
             0L);
     byte[] enterpriseSpend =
         spendToAddressTx(seedTxId, 0L, enterpriseAddress(0x62), 5_000_000L, 1_000_000L);
     byte[] enterpriseTxId = ConwayTx.decodeTransaction(enterpriseSpend).body().txId();
     byte[] firstInvalid =
-        invalidCollateralTx(
-            enterpriseTxId, 0L, baseAddress(0x72), 3_000_000L, Optional.empty());
+        invalidCollateralTx(enterpriseTxId, 0L, baseAddress(0x72), 3_000_000L, Optional.empty());
     byte[] firstInvalidId = ConwayTx.decodeTransaction(firstInvalid).body().txId();
     LedgerAccountingProvider.Point firstPoint =
         new LedgerAccountingProvider.Point(120_000L, bytes(32, 0x70));
     provider.apply(
-        block(
-            0L,
-            firstPoint,
-            42L,
-            0x41,
-            List.of(enterpriseSpend, firstInvalid),
-            List.of()));
+        block(0L, firstPoint, 42L, 0x41, List.of(enterpriseSpend, firstInvalid), List.of()));
     assertEquals(3_000_000L, provider.account(credential(0x72)).utxoStake());
     assertEquals(3_000_000L, provider.state().pots().orElseThrow().fees());
     byte[] firstCheckpoint = provider.checkpoint();
 
     LedgerAccountingProvider restored =
         LedgerAccountingProvider.restore(identity(), firstCheckpoint);
-    byte[] consumeReturn =
-        invalidCollateralTx(
-            firstInvalidId, 0L, null, 0L, Optional.empty());
+    byte[] consumeReturn = invalidCollateralTx(firstInvalidId, 0L, null, 0L, Optional.empty());
     LedgerAccountingProvider.Block second =
         blockWithParent(
             1L,
@@ -1097,9 +1082,7 @@ final class LedgerAccountingProviderTest {
                     new LedgerAccountingProvider.Point(120_002L, bytes(32, 0x72)),
                     42L,
                     0x42,
-                    List.of(
-                        invalidCollateralTx(
-                            bytes(32, 0x7F), 0L, null, 0L, Optional.empty())),
+                    List.of(invalidCollateralTx(bytes(32, 0x7F), 0L, null, 0L, Optional.empty())),
                     List.of())));
     assertArrayEquals(beforeMissing, restored.checkpoint());
     assertThrows(
@@ -1113,12 +1096,7 @@ final class LedgerAccountingProviderTest {
                     42L,
                     0x42,
                     List.of(
-                        invalidCollateralTx(
-                            firstInvalidId,
-                            0L,
-                            null,
-                            0L,
-                            Optional.of(2_000_000L))),
+                        invalidCollateralTx(firstInvalidId, 0L, null, 0L, Optional.of(2_000_000L))),
                     List.of())),
         "an explicit total collateral must equal inputs minus return");
   }
@@ -1128,21 +1106,12 @@ final class LedgerAccountingProviderTest {
     LedgerAccountingProvider provider = provider();
     LedgerAccountingProvider.Point donationPoint =
         new LedgerAccountingProvider.Point(130_000L, bytes(32, 0x74));
-    provider.apply(
-        block(
-            0L,
-            donationPoint,
-            42L,
-            0x41,
-            List.of(donationTx(7L)),
-            List.of()));
+    provider.apply(block(0L, donationPoint, 42L, 0x41, List.of(donationTx(7L)), List.of()));
     assertEquals(Optional.of(7L), provider.state().pendingTreasuryDonation());
     byte[] pending = provider.checkpoint();
     assertEquals(
         Optional.of(7L),
-        LedgerAccountingProvider.restore(identity(), pending)
-            .state()
-            .pendingTreasuryDonation());
+        LedgerAccountingProvider.restore(identity(), pending).state().pendingTreasuryDonation());
 
     LedgerAccountingProvider.Block boundary =
         blockWithParent(
@@ -1468,8 +1437,7 @@ final class LedgerAccountingProviderTest {
 
   private static byte[] spendTx(
       byte[] inputTxId, long inputIndex, int outputCredential, long outputCoin, long fee) {
-    return spendToAddressTx(
-        inputTxId, inputIndex, baseAddress(outputCredential), outputCoin, fee);
+    return spendToAddressTx(inputTxId, inputIndex, baseAddress(outputCredential), outputCoin, fee);
   }
 
   private static byte[] spendToAddressTx(
@@ -1623,13 +1591,11 @@ final class LedgerAccountingProviderTest {
         new com.zw3rk.bean.ledger.conway.Governance.GovActionId(
             proposal.actionId().transactionId(), proposal.actionId().index());
     var procedure =
-        ConwayTx.decodeTransaction(
-                proposal.transactions().getFirst().standaloneTransaction())
+        ConwayTx.decodeTransaction(proposal.transactions().getFirst().standaloneTransaction())
             .body()
             .governanceProposals()
             .getFirst();
-    ledger.seedProposalDeposits(
-        Map.of(internalId, procedure), Map.of(internalId, 1_000L));
+    ledger.seedProposalDeposits(Map.of(internalId, procedure), Map.of(internalId, 1_000L));
     Credential returnCredential = Credential.keyHash(bytes(28, 0x73));
     ledger.seedRewards(Map.of(returnCredential, 0L));
     if (registeredReturnAccount) {
@@ -1728,8 +1694,7 @@ final class LedgerAccountingProviderTest {
       byte[] committeeHot,
       long key,
       int anchorByte) {
-    return parameterChangeSeed(
-        previous, committeeHot, key, 1L, anchorByte, 0L, 0x70);
+    return parameterChangeSeed(previous, committeeHot, key, 1L, anchorByte, 0L, 0x70);
   }
 
   private static SeededProposal parameterChangeSeed(
@@ -1741,8 +1706,7 @@ final class LedgerAccountingProviderTest {
       long deposit,
       int returnCredential) {
     byte[] proposal =
-        parameterChangeProposalTx(
-            previous, key, value, anchorByte, deposit, returnCredential);
+        parameterChangeProposalTx(previous, key, value, anchorByte, deposit, returnCredential);
     byte[] proposalTxId = ConwayTx.decodeTransaction(proposal).body().txId();
     var actionId = new LedgerAccountingProvider.ActionId(proposalTxId, 0);
     byte[] vote = committeeYesVoteTx(actionId, committeeHot);
@@ -1769,8 +1733,10 @@ final class LedgerAccountingProviderTest {
     body.writeUInt(deposit).writeBytes(rewardAddress(returnCredential));
     body.writeArrayHeader(4).writeUInt(0);
     if (previous.isPresent()) {
-      LedgerAccountingProvider.ActionId value = previous.orElseThrow();
-      body.writeArrayHeader(2).writeBytes(value.transactionId()).writeUInt(value.index());
+      LedgerAccountingProvider.ActionId predecessor = previous.orElseThrow();
+      body.writeArrayHeader(2)
+          .writeBytes(predecessor.transactionId())
+          .writeUInt(predecessor.index());
     } else {
       body.writeNull();
     }

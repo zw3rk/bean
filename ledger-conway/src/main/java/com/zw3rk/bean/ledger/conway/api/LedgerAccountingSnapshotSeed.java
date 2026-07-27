@@ -43,10 +43,17 @@ final class LedgerAccountingSnapshotSeed {
       GovState govState,
       VoteDelegationState voteDelegation,
       GovRelation relation,
-      LedgerAccountingProvider.Frontier frontier) {
+      LedgerAccountingProvider.Frontier frontier,
+      Map<Transaction.Input, Long> liveOutputCoins,
+      long pendingTreasuryDonation) {
 
     Seeded {
       rawProtocol = rawProtocol.clone();
+      liveOutputCoins = Map.copyOf(liveOutputCoins);
+      if (pendingTreasuryDonation < 0) {
+        throw new IllegalArgumentException(
+            "snapshot pending treasury donation exceeds signed coin");
+      }
     }
 
     @Override
@@ -97,11 +104,13 @@ final class LedgerAccountingSnapshotSeed {
     ledger.seedPoolRelays(SnapshotLoader.loadStakePoolParams(state));
     ledger.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(state));
     byte[] rawProtocol = SnapshotLoader.rawProtocolParams(state);
+    ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
     var gov = SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
     ledger.seedProposalDeposits(gov.govState().tabledProposals(), gov.expiresAfter());
     ledger.seedGovActionLifetime(SnapshotLoader.loadGovActionLifetime(rawProtocol));
 
-    seedExactUtxo(ledger, liveUtxo, SnapshotLoader.loadIncrementalStakeCredMap(state));
+    Map<Transaction.Input, Long> liveOutputCoins =
+        seedExactUtxo(ledger, liveUtxo, SnapshotLoader.loadIncrementalStakeCredMap(state));
     VoteDelegationState voteDelegation =
         VoteDelegationState.restore(
             SnapshotLoader.loadVoteDelegations(state), gov.dRepExpiry().keySet());
@@ -111,18 +120,22 @@ final class LedgerAccountingSnapshotSeed {
         gov.govState(),
         voteDelegation,
         gov.govRelation(),
-        loadSnapshotFrontier(state));
+        loadSnapshotFrontier(state),
+        liveOutputCoins,
+        loadPendingTreasuryDonation(state));
   }
 
-  static void seedExactUtxo(
+  static Map<Transaction.Input, Long> seedExactUtxo(
       LedgerState ledger,
       Iterable<LedgerAccountingProvider.UtxoSeed> liveUtxo,
       Map<Credential, Long> expectedAggregate) {
+    Map<Transaction.Input, Long> liveOutputCoins = new HashMap<>();
     for (LedgerAccountingProvider.UtxoSeed seed : liveUtxo) {
-      ledger.seedUtxo(
-          new Transaction.Input(seed.transactionId(), seed.index()),
-          seed.address(),
-          seed.lovelace());
+      Transaction.Input input = new Transaction.Input(seed.transactionId(), seed.index());
+      if (liveOutputCoins.putIfAbsent(input, seed.lovelace()) != null) {
+        throw new IllegalArgumentException("streamed live UTxO contains duplicate " + input);
+      }
+      ledger.seedUtxo(input, seed.address(), seed.lovelace());
     }
     if (expectedAggregate != null
         && !normalize(expectedAggregate).equals(normalize(ledger.incrementalStakeByCredential()))) {
@@ -130,7 +143,8 @@ final class LedgerAccountingSnapshotSeed {
           "streamed live UTxO does not match the snapshot incremental-stake aggregate");
     }
     LedgerAccountingCheckpointCodec.validateLiveStake(
-        ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex());
+        ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex(), liveOutputCoins);
+    return Map.copyOf(liveOutputCoins);
   }
 
   static BoundaryState fromBoundarySeed(LedgerAccountingProvider.BoundaryStateSeed seed) {
@@ -191,6 +205,48 @@ final class LedgerAccountingSnapshotSeed {
     long blockNo = reader.readUInt();
     return LedgerAccountingProvider.Frontier.at(
         new LedgerAccountingProvider.Point(slot, hash), blockNo);
+  }
+
+  private static long loadPendingTreasuryDonation(byte[] state) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(state));
+    walkToNewEpochState(reader);
+    enterAndSkipTo(reader, 3, "NewEpochState");
+    enterAndSkipTo(reader, 1, "EpochState");
+    enterAndSkipTo(reader, 1, "LedgerState");
+    enterAndSkipTo(reader, 5, "UTxOState");
+    return reader.readUInt();
+  }
+
+  private static void walkToNewEpochState(CborReader reader) {
+    requireArray(reader, 2, "snapshot state");
+    reader.readUInt();
+    requireArray(reader, 2, "snapshot body");
+    long arms = reader.readArrayHeader();
+    if (arms < 1) {
+      throw new IllegalStateException("snapshot ledger telescope has no current era");
+    }
+    for (long index = 0; index < arms - 1; index++) {
+      reader.skipValue();
+    }
+    requireArray(reader, 2, "snapshot current era");
+    reader.skipValue();
+    requireArray(reader, 2, "snapshot versioned ledger state");
+    reader.readUInt();
+    enterAndSkipTo(reader, 1, "Shelley ledger state");
+  }
+
+  private static void enterAndSkipTo(CborReader reader, int index, String label) {
+    long arity = reader.readArrayHeader();
+    if (arity >= 0 && arity <= index) {
+      throw new IllegalStateException(
+          label + " does not contain required field " + index + " (arity " + arity + ")");
+    }
+    for (int skipped = 0; skipped < index; skipped++) {
+      if (arity < 0 && reader.atBreak()) {
+        throw new IllegalStateException(label + " ended before required field " + index);
+      }
+      reader.skipValue();
+    }
   }
 
   private static void requireArray(CborReader reader, long expected, String label) {
