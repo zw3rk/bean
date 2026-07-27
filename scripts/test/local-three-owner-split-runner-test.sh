@@ -174,6 +174,100 @@ write_external_inputs() {
     printf 'ledger_sha256=%s\n' "$ledger_sha"
     printf 'repository_tree_sha256=%s\n' "$tree_sha"
   } >"$base/inputs/artifact-tuple.properties"
+  local owner
+  for owner in zw3rk bitgongjakso kalxas; do
+    write_owner_proof_bundle "$base/inputs/$owner-owner-proof" "$owner" "$cut_sha"
+  done
+}
+
+owner_proof_projects() {
+  case "$1" in
+    zw3rk)
+      printf '%s\n' \
+        bean-platform benchmark cbor consensus crypto crypto-ffi-sodium \
+        ledger-byron ledger-conway ledger-dijkstra network-mux \
+        network-protocols node-app node-diagnostics node-diffusion \
+        node-observability-api plutus-uplc storage testkit
+      ;;
+    bitgongjakso)
+      printf '%s\n' \
+        bean-commons bean-wallet node-ops-forge node-ops-perf node-ops-tools \
+        relay-app relay-runtime tx-fuzzer
+      ;;
+    kalxas)
+      printf '%s\n' \
+        bean-index dex-pending kalxas-chain-adapter kalxas-chain-model \
+        sentry-agent sentry-coordinator sentry-domain sentry-enricher \
+        sentry-event sentry-forktracker sentry-ingest sentry-protocol \
+        sentry-spool sentry-validator
+      ;;
+    *) fail "unknown owner proof owner: $1" ;;
+  esac
+}
+
+write_owner_proof_bundle() {
+  local bundle=$1
+  local owner=$2
+  local cut_sha=$3
+  local version="0.1.0-cut.${cut_sha:0:12}"
+  local project path
+  mkdir -p "$bundle/buildSrc" "$bundle/gradle"
+  while IFS= read -r project; do
+    mkdir -p "$bundle/$project"
+    printf 'empty=compileClasspath\n' >"$bundle/$project/gradle.lockfile"
+  done < <(owner_proof_projects "$owner")
+  printf 'empty=classpath\n' >"$bundle/buildSrc/gradle.lockfile"
+  cp "$ROOT/config/architecture/$owner-root-template/gradle/verification-metadata.xml" \
+    "$bundle/gradle/verification-metadata.xml"
+  {
+    printf 'format=bean-owner-cold-proof-bundle-v1\n'
+    printf 'owner=%s\n' "$owner"
+    printf 'cut_sha=%s\n' "$cut_sha"
+    printf 'version=%s\n' "$version"
+    printf 'path\tsha256\n'
+    (
+      cd "$bundle"
+      find . -type f ! -name manifest.tsv -print \
+        | sed 's#^\./##' \
+        | LC_ALL=C sort \
+        | while IFS= read -r path; do
+            printf '%s\t%s\n' "$path" \
+              "$(shasum -a 256 "$path" | awk '{print $1}')"
+          done
+    )
+  } >"$bundle/manifest.tsv"
+  find "$bundle" -type f -exec chmod 0444 {} +
+  find "$bundle" -type d -exec chmod 0555 {} +
+}
+
+assert_owner_proof_committed() {
+  local repository=$1
+  local owner=$2
+  local expected_project_count=$3
+  local project path actual_project_count
+  actual_project_count=0
+  while IFS= read -r project; do
+    path="$project/gradle.lockfile"
+    [[ -f "$repository/$path" ]] \
+      || fail "$owner staged root is missing $path"
+    cmp "$repository/$path" <(git -C "$repository" show "HEAD:$path") \
+      || fail "$owner $path was injected after the assembled-root commit"
+    actual_project_count=$((actual_project_count + 1))
+  done < <(owner_proof_projects "$owner")
+  [[ "$actual_project_count" == "$expected_project_count" ]] \
+    || fail "$owner expected $expected_project_count project lockfiles"
+  [[ -f "$repository/buildSrc/gradle.lockfile" ]] \
+    || fail "$owner staged root is missing buildSrc/gradle.lockfile"
+  [[ -f "$repository/gradle/verification-metadata.xml" ]] \
+    || fail "$owner staged root is missing verification metadata"
+  cmp "$repository/buildSrc/gradle.lockfile" \
+    <(git -C "$repository" show HEAD:buildSrc/gradle.lockfile) \
+    || fail "$owner buildSrc lockfile was injected after commit"
+  cmp "$repository/gradle/verification-metadata.xml" \
+    <(git -C "$repository" show HEAD:gradle/verification-metadata.xml) \
+    || fail "$owner verification metadata was injected after commit"
+  [[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
+    || fail "$owner staged root is dirty after proof-bundle injection"
 }
 
 write_archive_authority() {
@@ -211,6 +305,10 @@ runner_prepare() {
     --coordinator-archive "$base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -230,6 +328,10 @@ runner_prepare_without_archive_authority() {
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$base/coordinator/transaction" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -252,6 +354,10 @@ runner_publish() {
     --coordinator-archive "$archive" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -273,6 +379,10 @@ runner_stage_zw3rk() {
     --coordinator-archive "$base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -297,6 +407,12 @@ expect_failure "API gate rejects the wrong epoch" \
 
 runner_prepare "$fixture" "$cut_sha" "$base"
 [[ -d "$base/coordinator/transaction" ]] || fail "prepare did not publish coordinator archive"
+assert_owner_proof_committed \
+  "$base/coordinator/transaction/staged/kalxas" kalxas 14
+assert_owner_proof_committed \
+  "$base/coordinator/transaction/staged/bitgongjakso" bitgongjakso 8
+assert_owner_proof_committed \
+  "$base/coordinator/transaction/staged/zw3rk-prune-rehearsal" zw3rk 18
 [[ ! -e "$base/kalxas/cardano-bean" && ! -e "$base/bitgongjakso/cardano-bean" ]] \
   || fail "prepare published final downstream paths"
 grep -Fxq 'state=PREPARED' "$base/coordinator/transaction/state.properties" \
@@ -420,6 +536,10 @@ expect_failure "validation evidence promotion interruption" \
     --coordinator-archive "$base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -490,6 +610,10 @@ expect_failure "zw3rk staging interruption" \
     --coordinator-archive "$base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -599,6 +723,11 @@ expect_failure "path collision" "split output paths collide" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$collision_base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$collision_base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$collision_base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle \
+      "$collision_base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 protected_www=/Users/angerman/Projects/bitgongjakso/www
@@ -622,6 +751,11 @@ expect_failure "protected Bitgongjakso www target" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$collision_base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$collision_base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$collision_base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle \
+      "$collision_base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 if [[ -n "$protected_www_head" ]]; then
@@ -643,6 +777,11 @@ expect_failure "vertical-tab path" "contains a C0 or DEL byte" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$collision_base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$collision_base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$collision_base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle \
+      "$collision_base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 expect_failure "DEL path" "contains a C0 or DEL byte" \
@@ -658,6 +797,11 @@ expect_failure "DEL path" "contains a C0 or DEL byte" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$collision_base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$collision_base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$collision_base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle \
+      "$collision_base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 
@@ -681,6 +825,10 @@ expect_failure "prepare interruption" "injected fixture interruption after Kalxa
   --coordinator-archive "$interrupt_base/coordinator/transaction" \
   --coordinator-archive-authority \
     "$interrupt_base/inputs/coordinator-archive-authority.properties" \
+  --zw3rk-owner-proof-bundle "$interrupt_base/inputs/zw3rk-owner-proof" \
+  --bitgongjakso-owner-proof-bundle \
+    "$interrupt_base/inputs/bitgongjakso-owner-proof" \
+  --kalxas-owner-proof-bundle "$interrupt_base/inputs/kalxas-owner-proof" \
   --zw3rk-prune-staging "$interrupt_base/zw3rk-prune-rehearsal" \
   --zw3rk-prune-authority "$interrupt_base/inputs/zw3rk-prune-authority.properties"
 [[ ! -e "$interrupt_base/coordinator/transaction" \
@@ -793,6 +941,10 @@ expect_failure "publish interruption" "injected fixture interruption after Kalxa
     --coordinator-archive "$publish_base/coordinator/transaction" \
     --coordinator-archive-authority \
       "$publish_base/inputs/coordinator-archive-authority.properties" \
+    --zw3rk-owner-proof-bundle "$publish_base/inputs/zw3rk-owner-proof" \
+    --bitgongjakso-owner-proof-bundle \
+      "$publish_base/inputs/bitgongjakso-owner-proof" \
+    --kalxas-owner-proof-bundle "$publish_base/inputs/kalxas-owner-proof" \
     --zw3rk-prune-staging "$publish_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority \
       "$publish_base/inputs/zw3rk-prune-authority.properties"
