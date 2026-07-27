@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 PACKAGER_SOURCE="$ROOT/scripts/architecture/package-local-split-acceptance-bundle.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+OWNER_VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-split-acceptance-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
@@ -51,6 +52,10 @@ artifact_tree_sha256() {
   || fail "missing executable acceptance packager: $PACKAGER_SOURCE"
 [[ -x "$VERIFIER_SOURCE" ]] \
   || fail "missing executable acceptance verifier: $VERIFIER_SOURCE"
+[[ -x "$OWNER_VERIFIER_SOURCE" ]] \
+  || fail "missing executable owner proof verifier: $OWNER_VERIFIER_SOURCE"
+/bin/bash -n "$OWNER_VERIFIER_SOURCE" \
+  || fail "owner proof verifier is not valid for the privileged shell"
 
 coordinator="$TMP/coordinator"
 mkdir -p "$coordinator/scripts/architecture" "$coordinator/scripts"
