@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
@@ -44,8 +43,7 @@ final class LedgerSnapshotCodecTest {
     // Inline datum is the non-canonical/indefinite semantic value [_ 0], not canonical bytes.
     byte[] memPack = HEX.parseHex("04" + ENTERPRISE + "0001" + "049f1800ff");
     LedgerSnapshotReader.Output output = LedgerSnapshotCodec.decodeOutput(memPack, 0, generous());
-    LedgerSnapshotReader.InlineDatum datum =
-        (LedgerSnapshotReader.InlineDatum) output.datum();
+    LedgerSnapshotReader.InlineDatum datum = (LedgerSnapshotReader.InlineDatum) output.datum();
 
     assertArrayEquals(HEX.parseHex("8100"), datum.cbor());
     assertFalse(contains(output.canonicalTxOutCbor(), HEX.parseHex("9f1800ff")));
@@ -55,8 +53,7 @@ final class LedgerSnapshotCodecTest {
   @Test
   void canonicalizesNativeReferenceScriptAndPreservesPlutusBodies() {
     // Native script [_ 0, 0] uses an indefinite array + wide uint in MemPack.
-    byte[] nativeMemPack =
-        HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "00" + "059f180000ff");
+    byte[] nativeMemPack = HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "00" + "059f180000ff");
     LedgerSnapshotReader.Output nativeOutput =
         LedgerSnapshotCodec.decodeOutput(nativeMemPack, 0, generous());
     LedgerSnapshotReader.NativeScript nativeScript =
@@ -89,7 +86,8 @@ final class LedgerSnapshotCodecTest {
 
     assertEquals(2, output.assets().size());
     assertArrayEquals(policyA, output.assets().get(0).policyId());
-    assertEquals(BigInteger.TWO.pow(64).subtract(BigInteger.ONE), output.assets().get(0).quantity());
+    assertEquals(
+        BigInteger.TWO.pow(64).subtract(BigInteger.ONE), output.assets().get(0).quantity());
     assertArrayEquals(policyB, output.assets().get(1).policyId());
     assertTrue(
         contains(output.canonicalTxOutCbor(), HEX.parseHex("1bffffffffffffffff")),
@@ -103,8 +101,7 @@ final class LedgerSnapshotCodecTest {
     byte[] unknownScript = HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "02");
     byte[] unknownLanguage = HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "0103" + "00");
     byte[] truncatedDatum = HEX.parseHex("01" + ENTERPRISE + "0001" + "11".repeat(31));
-    byte[] overflowAddressLen =
-        concat(new byte[] {0}, filled(0xFF, 10), new byte[] {0});
+    byte[] overflowAddressLen = concat(new byte[] {0}, filled(0xFF, 10), new byte[] {0});
 
     for (byte[] malformed :
         new byte[][] {
@@ -132,8 +129,7 @@ final class LedgerSnapshotCodecTest {
                     1 << 20, 1 << 20, 1, 1 << 16, 1 << 16, 0, 1 << 16, 1 << 16)));
 
     LedgerSnapshotReader.Limits tinyValue =
-        new LedgerSnapshotReader.Limits(
-            1 << 20, 1 << 20, 1, 1 << 16, 1, 10, 1 << 16, 1 << 16);
+        new LedgerSnapshotReader.Limits(1 << 20, 1 << 20, 1, 1 << 16, 1, 10, 1 << 16, 1 << 16);
     assertThrows(
         LedgerSnapshotCodec.DecodeException.class,
         () -> LedgerSnapshotCodec.decodeOutput(oneAsset, 0, tinyValue));
@@ -169,8 +165,7 @@ final class LedgerSnapshotCodecTest {
     int policiesStart = header;
     int namesStart = policiesStart + 28 * n;
     int namesLength = Arrays.stream(assets).mapToInt(a -> a.name().length).sum();
-    ByteBuffer rep =
-        ByteBuffer.allocate(namesStart + namesLength).order(ByteOrder.nativeOrder());
+    ByteBuffer rep = ByteBuffer.allocate(namesStart + namesLength).order(ByteOrder.nativeOrder());
     int nameOffset = namesStart;
     for (int i = 0; i < n; i++) {
       rep.putLong(8 * i, assets[i].quantityBits());
@@ -182,12 +177,7 @@ final class LedgerSnapshotCodecTest {
       rep.put(assets[i].name());
       nameOffset += assets[i].name().length;
     }
-    return concat(
-        new byte[] {1},
-        varLen(coin),
-        varLen(n),
-        varLen(rep.capacity()),
-        rep.array());
+    return concat(new byte[] {1}, varLen(coin), varLen(n), varLen(rep.capacity()), rep.array());
   }
 
   private static byte[] varLen(long value) {

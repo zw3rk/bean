@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
@@ -33,7 +32,6 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
-import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -77,8 +75,7 @@ final class LedgerSnapshotReaderTest {
   private static final byte[] TAG3 =
       concat(
           withFirst(TAG2, 3),
-          HEX.parseHex(
-              "2222222222222222222222222222222222222222222222222222222222222222"));
+          HEX.parseHex("2222222222222222222222222222222222222222222222222222222222222222"));
   private static final byte[] TAG4 =
       HEX.parseHex("04" + ENTERPRISE + ADA_VALUE + "0180"); // inline datum: uint(0)
   private static final byte[] TAG5_NATIVE =
@@ -100,7 +97,8 @@ final class LedgerSnapshotReaderTest {
 
     try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS)) {
       LedgerSnapshotReader.Header header = reader.header();
-      LedgerSnapshotReader.At at = assertInstanceOf(LedgerSnapshotReader.At.class, header.frontier());
+      LedgerSnapshotReader.At at =
+          assertInstanceOf(LedgerSnapshotReader.At.class, header.frontier());
       assertEquals(42, at.slot());
       assertEquals(0, at.blockNo(), "block zero is a valid frontier");
       assertArrayEquals(hash, at.hash());
@@ -221,8 +219,7 @@ final class LedgerSnapshotReaderTest {
 
   @Test
   void enforcesSingleActiveCursorLifecycleAndCreatorThread() throws Exception {
-    Path snapshot =
-        writeSnapshot(temp, stateOrigin(PPARAMS), table(false, List.of(TAG0)), true);
+    Path snapshot = writeSnapshot(temp, stateOrigin(PPARAMS), table(false, List.of(TAG0)), true);
     LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS);
     LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs();
     assertThrows(IllegalStateException.class, reader::openOutputs);
@@ -249,21 +246,19 @@ final class LedgerSnapshotReaderTest {
   void rejectsMetadataAndFilesystemBoundaryFailuresWithoutHidingIo() throws Exception {
     Path missing = temp.resolve("missing");
     Files.createDirectories(missing);
-    assertThrows(
-        NoSuchFileException.class, () -> LedgerSnapshotReader.open(missing, 0, LIMITS));
+    assertThrows(NoSuchFileException.class, () -> LedgerSnapshotReader.open(missing, 0, LIMITS));
 
     byte[] state = stateOrigin(PPARAMS);
-    Path wrongBackend = writeSnapshot(temp.resolve("backend"), state, table(false, List.of()), true);
-    Files.writeString(
-        wrongBackend.resolve("meta"),
-        meta("rocksdb", 1, crc32(state)));
-    assertFormatAt(wrongBackend.resolve("meta"), () -> LedgerSnapshotReader.open(wrongBackend, 0, LIMITS));
+    Path wrongBackend =
+        writeSnapshot(temp.resolve("backend"), state, table(false, List.of()), true);
+    Files.writeString(wrongBackend.resolve("meta"), meta("rocksdb", 1, crc32(state)));
+    assertFormatAt(
+        wrongBackend.resolve("meta"), () -> LedgerSnapshotReader.open(wrongBackend, 0, LIMITS));
 
     Path wrongCodec = writeSnapshot(temp.resolve("codec"), state, table(false, List.of()), true);
-    Files.writeString(
-        wrongCodec.resolve("meta"),
-        meta("utxohd-mem", 2, crc32(state)));
-    assertFormatAt(wrongCodec.resolve("meta"), () -> LedgerSnapshotReader.open(wrongCodec, 0, LIMITS));
+    Files.writeString(wrongCodec.resolve("meta"), meta("utxohd-mem", 2, crc32(state)));
+    assertFormatAt(
+        wrongCodec.resolve("meta"), () -> LedgerSnapshotReader.open(wrongCodec, 0, LIMITS));
 
     Path wrongCrc = writeSnapshot(temp.resolve("crc"), state, table(false, List.of()), true);
     Files.writeString(wrongCrc.resolve("meta"), meta("utxohd-mem", 1, crc32(state) + 1));
@@ -290,11 +285,11 @@ final class LedgerSnapshotReaderTest {
     LedgerSnapshotReader.Limits stateLimit =
         new LedgerSnapshotReader.Limits(
             state.length - 1L, 1 << 20, 100, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
-    assertFormatAt(snapshot.resolve("state"), () -> LedgerSnapshotReader.open(snapshot, 0, stateLimit));
+    assertFormatAt(
+        snapshot.resolve("state"), () -> LedgerSnapshotReader.open(snapshot, 0, stateLimit));
 
     LedgerSnapshotReader.Limits tableLimit =
-        new LedgerSnapshotReader.Limits(
-            1 << 20, 1, 100, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
+        new LedgerSnapshotReader.Limits(1 << 20, 1, 100, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
     assertFormatAt(
         snapshot.resolve("tables/tvar"), () -> LedgerSnapshotReader.open(snapshot, 0, tableLimit));
 
@@ -331,18 +326,14 @@ final class LedgerSnapshotReaderTest {
             rawTable(new byte[41], TAG0),
             rawTable(txIn(1, 0), new byte[] {6}),
             rawTable(txIn(1, 0), Arrays.copyOf(TAG0, TAG0.length - 1)),
-            rawTable(
-                concat(filled(1, 32), HEX.parseHex("ffffffffffffffff")),
-                TAG0));
+            rawTable(concat(filled(1, 32), HEX.parseHex("ffffffffffffffff")), TAG0));
     for (int i = 0; i < malformedTables.size(); i++) {
-      Path snapshot =
-          writeSnapshot(temp.resolve("bad-" + i), state, malformedTables.get(i), true);
+      Path snapshot = writeSnapshot(temp.resolve("bad-" + i), state, malformedTables.get(i), true);
       try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS)) {
         if (i == 1) {
           try (LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
             LedgerSnapshotReader.SnapshotFormatException failure =
-                assertThrows(
-                    LedgerSnapshotReader.SnapshotFormatException.class, cursor::hasNext);
+                assertThrows(LedgerSnapshotReader.SnapshotFormatException.class, cursor::hasNext);
             assertEquals(OptionalLong.empty(), failure.ordinal());
           }
         } else if (i < 2) {
@@ -424,8 +415,8 @@ final class LedgerSnapshotReaderTest {
     }
   }
 
-  private static void assertCursorFormat(
-      LedgerSnapshotReader reader, Path table, long ordinal) throws Exception {
+  private static void assertCursorFormat(LedgerSnapshotReader reader, Path table, long ordinal)
+      throws Exception {
     try (LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
       LedgerSnapshotReader.SnapshotFormatException failure =
           assertThrows(LedgerSnapshotReader.SnapshotFormatException.class, cursor::next);
@@ -446,8 +437,8 @@ final class LedgerSnapshotReaderTest {
     void run() throws Exception;
   }
 
-  private static Path writeSnapshot(
-      Path root, byte[] state, byte[] table, boolean nestedTable) throws IOException {
+  private static Path writeSnapshot(Path root, byte[] state, byte[] table, boolean nestedTable)
+      throws IOException {
     Files.createDirectories(root);
     Files.write(root.resolve("state"), state);
     Files.writeString(root.resolve("meta"), meta("utxohd-mem", 1, crc32(state)));
