@@ -32,6 +32,9 @@ import java.util.Optional;
  */
 public interface N2nResponderSession extends AutoCloseable {
 
+  /** Start accepting connections exactly once. */
+  void start();
+
   /** The bound TCP port (including the kernel-assigned value when configured with port zero). */
   int port();
 
@@ -202,6 +205,13 @@ public interface N2nResponderSession extends AutoCloseable {
         requireText(peer, "peer");
         Objects.requireNonNull(kind, "kind");
         requireText(detail, "detail");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    /** The listener and every responder task/resource have stopped. */
+    record Closed(Instant at) implements Event {
+      public Closed {
         Objects.requireNonNull(at, "at");
       }
     }

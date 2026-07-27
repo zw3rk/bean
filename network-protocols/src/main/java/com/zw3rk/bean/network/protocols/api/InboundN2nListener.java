@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.api;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import java.io.IOException;
@@ -43,12 +44,18 @@ import java.util.concurrent.atomic.AtomicLong;
  * consumer mutation.
  */
 public final class InboundN2nListener {
+  /** Hard ceiling for one listener, independent of a caller's memory-governor soft limit. */
+  public static final int MAX_CONNECTIONS = 4_096;
+
+  /** Hard ceiling for copied lifecycle/transaction observations. */
+  public static final int MAX_EVENT_BUFFER_CAPACITY = 65_536;
+
+  /** PeerSharing is a word8 request and never needs a larger fixed advertisement. */
+  public static final int MAX_ADVERTISED_PEERS = 255;
 
   private InboundN2nListener() {}
 
-  /**
-   * Open and start a real inbound listener. No socket or protocol implementation object escapes.
-   */
+  /** Open a bound listener. Call {@link N2nResponderSession#start()} when the owner is ready. */
   public static N2nResponderSession open(Settings settings, ChainView chain) throws IOException {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(chain, "chain");
@@ -65,7 +72,8 @@ public final class InboundN2nListener {
       boolean captureTransactions,
       boolean enforceReturnedTransactionBinding,
       int eventBufferCapacity,
-      List<PeerDeliveryObserver.Peer> advertisedPeers) {
+      List<PeerDeliveryObserver.Peer> advertisedPeers,
+      boolean experimentalLeiosHold) {
     public Settings {
       if (port < 0 || port > 65_535) {
         throw new IllegalArgumentException("port must be in [0,65535]");
@@ -73,13 +81,18 @@ public final class InboundN2nListener {
       if (networkMagic < 0 || networkMagic > 0xFFFF_FFFFL) {
         throw new IllegalArgumentException("networkMagic must be an unsigned word32");
       }
-      if (maxConnections < 1) {
-        throw new IllegalArgumentException("maxConnections must be positive");
+      if (maxConnections < 1 || maxConnections > MAX_CONNECTIONS) {
+        throw new IllegalArgumentException("maxConnections must be in [1," + MAX_CONNECTIONS + "]");
       }
-      if (eventBufferCapacity < 1) {
-        throw new IllegalArgumentException("eventBufferCapacity must be positive");
+      if (eventBufferCapacity < 1 || eventBufferCapacity > MAX_EVENT_BUFFER_CAPACITY) {
+        throw new IllegalArgumentException(
+            "eventBufferCapacity must be in [1," + MAX_EVENT_BUFFER_CAPACITY + "]");
       }
       advertisedPeers = List.copyOf(Objects.requireNonNull(advertisedPeers, "advertisedPeers"));
+      if (advertisedPeers.size() > MAX_ADVERTISED_PEERS) {
+        throw new IllegalArgumentException(
+            "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
+      }
     }
 
     /** Settings with peer sharing disabled. */
@@ -101,7 +114,32 @@ public final class InboundN2nListener {
           captureTransactions,
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
-          List.of());
+          List.of(),
+          false);
+    }
+
+    /** Settings with a fixed peer advertisement and the experimental empty Leios hold disabled. */
+    public Settings(
+        int port,
+        long networkMagic,
+        int maxConnections,
+        boolean forwardedInbound,
+        boolean expectProxyHeader,
+        boolean captureTransactions,
+        boolean enforceReturnedTransactionBinding,
+        int eventBufferCapacity,
+        List<PeerDeliveryObserver.Peer> advertisedPeers) {
+      this(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          advertisedPeers,
+          false);
     }
   }
 
@@ -156,16 +194,32 @@ public final class InboundN2nListener {
 
   static N2nResponderSession fromController(Controller controller) {
     Objects.requireNonNull(controller, "controller");
-    controller.start();
     return new Session(controller);
   }
 
   private static final class Session implements N2nResponderSession {
     private final Controller controller;
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Object lifecycle = new Object();
+    private final AtomicBoolean closedDelivered = new AtomicBoolean();
+    private boolean closed;
+    private boolean started;
 
     private Session(Controller controller) {
       this.controller = controller;
+    }
+
+    @Override
+    public void start() {
+      synchronized (lifecycle) {
+        if (closed) {
+          throw new IllegalStateException("responder session is closed");
+        }
+        if (started) {
+          return;
+        }
+        controller.start();
+        started = true;
+      }
     }
 
     @Override
@@ -176,23 +230,30 @@ public final class InboundN2nListener {
     @Override
     public Snapshot snapshot() {
       Snapshot snapshot = controller.snapshot();
-      return closed.get()
-          ? new Snapshot(
-              snapshot.activeConnections(),
-              snapshot.maxConnections(),
-              snapshot.effectiveConnectionLimit(),
-              snapshot.droppedEvents(),
-              false)
-          : snapshot;
+      synchronized (lifecycle) {
+        return closed
+            ? new Snapshot(
+                snapshot.activeConnections(),
+                snapshot.maxConnections(),
+                snapshot.effectiveConnectionLimit(),
+                snapshot.droppedEvents(),
+                false)
+            : snapshot;
+      }
     }
 
     @Override
     public Optional<Event> poll(Duration timeout) throws InterruptedException {
       requireTimeout(timeout);
-      if (closed.get()) {
-        return Optional.empty();
+      Optional<Event> event = controller.poll(timeout);
+      if (event.orElse(null) instanceof Event.Closed) {
+        closedDelivered.set(true);
+        return event;
       }
-      return controller.poll(timeout);
+      if (event.isEmpty() && isClosed() && closedDelivered.compareAndSet(false, true)) {
+        return Optional.of(new Event.Closed(Instant.now()));
+      }
+      return event;
     }
 
     @Override
@@ -201,10 +262,12 @@ public final class InboundN2nListener {
       if (limit < 1 || limit > max) {
         throw new IllegalArgumentException("limit must be in [1," + max + "]");
       }
-      if (closed.get()) {
-        throw new IllegalStateException("responder session is closed");
+      synchronized (lifecycle) {
+        if (closed) {
+          throw new IllegalStateException("responder session is closed");
+        }
+        controller.setConnectionLimit(limit);
       }
-      controller.setConnectionLimit(limit);
     }
 
     @Override
@@ -212,20 +275,28 @@ public final class InboundN2nListener {
       if (target < 0 || target > snapshot().maxConnections()) {
         throw new IllegalArgumentException("target must be within the connection limit");
       }
-      if (closed.get()) {
-        return 0;
+      synchronized (lifecycle) {
+        if (closed) {
+          return 0;
+        }
+        return controller.shedTo(target);
       }
-      return controller.shedTo(target);
     }
 
     @Override
     public boolean isClosed() {
-      return closed.get();
+      synchronized (lifecycle) {
+        return closed;
+      }
     }
 
     @Override
     public void close() {
-      if (closed.compareAndSet(false, true)) {
+      synchronized (lifecycle) {
+        if (closed) {
+          return;
+        }
+        closed = true;
         controller.close();
       }
     }
@@ -250,7 +321,7 @@ public final class InboundN2nListener {
 
                 @Override
                 public void receive(byte[] tx) {
-                  emit(new N2nResponderSession.Event.Transaction(tx, Instant.now()));
+                  emitRequired(new N2nResponderSession.Event.Transaction(tx, Instant.now()));
                 }
 
                 @Override
@@ -285,6 +356,12 @@ public final class InboundN2nListener {
         List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertised =
             settings.advertisedPeers().stream().map(InboundN2nListener::toInternalPeer).toList();
         server.servePeerSharing(limit -> advertised.subList(0, Math.min(limit, advertised.size())));
+      }
+      if (settings.experimentalLeiosHold()) {
+        // The working demo wire remains explicitly pre-freeze. This option only preserves the
+        // current protocol-legal empty hold for peers that open ids 18/19; no wire record crosses
+        // the owner-neutral facade and the migration ledger keeps those rows DEFERRED.
+        server.leiosRelay(new LeiosRelayStore());
       }
     }
 
@@ -327,13 +404,32 @@ public final class InboundN2nListener {
 
     @Override
     public void close() {
-      if (running.compareAndSet(true, false)) {
-        server.close();
-      }
+      running.set(false);
+      server.close();
+      events.offer(new N2nResponderSession.Event.Closed(Instant.now()));
     }
 
     private void emit(N2nResponderSession.Event event) {
       if (!events.offer(event)) {
+        droppedEvents.incrementAndGet();
+      }
+    }
+
+    /**
+     * Transaction bodies are the purpose of the capture surface, so a full bounded queue applies
+     * backpressure instead of discarding them. Timed offers observe close and therefore cannot pin
+     * a connection task while the listener is joining its owned task tree.
+     */
+    private void emitRequired(N2nResponderSession.Event event) {
+      try {
+        do {
+          if (events.offer(event, 100, TimeUnit.MILLISECONDS)) {
+            return;
+          }
+        } while (running.get());
+        droppedEvents.incrementAndGet();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
         droppedEvents.incrementAndGet();
       }
     }

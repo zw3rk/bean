@@ -1,0 +1,817 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.api;
+
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Provider-owned outbound N2N dial, handshake, responder, capture, block-fetch, and peer-sharing
+ * transport.
+ *
+ * <p>Consumers receive only copied events and facade-owned connection capabilities. The provider
+ * owns every mux, protocol client/server, and task; connection and transport close retain, cancel,
+ * and join their complete task trees before returning.
+ */
+public final class OutboundN2nCaptureTransport
+    implements PeerSelectionRuntime.Transport, AutoCloseable {
+  public static final int MAX_EVENT_CAPACITY = 65_536;
+  public static final int MAX_CONNECTIONS = 1_000;
+  public static final int MAX_ADVERTISED_PEERS = 255;
+
+  private final Settings settings;
+  private final Dialer dialer;
+  private final BlockingQueue<Event> events;
+  private final Object lifecycle = new Object();
+  private final Map<PeerDeliveryObserver.Peer, Link> links = new LinkedHashMap<>();
+  private boolean closed;
+  private boolean closeComplete;
+  private int inFlightDials;
+
+  private OutboundN2nCaptureTransport(Settings settings, Dialer dialer) {
+    this.settings = Objects.requireNonNull(settings, "settings");
+    this.dialer = Objects.requireNonNull(dialer, "dialer");
+    events = new ArrayBlockingQueue<>(settings.eventCapacity());
+  }
+
+  /** Construct the real provider-owned TCP/N2N transport. */
+  public static OutboundN2nCaptureTransport open(Settings settings) {
+    OutboundN2nCaptureTransport[] holder = new OutboundN2nCaptureTransport[1];
+    OutboundN2nCaptureTransport transport =
+        new OutboundN2nCaptureTransport(
+            settings,
+            (peer, configured) ->
+                RealLink.connect(peer, configured, event -> holder[0].emit(event)));
+    holder[0] = transport;
+    return transport;
+  }
+
+  /** Package-private deterministic factory for offline tests. */
+  static OutboundN2nCaptureTransport fromDialer(Settings settings, Dialer dialer) {
+    return new OutboundN2nCaptureTransport(settings, dialer);
+  }
+
+  @Override
+  public Optional<PeerSelectionRuntime.Connection> connect(PeerDeliveryObserver.Peer peer) {
+    Objects.requireNonNull(peer, "peer");
+    synchronized (lifecycle) {
+      if (closed || links.size() + inFlightDials >= settings.maxConnections()) {
+        return Optional.empty();
+      }
+      inFlightDials++;
+    }
+
+    Optional<Link> result;
+    try {
+      result = Objects.requireNonNull(dialer.connect(peer, settings), "dialer result");
+    } catch (RuntimeException failure) {
+      result = Optional.empty();
+    }
+
+    Link candidate = result.orElse(null);
+    boolean matchesRequestedPeer = false;
+    if (candidate != null) {
+      try {
+        matchesRequestedPeer = peer.equals(candidate.peer());
+      } catch (RuntimeException ignored) {
+        // A malformed deterministic/provider link is rejected and closed below.
+      }
+    }
+
+    Link accepted = null;
+    Link rejected = null;
+    Link previous = null;
+    synchronized (lifecycle) {
+      if (candidate != null) {
+        if (closed || !matchesRequestedPeer || links.size() >= settings.maxConnections()) {
+          rejected = candidate;
+        } else {
+          previous = links.put(peer, candidate);
+          accepted = candidate;
+        }
+      }
+    }
+    try {
+      if (previous != null) {
+        safeClose(previous);
+      }
+      if (rejected != null) {
+        safeClose(rejected);
+      }
+    } finally {
+      synchronized (lifecycle) {
+        inFlightDials--;
+        lifecycle.notifyAll();
+      }
+    }
+    return Optional.ofNullable(accepted);
+  }
+
+  /** Poll a copied capture/lifecycle event. */
+  public Optional<Event> poll(Duration timeout) throws InterruptedException {
+    requireNonNegative(timeout, "timeout");
+    return Optional.ofNullable(events.poll(timeout.toNanos(), TimeUnit.NANOSECONDS));
+  }
+
+  /** Fetch one raw block from an active peer without exposing its BlockFetch client/channel. */
+  public Optional<byte[]> fetchBlock(
+      PeerDeliveryObserver.Peer peer, N2nResponderSession.Point point) {
+    Link link;
+    synchronized (lifecycle) {
+      link = links.get(Objects.requireNonNull(peer, "peer"));
+    }
+    if (link == null) {
+      return Optional.empty();
+    }
+    return link.fetchBlock(Objects.requireNonNull(point, "point")).map(byte[]::clone);
+  }
+
+  /** Close and join every link, reject/close late dials, then publish exactly one CLOSED event. */
+  @Override
+  public void close() {
+    List<Link> snapshot;
+    synchronized (lifecycle) {
+      if (closed) {
+        awaitCloseComplete();
+        return;
+      }
+      closed = true;
+      snapshot = List.copyOf(links.values());
+      links.clear();
+    }
+    RuntimeException failure = closeAll(snapshot);
+    try {
+      awaitDials();
+    } catch (RuntimeException awaitFailure) {
+      failure = accumulate(failure, awaitFailure);
+    }
+    List<Link> residue;
+    synchronized (lifecycle) {
+      residue = List.copyOf(links.values());
+      links.clear();
+    }
+    failure = accumulate(failure, closeAll(residue));
+    events.clear();
+    events.offer(new Event.Closed(Instant.now()));
+    synchronized (lifecycle) {
+      closeComplete = true;
+      lifecycle.notifyAll();
+    }
+    if (failure != null) {
+      throw failure;
+    }
+  }
+
+  private void emit(Event event) {
+    synchronized (lifecycle) {
+      if (closed) {
+        return;
+      }
+    }
+    if (!events.offer(event)) {
+      events.poll();
+      events.offer(
+          new Event.Violation(
+              peerOf(event),
+              FailureKind.OVERFLOW,
+              "outbound N2N capture event capacity exceeded",
+              Instant.now()));
+    }
+  }
+
+  private void awaitDials() {
+    long deadline = System.nanoTime() + settings.shutdownTimeout().toNanos();
+    synchronized (lifecycle) {
+      while (inFlightDials != 0) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new IllegalStateException("outbound N2N dials survived close");
+        }
+        try {
+          TimeUnit.NANOSECONDS.timedWait(lifecycle, remaining);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException("interrupted while awaiting outbound dials", interrupted);
+        }
+      }
+    }
+  }
+
+  private void awaitCloseComplete() {
+    long deadline = System.nanoTime() + settings.shutdownTimeout().toNanos();
+    while (!closeComplete) {
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        throw new IllegalStateException("outbound N2N transport close did not complete");
+      }
+      try {
+        TimeUnit.NANOSECONDS.timedWait(lifecycle, remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("interrupted while awaiting outbound close", interrupted);
+      }
+    }
+  }
+
+  /** Bounded transport settings. */
+  public record Settings(
+      long networkMagic,
+      Duration connectTimeout,
+      Duration handshakeTimeout,
+      Duration readTimeout,
+      Duration shutdownTimeout,
+      int eventCapacity,
+      int maxConnections,
+      List<PeerDeliveryObserver.Peer> advertisedPeers) {
+    public Settings {
+      if (networkMagic < 0 || networkMagic > 0xFFFF_FFFFL) {
+        throw new IllegalArgumentException("networkMagic must be an unsigned word32");
+      }
+      requirePositive(connectTimeout, "connectTimeout");
+      requirePositive(handshakeTimeout, "handshakeTimeout");
+      requirePositive(readTimeout, "readTimeout");
+      requirePositive(shutdownTimeout, "shutdownTimeout");
+      if (eventCapacity < 1 || eventCapacity > MAX_EVENT_CAPACITY) {
+        throw new IllegalArgumentException(
+            "eventCapacity must be in [1," + MAX_EVENT_CAPACITY + "]");
+      }
+      if (maxConnections < 1 || maxConnections > MAX_CONNECTIONS) {
+        throw new IllegalArgumentException("maxConnections must be in [1," + MAX_CONNECTIONS + "]");
+      }
+      advertisedPeers = List.copyOf(Objects.requireNonNull(advertisedPeers, "advertisedPeers"));
+      if (advertisedPeers.size() > MAX_ADVERTISED_PEERS) {
+        throw new IllegalArgumentException(
+            "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
+      }
+    }
+  }
+
+  /** Stable capture failure categories. */
+  public enum FailureKind {
+    CORRUPTION,
+    PROTOCOL,
+    DISCONNECTED,
+    OVERFLOW
+  }
+
+  /** Immutable copied events. */
+  public sealed interface Event {
+    Instant at();
+
+    record Handshake(PeerDeliveryObserver.Peer peer, int version, boolean peerSharing, Instant at)
+        implements Event {
+      public Handshake {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    record RollForward(
+        PeerDeliveryObserver.Peer peer,
+        N2nResponderSession.Point point,
+        N2nResponderSession.Tip tip,
+        byte[] rawHeaderCbor,
+        Instant at)
+        implements Event {
+      public RollForward {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(point, "point");
+        Objects.requireNonNull(tip, "tip");
+        Objects.requireNonNull(rawHeaderCbor, "rawHeaderCbor");
+        Objects.requireNonNull(at, "at");
+        rawHeaderCbor = rawHeaderCbor.clone();
+      }
+
+      @Override
+      public byte[] rawHeaderCbor() {
+        return rawHeaderCbor.clone();
+      }
+    }
+
+    record Rollback(
+        PeerDeliveryObserver.Peer peer,
+        N2nResponderSession.Point point,
+        N2nResponderSession.Tip tip,
+        Instant at)
+        implements Event {
+      public Rollback {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(point, "point");
+        Objects.requireNonNull(tip, "tip");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    record Disconnected(PeerDeliveryObserver.Peer peer, String detail, Instant at)
+        implements Event {
+      public Disconnected {
+        Objects.requireNonNull(peer, "peer");
+        requireText(detail, "detail");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    record Violation(PeerDeliveryObserver.Peer peer, FailureKind kind, String detail, Instant at)
+        implements Event {
+      public Violation {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(kind, "kind");
+        requireText(detail, "detail");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    record Closed(Instant at) implements Event {
+      public Closed {
+        Objects.requireNonNull(at, "at");
+      }
+    }
+  }
+
+  /** Package-private deterministic dial seam. */
+  @FunctionalInterface
+  interface Dialer {
+    Optional<Link> connect(PeerDeliveryObserver.Peer peer, Settings settings);
+  }
+
+  /** Package-private link seam used by the deterministic tests and real provider implementation. */
+  interface Link extends PeerSelectionRuntime.Connection {
+    Optional<byte[]> fetchBlock(N2nResponderSession.Point point);
+  }
+
+  private interface EventSink {
+    void emit(Event event);
+  }
+
+  private static final class RealLink implements Link {
+    private static final int KEEPALIVE_COOKIE = 0x5E0;
+
+    private final PeerDeliveryObserver.Peer peer;
+    private final Settings settings;
+    private final EventSink events;
+    private final Mux mux;
+    private final int negotiatedPeerSharing;
+    private final List<PeerAddress> advertised;
+    private final Object lifecycle = new Object();
+    private final Object fetchLock = new Object();
+    private final AtomicBoolean alive = new AtomicBoolean(true);
+    private final AtomicBoolean activated = new AtomicBoolean();
+    private final AtomicBoolean joined = new AtomicBoolean();
+    private final CountDownLatch terminated = new CountDownLatch(1);
+    private final List<Thread> tasks = new ArrayList<>();
+
+    private RealLink(
+        PeerDeliveryObserver.Peer peer,
+        Settings settings,
+        EventSink events,
+        Mux mux,
+        int negotiatedPeerSharing) {
+      this.peer = peer;
+      this.settings = settings;
+      this.events = events;
+      this.mux = mux;
+      this.negotiatedPeerSharing = negotiatedPeerSharing;
+      advertised =
+          settings.advertisedPeers().stream().map(PeerDeliveryObserver::toInternal).toList();
+    }
+
+    private static Optional<Link> connect(
+        PeerDeliveryObserver.Peer peer, Settings settings, EventSink events) {
+      Mux mux = null;
+      try {
+        var address = java.net.InetAddress.getByAddress(peer.address());
+        mux =
+            Mux.connectTcp(
+                address.getHostAddress(),
+                peer.port(),
+                millis(settings.connectTimeout()),
+                millis(settings.handshakeTimeout()),
+                Mux.N2N_PROTOCOLS);
+        int requestedPeerSharing =
+            settings.advertisedPeers().isEmpty()
+                ? Handshake.PEER_SHARING_DISABLED
+                : Handshake.PEER_SHARING_ENABLED;
+        HandshakeResult result =
+            HandshakeClient.negotiate(
+                mux.channel(MiniProtocolId.HANDSHAKE),
+                settings.networkMagic(),
+                false,
+                requestedPeerSharing);
+        if (!(result instanceof HandshakeResult.Accepted accepted)) {
+          mux.close();
+          return Optional.empty();
+        }
+        mux.readTimeoutMillis(millis(settings.readTimeout()));
+        RealLink link = new RealLink(peer, settings, events, mux, accepted.data().peerSharing());
+        events.emit(
+            new Event.Handshake(
+                peer,
+                accepted.version(),
+                accepted.data().peerSharing() >= Handshake.PEER_SHARING_ENABLED,
+                Instant.now()));
+        return Optional.of(link);
+      } catch (RuntimeException | java.net.UnknownHostException failure) {
+        if (mux != null) {
+          mux.close();
+        }
+        return Optional.empty();
+      }
+    }
+
+    @Override
+    public PeerDeliveryObserver.Peer peer() {
+      return peer;
+    }
+
+    @Override
+    public void activate() {
+      synchronized (lifecycle) {
+        if (!alive.get() || !activated.compareAndSet(false, true)) {
+          return;
+        }
+        List<Thread> newTasks = new ArrayList<>();
+        newTasks.add(
+            task(
+                "serve-chain-sync",
+                new ChainSyncServer(mux.responderChannel(MiniProtocolId.CHAIN_SYNC), emptyChain())
+                    ::run));
+        newTasks.add(
+            task(
+                "serve-block-fetch",
+                new BlockFetchServer(mux.responderChannel(MiniProtocolId.BLOCK_FETCH), emptyChain())
+                    ::run));
+        newTasks.add(
+            task(
+                "serve-keepalive",
+                new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run));
+        if (negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED) {
+          newTasks.add(
+              task(
+                  "serve-peer-sharing",
+                  new PeerSharingServer(
+                          mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                          amount -> advertised.subList(0, Math.min(amount, advertised.size())))
+                      ::run));
+        }
+        newTasks.add(task("capture-chain", this::follow));
+        newTasks.add(task("keepalive", this::keepAlive));
+        tasks.addAll(newTasks);
+        newTasks.forEach(Thread::start);
+      }
+    }
+
+    @Override
+    public void deactivate() {
+      // A capture link has no independently cancellable heavy-protocol sub-session: closing the
+      // bearer is the only operation that unblocks a peer parked in ChainSync. Treat demotion as a
+      // clean close; the governor may redial if it promotes this peer again.
+      close();
+    }
+
+    @Override
+    public List<PeerDeliveryObserver.Peer> discover(int limit) {
+      if (!alive.get() || negotiatedPeerSharing < Handshake.PEER_SHARING_ENABLED || limit <= 0) {
+        return List.of();
+      }
+      return new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING))
+          .requestPeers(Math.min(255, limit)).stream()
+              .map(PeerDeliveryObserver::fromInternal)
+              .toList();
+    }
+
+    @Override
+    public boolean isAlive() {
+      return alive.get();
+    }
+
+    @Override
+    public boolean supportsPeerSharing() {
+      return negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED;
+    }
+
+    @Override
+    public Optional<byte[]> fetchBlock(N2nResponderSession.Point point) {
+      if (!alive.get() || point.isOrigin()) {
+        return Optional.empty();
+      }
+      synchronized (fetchLock) {
+        List<byte[]> blocks =
+            new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
+                .fetchRange(toInternal(point), toInternal(point));
+        return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst().clone());
+      }
+    }
+
+    @Override
+    public void close() {
+      initiateClose("closed");
+      if (!joined.compareAndSet(false, true)) {
+        awaitTermination();
+        return;
+      }
+      try {
+        List<Thread> snapshot;
+        synchronized (lifecycle) {
+          snapshot = List.copyOf(tasks);
+        }
+        for (Thread task : snapshot) {
+          join(task, settings.shutdownTimeout());
+        }
+      } finally {
+        terminated.countDown();
+      }
+    }
+
+    private Thread task(String name, Runnable body) {
+      return Thread.ofVirtual()
+          .name("outbound-n2n-" + name)
+          .unstarted(
+              () -> {
+                try {
+                  body.run();
+                } catch (RuntimeException failure) {
+                  events.emit(
+                      new Event.Violation(
+                          peer, FailureKind.PROTOCOL, detail(failure), Instant.now()));
+                } finally {
+                  initiateClose(name + " ended");
+                }
+              });
+    }
+
+    private void follow() {
+      ChainSyncClient client = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+      com.zw3rk.bean.network.protocols.Point start = peerTip(client).point();
+      if (!(client.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
+        start = peerTip(client).point();
+        client.findIntersect(List.of(start));
+      }
+      boolean positioned = false;
+      while (alive.get()) {
+        ChainSyncMessage update = client.requestNext();
+        switch (update) {
+          case ChainSyncMessage.RollForward forward -> {
+            positioned = true;
+            Optional<BlockHeader> decoded = BlockHeader.tryDecode(forward.header());
+            if (decoded.isEmpty() || !decoded.get().isParsed()) {
+              events.emit(
+                  new Event.Violation(
+                      peer,
+                      FailureKind.CORRUPTION,
+                      "unparseable live ChainSync header",
+                      Instant.now()));
+              continue;
+            }
+            BlockHeader header = decoded.get();
+            events.emit(
+                new Event.RollForward(
+                    peer,
+                    N2nResponderSession.Point.at(header.slot(), header.headerHash()),
+                    fromInternal(forward.tip()),
+                    forward.header(),
+                    Instant.now()));
+          }
+          case ChainSyncMessage.RollBackward rollback -> {
+            if (positioned) {
+              events.emit(
+                  new Event.Rollback(
+                      peer,
+                      fromInternal(rollback.point()),
+                      fromInternal(rollback.tip()),
+                      Instant.now()));
+            } else {
+              positioned = true;
+            }
+          }
+          default -> throw new ProtocolException("unexpected ChainSync update " + update);
+        }
+      }
+    }
+
+    private void keepAlive() {
+      KeepAliveClient client = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+      while (alive.get()) {
+        client.probe(KEEPALIVE_COOKIE);
+        try {
+          Thread.sleep(settings.readTimeout());
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+      }
+    }
+
+    private void initiateClose(String reason) {
+      if (alive.compareAndSet(true, false)) {
+        mux.close();
+        events.emit(new Event.Disconnected(peer, reason, Instant.now()));
+      }
+    }
+
+    private void awaitTermination() {
+      try {
+        if (!terminated.await(settings.shutdownTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
+          throw new IllegalStateException("outbound N2N link close did not complete");
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "interrupted while awaiting outbound N2N link", interrupted);
+      }
+    }
+  }
+
+  private static ChainReader emptyChain() {
+    return new ChainReader() {
+      @Override
+      public com.zw3rk.bean.network.protocols.Tip tip() {
+        return new com.zw3rk.bean.network.protocols.Tip(
+            com.zw3rk.bean.network.protocols.Point.ORIGIN, 0);
+      }
+
+      @Override
+      public Optional<com.zw3rk.bean.network.protocols.Point> findIntersect(
+          List<com.zw3rk.bean.network.protocols.Point> points) {
+        return points.stream()
+            .filter(com.zw3rk.bean.network.protocols.Point::isOrigin)
+            .findFirst();
+      }
+
+      @Override
+      public Optional<ServedHeader> nextHeader(
+          com.zw3rk.bean.network.protocols.Point cursor) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<byte[]> block(com.zw3rk.bean.network.protocols.Point point) {
+        return Optional.empty();
+      }
+    };
+  }
+
+  private static com.zw3rk.bean.network.protocols.Tip peerTip(ChainSyncClient client) {
+    ChainSyncMessage result =
+        client.findIntersect(List.of(com.zw3rk.bean.network.protocols.Point.ORIGIN));
+    return switch (result) {
+      case ChainSyncMessage.IntersectFound found -> found.tip();
+      case ChainSyncMessage.IntersectNotFound notFound -> notFound.tip();
+      default -> throw new ProtocolException("expected intersection reply, got " + result);
+    };
+  }
+
+  private static N2nResponderSession.Point fromInternal(
+      com.zw3rk.bean.network.protocols.Point point) {
+    return point.isOrigin()
+        ? N2nResponderSession.Point.origin()
+        : N2nResponderSession.Point.at(point.slotNo(), point.hash());
+  }
+
+  private static N2nResponderSession.Tip fromInternal(
+      com.zw3rk.bean.network.protocols.Tip tip) {
+    return new N2nResponderSession.Tip(fromInternal(tip.point()), tip.blockNo());
+  }
+
+  private static com.zw3rk.bean.network.protocols.Point toInternal(
+      N2nResponderSession.Point point) {
+    return point.isOrigin()
+        ? com.zw3rk.bean.network.protocols.Point.ORIGIN
+        : com.zw3rk.bean.network.protocols.Point.at(point.slot(), point.hash());
+  }
+
+  private static void join(Thread task, Duration timeout) {
+    if (task == Thread.currentThread()) {
+      return;
+    }
+    try {
+      task.join(timeout.toMillis());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while closing outbound N2N link", interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException("outbound N2N task survived close");
+    }
+  }
+
+  private static int millis(Duration duration) {
+    return Math.toIntExact(duration.toMillis());
+  }
+
+  private static void requirePositive(Duration duration, String field) {
+    Objects.requireNonNull(duration, field);
+    if (duration.isNegative() || duration.isZero() || duration.toMillis() > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException(field + " must be positive and fit milliseconds");
+    }
+  }
+
+  private static void requireNonNegative(Duration duration, String field) {
+    Objects.requireNonNull(duration, field);
+    if (duration.isNegative()) {
+      throw new IllegalArgumentException(field + " must not be negative");
+    }
+  }
+
+  private static void requireText(String value, String field) {
+    if (value == null || value.isBlank()) {
+      throw new IllegalArgumentException(field + " must not be blank");
+    }
+  }
+
+  private static String detail(RuntimeException failure) {
+    return failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+  }
+
+  private static PeerDeliveryObserver.Peer peerOf(Event event) {
+    return switch (event) {
+      case Event.Handshake handshake -> handshake.peer();
+      case Event.RollForward forward -> forward.peer();
+      case Event.Rollback rollback -> rollback.peer();
+      case Event.Disconnected disconnected -> disconnected.peer();
+      case Event.Violation violation -> violation.peer();
+      case Event.Closed ignored -> zeroPeer();
+    };
+  }
+
+  private static RuntimeException closeAll(List<? extends Link> toClose) {
+    RuntimeException first = null;
+    for (Link link : toClose) {
+      try {
+        link.close();
+      } catch (RuntimeException failure) {
+        if (first == null) {
+          first = failure;
+        } else {
+          first.addSuppressed(failure);
+        }
+      }
+    }
+    return first;
+  }
+
+  private static RuntimeException accumulate(
+      RuntimeException current, RuntimeException additional) {
+    if (current == null) {
+      return additional;
+    }
+    if (additional != null) {
+      current.addSuppressed(additional);
+    }
+    return current;
+  }
+
+  private static void safeClose(Link link) {
+    try {
+      link.close();
+    } catch (RuntimeException ignored) {
+      // Rejecting one owner-provided link must not leak the rest of the transport.
+    }
+  }
+
+  private static PeerDeliveryObserver.Peer zeroPeer() {
+    return new PeerDeliveryObserver.Peer(new byte[] {0, 0, 0, 0}, 0);
+  }
+}

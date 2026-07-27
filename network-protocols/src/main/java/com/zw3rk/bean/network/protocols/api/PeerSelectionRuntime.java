@@ -21,33 +21,53 @@ import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Session-owned peer-selection runtime with only facade-owned transport capabilities and snapshots.
  *
- * <p>The control loop, mutable metrics, executor, tasks, and connection registry stay private.
- * Consumer transport values may perform connect/activate/deactivate/discover/close, but cannot
- * expose or receive a socket, mux, channel, bearer, thread, lock, or borrowed byte buffer.
+ * <p>Every access to the mutable governor is serialized by {@code loopLock}; callers never observe
+ * its live sets. Instead, the runtime publishes a complete immutable snapshot after each serialized
+ * step. Lifecycle changes and connection registration share a second lock, so close cannot miss a
+ * runner, revive a stopped loop, or leave a dial that completes late registered.
  */
 public final class PeerSelectionRuntime implements AutoCloseable {
+  private static final Duration SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
+
+  private enum Lifecycle {
+    NEW,
+    RUNNING,
+    CLOSING,
+    CLOSED
+  }
+
   private final PeerSelectionLoop loop;
   private final Duration idle;
   private final ExecutorService ownedExecutor;
-  private final Map<PeerDeliveryObserver.Peer, Connection> liveConnections =
-      new ConcurrentHashMap<>();
-  private final AtomicBoolean started = new AtomicBoolean();
-  private final AtomicBoolean closed = new AtomicBoolean();
-  private volatile Thread runner;
+  private final ReentrantLock lifecycleLock = new ReentrantLock();
+  private final Condition lifecycleChanged = lifecycleLock.newCondition();
+  private final ReentrantLock loopLock = new ReentrantLock();
+  private final Map<PeerDeliveryObserver.Peer, ManagedConnection> liveConnections =
+      new LinkedHashMap<>();
+
+  private Lifecycle lifecycle = Lifecycle.NEW;
+  private boolean converging;
+  private int inFlightDials;
+  private Thread runner;
+  private volatile Snapshot published = new Snapshot(Set.of(), Set.of(), Set.of(), false);
 
   private PeerSelectionRuntime(
       Settings settings,
@@ -59,23 +79,9 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     Objects.requireNonNull(transport, "transport");
     Objects.requireNonNull(observer, "observer");
     Objects.requireNonNull(executor, "executor");
-    this.idle = settings.idle();
+    idle = settings.idle();
     this.ownedExecutor = ownedExecutor;
-    ConnectionManager manager =
-        internalPeer ->
-            transport
-                .connect(PeerDeliveryObserver.fromInternal(internalPeer))
-                .flatMap(
-                    connection -> {
-                      PeerDeliveryObserver.Peer expected =
-                          PeerDeliveryObserver.fromInternal(internalPeer);
-                      if (!expected.equals(connection.peer())) {
-                        safeClose(connection);
-                        return Optional.empty();
-                      }
-                      liveConnections.put(expected, connection);
-                      return Optional.of(adapt(connection));
-                    });
+    ConnectionManager manager = peer -> connect(transport, PeerDeliveryObserver.fromInternal(peer));
     loop =
         new PeerSelectionLoop(
             manager,
@@ -88,6 +94,12 @@ public final class PeerSelectionRuntime implements AutoCloseable {
                 .map(PeerDeliveryObserver::toInternal)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet()),
             observer.internalMetrics());
+    loopLock.lock();
+    try {
+      publish(false);
+    } finally {
+      loopLock.unlock();
+    }
   }
 
   /** Create a runtime whose jobs use owned virtual threads. Call {@link #start()} to run it. */
@@ -103,67 +115,426 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     return new PeerSelectionRuntime(settings, transport, observer, executor, null);
   }
 
-  /** Start the owner-managed control task once. */
+  /** Start the owner-managed, serialized control task exactly once. */
   public void start() {
-    if (closed.get()) {
-      throw new IllegalStateException("peer-selection runtime is closed");
-    }
-    if (started.compareAndSet(false, true)) {
-      runner = Thread.ofVirtual().name("peer-selection-api").start(() -> loop.run(idle.toMillis()));
+    lifecycleLock.lock();
+    try {
+      requireOpen();
+      if (lifecycle == Lifecycle.RUNNING) {
+        return;
+      }
+      if (converging) {
+        throw new IllegalStateException("synchronous convergence is in progress");
+      }
+      Thread task = Thread.ofVirtual().name("peer-selection-api").unstarted(this::runLoop);
+      runner = task;
+      lifecycle = Lifecycle.RUNNING;
+      published =
+          new Snapshot(published.known(), published.established(), published.active(), true);
+      task.start();
+    } finally {
+      lifecycleLock.unlock();
     }
   }
 
-  /** Run at most {@code maxTicks} synchronously; useful for bounded bootstrap and offline tests. */
+  /** Run at most {@code maxTicks} synchronously while the asynchronous runner is not active. */
   public int converge(int maxTicks) {
     if (maxTicks < 0) {
       throw new IllegalArgumentException("maxTicks must be non-negative");
     }
-    if (closed.get()) {
-      throw new IllegalStateException("peer-selection runtime is closed");
+    lifecycleLock.lock();
+    try {
+      requireOpen();
+      if (lifecycle == Lifecycle.RUNNING || converging) {
+        throw new IllegalStateException("peer-selection loop is already being driven");
+      }
+      converging = true;
+    } finally {
+      lifecycleLock.unlock();
     }
-    return loop.runUntilSettled(maxTicks);
+    try {
+      loopLock.lock();
+      try {
+        int ticks = loop.runUntilSettled(maxTicks);
+        publish(false);
+        return ticks;
+      } finally {
+        loopLock.unlock();
+      }
+    } finally {
+      lifecycleLock.lock();
+      try {
+        converging = false;
+        lifecycleChanged.signalAll();
+      } finally {
+        lifecycleLock.unlock();
+      }
+    }
   }
 
-  /** Atomically publish a new target for the control loop's next tick. */
+  /** Atomically publish a new target for the control loop's next serialized tick. */
   public void setTargets(Targets targets) {
-    if (closed.get()) {
-      throw new IllegalStateException("peer-selection runtime is closed");
+    Objects.requireNonNull(targets, "targets");
+    Thread task;
+    lifecycleLock.lock();
+    try {
+      requireOpen();
+      loopLock.lock();
+      try {
+        loop.setTargets(targets.toInternal());
+        publish(lifecycle == Lifecycle.RUNNING);
+      } finally {
+        loopLock.unlock();
+      }
+      task = runner;
+    } finally {
+      lifecycleLock.unlock();
     }
-    loop.setTargets(Objects.requireNonNull(targets, "targets").toInternal());
+    if (task != null) {
+      LockSupport.unpark(task);
+    }
   }
 
-  /** Immutable, facade-owned peer-set snapshot. */
+  /** Return the last atomically published, immutable peer-set snapshot. */
   public Snapshot snapshot() {
-    return new Snapshot(
-        loop.knownPeers().stream()
-            .map(PeerDeliveryObserver::fromInternal)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet()),
-        loop.establishedPeers().stream()
-            .map(PeerDeliveryObserver::fromInternal)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet()),
-        loop.activePeers().stream()
-            .map(PeerDeliveryObserver::fromInternal)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet()),
-        started.get() && !closed.get());
+    return published;
   }
 
-  /** Idempotently stop the control task and close every owner-provided connection capability. */
+  /**
+   * Idempotently stop and join the runner, cancel/await every owned job, close every registered or
+   * late-arriving connection exactly once, and publish a terminal snapshot.
+   */
   @Override
   public void close() {
-    if (!closed.compareAndSet(false, true)) {
-      return;
+    Thread task;
+    List<ManagedConnection> connections;
+    lifecycleLock.lock();
+    try {
+      if (lifecycle == Lifecycle.CLOSED) {
+        return;
+      }
+      if (lifecycle == Lifecycle.CLOSING) {
+        awaitClosed();
+        return;
+      }
+      lifecycle = Lifecycle.CLOSING;
+      task = runner;
+      runner = null;
+      connections = List.copyOf(liveConnections.values());
+      liveConnections.clear();
+      lifecycleChanged.signalAll();
+    } finally {
+      lifecycleLock.unlock();
     }
-    loop.stop();
-    Thread currentRunner = runner;
-    if (currentRunner != null) {
-      currentRunner.interrupt();
+
+    if (task != null) {
+      task.interrupt();
+      LockSupport.unpark(task);
     }
-    for (Connection connection : liveConnections.values()) {
-      safeClose(connection);
-    }
-    liveConnections.clear();
     if (ownedExecutor != null) {
       ownedExecutor.shutdownNow();
+    }
+    connections.forEach(ManagedConnection::close);
+    join(task, SHUTDOWN_TIMEOUT, "peer-selection runner");
+    awaitExecutor();
+
+    List<ManagedConnection> residue;
+    lifecycleLock.lock();
+    try {
+      awaitConvergence();
+      awaitDials();
+      // A dial completing during close rejects itself before registration. This drain is defensive
+      // against a connection that was registered immediately before CLOSING acquired the lock.
+      residue = List.copyOf(liveConnections.values());
+      liveConnections.clear();
+    } finally {
+      lifecycleLock.unlock();
+    }
+    residue.forEach(ManagedConnection::close);
+
+    lifecycleLock.lock();
+    try {
+      lifecycle = Lifecycle.CLOSED;
+      published =
+          new Snapshot(published.known(), published.established(), published.active(), false);
+      lifecycleChanged.signalAll();
+    } finally {
+      lifecycleLock.unlock();
+    }
+  }
+
+  private void runLoop() {
+    try {
+      while (isRunning() && !Thread.currentThread().isInterrupted()) {
+        loopLock.lock();
+        try {
+          loop.tick();
+          publish(true);
+        } finally {
+          loopLock.unlock();
+        }
+        LockSupport.parkNanos(idle.toNanos());
+      }
+    } finally {
+      boolean closeFromRunner;
+      lifecycleLock.lock();
+      try {
+        closeFromRunner = runner == Thread.currentThread() && lifecycle == Lifecycle.RUNNING;
+      } finally {
+        lifecycleLock.unlock();
+      }
+      if (closeFromRunner) {
+        // An unexpected runner exit is terminal. The runner itself performs the same complete
+        // close path (join skips the current thread), so no caller can observe a permanently
+        // CLOSING runtime or revive a stale task.
+        close();
+      }
+    }
+  }
+
+  private Optional<PeerConnection> connect(
+      Transport transport, PeerDeliveryObserver.Peer requestedPeer) {
+    lifecycleLock.lock();
+    try {
+      if (lifecycle == Lifecycle.CLOSING || lifecycle == Lifecycle.CLOSED) {
+        return Optional.empty();
+      }
+      inFlightDials++;
+    } finally {
+      lifecycleLock.unlock();
+    }
+
+    Optional<Connection> result;
+    try {
+      result = Objects.requireNonNull(transport.connect(requestedPeer), "transport result");
+    } catch (RuntimeException failure) {
+      result = Optional.empty();
+    }
+
+    Connection candidate = result.orElse(null);
+    boolean matchesRequestedPeer = false;
+    if (candidate != null) {
+      try {
+        matchesRequestedPeer = requestedPeer.equals(candidate.peer());
+      } catch (RuntimeException ignored) {
+        // A malformed owner capability is rejected and closed below.
+      }
+    }
+
+    ManagedConnection accepted = null;
+    Connection rejected = null;
+    ManagedConnection previous = null;
+    lifecycleLock.lock();
+    try {
+      if (candidate != null) {
+        if (!matchesRequestedPeer
+            || lifecycle == Lifecycle.CLOSING
+            || lifecycle == Lifecycle.CLOSED) {
+          rejected = candidate;
+        } else {
+          accepted = new ManagedConnection(candidate);
+          previous = liveConnections.put(requestedPeer, accepted);
+        }
+      }
+    } finally {
+      lifecycleLock.unlock();
+    }
+    try {
+      if (previous != null) {
+        previous.close();
+      }
+      if (rejected != null) {
+        safeClose(rejected);
+      }
+    } finally {
+      lifecycleLock.lock();
+      try {
+        inFlightDials--;
+        lifecycleChanged.signalAll();
+      } finally {
+        lifecycleLock.unlock();
+      }
+    }
+    return Optional.ofNullable(accepted);
+  }
+
+  private final class ManagedConnection implements PeerConnection {
+    private final Connection external;
+    private final AtomicBoolean closed = new AtomicBoolean();
+
+    private ManagedConnection(Connection external) {
+      this.external = external;
+    }
+
+    @Override
+    public com.zw3rk.bean.network.protocols.peersharing.PeerAddress peer() {
+      return PeerDeliveryObserver.toInternal(external.peer());
+    }
+
+    @Override
+    public void activate() {
+      if (!closed.get()) {
+        external.activate();
+      }
+    }
+
+    @Override
+    public void deactivate() {
+      if (!closed.get()) {
+        external.deactivate();
+      }
+    }
+
+    @Override
+    public List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> sharePeers(
+        int amount) {
+      if (closed.get()) {
+        return List.of();
+      }
+      List<PeerDeliveryObserver.Peer> discovered = external.discover(amount);
+      if (discovered == null) {
+        return List.of();
+      }
+      return discovered.stream().limit(amount).map(PeerDeliveryObserver::toInternal).toList();
+    }
+
+    @Override
+    public void close() {
+      if (!closed.compareAndSet(false, true)) {
+        return;
+      }
+      lifecycleLock.lock();
+      try {
+        liveConnections.remove(external.peer(), this);
+      } finally {
+        lifecycleLock.unlock();
+      }
+      safeClose(external);
+    }
+
+    @Override
+    public boolean isAlive() {
+      return !closed.get() && external.isAlive();
+    }
+
+    @Override
+    public boolean isPeerSharingCapable() {
+      return !closed.get() && external.supportsPeerSharing();
+    }
+  }
+
+  private void publish(boolean running) {
+    published =
+        new Snapshot(
+            loop.knownPeers().stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet()),
+            loop.establishedPeers().stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet()),
+            loop.activePeers().stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet()),
+            running);
+  }
+
+  private boolean isRunning() {
+    lifecycleLock.lock();
+    try {
+      return lifecycle == Lifecycle.RUNNING && runner == Thread.currentThread();
+    } finally {
+      lifecycleLock.unlock();
+    }
+  }
+
+  private void requireOpen() {
+    if (lifecycle == Lifecycle.CLOSING || lifecycle == Lifecycle.CLOSED) {
+      throw new IllegalStateException("peer-selection runtime is closed");
+    }
+  }
+
+  private void awaitDials() {
+    long remaining = SHUTDOWN_TIMEOUT.toNanos();
+    while (inFlightDials > 0 && remaining > 0) {
+      try {
+        remaining = lifecycleChanged.awaitNanos(remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("interrupted while awaiting peer dials", interrupted);
+      }
+    }
+    if (inFlightDials != 0) {
+      throw new IllegalStateException("peer-selection dials did not stop within shutdown timeout");
+    }
+  }
+
+  private void awaitConvergence() {
+    long remaining = SHUTDOWN_TIMEOUT.toNanos();
+    while (converging && remaining > 0) {
+      try {
+        remaining = lifecycleChanged.awaitNanos(remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "interrupted while awaiting peer-selection convergence", interrupted);
+      }
+    }
+    if (converging) {
+      throw new IllegalStateException(
+          "peer-selection convergence did not stop within shutdown timeout");
+    }
+  }
+
+  private void awaitClosed() {
+    long remaining = SHUTDOWN_TIMEOUT.toNanos();
+    while (lifecycle != Lifecycle.CLOSED && remaining > 0) {
+      try {
+        remaining = lifecycleChanged.awaitNanos(remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("interrupted while awaiting close", interrupted);
+      }
+    }
+    if (lifecycle != Lifecycle.CLOSED) {
+      throw new IllegalStateException("peer-selection close did not complete");
+    }
+  }
+
+  private void awaitExecutor() {
+    if (ownedExecutor == null) {
+      return;
+    }
+    try {
+      if (!ownedExecutor.awaitTermination(SHUTDOWN_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+        throw new IllegalStateException("peer-selection jobs did not stop within shutdown timeout");
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "interrupted while awaiting peer-selection jobs", interrupted);
+    }
+  }
+
+  private static void join(Thread task, Duration timeout, String description) {
+    if (task == null || task == Thread.currentThread()) {
+      return;
+    }
+    try {
+      task.join(timeout.toMillis());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while awaiting " + description, interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException(description + " did not stop within shutdown timeout");
+    }
+  }
+
+  private static void safeClose(Connection connection) {
+    try {
+      connection.close();
+    } catch (RuntimeException ignored) {
+      // Continue closing the remaining owner-provided capabilities.
     }
   }
 
@@ -180,6 +551,9 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       Objects.requireNonNull(idle, "idle");
       if (idle.isNegative() || idle.isZero()) {
         throw new IllegalArgumentException("idle must be positive");
+      }
+      if (rootPeers.size() > 10_000 || localRoots.size() > 10_000) {
+        throw new IllegalArgumentException("peer root sets must contain at most 10000 entries");
       }
     }
   }
@@ -243,58 +617,5 @@ public final class PeerSelectionRuntime implements AutoCloseable {
 
     @Override
     void close();
-  }
-
-  private PeerConnection adapt(Connection external) {
-    return new PeerConnection() {
-      @Override
-      public com.zw3rk.bean.network.protocols.peersharing.PeerAddress peer() {
-        return PeerDeliveryObserver.toInternal(external.peer());
-      }
-
-      @Override
-      public void activate() {
-        external.activate();
-      }
-
-      @Override
-      public void deactivate() {
-        external.deactivate();
-      }
-
-      @Override
-      public List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> sharePeers(
-          int amount) {
-        List<PeerDeliveryObserver.Peer> discovered = external.discover(amount);
-        if (discovered == null) {
-          return List.of();
-        }
-        return discovered.stream().limit(amount).map(PeerDeliveryObserver::toInternal).toList();
-      }
-
-      @Override
-      public void close() {
-        liveConnections.remove(external.peer(), external);
-        external.close();
-      }
-
-      @Override
-      public boolean isAlive() {
-        return external.isAlive();
-      }
-
-      @Override
-      public boolean isPeerSharingCapable() {
-        return external.supportsPeerSharing();
-      }
-    };
-  }
-
-  private static void safeClose(Connection connection) {
-    try {
-      connection.close();
-    } catch (RuntimeException ignored) {
-      // Closing the rest of the owned capabilities remains mandatory.
-    }
   }
 }

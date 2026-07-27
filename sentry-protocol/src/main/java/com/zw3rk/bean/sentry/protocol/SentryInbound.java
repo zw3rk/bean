@@ -16,9 +16,12 @@
  */
 package com.zw3rk.bean.sentry.protocol;
 
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
-import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.network.protocols.api.InboundN2nListener;
+import com.zw3rk.bean.network.protocols.api.N2nResponderSession;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * One network's <b>inbound</b> capture: a listener that accepts peers <em>dialing us</em> and
@@ -27,13 +30,11 @@ import java.io.IOException;
  * <b>acceptor receives</b>; an outbound-only sentry sees blocks but no transactions. Here the
  * sentry is the acceptor (lode/plan/bean-sentry-componentize.md).
  *
- * <p>It reuses the shared {@link RelayServer} (the hardened N2N inbound server) with a {@link
- * CapturingTxConsumer} in place of a mempool and a {@link BestSeenTipReader} (we have no chain to
- * serve — the empty ChainSync/BlockFetch responders just keep the dialing peer from tearing us
- * down; unlike its predecessor {@link EmptyChainReader}, {@code tip()} advertises the sentry's
- * best-seen-across-all-peers tip from the shared {@link CaptureState} — see that reader's javadoc
- * for the "network-liveness proxy, not an adopted chain" semantics). A dialing peer's tx-submission
- * <em>provider</em> drives the supply into our consumer.
+ * <p>It owns only an {@link N2nResponderSession} provider facade. The read-only chain capability
+ * advertises the sentry's best-seen-across-all-peers tip from the shared {@link CaptureState} but
+ * serves no headers or blocks. A dialing peer's tx-submission <em>provider</em> drives copied
+ * transaction events into the sentry-owned {@link CapturingTxConsumer}; networking tasks never call
+ * consumer mutation directly.
  *
  * <p>One consumer serves this network's inbound connections: the {@link CaptureState}'s {@link
  * SeenCache} is shared with the network's outbound followers (network-wide body-fetch dedup, and
@@ -44,16 +45,24 @@ import java.io.IOException;
 public final class SentryInbound implements AutoCloseable {
 
   /**
-   * The default inbound connection cap (SENTRY-3): far below the {@link RelayServer} node-sized
-   * 256. The sentry runs on a memory-shed microVM (a 256 MB tier ≈ 207 MiB real, {@code -Xmx64m});
-   * 256 inbound peers each with mux/CBOR buffers is an OOM-precursor on the uncovered inbound half.
-   * The outbound half is already shed by the MemoryGovernor; this bounds the inbound half
-   * statically.
+   * The default inbound connection cap (SENTRY-3): far below the node-sized 256. The sentry runs on
+   * a memory-shed microVM (a 256 MB tier ≈ 207 MiB real, {@code -Xmx64m}); 256 inbound peers each
+   * with mux/CBOR buffers is an OOM-precursor on the uncovered inbound half. The outbound half is
+   * already shed by the MemoryGovernor; this bounds the inbound half statically.
    */
   public static final int DEFAULT_MAX_INBOUND_CONNECTIONS = 64;
 
+  private static final int EVENT_CAPACITY = 4_096;
+  private static final Duration EVENT_POLL = Duration.ofSeconds(1);
+  private static final Duration SHUTDOWN_TIMEOUT = Duration.ofSeconds(30);
+
   private final Network network;
-  private final RelayServer relay;
+  private final N2nResponderSession session;
+  private final CapturingTxConsumer consumer;
+  private final Object lifecycle = new Object();
+  private Thread eventTask;
+  private boolean started;
+  private volatile boolean closed;
 
   /**
    * As the full constructor, with the inbound connection cap defaulted to {@link
@@ -113,7 +122,7 @@ public final class SentryInbound implements AutoCloseable {
     this.network = network;
     PeerContext ctx =
         PeerContext.forPeer(network.tag(), "inbound", port, network.magic(), hmacSecret, hmacKeyId);
-    CapturingTxConsumer consumer =
+    this.consumer =
         new CapturingTxConsumer(
             sink,
             ctx,
@@ -123,40 +132,54 @@ public final class SentryInbound implements AutoCloseable {
             network.tag(),
             knownSet,
             bodyCoordinator);
-    this.relay =
-        new RelayServer(
+    this.session =
+        InboundN2nListener.open(
+            new InboundN2nListener.Settings(
                 port,
                 network.magic(),
-                new BestSeenTipReader(state),
-                consumer,
-                (base, peer) -> base, // no per-peer reader decoration (we serve an empty chain)
-                peer -> {}, // no connection-lifecycle hooks
-                peer -> {},
                 maxConnections,
-                false) // not behind a forwarder — the socket address is the peer identity
-            // Task #26: capture-ALL-traffic-and-stay-alive (the owner directive) extends to a v16
-            // leios peer that opens LeiosNotify(18)/LeiosFetch(19) against us — an EMPTY store
-            // holds them open (protocol-legal; waitForever) instead of leaving them un-serviced.
-            // lode/plan/relay-leios-notify-fetch-serving.md
-            .leiosRelay(new LeiosRelayStore());
+                false,
+                false,
+                true,
+                false,
+                EVENT_CAPACITY,
+                List.of(),
+                true),
+            emptyChain(state));
   }
 
-  /**
-   * Whether this listener's {@link RelayServer} is wired to serve the Leios layer (task #26) —
-   * delegates to {@link RelayServer#leiosRelayConfigured()}.
-   */
+  /** Whether this listener requested the protocol-legal empty pre-freeze Leios hold (task #26). */
   public boolean leiosRelayConfigured() {
-    return relay.leiosRelayConfigured();
+    return true;
   }
 
   /** Begin accepting inbound peers (on a virtual thread). Returns immediately. */
   public void start() {
-    relay.start();
+    synchronized (lifecycle) {
+      if (closed) {
+        throw new IllegalStateException("sentry inbound is closed");
+      }
+      if (started) {
+        return;
+      }
+      Thread task = Thread.ofVirtual().name("sentry-inbound-events").unstarted(this::drainEvents);
+      eventTask = task;
+      task.start();
+      try {
+        session.start();
+        started = true;
+      } catch (RuntimeException failure) {
+        closed = true;
+        session.close();
+        join(task);
+        throw failure;
+      }
+    }
   }
 
   /** The bound port (resolves the ephemeral port when constructed with {@code port = 0}). */
   public int port() {
-    return relay.port();
+    return session.port();
   }
 
   /** The network this listener captures. */
@@ -166,11 +189,95 @@ public final class SentryInbound implements AutoCloseable {
 
   /** Inbound peers currently dialing us on this network (for the heartbeat). */
   public int inboundPeers() {
-    return relay.activeConnections();
+    return session.snapshot().activeConnections();
   }
 
   @Override
   public void close() {
-    relay.close();
+    synchronized (lifecycle) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      session.close();
+      join(eventTask);
+    }
+  }
+
+  private void drainEvents() {
+    try {
+      while (true) {
+        Optional<N2nResponderSession.Event> next = session.poll(EVENT_POLL);
+        if (next.isEmpty()) {
+          continue;
+        }
+        switch (next.get()) {
+          case N2nResponderSession.Event.Transaction transaction ->
+              consumer.receive(transaction.rawCbor());
+          case N2nResponderSession.Event.Closed ignored -> {
+            return;
+          }
+          default -> {
+            // Connection and violation observations remain available at the provider boundary, but
+            // SentryInbound's existing public contract consumes only transaction bodies.
+          }
+        }
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      if (!closed) {
+        session.close();
+      }
+    }
+  }
+
+  private static InboundN2nListener.ChainView emptyChain(CaptureState state) {
+    return new InboundN2nListener.ChainView() {
+      @Override
+      public N2nResponderSession.Tip tip() {
+        com.zw3rk.bean.network.protocols.Tip tip = state.bestSeenTip();
+        return new N2nResponderSession.Tip(point(tip.point()), tip.blockNo());
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Point> findIntersect(
+          List<N2nResponderSession.Point> points) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Header> nextHeader(N2nResponderSession.Point cursor) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<byte[]> block(N2nResponderSession.Point point) {
+        return Optional.empty();
+      }
+    };
+  }
+
+  private static N2nResponderSession.Point point(
+      com.zw3rk.bean.network.protocols.Point internal) {
+    return internal.isOrigin()
+        ? N2nResponderSession.Point.origin()
+        : N2nResponderSession.Point.at(internal.slotNo(), internal.hash());
+  }
+
+  private static void join(Thread task) {
+    if (task == null || task == Thread.currentThread()) {
+      return;
+    }
+    try {
+      task.join(SHUTDOWN_TIMEOUT.toMillis());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "interrupted while awaiting sentry inbound event task", interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException("sentry inbound event task survived close");
+    }
   }
 }

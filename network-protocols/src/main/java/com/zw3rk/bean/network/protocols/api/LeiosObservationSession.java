@@ -54,8 +54,12 @@ public final class LeiosObservationSession implements AutoCloseable {
   /** This is deliberately pre-freeze, not a stable compatibility promise. */
   public static final String EXPERIMENTAL_VERSION = "cip-0164-pre-freeze-v1";
 
+  public static final int MAX_QUEUE_CAPACITY = 65_536;
+  private static final long SHUTDOWN_JOIN_MILLIS = 5_000;
+
   private final Source source;
-  private final AtomicBoolean closed = new AtomicBoolean();
+  private final Object lifecycle = new Object();
+  private boolean closed;
 
   private LeiosObservationSession(Source source) {
     this.source = source;
@@ -79,9 +83,6 @@ public final class LeiosObservationSession implements AutoCloseable {
   public Optional<Observation> poll(Duration timeout)
       throws InterruptedException, ObservationException {
     requireTimeout(timeout);
-    if (closed.get()) {
-      throw new ObservationException(FailureKind.CLOSED, "Leios observation session is closed");
-    }
     Item item = source.poll(timeout);
     if (item == null) {
       return Optional.empty();
@@ -95,7 +96,11 @@ public final class LeiosObservationSession implements AutoCloseable {
   /** Idempotently cancel both protocol streams and close the owned connection. */
   @Override
   public void close() {
-    if (closed.compareAndSet(false, true)) {
+    synchronized (lifecycle) {
+      if (closed) {
+        return;
+      }
+      closed = true;
       source.close();
     }
   }
@@ -122,8 +127,9 @@ public final class LeiosObservationSession implements AutoCloseable {
       if (credit < 1 || credit > 10_000) {
         throw new IllegalArgumentException("credit must be in [1,10000]");
       }
-      if (queueCapacity < 1) {
-        throw new IllegalArgumentException("queueCapacity must be positive");
+      if (queueCapacity < 1 || queueCapacity > MAX_QUEUE_CAPACITY) {
+        throw new IllegalArgumentException(
+            "queueCapacity must be in [1," + MAX_QUEUE_CAPACITY + "]");
       }
       requirePositive(connectTimeout, "connectTimeout");
       requirePositive(readTimeout, "readTimeout");
@@ -245,6 +251,7 @@ public final class LeiosObservationSession implements AutoCloseable {
     private final BlockingQueue<Item> items;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean terminal = new AtomicBoolean();
+    private volatile List<Thread> tasks = List.of();
 
     private QueueSource(Mux mux, int capacity) {
       this.mux = mux;
@@ -285,28 +292,33 @@ public final class LeiosObservationSession implements AutoCloseable {
           new LeiosBlockNotifyClient(mux.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), credit);
       LeiosVotesClient votes =
           new LeiosVotesClient(mux.channel(MiniProtocolId.LEIOS_VOTES), credit);
-      Thread.ofVirtual()
-          .name("leios-observation-notify")
-          .start(
-              () -> {
-                try {
-                  notify.run(message -> observeOffer(message, fetch));
-                  fail(FailureKind.DISCONNECTED, "Leios block-notify stream ended");
-                } catch (RuntimeException failure) {
-                  fail(classify(failure), detail(failure));
-                }
-              });
-      Thread.ofVirtual()
-          .name("leios-observation-votes")
-          .start(
-              () -> {
-                try {
-                  votes.run(this::observeVote);
-                  fail(FailureKind.DISCONNECTED, "Leios vote stream ended");
-                } catch (RuntimeException failure) {
-                  fail(classify(failure), detail(failure));
-                }
-              });
+      Thread notifyTask =
+          Thread.ofVirtual()
+              .name("leios-observation-notify")
+              .unstarted(
+                  () -> {
+                    try {
+                      notify.run(message -> observeOffer(message, fetch));
+                      fail(FailureKind.DISCONNECTED, "Leios block-notify stream ended");
+                    } catch (RuntimeException failure) {
+                      fail(classify(failure), detail(failure));
+                    }
+                  });
+      Thread voteTask =
+          Thread.ofVirtual()
+              .name("leios-observation-votes")
+              .unstarted(
+                  () -> {
+                    try {
+                      votes.run(this::observeVote);
+                      fail(FailureKind.DISCONNECTED, "Leios vote stream ended");
+                    } catch (RuntimeException failure) {
+                      fail(classify(failure), detail(failure));
+                    }
+                  });
+      tasks = List.of(notifyTask, voteTask);
+      notifyTask.start();
+      voteTask.start();
     }
 
     private void observeOffer(LeiosBlockNotify message, LeiosFetchClient fetch) {
@@ -392,7 +404,27 @@ public final class LeiosObservationSession implements AutoCloseable {
     public void close() {
       if (closed.compareAndSet(false, true)) {
         mux.close();
+        for (Thread task : tasks) {
+          join(task);
+        }
+        items.clear();
+        items.offer(new Item.Failure(FailureKind.CLOSED, "Leios observation session is closed"));
       }
+    }
+  }
+
+  private static void join(Thread task) {
+    if (task == Thread.currentThread()) {
+      return;
+    }
+    try {
+      task.join(SHUTDOWN_JOIN_MILLIS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while closing Leios observation", interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException("Leios observation task survived close");
     }
   }
 

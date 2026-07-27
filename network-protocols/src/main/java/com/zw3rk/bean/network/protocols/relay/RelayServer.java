@@ -151,12 +151,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
-  // Active per-connection muxes, tracked so close() can tear them all down deterministically
-  // (MUX-W2 shutdown). A serving connection is registered the moment its mux exists and
-  // unregistered
-  // in serve()'s finally; close() closes whatever is live so every responder parked in receive() or
-  // holding a ChainSync reply open at the tip sees channel.isOpen()==false and exits at once.
+  // Live resources retained so close() can tear down and join the complete responder tree.
   private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
+  private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
+  private final Set<Thread> connectionTasks = ConcurrentHashMap.newKeySet();
+  private final Object lifecycleLock = new Object();
+  private volatile Thread acceptTask;
+  private static final long SHUTDOWN_JOIN_MILLIS = 5_000;
   private volatile boolean running = true;
 
   // Memory-governor soft cap (RelayMemoryGovernor, node-app) on FUTURE accepts: defaults to the
@@ -480,7 +481,31 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   /** Begin accepting connections on a virtual thread. */
   public void start() {
-    Thread.ofVirtual().name("relay-accept").start(this::acceptLoop);
+    synchronized (lifecycleLock) {
+      if (!running) {
+        throw new IllegalStateException("relay server is closed");
+      }
+      if (acceptTask != null) {
+        return;
+      }
+      Thread task =
+          Thread.ofVirtual()
+              .name("relay-accept")
+              .unstarted(
+                  () -> {
+                    try {
+                      acceptLoop();
+                    } finally {
+                      synchronized (lifecycleLock) {
+                        if (acceptTask == Thread.currentThread()) {
+                          acceptTask = null;
+                        }
+                      }
+                    }
+                  });
+      acceptTask = task;
+      task.start();
+    }
   }
 
   private void acceptLoop() {
@@ -517,7 +542,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           closeQuietly(socket);
           continue;
         }
-        Thread.ofVirtual().start(() -> serve(socket));
+        startConnectionTask(socket);
       } catch (IOException | RuntimeException e) {
         if (!running || serverSocket.isClosed()) {
           return; // intentional shutdown (close() set running=false and closed the socket)
@@ -536,6 +561,32 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           return; // interrupted while backing off — treat as shutdown
         }
       }
+    }
+  }
+
+  private void startConnectionTask(Socket socket) {
+    Thread task =
+        Thread.ofVirtual()
+            .name("relay-connection")
+            .unstarted(
+                () -> {
+                  try {
+                    serve(socket);
+                  } finally {
+                    activeSockets.remove(socket);
+                    connectionTasks.remove(Thread.currentThread());
+                  }
+                });
+    synchronized (lifecycleLock) {
+      if (!running) {
+        releaseIp(socket.getInetAddress());
+        connectionSlots.release();
+        closeQuietly(socket);
+        return;
+      }
+      activeSockets.add(socket);
+      connectionTasks.add(task);
+      task.start();
     }
   }
 
@@ -892,12 +943,20 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   @Override
   public void close() {
-    running = false;
+    Thread accept;
+    List<Thread> connections;
+    synchronized (lifecycleLock) {
+      running = false;
+      accept = acceptTask;
+      connections = List.copyOf(connectionTasks);
+    }
     try {
       serverSocket.close();
     } catch (IOException ignored) {
       // already closed
     }
+    // A connection accepted but not yet registered as a mux must also be unblocked.
+    activeSockets.forEach(RelayServer::closeQuietly);
     // MUX-W2 (shutdown): drop every active connection's mux so its responder threads exit promptly
     // —
     // a ChainSync server parked at the tip (awaitNextHeader), a BlockFetch/KeepAlive/TxSubmission2
@@ -910,5 +969,32 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     // in the meantime. This only ever runs on shutdown, so a live healthy peer is never affected.
     // Idempotent with serve()'s own finally close.
     activeMuxes.forEach(Mux::close);
+    joinOwned(accept, "accept");
+    connections.forEach(connection -> joinOwned(connection, "connection"));
+    if (ownedTaskCount() != 0) {
+      throw new IllegalStateException("relay server tasks survived close");
+    }
+  }
+
+  /** Package-private lifecycle assertion for deterministic tests; not a supported API surface. */
+  int ownedTaskCount() {
+    Thread accept = acceptTask;
+    long connections = connectionTasks.stream().filter(Thread::isAlive).count();
+    return Math.toIntExact(connections + (accept != null && accept.isAlive() ? 1 : 0));
+  }
+
+  private static void joinOwned(Thread task, String description) {
+    if (task == null || task == Thread.currentThread()) {
+      return;
+    }
+    try {
+      task.join(SHUTDOWN_JOIN_MILLIS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted awaiting relay " + description, interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException("relay " + description + " task survived close");
+    }
   }
 }
