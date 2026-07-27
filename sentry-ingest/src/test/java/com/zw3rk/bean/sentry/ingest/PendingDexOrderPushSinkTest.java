@@ -278,6 +278,29 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void validDijkstraOrderBodyIsNotSilentlyDropped() throws InterruptedException {
+    byte[] conway = minswapV1OrderTransaction();
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(conway);
+    coordinatorBody = dijkstraStandaloneTransaction(decoded.rawBody());
+    String txId = HEX.formatHex(ConwayTx.txId(decoded.rawBody()));
+
+    try (PendingDexOrderPushSink sink = sink()) {
+      sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
+
+      assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "Dijkstra body fetch happened");
+      assertTrue(hubHit.await(5, TimeUnit.SECONDS), "Dijkstra pending order was not dropped");
+    }
+
+    Recorded post =
+        requests.stream()
+            .filter(r -> r.path().equals("/v1/stream/pending-order"))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(post.body().contains("\"status\":\"pending\""), post.body());
+    assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
+  }
+
+  @Test
   void duplicateFetchedOrderBodyPostsPendingOrderOnlyOnce() throws InterruptedException {
     coordinatorBody = minswapV1OrderTransaction();
     String txId =
@@ -686,6 +709,15 @@ final class PendingDexOrderPushSinkTest {
         .writeEncoded(rawBody)
         .writeMapHeader(0)
         .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] dijkstraStandaloneTransaction(byte[] rawBody) {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeEncoded(rawBody)
+        .writeMapHeader(0)
         .writeNull()
         .toByteArray();
   }

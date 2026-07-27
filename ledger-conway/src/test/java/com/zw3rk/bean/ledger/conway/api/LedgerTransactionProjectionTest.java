@@ -161,6 +161,43 @@ final class LedgerTransactionProjectionTest {
   }
 
   @Test
+  void eraNeutralStandaloneProjectionSupportsConwayAndDijkstraEnvelopesExplicitly() {
+    byte[] body = body(INPUT_A, 7, ADDRESS_A, 4_000_000, 170_000, true);
+    byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] auxiliary =
+        new CborWriter().writeMapHeader(1).writeUInt(9).writeText("era-neutral").toByteArray();
+    byte[] conway = standalone(body, witnesses, false, auxiliary);
+    byte[] dijkstra = dijkstraStandalone(body, witnesses, auxiliary);
+
+    LedgerTransactionProjection.TransactionView projectedConway =
+        LedgerTransactionProjection.fromEraNeutralStandalone(conway);
+    LedgerTransactionProjection.TransactionView projectedDijkstra =
+        LedgerTransactionProjection.fromEraNeutralStandalone(dijkstra);
+
+    assertFalse(projectedConway.phase2Valid(), "Conway retains the explicit is_valid flag");
+    assertTrue(
+        projectedDijkstra.phase2Valid(),
+        "Dijkstra has no is_valid field and therefore carries declared-valid semantics");
+    assertArrayEquals(conway, projectedConway.standaloneCbor());
+    assertArrayEquals(dijkstra, projectedDijkstra.standaloneCbor());
+    assertArrayEquals(projectedConway.txId(), projectedDijkstra.txId());
+    assertEquals(projectedConway.outputs().size(), projectedDijkstra.outputs().size());
+    assertArrayEquals(
+        projectedConway.outputs().getFirst().address(),
+        projectedDijkstra.outputs().getFirst().address());
+    assertEquals(
+        projectedConway.outputs().getFirst().value(),
+        projectedDijkstra.outputs().getFirst().value());
+
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            LedgerTransactionProjection.fromEraNeutralStandalone(
+                replaceFirstByte(conway, (byte) 0x85)),
+        "the era-neutral seam accepts exactly the three- and four-element envelopes");
+  }
+
+  @Test
   void malformedAndTruncatedInputsFailClosed() {
     byte[] body = body(INPUT_A, 7, ADDRESS_A, 4_000_000, 170_000, true);
     byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();

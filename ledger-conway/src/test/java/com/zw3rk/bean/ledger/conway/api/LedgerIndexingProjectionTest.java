@@ -126,6 +126,9 @@ final class LedgerIndexingProjectionTest {
     assertEquals(LARGE_MINT, mint.get(0).quantity());
     assertArrayEquals(POLICY_B, mint.get(1).policyId());
     assertEquals(BigInteger.valueOf(-7), mint.get(1).quantity());
+    assertEquals(4, view.declared().outputs().size());
+    assertTrue(view.declared().collateralReturn().isEmpty());
+    assertEquals(mint, view.declared().mint());
 
     assertEquals(2, view.effects().stakeChanges().size());
     assertEquals(
@@ -225,6 +228,19 @@ final class LedgerIndexingProjectionTest {
         COLLATERAL_ADDRESS, view.effects().createdOutputs().get(0).output().address());
     assertTrue(view.effects().mint().isEmpty());
     assertTrue(view.effects().stakeChanges().isEmpty());
+    assertEquals(
+        1,
+        view.declared().outputs().size(),
+        "ordinary body outputs remain visible even when they do not apply");
+    assertArrayEquals(ADDRESS, view.declared().outputs().getFirst().address());
+    assertEquals(
+        BigInteger.ONE,
+        view.declared().mint().getFirst().quantity(),
+        "declared mint remains visible independently of applied effects");
+    LedgerIndexingProjection.Output collateralReturn =
+        view.declared().collateralReturn().orElseThrow();
+    assertArrayEquals(COLLATERAL_ADDRESS, collateralReturn.address());
+    assertEquals(2_000_000, collateralReturn.value().lovelace());
 
     assertEquals(1, view.artifacts().datums().size());
     assertEquals(4, view.artifacts().scripts().size());
@@ -328,6 +344,8 @@ final class LedgerIndexingProjectionTest {
             view.effects().createdOutputs(),
             view.effects().mint(),
             view.effects().stakeChanges(),
+            view.declared().outputs(),
+            view.declared().mint(),
             view.artifacts().datums(),
             view.artifacts().scripts(),
             view.artifacts().redeemers());
@@ -344,6 +362,7 @@ final class LedgerIndexingProjectionTest {
         List.of(
             LedgerIndexingProjection.class,
             LedgerIndexingProjection.IndexingView.class,
+            LedgerIndexingProjection.DeclaredBody.class,
             LedgerIndexingProjection.AppliedEffects.class,
             LedgerIndexingProjection.WitnessArtifacts.class,
             LedgerIndexingProjection.Spend.class,
