@@ -68,6 +68,7 @@ lode/handoff/2026-07-23-repository-boundary-coordination.md	split-coordinator-on
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-cut04-node-distribution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-three-owner-full-local-split.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/handoff/2026-07-27-owner-root-cold-check-red.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-27-transactional-local-split-runner.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
