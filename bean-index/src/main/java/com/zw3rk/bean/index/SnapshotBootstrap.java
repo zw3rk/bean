@@ -42,12 +42,13 @@ import java.util.OptionalLong;
  * verified (ADR-0013/0014, Mithril); bean-index is a read-only side-car and does not re-verify it.
  *
  * <p><b>Semantic limits of a UTxO-only snapshot.</b> The snapshot is the unspent set at one point —
- * it carries no per-output creation slot, no block position, and no mint history. So every restored
- * match is anchored at the snapshot point ({@link Match#createdAt}) with {@code transactionIndex}
- * 0, and per-asset supply / first-mint start empty and accrue only as live blocks arrive. UTxO,
- * address, payment/stake-credential, asset and policy queries are exact; {@code
- * created_after}-style history on pre-snapshot outputs and asset supply are not (they reflect the
- * snapshot anchor only).
+ * it carries no per-output creation slot, block position, pre-snapshot mint-event history, or
+ * first-mint slot. So every restored match is anchored at the snapshot point ({@link
+ * Match#createdAt}) with {@code transactionIndex} 0. Summing the snapshot's holdings gives the
+ * exact per-asset supply at that point and seeds the live supply fold. UTxO, address,
+ * payment/stake-credential, asset, policy, and supply queries are exact; {@code
+ * created_after}-style history on pre-snapshot outputs, first-mint metadata, and mint-event history
+ * are unavailable and begin accruing only as live blocks arrive.
  */
 public final class SnapshotBootstrap {
 
