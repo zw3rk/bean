@@ -43,7 +43,7 @@ val cleanCut04LocalArtifactStaging by tasks.registering(Delete::class) {
 }
 val cut04PublishLocalArtifacts by tasks.registering {
     group = "publishing"
-    description = "Publish the checked provisional family to build/cut04/maven-staging only."
+    description = "Publish the checked accepted family to build/cut04/maven-staging only."
 }
 gradle.projectsEvaluated {
     val publicationTasks =

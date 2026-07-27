@@ -7,6 +7,9 @@ status: provisional
 
 # CUT-04 provisional local artifact production — handoff
 
+> Successor: [ARTIFACT-BOM-V0 accepted family readiness](2026-07-27-artifact-bom-v0-readiness.md).
+> This handoff remains the historical provisional runtime-evidence checkpoint.
+
 ## Landing state
 
 - Branch: `split/cut04-publication-653f6d4bd`

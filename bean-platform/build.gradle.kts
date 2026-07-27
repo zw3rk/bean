@@ -7,9 +7,12 @@ javaPlatform {
     allowDependencies()
 }
 
-data class PublishedLibrary(
+data class PublishedFamilyRow(
     val project: String,
     val artifactId: String,
+    val kind: String,
+    val status: String,
+    val acceptanceBasis: String,
 )
 
 val family =
@@ -21,14 +24,20 @@ val family =
         .map { line ->
             val fields = line.split('\t')
             check(fields.size == 5) { "malformed artifact-family row: $line" }
-            PublishedLibrary(fields[0], fields[1]) to fields[2]
+            check(fields[3] == "accepted") {
+                "artifact-family row is not accepted: ${fields[0]} (${fields[3]})"
+            }
+            check(fields[4].isNotBlank()) {
+                "artifact-family row lacks an acceptance basis: ${fields[0]}"
+            }
+            PublishedFamilyRow(fields[0], fields[1], fields[2], fields[3], fields[4])
         }
 
 dependencies {
     constraints {
         family
-            .filter { (_, kind) -> kind == "library" }
-            .forEach { (library, _) ->
+            .filter { library -> library.kind == "library" }
+            .forEach { library ->
                 api("${project.group}:${library.artifactId}:${project.version}")
             }
     }

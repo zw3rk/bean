@@ -7,6 +7,10 @@ status: provisional
 
 # CUT-04 — provisional local zw3rk artifact production
 
+> Successor: the final table/status and static publication contract are recorded in
+> [ARTIFACT-BOM-V0 accepted family readiness](2026-07-27-artifact-bom-v0-readiness.md). This report
+> remains the historical provisional producer/consumer evidence.
+
 ## Outcome
 
 CUT-04 now has a fail-closed, local-only production path for one aligned zw3rk artifact family. It

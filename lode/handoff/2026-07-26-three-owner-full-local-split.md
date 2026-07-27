@@ -399,6 +399,11 @@ plus exactly the optional current `node-ops-forge` provider JAR. `node-app` rema
 Maven publication. Final cold consumer and producer reruns at the eventual committed package tip
 remain required before integration.
 
+The final family table and static publication contract are captured by
+[ARTIFACT-BOM-V0 accepted family readiness](2026-07-27-artifact-bom-v0-readiness.md). `accepted`
+there is the inventory/configuration status only; this ledger continues to keep the boundary
+contract `SOURCE-BLOCKED` until the final producer and cold-consumer tuple is reviewed.
+
 If work pauses, resume from the first non-complete package above. Reproduce `git status`,
 `git worktree list`, the three-owner checker, supported-API checker, and dependency graph before
 accepting any returned branch.

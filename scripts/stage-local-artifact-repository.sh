@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build into the fixed CUT-04 staging root, verify evidence, then atomically install a disposable repo.
+# Build the accepted family in fixed staging, verify it, then install one disposable repository.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)

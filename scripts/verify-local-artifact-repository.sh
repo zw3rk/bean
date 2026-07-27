@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Verify one disposable CUT-04 repository against the checked provisional artifact family.
+# Verify one disposable CUT-04 repository against the checked accepted artifact family.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
+CHECKER="$ROOT/scripts/check-local-artifact-publication.sh"
 GENERATOR="$ROOT/scripts/generate-local-artifact-evidence.sh"
 SOURCE_SHA=
 REPOSITORY=
@@ -47,6 +48,7 @@ fail() {
   || fail "--source-sha must be one exact lowercase 40-hex commit"
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
   || fail "repository must be an existing directory"
+"$CHECKER" "$ROOT" >/dev/null
 REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 GROUP_PATH=com/zw3rk/bean
@@ -58,6 +60,8 @@ grep -Fxq "source_sha=$SOURCE_SHA" "$EVIDENCE/provenance.properties" \
   || fail "provenance source SHA mismatch"
 grep -Fxq "version=$VERSION" "$EVIDENCE/provenance.properties" \
   || fail "provenance version mismatch"
+grep -Fxq 'artifact_family_status=accepted' "$EVIDENCE/provenance.properties" \
+  || fail "provenance accepted artifact-family status missing"
 grep -Fxq 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08' \
   "$EVIDENCE/provenance.properties" || fail "local-only authority marker missing"
 grep -Fxq 'platform_matrix=OPEN_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
@@ -146,5 +150,5 @@ while (my $line = <$ledger>) {
 close $ledger or die "cannot close $ledger_path: $!\n";
 PERL
 
-printf 'PASS: verified provisional local artifact repository (%d coordinates, %s)\n' \
+printf 'PASS: verified accepted local artifact repository (%d coordinates, %s)\n' \
   "${#EXPECTED[@]}" "$VERSION"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate the provisional CUT-04 artifact family and its fail-closed Gradle publication boundary.
+# Validate the accepted CUT-04 artifact family and its fail-closed Gradle publication boundary.
 set -euo pipefail
 
 if (($# > 1)); then
@@ -16,6 +16,8 @@ fi
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
 PLUGIN="$ROOT/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts"
 PLATFORM="$ROOT/bean-platform/build.gradle.kts"
+ROOT_BUILD="$ROOT/build.gradle.kts"
+SETTINGS="$ROOT/settings.gradle.kts"
 
 fail() {
   printf '✗ %s\n' "$*" >&2
@@ -39,14 +41,16 @@ forbidden_project() {
 [[ -f "$TABLE" ]] || fail "missing artifact-family table: $TABLE"
 [[ -f "$PLUGIN" ]] || fail "missing local-publication convention: $PLUGIN"
 [[ -f "$PLATFORM" ]] || fail "missing bean-platform build: $PLATFORM"
+[[ -f "$ROOT_BUILD" ]] || fail "missing root build: $ROOT_BUILD"
+[[ -f "$SETTINGS" ]] || fail "missing root settings: $SETTINGS"
 
 declare -A FAMILY=()
 declare -A KIND=()
 previous=
 line_number=1
-while IFS=$'\t' read -r project artifact kind status refresh extra; do
+while IFS=$'\t' read -r project artifact kind status basis extra; do
   ((line_number += 1))
-  [[ -z "${extra:-}" && -n "$refresh" ]] \
+  [[ -z "${extra:-}" && -n "$basis" ]] \
     || fail "$TABLE:$line_number: expected 5 tab-separated fields"
   [[ "$project" =~ ^[a-z][a-z0-9-]*$ ]] \
     || fail "$TABLE:$line_number: invalid project: $project"
@@ -56,10 +60,10 @@ while IFS=$'\t' read -r project artifact kind status refresh extra; do
     || fail "$TABLE:$line_number: artifact id must equal project: $project"
   [[ "$kind" == "library" || "$kind" == "platform" ]] \
     || fail "$TABLE:$line_number: invalid kind: $kind"
-  [[ "$status" == "provisional" ]] \
-    || fail "$TABLE:$line_number: artifact status must remain provisional"
-  [[ "$refresh" != "-" ]] \
-    || fail "$TABLE:$line_number: refresh_after must be explicit"
+  [[ "$status" == "accepted" ]] \
+    || fail "$TABLE:$line_number: artifact status must be accepted: $status"
+  [[ "$basis" == "ADR-0041+R12" || "$basis" == "ADR-0041+LEAN05+R12" ]] \
+    || fail "$TABLE:$line_number: invalid acceptance basis: $basis"
   forbidden_project "$project" && fail "forbidden publication project: $project"
   if [[ -n "$previous" && "$project" < "$previous" ]]; then
     fail "$TABLE:$line_number: rows are not in deterministic byte order"
@@ -71,7 +75,7 @@ while IFS=$'\t' read -r project artifact kind status refresh extra; do
 done < <(
   {
     IFS= read -r header
-    [[ "$header" == $'project\tartifact_id\tkind\tstatus\trefresh_after' ]] \
+    [[ "$header" == $'project\tartifact_id\tkind\tstatus\tacceptance_basis' ]] \
       || fail "invalid artifact-family header"
     cat
   } <"$TABLE"
@@ -79,10 +83,29 @@ done < <(
 
 ((${#FAMILY[@]} > 0)) || fail "artifact-family table has no rows"
 
-for required in bean-platform node-observability-api plutus-uplc; do
+required_projects=(
+  bean-platform
+  cbor
+  consensus
+  crypto
+  crypto-ffi-sodium
+  ledger-byron
+  ledger-conway
+  ledger-dijkstra
+  network-mux
+  network-protocols
+  node-diagnostics
+  node-diffusion
+  node-observability-api
+  plutus-uplc
+  storage
+)
+for required in "${required_projects[@]}"; do
   [[ -n "${FAMILY[$required]+x}" ]] \
     || fail "required publication project missing: $required"
 done
+[[ "${#FAMILY[@]}" -eq "${#required_projects[@]}" ]] \
+  || fail "accepted artifact family must contain exactly ${#required_projects[@]} coordinates"
 [[ "${KIND[bean-platform]}" == "platform" ]] \
   || fail "bean-platform must be the sole platform row"
 for project in "${!FAMILY[@]}"; do
@@ -126,18 +149,42 @@ done < <(
 
 grep -Fq 'zw3rk-artifact-family.tsv' "$PLATFORM" \
   || fail "bean-platform does not derive constraints from the checked artifact-family table"
+grep -Fq '`java-platform`' "$PLATFORM" \
+  || fail "bean-platform lacks java-platform plugin"
+platform_constraint='api("${project.group}:${library.artifactId}:${project.version}")'
+grep -Fq "$platform_constraint" "$PLATFORM" \
+  || fail "bean-platform lacks immutable family constraints"
+grep -Fq '.filter { library -> library.kind == "library" }' "$PLATFORM" \
+  || fail "bean-platform must constrain library rows only"
+if grep -Eq 'project[[:space:]]*[(]' "$PLATFORM"; then
+  fail "bean-platform must constrain immutable coordinates, not projects"
+fi
+
+grep -Fq '`maven-publish`' "$PLUGIN" \
+  || fail "local-publication convention lacks maven-publish plugin"
+grep -Fq 'artifactId = familyRow.artifactId' "$PLUGIN" \
+  || fail "local-publication convention does not derive the accepted artifact id"
+
+[[ "$(grep -Fc 'group = "com.zw3rk.bean"' "$ROOT_BUILD")" -eq 1 ]] \
+  || fail "publication group must be com.zw3rk.bean"
+version_formula='val cutVersion = "0.1.0-cut.${sourceSha.take(12)}"'
+[[ "$(grep -Fc "$version_formula" "$ROOT_BUILD")" -eq 1 ]] \
+  || fail "publication version must derive from exact source SHA"
 
 controlled=(
-  "$ROOT/settings.gradle.kts"
-  "$ROOT/build.gradle.kts"
+  "$SETTINGS"
+  "$ROOT_BUILD"
   "$PLUGIN"
   "$PLATFORM"
 )
-for token in mavenLocal includeBuild dependencySubstitution; do
+for token in mavenLocal includeBuild dependencySubstitution flatDir sourceControl 'files('; do
   if grep -Fq "$token" "${controlled[@]}" 2>/dev/null; then
     fail "forbidden publication fallback token: $token"
   fi
 done
+if grep -Fq '../' "${controlled[@]}" 2>/dev/null; then
+  fail "forbidden sibling repository fallback"
+fi
 
 if perl -ne '
     while (/["'\'']([^"'\'']*)["'\'']/g) {
@@ -158,5 +205,5 @@ fixed='rootProject.layout.buildDirectory.dir("cut04/maven-staging")'
 grep -Fq "url = $fixed" "$PLUGIN" \
   || fail "publication repository must be the fixed build-local CUT04 staging root"
 
-printf 'PASS: local artifact publication boundary (%d provisional coordinates)\n' \
+printf 'PASS: local artifact publication boundary (%d accepted coordinates)\n' \
   "${#FAMILY[@]}"

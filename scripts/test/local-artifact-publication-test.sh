@@ -33,6 +33,7 @@ write_family() {
     printf 'ledger-dijkstra\tledger-dijkstra\tlibrary\taccepted\tADR-0041+R12\n'
     printf 'network-mux\tnetwork-mux\tlibrary\taccepted\tADR-0041+R12\n'
     printf 'network-protocols\tnetwork-protocols\tlibrary\taccepted\tADR-0041+R12\n'
+    printf 'node-diagnostics\tnode-diagnostics\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
     printf 'node-diffusion\tnode-diffusion\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
     printf 'node-observability-api\tnode-observability-api\tlibrary\taccepted\tADR-0041+LEAN05+R12\n'
     printf 'plutus-uplc\tplutus-uplc\tlibrary\taccepted\tADR-0041+R12\n'
@@ -61,7 +62,8 @@ fresh_positive() {
     printf 'include("bean-platform", "cbor", "consensus", "crypto", '
     printf '"crypto-ffi-sodium", "ledger-byron", "ledger-conway", '
     printf '"ledger-dijkstra", "network-mux", "network-protocols", '
-    printf '"node-diffusion", "node-observability-api", "plutus-uplc", "storage")\n'
+    printf '"node-diagnostics", "node-diffusion", "node-observability-api", '
+    printf '"plutus-uplc", "storage")\n'
   } >"$repository/settings.gradle.kts"
   {
     printf 'val sourceSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
@@ -86,7 +88,8 @@ fresh_positive() {
     printf 'val family = rootProject.file("config/architecture/zw3rk-artifact-family.tsv")\n'
     printf 'check(family.isFile)\n'
     printf 'dependencies { constraints {\n'
-    printf '  family.forEach { library ->\n'
+    printf '  family.filter { library -> library.kind == "library" }\n'
+    printf '    .forEach { library ->\n'
     # shellcheck disable=SC2016
     printf '    api("${project.group}:${library.artifactId}:${project.version}")\n'
     printf '  }\n'
@@ -95,7 +98,8 @@ fresh_positive() {
   local module
   for module in \
     cbor consensus crypto crypto-ffi-sodium ledger-byron ledger-conway ledger-dijkstra \
-    network-mux network-protocols node-diffusion node-observability-api plutus-uplc storage; do
+    network-mux network-protocols node-diagnostics node-diffusion node-observability-api \
+    plutus-uplc storage; do
     write_module "$repository" "$module"
   done
   printf '%s\n' "$repository"

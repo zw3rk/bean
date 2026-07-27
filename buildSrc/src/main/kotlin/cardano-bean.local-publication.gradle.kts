@@ -1,4 +1,4 @@
-// CUT-04: publish only table-allowlisted zw3rk libraries into a build-local disposable staging root.
+// CUT-04: publish only accepted, table-allowlisted zw3rk libraries into disposable local staging.
 // The atomic wrapper is the sole path from this directory to a caller-selected repository target.
 plugins {
     `maven-publish`
@@ -8,6 +8,8 @@ data class ArtifactFamilyRow(
     val project: String,
     val artifactId: String,
     val kind: String,
+    val status: String,
+    val acceptanceBasis: String,
 )
 
 val familyFile = rootProject.file("config/architecture/zw3rk-artifact-family.tsv")
@@ -20,7 +22,13 @@ val familyRows =
         .associate { line ->
             val fields = line.split('\t')
             check(fields.size == 5) { "malformed artifact-family row: $line" }
-            fields[0] to ArtifactFamilyRow(fields[0], fields[1], fields[2])
+            check(fields[3] == "accepted") {
+                "artifact-family row is not accepted: ${fields[0]} (${fields[3]})"
+            }
+            check(fields[4].isNotBlank()) {
+                "artifact-family row lacks an acceptance basis: ${fields[0]}"
+            }
+            fields[0] to ArtifactFamilyRow(fields[0], fields[1], fields[2], fields[3], fields[4])
         }
 val familyRow =
     familyRows[project.name]
@@ -41,7 +49,7 @@ val beanPublication =
         artifactId = familyRow.artifactId
         pom {
             name.set("Cardano Bean ${familyRow.project}")
-            description.set("Provisional CUT-04 local-test artifact; not a durable publication.")
+            description.set("Accepted CUT-04 local-test artifact; not a durable publication.")
             url.set("https://github.com/angerman/cardano-bean")
             licenses {
                 license {

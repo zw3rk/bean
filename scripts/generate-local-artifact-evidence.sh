@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate or verify deterministic CUT-04 checksum, dependency, provenance, and CycloneDX evidence.
+# Generate or verify deterministic accepted-family checksum, provenance, and CycloneDX evidence.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -120,6 +120,7 @@ TABLE_SHA=$(
 MODULE_COUNT=$(($(wc -l <"$TABLE") - 1))
 {
   printf 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08\n'
+  printf 'artifact_family_status=accepted\n'
   printf 'source_sha=%s\n' "$SOURCE_SHA"
   printf 'version=%s\n' "$VERSION"
   printf 'artifact_family_sha256=%s\n' "$TABLE_SHA"
