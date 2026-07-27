@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.api;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -153,6 +155,7 @@ final class PeerSelectionRuntimeTest {
     holder[0].close();
 
     assertFalse(holder[0].snapshot().running());
+    assertTrue(holder[0].snapshot().known().isEmpty());
     assertTrue(holder[0].snapshot().established().isEmpty());
     assertTrue(holder[0].snapshot().active().isEmpty());
   }
@@ -212,6 +215,115 @@ final class PeerSelectionRuntimeTest {
   }
 
   @Test
+  @Timeout(10)
+  void targetUpdateCannotDeadlockAgainstSynchronousJobDispatch() throws Exception {
+    CountDownLatch executorEntered = new CountDownLatch(1);
+    CountDownLatch releaseExecutor = new CountDownLatch(1);
+    Executor barrierExecutor =
+        command -> {
+          executorEntered.countDown();
+          try {
+            releaseExecutor.await();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+          command.run();
+        };
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 0),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            peer -> Optional.empty(),
+            new PeerDeliveryObserver(),
+            barrierExecutor);
+    Thread convergence = Thread.ofVirtual().start(() -> runtime.converge(1));
+    assertTrue(executorEntered.await(5, TimeUnit.SECONDS));
+    CountDownLatch setterStarted = new CountDownLatch(1);
+    Thread setter =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  setterStarted.countDown();
+                  runtime.setTargets(new PeerSelectionRuntime.Targets(0, 1, 1, 0));
+                });
+    assertTrue(setterStarted.await(5, TimeUnit.SECONDS));
+    Thread.sleep(50);
+
+    releaseExecutor.countDown();
+    convergence.join(1_000);
+    setter.join(1_000);
+
+    boolean completed = !convergence.isAlive() && !setter.isAlive();
+    if (completed) {
+      runtime.close();
+    }
+    assertTrue(completed, "setTargets and dispatch must use one non-inverting lock order");
+  }
+
+  @Test
+  @Timeout(3)
+  void ownerConnectionCloseCanReenterRuntimeCloseWithoutSelfWait() {
+    AtomicReference<PeerSelectionRuntime> holder = new AtomicReference<>();
+    AtomicBoolean callbackReturned = new AtomicBoolean();
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 0),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            peer ->
+                Optional.of(
+                    new PeerSelectionRuntime.Connection() {
+                      @Override
+                      public PeerDeliveryObserver.Peer peer() {
+                        return peer;
+                      }
+
+                      @Override
+                      public void activate() {}
+
+                      @Override
+                      public void deactivate() {}
+
+                      @Override
+                      public List<PeerDeliveryObserver.Peer> discover(int limit) {
+                        return List.of();
+                      }
+
+                      @Override
+                      public boolean isAlive() {
+                        return true;
+                      }
+
+                      @Override
+                      public boolean supportsPeerSharing() {
+                        return false;
+                      }
+
+                      @Override
+                      public void close() {
+                        holder.get().close();
+                        callbackReturned.set(true);
+                      }
+                    }),
+            new PeerDeliveryObserver(),
+            Runnable::run);
+    holder.set(runtime);
+    runtime.converge(8);
+
+    assertDoesNotThrow(runtime::close);
+
+    assertTrue(callbackReturned.get());
+    assertTrue(runtime.snapshot().known().isEmpty());
+    assertTrue(runtime.snapshot().established().isEmpty());
+    assertTrue(runtime.snapshot().active().isEmpty());
+  }
+
+  @Test
   void terminalCloseAggregatesOwnerConnectionFailuresAndClearsLiveSets() {
     PeerSelectionRuntime runtime =
         PeerSelectionRuntime.createDeterministic(
@@ -261,6 +373,7 @@ final class PeerSelectionRuntimeTest {
     IllegalStateException failure = assertThrows(IllegalStateException.class, runtime::close);
 
     assertEquals("owner close failed", failure.getMessage());
+    assertTrue(runtime.snapshot().known().isEmpty());
     assertTrue(runtime.snapshot().established().isEmpty());
     assertTrue(runtime.snapshot().active().isEmpty());
   }

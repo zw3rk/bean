@@ -66,6 +66,8 @@ final class N2nResponderSessionTest {
     assertThrows(
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(-1, new byte[] {1}));
     assertThrows(
+        IllegalArgumentException.class, () -> new N2nResponderSession.Point(-2, new byte[0]));
+    assertThrows(
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(0, new byte[0]));
     assertThrows(
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(0, new byte[31]));
