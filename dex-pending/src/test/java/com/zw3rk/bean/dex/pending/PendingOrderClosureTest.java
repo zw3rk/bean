@@ -18,9 +18,12 @@ package com.zw3rk.bean.dex.pending;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -31,6 +34,8 @@ final class PendingOrderClosureTest {
 
   private static final Set<String> FORBIDDEN =
       Set.of(
+          "com.zw3rk.bean.ledger.conway.AssetId",
+          "com.zw3rk.bean.ledger.conway.MultiAsset",
           "com.zw3rk.bean.ledger.conway.Transaction",
           "com.zw3rk.bean.index.Match",
           "com.zw3rk.bean.index.dex.PoolState",
@@ -74,6 +79,25 @@ final class PendingOrderClosureTest {
     }
   }
 
+  @Test
+  void sourceNeverConsumesThePrivateLedgerValueModel() throws IOException {
+    Path source = repositoryRoot().resolve("dex-pending/src/main/java");
+    try (Stream<Path> files = Files.walk(source)) {
+      for (Path file : files.filter(Files::isRegularFile).toList()) {
+        String content = Files.readString(file);
+        assertFalse(
+            content.contains("com.zw3rk.bean.ledger.conway.AssetId"),
+            () -> file + " names private AssetId");
+        assertFalse(
+            content.contains("com.zw3rk.bean.ledger.conway.MultiAsset"),
+            () -> file + " names private MultiAsset");
+        assertFalse(
+            content.contains("import com.zw3rk.bean.ledger.conway.*;"),
+            () -> file + " uses a private-ledger wildcard import");
+      }
+    }
+  }
+
   private static Stream<Class<?>> signatureTypes(Method method) {
     return Stream.concat(Stream.of(method.getReturnType()), Stream.of(method.getParameterTypes()));
   }
@@ -90,5 +114,16 @@ final class PendingOrderClosureTest {
       return isForbidden(type.componentType());
     }
     return false;
+  }
+
+  private static Path repositoryRoot() {
+    Path current = Path.of("").toAbsolutePath();
+    while (current != null && !Files.isDirectory(current.resolve("dex-pending"))) {
+      current = current.getParent();
+    }
+    if (current == null) {
+      throw new IllegalStateException("cannot locate repository root");
+    }
+    return current;
   }
 }
