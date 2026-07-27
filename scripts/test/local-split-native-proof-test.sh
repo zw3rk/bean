@@ -161,23 +161,32 @@ find "$tool_repository/fixture-native" "$source_repository/fixture-native" \
   -type f -exec chmod 0444 {} +
 
 tools="$TMP/tools"
-mkdir -p "$tools/jdk/bin"
+git_tools="$TMP/git-tools"
+perl_tools="$TMP/perl-tools"
+mkdir -p "$tools/jdk/bin" "$git_tools" "$perl_tools"
 fake_gradle="$tools/gradle"
 fake_java="$tools/jdk/bin/java"
 fake_cargo="$tools/cargo"
 fake_rustc="$tools/rustc"
 system_git=$(command -v git)
 [[ "$system_git" == /* ]] || fail "test requires an absolute git executable"
-fake_git="$tools/git"
+fake_git="$git_tools/git"
 cp "$system_git" "$fake_git"
 system_perl=$(command -v perl)
 [[ "$system_perl" == /* ]] || fail "test requires an absolute perl executable"
-fake_perl="$tools/perl"
+fake_perl="$perl_tools/perl"
 cp "$system_perl" "$fake_perl"
 
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT-}" \
+  && ! -L "$BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT" ]]; then
+  mv "$BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT" \
+    "$BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT.original"
+  ln -s "$BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT.original" \
+    "$BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT"
+fi
 if [[ " $* " == *" --version "* ]]; then
   printf '%s\n' \
     '------------------------------------------------------------' \
@@ -193,7 +202,7 @@ child_git=${BEAN_NATIVE_PROOF_CHILD_GIT_SHIM:?}
   printf 'fake gradle: Java authority was not bound\n' >&2
   exit 1
 }
-[[ -z "${JAVA_TOOL_OPTIONS-}${JDK_JAVA_OPTIONS-}${GRADLE_OPTS-}" ]] || {
+[[ -z "${JAVA_TOOL_OPTIONS-}${JDK_JAVA_OPTIONS-}${_JAVA_OPTIONS-}${JAVA_OPTS-}${GRADLE_OPTS-}" ]] || {
   printf 'fake gradle: Java or Gradle injection environment survived\n' >&2
   exit 1
 }
@@ -278,6 +287,10 @@ FAKE_GRADLE
 cat >"$fake_java" <<'FAKE_JAVA'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ -z "${JAVA_TOOL_OPTIONS-}${JDK_JAVA_OPTIONS-}${_JAVA_OPTIONS-}${JAVA_OPTS-}${GRADLE_OPTS-}" ]] || {
+  printf 'fake java: Java or Gradle injection environment survived\n' >&2
+  exit 1
+}
 if [[ "${1-}" == "-version" ]]; then
   printf '%s\n' 'openjdk version "25.0.2" 2026-01-20' >&2
   exit 0
@@ -326,6 +339,7 @@ printf '%s\n' 'rustc 1.93.0 (fixture)'
 FAKE_RUSTC
 chmod 0555 \
   "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc" "$fake_git" "$fake_perl"
+find -P "$tools" "$git_tools" "$perl_tools" -type d -exec chmod 0555 {} +
 
 path_shadow="$TMP/path-shadow"
 mkdir "$path_shadow"
@@ -458,6 +472,8 @@ env \
   JDK25=/poison/jdk25 \
   JAVA_TOOL_OPTIONS=-javaagent:/poison/java-agent.jar \
   JDK_JAVA_OPTIONS=-javaagent:/poison/jdk-java-agent.jar \
+  _JAVA_OPTIONS=-javaagent:/poison/underscore-java-agent.jar \
+  JAVA_OPTS=-javaagent:/poison/java-opts-agent.jar \
   GRADLE_OPTS=-Dorg.gradle.java.home=/poison/gradle-jvm \
   RUSTC_WRAPPER=/poison/rustc-wrapper \
   RUSTC_WORKSPACE_WRAPPER=/poison/rustc-workspace-wrapper \
@@ -475,6 +491,11 @@ grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
 env \
   PATH="$path_shadow:$PATH" \
   PATH_SHADOW_MARKER_DIR="$path_shadow_markers" \
+  JAVA_TOOL_OPTIONS=-javaagent:/poison/java-agent.jar \
+  JDK_JAVA_OPTIONS=-javaagent:/poison/jdk-java-agent.jar \
+  _JAVA_OPTIONS=-javaagent:/poison/underscore-java-agent.jar \
+  JAVA_OPTS=-javaagent:/poison/java-opts-agent.jar \
+  GRADLE_OPTS=-Dorg.gradle.java.home=/poison/gradle-jvm \
   "$verifier" \
     --allow-fixture \
     --repository "$source_repository" \
@@ -589,6 +610,23 @@ expect_failure "case-normalized partial-clone config is rejected" \
   "partial-clone or promisor semantics" \
   verify_fixture "$bundle"
 git -C "$source_repository" config --unset extensions.partialClone
+
+included_config="$TMP/included-source.cfg"
+printf '%s\n' '[core]' "fsmonitor = $TMP/included-hostile-fsmonitor" \
+  >"$included_config"
+git -C "$source_repository" config include.path "$included_config"
+expect_failure "included repository-local executable config is rejected" \
+  "unsafe repository-local Git configuration" \
+  verify_fixture "$bundle"
+git -C "$source_repository" config --unset include.path
+
+mv "$git_tools" "$git_tools.original"
+ln -s "$git_tools.original" "$git_tools"
+expect_failure "verifier rejects noncanonical Git ancestor replacement" \
+  "Git executable" \
+  verify_fixture "$bundle"
+rm "$git_tools"
+mv "$git_tools.original" "$git_tools"
 
 git -C "$tool_repository" update-index --skip-worktree settings.gradle.kts
 printf '%s\n' 'skip-worktree forged tool input' >>"$tool_repository/settings.gradle.kts"
@@ -741,6 +779,36 @@ expect_failure "candidate authority HTTP alternate" \
   "source repository has Git HTTP alternates" \
   "$coordinator" "${http_alternate_common[@]}"
 
+symlink_pack_source="$TMP/symlink-pack-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$symlink_pack_source"
+find "$symlink_pack_source/fixture-native" -type f -exec chmod 0444 {} +
+symlink_pack_git_dir=$(git -C "$symlink_pack_source" rev-parse --absolute-git-dir)
+shared_pack_directory="$TMP/shared-pack-directory"
+mv "$symlink_pack_git_dir/objects/pack" "$shared_pack_directory"
+ln -s "$shared_pack_directory" "$symlink_pack_git_dir/objects/pack"
+symlink_pack_common=("${common[@]/$source_repository/$symlink_pack_source}")
+symlink_pack_common=("${symlink_pack_common[@]:0:${#symlink_pack_common[@]}-2}" \
+  --output "$output_parent/symlink-pack-source")
+expect_failure "candidate authority symlinked Git pack storage" \
+  "symlink or special entry in Git object storage" \
+  "$coordinator" "${symlink_pack_common[@]}"
+
+symlink_fanout_source="$TMP/symlink-fanout-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$symlink_fanout_source"
+find "$symlink_fanout_source/fixture-native" -type f -exec chmod 0444 {} +
+symlink_fanout_git_dir=$(git -C "$symlink_fanout_source" rev-parse --absolute-git-dir)
+for symlink_fanout in 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f; do
+  [[ ! -e "$symlink_fanout_git_dir/objects/$symlink_fanout" \
+    && ! -L "$symlink_fanout_git_dir/objects/$symlink_fanout" ]] && break
+done
+shared_fanout_directory="$TMP/shared-fanout-directory"
+mkdir "$shared_fanout_directory"
+ln -s "$shared_fanout_directory" \
+  "$symlink_fanout_git_dir/objects/$symlink_fanout"
+expect_failure "verifier rejects symlinked Git loose-object fanout" \
+  "symlink or special entry in Git object storage" \
+  verify_fixture_repository "$symlink_fanout_source" "$bundle"
+
 shared_tool_repository="$TMP/shared-tool-repository"
 shared_source_repository="$TMP/shared-source-repository"
 git -C "$seed_repository" worktree add -q --detach "$shared_tool_repository" "$source_sha"
@@ -804,6 +872,14 @@ expect_failure "work-root replacement cleanup" \
 [[ -n "$(find -P "$output_parent" -maxdepth 1 -type d \
   -name '*.replaced-original' -print -quit)" ]] \
   || fail "cleanup identity mismatch did not preserve the original work root"
+expect_failure "work-root replacement after cleanup identity check" \
+  "work root identity changed; refusing pathname removal" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT_AFTER_CHECK=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/work-root-after-check-replacement"
+[[ -n "$(find -P "$output_parent" -maxdepth 2 \
+  -name after-check-replacement-sentinel -print -quit)" ]] \
+  || fail "cleanup deleted the after-check replacement root"
 
 wrong_row_seed="$TMP/wrong-row-seed"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
@@ -857,7 +933,11 @@ expect_failure "native input coherent swap" "native input changed after snapshot
     "$coordinator" "${native_mutation_common[@]}"
 mutated_tools="$TMP/mutated-tools"
 cp -R "$tools" "$mutated_tools"
+chmod u+w "$mutated_tools"
+cp "$fake_git" "$mutated_tools/git"
+cp "$fake_perl" "$mutated_tools/perl"
 find "$mutated_tools" -type f -exec chmod 0555 {} +
+find "$mutated_tools" -type d -exec chmod 0555 {} +
 tool_mutation_common=(
   --fixture-mode
   --repository "$source_repository"
@@ -873,6 +953,32 @@ tool_mutation_common=(
 expect_failure "runtime tool coherent swap" "runtime tool changed after execution" \
   env BEAN_NATIVE_PROOF_FIXTURE_MUTATE_TOOL=1 \
     "$coordinator" "${tool_mutation_common[@]}"
+
+mutable_git_tools="$TMP/mutable-git-tools"
+mkdir "$mutable_git_tools"
+mutable_fake_git="$mutable_git_tools/git"
+cp "$fake_git" "$mutable_fake_git"
+chmod 0555 "$mutable_fake_git"
+mutable_tool_common=("${common[@]/$fake_git/$mutable_fake_git}")
+mutable_tool_common=("${mutable_tool_common[@]:0:${#mutable_tool_common[@]}-2}" \
+  --output "$output_parent/mutable-tool-ancestor")
+expect_failure "runtime tool writable ancestor" \
+  "Git executable ancestor must be immutable" \
+  "$coordinator" "${mutable_tool_common[@]}"
+
+atomic_git_tools="$TMP/atomic-git-tools"
+mkdir "$atomic_git_tools"
+atomic_fake_git="$atomic_git_tools/git"
+cp "$fake_git" "$atomic_fake_git"
+chmod 0555 "$atomic_fake_git"
+chmod 0555 "$atomic_git_tools"
+atomic_tool_common=("${common[@]/$fake_git/$atomic_fake_git}")
+atomic_tool_common=("${atomic_tool_common[@]:0:${#atomic_tool_common[@]}-2}" \
+  --output "$output_parent/atomic-tool-ancestor")
+expect_failure "runtime tool atomic ancestor replacement" \
+  "Git executable" \
+  env BEAN_NATIVE_PROOF_TEST_SWAP_GIT_ROOT="$atomic_git_tools" \
+    "$coordinator" "${atomic_tool_common[@]}"
 
 negative_root="$TMP/negative"
 mkdir "$negative_root"
