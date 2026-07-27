@@ -22,8 +22,9 @@ The selected mechanism is:
    accepted zw3rk rehearsal tree;
 4. cold-check that repository and all accepted downstream roots before source mutation;
 5. fsync the plan, journal, repository, bundle, and containing directories;
-6. no-replace rename the original source to a separately authority-bound same-device backup;
-7. no-replace rename the prepared zw3rk repository to the exact source path;
+6. identity-bind and no-replace rename the original source to a separately authority-bound
+   same-device backup;
+7. identity-bind and no-replace rename the prepared zw3rk repository to the exact source path;
 8. verify the published repository and retained original again; and
 9. retain the original backup and verified `git bundle --all` until a separate future authority
    releases them.
@@ -168,10 +169,15 @@ Each cold Make runs under `env -i`. Its allowlist contains only controlled local
 authority-bound Git settings, exact `JAVA_HOME`, exact Gradle, the fresh Gradle cache, and the three
 accepted artifact coordinates. Caller JVM, Gradle, Nix, `ORG_GRADLE_PROJECT_*`, Make, shell, and
 startup variables do not enter the child. The child `PATH` contains only authority tool directories
-plus verified system `/usr/bin` and the physical `/bin`; both Make invocations force
-`SHELL=/bin/sh`, `.SHELLFLAGS=-c`, and an exact command-line `GRADLE` value. Thus GNU make 4.4
-cannot import `.SHELLFLAGS=-c true`, a caller `GRADLE=/usr/bin/true` cannot replace the build, and a
-caller-owned apparently read-only Bash shadow cannot run a recipe.
+plus verified system `/usr/bin` and the physical `/bin`. Git, Make, the C compiler, Java, and
+Gradle must each resolve from that exact `PATH` to their authority-bound physical executable.
+Every tool and JDK path is checked for the effective caller's ability to write or replace it;
+sticky, group-writable `/nix/store` ancestry is accepted only when sticky-directory ownership
+prevents that caller from replacing the root-owned entry. Caller-owned mode-0555 lookalikes remain
+rejected. Both Make invocations force `SHELL=/bin/sh`, `.SHELLFLAGS=-c`, and an exact command-line
+`GRADLE` value. Thus GNU make 4.4 cannot import `.SHELLFLAGS=-c true`, a caller
+`GRADLE=/usr/bin/true` cannot replace the build, and a caller-owned apparently read-only Bash
+shadow cannot run a recipe.
 
 The coordinator archive must remain caller-owned mode `0700`, recursively symlink/special-free, and
 bound to `ZW3RK_PRUNE_REHEARSAL_STAGED`. zw3rk, Kalxas, and Bitgongjakso tree ledgers are recomputed
@@ -191,7 +197,10 @@ The existing coordinator archive can contain:
 It must not contain the opaque original repository directory. The accepted archive contract is
 recursively symlink-free, while the source legitimately contains tracked repository-local hook
 symlinks. The original backup is therefore a separately authority-bound same-device path outside
-the archive.
+the archive. Publication scratch space is likewise created only after validating a private
+caller-owned mode-0700 sibling parent outside the archive. Completed and failed scratch objects
+are preserved by identity instead of path-cleaned, so a different object placed at the same
+pathname is never removed.
 
 Protected `www` and profile paths are hard exclusions from every source, stage, backup, failed, and
 archive target. Prepare binds their root identities and full recursive no-follow fingerprints,
@@ -219,17 +228,31 @@ SIGKILL/power loss ──> recover --action rollback|complete
                        (exact object identities only; never guess/overwrite)
 ```
 
-The state file is written to a private temporary file, fsynced, atomically replaced, and its
-directory fsynced before each namespace rename. The source/stage and both source/backup parents
-must be on the same device. A small committed C helper invokes Darwin `renameatx_np(RENAME_EXCL)`
-or Linux `renameat2(RENAME_NOREPLACE)`; unsupported kernels fail closed. The helper is compiled
-from the exact `CUT_SHA` blob with caller compiler flags removed, then stored and hash-bound inside
-the finalization evidence. No compiled binary is committed.
+The first state generation is written to a private temporary file, fsynced, and published with an
+identity-bound no-replace file rename. Every later generation is published by an identity-bound
+atomic exchange with the exact recorded state inode; the displaced previous generation remains in
+private scratch evidence. A state pathname that changes unexpectedly is never overwritten or
+removed. Catchable rollback can still restore the recognized directory objects without touching
+that compromised state pathname.
+
+The source/stage and both source/backup parents must be on the same device. Every directory move,
+including publication and every rollback/complete recovery edge, passes the planned source
+device/inode to the helper and uses no-replace destination semantics. The final preparation
+namespace is moved by an externally copied, hash- and identity-bound helper, so replacing the
+preparation root cannot substitute the executable that performs its own publication.
+
+The small committed C helper opens and verifies exact source operands before invoking Darwin
+`renameatx_np(RENAME_EXCL)` or Linux `renameat2(RENAME_NOREPLACE)`. State updates use Darwin
+`RENAME_SWAP` or Linux `RENAME_EXCHANGE` after opening and verifying both operands. The helper
+checks the resulting names and restores a wrong operand placement before failing closed.
+Unsupported kernels fail closed. The helper is compiled from the exact `CUT_SHA` blob with caller
+compiler flags removed, then stored and hash-bound inside the finalization evidence. No compiled
+binary is committed.
 
 Recovery classifies only the recorded original and final root inodes with their accepted Git
-identities. Unexpected source, backup, stage, failed-final, authority, or evidence replacements
-remain in place. `rollback` restores original-at-source plus final-at-stage. `complete` produces
-final-at-source plus original-at-backup. Neither action deletes the backup.
+identities. Unexpected source, backup, stage, failed-final, authority, state, temporary, or
+evidence replacements remain in place. `rollback` restores original-at-source plus final-at-stage.
+`complete` produces final-at-source plus original-at-backup. Neither action deletes the backup.
 
 Classification is not mutation authority by itself. Before the first recovery journal write or
 rename, the original object is rechecked against the complete prepared source evidence and the
@@ -263,6 +286,9 @@ The synthetic suite covers:
 - direct privileged-shebang startup, normal-`bash` rejection, `BASH_ENV`, caller-owned mode-0555
   child-Bash shadow, GNU make 4.4 `.SHELLFLAGS`, ambient `GRADLE`, JVM/Gradle/Nix option, and dynamic
   `ORG_GRADLE_PROJECT_*` isolation;
+- real pinned-Nix execution with root-owned sticky/group-writable `/nix/store` ancestry; exact
+  cold-environment resolution of Git, Make, the C compiler, Java, and Gradle; and caller-owned
+  read-only-lookalike path rejection;
 - staged/final/failed graft, promisor, alternates, shallow, replacement-ref, dirty-worktree, and
   complete no-follow fingerprint rejection before publication or recovery mutation;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
@@ -270,7 +296,12 @@ The synthetic suite covers:
 - downstream and rehearsal changes after prepare;
 - protected repository/profile changes;
 - journal/fsync/parent-directory ordering around both renames;
-- no-replace destination races;
+- no-replace destination races and exact source-operand replacement at every publication and
+  recovery directory move;
+- initial state destination collision, later state pathname replacement, state temporary-source
+  replacement, and preserved unexpected state objects;
+- preparation-root replacement without execution of an attacker helper, plus active and cold
+  temporary cleanup-path replacement preservation;
 - catchable failure and `TERM` rollback after each source mutation;
 - `SIGKILL` recovery in both rollback and complete directions; and
 - unexpected replacement preservation.
@@ -279,12 +310,11 @@ Focused commands:
 
 ```text
 bash scripts/test/zw3rk-source-finalization-test.sh
-nix develop -c shellcheck -x \
-  scripts/architecture/finalize-zw3rk-source.sh \
-  scripts/test/zw3rk-source-finalization-test.sh
-bash scripts/test/shared-path-placement-test.sh
-bash scripts/check-shared-path-placement.sh
 bash -n scripts/architecture/finalize-zw3rk-source.sh \
   scripts/test/zw3rk-source-finalization-test.sh
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace
+bash scripts/lode-check.sh
+bash scripts/lode-index.sh --check
 git diff --check
 ```

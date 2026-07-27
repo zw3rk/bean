@@ -8,10 +8,10 @@ date: 2026-07-27
 
 ## Landing state
 
-- Feature branch: `codex/zw3rk-finalization-recovery-hardening`.
+- Feature branch: `codex/zw3rk-finalizer-round4-repair`.
 - Feature worktree:
-  `/Users/angerman/Projects/iohk/cardano-bean-zw3rk-finalization-recovery`.
-- Requested base: `52dcf2188fc5f487c3ad6477d82e6e7f62d574cb`.
+  `/Users/angerman/Projects/iohk/cardano-bean-zw3rk-finalization-round4-repair`.
+- Preserved repair predecessor: `9c1372f16dae924e1cebe089a9882b1c094101bf`.
 - RED commits:
   - `bf7be596d` — initial recoverable finalization contract;
   - `6157f14dc` — independent no-hardlink clone and exact authority schema;
@@ -45,6 +45,11 @@ date: 2026-07-27
     reproductions;
   - GREEN `b417d2d75` — privileged direct startup, exact Gradle/Java/JDK authority, and allowlisted
     cold Make execution.
+- Fifth independent-review namespace/file-management repair candidate:
+  - reviewed predecessor and RED `9c1372f16` — source-operand, state-publication,
+    temporary-cleanup, and cold-path ancestry reproductions;
+  - GREEN `2bc2035bbc410e31cb9a752314eb7d17faaaf7b5` — exact operand identity, no-replace
+    publication, atomic state exchange, sticky-aware tool ancestry, and preserved private scratch.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -88,14 +93,24 @@ date: 2026-07-27
 - Gradle and Java are likewise exact physical path+mode+device/inode+SHA-256 authorities, and the
   immutable JDK home has its own path+device/inode binding. The Java executable must be exactly
   `<java_home>/bin/java`.
+- Caller immutability is evaluated as effective write/replace authority, including sticky-directory
+  ownership. This admits ordinary root-owned Nix store entries below root-owned mode-1775
+  `/nix/store` for a caller who cannot replace them, while rejecting caller-owned mode-0555
+  lookalikes. The cold `PATH` must resolve Git, Make, CC, Java, and Gradle to the exact five
+  authority-bound executables.
 - Any raw packed direct `refs/remotes/origin/HEAD` row is rejected even when a safe loose symbolic
   ref hides it.
 - The original repository is moved, never copied or deleted, to an external exact same-device
   backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
   bundle, and compiled no-replace helper.
-- Normal source publication uses two no-replace rename syscalls with fsynced state and containing
-  directories. Catchable failures restore `FINAL_PREPARED`. Abrupt stops require explicit
-  rollback/complete.
+- Every source/stage/backup/failed directory move uses the exact planned source device/inode and a
+  no-replace rename syscall. The first state publication is likewise identity-bound and
+  no-replace; later generations atomically exchange the exact state and temporary inodes. An
+  unexpected state replacement is preserved, and layout rollback does not overwrite it.
+- Private temporary creation begins only after validating its dedicated caller-owned mode-0700
+  sibling parent. Old state generations, completed scratch, and failed scratch are retained by
+  identity; cleanup never removes a different object that appears at a reused pathname.
+- Catchable failures restore `FINAL_PREPARED`. Abrupt stops require explicit rollback/complete.
 - The original backup remains until separately reviewed authority permits removal.
 - The protected Bitgongjakso `www` and zw3rk profile trees are path-excluded and full-fingerprint
   bound.
@@ -147,9 +162,18 @@ are green. Its exact C helper is warning/error compiled throughout the synthetic
 changed-shell-file ShellCheck repeat remains deferred while the scheduled forge-PDF regeneration
 process is active; do not start a competing Nix process to force that diagnostic.
 
+The namespace/file-management repair repeated the complete synthetic suite from exact commit
+content and finished with `PASS zw3rk source finalization synthetic transaction suite`. It includes
+exact source-operand replacement at every publication/recovery move, no-replace initial state,
+identity-bound later state exchange, preparation-root/helper replacement, state and temporary
+cleanup-path replacement preservation, a real pinned-Nix preflight, and exact cold `PATH`
+resolution for Git, Make, CC, Java, and Gradle. The standalone helper passed
+`cc -std=c11 -O2 -Wall -Wextra -Werror` plus no-replace directory/file, collision,
+wrong-identity, and exchange fixtures. Bash syntax and `git diff --check` also passed.
+
 ## Next safe move
 
-Independently review the feature tip. If accepted:
+Independently review the frozen feature tip and its backup ref. If accepted:
 
 1. back it up;
 2. rebase it onto the then-current master;
