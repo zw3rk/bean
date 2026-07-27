@@ -16,16 +16,20 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,18 +42,20 @@ import java.util.OptionalLong;
 import java.util.Set;
 
 /**
- * Stateless provider API for quarantined validation of one standalone Conway transaction.
+ * Stateless provider API for quarantined checks of one standalone Conway transaction.
  *
  * <p>The facade owns the ledger implementation details that external consumers previously had to
  * assemble themselves: standalone decoding; ordinary, collateral, and reference-input resolution; a
- * per-call write quarantine; phase-one validation; and optional phase-two evaluation. No tentative
- * spend or produced output is written to the caller's UTxO source.
+ * per-call write quarantine; the modelled Conway phase-one rules; and optional Plutus-script
+ * evaluation. No tentative spend or produced output is written to the caller's UTxO source.
  *
  * <p>{@link ValidationMode#PHASE_ONE} preserves the indexer's phase-two-deferred classification.
- * {@link ValidationMode#FULL} preserves the sentry validator's full phase-one-plus-phase-two
- * classification. A validation slot is optional because the indexer has historically had no at-tip
- * slot while the sentry validates a transaction against its current tip. Phase two always receives
- * the resolved <em>pre-spend</em> UTxO, not the quarantine after phase one has applied the
+ * {@link ValidationMode#PHASE_ONE_AND_SCRIPTS} additionally evaluates the transaction's modelled
+ * Plutus redeemers. This is intentionally not called “full”: the facade is not a complete
+ * LocalTxSubmission admission oracle and makes no claim beyond its modelled phase-one and script
+ * checks. A validation slot is optional because the indexer has historically had no at-tip slot
+ * while the sentry validates a transaction against its current tip. Script evaluation always
+ * receives the resolved <em>pre-spend</em> UTxO, not the quarantine after phase one has applied the
  * transaction.
  *
  * <p>Every call owns all mutable validation state, so this class is safe to invoke concurrently.
@@ -61,10 +67,10 @@ public final class LedgerDryRun {
 
   private LedgerDryRun() {}
 
-  /** Whether to stop after Conway phase one or also evaluate every Plutus redeemer. */
+  /** Whether to stop after modelled Conway phase one or also evaluate modelled Plutus redeemers. */
   public enum ValidationMode {
     PHASE_ONE,
-    FULL
+    PHASE_ONE_AND_SCRIPTS
   }
 
   /**
@@ -125,14 +131,37 @@ public final class LedgerDryRun {
   }
 
   /**
-   * Resolve one UTxO entry from the caller's read-only view.
+   * Resolve one UTxO entry from the caller's read-only view as verbatim Conway TxOut CBOR.
    *
    * <p>The facade invokes this for every distinct ordinary, collateral, and reference input in
-   * first-appearance order. Returning empty means the entry is absent at the caller's tip.
+   * first-appearance order. Returning empty means the entry is absent at the caller's tip. A
+   * returned byte array is snapshotted before the private ledger model decodes it.
    */
   @FunctionalInterface
   public interface InputResolver {
-    Optional<UtxoEntry> resolve(InputRef input);
+    Optional<byte[]> resolve(InputRef input);
+  }
+
+  /**
+   * Facade-owned slot-to-POSIX clock.
+   *
+   * <p>The four values define the same two-segment clock Cardano uses: Byron slots before {@code
+   * shelleyFirstSlot}, then Shelley-onward slots. Millisecond durations must be positive and the
+   * transition slot must be non-negative.
+   */
+  public record SlotClock(
+      long systemStartMilliseconds,
+      long shelleyFirstSlot,
+      long byronSlotMilliseconds,
+      long shelleySlotMilliseconds) {
+    public SlotClock {
+      if (shelleyFirstSlot < 0) {
+        throw new IllegalArgumentException("shelleyFirstSlot must be non-negative");
+      }
+      if (byronSlotMilliseconds <= 0 || shelleySlotMilliseconds <= 0) {
+        throw new IllegalArgumentException("slot durations must be positive");
+      }
+    }
   }
 
   /**
@@ -141,25 +170,27 @@ public final class LedgerDryRun {
    * @param transactionCbor standalone Conway {@code [body, witnesses, is_valid, auxiliary_data]}
    *     CBOR; copied at construction and access
    * @param inputResolver read-only resolution at the validation tip
-   * @param protocolParams active parameters, or {@code null} to preserve the relaxed phase-one path
-   *     that skips parameter-dependent rules
+   * @param protocolParamsCbor active Conway protocol parameters as raw positional-array CBOR, or
+   *     {@code null} to preserve the relaxed phase-one path that skips parameter-dependent rules;
+   *     copied at construction and access
    * @param networkId expected network id, or {@code -1} to skip network checks
-   * @param slotTime slot-to-POSIX conversion used by phase-two contexts, or {@code null} for the
+   * @param slotClock slot-to-POSIX conversion used by script contexts, or {@code null} for the
    *     legacy raw-slot context
    * @param validationSlot the at-tip slot for validity-interval checking, or empty to skip it
-   * @param mode phase-one-only or full phase-two validation
+   * @param mode modelled phase-one only, or phase one plus modelled Plutus scripts
    */
   public record Request(
       byte[] transactionCbor,
       InputResolver inputResolver,
-      ProtocolParams protocolParams,
+      byte[] protocolParamsCbor,
       int networkId,
-      SlotTime slotTime,
+      SlotClock slotClock,
       OptionalLong validationSlot,
       ValidationMode mode) {
     public Request {
       transactionCbor = Objects.requireNonNull(transactionCbor, "transactionCbor").clone();
       Objects.requireNonNull(inputResolver, "inputResolver");
+      protocolParamsCbor = protocolParamsCbor == null ? null : protocolParamsCbor.clone();
       Objects.requireNonNull(validationSlot, "validationSlot");
       Objects.requireNonNull(mode, "mode");
     }
@@ -168,32 +199,65 @@ public final class LedgerDryRun {
     public byte[] transactionCbor() {
       return transactionCbor.clone();
     }
+
+    @Override
+    public byte[] protocolParamsCbor() {
+      return protocolParamsCbor == null ? null : protocolParamsCbor.clone();
+    }
+  }
+
+  /**
+   * Stable structured rejection detail owned by this facade.
+   *
+   * <p>{@link #code()} is the stable consumer-facing category. When the private Conway validator
+   * supplies a modelled predicate failure, {@link #hardForkApplyTxErrCbor()} contains its standard
+   * LocalTxSubmission {@code HardForkApplyTxErr} wire encoding. The optional bytes are copied at
+   * construction and access.
+   */
+  public record StructuredFailure(Rejection code, Optional<byte[]> hardForkApplyTxErrCbor) {
+    public StructuredFailure {
+      Objects.requireNonNull(code, "code");
+      hardForkApplyTxErrCbor =
+          Objects.requireNonNull(hardForkApplyTxErrCbor, "hardForkApplyTxErrCbor")
+              .map(bytes -> Objects.requireNonNull(bytes, "hardForkApplyTxErrCbor value").clone());
+      if (code == Rejection.NONE) {
+        throw new IllegalArgumentException("a structured failure cannot have code NONE");
+      }
+    }
+
+    @Override
+    public Optional<byte[]> hardForkApplyTxErrCbor() {
+      return hardForkApplyTxErrCbor.map(bytes -> bytes.clone());
+    }
   }
 
   /**
    * Immutable result of one validation.
    *
-   * <p>An accepted outcome has {@link Rejection#NONE}, a blank reason, and no structured error.
-   * Decode, phase-two, and internal failures have no structured ledger error. A phase-one reject
-   * retains its modelled {@link ConwayApplyTxErr} where the ledger supplies one, which lets a
-   * consumer preserve structured diagnostics without depending on validator exceptions.
+   * <p>An accepted outcome has {@link Rejection#NONE}, a blank reason, and no structured failure.
+   * Every reject has a facade-owned {@link StructuredFailure}; its optional wire bytes are present
+   * only when the private Conway validator supplied an encodable ledger predicate failure.
    */
   public record Outcome(
       byte[] transactionId,
       Rejection rejection,
       String reason,
-      Optional<ConwayApplyTxErr> structuredError) {
+      Optional<StructuredFailure> structuredFailure) {
     public Outcome {
       transactionId = Objects.requireNonNull(transactionId, "transactionId").clone();
       Objects.requireNonNull(rejection, "rejection");
       Objects.requireNonNull(reason, "reason");
-      structuredError = Objects.requireNonNull(structuredError, "structuredError");
-      if (rejection == Rejection.NONE && (!reason.isEmpty() || structuredError.isPresent())) {
+      structuredFailure = Objects.requireNonNull(structuredFailure, "structuredFailure");
+      if (rejection == Rejection.NONE && (!reason.isEmpty() || structuredFailure.isPresent())) {
         throw new IllegalArgumentException(
-            "accepted outcomes must not have a reason or structured error");
+            "accepted outcomes must not have a reason or structured failure");
       }
-      if (rejection != Rejection.NONE && reason.isEmpty()) {
-        throw new IllegalArgumentException("rejected outcomes must have a reason");
+      if (rejection != Rejection.NONE
+          && (reason.isEmpty()
+              || structuredFailure.isEmpty()
+              || structuredFailure.orElseThrow().code() != rejection)) {
+        throw new IllegalArgumentException(
+            "rejected outcomes require a reason and a matching structured failure");
       }
     }
 
@@ -202,7 +266,7 @@ public final class LedgerDryRun {
       return transactionId.clone();
     }
 
-    /** Whether both requested validation phases accepted the transaction. */
+    /** Whether all checks selected by the request accepted the transaction. */
     public boolean accepted() {
       return rejection == Rejection.NONE;
     }
@@ -222,7 +286,9 @@ public final class LedgerDryRun {
 
     ConwayTx.DecodedTransaction decoded;
     try {
-      decoded = ConwayTx.decodeTransaction(request.transactionCbor);
+      byte[] transactionCbor = request.transactionCbor();
+      requireExactConwayEnvelope(transactionCbor);
+      decoded = ConwayTx.decodeTransaction(transactionCbor);
     } catch (RuntimeException malformed) {
       return rejected(
           new byte[0],
@@ -234,6 +300,8 @@ public final class LedgerDryRun {
     Transaction transaction = decoded.body();
     byte[] transactionId = transaction.txId();
     try {
+      ProtocolParams protocolParams = decodeProtocolParams(request.protocolParamsCbor());
+      SlotTime slotTime = adapt(request.slotClock);
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
       Set<Transaction.Input> attempted = new HashSet<>();
       boolean ordinaryInputsResolved =
@@ -245,8 +313,7 @@ public final class LedgerDryRun {
       Map<Transaction.Input, UtxoEntry> preSpend = Map.copyOf(resolved);
       OverlayUtxoMap quarantine = new OverlayUtxoMap(preSpend);
       LedgerValidator validator =
-          new LedgerValidator(
-              quarantine, request.protocolParams, request.networkId, request.slotTime);
+          new LedgerValidator(quarantine, protocolParams, request.networkId, slotTime);
       try {
         request.validationSlot.ifPresent(
             slot -> validator.requireValidityInterval(transaction, slot));
@@ -259,14 +326,10 @@ public final class LedgerDryRun {
             phaseOne.structuredError());
       }
 
-      if (request.mode == ValidationMode.FULL) {
+      if (request.mode == ValidationMode.PHASE_ONE_AND_SCRIPTS) {
         Phase2Validator.Result phaseTwo =
             Phase2Validator.evaluateScripts(
-                transaction,
-                decoded.witnessSet(),
-                request.protocolParams,
-                preSpend,
-                request.slotTime);
+                transaction, decoded.witnessSet(), protocolParams, preSpend, slotTime);
         if (!phaseTwo.valid()) {
           String details =
               phaseTwo.errors().isEmpty()
@@ -303,12 +366,16 @@ public final class LedgerDryRun {
         }
         continue;
       }
-      Optional<UtxoEntry> entry =
+      Optional<byte[]> rawOutput =
           Objects.requireNonNull(
               resolver.resolve(new InputRef(input.txId(), input.index())),
               "inputResolver returned null");
-      if (entry.isPresent()) {
-        resolved.put(input, entry.get());
+      if (rawOutput.isPresent()) {
+        byte[] snapshot =
+            Objects.requireNonNull(rawOutput.orElseThrow(), "inputResolver returned null bytes")
+                .clone();
+        requireSingleCborItem(snapshot, "resolved Conway TxOut");
+        resolved.put(input, ConwayTx.decodeTxOutEntry(snapshot));
       } else if (classifyMissing) {
         allResolved = false;
       }
@@ -325,7 +392,63 @@ public final class LedgerDryRun {
       Rejection rejection,
       String reason,
       Optional<ConwayApplyTxErr> structuredError) {
-    return new Outcome(transactionId, rejection, reason, structuredError);
+    Optional<byte[]> wire = encodeStructuredError(structuredError);
+    return new Outcome(
+        transactionId,
+        rejection,
+        reason,
+        Optional.of(new StructuredFailure(rejection, wire)));
+  }
+
+  private static Optional<byte[]> encodeStructuredError(
+      Optional<ConwayApplyTxErr> structuredError) {
+    if (structuredError.isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(HardForkApplyTxErrCodec.encode(structuredError.orElseThrow()));
+    } catch (RuntimeException unsupportedEncoding) {
+      return Optional.empty();
+    }
+  }
+
+  private static ProtocolParams decodeProtocolParams(byte[] protocolParamsCbor) {
+    if (protocolParamsCbor == null) {
+      return null;
+    }
+    requireSingleCborItem(protocolParamsCbor, "protocol parameters");
+    return SnapshotLoader.protocolParamsFromArray(protocolParamsCbor);
+  }
+
+  private static SlotTime adapt(SlotClock clock) {
+    return clock == null
+        ? null
+        : new SlotTime(
+            clock.systemStartMilliseconds(),
+            clock.shelleyFirstSlot(),
+            clock.byronSlotMilliseconds(),
+            clock.shelleySlotMilliseconds());
+  }
+
+  private static void requireExactConwayEnvelope(byte[] transactionCbor) {
+    StrictCborReader reader = new StrictCborReader(MemorySegment.ofArray(transactionCbor));
+    reader.readArrayHeaderExact(4);
+    for (int i = 0; i < 4; i++) {
+      reader.skipValue();
+    }
+    reader.requireFullyConsumed();
+  }
+
+  private static void requireSingleCborItem(byte[] cbor, String description) {
+    try {
+      StrictCborReader reader = new StrictCborReader(MemorySegment.ofArray(cbor));
+      reader.skipValue();
+      reader.requireFullyConsumed();
+    } catch (RuntimeException malformed) {
+      throw new IllegalArgumentException(
+          description + " must be exactly one complete CBOR item: " + messageOf(malformed),
+          malformed);
+    }
   }
 
   private static String messageOf(RuntimeException failure) {
