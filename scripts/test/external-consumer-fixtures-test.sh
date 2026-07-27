@@ -187,6 +187,7 @@ grep -Fq 'Dex.MINSWAP_V2.displayName()' "$kalxas_test" \
     printf 'FAIL: Kalxas test does not exercise the pending DEX domain\n' >&2
     exit 1
   }
+# shellcheck disable=SC2016
 if grep -Fq '"$cutGroup:dex-pending:$cutVersion"' "$kalxas_build"; then
   printf 'FAIL: Kalxas fixture treats owner-local dex-pending as an zw3rk publication coordinate\n' >&2
   exit 1
@@ -243,6 +244,7 @@ expect_policy_reject dynamic-version "$build" \
   'dependencies { implementation("com.zw3rk.bean:cbor:1.+") }'
 expect_policy_reject snapshot-version "$build" \
   'dependencies { implementation("com.zw3rk.bean:cbor:1.0-SNAPSHOT") }'
+# shellcheck disable=SC2016
 expect_policy_reject owner-source-as-zw3rk-coordinate "$build" \
   'dependencies { implementation("$cutGroup:dex-pending:$cutVersion") }'
 
