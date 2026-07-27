@@ -16,6 +16,9 @@ status: accepted
   `2407350c0d287f28d754273867aa7609a61a080f`
 - Proof-tooling red: `3ed7c45b0` (`test(architecture): require shared artifact proof tuple`)
 - Proof-tooling implementation: `14e2ca91e`, `63677dc70`, `dc390f276`, and `45d589d08`
+- Source-binding review red: `2f4a874d5` (`test(architecture): reject unbound artifact proof
+  sources`)
+- Source-binding review fix: `0246c9bf9` (`fix(architecture): bind artifact proof to source roots`)
 - Handoff update: the commit containing this update; record its exact SHA in the coordinator before
   integration
 - Merge/push: not performed by this package
@@ -49,8 +52,11 @@ status: accepted
 - The tuple binds the exact `cut_sha`, derived version, evidence-ledger SHA-256, and runner-compatible
   repository-tree SHA-256. It is atomically published without overwrite, read-only, canonical,
   strict-order, and rejected when writable, symlinked, malformed, or mismatched.
-- Supplying `--source-repository` binds verification to a clean checkout whose `HEAD` is exactly
-  `--source-sha`; the current source repository is the fail-closed default.
+- The verifier script root and supplied `--source-repository` must each name their canonical Git
+  top-level, be clean, and have `HEAD` exactly equal to `--source-sha`. A distinct clean checkout at
+  that same commit remains supported; an unrelated repository, a repository subdirectory, or a
+  verifier root at another commit fails before artifact verification. Tuple output is excluded from
+  both source top-levels as well as both artifact repositories.
 - Both Bitgongjakso and Kalxas standalone runners accept the same
   `--artifact-repository`/`--artifact-tuple` pair, verify it before invoking Gradle, and leave the
   supplied repository untouched. Supplying only half of the pair fails.
@@ -75,6 +81,9 @@ status: accepted
 - publication fixtures: PASS
 - fake-repository staging/evidence fixtures: PASS
 - clean-source identity, dirty-source rejection, and wrong-HEAD rejection: PASS
+- independent source-binding review: RED at `2f4a874d5` with both the unrelated-clean-repository and
+  repository-subdirectory exploits accepted; GREEN at `0246c9bf9` with both rejected while the
+  distinct clean checkout at the same commit remains accepted
 - complete two-repository byte comparison and empty-directory mismatch rejection: PASS
 - exact tuple generation/validation plus writable, symlinked, mismatched, and overwrite rejection:
   PASS
