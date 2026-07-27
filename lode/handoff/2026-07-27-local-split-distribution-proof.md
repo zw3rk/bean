@@ -8,13 +8,14 @@ date: 2026-07-27
 
 ## Landing state
 
-- Worktree: `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof`
-- Branch: `split/local-distribution-proof-a022b34fb`
-- Base: `a022b34fb1221b4d9157ce30d11797b997036083`
-- Backup: `backup/local-distribution-proof-base-a022b34fb`
-- RED: `704b1953f` (`test(split): require distribution acceptance proof`)
-- GREEN: `aa55c95d5` (`split: prove distribution closure at one cut`)
-- Signal-cleanup correction: `2799bbdcb`
+- Worktree:
+  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-hardening`
+- Branch: `split/local-distribution-proof-hardening-49c1acb65`
+- Reviewed predecessor: `49c1acb657855ad307b264bccfa9084f014c2322`
+- Review-base backup: `backup/local-distribution-proof-review-base-49c1acb65`
+- Original RED/GREEN: `704b1953f` / `aa55c95d5`
+- Review-hardening RED: `1801e0dbb`
+- Review-hardening GREEN: `c2007732c`
 - Merge/push state: not merged and not pushed.
 
 ## Read first
@@ -73,19 +74,20 @@ durable-publication, deployment, credential-transfer, or live-system authority.
 - RED failed on the absent coordinator as intended.
 - `bash -n` on both new scripts and their fixture: pass.
 - `scripts/test/local-split-distribution-proof-test.sh`: pass.
+- focused Nix ShellCheck on the coordinator, verifier, and fixture: pass.
+- `scripts/lode-check.sh` and `scripts/lode-index.sh --check`: pass.
 - `git diff --check`: pass.
 - Synthetic negatives pass for forged and omitted payloads, trailing manifest data, symlink and
   hardlink payload substitution, swapped owner proof, omitted and plugin-only applications,
   pre-existing output, stale source identity, header-only or malformed tree evidence, detached
   retained evidence, colliding identities, omitted logs, and false `PASS` substrings.
 
-The scheduled `scripts/regen-forge-pdfs.sh` restarted before Nix verification. Focused ShellCheck,
-the real two-build node distribution, native/consumer executions, and real 13-application Gradle
-proof are therefore deferred, not claimed.
+The real two-build node distribution, native/consumer executions, and real 13-application Gradle
+proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently review the GREEN range `a022b34fb..2799bbdcb`.
+1. Independently re-review the repaired range `49c1acb65..c2007732c`.
 2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
 3. Classify the three new paths in the final extraction/shared-placement manifests.
 4. When the forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
