@@ -254,6 +254,13 @@ grep -Fxq "repository_tree_sha256=$tree_sha" "$tuple" \
 "$VERIFIER" --source-sha "$SOURCE_SHA" \
   --artifact-tuple "$tuple" "$first_repeat" >/dev/null
 
+mutable_tuple="$TMP/mutable-artifact-tuple.properties"
+cp "$tuple" "$mutable_tuple"
+chmod 0600 "$mutable_tuple"
+expect_failure "mutable tuple" "artifact tuple must not be writable" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --artifact-tuple "$mutable_tuple" "$first_repeat"
+
 different_repeat=$(fresh_repository different-repeat)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$different_repeat"
 mkdir "$different_repeat/unexpected-empty-directory"

@@ -189,6 +189,12 @@ validate_artifact_tuple() {
   local tuple=$1
   local repository=$2
   tuple=$(canonical_existing_file "$tuple" "artifact tuple")
+  if ! perl -e '
+    my @metadata = lstat($ARGV[0]);
+    exit(!@metadata || ($metadata[2] & 0222) ? 1 : 0);
+  ' "$tuple"; then
+    fail "artifact tuple must not be writable"
+  fi
   local values
   if ! values=$(perl - "$tuple" <<'PERL'
 use strict;
@@ -281,7 +287,8 @@ write_artifact_tuple() {
       printf 'repository_tree_sha256=%s\n' "$tree_sha"
     } >"$stage"
     chmod 0400 "$stage"
-    mv "$stage" "$output"
+    ln "$stage" "$output"
+    rm "$stage"
   }; then
     rm -f "$stage"
     fail "could not atomically write artifact tuple"
