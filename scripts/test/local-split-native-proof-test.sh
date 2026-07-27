@@ -584,6 +584,12 @@ expect_failure "repository-local executable Git config is rejected" \
   verify_fixture "$bundle"
 git -C "$source_repository" config --unset diff.proof.command
 
+git -C "$source_repository" config extensions.partialClone origin
+expect_failure "case-normalized partial-clone config is rejected" \
+  "partial-clone or promisor semantics" \
+  verify_fixture "$bundle"
+git -C "$source_repository" config --unset extensions.partialClone
+
 git -C "$tool_repository" update-index --skip-worktree settings.gradle.kts
 printf '%s\n' 'skip-worktree forged tool input' >>"$tool_repository/settings.gradle.kts"
 expect_failure "skip-worktree cannot hide modified tool-root bytes" \
