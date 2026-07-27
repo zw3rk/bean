@@ -116,6 +116,58 @@ printf 'bundle_sha256=%s\n' "$(shasum -a 256 "$bundle/manifest.tsv" | awk '{prin
 FAKE_OWNER
 chmod 0755 "$coordinator/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 
+cat >"$coordinator/scripts/architecture/verify-local-split-native-proof.sh" <<'FAKE_NATIVE'
+#!/usr/bin/env bash
+set -euo pipefail
+repository=
+bundle=
+while (($#)); do
+  case "$1" in
+    --repository) shift; repository=${1-} ;;
+    --bundle) shift; bundle=${1-} ;;
+    --gradle|--java|--cargo|--rustc|--git) shift ;;
+    *) printf 'fake native verifier: unexpected argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+source_sha=$(git -C "$repository" rev-parse HEAD)
+grep -Fxq 'format=bean-local-split-native-proof-v1-fixture' "$bundle/manifest.tsv"
+grep -Fxq "source_sha=$source_sha" "$bundle/manifest.tsv"
+printf 'source_sha=%s\n' "$source_sha"
+printf 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE\n'
+printf 'PASS: fake local native proof\n'
+FAKE_NATIVE
+chmod 0755 "$coordinator/scripts/architecture/verify-local-split-native-proof.sh"
+
+cat >"$coordinator/scripts/architecture/verify-local-split-distribution-proof.sh" <<'FAKE_DIST'
+#!/usr/bin/env bash
+set -euo pipefail
+repository=
+bundle=
+while (($#)); do
+  case "$1" in
+    --repository) shift; repository=${1-} ;;
+    --bundle) shift; bundle=${1-} ;;
+    --artifact-repository|--expected-git|--expected-gradle|--expected-java-home)
+      shift
+      ;;
+    --expected-libsodium|--expected-libblst|--expected-libsecp256k1)
+      shift
+      ;;
+    *) printf 'fake distribution verifier: unexpected argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+source_sha=$(git -C "$repository" rev-parse HEAD)
+grep -Fxq 'format=bean-local-split-distribution-proof-v1-fixture' \
+  "$bundle/manifest.tsv"
+grep -Fxq "source_sha=$source_sha" "$bundle/manifest.tsv"
+printf 'source_sha=%s\n' "$source_sha"
+printf 'verified_rows=DIST-BITGONG,DIST-KALXAS\n'
+printf 'PASS: fake local distribution proof\n'
+FAKE_DIST
+chmod 0755 "$coordinator/scripts/architecture/verify-local-split-distribution-proof.sh"
+
 git init -q "$coordinator"
 git -C "$coordinator" config user.name "Acceptance fixture"
 git -C "$coordinator" config user.email "acceptance@example.invalid"
@@ -133,10 +185,28 @@ verifier="$coordinator/scripts/architecture/verify-local-split-acceptance-bundle
 proof="$TMP/proof"
 mkdir -p "$proof/r12" "$proof/artifacts/first" "$proof/artifacts/second" \
   "$proof/caches/first" "$proof/caches/second" "$proof/caches/version" \
-  "$proof/owners" "$proof/output" "$proof/tools"
+  "$proof/owners" "$proof/output" "$proof/tools" "$proof/runtime/java-home" \
+  "$proof/runtime/libsodium" "$proof/runtime/libblst" \
+  "$proof/runtime/libsecp256k1" "$proof/machine/native" \
+  "$proof/machine/distribution"
 printf '#!/usr/bin/env bash\nprintf "Gradle 9.4.1\\n"\n' \
   >"$proof/tools/gradle"
 chmod 0555 "$proof/tools/gradle"
+for tool in git java cargo rustc; do
+  printf '#!/usr/bin/env bash\nprintf "fixture %s\\n"\n' "$tool" \
+    >"$proof/tools/$tool"
+  chmod 0555 "$proof/tools/$tool"
+done
+{
+  printf 'format=bean-local-split-native-proof-v1-fixture\n'
+  printf 'source_sha=%s\n' "$source_sha"
+} >"$proof/machine/native/manifest.tsv"
+{
+  printf 'format=bean-local-split-distribution-proof-v1-fixture\n'
+  printf 'source_sha=%s\n' "$source_sha"
+} >"$proof/machine/distribution/manifest.tsv"
+find "$proof/machine" -type f -exec chmod 0444 {} +
+find "$proof/machine" -type d -exec chmod 0555 {} +
 printf 'artifact bytes\n' >"$proof/artifacts/first/artifact.bin"
 cp "$proof/artifacts/first/artifact.bin" "$proof/artifacts/second/artifact.bin"
 tree_sha=$(artifact_tree_sha256 "$proof/artifacts/first")
@@ -295,6 +365,18 @@ acceptance="$proof/output/acceptance"
 common=(
   --repository "$source_repository"
   --source-sha "$source_sha"
+  --proof-tool-root "$coordinator"
+  --native-proof-bundle "$proof/machine/native"
+  --distribution-proof-bundle "$proof/machine/distribution"
+  --git "$proof/tools/git"
+  --gradle "$proof/tools/gradle"
+  --java "$proof/tools/java"
+  --cargo "$proof/tools/cargo"
+  --rustc "$proof/tools/rustc"
+  --java-home "$proof/runtime/java-home"
+  --libsodium "$proof/runtime/libsodium"
+  --libblst "$proof/runtime/libblst"
+  --libsecp256k1 "$proof/runtime/libsecp256k1"
   --accepted-table "$accepted_table"
   --first-refresh-table "$proof/r12/refresh-1.tsv"
   --first-observations "$proof/r12/observations-1.tsv"
@@ -320,6 +402,19 @@ verify_common=(
   --repository "$source_repository"
   --bundle "$acceptance"
   --accepted-table "$accepted_table"
+  --proof-tool-root "$coordinator"
+  --native-proof-bundle "$proof/machine/native"
+  --distribution-proof-bundle "$proof/machine/distribution"
+  --artifact-repository "$proof/artifacts/first"
+  --expected-git "$proof/tools/git"
+  --expected-gradle "$proof/tools/gradle"
+  --expected-java "$proof/tools/java"
+  --expected-cargo "$proof/tools/cargo"
+  --expected-rustc "$proof/tools/rustc"
+  --expected-java-home "$proof/runtime/java-home"
+  --expected-libsodium "$proof/runtime/libsodium"
+  --expected-libblst "$proof/runtime/libblst"
+  --expected-libsecp256k1 "$proof/runtime/libsecp256k1"
   --artifact-tuple "$tuple"
   --zw3rk-owner-proof-bundle "$proof/owners/zw3rk/bundle"
   --bitgongjakso-owner-proof-bundle "$proof/owners/bitgongjakso/bundle"
@@ -329,9 +424,11 @@ verify_common=(
 grep -Fq "source_sha=$source_sha" "$proof/verify.out" \
   || fail "acceptance verifier did not emit its source identity"
 grep -Fq 'machine_proof_scope=artifact+configuration+native+distribution+global-closure' \
-  "$proof/verify.out" && fail "acceptance verifier overclaimed distribution proof"
-grep -Fq 'machine_proof_scope=artifact+configuration+global-closure' \
   "$proof/verify.out" || fail "acceptance verifier emitted the wrong proof scope"
+grep -Fq 'native_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
+  "$proof/verify.out" || fail "acceptance verifier omitted native proof rows"
+grep -Fq 'distribution_rows=DIST-BITGONG,DIST-KALXAS' \
+  "$proof/verify.out" || fail "acceptance verifier omitted distribution proof rows"
 
 forged="$TMP/forged"
 cp -R "$acceptance" "$forged"
