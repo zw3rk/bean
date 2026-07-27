@@ -261,6 +261,23 @@ path_identity() {
   ' "$path" "$kind"
 }
 
+assert_private_archive_root() {
+  local archive=$1
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    my @stat = lstat($path);
+    exit 1
+      unless @stat
+        && S_ISDIR($stat[2])
+        && !S_ISLNK($stat[2])
+        && $stat[4] == $>
+        && ($stat[2] & 07777) == 0700;
+  ' "$archive" \
+    || fail "coordinator archive root must be owned by the current caller with mode 0700"
+}
+
 capture_regular_file() {
   local source=$1
   local destination=$2
@@ -849,6 +866,7 @@ validate_common_inputs() {
       || fail "zw3rk prune staging must be absent and not a symlink: $ARG_ZW3RK_PRUNE"
   else
     ARG_ARCHIVE=$(canonical_existing_dir "$ARG_ARCHIVE" "coordinator archive")
+    assert_private_archive_root "$ARG_ARCHIVE"
   fi
   local protected_output
   for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
