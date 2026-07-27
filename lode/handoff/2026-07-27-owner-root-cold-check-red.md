@@ -1,11 +1,11 @@
 ---
 type: Report
-title: "Owner-root cold check — coordinate-conversion RED handoff"
+title: "Owner-root cold check — RED-to-GREEN static handoff"
 date: 2026-07-27
 status: blocked
 ---
 
-# Owner-root cold check — coordinate-conversion RED handoff
+# Owner-root cold check — RED-to-GREEN static handoff
 
 ## Landing state
 
@@ -13,8 +13,11 @@ status: blocked
 - Branch/worktree:
   `split/owner-root-cold-check-de7386a0b` /
   `/Users/angerman/Projects/iohk/cardano-bean-owner-root-cold-check`.
-- RED commit: `3612bfc10` (`test(split): pin cold-root coordinate conversions`).
-- Merge, rebase, materialization, publication, cold build, push, and deployment: not performed.
+- RED commits: `3612bfc10`, `122e0418e`, `cec3aad19`, and `b36269f42`.
+- Static GREEN implementation: `9eab65b09e4ed57106a0805e782025c85b1c99a5`
+  (`split: wire exact owner-root dependencies`).
+- Merge, rebase, materialization, publication, real cold build, push, and deployment: not
+  performed.
 - Authority remains `NOT_D01B_NOT_CUT_AUTHORITY`.
 
 ## Read first
@@ -25,86 +28,84 @@ status: blocked
 - [Owner root overlays](../reports/2026-07-27-cut05b-owner-root-overlays.md)
 - [Transactional runner handoff](2026-07-27-transactional-local-split-runner.md)
 - `config/architecture/owner-root-coordinate-conversion.tsv`
+- `buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt`
 - `scripts/test/owner-root-templates-test.sh`
 
 ## Accepted state
 
-The exact KVM-tip owner frontier contains 51 source-project dependencies that prevent the
-materialized downstream repositories from configuring as owner-only Gradle builds:
+The exact KVM-tip owner frontier contains 51 source-project dependency edges: 30 Bitgongjakso
+edges in seven build files and 21 Kalxas edges in eight build files. The committed declarations now
+use `zw3rkDependency(":artifact")`; the static dependency-direction parser accounts for the helper
+calls as the same graph edges.
 
-| Owner | Edges | Module build files |
-|---|---:|---:|
-| Bitgongjakso | 30 | 7 |
-| Kalxas | 21 | 8 |
-| Total | 51 | 15 |
+The helper selects mode only from the exact committed root identity:
 
-The checked conversion table records owner, source project, build path, main/test edge kind,
-configuration, zw3rk target, and required
-`com.zw3rk.bean:<artifact>:${ZW3RK_ARTIFACT_VERSION}` notation for every edge. Its row set is
-derived independently from `scripts/check-dependency-direction.sh`; a missing, stale, or extra edge
-fails the fixture.
+- `cardano-bean` requires and uses the actual checked in-tree zw3rk project;
+- `bitgongjakso-cardano-operations` and `kalxas-cardano-data` require the exact
+  `ZW3RK_ARTIFACT_VERSION` and use
+  `com.zw3rk.bean:<artifact>:${ZW3RK_ARTIFACT_VERSION}`; and
+- an unknown root identity, missing in-tree project, missing or malformed version, or artifact
+  outside the checked publication family fails.
 
-All 51 edges target these 12 artifact IDs:
+There is no sibling, composite-build, substitution, Maven Local, dynamic-version, `flatDir`,
+`sourceControl`, dummy-project, or project-presence fallback. Owner-local `project(...)`
+dependencies remain owner-local.
 
-`cbor`, `consensus`, `crypto`, `crypto-ffi-sodium`, `ledger-byron`, `ledger-conway`,
-`network-protocols`, `node-diagnostics`, `node-diffusion`, `node-observability-api`,
-`plutus-uplc`, and `storage`.
-
-All 12 IDs exist in the provisional CUT-04 artifact family at this base. There is no missing
-artifact ID in the current edge set. The Kalxas KVM boundary is represented exactly:
-`kalxas-chain-model` is an owner-local dependency-free leaf, and
-`kalxas-chain-adapter` has one owner-local model edge plus the recorded
-`ledger-conway` artifact conversion.
+Each 18-path owner template carries a byte-identical dependency helper, a byte-identical
+fail-closed settings policy, and byte-identical dependency-verification metadata. The policy
+requires an exact local file URI, exact cut version, and exact producer-ledger SHA; verifies the
+ledger, provenance, artifact checksums, and exact zw3rk artifact family; confines the zw3rk group to
+the exclusive repository; and rejects project repositories. The transactional runner passes the
+ledger SHA from the already-checked artifact tuple.
 
 ## Blockers and pickup points
 
-The existing root templates cannot honestly implement the runner's `cut-cold-check` yet:
+This is static GREEN wiring, not a successful cold owner build. All three Makefiles intentionally
+fail `cut-cold-check` while
+`THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF` remains in the committed verification metadata.
+Their READMEs preserve
+`COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF`.
 
-- downstream build files still call `project(":<zw3rk-project>")`; because those projects are absent
-  from owner-only settings, Gradle fails during configuration before repository resolution;
-- dummy projects, `dependencySubstitution`, composite builds, init-script interception, and
-  generated or uncommitted rewrites are forbidden and do not count as a cold owner proof;
-- the root settings files do not consume `ZW3RK_ARTIFACT_REPOSITORY_URI` or
-  `ZW3RK_ARTIFACT_VERSION`, and the Makefiles have no `cut-cold-check` target;
-- the roots carry no committed strict dependency-verification metadata. CUT-04's external-consumer
-  fixtures materialize zw3rk checksums from the producer ledger, but the transactional runner gives
-  owner roots only the already-verified repository URI and exact version. The follow-on design must
-  settle how exact committed owner trees receive checked zw3rk and third-party verification
-  metadata without becoming dirty; and
-- no real final-cut artifact repository exists for a cold proof. CUT-04 coordinates remain
-  provisional until they are refreshed and produced from the eventual exact cut.
+Do not promote `STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`,
+`BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`, the coordinate-conversion catalog's blocked
+gate, or any D-01B/cut readiness. The missing evidence is:
 
-Do not promote `STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED` or
-`BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`, and do not add a nominal `cut-cold-check`, until
-the 15 exact module build files are converted in a separately reviewed owner-build package.
+1. complete reviewed strict checksums for every third-party dependency resolved by each real
+   materialized owner tree;
+2. immutable artifacts produced from the exact eventual cut SHA, with the tuple, provenance, and
+   ledger accepted;
+3. a real empty-cache `--refresh-dependencies --dependency-verification strict clean check` in all
+   three materialized roots; and
+4. re-run evidence after rebasing this lane onto the eventual integration tip.
 
-The conversion package must edit the committed build truth used by the materialized owner tree. It
-must not mutate production Java source or make the monorepo silently fall back to sibling zw3rk
-projects. After that package lands, update the three settings/build/Makefiles and their policy
-hashes, add strict verification inputs, clear the 51 RED rows, and run the real scheduled cold
-proofs.
+The KVM lane expressly prohibited Nix, Gradle, Java, and formatter execution, so Kotlin DSL and
+real resolution remain unproved here. `scripts/test/local-three-owner-split-runner-test.sh`
+exercised the fixture cold-consumer path with all three environment variables, then stopped at the
+test's real-mode preflight because `gitleaks` was unavailable outside the pinned shell.
 
 ## Verification already run
 
-- `bash scripts/check-dependency-direction.sh` — PASS; `40` projects, `118` direct main edges,
-  `18` declared test/integration edges, and zero live exceptions.
-- static conversion-table reconciliation inside
-  `bash scripts/test/owner-root-templates-test.sh` — PASS through all 51 rows, then expected RED:
-  `unconverted bitgongjakso edge: bean-wallet/build.gradle.kts implementation project(:cbor)`.
-- `bash scripts/check-shared-path-placement.sh` — PASS in non-cut-ready mode; the new conversion
-  table is an explicit blocked coordinator-only row.
-- `bash scripts/check-three-owner-extraction-manifests.sh --require-final` — PASS with zero
-  conditionals.
-- `bash -n scripts/test/owner-root-templates-test.sh` — PASS.
-- `git diff --check` — PASS.
+- `bash scripts/check-dependency-direction.sh` — PASS: 40 projects, 118 direct main edges,
+  18 declared test/integration edges, zero live exceptions.
+- `bash scripts/check-owner-root-templates.sh` — PASS: all three 18-path templates.
+- `bash scripts/test/owner-root-templates-test.sh` — PASS, including the 51-row reconciliation and
+  adversarial root/helper/repository/metadata/Makefile fixtures.
+- `bash scripts/check-shared-path-placement.sh` and
+  `bash scripts/test/shared-path-placement-test.sh` — PASS: 188 classified paths/rows.
+- `bash scripts/check-three-owner-extraction-manifests.sh --require-final` — PASS at
+  `9eab65b09`; 8,655 tracked paths, zero conditionals.
+- `bash scripts/test/three-owner-extraction-manifests-test.sh` — PASS.
+- Bash syntax checks and `git diff --check` — PASS.
+- `bash scripts/test/check-dependency-direction-test.sh` — pre-existing stale fixture assertion
+  expects 115 main edges while the authoritative checker reports 118; the parallel fixture lane
+  owns that reconciliation.
 
 No Nix, Gradle, Java, formatter, external publication, materialization, or cold build was run.
 
 ## Next safe move
 
-Create separate Kalxas and Bitgongjakso coordinate-conversion work packages from the integration
-tip that will actually be used for the cut. Convert the 15 named module build files against the
-exact checked table, preserve owner-local project dependencies, reject every source fallback, and
-then implement root repository and `cut-cold-check` wiring. Only a subsequent real empty-cache
-Gradle check against an immutable repository produced from the same cut SHA may turn the RED
-contract green.
+Rebase the static implementation onto the current integration tip and rerun all static gates. Then,
+inside the pinned shell and against artifacts produced from that exact cut SHA, generate and review
+the complete third-party verification metadata. Remove the pending marker only in the reviewed
+metadata commit and run the transactional materialization plus real empty-cache cold checks. Keep
+every readiness marker blocked unless all three owner checks pass with retained evidence.
