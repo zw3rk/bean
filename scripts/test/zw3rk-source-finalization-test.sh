@@ -36,6 +36,44 @@ path_identity() {
   ' "$1"
 }
 
+physical_tool() {
+  perl -MCwd=realpath -e '
+    my $path = realpath($ARGV[0]);
+    exit 1 unless defined $path;
+    print "$path\n";
+  ' "$1"
+}
+
+file_mode() {
+  perl -MFcntl=:mode -e '
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2]);
+    printf "%04o\n", $s[2] & 07777;
+  ' "$1"
+}
+
+tool_version() {
+  local output
+  output=$("$1" --version)
+  printf '%s\n' "${output%%$'\n'*}"
+}
+
+GIT_TOOL=$(physical_tool "$(command -v git)")
+MAKE_TOOL=$(physical_tool "$(command -v make)")
+CC_TOOL=$(physical_tool "$(command -v cc)")
+GIT_TOOL_MODE=$(file_mode "$GIT_TOOL")
+MAKE_TOOL_MODE=$(file_mode "$MAKE_TOOL")
+CC_TOOL_MODE=$(file_mode "$CC_TOOL")
+GIT_TOOL_IDENTITY=$(path_identity "$GIT_TOOL")
+MAKE_TOOL_IDENTITY=$(path_identity "$MAKE_TOOL")
+CC_TOOL_IDENTITY=$(path_identity "$CC_TOOL")
+GIT_TOOL_SHA256=$(sha256_file "$GIT_TOOL")
+MAKE_TOOL_SHA256=$(sha256_file "$MAKE_TOOL")
+CC_TOOL_SHA256=$(sha256_file "$CC_TOOL")
+GIT_TOOL_VERSION=$(tool_version "$GIT_TOOL")
+MAKE_TOOL_VERSION=$(tool_version "$MAKE_TOOL")
+CC_TOOL_VERSION=$(tool_version "$CC_TOOL")
+
 assert_no_shared_regular_inode() {
   perl -MFile::Find -e '
     use strict;
@@ -168,6 +206,21 @@ write_authority() {
     printf 'expected_final_tree=%s\n' "$expected_tree"
     printf 'expected_final_commit=%s\n' "$expected_commit"
     printf 'origin_url=https://example.invalid/zw3rk/cardano-bean.git\n'
+    printf 'git_tool_path=%s\n' "$GIT_TOOL"
+    printf 'git_tool_mode=%s\n' "$GIT_TOOL_MODE"
+    printf 'git_tool_identity=%s\n' "$GIT_TOOL_IDENTITY"
+    printf 'git_tool_sha256=%s\n' "$GIT_TOOL_SHA256"
+    printf 'git_tool_version=%s\n' "$GIT_TOOL_VERSION"
+    printf 'make_tool_path=%s\n' "$MAKE_TOOL"
+    printf 'make_tool_mode=%s\n' "$MAKE_TOOL_MODE"
+    printf 'make_tool_identity=%s\n' "$MAKE_TOOL_IDENTITY"
+    printf 'make_tool_sha256=%s\n' "$MAKE_TOOL_SHA256"
+    printf 'make_tool_version=%s\n' "$MAKE_TOOL_VERSION"
+    printf 'cc_tool_path=%s\n' "$CC_TOOL"
+    printf 'cc_tool_mode=%s\n' "$CC_TOOL_MODE"
+    printf 'cc_tool_identity=%s\n' "$CC_TOOL_IDENTITY"
+    printf 'cc_tool_sha256=%s\n' "$CC_TOOL_SHA256"
+    printf 'cc_tool_version=%s\n' "$CC_TOOL_VERSION"
     printf 'protected_www_repository=%s\n' "$base/protected/www"
     printf 'protected_profile_tree=%s\n' "$base/protected/profile"
   } >"$base/zw3rk-source-finalization-authority.properties"
@@ -351,6 +404,21 @@ set_finalizer_args() {
     --failed-final-repository \
       "$base/coordinator/transaction/finalization/failed/zw3rk-final" \
     --authority "$base/zw3rk-source-finalization-authority.properties" \
+    --git-tool "$GIT_TOOL" \
+    --git-tool-mode "$GIT_TOOL_MODE" \
+    --git-tool-identity "$GIT_TOOL_IDENTITY" \
+    --git-tool-sha256 "$GIT_TOOL_SHA256" \
+    --git-tool-version "$GIT_TOOL_VERSION" \
+    --make-tool "$MAKE_TOOL" \
+    --make-tool-mode "$MAKE_TOOL_MODE" \
+    --make-tool-identity "$MAKE_TOOL_IDENTITY" \
+    --make-tool-sha256 "$MAKE_TOOL_SHA256" \
+    --make-tool-version "$MAKE_TOOL_VERSION" \
+    --cc-tool "$CC_TOOL" \
+    --cc-tool-mode "$CC_TOOL_MODE" \
+    --cc-tool-identity "$CC_TOOL_IDENTITY" \
+    --cc-tool-sha256 "$CC_TOOL_SHA256" \
+    --cc-tool-version "$CC_TOOL_VERSION" \
     --protected-www-repository "$base/protected/www" \
     --protected-profile-tree "$base/protected/profile" \
   )
@@ -720,6 +788,37 @@ expect_failure "PATH-shadow cc malicious helper" \
   env PATH="$shadow_cc/tool-shadow:$PATH" \
     "$FINALIZER" prepare "${FINALIZER_ARGS[@]}"
 
+tool_sha_binding=$(new_fixture tool-sha-binding)
+bogus_tool_sha=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+sed -i.bak "s/^git_tool_sha256=.*/git_tool_sha256=$bogus_tool_sha/" \
+  "$tool_sha_binding/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$tool_sha_binding"
+expect_failure "authority-bound git bytes" "git tool bytes differ from authority" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --git-tool-sha256 "$bogus_tool_sha"
+
+shadow_publish=$(new_fixture shadow-publish)
+run_finalizer prepare "$shadow_publish" >/dev/null
+set_finalizer_args "$shadow_publish"
+expect_failure "PATH-shadow git before publish" \
+  "ambient git resolution differs from authority" \
+  env PATH="$shadow_git/tool-shadow:$PATH" \
+    "$FINALIZER" publish "${FINALIZER_ARGS[@]}"
+[[ -d "$shadow_publish/source/cardano-bean/.git" \
+  && ! -e "$shadow_publish/backup/cardano-bean-original" ]] \
+  || fail "PATH-shadow publish rejection mutated the prepared layout"
+
+shadow_recover=$(new_fixture shadow-recover)
+run_finalizer prepare "$shadow_recover" >/dev/null
+set_finalizer_args "$shadow_recover"
+expect_failure "PATH-shadow make before recovery" \
+  "ambient make resolution differs from authority" \
+  env PATH="$shadow_make/tool-shadow:$PATH" \
+    "$FINALIZER" recover "${FINALIZER_ARGS[@]}" --action complete
+[[ -d "$shadow_recover/source/cardano-bean/.git" \
+  && ! -e "$shadow_recover/backup/cardano-bean-original" ]] \
+  || fail "PATH-shadow recovery rejection mutated the prepared layout"
+
 authority_swap=$(new_fixture authority-swap)
 run_finalizer prepare "$authority_swap" >/dev/null
 mv "$authority_swap/zw3rk-source-finalization-authority.properties" \
@@ -865,23 +964,10 @@ fi
 
 rollback_source=$(new_fixture rollback-source)
 run_finalizer prepare "$rollback_source" >/dev/null
+set_finalizer_args "$rollback_source"
 expect_failure "failure after source move" "fixture failpoint after-source-move" \
   env BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT=after-source-move \
-    "$FINALIZER" publish \
-      --fixture-mode --fixture-root "$rollback_source" \
-      --source-repository "$rollback_source/source/cardano-bean" \
-      --cut-sha "$(<"$rollback_source/cut-sha")" \
-      --coordinator-archive "$rollback_source/coordinator/transaction" \
-      --zw3rk-rehearsal-repository "$rollback_source/zw3rk-prune-rehearsal" \
-      --final-stage-repository \
-        "$rollback_source/coordinator/transaction/finalization/staged/zw3rk-final" \
-      --backup-repository "$rollback_source/backup/cardano-bean-original" \
-      --failed-final-repository \
-        "$rollback_source/coordinator/transaction/finalization/failed/zw3rk-final" \
-      --authority \
-        "$rollback_source/zw3rk-source-finalization-authority.properties" \
-      --protected-www-repository "$rollback_source/protected/www" \
-      --protected-profile-tree "$rollback_source/protected/profile"
+    "$FINALIZER" publish "${FINALIZER_ARGS[@]}"
 assert_prepared "$rollback_source"
 [[ -d "$rollback_source/source/cardano-bean/.git" \
   && ! -e "$rollback_source/backup/cardano-bean-original" ]] \
@@ -889,23 +975,10 @@ assert_prepared "$rollback_source"
 
 rollback_final=$(new_fixture rollback-final)
 run_finalizer prepare "$rollback_final" >/dev/null
+set_finalizer_args "$rollback_final"
 expect_failure "failure after final move" "fixture failpoint after-final-move" \
   env BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT=after-final-move \
-    "$FINALIZER" publish \
-      --fixture-mode --fixture-root "$rollback_final" \
-      --source-repository "$rollback_final/source/cardano-bean" \
-      --cut-sha "$(<"$rollback_final/cut-sha")" \
-      --coordinator-archive "$rollback_final/coordinator/transaction" \
-      --zw3rk-rehearsal-repository "$rollback_final/zw3rk-prune-rehearsal" \
-      --final-stage-repository \
-        "$rollback_final/coordinator/transaction/finalization/staged/zw3rk-final" \
-      --backup-repository "$rollback_final/backup/cardano-bean-original" \
-      --failed-final-repository \
-        "$rollback_final/coordinator/transaction/finalization/failed/zw3rk-final" \
-      --authority \
-        "$rollback_final/zw3rk-source-finalization-authority.properties" \
-      --protected-www-repository "$rollback_final/protected/www" \
-      --protected-profile-tree "$rollback_final/protected/profile"
+    "$FINALIZER" publish "${FINALIZER_ARGS[@]}"
 assert_prepared "$rollback_final"
 [[ -d "$rollback_final/source/cardano-bean/.git" \
   && ! -e "$rollback_final/backup/cardano-bean-original" ]] \
