@@ -105,6 +105,7 @@ my @root_template_paths = (
   "AGENTS.md",
   "CLAUDE.md",
   "Makefile",
+  "NOTICE",
   "README.md",
   "build.gradle.kts",
   "buildSrc/build.gradle.kts",

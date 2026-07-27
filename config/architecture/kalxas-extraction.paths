@@ -272,6 +272,7 @@ classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-07r9-supp
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-27-cut05b-owner-root-overlays.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md	-	split-coordinator	-	-	-
