@@ -364,6 +364,62 @@ expect_failure "wrong attested candidate" \
     --review-attestation "$WRONG_ATTESTATION" \
     --output "$TMP/wrong-attested-candidate"
 
+TRAILING_ATTESTATION="$TMP/trailing-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$TRAILING_ATTESTATION"
+chmod u+w "$TRAILING_ATTESTATION"
+printf '\nreviewer=smuggled-reviewer\n' >>"$TRAILING_ATTESTATION"
+chmod a-w "$TRAILING_ATTESTATION"
+expect_failure "blank and trailing review attestation content" \
+  "review attestation is malformed" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$TRAILING_ATTESTATION" \
+    --output "$TMP/trailing-attestation"
+
+DUPLICATE_ATTESTATION="$TMP/duplicate-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$DUPLICATE_ATTESTATION"
+chmod u+w "$DUPLICATE_ATTESTATION"
+printf 'reviewer=duplicate-reviewer\n' >>"$DUPLICATE_ATTESTATION"
+chmod a-w "$DUPLICATE_ATTESTATION"
+expect_failure "duplicate review attestation key" \
+  "review attestation is malformed" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DUPLICATE_ATTESTATION" \
+    --output "$TMP/duplicate-attestation"
+
+CRLF_ATTESTATION="$TMP/crlf-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$CRLF_ATTESTATION"
+chmod u+w "$CRLF_ATTESTATION"
+printf '\r\n' >>"$CRLF_ATTESTATION"
+chmod a-w "$CRLF_ATTESTATION"
+expect_failure "CRLF review attestation content" \
+  "review attestation contains a control byte or lacks a final newline" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$CRLF_ATTESTATION" \
+    --output "$TMP/crlf-attestation"
+
+NO_FINAL_NEWLINE_ATTESTATION="$TMP/no-final-newline-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$NO_FINAL_NEWLINE_ATTESTATION"
+chmod u+w "$NO_FINAL_NEWLINE_ATTESTATION"
+perl -0pi -e 's/\n\z//' "$NO_FINAL_NEWLINE_ATTESTATION"
+chmod a-w "$NO_FINAL_NEWLINE_ATTESTATION"
+expect_failure "review attestation without final newline" \
+  "review attestation contains a control byte or lacks a final newline" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$NO_FINAL_NEWLINE_ATTESTATION" \
+    --output "$TMP/no-final-newline-attestation"
+
 WRITABLE_ATTESTATION="$TMP/writable-review-attestation.properties"
 write_review_attestation \
   zw3rk "$candidate" "$REVIEWED_METADATA" "$WRITABLE_ATTESTATION"
