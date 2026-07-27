@@ -118,6 +118,7 @@ policy-check:
 cut-cold-check:
 	@test -n "$$ZW3RK_ARTIFACT_REPOSITORY_URI"
 	@test -n "$$ZW3RK_ARTIFACT_VERSION"
+	@test -n "$$ZW3RK_ARTIFACT_LEDGER_SHA256"
 	@printf 'PASS fixture cold consumer\n'
 MAKE
     printf 'rootProject.name = "fixture"\n' \

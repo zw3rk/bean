@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     id("org.openjfx.javafxplugin") version "0.1.0"
@@ -10,14 +12,14 @@ javafx {
 }
 
 dependencies {
-    implementation(project(":cbor"))
-    implementation(project(":crypto"))
+    implementation(zw3rkDependency(":cbor"))
+    implementation(zw3rkDependency(":crypto"))
     // BIP32-Ed25519 (CIP-1852) HD derivation needs Ed25519 group ops that BouncyCastle does not
     // expose (arbitrary-scalar [n]·B, extended-key signing); those come from libsodium via the
     // sanctioned native leaf (rule 10 / ADR-0008). bean-wallet is on the native-access allow-list.
-    implementation(project(":crypto-ffi-sodium"))
-    implementation(project(":network-protocols"))
-    implementation(project(":ledger-conway"))
+    implementation(zw3rkDependency(":crypto-ffi-sodium"))
+    implementation(zw3rkDependency(":network-protocols"))
+    implementation(zw3rkDependency(":ledger-conway"))
 }
 
 // The HD-derivation tests exercise SodiumBip32Ed25519 (FFM downcalls into libsodium); grant the

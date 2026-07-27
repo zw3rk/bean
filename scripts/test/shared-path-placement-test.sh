@@ -40,11 +40,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=177\tsha256=e5c3e881738b05f4e6a6aa720704daccef9e3d5100ae3526c06988280008a109'
+  $'BASE_SHARED_SET\tpaths=186\tsha256=6730fc1272a3f1cdd81fc8b6ab80772bf1dfede10409300bfe31d65ecd785d08'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=182\tsha256=1cc54b748756f7e0d603a9e561630bc897300b6762b85ec0e3df4063a3679cff'
+  $'SHARED_SET\tpaths=191\tsha256=a5aead4b45435a95b804e87271d3e94d8fcd1612ed1d3965ea509ef02fd3f671'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=82201d15eb51c5deed1038a3e9556f81749135079b13bd52a1d7686428169666\trows=180'
+  $'PLACEMENT_CATALOG\tsha256=3c672a618611b527473e45a2c467a625bf1d9531415fbabcbd371dca9d6807eb\trows=189'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -65,10 +65,22 @@ cp "$ROOT/$CATALOG_REL" "$catalog"
 cp "$ROOT/$MANIFEST_REL" "$manifest"
 cp "$ROOT/scripts/check-shared-path-placement.sh" \
   "$fixture/scripts/check-shared-path-placement.sh"
+for owner in zw3rk bitgongjakso kalxas; do
+  rm -rf "$fixture/config/architecture/$owner-root-template"
+  cp -R "$ROOT/config/architecture/$owner-root-template" \
+    "$fixture/config/architecture/$owner-root-template"
+done
+git -C "$fixture" add -f \
+  config/architecture/zw3rk-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
+  config/architecture/bitgongjakso-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
+  config/architecture/kalxas-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt
 git -C "$fixture" add \
   "$CATALOG_REL" \
   "$MANIFEST_REL" \
-  scripts/check-shared-path-placement.sh
+  scripts/check-shared-path-placement.sh \
+  config/architecture/zw3rk-root-template \
+  config/architecture/bitgongjakso-root-template \
+  config/architecture/kalxas-root-template
 git -C "$fixture" config user.name "CUT-05A fixture"
 git -C "$fixture" config user.email "cut05a@example.invalid"
 if ! git -C "$fixture" diff --cached --quiet; then

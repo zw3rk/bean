@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification"
+   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
+         <trust group="com.zw3rk.bean"
+            reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <!-- THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF -->
+      <component group="org.bouncycastle" name="bcprov-jdk18on" version="1.78.1">
+         <artifact name="bcprov-jdk18on-1.78.1.jar">
+            <sha256 value="add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7"
+               origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+         <artifact name="bcprov-jdk18on-1.78.1.pom">
+            <sha256 value="28912d139f9eed141c394371fbe5ba6ffff91e78f1c9cb8348f944a24d204ed2"
+               origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>

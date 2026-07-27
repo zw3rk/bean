@@ -1,9 +1,11 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
 }
 
 dependencies {
-    implementation(project(":node-observability-api"))
+    implementation(zw3rkDependency(":node-observability-api"))
 }
 
 // Offline JFR analysis entrypoints. The java-conventions JavaExec block forwards bean.* system

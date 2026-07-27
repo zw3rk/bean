@@ -4,10 +4,13 @@ This CUT-05B overlay defines the complete Bitgongjakso project root: `bean-commo
 `node-ops-forge`, `node-ops-perf`, `node-ops-tools`, `relay-app`, `relay-runtime`, and `tx-fuzzer`.
 The list is exact and unconditional.
 
-This is a root-policy overlay, not a materialized repository or build-ready consumer. Project build
-files still contain monorepo project relationships. They must be converted to exact immutable zw3rk
-coordinates, and those coordinates must be locked to accepted artifacts, before any downstream
-build readiness claim. Readiness: `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`.
+This is a root-policy overlay, not a materialized repository or build-ready consumer. In the exact
+Bitgongjakso root identity, its committed dependency helper selects exact immutable zw3rk
+coordinates; in the full monorepo identity, the same declarations retain the in-tree projects.
+The third-party verification metadata and a real empty-cache run against an accepted immutable
+artifact repository remain unproved, so no downstream build readiness follows. Readiness:
+`BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`. Blocker:
+`COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF`.
 
 The shared `LICENSE` and license header remain byte-exact materializer inputs. This overlay
 carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the

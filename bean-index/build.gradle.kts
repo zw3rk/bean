@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -12,18 +14,18 @@ dependencies {
     implementation(project(":dex-pending"))
     implementation(project(":kalxas-chain-model"))
     implementation(project(":kalxas-chain-adapter"))
-    implementation(project(":cbor"))
-    implementation(project(":crypto"))
-    implementation(project(":ledger-byron"))
-    implementation(project(":ledger-conway"))
-    implementation(project(":plutus-uplc"))
-    implementation(project(":storage"))
+    implementation(zw3rkDependency(":cbor"))
+    implementation(zw3rkDependency(":crypto"))
+    implementation(zw3rkDependency(":ledger-byron"))
+    implementation(zw3rkDependency(":ledger-conway"))
+    implementation(zw3rkDependency(":plutus-uplc"))
+    implementation(zw3rkDependency(":storage"))
     // For the ingest path: BlockView (era-tagged block decode) + the N2C chain-sync client.
-    implementation(project(":network-protocols"))
+    implementation(zw3rkDependency(":network-protocols"))
     // The pre-Babbage (TPraos) block-header decode for the from-genesis block-producer id (W1b of
     // lode/plan/from-genesis-accounting-and-checkpoint.md). A legal downward edge (consensus rank 5
     // < bean-index rank 6); the dep-direction gate enforces it.
-    implementation(project(":consensus"))
+    implementation(zw3rkDependency(":consensus"))
     // Experimental backend only. The artifact carries its supported native libraries in the jar;
     // keep this dependency module-local so lower ledger/storage modules remain RocksDB-free.
     implementation("org.rocksdb:rocksdbjni:10.10.1")

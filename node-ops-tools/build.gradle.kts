@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -5,12 +7,12 @@ plugins {
 
 dependencies {
     implementation(project(":bean-commons"))
-    implementation(project(":node-diagnostics"))
-    implementation(project(":node-diffusion"))
-    implementation(project(":network-protocols"))
-    implementation(project(":consensus"))
-    implementation(project(":crypto"))
-    implementation(project(":ledger-conway"))
+    implementation(zw3rkDependency(":node-diagnostics"))
+    implementation(zw3rkDependency(":node-diffusion"))
+    implementation(zw3rkDependency(":network-protocols"))
+    implementation(zw3rkDependency(":consensus"))
+    implementation(zw3rkDependency(":crypto"))
+    implementation(zw3rkDependency(":ledger-conway"))
 }
 
 application {

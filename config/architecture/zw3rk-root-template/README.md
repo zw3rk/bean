@@ -10,6 +10,11 @@ This is root policy, not a materialized destination repository. Readiness:
 `STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`. It defines no release coordinate, artifact location,
 remote, credential, or live action.
 
+The committed dependency helper keeps this exact root on in-tree zw3rk projects. The repository
+settings overlay has a fail-closed path for an exact local artifact URI, cut version, and
+producer checksum ledger, but the third-party verification metadata and a real empty-cache run
+remain unproved. Blocker: `COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF`.
+
 The shared `LICENSE` and license header remain byte-exact materializer inputs. This overlay
 carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the
 upstream zw3rk pte. ltd. attribution required by Apache-2.0 section 4(d).

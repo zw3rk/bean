@@ -6,9 +6,10 @@ usage() {
   cat <<'EOF'
 usage: check-owner-root-templates.sh [REPOSITORY]
 
-Validate owner membership, root policy/build/Nix/CI overlays, and fail-closed readiness markers.
-This is structural validation only. It does not materialize repositories, convert cross-owner
-project dependencies, invent immutable coordinates, publish artifacts, or grant cut authority.
+Validate owner membership, exact dual-context dependency wiring, root repository policy,
+build/Nix/CI overlays, and fail-closed readiness markers. This is static validation only. It does
+not perform a cold dependency proof, materialize repositories, publish artifacts, or grant cut
+authority.
 EOF
 }
 
@@ -57,9 +58,12 @@ my @template_paths = (
   "build.gradle.kts",
   "buildSrc/build.gradle.kts",
   "buildSrc/settings.gradle.kts",
+  "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
   "buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts",
   "flake.lock",
   "flake.nix",
+  "gradle/zw3rk-cut-repository.settings.gradle.kts",
+  "gradle/verification-metadata.xml",
   "gradle.properties",
   "settings.gradle.kts",
 );
@@ -97,33 +101,33 @@ my %group = (
 my %approved_policy_sha256 = (
   zw3rk => {
     "README.md" =>
-      "97bae0fa210d14f4acd431bb0cf7fd382c911f874331875d79137c806d0e6e29",
+      "ebbda05c34de204b7d753d20aa92d13856a3759d9f814fe1220d9a1d6e665644",
     "AGENTS.md" =>
       "7349af6c900d1adbca5e41f693cd44b0d4c1a6cb8ec5243e6491c9d4e796de12",
     "CLAUDE.md" =>
       "c63e59be0ffce51db097c79c787646efce653e2c7a10197981f2a8534436e944",
     "Makefile" =>
-      "b57a50d7d3de51d840c1629f5eddadd7ad2ab224dcdc1e93943b0d403e7c76a8",
+      "381a0121720a777e7a54f6853d39eb63a12d4d8c0c594c2102bbd2a16d620518",
   },
   bitgongjakso => {
     "README.md" =>
-      "a0a81f9e41c19b9030045d9fbf095885be4f095d0638beb06cbbc5a6ee6aa74b",
+      "ee03a9afe6b5c4ed3f292715a199def552e8680fc5eb853ddc4e7588d7c687cd",
     "AGENTS.md" =>
       "4f5d6948b93ecdb4732ef8ec7a17ec04e9d3401a5e254db6285bc35657a01e06",
     "CLAUDE.md" =>
       "c2057644fa25dc785188ccd0f4a258ce59faefacf38197ad8f06d972ce13e7e3",
     "Makefile" =>
-      "eb9bde8ccf667dbd36639f1ffb3f6998df7c2758453518068fe130b1b3051699",
+      "b80b57ea9a2e2dd96654d97d9a20c6cd0530345eaac217344ad15d009cfc044f",
   },
   kalxas => {
     "README.md" =>
-      "bff932aecd34717c88ca6418bd9f7abf903f835c376861fad7606f8b25f9d7a4",
+      "8ef4b3b941d38fdd472f4a56fe07bf4f5e01459707f8428d1874381d24245c8d",
     "AGENTS.md" =>
       "f17a56fb54c384c59f8c25bb4bdce050a1e0a31ddf1b3070cace56dbfedc4e25",
     "CLAUDE.md" =>
       "8b0c6e5a24678ab9743df038ab607cd81a897eae2ecf2bc6fc751028f28a9183",
     "Makefile" =>
-      "eb9bde8ccf667dbd36639f1ffb3f6998df7c2758453518068fe130b1b3051699",
+      "b80b57ea9a2e2dd96654d97d9a20c6cd0530345eaac217344ad15d009cfc044f",
   },
 );
 my $canonical_workflow_template = <<'WORKFLOW';
@@ -157,6 +161,11 @@ jobs:
 # Readiness: __OWNER_READINESS__.
 # Legal readiness: READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
 WORKFLOW
+my $checked_helper = read_file(
+  "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
+);
+my $canonical_repository_policy;
+my $canonical_verification_metadata;
 
 sub fail {
   print STDERR "owner roots: $_[0]\n";
@@ -360,10 +369,12 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   my @settings_code = grep { $_ !~ /\A\s*(?:\/\/.*)?\z/ }
     split(/\n/, $settings, -1);
   fail("$owner settings contains conditional or environment-dependent project syntax")
-    unless @settings_code == 2
+    unless @settings_code == 3
       && $settings_code[0] =~
         /\A\s*rootProject[.]name\s*=\s*"\Q$root_name{$owner}\E"\s*\z/
-      && $settings_code[1] =~ /\A\s*include\s*\([^)]*\)\s*\z/;
+      && $settings_code[1] eq
+        'apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")'
+      && $settings_code[2] =~ /\A\s*include\s*\([^)]*\)\s*\z/;
   my @included;
   while ($settings =~ /\binclude\s*\(([^)]*)\)/g) {
     my $arguments = $1;
@@ -408,6 +419,74 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless $build =~ /^\s*version\s*=\s*"0[.]0[.]0-structural"\s*$/m;
   fail("$owner build root must not declare dependency resolution or cross-project dependencies")
     if $build =~ /\b(?:repositories|dependencies)\s*\{|\bproject\s*\(/;
+  fail("$owner build root does not reject dynamic or changing dependency versions")
+    unless $build =~ /\bfailOnDynamicVersions\s*\(\)/
+      && $build =~ /\bfailOnChangingVersions\s*\(\)/
+      && index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
+      && index($build, 'requested.group == "com.zw3rk.bean"') >= 0;
+
+  my $helper_relative =
+    "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt";
+  my $helper = $content{$helper_relative};
+  fail("$owner dependency helper differs from the checked full-monorepo helper")
+    unless $helper eq $checked_helper;
+  for my $identity (
+    "cardano-bean",
+    "bitgongjakso-cardano-operations",
+    "kalxas-cardano-data",
+  ) {
+    fail("$owner dependency helper lacks exact root identity $identity")
+      unless index($helper, qq{"$identity"}) >= 0;
+  }
+  fail("$owner dependency helper does not fail closed on a missing in-tree zw3rk project")
+    unless index($helper, 'rootProject.findProject(projectPath)') >= 0;
+  fail("$owner dependency helper does not require the exact immutable zw3rk version")
+    unless index(
+      $helper,
+      'providers.environmentVariable("ZW3RK_ARTIFACT_VERSION")',
+    ) >= 0;
+
+  my $repository_policy =
+    $content{"gradle/zw3rk-cut-repository.settings.gradle.kts"};
+  my $verification_metadata = $content{"gradle/verification-metadata.xml"};
+  if ($owner eq "zw3rk") {
+    $canonical_repository_policy = $repository_policy;
+    $canonical_verification_metadata = $verification_metadata;
+  } else {
+    fail("$owner cut repository policy differs from the zw3rk template")
+      unless $repository_policy eq $canonical_repository_policy;
+    fail("$owner dependency verification metadata differs from the zw3rk template")
+      unless $verification_metadata eq $canonical_verification_metadata;
+  }
+  for my $variable (
+    "ZW3RK_ARTIFACT_REPOSITORY_URI",
+    "ZW3RK_ARTIFACT_VERSION",
+    "ZW3RK_ARTIFACT_LEDGER_SHA256",
+  ) {
+    fail("$owner cut repository policy does not require $variable")
+      unless index($repository_policy, $variable) >= 0;
+  }
+  for my $required (
+    "RepositoriesMode.FAIL_ON_PROJECT_REPOS",
+    "exclusiveContent",
+    'includeGroup("com.zw3rk.bean")',
+    "sha256sums.tsv",
+    "provenance.properties",
+    "LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08",
+  ) {
+    fail("$owner cut repository policy lacks strict binding $required")
+      unless index($repository_policy, $required) >= 0;
+  }
+  fail("$owner dependency verification metadata lacks settings-ledger binding")
+    unless index(
+      $verification_metadata,
+      "ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER",
+    ) >= 0;
+  fail("$owner dependency verification metadata falsely removes the cold-proof blocker")
+    unless index(
+      $verification_metadata,
+      "THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF",
+    ) >= 0;
 
   for my $relative (
     "settings.gradle.kts",
@@ -415,12 +494,15 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     "gradle.properties",
     "buildSrc/build.gradle.kts",
     "buildSrc/settings.gradle.kts",
+    "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
     "buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts",
+    "gradle/zw3rk-cut-repository.settings.gradle.kts",
+    "gradle/verification-metadata.xml",
   ) {
     my $bytes = $content{$relative};
     fail("$owner root contains forbidden dependency fallback syntax")
       if $bytes =~
-        /SNAPSHOT|mavenLocal\s*\(|includeBuild\s*\(|sourceControl\s*\{|flatDir|files\s*\(|[.][.]\/|file:|dependencySubstitution|projectDir|rootDir|settingsDir|latest[.]|["'][^"']*[+][^"']*["']/;
+        /SNAPSHOT|mavenLocal\s*\(|includeBuild\s*\(|sourceControl\s*\{|flatDir|files\s*\(|[.][.]\/|dependencySubstitution|projectDir|rootDir|settingsDir|latest[.]/;
   }
 
   my $makefile = $content{"Makefile"};
@@ -428,6 +510,25 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless $makefile =~
       /^build check publish release deploy materialize:\n(?:\t[^\n]*\n)+?\t\@exit 1$/m
       && index($makefile, $sentinel) >= 0;
+  fail("$owner Makefile lacks the fail-closed cold dependency target")
+    unless $makefile =~ /^cut-cold-check:\s+policy-check$/m
+      && index($makefile, '--dependency-verification strict') >= 0
+      && index(
+        $makefile,
+        "THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF",
+      ) >= 0
+      && index(
+        $makefile,
+        "COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF",
+      ) >= 0;
+  for my $variable (
+    "ZW3RK_ARTIFACT_REPOSITORY_URI",
+    "ZW3RK_ARTIFACT_VERSION",
+    "ZW3RK_ARTIFACT_LEDGER_SHA256",
+  ) {
+    fail("$owner Makefile does not require $variable for the cold dependency target")
+      unless index($makefile, $variable) >= 0;
+  }
   my $makefile_without_allowed = $makefile;
   $makefile_without_allowed =~ s/^build check publish release deploy materialize:\n(?:\t[^\n]*\n)+//m;
   fail("$owner root contains an actionable publish/deploy/live target")
@@ -481,5 +582,6 @@ print "LEGAL\tshared-inputs=" . scalar(@shared_legal)
   . "\treadiness=$legal_readiness\n";
 print "AUTHORITY\t$sentinel\n";
 print "PASS\tOwner root overlays are structurally complete"
-  . " (no coordinate conversion, materialization, publication, deploy, or cut authority)\n";
+  . " (coordinate wiring remains cold-proof blocked; no materialization, publication,"
+  . " deploy, or cut authority)\n";
 PERL

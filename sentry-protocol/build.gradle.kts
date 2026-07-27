@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
 }
@@ -7,8 +9,8 @@ plugins {
 // Depends ONLY on the network stack + event model + spool — NO ledger, NO storage. This is the
 // "lightweight" promise of lode/plan/bean-sentry-design.md §2.
 dependencies {
-    api(project(":network-protocols")) // api-exposes network-mux + cbor
+    api(zw3rkDependency(":network-protocols")) // api-exposes network-mux + cbor
     api(project(":sentry-event"))
     api(project(":sentry-spool"))
-    implementation(project(":crypto")) // Blake2b for optional edge txid verification + peer HMAC
+    implementation(zw3rkDependency(":crypto")) // Blake2b for optional edge txid verification + peer HMAC
 }

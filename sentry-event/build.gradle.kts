@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
 }
@@ -8,5 +10,5 @@ plugins {
 // reuses a codec the rest of bean already speaks, and adds no new runtime dependency.
 // See lode/plan/bean-sentry-design.md §6.
 dependencies {
-    api(project(":cbor"))
+    api(zw3rkDependency(":cbor"))
 }

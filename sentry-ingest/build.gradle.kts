@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -11,7 +13,7 @@ plugins {
 dependencies {
     implementation(project(":dex-pending"))
     implementation(project(":kalxas-chain-adapter"))
-    implementation(project(":ledger-conway"))
+    implementation(zw3rkDependency(":ledger-conway"))
     implementation(project(":sentry-event"))
 }
 

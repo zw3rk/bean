@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -10,8 +12,8 @@ plugins {
 // shared event model. See lode/plan/bean-sentry-infrastructure.md §11.4.
 dependencies {
     implementation(project(":sentry-domain")) // BodyFetcher + pure-JDK HTTP adapter
-    implementation(project(":network-protocols")) // BlockView (era-aware block decode)
-    implementation(project(":ledger-conway")) // ConwayBlockBody / ConwayTx (tx-id extraction)
+    implementation(zw3rkDependency(":network-protocols")) // BlockView (era-aware block decode)
+    implementation(zw3rkDependency(":ledger-conway")) // ConwayBlockBody / ConwayTx (tx-id extraction)
     implementation(project(":sentry-event")) // RawObject.Kind — the object-store layout
 }
 

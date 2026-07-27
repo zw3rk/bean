@@ -171,7 +171,7 @@ grep -Fq 'rootProject.findProject(projectPath)' "$helper" \
   || fail "monorepo mode does not require the exact in-tree zw3rk project"
 grep -Fq 'providers.environmentVariable("ZW3RK_ARTIFACT_VERSION")' "$helper" \
   || fail "owner mode does not consume the exact immutable version"
-if grep -Eq 'includeBuild|dependencySubstitution|mavenLocal|flatDir|sourceControl|files[[:space:]]*\\(' \
+if grep -Eq 'includeBuild|dependencySubstitution|mavenLocal|flatDir|sourceControl|files[[:space:]]*\(' \
   "$helper"; then
   fail "dependency helper contains a forbidden source or repository fallback"
 fi
@@ -219,11 +219,19 @@ git clone -q --shared "$ROOT" "$fixture"
 restore_fixture() {
   cp "$ROOT/config/architecture/module-layers.tsv" \
     "$fixture/config/architecture/module-layers.tsv"
+  cp "$ROOT/config/architecture/owner-root-coordinate-conversion.tsv" \
+    "$fixture/config/architecture/owner-root-coordinate-conversion.tsv"
+  cp "$ROOT/config/architecture/zw3rk-artifact-family.tsv" \
+    "$fixture/config/architecture/zw3rk-artifact-family.tsv"
   cp "$ROOT/LICENSE" "$fixture/LICENSE"
   cp "$ROOT/NOTICE" "$fixture/NOTICE"
   cp "$ROOT/config/license-header.txt" "$fixture/config/license-header.txt"
   cp "$ROOT/scripts/check-owner-root-templates.sh" \
     "$fixture/scripts/check-owner-root-templates.sh"
+  mkdir -p \
+    "$fixture/buildSrc/src/main/kotlin/com/zw3rk/bean/build"
+  cp "$ROOT/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt" \
+    "$fixture/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt"
   for owner in zw3rk bitgongjakso kalxas; do
     rm -rf "$fixture/config/architecture/$owner-root-template"
     cp -R "$ROOT/config/architecture/$owner-root-template" \
@@ -240,7 +248,7 @@ expect_failure "missing owner project" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-perl -pi -e 's/\)$/, "bean-index")/' "$settings"
+perl -pi -e 's/\)$/, "bean-index")/ if /^include/' "$settings"
 expect_failure "foreign owner project" \
   "bitgongjakso settings project set mismatch: missing=- foreign=bean-index" \
   "$CHECKER" "$fixture"
@@ -284,6 +292,43 @@ perl -pi -e \
   "$fixture/config/architecture/kalxas-root-template/settings.gradle.kts"
 expect_failure "wrong root identity" \
   "kalxas settings has wrong rootProject.name" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -ni -e \
+  'print unless index($_, q{apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")}) >= 0' \
+  "$fixture/config/architecture/kalxas-root-template/settings.gradle.kts"
+expect_failure "missing cut repository policy application" \
+  "kalxas settings contains conditional or environment-dependent project syntax" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e 's/rootProject[.]findProject/project.findProject/' \
+  "$fixture/config/architecture/bitgongjakso-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt"
+expect_failure "dependency helper cannot use project-presence mode fallback" \
+  "bitgongjakso dependency helper differs from the checked full-monorepo helper" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+printf '\nrepositories { mavenLocal() }\n' \
+  >>"$fixture/config/architecture/kalxas-root-template/gradle/zw3rk-cut-repository.settings.gradle.kts"
+expect_failure "cut policy cannot add a local repository fallback" \
+  "kalxas cut repository policy differs from the zw3rk template" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's/ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER/UNBOUND_ZW3RK_ARTIFACTS/' \
+  "$fixture/config/architecture/zw3rk-root-template/gradle/verification-metadata.xml"
+expect_failure "verification metadata must bind zw3rk artifacts to the settings ledger" \
+  "zw3rk dependency verification metadata lacks settings-ledger binding" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -ni -e 'print unless /ZW3RK_ARTIFACT_LEDGER_SHA256/' \
+  "$fixture/config/architecture/zw3rk-root-template/Makefile"
+expect_failure "cold check requires the exact producer ledger hash" \
+  "zw3rk Makefile does not require ZW3RK_ARTIFACT_LEDGER_SHA256 for the cold dependency target" \
   "$CHECKER" "$fixture"
 restore_fixture
 

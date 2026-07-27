@@ -1,6 +1,26 @@
+val exactZw3rkArtifactVersion =
+    providers.environmentVariable("ZW3RK_ARTIFACT_VERSION").get()
+
 allprojects {
     group = "com.zw3rk.bean"
     version = "0.0.0-structural"
 }
 
-// Publication coordinates and release repositories are intentionally absent from this overlay.
+subprojects {
+    configurations.configureEach {
+        resolutionStrategy {
+            failOnDynamicVersions()
+            failOnChangingVersions()
+            eachDependency {
+                if (requested.group == "com.zw3rk.bean" && requested.version != null) {
+                    check(requested.version == exactZw3rkArtifactVersion) {
+                        "zw3rk artifact ${requested.name} requested at ${requested.version}; " +
+                            "expected $exactZw3rkArtifactVersion"
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Publication and deployment remain blocked pending a real cold proof and cut authority.

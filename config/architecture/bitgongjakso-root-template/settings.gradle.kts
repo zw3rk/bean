@@ -1,4 +1,5 @@
 rootProject.name = "bitgongjakso-cardano-operations"
+apply(from = "gradle/zw3rk-cut-repository.settings.gradle.kts")
 
-// Exact CUT-05B owner inventory. Inclusion is unconditional; the root remains structurally blocked.
+// Exact owner inventory. Inclusion is unconditional; cold proof remains pending.
 include("bean-commons", "bean-wallet", "node-ops-forge", "node-ops-perf", "node-ops-tools", "relay-app", "relay-runtime", "tx-fuzzer")

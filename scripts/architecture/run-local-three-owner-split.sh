@@ -578,6 +578,7 @@ verify_materialized_repository() {
   local artifact_repository=$3
   local version=$4
   local fixture_mode=$5
+  local ledger_sha
   [[ -f "$repository/LICENSE" && ! -L "$repository/LICENSE" \
     && -f "$repository/NOTICE" && ! -L "$repository/NOTICE" \
     && -f "$repository/config/license-header.txt" \
@@ -592,8 +593,10 @@ verify_materialized_repository() {
     gitleaks git --no-banner --redact "$repository" >/dev/null
   fi
   make -C "$repository" policy-check >/dev/null
+  ledger_sha=$(property "$ARG_ARTIFACT_TUPLE" ledger_sha256)
   ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_repository" \
   ZW3RK_ARTIFACT_VERSION="$version" \
+  ZW3RK_ARTIFACT_LEDGER_SHA256="$ledger_sha" \
     make -C "$repository" cut-cold-check >/dev/null
 }
 

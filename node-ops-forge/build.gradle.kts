@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -5,9 +7,9 @@ plugins {
 
 dependencies {
     implementation(project(":bean-commons"))
-    implementation(project(":node-observability-api"))
-    implementation(project(":node-diffusion"))
-    implementation(project(":network-protocols"))
+    implementation(zw3rkDependency(":node-observability-api"))
+    implementation(zw3rkDependency(":node-diffusion"))
+    implementation(zw3rkDependency(":network-protocols"))
 }
 
 application {

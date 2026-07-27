@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -14,11 +16,11 @@ plugins {
 // downcall — so this module deliberately takes NO native-access grant (ADR-0008): the only true
 // native access (the LSM's mmap / FFM) stays confined inside the `storage` module.
 dependencies {
-    implementation(project(":cbor")) // CborReader (the snapshot UTxO scan)
-    implementation(project(":crypto")) // Blake2b (protocol-params hash)
-    implementation(project(":network-protocols")) // BlockView (era-aware block decode)
-    implementation(project(":ledger-conway")) // ConwayTx / SnapshotLoader / MemPackTxOut / validators
-    implementation(project(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
+    implementation(zw3rkDependency(":cbor")) // CborReader (the snapshot UTxO scan)
+    implementation(zw3rkDependency(":crypto")) // Blake2b (protocol-params hash)
+    implementation(zw3rkDependency(":network-protocols")) // BlockView (era-aware block decode)
+    implementation(zw3rkDependency(":ledger-conway")) // ConwayTx / SnapshotLoader / MemPackTxOut / validators
+    implementation(zw3rkDependency(":storage")) // LsmUtxoStore / UtxoRun (off-heap, bounded UTxO)
     implementation(project(":sentry-event")) // CborEventLog / SentryPayload (the captured feed)
     implementation(project(":sentry-domain")) // Body fetch contract + winning-chain domain
 }

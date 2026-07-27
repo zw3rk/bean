@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -10,10 +12,10 @@ plugins {
 // `benchmark`, nothing depends on it — so its many downward deps never widen another module's
 // classpath.
 dependencies {
-    implementation(project(":cbor")) // CborWriter — emit adversarial CBOR shapes
-    implementation(project(":crypto")) // Ed25519/Blake2b — build (then corrupt) real witnesses + ids
-    implementation(project(":ledger-conway")) // Mempool, ConwayTx, Transaction — the in-process target
-    implementation(project(":network-protocols")) // LocalTxSubmission client — blast a live N2C socket
+    implementation(zw3rkDependency(":cbor")) // CborWriter — emit adversarial CBOR shapes
+    implementation(zw3rkDependency(":crypto")) // Ed25519/Blake2b — build (then corrupt) real witnesses + ids
+    implementation(zw3rkDependency(":ledger-conway")) // Mempool, ConwayTx, Transaction — the in-process target
+    implementation(zw3rkDependency(":network-protocols")) // LocalTxSubmission client — blast a live N2C socket
 }
 
 // CUT-04 / PKG-07C2: the wire-level system proof consumes a verified, extracted node distribution

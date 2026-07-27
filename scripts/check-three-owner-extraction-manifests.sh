@@ -111,9 +111,12 @@ my @root_template_paths = (
   "buildSrc/build.gradle.kts",
   "buildSrc/settings.gradle.kts",
   "buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts",
+  "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
   "flake.lock",
   "flake.nix",
   "gradle.properties",
+  "gradle/zw3rk-cut-repository.settings.gradle.kts",
+  "gradle/verification-metadata.xml",
   "settings.gradle.kts",
 );
 my $template_prefix = "config/architecture/bitgongjakso-root-template";
@@ -209,6 +212,10 @@ sub forbidden_path {
   my @component = split(m{/}, $path, -1);
   for my $component (@component) {
     my $lower = lc($component);
+    next
+      if $lower eq "build"
+        && $path eq
+          "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt";
     return "generated/state path segment '$component'"
       if $forbidden_segment{$lower};
   }

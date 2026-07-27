@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.zw3rkDependency
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -5,8 +7,8 @@ plugins {
 
 dependencies {
     implementation(project(":relay-runtime"))
-    implementation(project(":node-diffusion"))
-    implementation(project(":crypto"))
+    implementation(zw3rkDependency(":node-diffusion"))
+    implementation(zw3rkDependency(":crypto"))
 }
 
 application {

@@ -1,7 +1,26 @@
+val exactZw3rkArtifactVersion =
+    providers.environmentVariable("ZW3RK_ARTIFACT_VERSION").get()
+
 allprojects {
     group = "com.kalxas.cardano"
     version = "0.0.0-structural"
 }
 
-// Dependency coordinates and version alignment are intentionally absent. The accepted immutable
-// zw3rk artifact family and lock must land before this downstream root becomes build-ready.
+subprojects {
+    configurations.configureEach {
+        resolutionStrategy {
+            failOnDynamicVersions()
+            failOnChangingVersions()
+            eachDependency {
+                if (requested.group == "com.zw3rk.bean") {
+                    check(requested.version == exactZw3rkArtifactVersion) {
+                        "zw3rk artifact ${requested.name} requested at ${requested.version}; " +
+                            "expected $exactZw3rkArtifactVersion"
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Deployment remains blocked pending a real cold proof and cut authority.

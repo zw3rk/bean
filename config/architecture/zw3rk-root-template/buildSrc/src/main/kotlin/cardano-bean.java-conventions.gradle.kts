@@ -3,10 +3,6 @@ plugins {
     `jvm-test-suite`
 }
 
-repositories {
-    mavenCentral()
-}
-
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
