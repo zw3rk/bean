@@ -37,6 +37,17 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class LsmSortedStoreTest {
 
+  @Test
+  void sortedStoreTypesAreOwnedByBeanIndex() {
+    String ownerPackage = "com.zw3rk.bean.index.storage";
+    assertEquals(ownerPackage, IndexSegment.class.getPackageName());
+    assertEquals(ownerPackage, LsmSortedStore.class.getPackageName());
+    assertEquals(ownerPackage, MergePolicy.class.getPackageName());
+    assertEquals(ownerPackage, SortedMemtable.class.getPackageName());
+    assertEquals(ownerPackage, SortedMerge.class.getPackageName());
+    assertEquals(ownerPackage, SortedRun.class.getPackageName());
+  }
+
   private static byte[] b(String s) {
     return s.getBytes(UTF_8);
   }
