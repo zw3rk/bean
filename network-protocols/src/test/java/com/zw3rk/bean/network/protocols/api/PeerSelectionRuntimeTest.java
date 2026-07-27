@@ -25,8 +25,11 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 final class PeerSelectionRuntimeTest {
 
@@ -113,5 +116,96 @@ final class PeerSelectionRuntimeTest {
           forbidden.stream().noneMatch(signature::contains),
           () -> "implementation object leaked by " + signature);
     }
+  }
+
+  @Test
+  void aRunningControlLoopRejectsConcurrentSynchronousConvergence() {
+    PeerSelectionRuntime.Settings settings =
+        new PeerSelectionRuntime.Settings(
+            new PeerSelectionRuntime.Targets(0, 0, 0, 0), Set.of(), Set.of(), Duration.ofMillis(1));
+    try (PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.open(
+            settings, ignored -> Optional.empty(), new PeerDeliveryObserver())) {
+      runtime.start();
+      assertThrows(IllegalStateException.class, () -> runtime.converge(1));
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void closeWaitsForAndClosesAConnectionThatFinishesDialingLate() throws Exception {
+    CountDownLatch dialing = new CountDownLatch(1);
+    CountDownLatch releaseDial = new CountDownLatch(1);
+    AtomicBoolean connectionClosed = new AtomicBoolean();
+    PeerSelectionRuntime.Transport transport =
+        peer -> {
+          dialing.countDown();
+          try {
+            releaseDial.await();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+          return Optional.of(connection(peer, connectionClosed));
+        };
+    PeerSelectionRuntime.Settings settings =
+        new PeerSelectionRuntime.Settings(
+            new PeerSelectionRuntime.Targets(0, 1, 1, 1),
+            Set.of(),
+            Set.of(PEER),
+            Duration.ofMillis(1));
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.open(settings, transport, new PeerDeliveryObserver());
+    runtime.start();
+    assertTrue(dialing.await(5, TimeUnit.SECONDS));
+
+    Thread closer = Thread.ofVirtual().start(runtime::close);
+    try {
+      Thread.sleep(50);
+      assertTrue(closer.isAlive(), "close must retain and cancel/await an in-flight dial");
+    } finally {
+      releaseDial.countDown();
+    }
+    closer.join(5_000);
+
+    assertFalse(closer.isAlive());
+    assertTrue(connectionClosed.get(), "a dial that completes after closing starts must be closed");
+    assertFalse(runtime.snapshot().running());
+    assertThrows(IllegalStateException.class, runtime::start);
+  }
+
+  private static PeerSelectionRuntime.Connection connection(
+      PeerDeliveryObserver.Peer peer, AtomicBoolean closed) {
+    return new PeerSelectionRuntime.Connection() {
+      @Override
+      public PeerDeliveryObserver.Peer peer() {
+        return peer;
+      }
+
+      @Override
+      public void activate() {}
+
+      @Override
+      public void deactivate() {}
+
+      @Override
+      public List<PeerDeliveryObserver.Peer> discover(int limit) {
+        return List.of();
+      }
+
+      @Override
+      public boolean isAlive() {
+        return !closed.get();
+      }
+
+      @Override
+      public boolean supportsPeerSharing() {
+        return false;
+      }
+
+      @Override
+      public void close() {
+        closed.set(true);
+      }
+    };
   }
 }

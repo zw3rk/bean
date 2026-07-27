@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 final class LeiosObservationSessionTest {
@@ -59,12 +60,14 @@ final class LeiosObservationSessionTest {
 
   @Test
   void deterministicSourceSurfacesCorruptionAndCloseWithoutDialing() throws Exception {
+    AtomicInteger polls = new AtomicInteger();
     LeiosObservationSession.Source source =
         new LeiosObservationSession.Source() {
           private boolean closed;
 
           @Override
           public LeiosObservationSession.Item poll(Duration timeout) {
+            polls.incrementAndGet();
             return closed
                 ? new LeiosObservationSession.Item.Failure(
                     LeiosObservationSession.FailureKind.CLOSED, "closed")
@@ -85,6 +88,15 @@ final class LeiosObservationSessionTest {
               () -> session.poll(Duration.ZERO));
       assertEquals(LeiosObservationSession.FailureKind.CORRUPTION, error.kind());
     }
+    try (LeiosObservationSession session = LeiosObservationSession.fromSource(source)) {
+      session.close();
+      LeiosObservationSession.ObservationException closed =
+          assertThrows(
+              LeiosObservationSession.ObservationException.class,
+              () -> session.poll(Duration.ZERO));
+      assertEquals(LeiosObservationSession.FailureKind.CLOSED, closed.kind());
+      assertEquals(2, polls.get(), "poll after close must drain the source's explicit CLOSED item");
+    }
   }
 
   @Test
@@ -99,5 +111,16 @@ final class LeiosObservationSessionTest {
         () ->
             new LeiosObservationSession.Settings(
                 "peer", 3001, 164, 1, 0, Duration.ofSeconds(1), Duration.ofSeconds(1)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosObservationSession.Settings(
+                "peer",
+                3001,
+                164,
+                1,
+                Integer.MAX_VALUE,
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(1)));
   }
 }

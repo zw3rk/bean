@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,6 +87,8 @@ final class InboundN2nListenerTest {
         };
 
     N2nResponderSession session = InboundN2nListener.fromController(controller);
+    assertFalse(started.get(), "constructing a listener must not race ahead of the owner's start");
+    session.start();
     assertTrue(started.get());
     assertEquals(3001, session.port());
     session.setConnectionLimit(4);
@@ -96,6 +99,10 @@ final class InboundN2nListenerTest {
     session.close();
     assertTrue(session.isClosed());
     assertTrue(closed.get());
+    assertInstanceOf(
+        N2nResponderSession.Event.Closed.class,
+        session.poll(Duration.ZERO).orElseThrow(),
+        "close must be an explicit terminal event, not an ambiguous empty poll");
   }
 
   @Test
@@ -105,5 +112,30 @@ final class InboundN2nListenerTest {
         java.util.Arrays.stream(InboundN2nListener.ChainView.class.getDeclaredMethods())
             .filter(method -> java.lang.reflect.Modifier.isAbstract(method.getModifiers()))
             .count());
+  }
+
+  @Test
+  void settingsHaveDefensibleHardUpperBounds() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new InboundN2nListener.Settings(
+                0, 2, Integer.MAX_VALUE, false, false, false, true, 32));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new InboundN2nListener.Settings(0, 2, 1, false, false, false, true, Integer.MAX_VALUE));
+    List<PeerDeliveryObserver.Peer> tooManyPeers =
+        java.util.stream.IntStream.range(0, 256)
+            .mapToObj(
+                i ->
+                    new PeerDeliveryObserver.Peer(
+                        new byte[] {1, 2, (byte) (i >>> 8), (byte) i}, 3001))
+            .toList();
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new InboundN2nListener.Settings(
+                0, 2, 1, false, false, false, true, 32, tooManyPeers, true));
   }
 }
