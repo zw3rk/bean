@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-two-build-artifact-proof.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-two-build-artifact-proof-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
 
 fail() {
@@ -43,6 +44,7 @@ set -euo pipefail
 source_sha=
 output=
 gradle=
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 while (($#)); do
   case "$1" in
     --source-sha) shift; source_sha=${1-} ;;
@@ -53,7 +55,7 @@ while (($#)); do
   shift
 done
 
-[[ "$source_sha" == "$(git rev-parse HEAD)" ]] || {
+[[ "$source_sha" == "$(git -C "$root" rev-parse HEAD)" ]] || {
   printf 'fake stager: source SHA mismatch\n' >&2
   exit 1
 }
@@ -243,6 +245,9 @@ expect_failure "same repository" "proof paths must be pairwise disjoint" \
 
 expect_failure "repository/cache collision" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_cache_one/$negative_output_one}"
+
+expect_failure "repository/tuple collision" "proof paths must be pairwise disjoint" \
+  "$coordinator" "${negative_common[@]/$negative_tuple/$negative_output_one}"
 
 mkdir "$negative_cache_one"
 expect_failure "existing cache" "first Gradle cache must be absent" \
