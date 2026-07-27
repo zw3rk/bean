@@ -50,6 +50,9 @@ public final class PreviewLsmRollbackDriverMain {
     int port = Integer.parseInt(opts.getOrDefault("--port", "0"));
     long networkMagic = Long.parseLong(opts.getOrDefault("--relay-magic", "2"));
     int forwardCount = Integer.parseInt(opts.getOrDefault("--forward-count", "1"));
+    if (forwardCount < 1) {
+      throw new IllegalArgumentException("forwardCount must be at least 1");
+    }
     long rollbackDelayMillis = Long.parseLong(opts.getOrDefault("--rollback-delay-ms", "5000"));
     Path eventLog =
         opts.containsKey("--event-log") ? Path.of(opts.get("--event-log")).toAbsolutePath() : null;
