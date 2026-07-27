@@ -700,11 +700,19 @@ chmod 0700 "$alternate_archive"
 alternate_plan="$alternate_archive/plan.properties"
 alternate_state="$alternate_archive/state.properties"
 alternate_canonical=$(canonical_fixture_destination "$alternate_archive")
+alternate_captured_authority="$alternate_archive/inputs/coordinator-archive-authority.properties"
+write_archive_authority "$alternate_captured_authority" "$alternate_archive"
+alternate_authority_sha=$(
+  shasum -a 256 "$alternate_captured_authority" | awk '{print $1}'
+)
 perl -pi -e \
   "s#^coordinator_archive=.*#coordinator_archive=$alternate_canonical#;" \
   "$alternate_plan"
 perl -pi -e \
   "s#^coordinator_archive_approved_path=.*#coordinator_archive_approved_path=$alternate_canonical#;" \
+  "$alternate_plan" "$alternate_state"
+perl -pi -e \
+  "s/^coordinator_archive_authority_sha256=.*/coordinator_archive_authority_sha256=$alternate_authority_sha/" \
   "$alternate_plan" "$alternate_state"
 alternate_plan_sha=$(shasum -a 256 "$alternate_plan" | awk '{print $1}')
 perl -pi -e "s/^plan_sha256=.*/plan_sha256=$alternate_plan_sha/" \
