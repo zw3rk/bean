@@ -1296,7 +1296,7 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-out");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, index) ->
+        (slot, blockNo, tx, projected, index) ->
             List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(tx.txId())));
 
     long applied;
@@ -1335,7 +1335,7 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-fail-closed");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, index) -> {
+        (slot, blockNo, tx, projected, index) -> {
           throw new IllegalArgumentException("malformed order-book context");
         };
 
@@ -1365,7 +1365,7 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-filtered");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, index) ->
+        (slot, blockNo, tx, projected, index) ->
             syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
@@ -1737,7 +1737,7 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-filter-" + dex.name().toLowerCase());
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, index) ->
+        (slot, blockNo, tx, projected, index) ->
             syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {

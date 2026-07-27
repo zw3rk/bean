@@ -66,8 +66,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       Transaction tx,
       LedgerTransactionProjection.TransactionView projected,
       QueryIndex index) {
-    Objects.requireNonNull(tx, "tx");
-    Objects.requireNonNull(projected, "projected");
+    DexTransactionProjection.requireMatching(tx, projected);
     Objects.requireNonNull(index, "index");
     try {
       List<OrderInput> orders = orderInputs(slot, tx, index);

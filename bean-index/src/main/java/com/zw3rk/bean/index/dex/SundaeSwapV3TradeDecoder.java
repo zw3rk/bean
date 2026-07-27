@@ -74,8 +74,7 @@ public final class SundaeSwapV3TradeDecoder {
       LedgerTransactionProjection.TransactionView projected,
       PoolState previousPool,
       List<ConsumedOrder> consumedOrders) {
-    Objects.requireNonNull(tx, "tx");
-    Objects.requireNonNull(projected, "projected");
+    DexTransactionProjection.requireMatching(tx, projected);
     Objects.requireNonNull(previousPool, "previousPool");
     Objects.requireNonNull(consumedOrders, "consumedOrders");
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {

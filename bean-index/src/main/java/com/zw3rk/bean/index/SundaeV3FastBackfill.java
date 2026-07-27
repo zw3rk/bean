@@ -25,6 +25,8 @@ import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoder;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -375,10 +377,12 @@ final class SundaeV3FastBackfill {
         if (orders.isEmpty()) {
           continue;
         }
+        LedgerTransactionProjection.TransactionView projected =
+            LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
         for (PoolState previousPool : previousPoolsByTx.getOrDefault(txId, List.of())) {
           Optional<DexTrade> trade =
               decoder.decodeConsumedOrders(
-                  block.slot(), block.blockNo(), btx.tx(), previousPool, orders);
+                  block.slot(), block.blockNo(), btx.tx(), projected, previousPool, orders);
           if (trade.isPresent()
               && trade.get().dex() == Dex.SUNDAESWAP_V3
               && emittedSwaps.add(tradeKey(trade.get()))) {

@@ -68,8 +68,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       Transaction tx,
       LedgerTransactionProjection.TransactionView projected,
       QueryIndex index) {
-    Objects.requireNonNull(tx, "tx");
-    Objects.requireNonNull(projected, "projected");
+    DexTransactionProjection.requireMatching(tx, projected);
     Objects.requireNonNull(index, "index");
     try {
       Optional<ConfigContext> config = configContext(tx, index);

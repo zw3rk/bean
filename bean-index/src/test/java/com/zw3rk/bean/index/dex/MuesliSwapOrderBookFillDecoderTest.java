@@ -66,6 +66,12 @@ final class MuesliSwapOrderBookFillDecoderTest {
       "/dex/muesliswap/orderbook/fullmatch-v1-cardogeo-c15c.properties";
   private static final MuesliSwapOrderBookFillDecoder DECODER =
       new MuesliSwapOrderBookFillDecoder();
+
+  private static List<DexOrderBookFill> decode(
+      long slot, long blockNo, Transaction tx, QueryIndex index) {
+    return DECODER.decode(slot, blockNo, tx, DexTestProjection.of(tx), index);
+  }
+
   private static final AssetId MILK = Fixtures.asset(0xA1, "MILK");
   private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
   private static final BigInteger MILK_AMOUNT = BigInteger.valueOf(50_000_000L);
@@ -82,7 +88,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   void decodesStrictTwoOrderFullMatchRowsFromSyntheticContext() {
     Scenario s = fullMatchScenario();
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(2, fills.size());
     DexOrderBookFill nativeOffer = fills.get(0);
@@ -178,7 +184,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Map.of(HEX.formatHex(orderBDatumHash), orderBDatum));
 
     assertEquals(required(seed, "datum_hash"), HEX.formatHex(Blake2b.hash256(orderADatum)));
-    List<DexOrderBookFill> fills = DECODER.decode(13_598_081L, 11_223_345L, tx, index);
+    List<DexOrderBookFill> fills = decode(13_598_081L, 11_223_345L, tx, index);
 
     assertEquals(2, fills.size());
     DexOrderBookFill adaOffer = fills.get(0);
@@ -205,7 +211,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     FixedIndex index = withOrderADatum(s, flatOrderDatum(CREATOR_A, Optional.empty(), ADA_AMOUNT));
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "old flat synthetic order datum shape must not be accepted as V1 source shape");
   }
 
@@ -242,7 +248,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
       FixedIndex index = withOrderADatum(s, datum.bytes());
 
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+          decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
           "malformed V1 source datum must fail closed: " + datum.name());
     }
   }
@@ -251,7 +257,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
   void nativeOfferContainingMinAdaDecodesAsTokenOnly() {
     Scenario s = fullMatchScenario();
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(2, fills.size());
     DexOrderBookFill nativeOffer = fills.getFirst();
@@ -279,7 +285,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
 
-      List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+      List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
       assertEquals(2, fills.size(), "native order offer should tolerate variable contained ADA");
       assertEquals(Optional.of(MILK), fills.getFirst().assetIn());
@@ -302,7 +308,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             new MultiAsset(Map.of(MILK, MILK_AMOUNT)),
             new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -353,7 +359,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     Scenario s = realFullMatchScenario(p);
     AssetId cardogeo = asset(p, "order_a_request_policy", "order_a_request_name");
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(2, fills.size());
     DexOrderBookFill adaOffer = fills.get(0);
@@ -460,21 +466,21 @@ final class MuesliSwapOrderBookFillDecoderTest {
     Transaction wrongPayoutTx =
         new Transaction(s.tx().txId(), s.tx().inputs(), outputs, s.tx().fee());
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), wrongPayoutTx, s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), wrongPayoutTx, s.index()).isEmpty());
   }
 
   @Test
   void cancelRedeemersDoNotEmitFillRows() {
     Scenario s = fullMatchScenario(Redeemer.CANCEL, Redeemer.CANCEL, "v1", ADA_AMOUNT);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
   void mixedOrderVersionsFailClosed() {
     Scenario s = fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1.1", ADA_AMOUNT);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -483,7 +489,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
         fullMatchScenario(
             Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT.subtract(BigInteger.ONE));
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -491,7 +497,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     Scenario s =
         fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 0, 1, 0L);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -506,7 +512,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             1,
             NATIVE_PAYOUT_ADA - 1);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -521,7 +527,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             1,
             NATIVE_PAYOUT_ADA + 1);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -535,7 +541,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             0L);
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), ambiguousPayoutTx, s.index()).isEmpty(),
+        decode(s.slot(), s.blockNo(), ambiguousPayoutTx, s.index()).isEmpty(),
         "duplicate exact payouts make the creator payout ambiguous");
   }
 
@@ -558,7 +564,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
               new MultiAsset(Map.of(MILK, MILK_AMOUNT)));
 
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
           "non-positive asset clutter on the order value must fail closed: " + clutter);
     }
   }
@@ -582,7 +588,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
               new MultiAsset(assets));
 
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
           "non-positive asset clutter on the creator payout must fail closed: " + clutter);
     }
   }
@@ -598,7 +604,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), nonReciprocalOrderBDatum));
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "FullMatch rows must still prove both orders reciprocate exactly");
   }
 
@@ -613,7 +619,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             0L);
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), oneOrderTx, s.index()).isEmpty(),
+        decode(s.slot(), s.blockNo(), oneOrderTx, s.index()).isEmpty(),
         "strict synthetic FullMatch decoding requires exactly two order inputs");
   }
 
@@ -623,7 +629,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     FixedIndex index = new FixedIndex(s.index().matches(), Map.of());
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "hash-only orders must have the resolved datum in the context index");
   }
 
@@ -635,7 +641,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             s.index().matches(), Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), new byte[] {1}));
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "malformed resolved order datums must not produce fill rows");
   }
 
@@ -648,7 +654,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Map.of(HEX.formatHex(ORDER_B_DATUM_HASH), withTrailingByte(ORDER_B_DATUM)));
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "resolved hash-only order datum bytes must match the datum hash on the spent output");
   }
 
@@ -657,7 +663,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
     Scenario s =
         fullMatchScenario(Redeemer.FULL_MATCH, Redeemer.FULL_MATCH, "v1", ADA_AMOUNT, 1, 0);
 
-    assertEquals(2, DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
+    assertEquals(2, decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
   }
 
   @Test
@@ -689,7 +695,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Redeemer.FULL_MATCH));
 
     List<DexOrderBookFill> fills =
-        DECODER.decode(
+        decode(
             base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()));
 
     assertEquals(2, fills.size());
@@ -718,8 +724,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Redeemer.FULL_MATCH));
 
     assertTrue(
-        DECODER
-            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+        decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
             .isEmpty(),
         "redeemers from a different spending transaction must not produce fill rows");
   }
@@ -755,8 +760,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
                 Redeemer.FULL_MATCH));
 
     assertTrue(
-        DECODER
-            .decode(base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()))
+        decode(base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()))
             .isEmpty());
   }
 

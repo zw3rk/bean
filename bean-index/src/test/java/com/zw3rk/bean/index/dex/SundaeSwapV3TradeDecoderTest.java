@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -248,6 +249,7 @@ final class SundaeSwapV3TradeDecoderTest {
                 NIGHT_USDM.scoop().slot(),
                 NIGHT_USDM.scoop().blockNo(),
                 NIGHT_USDM.tx(),
+                DexTestProjection.of(NIGHT_USDM.tx()),
                 adjustedPrevious,
                 List.of(NIGHT_USDM.order().inlineDatum()))
             .isEmpty());
@@ -278,6 +280,7 @@ final class SundaeSwapV3TradeDecoderTest {
                 NIGHT_USDM.scoop().slot(),
                 NIGHT_USDM.scoop().blockNo(),
                 malformedCurrentPool,
+                DexTestProjection.of(malformedCurrentPool),
                 NIGHT_USDM.previousPool(),
                 List.of(NIGHT_USDM.order().inlineDatum()))
             .isEmpty());
@@ -352,6 +355,7 @@ final class SundaeSwapV3TradeDecoderTest {
         c.scoop().slot(),
         c.scoop().blockNo(),
         c.tx(),
+        LedgerTransactionProjection.fromEraNeutralStandalone(c.scoop().txCbor()),
         c.previousPool(),
         orderDatums.stream()
             .map(datum -> new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(c, datum), datum))

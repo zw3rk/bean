@@ -20,6 +20,8 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -76,12 +78,13 @@ public final class DexBlockStep {
     List<PoolTransition> poolTransitions = new ArrayList<>();
     HashSet<String> swapKeys = new HashSet<>();
 
-    for (DexTrade trade : contextTrades(block)) {
+    ContextRows context = contextRows(block);
+    for (DexTrade trade : context.trades()) {
       if (swapKeys.add(DexTradeTracker.tradeKey(trade))) {
         contextTrades.add(trade);
       }
     }
-    List<DexOrderBookFill> orderBookFills = contextOrderBookFills(block);
+    List<DexOrderBookFill> orderBookFills = context.orderBookFills();
 
     pools.forEach(
         (poolId, current) -> {
@@ -103,44 +106,49 @@ public final class DexBlockStep {
     return Swaps.fromDelta(previous, current);
   }
 
-  private List<DexTrade> contextTrades(IngestBlock block) {
-    if (contextIndex == null || contextTradeDecoders.isEmpty()) {
-      return List.of();
+  private ContextRows contextRows(IngestBlock block) {
+    if (contextIndex == null
+        || (contextTradeDecoders.isEmpty() && contextOrderBookFillDecoders.isEmpty())) {
+      return ContextRows.EMPTY;
     }
-    List<DexTrade> out = new ArrayList<>();
+    List<DexTrade> trades = new ArrayList<>();
+    List<DexOrderBookFill> fills = new ArrayList<>();
     for (BlockTransaction btx : block.transactions()) {
       if (!btx.valid()) {
         continue;
       }
+      LedgerTransactionProjection.TransactionView projected =
+          LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
       for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
         try {
-          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
+          trades.addAll(
+              decoder.decode(
+                  block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }
-      }
-    }
-    return out;
-  }
-
-  private List<DexOrderBookFill> contextOrderBookFills(IngestBlock block) {
-    if (contextIndex == null || contextOrderBookFillDecoders.isEmpty()) {
-      return List.of();
-    }
-    List<DexOrderBookFill> out = new ArrayList<>();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue;
       }
       for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
         try {
-          out.addAll(decoder.decode(block.slot(), block.blockNo(), btx.tx(), contextIndex));
+          fills.addAll(
+              decoder.decode(
+                  block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }
       }
     }
-    return out;
+    return new ContextRows(trades, fills);
+  }
+
+  private record ContextRows(List<DexTrade> trades, List<DexOrderBookFill> orderBookFills) {
+
+    private static final ContextRows EMPTY = new ContextRows(List.of(), List.of());
+
+    private ContextRows {
+      trades = List.copyOf(trades);
+      orderBookFills = List.copyOf(orderBookFills);
+    }
   }
 
   public record PoolTransition(String poolId, PoolState previous, PoolState current) {

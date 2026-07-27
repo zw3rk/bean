@@ -50,8 +50,7 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
       Transaction tx,
       LedgerTransactionProjection.TransactionView projected,
       QueryIndex index) {
-    Objects.requireNonNull(tx, "tx");
-    Objects.requireNonNull(projected, "projected");
+    DexTransactionProjection.requireMatching(tx, projected);
     Objects.requireNonNull(index, "index");
     try {
       List<PoolState> previousPools = new ArrayList<>();

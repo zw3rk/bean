@@ -53,6 +53,12 @@ final class GeniusYieldOrderBookFillDecoderTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final GeniusYieldOrderBookFillDecoder DECODER =
       new GeniusYieldOrderBookFillDecoder();
+
+  private static List<DexOrderBookFill> decode(
+      long slot, long blockNo, Transaction tx, QueryIndex index) {
+    return DECODER.decode(slot, blockNo, tx, DexTestProjection.of(tx), index);
+  }
+
   private static final AssetId NIGHT = Fixtures.asset(0xA1, "NIGHT");
   private static final AssetId USDA = Fixtures.asset(0xB2, "USDA");
   private static final AssetId EXTRA = Fixtures.asset(0xE3, "EXTRA");
@@ -84,7 +90,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
   void decodesSyntheticV2FixedPriceFillFromTransactionContext() {
     Scenario s = scenario();
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(1, fills.size());
     DexOrderBookFill fill = fills.getFirst();
@@ -120,7 +126,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             MIN_DEPOSIT,
             new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(1, fills.size());
     DexOrderBookFill fill = fills.getFirst();
@@ -141,7 +147,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ADA_AMOUNT.longValueExact(),
             MultiAsset.EMPTY);
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(1, fills.size());
     DexOrderBookFill fill = fills.getFirst();
@@ -210,7 +216,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
     addConfigAndReference(matches, configRef, referenceRef);
 
     List<DexOrderBookFill> fills =
-        DECODER.decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
+        decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
 
     assertEquals(2, fills.size());
     assertEquals(0, fills.get(0).fillIndex());
@@ -308,7 +314,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
     addConfigAndReference(matches, configRef, referenceRef);
 
     List<DexOrderBookFill> fills =
-        DECODER.decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
+        decode(13_598_080L, 11_223_344L, tx, new FixedIndex(matches, Map.of()));
 
     assertEquals(2, fills.size());
     assertEquals(0, fills.get(0).fillIndex());
@@ -365,7 +371,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
             configValue(CONFIG_REF_NFT_V1_1, BigInteger.ONE));
 
-    List<DexOrderBookFill> fills = DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index());
+    List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(1, fills.size());
     assertEquals(s.configRef().txIdHex() + "#" + s.configRef().index(), fills.getFirst().configRef());
@@ -375,7 +381,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
   void resolvesHashOnlyOrderDatumFromContextIndex() {
     Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
 
-    assertEquals(1, DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
+    assertEquals(1, decode(s.slot(), s.blockNo(), s.tx(), s.index()).size());
   }
 
   @Test
@@ -386,7 +392,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             s.index().matches(), Map.of(HEX.formatHex(ORDER_DATUM_HASH), withTrailingByte(ORDER_DATUM)));
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
+        decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
         "resolved hash-only order datum bytes must match the datum hash on the spent output");
   }
 
@@ -394,7 +400,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
   void cancelRedeemerFailsClosed() {
     Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.CANCEL, 0, true, true, false);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -402,15 +408,15 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario malformed = scenario(OrderDatumMode.MALFORMED, Redeemer.FILL, 0, true, true, false);
     Scenario missing = scenario(OrderDatumMode.NONE, Redeemer.FILL, 0, true, true, false);
 
-    assertTrue(DECODER.decode(malformed.slot(), malformed.blockNo(), malformed.tx(), malformed.index()).isEmpty());
-    assertTrue(DECODER.decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
+    assertTrue(decode(malformed.slot(), malformed.blockNo(), malformed.tx(), malformed.index()).isEmpty());
+    assertTrue(decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
   }
 
   @Test
   void unsupportedOraclePricingFailsClosed() {
     Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 1, true, true, false);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -449,9 +455,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
                 TX_SLOT - 100,
                 TX_SLOT - 1));
 
-    assertEquals(1, DECODER.decode(valid.slot(), valid.blockNo(), valid.tx(), valid.index()).size());
-    assertTrue(DECODER.decode(notYetValid.slot(), notYetValid.blockNo(), notYetValid.tx(), notYetValid.index()).isEmpty());
-    assertTrue(DECODER.decode(expired.slot(), expired.blockNo(), expired.tx(), expired.index()).isEmpty());
+    assertEquals(1, decode(valid.slot(), valid.blockNo(), valid.tx(), valid.index()).size());
+    assertTrue(decode(notYetValid.slot(), notYetValid.blockNo(), notYetValid.tx(), notYetValid.index()).isEmpty());
+    assertTrue(decode(expired.slot(), expired.blockNo(), expired.tx(), expired.index()).isEmpty());
   }
 
   @Test
@@ -480,18 +486,18 @@ final class GeniusYieldOrderBookFillDecoderTest {
                 TX_SLOT + 2,
                 TX_SLOT + 1));
 
-    assertTrue(DECODER.decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
+    assertTrue(decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
     assertTrue(
-        DECODER.decode(negativeStart.slot(), negativeStart.blockNo(), negativeStart.tx(), negativeStart.index()).isEmpty());
+        decode(negativeStart.slot(), negativeStart.blockNo(), negativeStart.tx(), negativeStart.index()).isEmpty());
     assertTrue(
-        DECODER.decode(startAfterEnd.slot(), startAfterEnd.blockNo(), startAfterEnd.tx(), startAfterEnd.index()).isEmpty());
+        decode(startAfterEnd.slot(), startAfterEnd.blockNo(), startAfterEnd.tx(), startAfterEnd.index()).isEmpty());
   }
 
   @Test
   void wrongOrderCredentialFailsClosed() {
     Scenario s = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, true, true);
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -513,8 +519,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT))));
 
     assertTrue(
-        DECODER
-            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+        decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
             .isEmpty(),
         "redeemers from a different spending transaction must not produce fill rows");
   }
@@ -557,9 +562,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario noConfig = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, false, true, false);
     Scenario noReference = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, false, false);
 
-    assertTrue(DECODER.decode(noConfig.slot(), noConfig.blockNo(), noConfig.tx(), noConfig.index()).isEmpty());
+    assertTrue(decode(noConfig.slot(), noConfig.blockNo(), noConfig.tx(), noConfig.index()).isEmpty());
     assertTrue(
-        DECODER.decode(noReference.slot(), noReference.blockNo(), noReference.tx(), noReference.index()).isEmpty());
+        decode(noReference.slot(), noReference.blockNo(), noReference.tx(), noReference.index()).isEmpty());
   }
 
   @Test
@@ -575,7 +580,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             s.tx().outputs());
 
     assertTrue(
-        DECODER.decode(s.slot(), s.blockNo(), normalInputContext, s.index()).isEmpty(),
+        decode(s.slot(), s.blockNo(), normalInputContext, s.index()).isEmpty(),
         "config and reference context must come from reference inputs, not spent inputs");
   }
 
@@ -607,8 +612,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
             configValue(CONFIG_REF_NFT_V1, BigInteger.ONE));
     assertTrue(
-        DECODER
-            .decode(
+        decode(
                 v11WithV1Nft.slot(),
                 v11WithV1Nft.blockNo(),
                 v11WithV1Nft.tx(),
@@ -631,8 +635,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             0));
 
     assertTrue(
-        DECODER
-            .decode(
+        decode(
                 s.slot(),
                 s.blockNo(),
                 s.tx(),
@@ -651,8 +654,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             0));
 
     assertTrue(
-        DECODER
-            .decode(
+        decode(
                 s.slot(),
                 s.blockNo(),
                 s.tx(),
@@ -684,8 +686,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             0));
 
     assertTrue(
-        DECODER
-            .decode(
+        decode(
                 s.slot(),
                 s.blockNo(),
                 duplicateConfigTx,
@@ -712,8 +713,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             0));
 
     assertTrue(
-        DECODER
-            .decode(
+        decode(
                 s.slot(),
                 s.blockNo(),
                 duplicateReferenceTx,
@@ -730,7 +730,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             s.tx().referenceInputs(),
             List.of(s.tx().outputs().getFirst(), s.tx().outputs().getFirst()));
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), ambiguous, s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), ambiguous, s.index()).isEmpty());
   }
 
   @Test
@@ -767,7 +767,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
     for (Scenario s :
         List.of(partialNativeOffer, partialNativePayout, partialAdaOffer, partialAdaPayout)) {
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
           "partial-fill-shaped synthetic values must stay fail-closed until real vectors define them");
     }
   }
@@ -792,8 +792,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
               new MultiAsset(assets)));
 
       assertTrue(
-          DECODER
-              .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+          decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
               .isEmpty(),
           "non-positive asset clutter on the order value must fail closed: " + clutter);
     }
@@ -814,7 +813,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
                       CREATOR, new Transaction.Value(MIN_DEPOSIT, new MultiAsset(assets)))));
 
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), pollutedPayout, s.index()).isEmpty(),
+          decode(s.slot(), s.blockNo(), pollutedPayout, s.index()).isEmpty(),
           "non-positive asset clutter on the creator payout must fail closed: " + clutter);
     }
   }
@@ -829,7 +828,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             MIN_DEPOSIT,
             new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
 
-    assertTrue(DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
+    assertTrue(decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty());
   }
 
   @Test
@@ -844,7 +843,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
               MultiAsset.EMPTY);
 
       assertTrue(
-          DECODER.decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
+          decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
           "ADA payout must match the requested amount exactly: " + payoutCoin);
     }
 
@@ -856,7 +855,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ADA_AMOUNT.longValueExact(),
             new MultiAsset(Map.of(EXTRA, BigInteger.ONE)));
 
-    assertTrue(DECODER.decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
+    assertTrue(decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
   }
 
   private static void assertNoFillWithOrderValue(Scenario s, MultiAsset orderValue, String reason) {
@@ -875,8 +874,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ORDER_DATUM));
 
     assertTrue(
-        DECODER
-            .decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
+        decode(s.slot(), s.blockNo(), s.tx(), new FixedIndex(matches, s.index().datums()))
             .isEmpty(),
         reason);
   }
@@ -886,7 +884,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
         withConfig(s, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX, configValue);
 
     assertTrue(
-        DECODER.decode(changed.slot(), changed.blockNo(), changed.tx(), changed.index()).isEmpty(),
+        decode(changed.slot(), changed.blockNo(), changed.tx(), changed.index()).isEmpty(),
         reason);
   }
 
