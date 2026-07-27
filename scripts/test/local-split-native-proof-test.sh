@@ -354,10 +354,22 @@ expect_failure "clone shared inode" "fresh source clones share regular-file inod
   env BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_CLONES=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$output_parent/clone-hardlinks"
+native_mutation_repository="$TMP/native-mutation-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$native_mutation_repository"
+native_mutation_common=(
+  --fixture-mode
+  --repository "$native_mutation_repository"
+  --source-sha "$source_sha"
+  --gradle "$fake_gradle"
+  --java "$fake_java"
+  --cargo "$fake_cargo"
+  --rustc "$fake_rustc"
+  --git "$fake_git"
+  --output "$output_parent/native-swap"
+)
 expect_failure "native input coherent swap" "native input changed after snapshot" \
   env BEAN_NATIVE_PROOF_FIXTURE_MUTATE_NATIVE=1 \
-    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
-      --output "$output_parent/native-swap"
+    "$coordinator" "${native_mutation_common[@]}"
 mutated_tools="$TMP/mutated-tools"
 cp -R "$tools" "$mutated_tools"
 find "$mutated_tools" -type f -exec chmod 0555 {} +
