@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.kalxas.model.AssetId;
@@ -110,9 +111,29 @@ public final class MatchCodec {
       r.readArrayHeader(); // 3
       byte[] policy = bytes(r);
       byte[] name = bytes(r);
-      q.put(new AssetId(policy, name), r.readBigInteger());
+      q.put(new AssetId(policy, name), decodeAssetQuantity(r));
     }
     return new MultiAsset(q);
+  }
+
+  /**
+   * Read the arbitrary-precision integer form emitted by {@link CborWriter#writeInteger}.
+   *
+   * <p>{@link CborReader#readBigInteger()} deliberately handles only the ledger quantity range
+   * encoded directly as major type 0/1. Match persistence has historically allowed wider Kalxas
+   * quantities, whose existing bytes use RFC 8949 tags 2/3 around an unsigned magnitude.
+   */
+  private static BigInteger decodeAssetQuantity(CborReader r) {
+    if (r.peekMajorType() != 6) {
+      return r.readBigInteger();
+    }
+
+    long tag = r.readTag();
+    if (tag != 2 && tag != 3) {
+      throw new CborException("expected asset quantity bignum tag 2/3 but found tag " + tag);
+    }
+    BigInteger magnitude = new BigInteger(1, bytes(r));
+    return tag == 2 ? magnitude : BigInteger.valueOf(-1).subtract(magnitude);
   }
 
   private static void encodeDatum(CborWriter w, Match.DatumRef datum) {

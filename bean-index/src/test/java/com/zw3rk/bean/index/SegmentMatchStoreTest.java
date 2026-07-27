@@ -150,8 +150,7 @@ final class SegmentMatchStoreTest {
     // The quantity in this pinned match is tag 3 (negative bignum). Replacing only that tag with
     // tag 4 must not silently reinterpret a future or unrelated tagged value as an asset quantity.
     String unsupportedTagHex =
-        NEGATIVE_LEGACY_HEX.replace(
-            "c349010000000000000000", "c449010000000000000000");
+        NEGATIVE_LEGACY_HEX.replace("c349010000000000000000", "c449010000000000000000");
 
     assertThrows(CborException.class, () -> MatchCodec.decode(HEX.parseHex(unsupportedTagHex)));
   }
