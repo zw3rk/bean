@@ -33,6 +33,45 @@ expect_failure() {
   assert_contains "$label" "$output" "$expected"
 }
 
+materialize_owner_root() {
+  local owner=$1
+  local name=$2
+  local proof_state=$3
+  local destination="$TMP/$name"
+  local project
+  rm -rf "$destination"
+  cp -R "$ROOT/config/architecture/$owner-root-template" "$destination"
+  while IFS= read -r project; do
+    mkdir -p "$destination/$project"
+    printf 'empty=compileClasspath\n' >"$destination/$project/gradle.lockfile"
+  done < <(
+    perl -ne '
+      next unless /^include[(]/;
+      while (/"([a-z][a-z0-9-]*)"/g) {
+        print "$1\n";
+      }
+    ' "$destination/settings.gradle.kts"
+  )
+  printf 'empty=classpath\n' >"$destination/buildSrc/gradle.lockfile"
+  if [[ "$proof_state" == proof-injected ]]; then
+    perl -ni -e 'print unless /THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF/' \
+      "$destination/gradle/verification-metadata.xml"
+  fi
+  printf '%s\n' "$destination"
+}
+
+run_cold_check() {
+  local owner_root=$1
+  local gradle_user_home=$2
+  local gradle_command=$3
+  env \
+    GRADLE_USER_HOME="$gradle_user_home" \
+    ZW3RK_ARTIFACT_REPOSITORY_URI=file:/tmp/reviewed-owner-artifacts \
+    ZW3RK_ARTIFACT_VERSION=0.1.0-cut.0123456789ab \
+    ZW3RK_ARTIFACT_LEDGER_SHA256=0000000000000000000000000000000000000000000000000000000000000000 \
+    make -s -C "$owner_root" GRADLE="$gradle_command" cut-cold-check
+}
+
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 
 output=$("$CHECKER" "$ROOT" 2>&1) \
@@ -225,8 +264,26 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner settings do not reject ledger-listed artifact symlinks"
   grep -Fq 'ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER' "$metadata" \
     || fail "$owner verification metadata lacks the zw3rk ledger-binding marker"
+  grep -Fq 'LockMode.STRICT' "$template/build.gradle.kts" \
+    || fail "$owner root build does not use strict dependency locking"
+  grep -Fq 'LockMode.STRICT' "$template/buildSrc/build.gradle.kts" \
+    || fail "$owner buildSrc build does not use strict dependency locking"
+  [[ "$(grep -Fc 'gradlePluginPortal()' "$template/settings.gradle.kts")" -eq 1 ]] \
+    || fail "$owner settings do not declare the exact Plugin Portal"
+  [[ "$(grep -Fc 'gradlePluginPortal()' "$template/buildSrc/build.gradle.kts")" -eq 1 ]] \
+    || fail "$owner buildSrc build does not declare the exact Plugin Portal"
+  grep -Fq '$(addsuffix /gradle.lockfile,$(OWNER_PROJECTS))' "$template/Makefile" \
+    || fail "$owner cold preflight does not cover every injected project lock"
+  grep -Fq 'buildSrc/gradle.lockfile' "$template/Makefile" \
+    || fail "$owner cold preflight does not cover the injected buildSrc lock"
+  grep -Fq 'gradle/verification-metadata.xml' "$template/Makefile" \
+    || fail "$owner cold preflight does not cover injected verification metadata"
+  grep -Fq 'GRADLE_USER_HOME' "$template/Makefile" \
+    || fail "$owner cold preflight does not require an isolated Gradle cache"
   grep -Fq -- '--dependency-verification strict' "$template/Makefile" \
     || fail "$owner cold check does not require strict dependency verification"
+  grep -Fq -- '--no-build-cache' "$template/Makefile" \
+    || fail "$owner cold check does not disable the Gradle build cache"
   grep -Fq 'COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF' \
     "$template/README.md" \
     || fail "$owner README does not preserve the cold-proof blocker"
@@ -341,6 +398,36 @@ perl -pi -e \
   "$fixture/config/architecture/zw3rk-root-template/gradle/verification-metadata.xml"
 expect_failure "verification metadata must bind zw3rk artifacts to the settings ledger" \
   "zw3rk dependency verification metadata lacks settings-ledger binding" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+metadata="$fixture/config/architecture/zw3rk-root-template/gradle/verification-metadata.xml"
+perl -pi -e 's/<verify-metadata>true/<verify-metadata>false/' "$metadata"
+expect_failure "verification metadata cannot disable metadata verification" \
+  "zw3rk dependency verification metadata must set verify-metadata=true exactly once" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e 's/group="com[.]zw3rk[.]bean"/group="io.iohk.cardano.*"/' \
+  "$metadata"
+expect_failure "verification metadata cannot trust a wildcard zw3rk group" \
+  "zw3rk dependency verification metadata must trust only the exact zw3rk group" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -0pi -e \
+  's#</trusted-artifacts>#         <trust group="org.bouncycastle"/>\n      </trusted-artifacts>#' \
+  "$metadata"
+expect_failure "verification metadata cannot add broad third-party trust" \
+  "zw3rk dependency verification metadata must trust only the exact zw3rk group" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's/component group="org[.]bouncycastle" name="bcprov-jdk18on" version="1[.]78[.]1"/component group="org.bouncycastle" name="bcprov-jdk18on" version="1.78.2"/' \
+  "$metadata"
+expect_failure "verification metadata accepts reviewed exact third-party components only" \
+  "zw3rk dependency verification metadata differs from reviewed exact component declarations" \
   "$CHECKER" "$fixture"
 restore_fixture
 
@@ -559,5 +646,46 @@ rm "$fixture/config/license-header.txt"
 expect_failure "missing shared legal input" \
   "required shared legal input is absent: config/license-header.txt" \
   "$CHECKER" "$fixture"
+
+fake_gradle="$TMP/fake-gradle"
+cat >"$fake_gradle" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+: "${GRADLE_USER_HOME:?}"
+mkdir -p "$GRADLE_USER_HOME/caches"
+printf '%s\n' "$*" >"$GRADLE_USER_HOME/caches/fake-gradle-invocation"
+SH
+chmod +x "$fake_gradle"
+
+pending_root=$(materialize_owner_root zw3rk pending-before-cache pending)
+pending_cache="$TMP/pending-cache-must-not-exist"
+expect_failure "pending proof marker blocks before cache creation" \
+  "COLD_CHECK_WIRING_PENDING_STRICT_METADATA_AND_REAL_PROOF" \
+  run_cold_check "$pending_root" "$pending_cache" "$fake_gradle"
+[[ ! -e "$pending_cache" ]] \
+  || fail "pending proof marker allowed Gradle cache creation"
+
+missing_buildsrc_root=$(
+  materialize_owner_root kalxas missing-buildsrc-lock proof-injected
+)
+rm "$missing_buildsrc_root/buildSrc/gradle.lockfile"
+expect_failure "injected proof inventory requires buildSrc lock" \
+  "MISSING_COLD_PROOF_INPUT buildSrc/gradle.lockfile" \
+  run_cold_check "$missing_buildsrc_root" "$TMP/missing-buildsrc-cache" "$fake_gradle"
+
+zw3rk_materialized=$(
+  materialize_owner_root zw3rk cross-owner-cache-zw3rk proof-injected
+)
+bitgongjakso_materialized=$(
+  materialize_owner_root bitgongjakso cross-owner-cache-bitgongjakso proof-injected
+)
+shared_cache="$TMP/cross-owner-gradle-home"
+run_cold_check "$zw3rk_materialized" "$shared_cache" "$fake_gradle" \
+  || fail "zw3rk materialized root could not create the isolated cold cache"
+[[ -f "$shared_cache/caches/fake-gradle-invocation" ]] \
+  || fail "zw3rk materialized root did not create the cold cache fixture"
+expect_failure "a different owner cannot reuse the zw3rk cold cache" \
+  "COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY" \
+  run_cold_check "$bitgongjakso_materialized" "$shared_cache" "$fake_gradle"
 
 printf 'PASS: CUT-05B owner root overlay fixtures\n'
