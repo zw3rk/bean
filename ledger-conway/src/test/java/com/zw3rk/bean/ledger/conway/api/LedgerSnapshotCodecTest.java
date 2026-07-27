@@ -51,25 +51,53 @@ final class LedgerSnapshotCodecTest {
   }
 
   @Test
-  void canonicalizesNativeReferenceScriptAndPreservesPlutusBodies() {
+  void preservesExactReferenceScriptBytesAndExposesKnownHashes() {
     // Native script [_ 0, 0] uses an indefinite array + wide uint in MemPack.
     byte[] nativeMemPack = HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "00" + "059f180000ff");
     LedgerSnapshotReader.Output nativeOutput =
         LedgerSnapshotCodec.decodeOutput(nativeMemPack, 0, generous());
     LedgerSnapshotReader.NativeScript nativeScript =
         (LedgerSnapshotReader.NativeScript) nativeOutput.referenceScript().orElseThrow();
-    assertArrayEquals(HEX.parseHex("820000"), nativeScript.cbor());
-    assertFalse(contains(nativeOutput.canonicalTxOutCbor(), HEX.parseHex("9f180000ff")));
+    assertArrayEquals(HEX.parseHex("9f180000ff"), nativeScript.cbor());
+    assertArrayEquals(
+        HEX.parseHex("40999155e3ab18430109e2c2175dc5472c18b86ebd5028a6e5823463"),
+        nativeScript.scriptHash());
+    byte[] exposedNativeHash = nativeScript.scriptHash();
+    exposedNativeHash[0] ^= 0x7F;
+    assertArrayEquals(
+        HEX.parseHex("40999155e3ab18430109e2c2175dc5472c18b86ebd5028a6e5823463"),
+        nativeScript.scriptHash());
+    assertTrue(contains(nativeOutput.canonicalTxOutCbor(), HEX.parseHex("9f180000ff")));
 
     byte[] body = HEX.parseHex("00010203ff");
-    byte[] plutusMemPack =
-        concat(HEX.parseHex("05" + ENTERPRISE + "0001" + "00" + "0102" + "05"), body);
-    LedgerSnapshotReader.Output plutusOutput =
-        LedgerSnapshotCodec.decodeOutput(plutusMemPack, 0, generous());
-    LedgerSnapshotReader.PlutusScript script =
-        (LedgerSnapshotReader.PlutusScript) plutusOutput.referenceScript().orElseThrow();
-    assertEquals(LedgerSnapshotReader.PlutusLanguage.V3, script.language());
-    assertArrayEquals(body, script.bytes());
+    String[] expectedHashes = {
+      "5e80a20ec5e08ae23e5a33ddd97cf80c35e1d17f4b4822811a01842f",
+      "d56fa9030debd59b33f74c10a54a193f9541178fb1f02dc1f29cc076",
+      "0afa8f333da105e7df936c5b6fbd15aa5ebf7cf39534ca9ef0bd5a59"
+    };
+    for (int language = 0; language < 3; language++) {
+      byte[] plutusMemPack =
+          concat(
+              HEX.parseHex(
+                  "05"
+                      + ENTERPRISE
+                      + "0001"
+                      + "00"
+                      + "01"
+                      + String.format("%02x", language)
+                      + "05"),
+              body);
+      LedgerSnapshotReader.Output plutusOutput =
+          LedgerSnapshotCodec.decodeOutput(plutusMemPack, 0, generous());
+      LedgerSnapshotReader.PlutusScript script =
+          (LedgerSnapshotReader.PlutusScript) plutusOutput.referenceScript().orElseThrow();
+      assertEquals(LedgerSnapshotReader.PlutusLanguage.values()[language], script.language());
+      assertArrayEquals(body, script.bytes());
+      assertArrayEquals(HEX.parseHex(expectedHashes[language]), script.scriptHash());
+      byte[] exposedHash = script.scriptHash();
+      exposedHash[0] ^= 0x7F;
+      assertArrayEquals(HEX.parseHex(expectedHashes[language]), script.scriptHash());
+    }
   }
 
   @Test

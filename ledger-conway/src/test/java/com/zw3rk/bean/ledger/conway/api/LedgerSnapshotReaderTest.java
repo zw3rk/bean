@@ -43,6 +43,9 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.zip.CRC32;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -218,6 +221,35 @@ final class LedgerSnapshotReaderTest {
   }
 
   @Test
+  void reconstructsAllCompactBaseAddressCredentialCombinations() throws Exception {
+    byte[] state = stateOrigin(PPARAMS);
+    List<byte[]> packed = new ArrayList<>();
+    List<Integer> expectedHeaders = new ArrayList<>();
+    for (int stakeTag = 0; stakeTag <= 1; stakeTag++) {
+      for (boolean paymentScript : List.of(false, true)) {
+        byte[] output = TAG2.clone();
+        output[1] = (byte) stakeTag;
+        int packedPaymentStart = 2 + 28;
+        if (paymentScript) {
+          output[packedPaymentStart + 24] &= (byte) 0xFE;
+        } else {
+          output[packedPaymentStart + 24] |= 0x01;
+        }
+        packed.add(output);
+        expectedHeaders.add((stakeTag == 0 ? 0x20 : 0) | (paymentScript ? 0x10 : 0));
+      }
+    }
+    Path snapshot = writeSnapshot(temp, state, table(false, packed), true);
+    try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS);
+        LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
+      for (int expected : expectedHeaders) {
+        assertEquals(expected, cursor.next().address()[0] & 0xF0);
+      }
+      assertFalse(cursor.hasNext());
+    }
+  }
+
+  @Test
   void enforcesSingleActiveCursorLifecycleAndCreatorThread() throws Exception {
     Path snapshot = writeSnapshot(temp, stateOrigin(PPARAMS), table(false, List.of(TAG0)), true);
     LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS);
@@ -228,6 +260,9 @@ final class LedgerSnapshotReaderTest {
       ExecutionException failure =
           assertThrows(ExecutionException.class, () -> executor.submit(cursor::hasNext).get());
       assertInstanceOf(IllegalStateException.class, failure.getCause());
+      ExecutionException readerFailure =
+          assertThrows(ExecutionException.class, () -> executor.submit(reader::header).get());
+      assertInstanceOf(IllegalStateException.class, readerFailure.getCause());
     }
 
     cursor.close();
@@ -240,6 +275,34 @@ final class LedgerSnapshotReaderTest {
     reader.close();
     assertThrows(IllegalStateException.class, active::hasNext);
     assertThrows(IllegalStateException.class, reader::openOutputs);
+  }
+
+  @Test
+  void nonCreatorReaderCloseSerializesWithCursorUseAndIsIdempotent() throws Exception {
+    Path snapshot = writeSnapshot(temp, stateOrigin(PPARAMS), table(false, List.of(TAG0)), true);
+    LedgerSnapshotReader reader = LedgerSnapshotReader.open(snapshot, 0, LIMITS);
+    LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs();
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      Future<?> close;
+      synchronized (cursor) {
+        close =
+            executor.submit(
+                () -> {
+                  reader.close();
+                  return null;
+                });
+        assertThrows(TimeoutException.class, () -> close.get(100, TimeUnit.MILLISECONDS));
+      }
+      close.get();
+      executor
+          .submit(
+              () -> {
+                reader.close();
+                return null;
+              })
+          .get();
+    }
+    assertThrows(IllegalStateException.class, cursor::hasNext);
   }
 
   @Test
@@ -275,6 +338,24 @@ final class LedgerSnapshotReaderTest {
     Files.writeString(link.resolve("meta"), meta("utxohd-mem", 1, crc32(state)));
     Files.write(link.resolve("tables"), table(false, List.of()));
     assertFormatAt(link.resolve("state"), () -> LedgerSnapshotReader.open(link, 0, LIMITS));
+
+    for (String member : List.of("meta", "tables/tvar")) {
+      Path symlinked =
+          writeSnapshot(
+              temp.resolve("link-" + member.replace('/', '-')),
+              state,
+              table(false, List.of()),
+              true);
+      Path target = symlinked.resolve(member);
+      Path actual = target.resolveSibling(target.getFileName() + "-actual");
+      Files.move(target, actual);
+      try {
+        Files.createSymbolicLink(target, actual.getFileName());
+      } catch (UnsupportedOperationException | IOException e) {
+        Assumptions.abort("symbolic links unavailable: " + e);
+      }
+      assertFormatAt(target, () -> LedgerSnapshotReader.open(symlinked, 0, LIMITS));
+    }
   }
 
   @Test
@@ -342,6 +423,62 @@ final class LedgerSnapshotReaderTest {
           assertCursorFormat(reader, snapshot.resolve("tables/tvar"), 0);
         }
       }
+    }
+  }
+
+  @Test
+  void enforcesIndefiniteOutputBoundAndTxInCanonicalUnsignedRange() throws Exception {
+    byte[] state = stateOrigin(PPARAMS);
+    LedgerSnapshotReader.Limits oneOutput =
+        new LedgerSnapshotReader.Limits(
+            1 << 20, 1 << 20, 1, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
+    Path tooMany =
+        writeSnapshot(
+            temp.resolve("indefinite-limit"), state, table(true, List.of(TAG0, TAG0)), true);
+    try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(tooMany, 0, oneOutput);
+        LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
+      cursor.next();
+      LedgerSnapshotReader.SnapshotFormatException failure =
+          assertThrows(LedgerSnapshotReader.SnapshotFormatException.class, cursor::hasNext);
+      assertEquals(OptionalLong.of(1), failure.ordinal());
+    }
+
+    byte[] multiByte = concat(filled(1, 32), HEX.parseHex("010000"));
+    byte[] maximum = concat(filled(2, 32), HEX.parseHex("7fffffffffffffff"));
+    Path valid =
+        writeSnapshot(
+            temp.resolve("txin-range"),
+            state,
+            rawTableEntries(List.of(multiByte, maximum), List.of(TAG0, TAG0)),
+            true);
+    try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(valid, 0, LIMITS);
+        LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
+      assertEquals(65_536, cursor.next().reference().index());
+      assertEquals(Long.MAX_VALUE, cursor.next().reference().index());
+      assertFalse(cursor.hasNext());
+    }
+
+    Path leadingZero =
+        writeSnapshot(
+            temp.resolve("txin-leading-zero"),
+            state,
+            rawTable(concat(filled(3, 32), HEX.parseHex("0001")), TAG0),
+            true);
+    assertCursorFormat(leadingZero, LIMITS, 0);
+  }
+
+  @Test
+  void decodeFailureReleasesCursorForASecondBoundedAttempt() throws Exception {
+    byte[] state = stateOrigin(PPARAMS);
+    Path malformed =
+        writeSnapshot(
+            temp.resolve("decode-reopen"),
+            state,
+            rawTable(txIn(1, 0), Arrays.copyOf(TAG0, TAG0.length - 1)),
+            true);
+    try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(malformed, 0, LIMITS)) {
+      assertCursorFormat(reader, malformed.resolve("tables/tvar"), 0);
+      assertCursorFormat(reader, malformed.resolve("tables/tvar"), 0);
     }
   }
 
@@ -490,6 +627,14 @@ final class LedgerSnapshotReaderTest {
         .writeBytes(key)
         .writeBytes(value)
         .toByteArray();
+  }
+
+  private static byte[] rawTableEntries(List<byte[]> keys, List<byte[]> values) {
+    CborWriter writer = new CborWriter().writeArrayHeader(1).writeMapHeader(keys.size());
+    for (int i = 0; i < keys.size(); i++) {
+      writer.writeBytes(keys.get(i)).writeBytes(values.get(i));
+    }
+    return writer.toByteArray();
   }
 
   private static byte[] txIn(int fill, long index) {
