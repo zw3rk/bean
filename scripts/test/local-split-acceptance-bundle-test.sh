@@ -403,8 +403,6 @@ verify_common=(
   --bundle "$acceptance"
   --accepted-table "$accepted_table"
   --proof-tool-root "$coordinator"
-  --native-proof-bundle "$proof/machine/native"
-  --distribution-proof-bundle "$proof/machine/distribution"
   --artifact-repository "$proof/artifacts/first"
   --expected-git "$proof/tools/git"
   --expected-gradle "$proof/tools/gradle"
