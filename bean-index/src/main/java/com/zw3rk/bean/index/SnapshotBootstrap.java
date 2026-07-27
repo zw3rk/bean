@@ -17,8 +17,8 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.api.LedgerSnapshotReader;
 import java.io.IOException;
 import java.math.BigInteger;

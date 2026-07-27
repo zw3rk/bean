@@ -18,8 +18,11 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.cnt.Cip25;
 import com.zw3rk.bean.index.cnt.Cip25Metadata;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -129,7 +132,9 @@ public final class AssetMetadataProjection implements Cip25RecordSource {
   public static void forEachMintedCip25(IngestBlock block, BiConsumer<AssetId, Cip25Record> sink) {
     Objects.requireNonNull(block, "block");
     for (BlockTransaction btx : block.transactions()) {
-      byte[] aux = btx.auxBytes();
+      LedgerIndexingProjection.IndexingView projected =
+          LedgerIndexingProjection.fromBlockTransaction(btx);
+      byte[] aux = projected.transaction().components().auxiliaryDataCbor();
       if (aux == null) {
         continue; // the tx declared no auxiliary data — no CIP-25 metadata
       }
@@ -137,7 +142,10 @@ public final class AssetMetadataProjection implements Cip25RecordSource {
       if (cip25.isEmpty()) {
         continue; // aux data present but no (well-formed) label-721 asset metadata
       }
-      Map<AssetId, BigInteger> minted = btx.tx().mint().quantities();
+      Map<AssetId, BigInteger> minted =
+          LedgerValueAdapter.multiAsset(
+                  new LedgerTransactionProjection.Value(0, projected.effects().mint()))
+              .quantities();
       for (Map.Entry<AssetId, Cip25Metadata> e : cip25.entrySet()) {
         BigInteger qty = minted.get(e.getKey());
         // Only record metadata for an asset this tx actually mints (positive quantity) — the
@@ -146,7 +154,10 @@ public final class AssetMetadataProjection implements Cip25RecordSource {
           sink.accept(
               e.getKey(),
               new Cip25Record(
-                  e.getValue(), block.point().slot(), block.blockNo(), btx.tx().txId()));
+                  e.getValue(),
+                  block.point().slot(),
+                  block.blockNo(),
+                  projected.transaction().txId()));
         }
       }
     }

@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;

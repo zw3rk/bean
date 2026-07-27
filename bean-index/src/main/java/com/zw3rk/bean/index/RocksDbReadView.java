@@ -28,7 +28,7 @@ import static com.zw3rk.bean.index.IndexCodecs.slotKey;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.RocksDbIndex.Cf;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.io.IOException;
 import java.math.BigInteger;

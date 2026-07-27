@@ -28,7 +28,7 @@ import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.index.projection.SnapshotProjection;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;

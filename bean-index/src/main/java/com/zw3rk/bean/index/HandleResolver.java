@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.cnt.AdaHandle;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;

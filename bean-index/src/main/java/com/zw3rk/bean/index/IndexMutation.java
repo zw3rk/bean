@@ -17,14 +17,12 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 
 /** Ordered storage-neutral mutations produced from one decoded block. */
@@ -42,9 +40,8 @@ public sealed interface IndexMutation
   /**
    * Adapt one supported provider output at the index-mutation ownership boundary.
    *
-   * <p>The index still stores its historical {@link MultiAsset} value internally. Keeping that
-   * conversion here prevents transaction projectors from depending on the private ledger value
-   * model while the broader index-value migration remains outstanding.
+   * <p>The conversion is centralized in the Kalxas-owned adapter so transaction projectors and
+   * index storage never depend on the private ledger value model.
    */
   static CreateOutput createProjectedOutput(
       OutputRef ref,
@@ -59,7 +56,7 @@ public sealed interface IndexMutation
             transactionIndex,
             output.address(),
             output.value().lovelace(),
-            projectedAssets(output.value()),
+            LedgerValueAdapter.multiAsset(output.value()),
             datum,
             output.referenceScriptHash(),
             createdAt));
@@ -70,7 +67,7 @@ public sealed interface IndexMutation
       LedgerTransactionProjection.Asset asset, long slot, byte[] transactionId) {
     Objects.requireNonNull(asset, "asset");
     return new ApplyMint(
-        new AssetId(asset.policyId(), asset.assetName()), asset.quantity(), slot, transactionId);
+        LedgerValueAdapter.assetId(asset), asset.quantity(), slot, transactionId);
   }
 
   /** Adapt one supported stake-account change into the index's historical mutation value. */
@@ -88,17 +85,6 @@ public sealed interface IndexMutation
     byte[] target =
         change.pool().map(LedgerIndexingProjection.Pool::id).orElseGet(() -> new byte[0]);
     return new PutAccountUpdate(credential, type, slot, transactionId, target);
-  }
-
-  private static MultiAsset projectedAssets(LedgerTransactionProjection.Value value) {
-    Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
-    for (LedgerTransactionProjection.Asset asset : value.assets()) {
-      AssetId id = new AssetId(asset.policyId(), asset.assetName());
-      if (quantities.put(id, asset.quantity()) != null) {
-        throw new IllegalArgumentException("duplicate projected asset " + id);
-      }
-    }
-    return new MultiAsset(quantities);
   }
 
   record PutTx(byte[] txId, TxRecord record) implements IndexMutation {

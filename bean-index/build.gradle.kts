@@ -11,6 +11,7 @@ plugins {
 dependencies {
     implementation(project(":dex-pending"))
     implementation(project(":kalxas-chain-model"))
+    implementation(project(":kalxas-chain-adapter"))
     implementation(project(":cbor"))
     implementation(project(":crypto"))
     implementation(project(":ledger-byron"))

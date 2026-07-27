@@ -25,7 +25,7 @@ import com.zw3rk.bean.index.projection.SnapshotProjection;
 import com.zw3rk.bean.index.storage.LsmSortedStore;
 import com.zw3rk.bean.index.storage.MergePolicy;
 import com.zw3rk.bean.index.storage.SortedRun;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.file.Files;

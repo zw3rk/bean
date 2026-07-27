@@ -17,9 +17,10 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.cnt.AdaHandle;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -168,13 +169,18 @@ public final class HandleIndex {
     // The block-end holder of each handle touched here: last output (in block order) wins.
     Map<String, byte[]> blockHolder = new LinkedHashMap<>();
     for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
+      LedgerIndexingProjection.IndexingView projected =
+          LedgerIndexingProjection.fromBlockTransaction(btx);
+      if (!projected.transaction().phase2Valid()) {
         continue; // phase-2-failed txs create only collateral
       }
-      for (Transaction.Output out : btx.tx().outputs()) {
-        for (AssetId asset : out.value().multiAsset().quantities().keySet()) {
+      for (LedgerIndexingProjection.CreatedOutput created :
+          projected.effects().createdOutputs()) {
+        LedgerIndexingProjection.Output output = created.output();
+        for (AssetId asset :
+            LedgerValueAdapter.multiAsset(output.value()).quantities().keySet()) {
           if (isHandleAsset(asset)) {
-            blockHolder.put(AdaHandle.handleName(asset.assetName()), out.address());
+            blockHolder.put(AdaHandle.handleName(asset.assetName()), output.address());
           }
         }
       }
