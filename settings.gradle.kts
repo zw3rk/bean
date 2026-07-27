@@ -14,6 +14,9 @@ include(
     // Kalxas-owned immutable Cardano value identifiers. A pure-JDK leaf: owner adapters convert
     // provider DTOs here rather than exposing the zw3rk ledger's private value model.
     "kalxas-chain-model",
+    // Kalxas-owned repository-boundary adapter from the owner-neutral ledger projection DTOs into
+    // kalxas-chain-model. It never consumes the zw3rk ledger's private AssetId/MultiAsset types.
+    "kalxas-chain-adapter",
     "crypto-ffi-sodium",
     "network-mux",
     "network-protocols",

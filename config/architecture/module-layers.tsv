@@ -23,6 +23,7 @@ ledger-byron	3	zw3rk	core-library	retain	-	-	-	-
 ledger-conway	3	zw3rk	core-library	retain	-	-	-	-
 sentry-forktracker	3	kalxas	sentry-application	move	-	-	-	-
 sentry-protocol	3	kalxas	sentry-library	move	-	-	-	-
+kalxas-chain-adapter	4	kalxas	chain-adapter-library	move	-	-	-	-
 bean-wallet	4	bitgongjakso	wallet-application	move	-	-	-	-
 consensus	4	zw3rk	core-library	retain	-	-	-	-
 dex-pending	4	kalxas	dex-library	move	-	-	-	-
