@@ -369,6 +369,55 @@ common=(
   --output "$bundle"
 )
 
+git_environment_names=(
+  GIT_ALTERNATE_OBJECT_DIRECTORIES
+  GIT_ATTR_NOSYSTEM
+  GIT_CEILING_DIRECTORIES
+  GIT_COMMON_DIR
+  GIT_CONFIG
+  GIT_CONFIG_COUNT
+  GIT_CONFIG_GLOBAL
+  GIT_CONFIG_KEY_0
+  GIT_CONFIG_NOSYSTEM
+  GIT_CONFIG_PARAMETERS
+  GIT_CONFIG_SYSTEM
+  GIT_CONFIG_VALUE_0
+  GIT_DIR
+  GIT_DISCOVERY_ACROSS_FILESYSTEM
+  GIT_EXEC_PATH
+  GIT_GRAFT_FILE
+  GIT_IMPLICIT_WORK_TREE
+  GIT_INDEX_FILE
+  GIT_INTERNAL_SUPER_PREFIX
+  GIT_NAMESPACE
+  GIT_NO_REPLACE_OBJECTS
+  GIT_OBJECT_DIRECTORY
+  GIT_PREFIX
+  GIT_QUARANTINE_PATH
+  GIT_REPLACE_REF_BASE
+  GIT_SHALLOW_FILE
+  GIT_TEMPLATE_DIR
+  GIT_WORK_TREE
+)
+for git_environment_name in "${git_environment_names[@]}"; do
+  expect_failure "ambient $git_environment_name coordinator input" \
+    "ambient Git repository/config environment is forbidden" \
+    env "$git_environment_name=/poison/$git_environment_name" \
+      "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+        --output "$output_parent/ambient-$git_environment_name"
+done
+
+# core.autocrlf is a concrete checkout-byte attack: Git can report a checkout clean after
+# rewriting tracked LF bytes to CRLF. The proof must reject this ambient config before cloning.
+expect_failure "ambient Git config can rewrite clone checkout bytes" \
+  "ambient Git repository/config environment is forbidden" \
+  env \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=core.autocrlf \
+    GIT_CONFIG_VALUE_0=true \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/ambient-autocrlf"
+
 env \
   PATH="$path_shadow:$PATH" \
   JAVA_HOME=/poison/java-home \
@@ -387,6 +436,20 @@ grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
 verify_fixture "$bundle" >"$TMP/verify.out"
 grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   "$TMP/verify.out" || fail "verifier omitted exact native rows"
+for git_environment_name in "${git_environment_names[@]}"; do
+  expect_failure "ambient $git_environment_name verifier input" \
+    "ambient Git repository/config environment is forbidden" \
+    env "$git_environment_name=/poison/$git_environment_name" \
+      "$verifier" \
+        --allow-fixture \
+        --repository "$source_repository" \
+        --bundle "$bundle" \
+        --gradle "$fake_gradle" \
+        --java "$fake_java" \
+        --cargo "$fake_cargo" \
+        --rustc "$fake_rustc" \
+        --git "$fake_git"
+done
 [[ -z "$(find -P "$bundle" -perm -0222 -print -quit)" ]] \
   || fail "coordinator left writable proof entries"
 [[ -z "$(find -P "$bundle" -type l -print -quit)" ]] \
