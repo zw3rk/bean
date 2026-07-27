@@ -14,9 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage;
+package com.zw3rk.bean.index.storage;
 
-import com.zw3rk.bean.storage.SortedRun.Entry;
+import com.zw3rk.bean.index.storage.SortedRun.Entry;
+import com.zw3rk.bean.storage.StorageException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;

@@ -14,9 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage;
+package com.zw3rk.bean.index.storage;
 
-import com.zw3rk.bean.storage.SortedRun.Entry;
+import com.zw3rk.bean.index.storage.SortedRun.Entry;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;

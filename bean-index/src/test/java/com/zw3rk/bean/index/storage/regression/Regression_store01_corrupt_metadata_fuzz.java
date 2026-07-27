@@ -14,16 +14,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage.regression;
+package com.zw3rk.bean.index.storage.regression;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.storage.SortedRun;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
-import com.zw3rk.bean.storage.SortedRun;
 import com.zw3rk.bean.storage.StorageException;
 import com.zw3rk.bean.storage.UtxoRun;
 import java.io.ByteArrayOutputStream;

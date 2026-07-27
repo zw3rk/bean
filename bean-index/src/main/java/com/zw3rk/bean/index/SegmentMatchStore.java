@@ -18,7 +18,7 @@ package com.zw3rk.bean.index;
 
 import static com.zw3rk.bean.index.IndexCodecs.refKey;
 
-import com.zw3rk.bean.storage.IndexSegment;
+import com.zw3rk.bean.index.storage.IndexSegment;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;

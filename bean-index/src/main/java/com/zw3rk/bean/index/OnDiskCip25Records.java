@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.index.storage.LsmSortedStore;
+import com.zw3rk.bean.index.storage.MergePolicy;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.storage.LsmSortedStore;
-import com.zw3rk.bean.storage.MergePolicy;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
