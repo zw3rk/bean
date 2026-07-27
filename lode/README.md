@@ -141,6 +141,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [handoff/2026-07-27-artifact-bom-v0-readiness.md](handoff/2026-07-27-artifact-bom-v0-readiness.md) — ARTIFACT-BOM-V0 accepted family readiness — handoff
+- [handoff/2026-07-27-local-native-proof.md](handoff/2026-07-27-local-native-proof.md) — Local current-platform native split proof handoff
 - [handoff/2026-07-27-owner-proof-generation-package.md](handoff/2026-07-27-owner-proof-generation-package.md) — Owner cold-proof candidate generation and reviewed packaging handoff
 - [handoff/2026-07-27-owner-root-cold-check-red.md](handoff/2026-07-27-owner-root-cold-check-red.md) — Owner-root reviewed cold-proof bundle handoff
 - [handoff/2026-07-27-transactional-local-split-runner.md](handoff/2026-07-27-transactional-local-split-runner.md) — Transactional local split runner handoff

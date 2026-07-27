@@ -49,6 +49,7 @@ title: "handoff/ index"
 - [PKG-08B pending-DEX extraction](2026-07-26-pkg-08b-dex-pending.md)
 - [Three-owner full local repository split](2026-07-26-three-owner-full-local-split.md)
 - [ARTIFACT-BOM-V0 accepted family readiness — handoff](2026-07-27-artifact-bom-v0-readiness.md)
+- [Local current-platform native split proof handoff](2026-07-27-local-native-proof.md)
 - [Owner cold-proof candidate generation and reviewed packaging handoff](2026-07-27-owner-proof-generation-package.md)
 - [Owner-root reviewed cold-proof bundle handoff](2026-07-27-owner-root-cold-check-red.md)
 - [Transactional local split runner handoff](2026-07-27-transactional-local-split-runner.md)

@@ -9,7 +9,9 @@ date: 2026-07-27
 ## Landing state
 
 Work is on `split/local-native-proof-a022b34fb`, based exactly on
-`a022b34fb1221b4d9157ce30d11797b997036083`. It is not merged or pushed.
+`a022b34fb1221b4d9157ce30d11797b997036083`. RED is the commit range
+`2d7921a8be5e25e5ac0f5cad84c4115ee25a7d52..ed5331439`; GREEN is
+`3418c9a8c830485292b836cc9c7b51ac4254278d`. It is not merged or pushed.
 
 ## Read first
 
@@ -44,15 +46,30 @@ The proof is current-platform only: Darwin or Linux on aarch64 or x86_64. Cross-
 D08 remains OPEN. No remote, deployment, durable publication, live-system, or credential authority
 is granted.
 
-At the RED checkpoint, the fixture contract exists and the coordinator/verifier intentionally do
-not. Implement those scripts without weakening the adversarial checks.
+No production native proof was run. The production coordinator must wait for the final candidate C
+so its source SHA/tree and current-platform evidence bind the actual candidate. The split acceptance
+packager/runner must consume the independently reviewed immutable bundle before claiming these
+three rows. Cross-platform D08 stays open.
 
 ## Verification
 
-The RED fixture must fail because the coordinator is absent. Scheduled forge-PDF regeneration was
-active, so no Nix, Gradle, Java, Rust build, or formatter was started.
+- `bash scripts/test/local-split-native-proof-test.sh` — PASS. This covers two no-local/no-hardlink
+  fixture runs plus wrong source/platform/rows, every exact non-skipped JUnit testcase, missing
+  secp loadability, forged/swapped logs and arguments, same/nested authority roots, colliding
+  caches, clone alternates/shared inodes, native/tool mutation, extra/truncated/malformed payload,
+  and writable/symlink/hardlink rejection.
+- `/nix/store/5lr3z3mqgj186p8drycnnkxh7zs13kf0-shellcheck-0.11.0-bin/bin/shellcheck
+  scripts/architecture/run-local-split-native-proof.sh
+  scripts/architecture/verify-local-split-native-proof.sh
+  scripts/test/local-split-native-proof-test.sh` — PASS.
+- `bash -n` on all three shell files, `git diff --check`, and `bash scripts/lode-index.sh --check`
+  after refreshing the index — PASS.
+
+Scheduled forge-PDF regeneration was active during the synthetic work. No Nix environment, real
+Gradle, Java, Cargo/Rust build, formatter, remote, deployment, or live action was started.
 
 ## Next safe move
 
-Implement the source-bound coordinator and verifier, run the synthetic fixture and static shell
-checks, freeze GREEN, then obtain an independent review before any integration.
+Obtain an independent review of GREEN `3418c9a8c`, then rebase/linearize it with the other accepted
+split proof slices. At final candidate C, run the real two-run current-platform proof with the exact
+immutable Nix tools and bind its accepted bundle into the C/T acceptance evidence.
