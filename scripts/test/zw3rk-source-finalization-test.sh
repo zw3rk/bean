@@ -84,6 +84,17 @@ GIT_TOOL_VERSION=$(tool_version "$GIT_TOOL")
 MAKE_TOOL_VERSION=$(tool_version "$MAKE_TOOL")
 CC_TOOL_VERSION=$(tool_version "$CC_TOOL")
 
+if [[ -d /nix/store ]]; then
+  [[ "$GIT_TOOL" == /nix/store/* ]] \
+    || fail "fixture Git is not the real pinned Nix-store executable"
+  perl -MFcntl=:mode -e '
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISDIR($s[2]) && $s[4] == 0
+      && ($s[2] & S_ISVTX) != 0 && ($s[2] & 0020) != 0;
+  ' /nix/store \
+    || fail "fixture Nix store does not exercise sticky group-writable ancestry"
+fi
+
 assert_no_shared_regular_inode() {
   perl -MFile::Find -e '
     use strict;
@@ -140,6 +151,11 @@ cut-cold-check:
 	@if test -n "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV"; then \
 	  test "$$GRADLE" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE"; \
 	  test "$$JAVA_HOME" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME"; \
+	  test "$$PATH" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_PATH"; \
+	  test "$$(command -v git)" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GIT"; \
+	  test "$$(command -v make)" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_MAKE"; \
+	  test "$$(command -v cc)" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_CC"; \
+	  test "$$(command -v java)" = "$$BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA"; \
 	  test -z "$$JAVA_TOOL_OPTIONS"; \
 	  test -z "$$JDK_JAVA_OPTIONS"; \
 	  test -z "$$_JAVA_OPTIONS"; \
@@ -989,7 +1005,7 @@ sed -i.bak \
   "$caller_owned_gradle/zw3rk-source-finalization-authority.properties"
 set_finalizer_args "$caller_owned_gradle"
 expect_failure "caller-owned apparently immutable Gradle" \
-  "gradle tool must be root-owned" \
+  "gradle tool path is writable or replaceable by the caller" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --gradle-tool "$caller_gradle" \
     --gradle-tool-mode "$caller_gradle_mode" \
@@ -1532,6 +1548,105 @@ printf 'release\n' >"$release"
 wait "$pid"
 [[ $(<"$sentinel") == "preserve state sentinel" ]] \
   || fail "predictable state temporary followed an attacker symlink"
+
+state_destination_swap=$(new_fixture state-destination-swap)
+run_finalizer prepare "$state_destination_swap" >/dev/null
+ready="$state_destination_swap/state-destination.ready"
+release="$state_destination_swap/state-destination.release"
+state_path="$state_destination_swap/coordinator/transaction/finalization/state.properties"
+set_finalizer_args "$state_destination_swap"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-write \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+mv "$state_path" "$state_path.accepted"
+printf 'preserve unexpected state\n' >"$state_path"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "state destination replacement unexpectedly passed"
+fi
+[[ -f "$state_path.accepted" \
+  && $(<"$state_path") == "preserve unexpected state" \
+  && -d "$state_destination_swap/source/cardano-bean/.git" \
+  && ! -e "$state_destination_swap/backup/cardano-bean-original" ]] \
+  || fail "state destination replacement was not preserved in place"
+
+initial_state_collision=$(new_fixture initial-state-collision)
+ready="$initial_state_collision/initial-state.ready"
+release="$initial_state_collision/initial-state.release"
+set_finalizer_args "$initial_state_collision"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-write \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+prep_root="$initial_state_collision/coordinator/transaction/.finalization.preparing.$pid"
+printf 'preserve initial state collision\n' >"$prep_root/state.properties"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "initial state collision unexpectedly passed"
+fi
+[[ $(<"$prep_root/state.properties") == "preserve initial state collision" ]] \
+  || fail "initial state publication replaced an existing destination"
+
+state_source_swap=$(new_fixture state-source-operand-swap)
+ready="$state_source_swap/state-source.ready"
+release="$state_source_swap/state-source.release"
+set_finalizer_args "$state_source_swap"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-publish \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+prep_root="$state_source_swap/coordinator/transaction/.finalization.preparing.$pid"
+state_temporary=$(find "$prep_root" -mindepth 1 -maxdepth 1 \
+  -type f -name '.state.properties.tmp.*' -print -quit)
+[[ -n "$state_temporary" ]] || fail "state source fixture lacks its temporary"
+mv "$state_temporary" "$state_temporary.accepted"
+printf 'preserve state source replacement\n' >"$state_temporary"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "state source-operand swap unexpectedly passed"
+fi
+[[ -f "$state_temporary.accepted" \
+  && $(<"$state_temporary") == "preserve state source replacement" \
+  && ! -e "$prep_root/state.properties" ]] \
+  || fail "state publication moved or lost a swapped source operand"
+
+prepare_publish_swap=$(new_fixture prepare-publish-operand-swap)
+ready="$prepare_publish_swap/prepare-publish.ready"
+release="$prepare_publish_swap/prepare-publish.release"
+set_finalizer_args "$prepare_publish_swap"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-rename-finalization-namespace \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+prep_root="$prepare_publish_swap/coordinator/transaction/.finalization.preparing.$pid"
+mv "$prep_root" "$prep_root.accepted"
+mkdir -p "$prep_root/bin"
+printf 'preserve prepare publication replacement\n' >"$prep_root/replacement"
+prepare_helper_marker="$prepare_publish_swap/replacement-helper-ran"
+{
+  printf '%s\n' '#!/bin/sh'
+  printf ': >%q\n' "$prepare_helper_marker"
+  printf '%s\n' 'exit 1'
+} >"$prep_root/bin/rename-no-replace"
+chmod 0500 "$prep_root/bin/rename-no-replace"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "prepare publication source-operand swap unexpectedly passed"
+fi
+[[ -d "$prep_root.accepted/staged/zw3rk-final/.git" \
+  && $(<"$prep_root/replacement") == "preserve prepare publication replacement" \
+  && ! -e "$prepare_helper_marker" \
+  && ! -e "$prepare_publish_swap/coordinator/transaction/finalization" ]] \
+  || fail "prepare publication moved or lost a swapped source operand"
 
 cleanup_swap=$(new_fixture prepare-cleanup-replacement)
 ready="$cleanup_swap/cleanup.ready"

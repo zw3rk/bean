@@ -7,6 +7,8 @@ if [[ $- != *p* ]]; then
 fi
 set -euo pipefail
 AMBIENT_PATH=${PATH-}
+PATH=/usr/bin:/bin
+export PATH
 AMBIENT_GIT_FUNCTION=0
 AMBIENT_MAKE_FUNCTION=0
 AMBIENT_CC_FUNCTION=0
@@ -91,6 +93,9 @@ GRADLE_TOOL=
 JAVA_HOME_TOOL=
 JAVA_TOOL=
 SYSTEM_BIN_TOOL=
+TEMP_ROOT=
+STATE_FILE_IDENTITY=
+STATE_WRITE_COMPROMISED=0
 
 PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
 PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
@@ -138,21 +143,10 @@ fail() {
 }
 
 seal_runtime_path() {
-  local sealed="" candidate canonical
-  local components=()
-  IFS=: read -r -a components <<<"$AMBIENT_PATH"
-  for candidate in "${components[@]}"; do
-    [[ "$candidate" == /* && -d "$candidate" && ! -w "$candidate" ]] \
-      || continue
-    canonical=$(cd "$candidate" && pwd -P) || continue
-    [[ -d "$canonical" && ! -w "$canonical" ]] || continue
-    case ":$sealed:" in
-      *":$canonical:"*) ;;
-      *) sealed="${sealed:+$sealed:}$canonical" ;;
-    esac
-  done
-  [[ -n "$sealed" ]] || fail "ambient PATH has no immutable tool directories"
-  PATH=$sealed
+  [[ -x /usr/bin/env && -x /usr/bin/perl && -x /usr/bin/awk \
+    && -x /usr/bin/shasum && -d /usr/bin && -d /bin ]] \
+    || fail "fixed system bootstrap tools are unavailable"
+  PATH=/usr/bin:/bin
   export PATH
   hash -r
 }
@@ -313,54 +307,80 @@ ambient_tool_path() {
   fail "ambient PATH does not resolve $name"
 }
 
+assert_path_tool_resolution() {
+  local search_path=$1
+  local name=$2
+  local expected=$3
+  local candidate resolved
+  local components=()
+  IFS=: read -r -a components <<<"$search_path"
+  for candidate in "${components[@]}"; do
+    if [[ -f "$candidate/$name" && -x "$candidate/$name" ]]; then
+      resolved=$(physical_path "$candidate/$name") \
+        || fail "cold PATH $name does not resolve to a physical file"
+      [[ "$resolved" == "$expected" ]] \
+        || fail "cold PATH $name resolution differs from authority"
+      return
+    fi
+  done
+  fail "cold PATH does not resolve authority $name"
+}
+
+assert_caller_stable_path() {
+  local path=$1
+  local leaf_kind=$2
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($path, $leaf_kind) = @ARGV;
+    my @part = grep { length } split(m{/+}, $path);
+    my $current = "";
+    my $parent = "/";
+    for my $index (0 .. $#part) {
+      $current .= "/$part[$index]";
+      my @s = lstat($current);
+      die "missing path component\n" unless @s;
+      die "symlink path component\n" if S_ISLNK($s[2]);
+      die "caller-owned path component\n" if $s[4] == $>;
+      my @p = lstat($parent);
+      die "missing parent component\n" unless @p && S_ISDIR($p[2]);
+      if (-w $parent) {
+        my $sticky = ($p[2] & S_ISVTX) != 0;
+        my $caller_can_replace =
+          !$sticky || $> == 0 || $p[4] == $> || $s[4] == $>;
+        die "caller-replaceable path component\n" if $caller_can_replace;
+      }
+      if ($index < $#part) {
+        die "non-directory component\n" unless S_ISDIR($s[2]);
+      } elsif ($leaf_kind eq "file") {
+        die "non-regular tool\n" unless S_ISREG($s[2]);
+        die "caller-writable tool\n" if -w $current;
+      } elsif ($leaf_kind eq "directory") {
+        die "non-directory leaf\n" unless S_ISDIR($s[2]);
+        die "caller-writable directory\n" if -w $current;
+      } else {
+        die "invalid leaf kind\n";
+      }
+      $parent = $current;
+    }
+  ' "$path" "$leaf_kind" 2>/dev/null
+}
+
 assert_immutable_tool() {
   local label=$1 tool=$2
   canonical_existing_file "$tool" "$label tool" >/dev/null
   [[ $(physical_path "$tool") == "$tool" ]] \
     || fail "$label tool must name its exact physical path"
-  [[ -x "$tool" && ! -w "$tool" ]] \
-    || fail "$label tool must be executable and immutable to the caller"
-  perl -e '
-    use strict;
-    use warnings;
-    my ($path) = @ARGV;
-    my @part = grep { length } split(m{/+}, $path);
-    my $current = "";
-    for my $part (@part) {
-      $current .= "/$part";
-      my @s = lstat($current);
-      die "missing path component\n" unless @s;
-      die "symlink path component\n" if -l _;
-      if ($current ne $path) {
-        die "non-directory component\n" unless -d _;
-        die "caller-writable path component\n" if -w _;
-      }
-    }
-  ' "$tool" 2>/dev/null \
-    || fail "$label tool path components must be physical and immutable"
+  [[ -x "$tool" ]] || fail "$label tool must be executable"
+  assert_caller_stable_path "$tool" file \
+    || fail "$label tool path is writable or replaceable by the caller"
 }
 
 assert_immutable_directory() {
   local label=$1 directory=$2
   canonical_existing_directory "$directory" "$label directory" >/dev/null
-  [[ -d "$directory" && ! -w "$directory" ]] \
-    || fail "$label directory must be immutable to the caller"
-  perl -e '
-    use strict;
-    use warnings;
-    my ($path) = @ARGV;
-    my @part = grep { length } split(m{/+}, $path);
-    my $current = "";
-    for my $part (@part) {
-      $current .= "/$part";
-      my @s = lstat($current);
-      die "missing path component\n" unless @s;
-      die "symlink path component\n" if -l _;
-      die "non-directory component\n" unless -d _;
-      die "caller-writable path component\n" if -w _;
-    }
-  ' "$directory" 2>/dev/null \
-    || fail "$label directory path components must be physical and immutable"
+  assert_caller_stable_path "$directory" directory \
+    || fail "$label directory path is writable or replaceable by the caller"
 }
 
 validate_bound_executable() {
@@ -768,6 +788,29 @@ validate_paths() {
   fi
 }
 
+initialize_private_temp_root() {
+  local parent
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    parent=$ARG_FIXTURE_ROOT
+    TEMP_ROOT="$ARG_FIXTURE_ROOT/private-finalizer-temporaries"
+  else
+    parent=$(dirname "$ARG_ARCHIVE")
+    TEMP_ROOT="$ARG_ARCHIVE.private-finalizer-temporaries"
+  fi
+  canonical_existing_directory "$parent" "private temporary parent" >/dev/null
+  if [[ ! -e "$TEMP_ROOT" && ! -L "$TEMP_ROOT" ]]; then
+    mkdir -m 0700 "$TEMP_ROOT"
+  fi
+  canonical_existing_directory "$TEMP_ROOT" "private finalizer temporary root" \
+    >/dev/null
+  perl -MFcntl=:mode -e '
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISDIR($s[2]) && !S_ISLNK($s[2])
+      && $s[4] == $> && ($s[2] & 07777) == 0700;
+  ' "$TEMP_ROOT" \
+    || fail "private finalizer temporary root must be caller-owned mode 0700"
+}
+
 validate_authority() {
   assert_private_authority
   LC_ALL=C perl -e '
@@ -933,14 +976,16 @@ validate_runner_owner_evidence() {
   [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
     "$expected_head" ]] || fail "$owner repository HEAD differs from accepted evidence"
   local temporary
-  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-final-tree.XXXXXX")
-  rm -f "$temporary"
+  temporary=$(mktemp "$TEMP_ROOT/bean-final-tree.XXXXXX")
+  local temporary_identity
+  temporary_identity=$(path_identity "$temporary")
   write_git_tree_ledger "$repository" HEAD "$temporary"
+  [[ -f "$temporary" && ! -L "$temporary" \
+    && $(path_identity "$temporary") == "$temporary_identity" ]] \
+    || fail "$owner temporary tree ledger identity changed"
   if ! cmp -s "$temporary" "$evidence/final-tree.tsv"; then
-    rm -f "$temporary"
     fail "$owner repository tree differs from accepted evidence"
   fi
-  rm -f "$temporary"
 }
 
 validate_runner_archive() {
@@ -1324,7 +1369,7 @@ cold_verify() {
   local fixture_environment=(
     "BEAN_ZW3RK_FINALIZER_COLD_ENVIRONMENT=1"
   )
-  temporary=$(mktemp -d "${TMPDIR:-/tmp}/bean-finalizer-cold-$owner.XXXXXX")
+  temporary=$(mktemp -d "$TEMP_ROOT/bean-finalizer-cold-$owner.XXXXXX")
   checkout="$temporary/repository"
   cache="$temporary/gradle-user-home"
   child_tmp="$temporary/tmp"
@@ -1347,12 +1392,42 @@ cold_verify() {
         "BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1"
         "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE=$GRADLE_TOOL"
         "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME=$JAVA_HOME_TOOL"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GIT=$GIT_TOOL"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_MAKE=$MAKE_TOOL"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_CC=$CC_TOOL"
+        "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA=$JAVA_TOOL"
+      )
+    fi
+    local cold_ready=${BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY:-}
+    local cold_release=${BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_RELEASE:-}
+    if [[ -n "$cold_ready" || -n "$cold_release" ]]; then
+      [[ -n "$cold_ready" && -n "$cold_release" ]] \
+        || fail "fixture cold barrier requires ready and release paths"
+      validate_lexical_absolute_path "$cold_ready" "fixture cold barrier ready"
+      validate_lexical_absolute_path "$cold_release" "fixture cold barrier release"
+      path_contains "$ARG_FIXTURE_ROOT" "$cold_ready" \
+        && path_contains "$ARG_FIXTURE_ROOT" "$cold_release" \
+        || fail "fixture cold barrier path escapes its sandbox"
+      fixture_environment+=(
+        "BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY=$cold_ready"
+        "BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_RELEASE=$cold_release"
       )
     fi
   fi
-  child_path="${GRADLE_TOOL%/*}:${JAVA_TOOL%/*}:${GIT_TOOL%/*}"
-  child_path="$child_path:${MAKE_TOOL%/*}:${CC_TOOL%/*}"
+  child_path="${GIT_TOOL%/*}:${MAKE_TOOL%/*}:${CC_TOOL%/*}"
+  child_path="$child_path:${GRADLE_TOOL%/*}:${JAVA_TOOL%/*}"
   child_path="$child_path:/usr/bin:$SYSTEM_BIN_TOOL"
+  assert_path_tool_resolution "$child_path" "${GIT_TOOL##*/}" "$GIT_TOOL"
+  assert_path_tool_resolution "$child_path" "${MAKE_TOOL##*/}" "$MAKE_TOOL"
+  assert_path_tool_resolution "$child_path" "${CC_TOOL##*/}" "$CC_TOOL"
+  assert_path_tool_resolution "$child_path" "${GRADLE_TOOL##*/}" "$GRADLE_TOOL"
+  assert_path_tool_resolution "$child_path" "${JAVA_TOOL##*/}" "$JAVA_TOOL"
+  if [[ "$ARG_FIXTURE_MODE" == 1 \
+    && "${BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV:-}" == 1 ]]; then
+    fixture_environment+=(
+      "BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_PATH=$child_path"
+    )
+  fi
   local clean_environment=(
     /usr/bin/env -i
     "PATH=$child_path"
@@ -1370,7 +1445,6 @@ cold_verify() {
     "GIT_CONFIG_GLOBAL=/dev/null"
   )
   (
-    trap 'rm -rf "$temporary"' EXIT
     "${clean_environment[@]}" "${fixture_environment[@]}" \
       "$MAKE_TOOL" -C "$checkout" GRADLE="$GRADLE_TOOL" \
       SHELL=/bin/sh '.SHELLFLAGS=-c' \
@@ -1385,6 +1459,10 @@ cold_verify() {
       SHELL=/bin/sh '.SHELLFLAGS=-c' \
       cut-cold-check >/dev/null
   )
+  if [[ "$ARG_FIXTURE_MODE" == 0 ]]; then
+    printf 'zw3rk source finalizer: preserved cold verification at %s\n' \
+      "$temporary" >&2
+  fi
 }
 
 assert_no_shared_inodes() {
@@ -1447,9 +1525,11 @@ recreate_remote_refs() {
 
 cleanup_prepare() {
   [[ -n "$PREP_ROOT" && -n "$PREP_ROOT_INODE" ]] || return 0
+  fixture_interrupt before-prepare-cleanup
   if [[ -d "$PREP_ROOT" && ! -L "$PREP_ROOT" \
     && $(path_identity "$PREP_ROOT" 2>/dev/null) == "$PREP_ROOT_INODE" ]]; then
-    rm -rf "$PREP_ROOT"
+    printf 'zw3rk source finalizer: preserved failed preparation at %s\n' \
+      "$PREP_ROOT" >&2
   elif [[ -e "$PREP_ROOT" || -L "$PREP_ROOT" ]]; then
     printf '%s\n' \
       'zw3rk source finalizer: unexpected prepare replacement preserved in place' >&2
@@ -1482,12 +1562,16 @@ validate_final_repository() {
     "$(property "$finalization/plan.properties" final_config_sha256)" ]] \
     || fail "final repository config differs from accepted plan"
   local temporary
-  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-final-refs.XXXXXX")
+  temporary=$(mktemp "$TEMP_ROOT/bean-final-refs.XXXXXX")
+  local temporary_identity
+  temporary_identity=$(path_identity "$temporary")
   write_ref_ledger "$repository" "$temporary"
+  [[ -f "$temporary" && ! -L "$temporary" \
+    && $(path_identity "$temporary") == "$temporary_identity" ]] \
+    || fail "final repository temporary ref ledger identity changed"
   [[ $(sha256_file "$temporary") == \
     "$(property "$finalization/plan.properties" final_refs_sha256)" ]] \
-    || { rm -f "$temporary"; fail "final repository refs differ from accepted plan"; }
-  rm -f "$temporary"
+    || fail "final repository refs differ from accepted plan"
   [[ $(tree_fingerprint "$repository" 1) == \
     "$(property "$finalization/plan.properties" final_tree_fingerprint)" ]] \
     || fail "final repository no-follow ledger differs from accepted plan"
@@ -1510,21 +1594,49 @@ validate_original_against_plan() {
     "$(property "$plan" source_tree_fingerprint)" ]] \
     || fail "original repository no-follow ledger differs from prepared evidence"
   local refs hooks
-  refs=$(mktemp "${TMPDIR:-/tmp}/bean-original-refs.XXXXXX")
-  hooks=$(mktemp "${TMPDIR:-/tmp}/bean-original-hooks.XXXXXX")
+  refs=$(mktemp "$TEMP_ROOT/bean-original-refs.XXXXXX")
+  hooks=$(mktemp "$TEMP_ROOT/bean-original-hooks.XXXXXX")
+  local refs_identity hooks_identity
+  refs_identity=$(path_identity "$refs")
+  hooks_identity=$(path_identity "$hooks")
   write_ref_ledger "$repository" "$refs"
   write_hook_ledger "$repository" "$ARG_CUT_SHA" "$hooks"
+  [[ -f "$refs" && ! -L "$refs" \
+    && $(path_identity "$refs") == "$refs_identity" \
+    && -f "$hooks" && ! -L "$hooks" \
+    && $(path_identity "$hooks") == "$hooks_identity" ]] \
+    || fail "original repository temporary ledger identity changed"
   if [[ $(sha256_file "$refs") != "$(property "$plan" source_refs_sha256)" \
     || $(sha256_file "$hooks") != "$(property "$plan" source_hooks_sha256)" ]]; then
-    rm -f "$refs" "$hooks"
     fail "original repository refs/hooks differ from prepared evidence"
   fi
-  rm -f "$refs" "$hooks"
 }
 
 write_state() {
   local state=$1
-  local temporary="$FINALIZATION_ROOT/.state.properties.tmp.$$"
+  local state_path="$FINALIZATION_ROOT/state.properties"
+  local destination_identity=absent
+  if [[ -e "$state_path" || -L "$state_path" ]]; then
+    [[ -f "$state_path" && ! -L "$state_path" ]] \
+      || fail "existing finalization state must be a regular no-follow file"
+    destination_identity=$(path_identity "$state_path")
+  fi
+  if [[ -n "$STATE_FILE_IDENTITY" ]]; then
+    if [[ "$destination_identity" != "$STATE_FILE_IDENTITY" ]]; then
+      STATE_WRITE_COMPROMISED=1
+      fail "finalization state destination identity changed"
+    fi
+  elif [[ "$destination_identity" != absent ]]; then
+    STATE_WRITE_COMPROMISED=1
+    fail "initial finalization state destination must be absent"
+  fi
+  fixture_interrupt before-state-write
+  local temporary
+  temporary=$(mktemp "$FINALIZATION_ROOT/.state.properties.tmp.XXXXXXXX") \
+    || fail "could not create an exclusive finalization state temporary"
+  chmod 0600 "$temporary"
+  local temporary_identity
+  temporary_identity=$(path_identity "$temporary")
   local plan="$FINALIZATION_ROOT/plan.properties"
   (
     umask 077
@@ -1584,15 +1696,35 @@ write_state() {
     printf 'artifact_tuple_sha256=%s\n' \
       "$(property "$plan" artifact_tuple_sha256)"
   ) >"$temporary"
-  chmod 0600 "$temporary"
+  [[ -f "$temporary" && ! -L "$temporary" \
+    && $(path_identity "$temporary") == "$temporary_identity" ]] \
+    || fail "finalization state temporary identity changed"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
     && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
     printf 'state:%s\n' "$state" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
   fi
   sync_path "$temporary" state.properties
-  perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' \
-    "$temporary" "$FINALIZATION_ROOT/state.properties" \
-    || fail "could not atomically replace finalization state"
+  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
+  fixture_interrupt before-state-publish
+  if [[ "$destination_identity" == absent ]]; then
+    if ! "$helper" --no-replace-file "$temporary" "$state_path" \
+      "$temporary_identity"; then
+      STATE_WRITE_COMPROMISED=1
+      fail "could not publish initial finalization state without replacement"
+    fi
+  else
+    if ! "$helper" --exchange-file "$temporary" "$state_path" \
+      "$temporary_identity" "$destination_identity"; then
+      STATE_WRITE_COMPROMISED=1
+      fail "could not exchange the exact finalization state"
+    fi
+  fi
+  if [[ ! -f "$state_path" || -L "$state_path" \
+    || $(path_identity "$state_path") != "$temporary_identity" ]]; then
+    STATE_WRITE_COMPROMISED=1
+    fail "finalization state replacement changed identity"
+  fi
+  STATE_FILE_IDENTITY=$temporary_identity
   sync_path "$FINALIZATION_ROOT" finalization
 }
 
@@ -1617,6 +1749,8 @@ assert_finalization_plan() {
   local state="$FINALIZATION_ROOT/state.properties"
   [[ -f "$plan" && ! -L "$plan" && -f "$state" && ! -L "$state" ]] \
     || fail "finalization plan/state is absent"
+  STATE_FILE_IDENTITY=$(path_identity "$state")
+  STATE_WRITE_COMPROMISED=0
   [[ $(property "$plan" format) == bean-zw3rk-source-finalization-plan-v1 \
     && $(property "$plan" cut_sha) == "$ARG_CUT_SHA" \
     && $(property "$plan" source_repository) == "$ARG_SOURCE" \
@@ -1767,6 +1901,7 @@ prepare_finalization() {
   PREP_ROOT=$prep_root
   PREP_ROOT_INODE=$(path_identity "$prep_root")
   trap cleanup_prepare EXIT
+  fixture_interrupt after-prepare-root
   mkdir -p "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
   chmod 0700 "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
   compile_rename_helper "$ARG_SOURCE" "$prep_root"
@@ -1939,8 +2074,19 @@ prepare_finalization() {
   write_state FINAL_PREPARED
   assert_regular_no_follow_tree "$prep_root" "prepared finalization namespace"
   sync_tree "$prep_root"
-  local helper="$prep_root/bin/rename-no-replace"
-  "$helper" "$prep_root" "$ARG_ARCHIVE/finalization" \
+  local helper helper_identity
+  helper=$(mktemp "$TEMP_ROOT/bean-finalization-publisher.XXXXXXXX")
+  helper_identity=$(path_identity "$helper")
+  cp "$prep_root/bin/rename-no-replace" "$helper"
+  chmod 0500 "$helper"
+  [[ -f "$helper" && ! -L "$helper" \
+    && $(path_identity "$helper") == "$helper_identity" \
+    && $(sha256_file "$helper") == \
+      "$(sha256_file "$prep_root/bin/rename-no-replace")" ]] \
+    || fail "external finalization publication helper changed identity"
+  fixture_interrupt before-rename-finalization-namespace
+  "$helper" --no-replace-directory "$prep_root" \
+    "$ARG_ARCHIVE/finalization" "$PREP_ROOT_INODE" \
     || fail "failed to publish prepared finalization namespace without replacement"
   sync_path "$ARG_ARCHIVE" coordinator-archive
   PREP_ROOT=
@@ -1998,11 +2144,13 @@ rename_exact() {
   local from=$1
   local to=$2
   local audit=$3
+  local expected_identity=$4
   local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
+  fixture_interrupt "before-rename-$audit"
   [[ ! -e "$to" && ! -L "$to" ]] \
     || fail "rename destination appeared unexpectedly; preserved in place: $to"
-  "$helper" "$from" "$to" \
-    || fail "no-replace rename failed; destination preserved: $to"
+  "$helper" --no-replace-directory "$from" "$to" "$expected_identity" \
+    || fail "exact-source no-replace rename failed; paths preserved: $from / $to"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
     && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
     printf 'rename:%s\n' "$audit" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
@@ -2034,6 +2182,7 @@ fixture_interrupt() {
 
 recover_layout() {
   local action=$1
+  local journal=${2:-1}
   local source_kind backup_kind stage_kind failed_kind
   source_kind=$(kind_at "$ARG_SOURCE")
   backup_kind=$(kind_at "$ARG_BACKUP")
@@ -2063,8 +2212,9 @@ recover_layout() {
   if [[ "$action" == rollback ]]; then
     if [[ "$source_kind" == final ]]; then
       [[ "$failed_kind" == absent ]] || return 1
-      write_state ROLLBACK_FINAL_MOVE_PENDING
-      rename_exact "$ARG_SOURCE" "$ARG_FAILED_FINAL" final-to-failed
+      [[ "$journal" == 0 ]] || write_state ROLLBACK_FINAL_MOVE_PENDING
+      rename_exact "$ARG_SOURCE" "$ARG_FAILED_FINAL" final-to-failed \
+        "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
       sync_path "$(dirname "$ARG_SOURCE")" source-parent
       sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
       source_kind=absent
@@ -2072,8 +2222,9 @@ recover_layout() {
     fi
     if [[ "$backup_kind" == original ]]; then
       [[ "$source_kind" == absent ]] || return 1
-      write_state ROLLBACK_SOURCE_RESTORE_PENDING
-      rename_exact "$ARG_BACKUP" "$ARG_SOURCE" backup-to-source
+      [[ "$journal" == 0 ]] || write_state ROLLBACK_SOURCE_RESTORE_PENDING
+      rename_exact "$ARG_BACKUP" "$ARG_SOURCE" backup-to-source \
+        "$(property "$FINALIZATION_ROOT/plan.properties" source_inode)"
       sync_path "$(dirname "$ARG_BACKUP")" backup-parent
       sync_path "$(dirname "$ARG_SOURCE")" source-parent
       source_kind=original
@@ -2081,8 +2232,9 @@ recover_layout() {
     fi
     if [[ "$failed_kind" == final ]]; then
       [[ "$stage_kind" == absent ]] || return 1
-      write_state ROLLBACK_STAGE_RESTORE_PENDING
-      rename_exact "$ARG_FAILED_FINAL" "$ARG_FINAL_STAGE" failed-to-stage
+      [[ "$journal" == 0 ]] || write_state ROLLBACK_STAGE_RESTORE_PENDING
+      rename_exact "$ARG_FAILED_FINAL" "$ARG_FINAL_STAGE" failed-to-stage \
+        "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
       sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
       sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
       failed_kind=absent
@@ -2093,14 +2245,15 @@ recover_layout() {
     validate_original_against_plan "$ARG_SOURCE"
     validate_final_repository "$ARG_FINAL_STAGE" \
       "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
-    write_state FINAL_PREPARED
+    [[ "$journal" == 0 ]] || write_state FINAL_PREPARED
     return 0
   fi
 
   if [[ "$source_kind" == original ]]; then
     [[ "$backup_kind" == absent ]] || return 1
-    write_state RECOVERY_SOURCE_MOVE_PENDING
-    rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup
+    [[ "$journal" == 0 ]] || write_state RECOVERY_SOURCE_MOVE_PENDING
+    rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup \
+      "$(property "$FINALIZATION_ROOT/plan.properties" source_inode)"
     sync_path "$(dirname "$ARG_SOURCE")" source-parent
     sync_path "$(dirname "$ARG_BACKUP")" backup-parent
     source_kind=absent
@@ -2108,16 +2261,18 @@ recover_layout() {
   fi
   if [[ "$stage_kind" == final ]]; then
     [[ "$source_kind" == absent ]] || return 1
-    write_state RECOVERY_FINAL_MOVE_PENDING
-    rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source
+    [[ "$journal" == 0 ]] || write_state RECOVERY_FINAL_MOVE_PENDING
+    rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source \
+      "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
     sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
     sync_path "$(dirname "$ARG_SOURCE")" source-parent
     source_kind=final
     stage_kind=absent
   elif [[ "$failed_kind" == final ]]; then
     [[ "$source_kind" == absent ]] || return 1
-    write_state RECOVERY_FAILED_FINAL_MOVE_PENDING
-    rename_exact "$ARG_FAILED_FINAL" "$ARG_SOURCE" failed-to-source
+    [[ "$journal" == 0 ]] || write_state RECOVERY_FAILED_FINAL_MOVE_PENDING
+    rename_exact "$ARG_FAILED_FINAL" "$ARG_SOURCE" failed-to-source \
+      "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
     sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
     sync_path "$(dirname "$ARG_SOURCE")" source-parent
     source_kind=final
@@ -2129,16 +2284,39 @@ recover_layout() {
     "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
   validate_original_against_plan "$ARG_BACKUP"
   cold_verify "$ARG_SOURCE" zw3rk
-  write_state ZW3RK_SOURCE_FINALIZED
+  [[ "$journal" == 0 ]] || write_state ZW3RK_SOURCE_FINALIZED
+}
+
+restore_original_source_if_possible() {
+  [[ $(kind_at "$ARG_SOURCE") == absent \
+    && $(kind_at "$ARG_BACKUP") == original ]] || return 1
+  validate_original_against_plan "$ARG_BACKUP"
+  local expected
+  expected=$(property "$FINALIZATION_ROOT/plan.properties" source_inode)
+  "$FINALIZATION_ROOT/bin/rename-no-replace" \
+    --no-replace-directory "$ARG_BACKUP" "$ARG_SOURCE" "$expected" || return 1
+  sync_path "$(dirname "$ARG_BACKUP")" backup-parent
+  sync_path "$(dirname "$ARG_SOURCE")" source-parent
+  validate_original_against_plan "$ARG_SOURCE"
 }
 
 handle_publish_exit() {
   local status=$1
   trap - EXIT INT TERM HUP
   if [[ "$PUBLISH_ACTIVE" == 1 && "$PUBLISH_SUCCESS" == 0 ]]; then
-    if ! recover_layout rollback; then
+    local journal=1
+    if [[ "$STATE_WRITE_COMPROMISED" == 1 ]]; then
+      journal=0
+      printf '%s\n' \
+        'zw3rk source finalizer: state path changed; rolling back layout without replacing it' >&2
+    fi
+    if ! recover_layout rollback "$journal"; then
       printf '%s\n' \
         'zw3rk source finalizer: automatic rollback incomplete; use explicit recover' >&2
+      if restore_original_source_if_possible; then
+        printf '%s\n' \
+          'zw3rk source finalizer: exact original source restored; final stage requires review' >&2
+      fi
     fi
   fi
   exit "$status"
@@ -2147,9 +2325,15 @@ handle_publish_exit() {
 handle_publish_signal() {
   local status=$1
   trap - EXIT INT TERM HUP
-  if ! recover_layout rollback; then
+  local journal=1
+  [[ "$STATE_WRITE_COMPROMISED" == 0 ]] || journal=0
+  if ! recover_layout rollback "$journal"; then
     printf '%s\n' \
       'zw3rk source finalizer: signal rollback incomplete; use explicit recover' >&2
+    if restore_original_source_if_possible; then
+      printf '%s\n' \
+        'zw3rk source finalizer: exact original source restored; final stage requires review' >&2
+    fi
   fi
   exit "$status"
 }
@@ -2191,7 +2375,8 @@ publish_finalization() {
   sync_path "$(dirname "$ARG_SOURCE")" source-parent
   sync_path "$(dirname "$ARG_BACKUP")" backup-parent
   fixture_interrupt before-source-move
-  rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup
+  rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup \
+    "$(property "$FINALIZATION_ROOT/plan.properties" source_inode)"
   sync_path "$(dirname "$ARG_SOURCE")" source-parent
   sync_path "$(dirname "$ARG_BACKUP")" backup-parent
   write_state SOURCE_BACKED_UP
@@ -2199,7 +2384,8 @@ publish_finalization() {
   write_state FINAL_MOVE_PENDING
   sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
   sync_path "$(dirname "$ARG_SOURCE")" source-parent
-  rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source
+  rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source \
+    "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
   sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
   sync_path "$(dirname "$ARG_SOURCE")" source-parent
   write_state FINAL_PUBLISHED_UNVERIFIED
@@ -2232,6 +2418,7 @@ parse_args "$@"
 validate_paths
 validate_authority
 validate_runtime_tools
+initialize_private_temp_root
 validate_runner_archive
 
 case "$COMMAND" in
