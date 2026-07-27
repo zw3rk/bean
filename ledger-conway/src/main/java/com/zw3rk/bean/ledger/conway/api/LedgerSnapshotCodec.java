@@ -1,0 +1,1281 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.CharBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.TreeSet;
+import java.util.zip.CRC32;
+
+/** Package-private state, table-framing, MemPack, and canonical semantic decoder. */
+final class LedgerSnapshotCodec {
+
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+  private static final int MAX_CANONICAL_DEPTH = 512;
+  private static final Comparator<byte[]> CANONICAL_BYTES =
+      Comparator.<byte[]>comparingInt(bytes -> bytes.length).thenComparing(Arrays::compareUnsigned);
+  private static final Comparator<LedgerSnapshotReader.Asset> PUBLIC_ASSET_ORDER =
+      (left, right) -> {
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
+      };
+  private static final Comparator<LedgerSnapshotReader.Asset> CBOR_ASSET_ORDER =
+      (left, right) -> {
+        int policy = CANONICAL_BYTES.compare(left.policyId(), right.policyId());
+        return policy != 0 ? policy : CANONICAL_BYTES.compare(left.assetName(), right.assetName());
+      };
+
+  private LedgerSnapshotCodec() {}
+
+  record Metadata(String backend, long checksum, int tablesCodecVersion) {}
+
+  static final class DecodeException extends RuntimeException {
+    private final OptionalLong ordinal;
+
+    DecodeException(String message) {
+      this(message, null, OptionalLong.empty());
+    }
+
+    DecodeException(String message, Throwable cause) {
+      this(message, cause, OptionalLong.empty());
+    }
+
+    DecodeException(String message, Throwable cause, OptionalLong ordinal) {
+      super(message, cause);
+      this.ordinal = ordinal;
+    }
+
+    OptionalLong ordinal() {
+      return ordinal;
+    }
+
+    DecodeException atOrdinal(long value) {
+      return ordinal.isPresent()
+          ? this
+          : new DecodeException(getMessage(), getCause(), OptionalLong.of(value));
+    }
+  }
+
+  static long crc32(byte[] state) {
+    CRC32 crc = new CRC32();
+    crc.update(state);
+    return crc.getValue();
+  }
+
+  static Metadata decodeMetadata(byte[] bytes) {
+    try {
+      Object decoded = new JsonParser(strictUtf8(bytes)).parse();
+      if (!(decoded instanceof Map<?, ?> values)) {
+        throw new DecodeException("metadata must be a JSON object");
+      }
+      String backend = requiredString(values, "backend");
+      long checksum = requiredUnsignedLong(values, "checksum", 0xFFFF_FFFFL);
+      long codec = requiredUnsignedLong(values, "tablesCodecVersion", Integer.MAX_VALUE);
+      return new Metadata(backend, checksum, (int) codec);
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed metadata JSON: " + safeMessage(e), e);
+    }
+  }
+
+  static LedgerSnapshotReader.Header decodeHeader(byte[] state) {
+    try {
+      CborReader complete = reader(state);
+      complete.readRawItem();
+      requireConsumed(complete, "snapshot state");
+      byte[] rawPparams = rawProtocolParameters(state);
+      LedgerSnapshotReader.Frontier frontier = frontier(state);
+      return new LedgerSnapshotReader.Header(frontier, rawPparams);
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed snapshot state: " + safeMessage(e), e);
+    }
+  }
+
+  private static byte[] rawProtocolParameters(byte[] state) {
+    CborReader reader = reader(state);
+    enterSnapshotBody(reader);
+
+    long arms = requireNonEmptyArray(reader, "ledger-state telescope");
+    for (long i = 0; i < arms - 1; i++) {
+      reader.skipValue();
+    }
+    requireArray(reader, 2, "current-era telescope arm");
+    reader.skipValue(); // bound
+    requireArray(reader, 2, "versioned Shelley ledger state");
+    requireUInt(reader, 2, "Shelley ledger-state codec version");
+    requireArrayAtLeast(reader, 2, "Shelley ledger state");
+    reader.skipValue(); // tip
+    requireArrayAtLeast(reader, 4, "new epoch state");
+    skip(reader, 3);
+    requireArrayAtLeast(reader, 2, "epoch state");
+    reader.skipValue();
+    requireArrayAtLeast(reader, 2, "ledger state");
+    reader.skipValue();
+    requireArrayAtLeast(reader, 4, "UTxO state");
+    skip(reader, 3);
+    requireArrayAtLeast(reader, 4, "Conway governance state");
+    skip(reader, 3);
+    return reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static LedgerSnapshotReader.Frontier frontier(byte[] state) {
+    CborReader reader = reader(state);
+    enterSnapshotBody(reader);
+    reader.skipValue(); // ledger state
+    requireArrayAtLeast(reader, 1, "header state");
+    long withOrigin = reader.readArrayHeader();
+    if (withOrigin == 0) {
+      return new LedgerSnapshotReader.Origin();
+    }
+    if (withOrigin != 1) {
+      throw new DecodeException(
+          "snapshot frontier must be [] or a singleton annotated tip, got " + withOrigin);
+    }
+    requireArray(reader, 2, "annotated era tip");
+    requireUInt(reader, 6, "Conway era index");
+    requireArray(reader, 3, "annotated tip");
+    long slot = nonNegative(reader.readUInt(), "frontier slot");
+    byte[] hash = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (hash.length != 32) {
+      throw new DecodeException("frontier hash must be 32 bytes, got " + hash.length);
+    }
+    long blockNo = nonNegative(reader.readUInt(), "frontier block number");
+    return new LedgerSnapshotReader.At(slot, hash, blockNo);
+  }
+
+  private static void enterSnapshotBody(CborReader reader) {
+    requireArray(reader, 2, "snapshot state");
+    requireUInt(reader, 1, "snapshot codec version");
+    requireArray(reader, 2, "snapshot body");
+  }
+
+  static TableCursor openTable(Path path, int networkId, LedgerSnapshotReader.Limits limits)
+      throws IOException {
+    // The facade confines public cursor operations to their creator thread. A shared arena still
+    // lets LedgerSnapshotReader.close() perform emergency cleanup from another thread.
+    Arena arena = Arena.ofShared();
+    FileChannel channel = null;
+    try {
+      channel = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+      long size = channel.size();
+      if (size <= 0) {
+        throw new DecodeException("table is empty");
+      }
+      if (size > limits.maxTableBytes()) {
+        throw new DecodeException("table exceeds maxTableBytes=" + limits.maxTableBytes());
+      }
+      MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+      return new TableCursor(channel, arena, segment, networkId, limits);
+    } catch (IOException | RuntimeException failure) {
+      IOException closeFailure = null;
+      if (channel != null) {
+        try {
+          channel.close();
+        } catch (IOException e) {
+          closeFailure = e;
+        }
+      }
+      arena.close();
+      if (failure instanceof IOException io) {
+        if (closeFailure != null) {
+          io.addSuppressed(closeFailure);
+        }
+        throw io;
+      }
+      if (closeFailure != null) {
+        failure.addSuppressed(closeFailure);
+      }
+      throw failure;
+    }
+  }
+
+  static final class TableCursor implements AutoCloseable {
+    private final FileChannel channel;
+    private final Arena arena;
+    private final MemorySegment segment;
+    private final CborReader reader;
+    private final int networkId;
+    private final LedgerSnapshotReader.Limits limits;
+    private final OptionalLong declaredCount;
+
+    private long consumed;
+    private boolean exhausted;
+    private boolean closed;
+
+    TableCursor(
+        FileChannel channel,
+        Arena arena,
+        MemorySegment segment,
+        int networkId,
+        LedgerSnapshotReader.Limits limits) {
+      this.channel = channel;
+      this.arena = arena;
+      this.segment = segment;
+      this.reader = new CborReader(segment);
+      this.networkId = networkId;
+      this.limits = limits;
+      try {
+        long outer = reader.readArrayHeader();
+        if (outer != 1) {
+          throw new DecodeException("table outer array must contain exactly one map, got " + outer);
+        }
+        long entries = reader.readMapHeader();
+        declaredCount = entries < 0 ? OptionalLong.empty() : OptionalLong.of(entries);
+        if (entries >= 0 && entries > limits.maxOutputs()) {
+          throw new DecodeException(
+              "declared output count " + entries + " exceeds maxOutputs=" + limits.maxOutputs());
+        }
+      } catch (DecodeException e) {
+        throw e;
+      } catch (RuntimeException e) {
+        throw new DecodeException("malformed table framing: " + safeMessage(e), e);
+      }
+    }
+
+    OptionalLong declaredCount() {
+      requireOpen();
+      return declaredCount;
+    }
+
+    long consumed() {
+      return consumed;
+    }
+
+    boolean hasNext() {
+      requireOpen();
+      if (exhausted) {
+        return false;
+      }
+      try {
+        if (declaredCount.isPresent()) {
+          if (consumed < declaredCount.getAsLong()) {
+            return true;
+          }
+          finish();
+          return false;
+        }
+        if (reader.tryReadBreak()) {
+          finish();
+          return false;
+        }
+        if (consumed >= limits.maxOutputs()) {
+          throw new DecodeException("indefinite table exceeds maxOutputs=" + limits.maxOutputs())
+              .atOrdinal(consumed);
+        }
+        return true;
+      } catch (DecodeException e) {
+        throw e;
+      } catch (RuntimeException e) {
+        throw new DecodeException("malformed table terminator: " + safeMessage(e), e);
+      }
+    }
+
+    LedgerSnapshotReader.Output next() {
+      requireOpen();
+      if (!hasNext()) {
+        throw new NoSuchElementException("snapshot output cursor is exhausted");
+      }
+      long ordinal = consumed;
+      try {
+        MemorySegment key = readDefiniteByteString("transaction input");
+        long keyLength = key.byteSize();
+        if (keyLength < 33 || keyLength > 40) {
+          throw new DecodeException("MemPack TxIn must be 33..40 bytes, got " + keyLength);
+        }
+        byte[] transactionId = key.asSlice(0, 32).toArray(ValueLayout.JAVA_BYTE);
+        long index = 0;
+        for (long i = 32; i < keyLength; i++) {
+          int next = key.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
+          if (index > (Long.MAX_VALUE - next) / 256L) {
+            throw new DecodeException("MemPack TxIn index exceeds signed 64-bit range");
+          }
+          index = index * 256L + next;
+        }
+
+        MemorySegment packed = readDefiniteByteString("MemPack TxOut");
+        if (packed.byteSize() > limits.maxMemPackTxOutBytes()) {
+          throw new DecodeException(
+              "MemPack TxOut is "
+                  + packed.byteSize()
+                  + " bytes, exceeding maxMemPackTxOutBytes="
+                  + limits.maxMemPackTxOutBytes());
+        }
+        LedgerSnapshotReader.InputRef reference =
+            new LedgerSnapshotReader.InputRef(transactionId, index);
+        LedgerSnapshotReader.Output output = decodeOutput(packed, reference, networkId, limits);
+        long nextConsumed = consumed + 1;
+        if (declaredCount.isPresent()) {
+          if (nextConsumed == declaredCount.getAsLong()) {
+            finish();
+          }
+        } else if (reader.tryReadBreak()) {
+          finish();
+        }
+        consumed = nextConsumed;
+        return output;
+      } catch (DecodeException e) {
+        throw e.atOrdinal(ordinal);
+      } catch (RuntimeException e) {
+        throw new DecodeException(
+            "malformed output: " + safeMessage(e), e, OptionalLong.of(ordinal));
+      }
+    }
+
+    private MemorySegment readDefiniteByteString(String label) {
+      if (!reader.hasRemaining()) {
+        throw new DecodeException("truncated table while reading " + label);
+      }
+      int initial = segment.get(ValueLayout.JAVA_BYTE, reader.position()) & 0xFF;
+      if ((initial >>> 5) != 2) {
+        throw new DecodeException(label + " must be a CBOR byte string");
+      }
+      if ((initial & 0x1F) == 31) {
+        throw new DecodeException(label + " must use a definite-length byte string");
+      }
+      return reader.readByteString();
+    }
+
+    private void finish() {
+      if (reader.hasRemaining()) {
+        throw new DecodeException("table has trailing bytes after its single map");
+      }
+      exhausted = true;
+    }
+
+    private void requireOpen() {
+      if (closed) {
+        throw new IllegalStateException("decoded table cursor is closed");
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      IOException failure = null;
+      try {
+        channel.close();
+      } catch (IOException e) {
+        failure = e;
+      } finally {
+        arena.close();
+      }
+      if (failure != null) {
+        throw failure;
+      }
+    }
+  }
+
+  /** Package-private direct seam used by adversarial decoder tests. */
+  static LedgerSnapshotReader.Output decodeOutput(
+      byte[] packed, int networkId, LedgerSnapshotReader.Limits limits) {
+    return decodeOutput(
+        MemorySegment.ofArray(packed),
+        new LedgerSnapshotReader.InputRef(new byte[32], 0),
+        networkId,
+        limits);
+  }
+
+  private static LedgerSnapshotReader.Output decodeOutput(
+      MemorySegment packed,
+      LedgerSnapshotReader.InputRef reference,
+      int networkId,
+      LedgerSnapshotReader.Limits limits) {
+    if (packed.byteSize() > limits.maxMemPackTxOutBytes()) {
+      throw new DecodeException(
+          "MemPack TxOut exceeds maxMemPackTxOutBytes=" + limits.maxMemPackTxOutBytes());
+    }
+    try {
+      PackReader reader = new PackReader(packed);
+      int tag = reader.u8("TxOut constructor");
+      if (tag < 0 || tag > 5) {
+        throw new DecodeException("unknown MemPack TxOut tag " + tag);
+      }
+
+      byte[] address;
+      DecodedValue value;
+      if (tag == 0 || tag == 1 || tag == 4 || tag == 5) {
+        long addressLength = reader.varLen("address length");
+        address = reader.bytes(addressLength, "address");
+        if (address.length == 0) {
+          throw new DecodeException("snapshot output address is empty");
+        }
+        value = decodeValue(reader, limits);
+      } else {
+        address = reconstructBaseAddress(reader, networkId);
+        int compactCoinTag = reader.u8("CompactForm Coin tag");
+        if (compactCoinTag != 0) {
+          throw new DecodeException("unknown CompactForm Coin tag " + compactCoinTag);
+        }
+        value = new DecodedValue(reader.varLen("lovelace"), List.of());
+      }
+
+      LedgerSnapshotReader.Datum datum = new LedgerSnapshotReader.NoDatum();
+      LedgerSnapshotReader.ReferenceScript referenceScript = null;
+      switch (tag) {
+        case 1, 3 -> datum = new LedgerSnapshotReader.DatumHash(reader.bytes(32, "datum hash"));
+        case 4 -> datum = inlineDatum(reader, limits);
+        case 5 -> {
+          datum = decodeDatum(reader, limits);
+          referenceScript = decodeReferenceScript(reader, limits);
+        }
+        default -> {
+          // Tags 0 and 2 have no appendix.
+        }
+      }
+      reader.requireConsumed();
+
+      List<LedgerSnapshotReader.Asset> assets =
+          value.assets().stream().sorted(PUBLIC_ASSET_ORDER).toList();
+      byte[] canonical =
+          canonicalTxOut(address, value.lovelace(), assets, datum, referenceScript, limits);
+      return new LedgerSnapshotReader.Output(
+          reference,
+          address,
+          value.lovelace(),
+          assets,
+          datum,
+          Optional.ofNullable(referenceScript),
+          canonical);
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed MemPack TxOut: " + safeMessage(e), e);
+    }
+  }
+
+  private static DecodedValue decodeValue(PackReader reader, LedgerSnapshotReader.Limits limits) {
+    int valueTag = reader.u8("CompactValue tag");
+    long lovelace = reader.varLen("lovelace");
+    if (valueTag == 0) {
+      return new DecodedValue(lovelace, List.of());
+    }
+    if (valueTag != 1) {
+      throw new DecodeException("unknown CompactValue tag " + valueTag);
+    }
+    long countValue = reader.varLen("asset count");
+    if (countValue > limits.maxAssetsPerOutput()) {
+      throw new DecodeException(
+          "asset count "
+              + countValue
+              + " exceeds maxAssetsPerOutput="
+              + limits.maxAssetsPerOutput());
+    }
+    int count = checkedInt(countValue, "asset count");
+    long repLengthValue = reader.varLen("CompactValue rep length");
+    int repLength = checkedInt(repLengthValue, "CompactValue rep length");
+    MemorySegment rep = reader.segment(repLength, "CompactValue rep");
+    return new DecodedValue(lovelace, decodeAssets(rep, count));
+  }
+
+  private static List<LedgerSnapshotReader.Asset> decodeAssets(MemorySegment rep, int count) {
+    if (count == 0) {
+      if (rep.byteSize() != 0) {
+        throw new DecodeException("zero-asset CompactValue has a non-empty rep");
+      }
+      return List.of();
+    }
+    long headerBytes;
+    try {
+      headerBytes = Math.multiplyExact(12L, count);
+    } catch (ArithmeticException e) {
+      throw new DecodeException("asset rep header overflows", e);
+    }
+    if (headerBytes > rep.byteSize()) {
+      throw new DecodeException("asset rep is shorter than its quantity/offset regions");
+    }
+
+    TreeSet<Integer> nameBoundaries = new TreeSet<>();
+    nameBoundaries.add(Math.toIntExact(rep.byteSize()));
+    for (int i = 0; i < count; i++) {
+      int nameOffset = u16Native(rep, 10L * count + 2L * i);
+      if (nameOffset < headerBytes || nameOffset > rep.byteSize()) {
+        throw new DecodeException("asset-name offset outside CompactValue rep");
+      }
+      nameBoundaries.add(nameOffset);
+    }
+
+    Map<AssetKey, BigInteger> unique = new HashMap<>();
+    for (int i = 0; i < count; i++) {
+      BigInteger quantity = unsigned64(longNative(rep, 8L * i));
+      if (quantity.signum() == 0) {
+        throw new DecodeException("output asset quantity must be positive");
+      }
+      int policyOffset = u16Native(rep, 8L * count + 2L * i);
+      int nameOffset = u16Native(rep, 10L * count + 2L * i);
+      if (policyOffset < headerBytes || policyOffset > rep.byteSize() - 28) {
+        throw new DecodeException("policy-id offset outside CompactValue rep");
+      }
+      Integer next = nameBoundaries.higher(nameOffset);
+      int nameLength = (next == null ? Math.toIntExact(rep.byteSize()) : next) - nameOffset;
+      if (nameLength < 0 || nameLength > 32) {
+        throw new DecodeException("asset name length is outside 0..32");
+      }
+      byte[] policy = slice(rep, policyOffset, 28);
+      byte[] name = slice(rep, nameOffset, nameLength);
+      AssetKey key = new AssetKey(policy, name);
+      if (unique.putIfAbsent(key, quantity) != null) {
+        throw new DecodeException("duplicate asset identifier in CompactValue rep");
+      }
+    }
+    return unique.entrySet().stream()
+        .map(
+            entry ->
+                new LedgerSnapshotReader.Asset(
+                    entry.getKey().policy(), entry.getKey().name(), entry.getValue()))
+        .sorted(PUBLIC_ASSET_ORDER)
+        .toList();
+  }
+
+  private static byte[] reconstructBaseAddress(PackReader reader, int networkId) {
+    int stakeTag = reader.u8("staking credential tag");
+    if (stakeTag != 0 && stakeTag != 1) {
+      throw new DecodeException("unknown staking credential tag " + stakeTag);
+    }
+    byte[] stakeHash = reader.bytes(28, "staking credential hash");
+    MemorySegment packedPayment = reader.segment(32, "Addr28Extra");
+    long w0 = longNative(packedPayment, 0);
+    long w1 = longNative(packedPayment, 8);
+    long w2 = longNative(packedPayment, 16);
+    long w3 = longNative(packedPayment, 24);
+    byte[] paymentHash = new byte[28];
+    putLongBigEndian(paymentHash, 0, w0);
+    putLongBigEndian(paymentHash, 8, w1);
+    putLongBigEndian(paymentHash, 16, w2);
+    putIntBigEndian(paymentHash, 24, (int) (w3 >>> 32));
+
+    boolean stakeScript = stakeTag == 0;
+    boolean paymentScript = (w3 & 1L) == 0;
+    byte[] address = new byte[57];
+    address[0] =
+        (byte) ((stakeScript ? 0x20 : 0) | (paymentScript ? 0x10 : 0) | (networkId & 0x0F));
+    System.arraycopy(paymentHash, 0, address, 1, paymentHash.length);
+    System.arraycopy(stakeHash, 0, address, 29, stakeHash.length);
+    return address;
+  }
+
+  private static LedgerSnapshotReader.Datum decodeDatum(
+      PackReader reader, LedgerSnapshotReader.Limits limits) {
+    int tag = reader.u8("Datum tag");
+    return switch (tag) {
+      case 0 -> new LedgerSnapshotReader.NoDatum();
+      case 1 -> new LedgerSnapshotReader.DatumHash(reader.bytes(32, "datum hash"));
+      case 2 -> inlineDatum(reader, limits);
+      default -> throw new DecodeException("unknown MemPack Datum tag " + tag);
+    };
+  }
+
+  private static LedgerSnapshotReader.InlineDatum inlineDatum(
+      PackReader reader, LedgerSnapshotReader.Limits limits) {
+    byte[] source = reader.binaryData(limits.maxDatumBytes(), "inline datum");
+    byte[] canonical = canonicalItem(source, "inline datum");
+    if (canonical.length > limits.maxDatumBytes()) {
+      throw new DecodeException(
+          "canonical inline datum exceeds maxDatumBytes=" + limits.maxDatumBytes());
+    }
+    return new LedgerSnapshotReader.InlineDatum(canonical);
+  }
+
+  private static LedgerSnapshotReader.ReferenceScript decodeReferenceScript(
+      PackReader reader, LedgerSnapshotReader.Limits limits) {
+    int tag = reader.u8("AlonzoScript tag");
+    return switch (tag) {
+      case 0 -> {
+        byte[] source =
+            reader.binaryData(limits.maxReferenceScriptBytes(), "native reference script");
+        if (source.length == 0 || ((source[0] & 0xFF) >>> 5) != 4) {
+          throw new DecodeException("native reference script must be a CBOR array");
+        }
+        byte[] canonical = canonicalItem(source, "native reference script");
+        if (canonical.length > limits.maxReferenceScriptBytes()) {
+          throw new DecodeException(
+              "canonical native script exceeds maxReferenceScriptBytes="
+                  + limits.maxReferenceScriptBytes());
+        }
+        yield new LedgerSnapshotReader.NativeScript(canonical);
+      }
+      case 1 -> {
+        LedgerSnapshotReader.PlutusLanguage language =
+            switch (reader.u8("Plutus language")) {
+              case 0 -> LedgerSnapshotReader.PlutusLanguage.V1;
+              case 1 -> LedgerSnapshotReader.PlutusLanguage.V2;
+              case 2 -> LedgerSnapshotReader.PlutusLanguage.V3;
+              default -> throw new DecodeException("unknown Plutus language");
+            };
+        byte[] body =
+            reader.binaryData(limits.maxReferenceScriptBytes(), "Plutus reference script");
+        yield new LedgerSnapshotReader.PlutusScript(language, body);
+      }
+      default -> throw new DecodeException("unknown MemPack AlonzoScript tag " + tag);
+    };
+  }
+
+  private static byte[] canonicalTxOut(
+      byte[] address,
+      long lovelace,
+      List<LedgerSnapshotReader.Asset> assets,
+      LedgerSnapshotReader.Datum datum,
+      LedgerSnapshotReader.ReferenceScript referenceScript,
+      LedgerSnapshotReader.Limits limits) {
+    byte[] value = canonicalValue(lovelace, assets);
+    if (value.length > limits.maxValueCborBytes()) {
+      throw new DecodeException(
+          "canonical output value is "
+              + value.length
+              + " bytes, exceeding maxValueCborBytes="
+              + limits.maxValueCborBytes());
+    }
+
+    int fields =
+        2
+            + (datum instanceof LedgerSnapshotReader.NoDatum ? 0 : 1)
+            + (referenceScript == null ? 0 : 1);
+    CborWriter writer = new CborWriter();
+    writer.writeMapHeader(fields);
+    writer.writeUInt(0).writeBytes(address);
+    writer.writeUInt(1).writeEncoded(value);
+    if (!(datum instanceof LedgerSnapshotReader.NoDatum)) {
+      writer.writeUInt(2).writeArrayHeader(2);
+      switch (datum) {
+        case LedgerSnapshotReader.DatumHash hash -> writer.writeUInt(0).writeBytes(hash.hash());
+        case LedgerSnapshotReader.InlineDatum inline ->
+            writer.writeUInt(1).writeTag(24).writeBytes(inline.cbor());
+        case LedgerSnapshotReader.NoDatum ignored ->
+            throw new DecodeException("internal no-datum encoding error");
+      }
+    }
+    if (referenceScript != null) {
+      CborWriter inner = new CborWriter().writeArrayHeader(2);
+      switch (referenceScript) {
+        case LedgerSnapshotReader.NativeScript nativeScript ->
+            inner.writeUInt(0).writeEncoded(nativeScript.cbor());
+        case LedgerSnapshotReader.PlutusScript plutus ->
+            inner.writeUInt(plutus.language().ordinal() + 1L).writeBytes(plutus.bytes());
+      }
+      writer.writeUInt(3).writeTag(24).writeBytes(inner.toByteArray());
+    }
+    return writer.toByteArray();
+  }
+
+  private static byte[] canonicalValue(long lovelace, List<LedgerSnapshotReader.Asset> assets) {
+    CborWriter writer = new CborWriter();
+    if (assets.isEmpty()) {
+      return writer.writeUInt(lovelace).toByteArray();
+    }
+    List<LedgerSnapshotReader.Asset> ordered = assets.stream().sorted(CBOR_ASSET_ORDER).toList();
+    int policies = 0;
+    byte[] prior = null;
+    for (LedgerSnapshotReader.Asset asset : ordered) {
+      byte[] policy = asset.policyId();
+      if (prior == null || !Arrays.equals(prior, policy)) {
+        policies++;
+        prior = policy;
+      }
+    }
+    writer.writeArrayHeader(2).writeUInt(lovelace).writeMapHeader(policies);
+    for (int i = 0; i < ordered.size(); ) {
+      byte[] policy = ordered.get(i).policyId();
+      int end = i + 1;
+      while (end < ordered.size() && Arrays.equals(policy, ordered.get(end).policyId())) {
+        end++;
+      }
+      writer.writeBytes(policy).writeMapHeader(end - i);
+      for (int j = i; j < end; j++) {
+        LedgerSnapshotReader.Asset asset = ordered.get(j);
+        writer.writeBytes(asset.assetName()).writeInteger(asset.quantity());
+      }
+      i = end;
+    }
+    return writer.toByteArray();
+  }
+
+  /**
+   * Decode one complete CBOR value to semantics and encode those semantics canonically. Child bytes
+   * passed to {@code writeEncoded} below are newly produced canonical encodings, never source
+   * slices; the original representation is therefore not propagated.
+   */
+  private static byte[] canonicalItem(byte[] source, String label) {
+    try {
+      MemorySegment segment = MemorySegment.ofArray(source);
+      CborReader reader = new CborReader(segment);
+      byte[] canonical = canonicalItem(reader, segment, 0);
+      requireConsumed(reader, label);
+      return canonical;
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed " + label + " CBOR: " + safeMessage(e), e);
+    }
+  }
+
+  private static byte[] canonicalItem(CborReader reader, MemorySegment source, int depth) {
+    if (depth > MAX_CANONICAL_DEPTH) {
+      throw new DecodeException("semantic CBOR nesting exceeds " + MAX_CANONICAL_DEPTH);
+    }
+    int major = reader.peekMajorType();
+    CborWriter writer = new CborWriter();
+    return switch (major) {
+      case 0, 1 -> writer.writeInteger(reader.readBigInteger()).toByteArray();
+      case 2 ->
+          writer.writeBytes(reader.readByteString().toArray(ValueLayout.JAVA_BYTE)).toByteArray();
+      case 3 ->
+          throw new DecodeException(
+              "text strings are outside Plutus-data/native-script semantic CBOR");
+      case 4 -> {
+        long count = reader.readArrayHeader();
+        List<byte[]> children = new ArrayList<>();
+        if (count < 0) {
+          while (!reader.tryReadBreak()) {
+            children.add(canonicalItem(reader, source, depth + 1));
+          }
+        } else {
+          for (long i = 0; i < count; i++) {
+            children.add(canonicalItem(reader, source, depth + 1));
+          }
+        }
+        writer.writeArrayHeader(children.size());
+        children.forEach(writer::writeEncoded);
+        yield writer.toByteArray();
+      }
+      case 5 -> {
+        long count = reader.readMapHeader();
+        List<CanonicalMapEntry> entries = new ArrayList<>();
+        if (count < 0) {
+          while (!reader.tryReadBreak()) {
+            entries.add(
+                new CanonicalMapEntry(
+                    canonicalItem(reader, source, depth + 1),
+                    canonicalItem(reader, source, depth + 1)));
+          }
+        } else {
+          for (long i = 0; i < count; i++) {
+            entries.add(
+                new CanonicalMapEntry(
+                    canonicalItem(reader, source, depth + 1),
+                    canonicalItem(reader, source, depth + 1)));
+          }
+        }
+        entries.sort((left, right) -> CANONICAL_BYTES.compare(left.key(), right.key()));
+        for (int i = 1; i < entries.size(); i++) {
+          if (Arrays.equals(entries.get(i - 1).key(), entries.get(i).key())) {
+            throw new DecodeException("semantic CBOR map has a duplicate key");
+          }
+        }
+        writer.writeMapHeader(entries.size());
+        entries.forEach(entry -> writer.writeEncoded(entry.key()).writeEncoded(entry.value()));
+        yield writer.toByteArray();
+      }
+      case 6 -> {
+        long tag = reader.readTag();
+        if (tag == 2 || tag == 3) {
+          byte[] magnitude = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          if (magnitude.length == 0) {
+            throw new DecodeException("bignum magnitude is empty");
+          }
+          BigInteger unsigned = new BigInteger(1, magnitude);
+          BigInteger value = tag == 2 ? unsigned : BigInteger.valueOf(-1).subtract(unsigned);
+          yield writer.writeInteger(value).toByteArray();
+        }
+        byte[] child = canonicalItem(reader, source, depth + 1);
+        yield writer.writeTag(tag).writeEncoded(child).toByteArray();
+      }
+      case 7 -> {
+        int initial = source.get(ValueLayout.JAVA_BYTE, reader.position()) & 0xFF;
+        if (initial == 0xF4 || initial == 0xF5) {
+          yield writer.writeBool(reader.readBool()).toByteArray();
+        }
+        if (initial == 0xF6) {
+          reader.readNull();
+          yield writer.writeNull().toByteArray();
+        }
+        throw new DecodeException(
+            "unsupported semantic CBOR simple/float value 0x" + Integer.toHexString(initial));
+      }
+      default -> throw new DecodeException("unknown CBOR major type " + major);
+    };
+  }
+
+  private record CanonicalMapEntry(byte[] key, byte[] value) {}
+
+  private record DecodedValue(long lovelace, List<LedgerSnapshotReader.Asset> assets) {}
+
+  private record AssetKey(byte[] policy, byte[] name) {
+    AssetKey {
+      policy = policy.clone();
+      name = name.clone();
+    }
+
+    @Override
+    public byte[] policy() {
+      return policy.clone();
+    }
+
+    @Override
+    public byte[] name() {
+      return name.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof AssetKey key
+          && Arrays.equals(policy, key.policy)
+          && Arrays.equals(name, key.name);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(policy) + Arrays.hashCode(name);
+    }
+  }
+
+  private static final class PackReader {
+    private final MemorySegment source;
+    private final long limit;
+    private long position;
+
+    PackReader(MemorySegment source) {
+      this.source = source;
+      this.limit = source.byteSize();
+    }
+
+    int u8(String label) {
+      require(1, label);
+      return source.get(ValueLayout.JAVA_BYTE, position++) & 0xFF;
+    }
+
+    long varLen(String label) {
+      long value = 0;
+      int count = 0;
+      int next;
+      do {
+        if (++count > 10) {
+          throw new DecodeException(label + " VarLen exceeds ten bytes");
+        }
+        next = u8(label);
+        int low = next & 0x7F;
+        if (value > (Long.MAX_VALUE - low) / 128L) {
+          throw new DecodeException(label + " VarLen exceeds signed 64-bit range");
+        }
+        value = value * 128L + low;
+      } while ((next & 0x80) != 0);
+      return value;
+    }
+
+    byte[] binaryData(int maximum, String label) {
+      long length = varLen(label + " length");
+      if (length > maximum) {
+        throw new DecodeException(
+            label + " is " + length + " bytes, exceeding configured maximum " + maximum);
+      }
+      return bytes(length, label);
+    }
+
+    byte[] bytes(long length, String label) {
+      int size = checkedInt(length, label + " length");
+      require(size, label);
+      byte[] result = slice(source, position, size);
+      position += size;
+      return result;
+    }
+
+    MemorySegment segment(int length, String label) {
+      require(length, label);
+      MemorySegment result = source.asSlice(position, length);
+      position += length;
+      return result;
+    }
+
+    void requireConsumed() {
+      if (position != limit) {
+        throw new DecodeException("MemPack TxOut has " + (limit - position) + " trailing byte(s)");
+      }
+    }
+
+    private void require(long length, String label) {
+      if (length < 0 || length > limit - position) {
+        throw new DecodeException("truncated " + label);
+      }
+    }
+  }
+
+  private static CborReader reader(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes));
+  }
+
+  private static void requireArray(CborReader reader, long expected, String label) {
+    long actual = reader.readArrayHeader();
+    if (actual != expected) {
+      throw new DecodeException(label + " expected array(" + expected + "), got " + actual);
+    }
+  }
+
+  private static long requireNonEmptyArray(CborReader reader, String label) {
+    long actual = reader.readArrayHeader();
+    if (actual <= 0) {
+      throw new DecodeException(label + " must be a non-empty definite array");
+    }
+    return actual;
+  }
+
+  private static void requireArrayAtLeast(CborReader reader, long minimum, String label) {
+    long actual = reader.readArrayHeader();
+    if (actual < minimum) {
+      throw new DecodeException(label + " expected at least " + minimum + " fields, got " + actual);
+    }
+  }
+
+  private static void requireUInt(CborReader reader, long expected, String label) {
+    long actual = reader.readUInt();
+    if (actual != expected) {
+      throw new DecodeException(label + " expected " + expected + ", got " + actual);
+    }
+  }
+
+  private static long nonNegative(long value, String label) {
+    if (value < 0) {
+      throw new DecodeException(label + " exceeds signed 64-bit range");
+    }
+    return value;
+  }
+
+  private static void skip(CborReader reader, int count) {
+    for (int i = 0; i < count; i++) {
+      reader.skipValue();
+    }
+  }
+
+  private static void requireConsumed(CborReader reader, String label) {
+    if (reader.hasRemaining()) {
+      throw new DecodeException(label + " has trailing bytes");
+    }
+  }
+
+  private static int checkedInt(long value, String label) {
+    if (value < 0 || value > Integer.MAX_VALUE) {
+      throw new DecodeException(label + " exceeds the supported range");
+    }
+    return (int) value;
+  }
+
+  private static long longNative(MemorySegment segment, long offset) {
+    requireSlice(segment, offset, 8, "native u64");
+    return segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder()), offset);
+  }
+
+  private static int u16Native(MemorySegment segment, long offset) {
+    requireSlice(segment, offset, 2, "native u16");
+    return segment.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.nativeOrder()), offset)
+        & 0xFFFF;
+  }
+
+  private static void requireSlice(MemorySegment segment, long offset, long length, String label) {
+    if (offset < 0 || length < 0 || offset > segment.byteSize() - length) {
+      throw new DecodeException(label + " lies outside its MemPack region");
+    }
+  }
+
+  private static byte[] slice(MemorySegment segment, long offset, int length) {
+    requireSlice(segment, offset, length, "byte slice");
+    byte[] result = new byte[length];
+    MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, offset, result, 0, length);
+    return result;
+  }
+
+  private static BigInteger unsigned64(long bits) {
+    return bits >= 0 ? BigInteger.valueOf(bits) : BigInteger.valueOf(bits).add(TWO_POW_64);
+  }
+
+  private static void putLongBigEndian(byte[] target, int offset, long value) {
+    for (int i = 0; i < 8; i++) {
+      target[offset + i] = (byte) (value >>> (56 - 8 * i));
+    }
+  }
+
+  private static void putIntBigEndian(byte[] target, int offset, int value) {
+    for (int i = 0; i < 4; i++) {
+      target[offset + i] = (byte) (value >>> (24 - 8 * i));
+    }
+  }
+
+  private static String strictUtf8(byte[] bytes) {
+    try {
+      CharBuffer decoded =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT)
+              .decode(ByteBuffer.wrap(bytes));
+      return decoded.toString();
+    } catch (CharacterCodingException e) {
+      throw new DecodeException("metadata is not valid UTF-8", e);
+    }
+  }
+
+  private static String requiredString(Map<?, ?> values, String key) {
+    Object value = values.get(key);
+    if (!(value instanceof String string)) {
+      throw new DecodeException("metadata field " + key + " must be a string");
+    }
+    return string;
+  }
+
+  private static long requiredUnsignedLong(Map<?, ?> values, String key, long maximum) {
+    Object value = values.get(key);
+    if (!(value instanceof BigInteger integer)
+        || integer.signum() < 0
+        || integer.compareTo(BigInteger.valueOf(maximum)) > 0) {
+      throw new DecodeException("metadata field " + key + " must be an integer in 0.." + maximum);
+    }
+    return integer.longValueExact();
+  }
+
+  private static String safeMessage(Throwable failure) {
+    String message = failure.getMessage();
+    return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
+  }
+
+  /**
+   * Small strict JSON parser: metadata is tiny and this module intentionally has no JSON runtime.
+   */
+  private static final class JsonParser {
+    private final String source;
+    private int position;
+
+    JsonParser(String source) {
+      this.source = source;
+    }
+
+    Object parse() {
+      Object value = value(0);
+      whitespace();
+      if (position != source.length()) {
+        fail("trailing JSON data");
+      }
+      return value;
+    }
+
+    private Object value(int depth) {
+      if (depth > 64) {
+        fail("JSON nesting exceeds 64");
+      }
+      whitespace();
+      if (position >= source.length()) {
+        fail("unexpected end of JSON");
+      }
+      return switch (source.charAt(position)) {
+        case '{' -> object(depth + 1);
+        case '[' -> array(depth + 1);
+        case '"' -> string();
+        case 't' -> literal("true", Boolean.TRUE);
+        case 'f' -> literal("false", Boolean.FALSE);
+        case 'n' -> literal("null", null);
+        default -> number();
+      };
+    }
+
+    private Map<String, Object> object(int depth) {
+      expect('{');
+      Map<String, Object> result = new LinkedHashMap<>();
+      whitespace();
+      if (take('}')) {
+        return result;
+      }
+      while (true) {
+        whitespace();
+        if (position >= source.length() || source.charAt(position) != '"') {
+          fail("object key must be a string");
+        }
+        String key = string();
+        whitespace();
+        expect(':');
+        Object value = value(depth);
+        if (result.containsKey(key)) {
+          fail("duplicate object key " + key);
+        }
+        result.put(key, value);
+        whitespace();
+        if (take('}')) {
+          return result;
+        }
+        expect(',');
+      }
+    }
+
+    private List<Object> array(int depth) {
+      expect('[');
+      List<Object> result = new ArrayList<>();
+      whitespace();
+      if (take(']')) {
+        return result;
+      }
+      while (true) {
+        result.add(value(depth));
+        whitespace();
+        if (take(']')) {
+          return result;
+        }
+        expect(',');
+      }
+    }
+
+    private String string() {
+      expect('"');
+      StringBuilder result = new StringBuilder();
+      while (position < source.length()) {
+        char current = source.charAt(position++);
+        if (current == '"') {
+          return result.toString();
+        }
+        if (current < 0x20) {
+          fail("unescaped control character in string");
+        }
+        if (current != '\\') {
+          result.append(current);
+          continue;
+        }
+        if (position >= source.length()) {
+          fail("truncated string escape");
+        }
+        char escaped = source.charAt(position++);
+        switch (escaped) {
+          case '"', '\\', '/' -> result.append(escaped);
+          case 'b' -> result.append('\b');
+          case 'f' -> result.append('\f');
+          case 'n' -> result.append('\n');
+          case 'r' -> result.append('\r');
+          case 't' -> result.append('\t');
+          case 'u' -> result.append(unicodeEscape());
+          default -> fail("unknown string escape \\" + escaped);
+        }
+      }
+      fail("unterminated string");
+      return null;
+    }
+
+    private char unicodeEscape() {
+      if (position + 4 > source.length()) {
+        fail("truncated unicode escape");
+      }
+      int value = 0;
+      for (int i = 0; i < 4; i++) {
+        int digit = Character.digit(source.charAt(position++), 16);
+        if (digit < 0) {
+          fail("invalid unicode escape");
+        }
+        value = value * 16 + digit;
+      }
+      return (char) value;
+    }
+
+    private Object literal(String token, Object value) {
+      if (!source.startsWith(token, position)) {
+        fail("invalid JSON token");
+      }
+      position += token.length();
+      return value;
+    }
+
+    private BigInteger number() {
+      int start = position;
+      if (take('-')) {
+        // handled by BigInteger below
+      }
+      if (position >= source.length() || !Character.isDigit(source.charAt(position))) {
+        fail("invalid JSON number");
+      }
+      if (source.charAt(position) == '0') {
+        position++;
+        if (position < source.length() && Character.isDigit(source.charAt(position))) {
+          fail("JSON number has a leading zero");
+        }
+      } else {
+        while (position < source.length() && Character.isDigit(source.charAt(position))) {
+          position++;
+        }
+      }
+      if (position < source.length()
+          && (source.charAt(position) == '.'
+              || source.charAt(position) == 'e'
+              || source.charAt(position) == 'E')) {
+        fail("metadata numbers must be integers");
+      }
+      try {
+        return new BigInteger(source.substring(start, position));
+      } catch (NumberFormatException e) {
+        throw new DecodeException("invalid JSON integer", e);
+      }
+    }
+
+    private void whitespace() {
+      while (position < source.length()) {
+        char value = source.charAt(position);
+        if (value != ' ' && value != '\n' && value != '\r' && value != '\t') {
+          return;
+        }
+        position++;
+      }
+    }
+
+    private boolean take(char expected) {
+      if (position < source.length() && source.charAt(position) == expected) {
+        position++;
+        return true;
+      }
+      return false;
+    }
+
+    private void expect(char expected) {
+      if (!take(expected)) {
+        fail("expected '" + expected + "'");
+      }
+    }
+
+    private void fail(String message) {
+      throw new DecodeException(message + " at character " + position);
+    }
+  }
+}
