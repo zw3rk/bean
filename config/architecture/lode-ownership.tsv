@@ -93,6 +93,7 @@ lode/handoff/2026-07-26-cut04-node-distribution.md	shared	split-coordinator	prov
 lode/handoff/2026-07-26-pkg-08b-dex-pending.md	move	kalxas	path-subject-kalxas
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
 lode/handoff/2026-07-27-artifact-bom-v0-readiness.md	move	zw3rk	default-node-or-split-provenance
+lode/handoff/2026-07-27-owner-root-cold-check-red.md	shared	split-coordinator	cross-repository-owner-root-cold-check-contract
 lode/handoff/2026-07-27-transactional-local-split-runner.md	shared	split-coordinator	cross-repository-transactional-local-split-runner-contract
 lode/handoff/index.md	replace	split-coordinator	repository-local-generated-index
 lode/index.md	replace	split-coordinator	repository-local-generated-index
