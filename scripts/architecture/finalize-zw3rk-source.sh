@@ -4,11 +4,16 @@ set -euo pipefail
 unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_DIR GIT_INDEX_FILE \
   GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE \
   GIT_WORK_TREE
+while IFS= read -r git_config_variable; do
+  unset "$git_config_variable"
+done < <(compgen -e GIT_CONFIG_ || true)
 export GIT_OPTIONAL_LOCKS=0
 export GIT_TERMINAL_PROMPT=0
 export GIT_PROTOCOL_FROM_USER=0
 export GIT_ALLOW_PROTOCOL=file
 export GIT_NO_REPLACE_OBJECTS=1
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null
 
 COMMAND=${1-}
 [[ -n "$COMMAND" ]] && shift
@@ -656,7 +661,7 @@ derive_final_commit() {
       epoch=$(git -c core.hooksPath=/dev/null -C "$repository" \
         show -s --format=%ct "$ARG_CUT_SHA")
       timezone=$(git -c core.hooksPath=/dev/null -C "$repository" \
-        show -s --format=%ai "$ARG_CUT_SHA" | awk '{print $NF}')
+        show -s --format=%ci "$ARG_CUT_SHA" | awk '{print $NF}')
       break
     fi
   done
@@ -803,15 +808,18 @@ validate_safe_hooks() {
 validate_source_refs() {
   local repository=$1
   local cut_sha=$2
-  local ref commit origin_head origin_head_target
+  local ref commit origin_head origin_head_ref origin_head_target
   origin_head=$(git -c core.hooksPath=/dev/null -C "$repository" \
     rev-parse --path-format=absolute --git-path refs/remotes/origin/HEAD)
-  if [[ -e "$origin_head" || -L "$origin_head" ]]; then
-    origin_head_target=$(git -c core.hooksPath=/dev/null -C "$repository" \
-      symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) \
-      || fail "source origin HEAD must be symbolic"
+  origin_head_ref=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    for-each-ref --format='%(refname)' refs/remotes/origin/HEAD)
+  origin_head_target=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null || true)
+  if [[ -n "$origin_head_target" ]]; then
     [[ "$origin_head_target" == refs/remotes/origin/master ]] \
       || fail "source origin HEAD must target refs/remotes/origin/master"
+  elif [[ -n "$origin_head_ref" || -e "$origin_head" || -L "$origin_head" ]]; then
+    fail "source origin HEAD must be symbolic"
   fi
   while IFS= read -r ref; do
     case "$ref" in
@@ -838,31 +846,38 @@ validate_source_refs() {
 
 validate_no_git_operation() {
   local repository=$1
+  local label=${2:-source}
   local gitdir="$repository/.git"
   local marker
   for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG \
-    index.lock packed-refs.lock shallow; do
+    index.lock packed-refs.lock; do
     [[ ! -e "$gitdir/$marker" && ! -L "$gitdir/$marker" ]] \
-      || fail "source has an active Git operation or lock"
+      || fail "$label has an active Git operation or lock"
   done
   for marker in rebase-apply rebase-merge sequencer worktrees; do
     [[ ! -e "$gitdir/$marker" && ! -L "$gitdir/$marker" ]] \
-      || fail "source has linked Git worktrees or an active Git operation"
+      || fail "$label has linked Git worktrees or an active Git operation"
   done
+  [[ -d "$gitdir/objects" && ! -L "$gitdir/objects" ]] \
+    || fail "$label Git object database is not a real directory"
+  assert_regular_no_follow_tree "$gitdir/objects" "$label Git object database"
   [[ ! -e "$gitdir/objects/info/alternates" \
     && ! -L "$gitdir/objects/info/alternates" ]] \
-    || fail "source uses object alternates"
+    || fail "$label uses object alternates"
   [[ ! -e "$gitdir/objects/info/http-alternates" \
     && ! -L "$gitdir/objects/info/http-alternates" ]] \
-    || fail "source uses HTTP object alternates"
+    || fail "$label uses HTTP object alternates"
   [[ ! -e "$gitdir/info/grafts" && ! -L "$gitdir/info/grafts" ]] \
-    || fail "source uses Git grafts"
+    || fail "$label uses Git grafts"
   [[ $(git -c core.hooksPath=/dev/null -C "$repository" \
     rev-parse --is-shallow-repository) == false ]] \
-    || fail "source is shallow"
+    || fail "$label is shallow"
   [[ -z $(find -P "$gitdir/objects/pack" -maxdepth 1 \
     -type f -name '*.promisor' -print -quit 2>/dev/null) ]] \
-    || fail "source uses promisor objects"
+    || fail "$label uses promisor objects"
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+    for-each-ref --format='%(refname)' refs/replace) ]] \
+    || fail "$label uses Git replacement refs"
 }
 
 validate_source_repository() {
@@ -927,13 +942,17 @@ cold_verify() {
     "$repository" "$checkout"
   (
     trap 'rm -rf "$temporary"' EXIT
-    make -C "$checkout" policy-check >/dev/null
+    env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
+      -u MAKELEVEL -u MAKE_RESTARTS \
+      make -C "$checkout" policy-check >/dev/null
     local tuple="$ARG_ARCHIVE/inputs/artifact-tuple.properties"
-    ZW3RK_ARTIFACT_REPOSITORY_URI="file://$(property "$ARG_ARCHIVE/plan.properties" artifact_repository)" \
-    ZW3RK_ARTIFACT_VERSION="$(property "$ARG_ARCHIVE/plan.properties" artifact_version)" \
-    ZW3RK_ARTIFACT_LEDGER_SHA256="$(property "$tuple" ledger_sha256)" \
-    GRADLE_USER_HOME="$cache" \
-      make -C "$checkout" cut-cold-check >/dev/null
+    env -u MAKEFLAGS -u MFLAGS -u GNUMAKEFLAGS -u MAKEFILES \
+      -u MAKELEVEL -u MAKE_RESTARTS \
+      ZW3RK_ARTIFACT_REPOSITORY_URI="file://$(property "$ARG_ARCHIVE/plan.properties" artifact_repository)" \
+      ZW3RK_ARTIFACT_VERSION="$(property "$ARG_ARCHIVE/plan.properties" artifact_version)" \
+      ZW3RK_ARTIFACT_LEDGER_SHA256="$(property "$tuple" ledger_sha256)" \
+      GRADLE_USER_HOME="$cache" \
+        make -C "$checkout" cut-cold-check >/dev/null
   )
 }
 
@@ -1012,6 +1031,7 @@ validate_final_repository() {
   local finalization="$ARG_ARCHIVE/finalization"
   [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
     || fail "final repository is not an independent Git repository"
+  validate_no_git_operation "$repository" "final repository"
   [[ $(git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD) == \
     refs/heads/master ]] || fail "final repository HEAD is not symbolic master"
   [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
@@ -1025,9 +1045,6 @@ validate_final_repository() {
     status --porcelain=v1 --untracked-files=all) \
     && -z $(git -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
     || fail "final repository is not clean and sterile"
-  [[ ! -e "$repository/.git/objects/info/alternates" \
-    && ! -e "$repository/.git/shallow" ]] \
-    || fail "final repository is shallow or uses alternates"
   git -c core.hooksPath=/dev/null -C "$repository" fsck --full \
     --no-dangling >/dev/null || fail "final repository fsck failed"
   [[ $(sha256_file "$repository/.git/config") == \
@@ -1040,6 +1057,9 @@ validate_final_repository() {
     "$(property "$finalization/plan.properties" final_refs_sha256)" ]] \
     || { rm -f "$temporary"; fail "final repository refs differ from accepted plan"; }
   rm -f "$temporary"
+  [[ $(tree_fingerprint "$repository" 1) == \
+    "$(property "$finalization/plan.properties" final_tree_fingerprint)" ]] \
+    || fail "final repository no-follow ledger differs from accepted plan"
   validate_safe_config "$repository" "$(property "$ARG_AUTHORITY" origin_url)"
   validate_safe_hooks "$repository" "$ARG_CUT_SHA"
   if [[ -n "$expected_inode" ]]; then
@@ -1087,6 +1107,8 @@ write_state() {
     printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
     printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
     printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
+    printf 'final_tree_fingerprint=%s\n' \
+      "$(property "$plan" final_tree_fingerprint)"
     printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
     printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
     printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
@@ -1151,6 +1173,7 @@ assert_finalization_plan() {
       "$(property "$ARG_AUTHORITY" expected_final_tree)" \
     && $(property "$plan" expected_final_commit) == \
       "$(property "$ARG_AUTHORITY" expected_final_commit)" \
+    && $(property "$plan" final_tree_fingerprint) =~ ^[0-9a-f]{64}$ \
     && $(property "$plan" cut_commit_epoch) =~ ^[0-9]+$ \
     && $(property "$plan" cut_commit_timezone) =~ ^[+-][0-9]{4}$ ]] \
     || fail "finalization plan differs from explicit authority"
@@ -1300,7 +1323,7 @@ prepare_finalization() {
   tree_oid=$(property "$ARG_AUTHORITY" expected_final_tree)
   source_date=$(git -C "$ARG_SOURCE" show -s --format=%cI "$ARG_CUT_SHA")
   source_epoch=$(git -C "$ARG_SOURCE" show -s --format=%ct "$ARG_CUT_SHA")
-  source_timezone=$(git -C "$ARG_SOURCE" show -s --format=%ai "$ARG_CUT_SHA" \
+  source_timezone=$(git -C "$ARG_SOURCE" show -s --format=%ci "$ARG_CUT_SHA" \
     | awk '{print $NF}')
   final_commit=$(
     printf 'cut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA" \
@@ -1396,6 +1419,7 @@ prepare_finalization() {
     printf 'final_config_sha256=%s\n' "$(sha256_file "$stage/.git/config")"
     printf 'final_refs_sha256=%s\n' "$(sha256_file "$final_refs")"
     printf 'final_hooks_sha256=%s\n' "$(sha256_file "$final_hooks")"
+    printf 'final_tree_fingerprint=%s\n' "$(tree_fingerprint "$stage" 1)"
     printf 'authority=%s\n' "$ARG_AUTHORITY"
     printf 'authority_identity=%s\n' "$(path_identity "$ARG_AUTHORITY")"
     printf 'authority_sha256=%s\n' "$(sha256_file "$ARG_AUTHORITY")"
@@ -1455,6 +1479,23 @@ kind_at() {
     return
   fi
   printf 'unexpected\n'
+}
+
+prevalidate_recovery_objects() {
+  local kinds=("$1" "$2" "$3" "$4")
+  local paths=("$ARG_SOURCE" "$ARG_BACKUP" "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL")
+  local index path kind
+  for index in 0 1 2 3; do
+    path=${paths[$index]}
+    kind=${kinds[$index]}
+    case "$kind" in
+      original) validate_original_against_plan "$path" ;;
+      final)
+        validate_final_repository "$path" \
+          "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
+        ;;
+    esac
+  done
 }
 
 rename_exact() {
@@ -1520,6 +1561,8 @@ recover_layout() {
   done
   [[ "$original_count" == 1 && "$final_count" == 1 ]] \
     || { printf '%s\n' 'zw3rk source finalizer: recovery object placement is ambiguous' >&2; return 1; }
+  prevalidate_recovery_objects \
+    "$source_kind" "$backup_kind" "$stage_kind" "$failed_kind"
 
   if [[ "$action" == rollback ]]; then
     if [[ "$source_kind" == final ]]; then
