@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 GENERATOR="$ROOT/scripts/generate-local-artifact-evidence.sh"
 VERIFIER="$ROOT/scripts/verify-local-artifact-repository.sh"
 WRAPPER="$ROOT/scripts/stage-local-artifact-repository.sh"
+CONSUMER="$ROOT/scripts/run-external-consumer.sh"
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
@@ -108,6 +109,7 @@ fresh_repository() {
 [[ -x "$GENERATOR" ]] || fail "missing evidence generator: $GENERATOR"
 [[ -x "$VERIFIER" ]] || fail "missing repository verifier: $VERIFIER"
 [[ -x "$WRAPPER" ]] || fail "missing atomic staging wrapper: $WRAPPER"
+[[ -x "$CONSUMER" ]] || fail "missing standalone consumer runner: $CONSUMER"
 
 positive=$(fresh_repository positive)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$positive"
@@ -190,6 +192,156 @@ bad_sbom=$(fresh_repository bad-sbom)
 printf '\n' >>"$bad_sbom/.bean-evidence/sbom.cdx.json"
 expect_failure "stale SBOM" "stale deterministic artifact evidence" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" "$bad_sbom"
+
+source_identity="$TMP/source-identity"
+git clone -q --shared "$ROOT" "$source_identity"
+"$VERIFIER" --source-repository "$source_identity" \
+  --source-sha "$SOURCE_SHA" "$positive" >/dev/null
+printf 'dirty\n' >"$source_identity/untracked-proof-input"
+expect_failure "dirty verifier source" "verifier source repository must be clean" \
+  "$VERIFIER" --source-repository "$source_identity" \
+  --source-sha "$SOURCE_SHA" "$positive"
+rm "$source_identity/untracked-proof-input"
+git -C "$source_identity" checkout -q --detach HEAD^
+expect_failure "wrong verifier source HEAD" \
+  "source SHA does not equal verifier source HEAD" \
+  "$VERIFIER" --source-repository "$source_identity" \
+  --source-sha "$SOURCE_SHA" "$positive"
+git -C "$source_identity" checkout -q --detach "$SOURCE_SHA"
+
+symlink_repository="$TMP/symlink-repository"
+ln -s "$positive" "$symlink_repository"
+expect_failure "repository symlink" "repository path must not be a symlink" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$symlink_repository"
+
+internal_symlink=$(fresh_repository internal-symlink)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$internal_symlink"
+ln -s "$internal_symlink/.bean-evidence/provenance.properties" \
+  "$internal_symlink/provenance-link"
+expect_failure "repository internal symlink" \
+  "artifact repository must not contain symlinks" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$internal_symlink"
+
+first_repeat=$(fresh_repository first-repeat)
+second_repeat=$(fresh_repository second-repeat)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$first_repeat"
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$second_repeat"
+tuple="$TMP/artifact-tuple.properties"
+"$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat" \
+  >/dev/null
+grep -Fxq 'format=bean-local-split-artifact-tuple-v1' "$tuple" \
+  || fail "reproducibility comparison omitted tuple format"
+grep -Fxq "cut_sha=$SOURCE_SHA" "$tuple" \
+  || fail "reproducibility comparison omitted exact source SHA"
+grep -Fxq "version=$VERSION" "$tuple" \
+  || fail "reproducibility comparison omitted exact version"
+ledger_sha=$(
+  perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' \
+    "$first_repeat/.bean-evidence/sha256sums.tsv"
+)
+grep -Fxq "ledger_sha256=$ledger_sha" "$tuple" \
+  || fail "reproducibility comparison recorded the wrong ledger SHA-256"
+tree_sha=$(
+  (
+    cd "$first_repeat"
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+)
+grep -Fxq "repository_tree_sha256=$tree_sha" "$tuple" \
+  || fail "reproducibility comparison recorded a non-runner tree SHA-256"
+"$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --artifact-tuple "$tuple" "$first_repeat" >/dev/null
+
+different_repeat=$(fresh_repository different-repeat)
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$different_repeat"
+mkdir "$different_repeat/unexpected-empty-directory"
+expect_failure "complete tree mismatch" \
+  "artifact repositories are not completely byte-identical" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --compare-repository "$different_repeat" \
+  --tuple-output "$TMP/different-tuple.properties" "$first_repeat"
+[[ ! -e "$TMP/different-tuple.properties" ]] \
+  || fail "failed comparison left a tuple output"
+
+expect_failure "mutable comparison input" "maven-metadata files are forbidden" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --compare-repository "$metadata" \
+  --tuple-output "$TMP/mutable-tuple.properties" "$first_repeat"
+[[ ! -e "$TMP/mutable-tuple.properties" ]] \
+  || fail "mutable comparison left a tuple output"
+
+bad_tuple="$TMP/bad-artifact-tuple.properties"
+cp "$tuple" "$bad_tuple"
+sed -i.bak \
+  's/^ledger_sha256=.*/ledger_sha256=0000000000000000000000000000000000000000000000000000000000000000/' \
+  "$bad_tuple"
+rm "$bad_tuple.bak"
+expect_failure "tuple ledger mismatch" "artifact tuple ledger SHA-256 mismatch" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --artifact-tuple "$bad_tuple" "$first_repeat"
+
+symlink_tuple="$TMP/symlink-artifact-tuple.properties"
+ln -s "$tuple" "$symlink_tuple"
+expect_failure "tuple symlink" \
+  "artifact tuple must be one canonical non-symlink regular file" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --artifact-tuple "$symlink_tuple" "$first_repeat"
+
+expect_failure "tuple non-overwrite" "tuple output target already exists" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" \
+  --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat"
+
+fake_gradle="$TMP/fake-gradle"
+gradle_capture="$TMP/gradle-capture"
+cat >"$fake_gradle" <<'FAKE_GRADLE'
+#!/usr/bin/env bash
+set -euo pipefail
+for argument in "$@"; do
+  if [[ "$argument" == clean ]]; then
+    printf '%s\n' "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
+    exit 97
+  fi
+done
+exit 1
+FAKE_GRADLE
+chmod 0755 "$fake_gradle"
+before_consumer_tree=$(
+  (
+    cd "$first_repeat"
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+)
+for owner in kalxas bitgongjakso; do
+  if BEAN_TEST_GRADLE_CAPTURE="$gradle_capture" GRADLE="$fake_gradle" \
+    "$CONSUMER" --owner "$owner" \
+    --artifact-repository "$first_repeat" --artifact-tuple "$tuple" \
+    >"$TMP/consumer-$owner.out" 2>&1; then
+    fail "$owner exact-tuple fixture unexpectedly completed with a rejecting fake Gradle"
+  fi
+done
+[[ "$(grep -Fc -- "-Pzw3rkCutRepository=$first_repeat" "$gradle_capture")" -eq 2 ]] \
+  || fail "both owners did not reach the positive cold build with one exact repository"
+[[ "$(grep -Fc -- "-Pzw3rkCutVersion=$VERSION" "$gradle_capture")" -eq 2 ]] \
+  || fail "both owners did not consume one exact immutable version"
+[[ "$(grep -Fc -- "-Pzw3rkCutLedgerSha256=$ledger_sha" "$gradle_capture")" -eq 2 ]] \
+  || fail "both owners did not consume one exact producer ledger"
+after_consumer_tree=$(
+  (
+    cd "$first_repeat"
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+)
+[[ "$after_consumer_tree" == "$before_consumer_tree" ]] \
+  || fail "exact-repository consumer mode mutated its supplied repository"
+
+rm -f "$gradle_capture"
+expect_failure "consumer tuple mismatch" "artifact tuple ledger SHA-256 mismatch" \
+  env BEAN_TEST_GRADLE_CAPTURE="$gradle_capture" GRADLE="$fake_gradle" \
+  "$CONSUMER" --owner kalxas \
+  --artifact-repository "$first_repeat" --artifact-tuple "$bad_tuple"
+[[ ! -e "$gradle_capture" ]] \
+  || fail "consumer invoked Gradle after rejecting a mismatched artifact tuple"
 
 existing_target="$TMP/existing-target"
 mkdir "$existing_target"
