@@ -47,6 +47,9 @@ date: 2026-07-27
   exact plan hash; promotion binds the three recorded Git inodes, HEADs, tree ledgers, evidence,
   policy, and cold-consumer acceptance; fixture mode cannot write outside its marked fixture
   sandbox.
+- Preparation invokes the supported-API gate with the explicit accepted epoch
+  `--epoch R12 --require-remediated`; it does not trust the checker's older default epoch. A future
+  accepted census epoch requires a coordinated runner and fixture update.
 - The zw3rk phase can publish only a rehearsal and requires a separate exact downstream-acceptance
   record plus the unchanged rehearsal-only authority file. It first independently rechecks the
   current Kalxas and Bitgongjakso roots and uses a separate catchable-failure journal.
@@ -64,7 +67,7 @@ date: 2026-07-27
 - Do not run normal `prepare` until the final committed cut passes
   `check-shared-path-placement.sh --require-cut-ready`,
   `check-repository-boundary-contracts.sh --require-source-ready`,
-  `check-bean-supported-api.sh --require-remediated`, artifact verification, and owner
+  `check-bean-supported-api.sh --epoch R12 --require-remediated`, artifact verification, and owner
   `cut-cold-check`.
 - Do not invent the persistent coordinator archive path or any owner NOTICE wording.
 - Do not treat fixture mode as history, gitleaks, artifact, or cut evidence.

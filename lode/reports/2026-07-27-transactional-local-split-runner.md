@@ -64,7 +64,8 @@ Normal mode uses only a private detached checkout of the committed cut and requi
 - final three-owner manifests and checked history maps;
 - cut-ready shared placement;
 - source-ready repository-boundary contracts;
-- a fully remediated supported API;
+- a fully remediated supported API at the explicit accepted R12 epoch, without relying on the
+  checker's older default epoch;
 - the immutable local-publication boundary and exact artifact repository verification;
 - complete owner root templates;
 - pinned Git 2.54.0, git-filter-repo 2.47.0, gitleaks 8.30.1, and Perl v5.34.1;

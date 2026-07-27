@@ -464,7 +464,7 @@ run_committed_gates() {
   bash "$checkout/scripts/check-repository-boundary-contracts.sh" \
     --require-source-ready "$checkout"
   bash "$checkout/scripts/check-bean-supported-api.sh" \
-    --require-remediated "$checkout"
+    --epoch R12 --require-remediated "$checkout"
   bash "$checkout/scripts/check-local-artifact-publication.sh" "$checkout"
   bash "$checkout/scripts/check-owner-root-templates.sh" "$checkout"
   bash "$checkout/scripts/architecture/check-cut-history-maps.sh" \
