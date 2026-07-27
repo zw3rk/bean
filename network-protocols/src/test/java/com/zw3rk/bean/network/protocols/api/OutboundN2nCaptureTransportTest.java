@@ -32,10 +32,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -137,7 +140,7 @@ final class OutboundN2nCaptureTransportTest {
   }
 
   @Test
-  void eventValuesOwnRawHeaders() {
+  void eventValuesOwnMutablePayloads() {
     byte[] raw = {1, 2};
     OutboundN2nCaptureTransport.Event.RollForward event =
         new OutboundN2nCaptureTransport.Event.RollForward(
@@ -149,6 +152,14 @@ final class OutboundN2nCaptureTransportTest {
     raw[0] = 9;
     event.rawHeaderCbor()[1] = 9;
     assertArrayEquals(new byte[] {1, 2}, event.rawHeaderCbor());
+
+    List<PeerDeliveryObserver.Peer> discovered = new ArrayList<>(List.of(PEER));
+    OutboundN2nCaptureTransport.Event.PeerDiscovery discovery =
+        new OutboundN2nCaptureTransport.Event.PeerDiscovery(
+            PEER, discovered, Instant.EPOCH);
+    discovered.clear();
+    assertEquals(List.of(PEER), discovery.peers());
+    assertThrows(UnsupportedOperationException.class, () -> discovery.peers().clear());
   }
 
   @Test
@@ -186,6 +197,113 @@ final class OutboundN2nCaptureTransportTest {
     assertEquals(
         Handshake.PEER_SHARING_DISABLED,
         observedRequestedPeerSharing(settings(false, List.of(PEER))));
+  }
+
+  @Test
+  @Timeout(10)
+  void handshakeRefusalIsPublishedAsProviderTelemetry() throws Exception {
+    try (ServerSocket listener = new ServerSocket(0)) {
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      Thread server =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try (Socket socket = listener.accept()) {
+                      Mux mux =
+                          new Mux(
+                              new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+                      try {
+                        mux.start();
+                        var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+                        handshake.receive(Handshake::decodeProposal);
+                        handshake.send(Handshake.refuseVersionMismatch(List.of(6)));
+                      } finally {
+                        mux.close();
+                      }
+                    } catch (Throwable serverFailure) {
+                      failure.set(serverFailure);
+                    }
+                  });
+      PeerDeliveryObserver.Peer refusedPeer =
+          new PeerDeliveryObserver.Peer(
+              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+
+      try (OutboundN2nCaptureTransport transport =
+          OutboundN2nCaptureTransport.open(settings())) {
+        assertTrue(transport.connect(refusedPeer).isEmpty());
+        OutboundN2nCaptureTransport.Event.HandshakeRefused refused =
+            awaitEvent(
+                transport,
+                OutboundN2nCaptureTransport.Event.HandshakeRefused.class,
+                Duration.ofSeconds(1));
+        assertEquals(refusedPeer, refused.peer());
+        assertTrue(refused.reason().contains("VersionMismatch"), refused.reason());
+      }
+      awaitServer(server, failure);
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void successfulPeerDiscoveryIsPublishedAsCopiedProviderTelemetry() throws Exception {
+    PeerAddress shared = new PeerAddress.Ipv4(0x08080808L, 3001);
+    PeerDeliveryObserver.Peer expected =
+        new PeerDeliveryObserver.Peer(new byte[] {8, 8, 8, 8}, 3001);
+    try (ServerSocket listener = new ServerSocket(0)) {
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      Thread server =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try (Socket socket = listener.accept()) {
+                      Mux mux =
+                          new Mux(
+                              new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+                      try {
+                        mux.start();
+                        var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+                        var proposal = handshake.receive(Handshake::decodeProposal);
+                        int version = proposal.lastKey();
+                        handshake.send(
+                            Handshake.acceptVersion(
+                                version,
+                                new VersionData(
+                                    settings().networkMagic(),
+                                    false,
+                                    Handshake.PEER_SHARING_ENABLED,
+                                    false)));
+                        new PeerSharingServer(
+                                mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                                amount -> List.of(shared))
+                            .run();
+                      } finally {
+                        mux.close();
+                      }
+                    } catch (Throwable serverFailure) {
+                      failure.set(serverFailure);
+                    }
+                  });
+      PeerDeliveryObserver.Peer source =
+          new PeerDeliveryObserver.Peer(
+              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+
+      try (OutboundN2nCaptureTransport transport =
+          OutboundN2nCaptureTransport.open(settings(true, List.of()))) {
+        PeerSelectionRuntime.Connection connection =
+            transport.connect(source).orElseThrow();
+        assertEquals(List.of(expected), connection.discover(1));
+        OutboundN2nCaptureTransport.Event.PeerDiscovery discovery =
+            awaitEvent(
+                transport,
+                OutboundN2nCaptureTransport.Event.PeerDiscovery.class,
+                Duration.ofSeconds(1));
+        assertEquals(source, discovery.peer());
+        assertEquals(List.of(expected), discovery.peers());
+        assertThrows(UnsupportedOperationException.class, () -> discovery.peers().clear());
+        connection.close();
+      }
+      awaitServer(server, failure);
+    }
   }
 
   @Test
@@ -372,6 +490,29 @@ final class OutboundN2nCaptureTransportTest {
       }
     }
     return false;
+  }
+
+  private static <T extends OutboundN2nCaptureTransport.Event> T awaitEvent(
+      OutboundN2nCaptureTransport transport, Class<T> type, Duration timeout)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    while (System.nanoTime() < deadline) {
+      Optional<OutboundN2nCaptureTransport.Event> event =
+          transport.poll(Duration.ofMillis(25));
+      if (event.isPresent() && type.isInstance(event.get())) {
+        return type.cast(event.get());
+      }
+    }
+    throw new AssertionError("timed out awaiting " + type.getSimpleName());
+  }
+
+  private static void awaitServer(Thread server, AtomicReference<Throwable> failure)
+      throws InterruptedException {
+    server.join(5_000);
+    assertFalse(server.isAlive(), "telemetry test peer must terminate");
+    if (failure.get() != null) {
+      throw new AssertionError("telemetry test peer failed", failure.get());
+    }
   }
 
   private static int observedRequestedPeerSharing(OutboundN2nCaptureTransport.Settings settings)

@@ -202,6 +202,37 @@ final class PeerSelectionLoopTest {
   }
 
   @Test
+  void rootReplacementsAreActorQueuedFifoAndDoNotCloseAnActivePeer() {
+    FakeCm cm = new FakeCm(Set.of(), List.of());
+    PeerSelectionLoop loop = loop(INLINE, cm, targets(5, 1, 1), peers(1));
+    loop.runUntilSettled(100);
+    assertEquals(peers(1), loop.activePeers());
+
+    Set<PeerAddress> intermediateConfigured = new java.util.LinkedHashSet<>(peers(2));
+    Set<PeerAddress> intermediateLocal = new java.util.LinkedHashSet<>(peers(3));
+    loop.replaceRoots(intermediateConfigured, intermediateLocal);
+    intermediateConfigured.clear();
+    intermediateLocal.clear();
+    loop.replaceRoots(peers(4), peers(5));
+
+    assertEquals(peers(1), loop.configuredRoots());
+    assertTrue(
+        loop.knownPeers().stream().noneMatch(peers(2, 3, 4, 5)::contains),
+        "replacement commands do not mutate actor state on the caller thread");
+
+    loop.tick();
+
+    assertEquals(peers(4), loop.configuredRoots());
+    assertEquals(peers(5), loop.localRoots());
+    assertEquals(
+        peers(1, 2, 3, 4, 5),
+        loop.knownPeers(),
+        "the intermediate roots prove both queued replacements ran in FIFO order");
+    assertEquals(peers(1), loop.activePeers());
+    assertEquals(0, cm.made.get(peer(1)).closed, "root replacement never closes an active peer");
+  }
+
+  @Test
   void shedsEstablishedWhenTargetLowered() {
     // The memory-pressure governor's mechanism: lowering the established/active target makes the
     // loop

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +40,11 @@ final class PeerSelectionRuntimeTest {
 
   private static final PeerDeliveryObserver.Peer PEER =
       new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, 3001);
+
+  private static PeerDeliveryObserver.Peer peer(int lastOctet) {
+    return new PeerDeliveryObserver.Peer(
+        new byte[] {127, 0, 0, (byte) lastOctet}, 3001);
+  }
 
   @Test
   void deterministicTransportLifecycleStaysBehindFacadeTypes() {
@@ -98,6 +104,97 @@ final class PeerSelectionRuntimeTest {
       assertEquals(Set.of(PEER), runtime.snapshot().active());
     }
     assertTrue(closed.get());
+  }
+
+  @Test
+  void rootReplacementsAreAppliedFifoWithoutAbruptlyClosingAnActivePeer() {
+    PeerDeliveryObserver.Peer firstRoot = peer(1);
+    PeerDeliveryObserver.Peer intermediateConfigured = peer(2);
+    PeerDeliveryObserver.Peer intermediateLocal = peer(3);
+    PeerDeliveryObserver.Peer finalConfigured = peer(4);
+    PeerDeliveryObserver.Peer finalLocal = peer(5);
+    AtomicInteger closes = new AtomicInteger();
+    PeerSelectionRuntime.Transport transport =
+        candidate ->
+            Optional.of(
+                new PeerSelectionRuntime.Connection() {
+                  @Override
+                  public PeerDeliveryObserver.Peer peer() {
+                    return candidate;
+                  }
+
+                  @Override
+                  public void activate() {}
+
+                  @Override
+                  public void deactivate() {}
+
+                  @Override
+                  public List<PeerDeliveryObserver.Peer> discover(int limit) {
+                    return List.of();
+                  }
+
+                  @Override
+                  public boolean isAlive() {
+                    return true;
+                  }
+
+                  @Override
+                  public boolean supportsPeerSharing() {
+                    return false;
+                  }
+
+                  @Override
+                  public void close() {
+                    closes.incrementAndGet();
+                  }
+                });
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 5, 1, 1),
+                Set.of(firstRoot),
+                Set.of(),
+                Duration.ofMillis(1)),
+            transport,
+            new PeerDeliveryObserver(),
+            Runnable::run);
+    runtime.converge(8);
+
+    runtime.replaceRoots(
+        new PeerSelectionRuntime.Roots(
+            Set.of(intermediateConfigured), Set.of(intermediateLocal)));
+    runtime.replaceRoots(
+        new PeerSelectionRuntime.Roots(Set.of(finalConfigured), Set.of(finalLocal)));
+
+    assertEquals(
+        new PeerSelectionRuntime.Roots(Set.of(firstRoot), Set.of()), runtime.roots());
+    assertFalse(
+        runtime.snapshot().known().contains(intermediateConfigured),
+        "root changes wait for the actor's next serialized tick");
+
+    runtime.converge(1);
+
+    assertEquals(
+        new PeerSelectionRuntime.Roots(Set.of(finalConfigured), Set.of(finalLocal)),
+        runtime.roots());
+    assertEquals(
+        Set.of(
+            firstRoot,
+            intermediateConfigured,
+            intermediateLocal,
+            finalConfigured,
+            finalLocal),
+        runtime.snapshot().known(),
+        "both queued replacements apply in FIFO order before the final roots are published");
+    assertEquals(Set.of(firstRoot), runtime.snapshot().active());
+    assertEquals(0, closes.get(), "replacing roots must not abruptly close an active peer");
+
+    runtime.close();
+    assertEquals(1, closes.get(), "runtime close still owns the retained connection");
+    assertThrows(
+        IllegalStateException.class,
+        () -> runtime.replaceRoots(new PeerSelectionRuntime.Roots(Set.of(), Set.of())));
   }
 
   @Test
@@ -386,6 +483,29 @@ final class PeerSelectionRuntimeTest {
         new PeerSelectionRuntime.Snapshot(Set.of(PEER), Set.of(PEER), Set.of(), false);
     assertFalse(snapshot.running());
     assertThrows(UnsupportedOperationException.class, () -> snapshot.known().clear());
+
+    LinkedHashSet<PeerDeliveryObserver.Peer> configured = new LinkedHashSet<>(Set.of(PEER));
+    LinkedHashSet<PeerDeliveryObserver.Peer> local = new LinkedHashSet<>(Set.of(peer(2)));
+    PeerSelectionRuntime.Roots roots = new PeerSelectionRuntime.Roots(configured, local);
+    configured.clear();
+    local.clear();
+    assertEquals(Set.of(PEER), roots.configured());
+    assertEquals(Set.of(peer(2)), roots.local());
+    assertThrows(UnsupportedOperationException.class, () -> roots.configured().clear());
+    assertThrows(
+        NullPointerException.class, () -> new PeerSelectionRuntime.Roots(null, Set.of()));
+    assertThrows(
+        NullPointerException.class, () -> new PeerSelectionRuntime.Roots(Set.of(), null));
+
+    Set<PeerDeliveryObserver.Peer> tooMany = new LinkedHashSet<>();
+    for (int i = 0; i <= 10_000; i++) {
+      tooMany.add(
+          new PeerDeliveryObserver.Peer(
+              new byte[] {10, 0, (byte) (i >>> 8), (byte) i}, i + 1));
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PeerSelectionRuntime.Roots(tooMany, Set.of()));
   }
 
   @Test
