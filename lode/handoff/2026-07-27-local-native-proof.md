@@ -15,7 +15,15 @@ The repair is on `split/local-native-proof-hardening-1208091c6`, based exactly o
 tip. Its separate RED commits are `48557cfc74d65954e58c91f3b38dbd71ecd791a4`,
 `4a5105e3e007c11dc7fff418a06304bc6deb3cf7`, and
 `f11a1a6c282bfd8bd5b7fb3e112b0135dc78cdec`. GREEN is
-`fd6be36051b40151cf2548d24fe8716ce35fd266`. It is not merged or pushed.
+`fd6be36051b40151cf2548d24fe8716ce35fd266`.
+
+A later independent review found that ambient Git configuration and repository/object environment
+could still affect a run. That reviewed tip is frozen at
+`backup/local-native-proof-git-env-rejected-daeca7890`. Its repair is on
+`split/local-native-proof-git-env-repair-daeca7890`, with RED
+`fc387172053ec8df2d51724f5af6b50106b2b9fa` and GREEN
+`3aa6bac69e307ec615acd987a8561281070e8697`. It is not merged or pushed and must receive a fresh
+independent review.
 
 ## Read first
 
@@ -36,9 +44,22 @@ properties, and complete bundle inventory.
 
 The repaired authority boundary treats the repository root, candidate checkout, and both run
 clones as four independent roots. The coordinator rejects ordinary or HTTP alternates, shared Git
-common-object directories, and any shared regular-file inode across those roots, both before and
-after execution. The verifier independently repeats the corresponding alternates, common-object,
-and inode checks between the two live authority repositories and validates the sealed per-run
+common-object directories, shared or nested canonical object directories, and any shared
+regular-file inode across those roots, both before and after execution. Repository-affecting
+ambient Git config, repository/worktree/index, graft/replacement, namespace, template, executable,
+and object-store variables are one fail-closed input class. All `GIT_*` state is then cleared before
+each bound Git call; system/global config and replacement objects stay disabled for coordinator,
+verifier, and transitive child Git.
+
+Each run retains a complete tracked-file checkout ledger with exact source SHA/tree, Git mode and
+blob id, raw-byte SHA-256, and size. The coordinator computes the raw Git blob id directly from
+every checked-out file before execution, repeats the comparison afterward, and requires the
+ledgers to remain byte-identical. The verifier matches both ledgers to the exact candidate commit
+tree and independently hashes the candidate checkout. This closes clean-status false negatives
+such as `core.autocrlf` normalizing a byte-rewritten checkout back to a clean status.
+
+The verifier independently repeats the corresponding alternates, common/object-directory, and
+inode checks between the two live authority repositories and validates the sealed per-run
 inventories. The exact three-row contract and the supported-API census are parsed rather than
 matched as free text; their committed bytes and stable row fields are part of the evidence.
 
@@ -82,18 +103,17 @@ three rows. Cross-platform D08 stays open.
   fixture runs plus wrong source/platform/rows/census, every exact non-skipped JUnit testcase,
   comment/text-forged XML, missing secp loadability, forged/swapped logs and arguments, same/nested
   authority roots, ordinary and HTTP alternates, linked worktrees with a shared common object
-  store, cross-root hardlinks, colliding caches, parent Cargo configuration and runtime injection,
-  poisoned child Git, Java/daemon/worker mismatch, native/tool mutation,
+  store, distinct canonical object stores, cross-root hardlinks, colliding caches, parent Cargo
+  configuration and runtime injection, all repository-affecting ambient `GIT_*` inputs, a concrete
+  `core.autocrlf` checkout-byte rewrite, poisoned child Git, Java/daemon/worker mismatch,
+  native/tool mutation,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
   replacement preservation.
-- `/nix/store/5lr3z3mqgj186p8drycnnkxh7zs13kf0-shellcheck-0.11.0-bin/bin/shellcheck
-  scripts/architecture/run-local-split-native-proof.sh
-  scripts/architecture/verify-local-split-native-proof.sh
-  scripts/test/local-split-native-proof-test.sh` — PASS.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
 
-Scheduled forge-PDF regeneration was active during the synthetic work. No Nix environment, real
-Gradle, Java, Cargo/Rust build, formatter, remote, deployment, or live action was started.
+Scheduled forge-PDF regeneration remained active during this synthetic work, so the focused pinned
+ShellCheck gate is deferred to the next safe scheduler gap. No Nix environment, real Gradle, Java,
+Cargo/Rust build, formatter, remote, deployment, or live action was started.
 
 ## Next safe move
 
