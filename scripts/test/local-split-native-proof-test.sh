@@ -357,6 +357,19 @@ verify_without_fixture_opt_in() {
     --rustc "$fake_rustc" \
     --git "$fake_git"
 }
+verify_fixture_repository() {
+  local candidate_repository=$1
+  local candidate_bundle=$2
+  "$verifier" \
+    --allow-fixture \
+    --repository "$candidate_repository" \
+    --bundle "$candidate_bundle" \
+    --gradle "$fake_gradle" \
+    --java "$fake_java" \
+    --cargo "$fake_cargo" \
+    --rustc "$fake_rustc" \
+    --git "$fake_git"
+}
 common=(
   --fixture-mode
   --repository "$source_repository"
@@ -436,6 +449,142 @@ grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
 verify_fixture "$bundle" >"$TMP/verify.out"
 grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   "$TMP/verify.out" || fail "verifier omitted exact native rows"
+
+shell_startup_marker="$TMP/shell-startup-marker"
+printf '%s\n' 'printf "startup injection ran\n" >>"$SHELL_STARTUP_MARKER"' \
+  >"$TMP/bash-env-injection"
+expect_failure "coordinator rejects startup-file injection before help" \
+  "must be executed directly by its privileged shell" \
+  env BASH_ENV="$TMP/bash-env-injection" SHELL_STARTUP_MARKER="$shell_startup_marker" \
+    "$coordinator" --help
+[[ ! -e "$shell_startup_marker" ]] \
+  || fail "privileged coordinator startup executed BASH_ENV"
+expect_failure "verifier rejects startup-file injection before help" \
+  "must be executed directly by its privileged shell" \
+  env BASH_ENV="$TMP/bash-env-injection" SHELL_STARTUP_MARKER="$shell_startup_marker" \
+    "$verifier" --help
+[[ ! -e "$shell_startup_marker" ]] \
+  || fail "privileged verifier startup executed BASH_ENV"
+expect_failure "explicit interpreter cannot bypass privileged verifier startup" \
+  "must be executed directly by its privileged shell" \
+  /bin/bash "$verifier" --help
+
+perl_function_marker="$TMP/exported-perl-function-marker"
+expect_failure "exported perl function cannot replace verifier authority" \
+  "ambient shell function environment is forbidden" \
+  env \
+    INJECTION_MARKER="$perl_function_marker" \
+    'BASH_FUNC_perl%%=() { printf "exported perl function ran\n" >>"$INJECTION_MARKER"; command /usr/bin/perl "$@"; }' \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git"
+[[ ! -e "$perl_function_marker" ]] \
+  || fail "verifier executed the exported perl function"
+expect_failure "Perl module injection is forbidden" \
+  "ambient Perl environment is forbidden" \
+  env PERL5OPT=-Mstrict \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git"
+
+fsmonitor_marker="$TMP/fsmonitor-executed"
+cat >"$TMP/hostile-fsmonitor" <<'HOSTILE_FSMONITOR'
+#!/bin/sh
+printf 'fsmonitor executed\n' >"$FSMONITOR_MARKER"
+exit 1
+HOSTILE_FSMONITOR
+chmod 0755 "$TMP/hostile-fsmonitor"
+git -C "$source_repository" config core.fsmonitor "$TMP/hostile-fsmonitor"
+expect_failure "repository-local fsmonitor is rejected without execution" \
+  "unsafe repository-local Git configuration" \
+  env FSMONITOR_MARKER="$fsmonitor_marker" \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git"
+[[ ! -e "$fsmonitor_marker" ]] \
+  || fail "repository-local fsmonitor executed during verification"
+git -C "$source_repository" config --unset core.fsmonitor
+
+hooks_directory="$TMP/hostile-hooks"
+mkdir "$hooks_directory"
+cat >"$hooks_directory/post-checkout" <<'HOSTILE_HOOK'
+#!/bin/sh
+exit 99
+HOSTILE_HOOK
+chmod 0755 "$hooks_directory/post-checkout"
+git -C "$source_repository" config core.hooksPath "$hooks_directory"
+expect_failure "repository-local hooks path is rejected" \
+  "unsafe repository-local Git configuration" \
+  verify_fixture "$bundle"
+git -C "$source_repository" config --unset core.hooksPath
+
+git -C "$source_repository" config diff.proof.command "$TMP/hostile-diff"
+expect_failure "repository-local executable Git config is rejected" \
+  "unsafe repository-local Git configuration" \
+  verify_fixture "$bundle"
+git -C "$source_repository" config --unset diff.proof.command
+
+git -C "$tool_repository" update-index --skip-worktree settings.gradle.kts
+printf '%s\n' 'skip-worktree forged tool input' >>"$tool_repository/settings.gradle.kts"
+expect_failure "skip-worktree cannot hide modified tool-root bytes" \
+  "tool root tracked bytes differ from the exact source commit" \
+  verify_fixture "$bundle"
+git -C "$tool_repository" update-index --no-skip-worktree settings.gradle.kts
+git -C "$tool_repository" checkout -- settings.gradle.kts
+
+git -C "$tool_repository" update-index --assume-unchanged settings.gradle.kts
+printf '%s\n' 'assume-unchanged forged tool input' >>"$tool_repository/settings.gradle.kts"
+expect_failure "assume-unchanged cannot hide modified tool-root bytes" \
+  "tool root tracked bytes differ from the exact source commit" \
+  verify_fixture "$bundle"
+git -C "$tool_repository" update-index --no-assume-unchanged settings.gradle.kts
+git -C "$tool_repository" checkout -- settings.gradle.kts
+
+for hidden_git_state in grafts shallow promisor; do
+  linked_seed="$TMP/linked-$hidden_git_state-seed"
+  linked_source="$TMP/linked-$hidden_git_state-source"
+  git clone -q --no-local --no-hardlinks "$seed_repository" "$linked_seed"
+  git -C "$linked_seed" worktree add -q --detach "$linked_source" "$source_sha"
+  linked_common=$(git -C "$linked_source" rev-parse --path-format=absolute --git-common-dir)
+  case "$hidden_git_state" in
+    grafts)
+      mkdir -p "$linked_common/info"
+      : >"$linked_common/info/grafts"
+      expected_hidden_state="legacy Git grafts"
+      ;;
+    shallow)
+      : >"$linked_common/shallow"
+      expected_hidden_state="shallow"
+      ;;
+    promisor)
+      mkdir -p "$linked_common/objects/pack"
+      : >"$linked_common/objects/pack/fixture.promisor"
+      expected_hidden_state="promisor object state"
+      ;;
+  esac
+  expect_failure "linked-worktree common $hidden_git_state state is rejected" \
+    "$expected_hidden_state" \
+    verify_fixture_repository "$linked_source" "$bundle"
+done
+
 for git_environment_name in "${git_environment_names[@]}"; do
   expect_failure "ambient $git_environment_name verifier input" \
     "ambient Git repository/config environment is forbidden" \
