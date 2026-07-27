@@ -19,6 +19,8 @@ package com.zw3rk.bean.fuzzer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -35,6 +37,8 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message.TxIdA
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -139,6 +143,22 @@ final class N2nConsumerFuzzTest {
     return id;
   }
 
+  private record BoundBody(byte[] txId, byte[] cbor) {}
+
+  private static BoundBody bindableBody(byte[] standaloneTx) {
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(standaloneTx));
+      long arity = reader.readArrayHeader();
+      if (arity != 3 && arity != 4) {
+        return null;
+      }
+      byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      return new BoundBody(Blake2b.hash256(body), standaloneTx);
+    } catch (RuntimeException malformed) {
+      return null;
+    }
+  }
+
   // ---- Scenario A: a provider that floods more txids than the requested window is torn down. ----
   @Test
   @Timeout(30)
@@ -163,15 +183,17 @@ final class N2nConsumerFuzzTest {
   // admit-rejected — never admitted — and the consumer keeps serving. ----
   @Test
   @Timeout(30)
-  void adversarialTxsDeliveredInWindowAreNeverAdmitted() throws Exception {
+  void bindableAdversarialTxsDeliveredInWindowAreNeverAdmitted() throws Exception {
     Harness h = new Harness();
-    List<byte[]> invalidTxs = new ArrayList<>();
+    List<BoundBody> invalidTxs = new ArrayList<>();
     for (AdversarialTx t : ConwayTxFuzzer.corpus()) {
       if (t.expect() == AdversarialTx.Expect.REJECT_ANY) {
-        invalidTxs.add(t.cbor());
+        BoundBody body = bindableBody(t.cbor());
+        if (body != null) {
+          invalidTxs.add(body);
+        }
       }
     }
-    Random rng = new Random(2);
 
     h.send(new TxSubmission2Message.Init());
     // Deliver the invalid txs in windows of MAX_UNACKED (10).
@@ -181,14 +203,15 @@ final class N2nConsumerFuzzTest {
       int batch = Math.min(10, invalidTxs.size() - i);
       List<TxIdAndSize> announce = new ArrayList<>();
       for (int j = 0; j < batch; j++) {
-        announce.add(new TxIdAndSize(randomTxId(rng), invalidTxs.get(i + j).length));
+        BoundBody body = invalidTxs.get(i + j);
+        announce.add(new TxIdAndSize(body.txId(), TxSubmission2.txWireSize(body.cbor().length)));
       }
       h.send(new ReplyTxIds(announce));
       // The consumer doesn't already hold these (fresh ids) so it requests them all.
       RequestTxs req = (RequestTxs) h.recv();
       List<byte[]> reply = new ArrayList<>();
       for (int j = 0; j < req.txIds().size(); j++) {
-        reply.add(invalidTxs.get(i + j));
+        reply.add(invalidTxs.get(i + j).cbor());
       }
       h.send(new ReplyTxs(reply));
       i += batch;
@@ -199,6 +222,29 @@ final class N2nConsumerFuzzTest {
     assertTrue(h.consumerTerminated(), "the consumer ends cleanly on Done");
     assertEquals(
         0, h.mempool.size(), "no fundamentally-invalid tx pulled over N2N is ever admitted");
+  }
+
+  @Test
+  @Timeout(30)
+  void undecodableTxBodyIsTornDownAndNeverAdmitted() throws Exception {
+    byte[] malformed =
+        ConwayTxFuzzer.corpus().stream()
+            .filter(tx -> tx.expect() == AdversarialTx.Expect.REJECT_ANY)
+            .map(AdversarialTx::cbor)
+            .filter(tx -> bindableBody(tx) == null)
+            .findFirst()
+            .orElseThrow();
+    Harness h = new Harness();
+
+    h.send(new TxSubmission2Message.Init());
+    assertTrue(h.recv() instanceof RequestTxIds, "expected RequestTxIds");
+    h.send(new ReplyTxIds(List.of(new TxIdAndSize(randomTxId(new Random(2)), malformed.length))));
+    assertTrue(h.recv() instanceof RequestTxs, "expected RequestTxs");
+    h.send(new ReplyTxs(List.of(malformed)));
+
+    assertTrue(
+        h.consumerTerminated(), "an undecodable body is a peer violation, not an admission result");
+    assertEquals(0, h.mempool.size(), "the malformed body never reaches the mempool");
   }
 
   // ---- Scenario C: replying with more transactions than requested is torn down. ----
