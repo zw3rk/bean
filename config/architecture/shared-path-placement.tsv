@@ -58,6 +58,7 @@ config/architecture/lode-ownership.tsv	split-coordinator-only	-	-	-	split-coordi
 config/architecture/module-layers.tsv	owner-root-generated	bitgongjakso,zw3rk,kalxas	config/architecture/module-layers.tsv	repository-root-template	all-owners	standalone-dependency-direction	READY
 config/architecture/network-provider-migration.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/node-diagnostics-supported-api.txt	owner-root-copy	zw3rk	config/architecture/node-diagnostics-supported-api.txt	-	zw3rk	-	READY
+config/architecture/owner-root-coordinate-conversion.tsv	split-coordinator-only	-	-	-	split-coordinator	coordinate-conversion-and-cold-owner-proof	BLOCKED
 config/architecture/repository-boundary-contracts.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/shared-path-placement.tsv	split-coordinator-only	-	-	-	split-coordinator	durable-coordinator-archive-path	BLOCKED
 config/license-header.txt	owner-root-copy	bitgongjakso,zw3rk,kalxas	config/license-header.txt	-	split-coordinator	-	READY

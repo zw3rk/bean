@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CHECKER="$ROOT/scripts/check-owner-root-templates.sh"
+CONVERSIONS="$ROOT/config/architecture/owner-root-coordinate-conversion.tsv"
+ARTIFACT_FAMILY="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
+DEPENDENCY_CHECKER="$ROOT/scripts/check-dependency-direction.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-roots-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -53,6 +56,128 @@ assert_contains "bitgongjakso notice identity" "$output" \
   $'NOTICE\tbitgongjakso\tupstream-attribution=retained\troot-identical=no'
 assert_contains "kalxas notice identity" "$output" \
   $'NOTICE\tkalxas\tupstream-attribution=retained\troot-identical=no'
+
+[[ -f "$CONVERSIONS" ]] || fail "missing owner coordinate-conversion contract"
+[[ -f "$ARTIFACT_FAMILY" ]] || fail "missing zw3rk artifact-family contract"
+
+declare -A published_artifact=()
+while IFS=$'\t' read -r project artifact _; do
+  [[ "$project" == project ]] && continue
+  published_artifact[$project]=$artifact
+done <"$ARTIFACT_FAMILY"
+
+conversion_header=$(
+  IFS= read -r line <"$CONVERSIONS"
+  printf '%s' "$line"
+)
+[[ "$conversion_header" == $'owner\tsource_project\tbuild_path\tedge_kind\tconfiguration\ttarget_project\ttarget_owner\trequired_coordinate\tstatus' ]] \
+  || fail "malformed owner coordinate-conversion header"
+
+conversion_count=0
+bitgongjakso_conversion_count=0
+kalxas_conversion_count=0
+previous_conversion=
+while IFS=$'\t' read -r owner source_project build_path edge_kind configuration \
+  target_project target_owner required_coordinate status extra; do
+  [[ "$owner" == owner ]] && continue
+  [[ -z "${extra:-}" ]] || fail "coordinate-conversion row has extra fields"
+  row=$(
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
+      "$owner" "$source_project" "$build_path" "$edge_kind" "$configuration" \
+      "$target_project" "$target_owner" "$required_coordinate" "$status"
+  )
+  [[ -z "$previous_conversion" || "$row" > "$previous_conversion" ]] \
+    || fail "coordinate-conversion rows are not strictly byte-sorted"
+  previous_conversion=$row
+  [[ "$owner" == bitgongjakso || "$owner" == kalxas ]] \
+    || fail "unexpected conversion owner: $owner"
+  [[ "$build_path" == "$source_project/build.gradle.kts" && -f "$ROOT/$build_path" ]] \
+    || fail "conversion row names a missing or foreign build file: $build_path"
+  [[ "$edge_kind" == MAIN || "$edge_kind" == TEST ]] \
+    || fail "unexpected conversion edge kind: $edge_kind"
+  [[ "$target_owner" == zw3rk ]] || fail "conversion target is not zw3rk-owned: $target_project"
+  [[ -n "${published_artifact[$target_project]+x}" ]] \
+    || fail "conversion target is absent from the zw3rk artifact family: $target_project"
+  [[ "$required_coordinate" == \
+    "com.zw3rk.bean:${published_artifact[$target_project]}:"'${ZW3RK_ARTIFACT_VERSION}' ]] \
+    || fail "conversion row has the wrong immutable coordinate: $required_coordinate"
+  [[ "$status" == REQUIRED_NOT_CONVERTED ]] \
+    || fail "conversion row does not preserve the RED status: $status"
+  ((conversion_count += 1))
+  if [[ "$owner" == bitgongjakso ]]; then
+    ((bitgongjakso_conversion_count += 1))
+  else
+    ((kalxas_conversion_count += 1))
+  fi
+done <"$CONVERSIONS"
+[[ "$conversion_count" -eq 51 ]] \
+  || fail "expected 51 exact cross-owner conversion rows, found $conversion_count"
+[[ "$bitgongjakso_conversion_count" -eq 30 ]] \
+  || fail "expected 30 Bitgongjakso conversion rows, found $bitgongjakso_conversion_count"
+[[ "$kalxas_conversion_count" -eq 21 ]] \
+  || fail "expected 21 Kalxas conversion rows, found $kalxas_conversion_count"
+
+awk -F '\t' 'NR > 1 {
+  print $1 "\t" $2 "\t" $4 "\t" $5 "\t" $6 "\t" $7
+}' "$CONVERSIONS" | sort >"$TMP/contract-cross-owner-edges.tsv"
+"$DEPENDENCY_CHECKER" |
+  awk -F '\t' '
+    $1 == "PROJECT" {
+      project = $2
+      for (field = 3; field <= NF; ++field) {
+        split($field, pair, "=")
+        if (pair[1] == "owner") {
+          owner[project] = pair[2]
+        }
+      }
+    }
+    $1 == "MAIN" || $1 == "TEST" {
+      if (owner[$2] != owner[$4]) {
+        print owner[$2] "\t" $2 "\t" $1 "\t" $3 "\t" $4 "\t" owner[$4]
+      }
+    }
+  ' | sort >"$TMP/discovered-cross-owner-edges.tsv"
+if ! cmp -s \
+  "$TMP/contract-cross-owner-edges.tsv" "$TMP/discovered-cross-owner-edges.tsv"; then
+  diff -u \
+    "$TMP/contract-cross-owner-edges.tsv" "$TMP/discovered-cross-owner-edges.tsv" >&2 || true
+  fail "coordinate-conversion contract differs from the discovered owner frontier"
+fi
+
+# RED contract: an exact committed owner tree is not cold-buildable while one of these source
+# project dependencies survives. Do not satisfy this with dummy projects, dependency substitution,
+# an init script, or a generated/uncommitted rewrite of the materialized repository.
+while IFS=$'\t' read -r owner source_project build_path edge_kind configuration \
+  target_project target_owner required_coordinate status; do
+  [[ "$owner" == owner ]] && continue
+  if grep -Eq \
+    "${configuration}[[:space:]]*\\([[:space:]]*project[[:space:]]*\\([[:space:]]*\\\"?:${target_project}\\\"?[[:space:]]*\\)[[:space:]]*\\)" \
+    "$ROOT/$build_path"; then
+    fail "unconverted $owner edge: $build_path $configuration project(:$target_project)"
+  fi
+done <"$CONVERSIONS"
+
+for owner in zw3rk bitgongjakso kalxas; do
+  template="$ROOT/config/architecture/$owner-root-template"
+  grep -Eq '^cut-cold-check:' "$template/Makefile" \
+    || fail "$owner Makefile lacks cut-cold-check"
+  for variable in ZW3RK_ARTIFACT_REPOSITORY_URI ZW3RK_ARTIFACT_VERSION; do
+    grep -Fq "$variable" "$template/Makefile" \
+      || fail "$owner Makefile does not require $variable"
+    grep -Fq "$variable" "$template/settings.gradle.kts" \
+      || fail "$owner settings do not consume $variable"
+  done
+  grep -Fq 'RepositoriesMode.FAIL_ON_PROJECT_REPOS' "$template/settings.gradle.kts" \
+    || fail "$owner settings do not fail on project repositories"
+  grep -Fq 'exclusiveContent' "$template/settings.gradle.kts" \
+    || fail "$owner settings do not confine the zw3rk group"
+  grep -Fq 'includeGroup("com.zw3rk.bean")' "$template/settings.gradle.kts" \
+    || fail "$owner settings do not confine the zw3rk group"
+  grep -Fq -- '--dependency-verification strict' "$template/Makefile" \
+    || fail "$owner cold check does not require strict dependency verification"
+  grep -Fq 'READY_EXACT_IMMUTABLE_ARTIFACT_COLD_CHECK' "$template/README.md" \
+    || fail "$owner README does not record cold-check readiness"
+done
 
 fixture="$TMP/source"
 git clone -q --shared "$ROOT" "$fixture"
