@@ -154,7 +154,9 @@ final class SettledBlockReaderTest {
 
     Path corrupt = temporaryDirectory.resolve("corrupt");
     Files.createDirectories(corrupt);
-    Files.write(corrupt.resolve("seg-00000000.dat"), new byte[] {0x01, 0x02, 0x03});
+    Path segmentTarget = temporaryDirectory.resolve("segment-target");
+    Files.write(segmentTarget, new byte[] {0x01, 0x02, 0x03});
+    Files.createSymbolicLink(corrupt.resolve("seg-00000000.dat"), segmentTarget);
     assertThrows(
         SettledBlockReader.CorruptStoreException.class, () -> SettledBlockReader.open(corrupt));
 
