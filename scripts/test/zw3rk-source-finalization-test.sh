@@ -190,6 +190,9 @@ new_fixture() {
   printf 'zw3rk node\n' >"$source/node.txt"
   write_fixture_makefile "$source/Makefile"
   install_safe_fixture_hooks "$source"
+  mkdir -p "$source/scripts/architecture"
+  cp "$ROOT/scripts/architecture/rename-no-replace.c" \
+    "$source/scripts/architecture/rename-no-replace.c"
   git_commit_all "$source" "fixture: combined cut"
   git -C "$source" remote add origin \
     https://example.invalid/zw3rk/cardano-bean.git
@@ -229,6 +232,12 @@ new_fixture() {
   printf 'protected www\n' >"$base/protected/www/index.html"
   git_commit_all "$base/protected/www" "fixture: protected www"
   printf 'protected profile\n' >"$base/protected/profile/profile.jfr"
+  if command -v xattr >/dev/null 2>&1; then
+    xattr -w com.cardano.bean.fixture protected \
+      "$base/protected/profile/profile.jfr" 2>/dev/null || true
+    xattr -w com.cardano.bean.fixture protected \
+      "$base/protected/www/index.html" 2>/dev/null || true
+  fi
 
   new_downstream_repository "$base/kalxas/cardano-bean" kalxas
   new_downstream_repository "$base/bitgongjakso/cardano-bean" bitgongjakso
@@ -386,6 +395,19 @@ wait_for_barrier() {
   fail "finalizer barrier was not reached: $ready"
 }
 
+assert_log_order() {
+  local log=$1
+  shift
+  local previous=0 pattern line
+  for pattern in "$@"; do
+    line=$(awk -v pattern="$pattern" -v previous="$previous" \
+      'NR > previous && index($0, pattern) { print NR; exit }' "$log")
+    [[ -n "$line" ]] \
+      || fail "fsync audit lacks '$pattern' after line $previous"
+    previous=$line
+  done
+}
+
 [[ -x "$FINALIZER" ]] || fail "missing executable finalizer: $FINALIZER"
 
 positive=$(new_fixture positive)
@@ -434,6 +456,27 @@ run_finalizer publish "$positive" >/dev/null
 [[ $(sha256_file "$positive/protected/profile/profile.jfr") == "$profile_before" ]] \
   || fail "protected profile changed"
 
+fsync_order=$(new_fixture fsync-order)
+run_finalizer prepare "$fsync_order" >/dev/null
+fsync_log="$fsync_order/fsync-order.log"
+BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG="$fsync_log" \
+  run_finalizer publish "$fsync_order" >/dev/null
+assert_log_order "$fsync_log" \
+  state:SOURCE_MOVE_PENDING \
+  fsync-file:state.properties \
+  fsync-dir:finalization \
+  rename:source-to-backup \
+  fsync-dir:source-parent \
+  fsync-dir:backup-parent \
+  state:SOURCE_BACKED_UP \
+  state:FINAL_MOVE_PENDING \
+  fsync-file:state.properties \
+  rename:stage-to-source \
+  fsync-dir:stage-parent \
+  fsync-dir:source-parent \
+  state:FINAL_PUBLISHED_UNVERIFIED \
+  state:ZW3RK_SOURCE_FINALIZED
+
 wrong_tree=$(new_fixture wrong-tree)
 write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd \
   "$(<"$wrong_tree/expected-commit")"
@@ -456,6 +499,20 @@ permissive_authority=$(new_fixture permissive-authority)
 chmod 0644 "$permissive_authority/zw3rk-source-finalization-authority.properties"
 expect_failure "permissive authority" "authority must be caller-owned mode 0600" \
   run_finalizer prepare "$permissive_authority"
+
+symlink_authority=$(new_fixture symlink-authority)
+mv "$symlink_authority/zw3rk-source-finalization-authority.properties" \
+  "$symlink_authority/zw3rk-source-finalization-authority.real"
+ln -s zw3rk-source-finalization-authority.real \
+  "$symlink_authority/zw3rk-source-finalization-authority.properties"
+expect_failure "symlink authority" "authority must be caller-owned mode 0600" \
+  run_finalizer prepare "$symlink_authority"
+
+hardlink_authority=$(new_fixture hardlink-authority)
+ln "$hardlink_authority/zw3rk-source-finalization-authority.properties" \
+  "$hardlink_authority/zw3rk-source-finalization-authority.hardlink"
+expect_failure "hardlinked authority" "authority must have exactly one link" \
+  run_finalizer prepare "$hardlink_authority"
 
 unaccepted=$(new_fixture unaccepted)
 sed -i.bak 's/status=ACCEPTED/status=REJECTED/' \
@@ -538,6 +595,27 @@ printf 'mutated rehearsal\n' \
 expect_failure "rehearsal mutation" "zw3rk rehearsal repository is not clean" \
   run_finalizer publish "$rehearsal_mutation"
 
+downstream_mutation=$(new_fixture downstream-mutation)
+run_finalizer prepare "$downstream_mutation" >/dev/null
+printf 'dirty downstream\n' \
+  >>"$downstream_mutation/kalxas/cardano-bean/owner.txt"
+expect_failure "downstream mutation" "Kalxas repository is not clean" \
+  run_finalizer publish "$downstream_mutation"
+
+accepted_evidence_tamper=$(new_fixture accepted-evidence-tamper)
+printf 'tamper\n' \
+  >>"$accepted_evidence_tamper/coordinator/transaction/evidence/zw3rk/final-tree.tsv"
+expect_failure "accepted zw3rk evidence tamper" \
+  "zw3rk final tree evidence SHA-256 mismatch" \
+  run_finalizer prepare "$accepted_evidence_tamper"
+
+protected_mutation=$(new_fixture protected-mutation)
+run_finalizer prepare "$protected_mutation" >/dev/null
+printf 'changed profile\n' \
+  >>"$protected_mutation/protected/profile/profile.jfr"
+expect_failure "protected profile mutation" "protected profile tree changed" \
+  run_finalizer publish "$protected_mutation"
+
 rollback_source=$(new_fixture rollback-source)
 run_finalizer prepare "$rollback_source" >/dev/null
 expect_failure "failure after source move" "fixture failpoint after-source-move" \
@@ -603,6 +681,23 @@ wait "$pid" 2>/dev/null || true
 run_finalizer recover "$killed_source" --action rollback >/dev/null
 assert_prepared "$killed_source"
 
+killed_source_complete=$(new_fixture killed-source-complete)
+run_finalizer prepare "$killed_source_complete" >/dev/null
+ready="$killed_source_complete/after-source.ready"
+set_finalizer_args "$killed_source_complete"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-source-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+run_finalizer recover "$killed_source_complete" --action complete >/dev/null
+[[ $(git -C "$killed_source_complete/source/cardano-bean" rev-parse HEAD) == \
+  "$(<"$killed_source_complete/expected-commit")" \
+  && -d "$killed_source_complete/backup/cardano-bean-original/.git" ]] \
+  || fail "source-move complete recovery did not publish and retain backup"
+
 killed_final=$(new_fixture killed-final)
 run_finalizer prepare "$killed_final" >/dev/null
 ready="$killed_final/after-final.ready"
@@ -623,6 +718,77 @@ run_finalizer recover "$killed_final" --action complete >/dev/null
   || fail "explicit complete recovery did not preserve the final repository"
 [[ -d "$killed_final/backup/cardano-bean-original/.git" ]] \
   || fail "explicit complete recovery deleted the original backup"
+
+killed_final_rollback=$(new_fixture killed-final-rollback)
+run_finalizer prepare "$killed_final_rollback" >/dev/null
+ready="$killed_final_rollback/after-final.ready"
+set_finalizer_args "$killed_final_rollback"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-final-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+run_finalizer recover "$killed_final_rollback" --action rollback >/dev/null
+assert_prepared "$killed_final_rollback"
+
+term_source=$(new_fixture term-source)
+run_finalizer prepare "$term_source" >/dev/null
+ready="$term_source/after-source.ready"
+set_finalizer_args "$term_source"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-source-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+kill -TERM "$pid"
+wait "$pid" 2>/dev/null || true
+assert_prepared "$term_source"
+
+term_final=$(new_fixture term-final)
+run_finalizer prepare "$term_final" >/dev/null
+ready="$term_final/after-final.ready"
+set_finalizer_args "$term_final"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-final-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+kill -TERM "$pid"
+wait "$pid" 2>/dev/null || true
+assert_prepared "$term_final"
+
+invalid_recovery=$(new_fixture invalid-recovery)
+run_finalizer prepare "$invalid_recovery" >/dev/null
+expect_failure "invalid recovery action" \
+  "recover requires --action rollback or --action complete" \
+  run_finalizer recover "$invalid_recovery" --action guess
+
+destination_race=$(new_fixture destination-race)
+run_finalizer prepare "$destination_race" >/dev/null
+ready="$destination_race/before-source.ready"
+release="$destination_race/before-source.release"
+set_finalizer_args "$destination_race"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-source-move \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" \
+  >"$destination_race/publish.out" 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+mkdir "$destination_race/backup/cardano-bean-original"
+printf 'preserve race\n' \
+  >"$destination_race/backup/cardano-bean-original/replacement"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "destination-race publish unexpectedly passed"
+fi
+[[ $(<"$destination_race/backup/cardano-bean-original/replacement") == \
+  "preserve race" ]] \
+  || fail "no-replace source rename overwrote a destination race"
+[[ -d "$destination_race/source/cardano-bean/.git" ]] \
+  || fail "destination-race failure moved the original source"
 
 replacement=$(new_fixture replacement)
 run_finalizer prepare "$replacement" >/dev/null
