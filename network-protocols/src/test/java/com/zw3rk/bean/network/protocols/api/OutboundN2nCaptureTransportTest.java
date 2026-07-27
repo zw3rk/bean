@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 final class OutboundN2nCaptureTransportTest {
@@ -131,6 +132,74 @@ final class OutboundN2nCaptureTransportTest {
     raw[0] = 9;
     event.rawHeaderCbor()[1] = 9;
     assertArrayEquals(new byte[] {1, 2}, event.rawHeaderCbor());
+  }
+
+  @Test
+  void closingReturnedCapabilityReleasesTransportCapacityForRedial() {
+    AtomicInteger dials = new AtomicInteger();
+    OutboundN2nCaptureTransport transport =
+        OutboundN2nCaptureTransport.fromDialer(
+            new OutboundN2nCaptureTransport.Settings(
+                2,
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(1),
+                32,
+                1,
+                List.of()),
+            (peer, ignored) -> {
+              dials.incrementAndGet();
+              return Optional.of(link(peer));
+            });
+
+    transport.connect(PEER).orElseThrow().close();
+
+    assertTrue(
+        transport.connect(PEER).isPresent(), "closed links must not consume transport slots");
+    assertTrue(dials.get() >= 2);
+    transport.close();
+  }
+
+  private static OutboundN2nCaptureTransport.Link link(PeerDeliveryObserver.Peer peer) {
+    AtomicBoolean closed = new AtomicBoolean();
+    return new OutboundN2nCaptureTransport.Link() {
+      @Override
+      public PeerDeliveryObserver.Peer peer() {
+        return peer;
+      }
+
+      @Override
+      public void activate() {}
+
+      @Override
+      public void deactivate() {}
+
+      @Override
+      public List<PeerDeliveryObserver.Peer> discover(int limit) {
+        return List.of();
+      }
+
+      @Override
+      public boolean isAlive() {
+        return !closed.get();
+      }
+
+      @Override
+      public boolean supportsPeerSharing() {
+        return false;
+      }
+
+      @Override
+      public Optional<byte[]> fetchBlock(N2nResponderSession.Point point) {
+        return Optional.empty();
+      }
+
+      @Override
+      public void close() {
+        closed.set(true);
+      }
+    };
   }
 
   private static OutboundN2nCaptureTransport.Settings settings() {
