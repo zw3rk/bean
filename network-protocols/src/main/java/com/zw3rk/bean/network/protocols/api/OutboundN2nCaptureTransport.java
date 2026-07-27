@@ -66,7 +66,7 @@ public final class OutboundN2nCaptureTransport
   private final Dialer dialer;
   private final BlockingQueue<Event> events;
   private final Object lifecycle = new Object();
-  private final Map<PeerDeliveryObserver.Peer, Link> links = new LinkedHashMap<>();
+  private final Map<PeerDeliveryObserver.Peer, TrackedLink> links = new LinkedHashMap<>();
   private boolean closed;
   private boolean closeComplete;
   private int inFlightDials;
@@ -121,16 +121,16 @@ public final class OutboundN2nCaptureTransport
       }
     }
 
-    Link accepted = null;
+    TrackedLink accepted = null;
     Link rejected = null;
-    Link previous = null;
+    TrackedLink previous = null;
     synchronized (lifecycle) {
       if (candidate != null) {
         if (closed || !matchesRequestedPeer || links.size() >= settings.maxConnections()) {
           rejected = candidate;
         } else {
-          previous = links.put(peer, candidate);
-          accepted = candidate;
+          accepted = new TrackedLink(peer, candidate);
+          previous = links.put(peer, accepted);
         }
       }
     }
@@ -159,7 +159,7 @@ public final class OutboundN2nCaptureTransport
   /** Fetch one raw block from an active peer without exposing its BlockFetch client/channel. */
   public Optional<byte[]> fetchBlock(
       PeerDeliveryObserver.Peer peer, N2nResponderSession.Point point) {
-    Link link;
+    TrackedLink link;
     synchronized (lifecycle) {
       link = links.get(Objects.requireNonNull(peer, "peer"));
     }
@@ -172,7 +172,7 @@ public final class OutboundN2nCaptureTransport
   /** Close and join every link, reject/close late dials, then publish exactly one CLOSED event. */
   @Override
   public void close() {
-    List<Link> snapshot;
+    List<TrackedLink> snapshot;
     synchronized (lifecycle) {
       if (closed) {
         awaitCloseComplete();
@@ -188,7 +188,7 @@ public final class OutboundN2nCaptureTransport
     } catch (RuntimeException awaitFailure) {
       failure = accumulate(failure, awaitFailure);
     }
-    List<Link> residue;
+    List<TrackedLink> residue;
     synchronized (lifecycle) {
       residue = List.copyOf(links.values());
       links.clear();
@@ -384,6 +384,84 @@ public final class OutboundN2nCaptureTransport
 
   private interface EventSink {
     void emit(Event event);
+  }
+
+  private final class TrackedLink implements Link {
+    private final PeerDeliveryObserver.Peer peer;
+    private final Link delegate;
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final CountDownLatch terminated = new CountDownLatch(1);
+
+    private TrackedLink(PeerDeliveryObserver.Peer peer, Link delegate) {
+      this.peer = peer;
+      this.delegate = delegate;
+    }
+
+    @Override
+    public PeerDeliveryObserver.Peer peer() {
+      return peer;
+    }
+
+    @Override
+    public void activate() {
+      if (!closed.get()) {
+        delegate.activate();
+      }
+    }
+
+    @Override
+    public void deactivate() {
+      if (!closed.get()) {
+        delegate.deactivate();
+      }
+    }
+
+    @Override
+    public List<PeerDeliveryObserver.Peer> discover(int limit) {
+      return closed.get() ? List.of() : delegate.discover(limit);
+    }
+
+    @Override
+    public boolean isAlive() {
+      return !closed.get() && delegate.isAlive();
+    }
+
+    @Override
+    public boolean supportsPeerSharing() {
+      return !closed.get() && delegate.supportsPeerSharing();
+    }
+
+    @Override
+    public Optional<byte[]> fetchBlock(N2nResponderSession.Point point) {
+      return closed.get() ? Optional.empty() : delegate.fetchBlock(point);
+    }
+
+    @Override
+    public void close() {
+      if (!closed.compareAndSet(false, true)) {
+        awaitTrackedClose();
+        return;
+      }
+      try {
+        delegate.close();
+      } finally {
+        synchronized (lifecycle) {
+          links.remove(peer, this);
+        }
+        terminated.countDown();
+      }
+    }
+
+    private void awaitTrackedClose() {
+      try {
+        if (!terminated.await(settings.shutdownTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
+          throw new IllegalStateException("tracked outbound N2N link close did not complete");
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("interrupted while awaiting tracked N2N link", interrupted);
+      }
+    }
   }
 
   private static final class RealLink implements Link {

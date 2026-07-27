@@ -172,8 +172,16 @@ public final class SentryInbound implements AutoCloseable {
         started = true;
       } catch (RuntimeException failure) {
         closed = true;
-        session.close();
-        join(task);
+        try {
+          session.close();
+        } catch (RuntimeException closeFailure) {
+          failure.addSuppressed(closeFailure);
+        }
+        try {
+          join(task);
+        } catch (RuntimeException closeFailure) {
+          failure.addSuppressed(closeFailure);
+        }
         throw failure;
       }
     }
@@ -201,8 +209,24 @@ public final class SentryInbound implements AutoCloseable {
         return;
       }
       closed = true;
-      session.close();
-      join(eventTask);
+      RuntimeException failure = null;
+      try {
+        session.close();
+      } catch (RuntimeException closeFailure) {
+        failure = closeFailure;
+      }
+      try {
+        join(eventTask);
+      } catch (RuntimeException closeFailure) {
+        if (failure == null) {
+          failure = closeFailure;
+        } else {
+          failure.addSuppressed(closeFailure);
+        }
+      }
+      if (failure != null) {
+        throw failure;
+      }
     }
   }
 

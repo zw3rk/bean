@@ -462,8 +462,11 @@ public final class InboundN2nListener {
     @Override
     public void close() {
       running.set(false);
-      server.close();
-      events.offer(new N2nResponderSession.Event.Closed(Instant.now()));
+      try {
+        server.close();
+      } finally {
+        events.offer(new N2nResponderSession.Event.Closed(Instant.now()));
+      }
     }
 
     private void emit(N2nResponderSession.Event event) {

@@ -908,17 +908,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     connectionsPerIp.computeIfPresent(ipCapKey(ip), (k, cur) -> cur <= 1 ? null : cur - 1);
   }
 
-  /**
-   * The per-IP cap key (HS-3). IPv4 is keyed by the exact address; IPv6 is keyed by the <b>/64
-   * routing prefix</b> (the interface-id bits zeroed), because a single allocation routinely hands
-   * an attacker the whole 2⁶⁴-address /64 — keying by exact IPv6 address would let them open {@link
-   * #MAX_CONNECTIONS_PER_IP} connections <em>per address</em> and defeat the cap.
-   *
-   * <p><b>Shared derivation (RELAY-10):</b> this is the single source of the /64-collapse key. The
-   * node-app upstream listener ({@code RelayUpstreamListener.sourceCapKey}) delegates here rather
-   * than keeping a byte-identical copy — the <em>key</em> is shared; each caller keeps its own cap
-   * count/limit and map, so the two accept surfaces stay independent.
-   */
+  /** HS-3/RELAY-10 shared cap key: IPv4 exact; IPv6 collapsed to its routed /64 prefix. */
   public static InetAddress ipCapKey(InetAddress ip) {
     byte[] addr = ip.getAddress();
     if (addr.length != 16) {
@@ -957,22 +947,17 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     }
     // A connection accepted but not yet registered as a mux must also be unblocked.
     activeSockets.forEach(RelayServer::closeQuietly);
-    // MUX-W2 (shutdown): drop every active connection's mux so its responder threads exit promptly
-    // —
-    // a ChainSync server parked at the tip (awaitNextHeader), a BlockFetch/KeepAlive/TxSubmission2
-    // responder parked in receive() — all observe channel.isOpen()==false and end, releasing their
-    // slots. Without this, close() only stopped *new* accepts; an already-serving connection
-    // lingered
-    // until the peer disconnected or the steady-state read timeout fired, and a reader closed
-    // underneath it (a closed ChainDb whose awaitTipChange no longer parks) would busy-spin a
-    // carrier
-    // in the meantime. This only ever runs on shutdown, so a live healthy peer is never affected.
-    // Idempotent with serve()'s own finally close.
+    // MUX-W2 shutdown: close every live mux so all responders unblock before their owners join.
     activeMuxes.forEach(Mux::close);
-    joinOwned(accept, "accept");
-    connections.forEach(connection -> joinOwned(connection, "connection"));
+    RuntimeException failure = joinOwned(accept, "accept");
+    for (Thread connection : connections) {
+      failure = accumulate(failure, joinOwned(connection, "connection"));
+    }
     if (ownedTaskCount() != 0) {
-      throw new IllegalStateException("relay server tasks survived close");
+      failure = accumulate(failure, new IllegalStateException("relay server tasks survived close"));
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 
@@ -983,18 +968,29 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     return Math.toIntExact(connections + (accept != null && accept.isAlive() ? 1 : 0));
   }
 
-  private static void joinOwned(Thread task, String description) {
+  private static RuntimeException joinOwned(Thread task, String description) {
     if (task == null || task == Thread.currentThread()) {
-      return;
+      return null;
     }
     try {
       task.join(SHUTDOWN_JOIN_MILLIS);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("interrupted awaiting relay " + description, interrupted);
+      return new IllegalStateException("interrupted awaiting relay " + description, interrupted);
     }
-    if (task.isAlive()) {
-      throw new IllegalStateException("relay " + description + " task survived close");
+    return task.isAlive()
+        ? new IllegalStateException("relay " + description + " task survived close")
+        : null;
+  }
+
+  private static RuntimeException accumulate(
+      RuntimeException current, RuntimeException additional) {
+    if (current == null) {
+      return additional;
     }
+    if (additional != null) {
+      current.addSuppressed(additional);
+    }
+    return current;
   }
 }

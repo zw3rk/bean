@@ -412,11 +412,23 @@ public final class LeiosObservationSession implements AutoCloseable {
     public void close() {
       if (closed.compareAndSet(false, true)) {
         mux.close();
+        RuntimeException failure = null;
         for (Thread task : tasks) {
-          join(task);
+          try {
+            join(task);
+          } catch (RuntimeException closeFailure) {
+            if (failure == null) {
+              failure = closeFailure;
+            } else {
+              failure.addSuppressed(closeFailure);
+            }
+          }
         }
         items.clear();
         items.offer(new Item.Failure(FailureKind.CLOSED, "Leios observation session is closed"));
+        if (failure != null) {
+          throw failure;
+        }
       }
     }
   }

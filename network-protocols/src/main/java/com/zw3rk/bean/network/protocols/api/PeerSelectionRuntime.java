@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -63,10 +64,10 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   private final Map<PeerDeliveryObserver.Peer, ManagedConnection> liveConnections =
       new LinkedHashMap<>();
 
-  private Lifecycle lifecycle = Lifecycle.NEW;
+  private volatile Lifecycle lifecycle = Lifecycle.NEW;
   private boolean converging;
   private int inFlightDials;
-  private Thread runner;
+  private volatile Thread runner;
   private volatile Snapshot published = new Snapshot(Set.of(), Set.of(), Set.of(), false);
 
   private PeerSelectionRuntime(
@@ -234,15 +235,38 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     if (ownedExecutor != null) {
       ownedExecutor.shutdownNow();
     }
-    connections.forEach(ManagedConnection::close);
-    join(task, SHUTDOWN_TIMEOUT, "peer-selection runner");
-    awaitExecutor();
+    RuntimeException failure = null;
+    for (ManagedConnection connection : connections) {
+      try {
+        connection.close();
+      } catch (RuntimeException closeFailure) {
+        failure = accumulate(failure, closeFailure);
+      }
+    }
+    try {
+      join(task, SHUTDOWN_TIMEOUT, "peer-selection runner");
+    } catch (RuntimeException closeFailure) {
+      failure = accumulate(failure, closeFailure);
+    }
+    try {
+      awaitExecutor();
+    } catch (RuntimeException closeFailure) {
+      failure = accumulate(failure, closeFailure);
+    }
 
     List<ManagedConnection> residue;
     lifecycleLock.lock();
     try {
-      awaitConvergence();
-      awaitDials();
+      try {
+        awaitConvergence();
+      } catch (RuntimeException closeFailure) {
+        failure = accumulate(failure, closeFailure);
+      }
+      try {
+        awaitDials();
+      } catch (RuntimeException closeFailure) {
+        failure = accumulate(failure, closeFailure);
+      }
       // A dial completing during close rejects itself before registration. This drain is defensive
       // against a connection that was registered immediately before CLOSING acquired the lock.
       residue = List.copyOf(liveConnections.values());
@@ -250,7 +274,13 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     } finally {
       lifecycleLock.unlock();
     }
-    residue.forEach(ManagedConnection::close);
+    for (ManagedConnection connection : residue) {
+      try {
+        connection.close();
+      } catch (RuntimeException closeFailure) {
+        failure = accumulate(failure, closeFailure);
+      }
+    }
 
     lifecycleLock.lock();
     try {
@@ -261,6 +291,9 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     } finally {
       lifecycleLock.unlock();
     }
+    if (failure != null) {
+      throw failure;
+    }
   }
 
   private void runLoop() {
@@ -269,7 +302,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
         loopLock.lock();
         try {
           loop.tick();
-          publish(true);
+          publish(lifecycle == Lifecycle.RUNNING && runner == Thread.currentThread());
         } finally {
           loopLock.unlock();
         }
@@ -332,7 +365,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
             || lifecycle == Lifecycle.CLOSED) {
           rejected = candidate;
         } else {
-          accepted = new ManagedConnection(candidate);
+          accepted = new ManagedConnection(requestedPeer, candidate);
           previous = liveConnections.put(requestedPeer, accepted);
         }
       }
@@ -359,16 +392,19 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   }
 
   private final class ManagedConnection implements PeerConnection {
+    private final PeerDeliveryObserver.Peer key;
     private final Connection external;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final CountDownLatch terminated = new CountDownLatch(1);
 
-    private ManagedConnection(Connection external) {
+    private ManagedConnection(PeerDeliveryObserver.Peer key, Connection external) {
+      this.key = key;
       this.external = external;
     }
 
     @Override
     public com.zw3rk.bean.network.protocols.peersharing.PeerAddress peer() {
-      return PeerDeliveryObserver.toInternal(external.peer());
+      return PeerDeliveryObserver.toInternal(key);
     }
 
     @Override
@@ -401,15 +437,20 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     @Override
     public void close() {
       if (!closed.compareAndSet(false, true)) {
+        awaitClose();
         return;
       }
-      lifecycleLock.lock();
       try {
-        liveConnections.remove(external.peer(), this);
+        lifecycleLock.lock();
+        try {
+          liveConnections.remove(key, this);
+        } finally {
+          lifecycleLock.unlock();
+        }
+        safeClose(external);
       } finally {
-        lifecycleLock.unlock();
+        terminated.countDown();
       }
-      safeClose(external);
     }
 
     @Override
@@ -420,6 +461,18 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     @Override
     public boolean isPeerSharingCapable() {
       return !closed.get() && external.supportsPeerSharing();
+    }
+
+    private void awaitClose() {
+      try {
+        if (!terminated.await(SHUTDOWN_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+          throw new IllegalStateException("peer-selection connection close did not complete");
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "interrupted while awaiting peer-selection connection", interrupted);
+      }
     }
   }
 
@@ -536,6 +589,15 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     } catch (RuntimeException ignored) {
       // Continue closing the remaining owner-provided capabilities.
     }
+  }
+
+  private static RuntimeException accumulate(
+      RuntimeException current, RuntimeException additional) {
+    if (current == null) {
+      return additional;
+    }
+    current.addSuppressed(additional);
+    return current;
   }
 
   /** Runtime configuration. Root/local-root sets are defensively snapshotted. */
