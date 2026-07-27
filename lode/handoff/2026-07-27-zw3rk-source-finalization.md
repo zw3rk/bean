@@ -24,6 +24,13 @@ date: 2026-07-27
   - promisor-history RED `83de26cf2f73065a03e0b980f093885ef238ace4`;
   - recovery-binding RED `3d6d9d2523bfc9ddef8cb52c988ea63fe8395c5f`;
   - GREEN subject `fix(split): harden finalizer recovery bindings`.
+- Second independent-review P1 repair candidate:
+  - reviewed predecessor `aa5244d23ef1026e7091898df9548783c14880fd`;
+  - RED `414db07d7` — exact timestamp, environment, origin-HEAD, final-candidate, and recovery
+    reproductions;
+  - RED `9cd7e4f7b` — complete final-candidate influence matrix;
+  - GREEN `ef6b07414` — committer-timezone, environment isolation, final fingerprint, and
+    pre-mutation recovery validation.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -46,6 +53,14 @@ date: 2026-07-27
 - The deterministic child uses the CUT commit timestamp, never the rehearsal timestamp. That
   identity and the exact runner plan/state/downstream-validation/artifact-tuple identities and
   hashes are repeated in the fsynced finalizer plan/journal and rechecked by publish and recovery.
+- The CUT timezone is taken from the committer date, matching the committer epoch even when CUT
+  author and committer timezones differ.
+- The prepared final repository has a complete no-follow fingerprint and the same graft,
+  replacement, shallow, promisor, alternates, and operation-state rejection at stage, source, or
+  failed-final locations. Recovery fully validates both recognized objects in place before writing
+  a new state or moving either one.
+- Ambient Git configuration is isolated, and inherited make dry-run/include/recursive flags are
+  removed from cold checks so required recipes cannot be skipped.
 - The original repository is moved, never copied or deleted, to an external exact same-device
   backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
   bundle, and compiled no-replace helper.
@@ -82,11 +97,12 @@ The full synthetic suite passed on Darwin with:
 - both catchable-failure and `TERM` rollback positions;
 - `SIGKILL` rollback and complete recovery from both rename positions;
 - deliberately different source/CUT and rehearsal commit timestamps for all four SIGKILL recovery
-  paths;
+  paths, including distinct CUT author and committer timezones;
 - unexpected replacement preservation;
 - authority, bound runner-plan/state/downstream-validation/artifact-tuple, archive evidence,
-  rehearsal, downstream, source Git graft/promisor/origin/hook/config, and protected-tree tamper
-  negatives; and
+  rehearsal, downstream, source and final Git graft/promisor/alternates/shallow/replace/origin/
+  hook/config, ambient environment, dirty same-inode recovery, and protected-tree tamper negatives;
+  and
 - independent clone, bundle, final ancestry/tree, origin/upstream, fsync journal ordering, and
   backup identity checks.
 

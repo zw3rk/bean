@@ -103,9 +103,10 @@ Every command receives every path and `CUT_SHA` again. The prepare plan binds th
 device/inode, SHA-256, all explicit inputs, source/rehearsal/final root inodes, expected Git
 identities, the exact runner plan/state/downstream-validation/artifact-tuple file identities and
 hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash, compiler
-identity, and compiled rename-helper hash. The fsynced state journal repeats the runner bindings and
-the exact CUT epoch/timezone used to derive the final commit. Publish and recovery require those
-bindings again.
+identity, compiled rename-helper hash, and a full no-follow fingerprint of the prepared final
+repository including its Git metadata. The fsynced state journal repeats the runner bindings and
+the exact CUT committer epoch/timezone used to derive the final commit. Publish and recovery require
+those bindings again.
 
 ## Preconditions
 
@@ -125,6 +126,9 @@ The source must:
 The finalizer disables hooks and user-controlled Git transport for all plumbing. It deliberately
 reconstructs the accepted final config, origin/master tracking, refs, and three regular hook files.
 The exact original config and regular/symlink hook representation remain unchanged in the backup.
+It also isolates Git from ambient `GIT_CONFIG_*`, global, and system configuration, and invokes
+every cold-check `make` with dry-run/include/recursive flag variables removed so caller environment
+cannot turn a required recipe into a no-op.
 
 The coordinator archive must remain caller-owned mode `0700`, recursively symlink/special-free, and
 bound to `ZW3RK_PRUNE_REHEARSAL_STAGED`. zw3rk, Kalxas, and Bitgongjakso tree ledgers are recomputed
@@ -184,6 +188,11 @@ identities. Unexpected source, backup, stage, failed-final, authority, or eviden
 remain in place. `rollback` restores original-at-source plus final-at-stage. `complete` produces
 final-at-source plus original-at-backup. Neither action deletes the backup.
 
+Classification is not mutation authority by itself. Before the first recovery journal write or
+rename, the original object is rechecked against the complete prepared source evidence and the
+final object is rechecked against the complete prepared final fingerprint at whichever recorded
+location currently holds it. Dirty or Git-influenced same-inode objects therefore fail in place.
+
 The rehearsal commit timestamp is never a recovery input. Prepare persists the exact CUT commit
 epoch/timezone and binds the resulting final commit. Recovery first validates that plan and then
 derives from an authority-bound source/backup/stage/failed repository that actually contains
@@ -197,13 +206,15 @@ The synthetic suite covers:
 - deterministic parent/tree/commit identity and final symbolic master;
 - exact authority schema, owner/mode/link/identity/byte binding and expected-ID tampering;
 - deliberately different CUT and rehearsal timestamps across all four SIGKILL
-  rollback/complete paths;
+  rollback/complete paths, plus distinct CUT author and committer timezones;
 - accepted runner state, downstream evidence, and zw3rk final-tree-ledger tampering;
 - coherent post-prepare runner-plan/downstream-validation/artifact-tuple mutation and runner-state
   inode replacement;
 - clean/sterile source, detached/wrong branch, linked worktree, extra/stash refs, operation state,
-  legacy graft, duplicate origin URL, unsafe `origin/HEAD`, unsafe config, and mutated tracked hook
-  rejection;
+  legacy graft, duplicate origin URL, loose and packed-direct unsafe `origin/HEAD`, unsafe config,
+  ambient Git/make flag injection, and mutated tracked hook rejection;
+- staged/final/failed graft, promisor, alternates, shallow, replacement-ref, dirty-worktree, and
+  complete no-follow fingerprint rejection before publication or recovery mutation;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
 - exact origin, upstream, config, refs, hook, source inode, no-follow tree, and bundle preservation;
 - downstream and rehearsal changes after prepare;
