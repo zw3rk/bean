@@ -372,6 +372,25 @@ public final class OutboundN2nCaptureTransport
       }
     }
 
+    record HandshakeRefused(PeerDeliveryObserver.Peer peer, String reason, Instant at)
+        implements Event {
+      public HandshakeRefused {
+        Objects.requireNonNull(peer, "peer");
+        requireText(reason, "reason");
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
+    record PeerDiscovery(
+        PeerDeliveryObserver.Peer peer, List<PeerDeliveryObserver.Peer> peers, Instant at)
+        implements Event {
+      public PeerDiscovery {
+        Objects.requireNonNull(peer, "peer");
+        peers = List.copyOf(Objects.requireNonNull(peers, "peers"));
+        Objects.requireNonNull(at, "at");
+      }
+    }
+
     record RollForward(
         PeerDeliveryObserver.Peer peer,
         N2nResponderSession.Point point,
@@ -481,7 +500,14 @@ public final class OutboundN2nCaptureTransport
 
     @Override
     public List<PeerDeliveryObserver.Peer> discover(int limit) {
-      return closed.get() ? List.of() : delegate.discover(limit);
+      if (closed.get()) {
+        return List.of();
+      }
+      List<PeerDeliveryObserver.Peer> discovered = delegate.discover(limit);
+      if (discovered != null) {
+        emit(new Event.PeerDiscovery(peer, discovered, Instant.now()));
+      }
+      return discovered;
     }
 
     @Override
@@ -588,6 +614,9 @@ public final class OutboundN2nCaptureTransport
                 false,
                 requestedPeerSharing);
         if (!(result instanceof HandshakeResult.Accepted accepted)) {
+          if (result instanceof HandshakeResult.Refused refused) {
+            events.emit(new Event.HandshakeRefused(peer, refused.reason(), Instant.now()));
+          }
           mux.close();
           return Optional.empty();
         }

@@ -76,6 +76,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   private volatile Thread closeCoordinator;
   private RuntimeException terminalCloseFailure;
   private volatile Snapshot published = new Snapshot(Set.of(), Set.of(), Set.of(), false);
+  private volatile Roots publishedRoots = new Roots(Set.of(), Set.of());
 
   private PeerSelectionRuntime(
       Settings settings,
@@ -96,10 +97,10 @@ public final class PeerSelectionRuntime implements AutoCloseable {
             manager,
             settings.targets().toInternal(),
             retainedExecutor,
-            settings.rootPeers().stream()
+            settings.roots().configured().stream()
                 .map(PeerDeliveryObserver::toInternal)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet()),
-            settings.localRoots().stream()
+            settings.roots().local().stream()
                 .map(PeerDeliveryObserver::toInternal)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet()),
             observer.internalMetrics());
@@ -206,9 +207,50 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     }
   }
 
+  /**
+   * Queue a complete configured/local-root replacement for the next serialized actor tick.
+   *
+   * <p>Each call is linearized when it is enqueued; the governor applies queued replacements FIFO.
+   * Retired roots are reclassified as ordinary known peers, never synchronously disconnected by
+   * this method.
+   */
+  public void replaceRoots(Roots roots) {
+    Objects.requireNonNull(roots, "roots");
+    Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> configured =
+        roots.configured().stream()
+            .map(PeerDeliveryObserver::toInternal)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> local =
+        roots.local().stream()
+            .map(PeerDeliveryObserver::toInternal)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    Thread task;
+    loopLock.lock();
+    try {
+      lifecycleLock.lock();
+      try {
+        requireOpen();
+        loop.replaceRoots(configured, local);
+        task = runner;
+      } finally {
+        lifecycleLock.unlock();
+      }
+    } finally {
+      loopLock.unlock();
+    }
+    if (task != null) {
+      LockSupport.unpark(task);
+    }
+  }
+
   /** Return the last atomically published, immutable peer-set snapshot. */
   public Snapshot snapshot() {
     return published;
+  }
+
+  /** Return the last configured/local roots applied and published by the control actor. */
+  public Roots roots() {
+    return publishedRoots;
   }
 
   /**
@@ -538,6 +580,14 @@ public final class PeerSelectionRuntime implements AutoCloseable {
                 .map(PeerDeliveryObserver::fromInternal)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet()),
             running);
+    publishedRoots =
+        new Roots(
+            loop.configuredRoots().stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet()),
+            loop.localRoots().stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet()));
   }
 
   private boolean isRunning() {
@@ -741,6 +791,18 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     return current;
   }
 
+  /** Complete owner-neutral configured/local root value. */
+  public record Roots(
+      Set<PeerDeliveryObserver.Peer> configured, Set<PeerDeliveryObserver.Peer> local) {
+    public Roots {
+      configured = Set.copyOf(Objects.requireNonNull(configured, "configured"));
+      local = Set.copyOf(Objects.requireNonNull(local, "local"));
+      if (configured.size() > 10_000 || local.size() > 10_000) {
+        throw new IllegalArgumentException("peer root sets must contain at most 10000 entries");
+      }
+    }
+  }
+
   /** Runtime configuration. Root/local-root sets are defensively snapshotted. */
   public record Settings(
       Targets targets,
@@ -749,15 +811,18 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       Duration idle) {
     public Settings {
       Objects.requireNonNull(targets, "targets");
-      rootPeers = Set.copyOf(Objects.requireNonNull(rootPeers, "rootPeers"));
-      localRoots = Set.copyOf(Objects.requireNonNull(localRoots, "localRoots"));
+      Roots roots = new Roots(rootPeers, localRoots);
+      rootPeers = roots.configured();
+      localRoots = roots.local();
       Objects.requireNonNull(idle, "idle");
       if (idle.isNegative() || idle.isZero()) {
         throw new IllegalArgumentException("idle must be positive");
       }
-      if (rootPeers.size() > 10_000 || localRoots.size() > 10_000) {
-        throw new IllegalArgumentException("peer root sets must contain at most 10000 entries");
-      }
+    }
+
+    /** The legacy root components as the dynamic replacement value. */
+    public Roots roots() {
+      return new Roots(rootPeers, localRoots);
     }
   }
 

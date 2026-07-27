@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -103,7 +104,8 @@ public final class PeerSelectionLoop {
   private final Set<PeerAddress> known = new LinkedHashSet<>();
   private final Set<PeerAddress> established = new LinkedHashSet<>();
   private final Set<PeerAddress> active = new LinkedHashSet<>();
-  private final Set<PeerAddress> localRoots;
+  private final Set<PeerAddress> configuredRoots = new LinkedHashSet<>();
+  private final Set<PeerAddress> localRoots = new LinkedHashSet<>();
   private final Map<PeerAddress, PeerConnection> connections = new LinkedHashMap<>();
   private final Map<PeerAddress, Integer> connectFailures = new LinkedHashMap<>();
   // Exponential cool-off keyed by address+port: an address forgotten (after MAX_CONNECT_RETRIES) or
@@ -184,9 +186,12 @@ public final class PeerSelectionLoop {
     this.metrics = metrics != null ? metrics : new MutablePeerMetrics();
     this.policy = policy != null ? policy : PeerSelectionPolicy.byQuality(this.metrics);
     this.jobExecutor = jobExecutor;
-    this.localRoots = new LinkedHashSet<>(localRoots);
-    this.known.addAll(rootPeers);
-    this.known.addAll(localRoots);
+    Set<PeerAddress> configuredSnapshot = copyRoots(rootPeers, "rootPeers");
+    Set<PeerAddress> localSnapshot = copyRoots(localRoots, "localRoots");
+    this.configuredRoots.addAll(configuredSnapshot);
+    this.localRoots.addAll(localSnapshot);
+    this.known.addAll(configuredSnapshot);
+    this.known.addAll(localSnapshot);
   }
 
   /** The live peer-quality observations feeding the metrics-weighted pick policy. */
@@ -202,6 +207,21 @@ public final class PeerSelectionLoop {
    */
   public void setTargets(PeerSelectionTargets newTargets) {
     this.targets = newTargets;
+  }
+
+  /**
+   * Enqueue a complete configured/local-root replacement for the control actor.
+   *
+   * <p>Arguments are copied before enqueueing. Commands share the completion queue, so replacements
+   * are applied FIFO with respect to each other and to already-posted job completions. Applying a
+   * replacement only updates root classifications and admits its new roots to {@code known};
+   * retired roots remain ordinary known/established/active peers, allowing the normal governor
+   * target decay to demote or forget them without an abrupt connection close.
+   */
+  public void replaceRoots(Set<PeerAddress> rootPeers, Set<PeerAddress> newLocalRoots) {
+    Set<PeerAddress> configuredSnapshot = copyRoots(rootPeers, "rootPeers");
+    Set<PeerAddress> localSnapshot = copyRoots(newLocalRoots, "localRoots");
+    completions.add(() -> applyRoots(configuredSnapshot, localSnapshot));
   }
 
   /** The peer sets + in-progress sets as the immutable snapshot the governor reasons over. */
@@ -517,6 +537,15 @@ public final class PeerSelectionLoop {
 
   // ---- helpers ----------------------------------------------------------------------------
 
+  private void applyRoots(Set<PeerAddress> configuredSnapshot, Set<PeerAddress> localSnapshot) {
+    configuredRoots.clear();
+    configuredRoots.addAll(configuredSnapshot);
+    localRoots.clear();
+    localRoots.addAll(localSnapshot);
+    known.addAll(configuredSnapshot);
+    known.addAll(localSnapshot);
+  }
+
   private void drainCompletions() {
     Runnable c;
     while ((c = completions.poll()) != null) {
@@ -569,7 +598,23 @@ public final class PeerSelectionLoop {
     }
   }
 
+  private static Set<PeerAddress> copyRoots(Set<PeerAddress> roots, String field) {
+    LinkedHashSet<PeerAddress> copy = new LinkedHashSet<>(Objects.requireNonNull(roots, field));
+    if (copy.contains(null)) {
+      throw new NullPointerException(field + " contains null");
+    }
+    return Collections.unmodifiableSet(copy);
+  }
+
   // ---- observability ----------------------------------------------------------------------
+
+  public Set<PeerAddress> configuredRoots() {
+    return Collections.unmodifiableSet(configuredRoots);
+  }
+
+  public Set<PeerAddress> localRoots() {
+    return Collections.unmodifiableSet(localRoots);
+  }
 
   public Set<PeerAddress> knownPeers() {
     return Collections.unmodifiableSet(known);
