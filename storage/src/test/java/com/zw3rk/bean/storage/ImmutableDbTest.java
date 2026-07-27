@@ -380,7 +380,7 @@ final class ImmutableDbTest {
     writeSegment(duplicateNumber, 0, 0, 100, hash(0));
     writeSegment(duplicateNumber, 1, 0, 200, hash(1));
     assertThrows(
-        StorageException.class,
+        IllegalArgumentException.class,
         () -> {
           try (ImmutableDb ignored = ImmutableDb.openReadOnly(duplicateNumber, 10)) {}
         });
@@ -389,7 +389,7 @@ final class ImmutableDbTest {
     writeSegment(duplicateHash, 0, 0, 100, hash(7));
     writeSegment(duplicateHash, 1, 1, 200, hash(7));
     assertThrows(
-        StorageException.class,
+        IllegalArgumentException.class,
         () -> {
           try (ImmutableDb ignored = ImmutableDb.openReadOnly(duplicateHash, 10)) {}
         });
