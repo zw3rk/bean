@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 FINALIZER="$ROOT/scripts/architecture/finalize-zw3rk-source.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-zw3rk-finalization-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() {
@@ -386,8 +387,7 @@ assert_prepared() {
 wait_for_barrier() {
   local ready=$1
   local pid=$2
-  local attempt
-  for attempt in $(seq 1 200); do
+  for _ in $(seq 1 200); do
     [[ -f "$ready" ]] && return 0
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.02
@@ -478,14 +478,14 @@ assert_log_order "$fsync_log" \
   state:ZW3RK_SOURCE_FINALIZED
 
 wrong_tree=$(new_fixture wrong-tree)
-write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd \
+write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddd \
   "$(<"$wrong_tree/expected-commit")"
 expect_failure "wrong expected tree" "rehearsal tree differs from authority" \
   run_finalizer prepare "$wrong_tree"
 
 wrong_commit=$(new_fixture wrong-commit)
 write_authority "$wrong_commit" "$(<"$wrong_commit/expected-tree")" \
-  eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 expect_failure "wrong expected commit" "derived final commit differs from authority" \
   run_finalizer prepare "$wrong_commit"
 
@@ -505,7 +505,7 @@ mv "$symlink_authority/zw3rk-source-finalization-authority.properties" \
   "$symlink_authority/zw3rk-source-finalization-authority.real"
 ln -s zw3rk-source-finalization-authority.real \
   "$symlink_authority/zw3rk-source-finalization-authority.properties"
-expect_failure "symlink authority" "authority must be caller-owned mode 0600" \
+expect_failure "symlink authority" "contains a symlink or special traversal" \
   run_finalizer prepare "$symlink_authority"
 
 hardlink_authority=$(new_fixture hardlink-authority)
@@ -585,7 +585,7 @@ expect_failure "authority identity swap" "authority identity changed after prepa
 authority_mutation=$(new_fixture authority-mutation)
 run_finalizer prepare "$authority_mutation" >/dev/null
 printf '\n' >>"$authority_mutation/zw3rk-source-finalization-authority.properties"
-expect_failure "authority in-place mutation" "authority bytes changed after prepare" \
+expect_failure "authority in-place mutation" "authority must use the exact v1 schema" \
   run_finalizer publish "$authority_mutation"
 
 rehearsal_mutation=$(new_fixture rehearsal-mutation)
@@ -615,6 +615,17 @@ printf 'changed profile\n' \
   >>"$protected_mutation/protected/profile/profile.jfr"
 expect_failure "protected profile mutation" "protected profile tree changed" \
   run_finalizer publish "$protected_mutation"
+
+if command -v xattr >/dev/null 2>&1; then
+  protected_xattr=$(new_fixture protected-xattr)
+  run_finalizer prepare "$protected_xattr" >/dev/null
+  if xattr -w com.cardano.bean.fixture changed \
+    "$protected_xattr/protected/profile/profile.jfr" 2>/dev/null; then
+    expect_failure "protected profile xattr mutation" \
+      "protected profile tree changed" \
+      run_finalizer publish "$protected_xattr"
+  fi
+fi
 
 rollback_source=$(new_fixture rollback-source)
 run_finalizer prepare "$rollback_source" >/dev/null

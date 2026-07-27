@@ -40,11 +40,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=186\tsha256=6730fc1272a3f1cdd81fc8b6ab80772bf1dfede10409300bfe31d65ecd785d08'
+  $'BASE_SHARED_SET\tpaths=193\tsha256=282eeb23912d3cec36f2d4c2b1f28b2d41e17a1c2feeec4003d935f159877a3d'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=189\tsha256=a0572dbd23ef7587258251b2c909fc79e99552b037b434d33cb64a3b4c573de3'
+  $'SHARED_SET\tpaths=196\tsha256=39517b5d6d9ae54a65a865bc5116c914270a7a6294f7340f8e25cb65f707acb7'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=3c672a618611b527473e45a2c467a625bf1d9531415fbabcbd371dca9d6807eb\trows=189'
+  $'PLACEMENT_CATALOG\tsha256=964d177b472f3a75bdbefeccb9e1e6ff5f69d901b0d8f0b53686eb6b6c51fe83\trows=196'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -65,6 +65,13 @@ cp "$ROOT/$CATALOG_REL" "$catalog"
 cp "$ROOT/$MANIFEST_REL" "$manifest"
 cp "$ROOT/scripts/check-shared-path-placement.sh" \
   "$fixture/scripts/check-shared-path-placement.sh"
+for path in \
+  scripts/architecture/finalize-zw3rk-source.sh \
+  scripts/architecture/rename-no-replace.c \
+  scripts/test/zw3rk-source-finalization-test.sh; do
+  mkdir -p "$fixture/$(dirname "$path")"
+  cp "$ROOT/$path" "$fixture/$path"
+done
 for owner in zw3rk bitgongjakso kalxas; do
   rm -rf "$fixture/config/architecture/$owner-root-template"
   cp -R "$ROOT/config/architecture/$owner-root-template" \
@@ -78,6 +85,9 @@ git -C "$fixture" add \
   "$CATALOG_REL" \
   "$MANIFEST_REL" \
   scripts/check-shared-path-placement.sh \
+  scripts/architecture/finalize-zw3rk-source.sh \
+  scripts/architecture/rename-no-replace.c \
+  scripts/test/zw3rk-source-finalization-test.sh \
   config/architecture/zw3rk-root-template \
   config/architecture/bitgongjakso-root-template \
   config/architecture/kalxas-root-template

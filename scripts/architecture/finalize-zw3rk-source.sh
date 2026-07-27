@@ -1,0 +1,1565 @@
+#!/usr/bin/env bash
+# Prepare and publish the zw3rk-only retained tree with an exact recoverable directory swap.
+set -euo pipefail
+export GIT_OPTIONAL_LOCKS=0
+export GIT_TERMINAL_PROMPT=0
+export GIT_PROTOCOL_FROM_USER=0
+export GIT_ALLOW_PROTOCOL=file
+
+COMMAND=${1-}
+[[ -n "$COMMAND" ]] && shift
+
+ARG_FIXTURE_MODE=0
+ARG_FIXTURE_ROOT=
+ARG_SOURCE=
+ARG_CUT_SHA=
+ARG_ARCHIVE=
+ARG_REHEARSAL=
+ARG_FINAL_STAGE=
+ARG_BACKUP=
+ARG_FAILED_FINAL=
+ARG_AUTHORITY=
+ARG_PROTECTED_WWW=
+ARG_PROTECTED_PROFILE=
+ARG_ACTION=
+
+FINALIZATION_ROOT=
+PUBLISH_ACTIVE=0
+PUBLISH_SUCCESS=0
+PREP_ROOT=
+PREP_ROOT_INODE=
+COMPILER_PATH=
+COMPILER_VERSION=
+COMPILER_SHA256=
+
+PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
+PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
+PROTECTED_PROFILE=/Users/angerman/Projects/iohk/cardano-bean-rocksdb-profile-work
+
+usage() {
+  cat <<'EOF'
+usage:
+  finalize-zw3rk-source.sh prepare|publish [--fixture-mode --fixture-root DIR]
+    --source-repository ABSOLUTE_GIT_DIR --cut-sha FULL_SHA
+    --coordinator-archive ABSOLUTE_PRIVATE_DIR
+    --zw3rk-rehearsal-repository ABSOLUTE_GIT_DIR
+    --final-stage-repository ABSENT_ABSOLUTE_PATH
+    --backup-repository ABSENT_ABSOLUTE_PATH
+    --failed-final-repository ABSENT_ABSOLUTE_PATH
+    --authority ABSOLUTE_PRIVATE_FILE
+    --protected-www-repository ABSOLUTE_GIT_DIR
+    --protected-profile-tree ABSOLUTE_DIR
+
+  finalize-zw3rk-source.sh recover (all of the same explicit options)
+    --action rollback|complete
+
+prepare creates an independent, cold-verified final Git repository and recovery evidence. publish
+uses two same-filesystem no-replace renames and retains the exact original repository at the
+authority-bound backup path. recover requires an explicit direction and never overwrites an
+unexpected path. This tool never filters history, contacts a remote, pushes, deploys, or deletes
+the original backup.
+EOF
+}
+
+fail() {
+  printf 'zw3rk source finalizer: %s\n' "$*" >&2
+  exit 1
+}
+
+sha256_file() {
+  shasum -a 256 "$1" | awk '{print $1}'
+}
+
+contains_control() {
+  LC_ALL=C perl -e 'exit((shift // q{}) =~ /[\x00-\x1f\x7f]/ ? 0 : 1)' "$1"
+}
+
+validate_record_value() {
+  local value=$1
+  local label=$2
+  [[ -n "$value" ]] || fail "$label must not be empty"
+  ! contains_control "$value" || fail "$label contains a C0 or DEL byte"
+  [[ "$value" != *"="* ]] || fail "$label contains '='"
+}
+
+validate_lexical_absolute_path() {
+  local path=$1
+  local label=$2
+  validate_record_value "$path" "$label"
+  [[ "$path" == /* ]] || fail "$label must be absolute"
+  [[ "$path" != "/" && "$path" != */ && "$path" != *"//"* \
+    && "$path" != *"/./"* && "$path" != *"/../"* \
+    && "$path" != */. && "$path" != */.. ]] \
+    || fail "$label must be a canonical absolute leaf path"
+}
+
+canonical_existing_directory() {
+  local path=$1
+  local label=$2
+  validate_lexical_absolute_path "$path" "$label"
+  [[ -d "$path" && ! -L "$path" ]] || fail "$label must be a regular directory"
+  local canonical
+  canonical=$(cd "$path" && pwd -P)
+  [[ "$canonical" == "$path" ]] || fail "$label must be canonical"
+  printf '%s\n' "$canonical"
+}
+
+canonical_existing_file() {
+  local path=$1
+  local label=$2
+  validate_lexical_absolute_path "$path" "$label"
+  [[ -f "$path" && ! -L "$path" ]] || fail "$label must be a regular file"
+  local parent canonical
+  parent=$(cd "$(dirname "$path")" && pwd -P)
+  canonical="$parent/$(basename "$path")"
+  [[ "$canonical" == "$path" ]] || fail "$label must be canonical"
+  printf '%s\n' "$canonical"
+}
+
+assert_path_components_safe() {
+  local path=$1
+  local label=$2
+  perl -e '
+    use strict;
+    use warnings;
+    my ($path) = @ARGV;
+    my @part = grep { length } split(m{/+}, $path);
+    my $current = "";
+    for my $part (@part) {
+      $current .= "/$part";
+      next unless -e $current || -l $current;
+      my @s = lstat($current);
+      die "unsafe path component: $current\n" unless @s && !-l _;
+      die "non-directory path component: $current\n"
+        if $current ne $path && !-d _;
+    }
+  ' "$path" 2>/dev/null || fail "$label contains a symlink or special traversal"
+}
+
+path_contains() {
+  local outer=$1
+  local inner=$2
+  [[ "$inner" == "$outer" || "$inner" == "$outer/"* ]]
+}
+
+assert_disjoint() {
+  local label=$1
+  shift
+  local first second
+  while (($#)); do
+    first=$1
+    shift
+    for second in "$@"; do
+      if path_contains "$first" "$second" || path_contains "$second" "$first"; then
+        fail "$label paths overlap: $first / $second"
+      fi
+    done
+  done
+}
+
+property() {
+  local file=$1
+  local key=$2
+  local count value
+  [[ -f "$file" && ! -L "$file" ]] || fail "property file is absent: $file"
+  if ! LC_ALL=C perl -e '
+    local $/;
+    my $bytes = <>;
+    exit($bytes =~ /[\x00-\x09\x0b\x0c\x0d\x0e-\x1f\x7f]/ ? 1 : 0);
+  ' "$file"; then
+    fail "$file contains a C0 or DEL byte"
+  fi
+  count=$(awk -F= -v key="$key" '$1 == key { count++ } END { print count + 0 }' "$file")
+  [[ "$count" == 1 ]] || fail "$file must contain exactly one '$key' property"
+  value=$(awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); print }' "$file")
+  validate_record_value "$value" "$file property '$key'"
+  printf '%s\n' "$value"
+}
+
+path_identity() {
+  perl -e '
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s;
+    print "$s[0]:$s[1]\n";
+  ' "$1"
+}
+
+assert_private_authority() {
+  local rc=0
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2])
+      && $s[4] == $> && ($s[2] & 07777) == 0600;
+    exit 2 unless $s[3] == 1;
+  ' "$ARG_AUTHORITY" || rc=$?
+  if [[ "$rc" == 2 ]]; then
+    fail "authority must have exactly one link"
+  elif [[ "$rc" != 0 ]]; then
+    fail "authority must be caller-owned mode 0600"
+  fi
+}
+
+assert_private_archive() {
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my @s = lstat($ARGV[0]);
+    exit 1 unless @s && S_ISDIR($s[2]) && !S_ISLNK($s[2])
+      && $s[4] == $> && ($s[2] & 07777) == 0700;
+  ' "$ARG_ARCHIVE" || fail "coordinator archive must be caller-owned mode 0700"
+}
+
+assert_regular_no_follow_tree() {
+  local root=$1
+  local label=$2
+  perl -MFile::Find -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($root) = @ARGV;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my @s = lstat($File::Find::name);
+          die "lstat failed\n" unless @s;
+          die "symlink or special path\n"
+            unless S_ISDIR($s[2]) || S_ISREG($s[2]);
+        },
+      },
+      $root
+    );
+  ' "$root" 2>/dev/null || fail "$label contains a symlink or special file"
+}
+
+tree_fingerprint() {
+  local root=$1
+  local allow_symlink=${2:-0}
+  perl -MFile::Find -MDigest::SHA -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($root, $allow_symlink) = @ARGV;
+    my @path;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub { push @path, $File::Find::name; },
+      },
+      $root
+    );
+    my $all = Digest::SHA->new(256);
+    for my $path (sort @path) {
+      my @s = lstat($path);
+      die "lstat: $!\n" unless @s;
+      die "symlink or special\n"
+        unless S_ISDIR($s[2]) || S_ISREG($s[2])
+          || ($allow_symlink && S_ISLNK($s[2]));
+      my $relative = $path eq $root ? "." : substr($path, length($root) + 1);
+      my $type = S_ISDIR($s[2]) ? "d" : S_ISREG($s[2]) ? "f" : "l";
+      $all->add(join("\0", $relative, $type, sprintf("%04o", $s[2] & 07777),
+        $s[4], $s[5], $s[7]), "\0");
+      if (S_ISREG($s[2])) {
+        open(my $fh, "<:raw", $path) or die "open: $!\n";
+        my $file = Digest::SHA->new(256);
+        $file->addfile($fh);
+        close($fh) or die "close: $!\n";
+        $all->add($file->hexdigest, "\0");
+      } elsif (S_ISLNK($s[2])) {
+        $all->add(readlink($path), "\0");
+      }
+      if ($^O eq "darwin" && !S_ISLNK($s[2])) {
+        open(my $names, "-|", "/usr/bin/xattr", $path)
+          or die "xattr names: $!\n";
+        my @name = sort map { chomp; $_ } <$names>;
+        close($names) or die "xattr names read failed\n";
+        for my $name (@name) {
+          open(my $value, "-|", "/usr/bin/xattr", "-px", $name, $path)
+            or die "xattr value: $!\n";
+          local $/;
+          my $hex = <$value> // "";
+          close($value) or die "xattr value read failed\n";
+          $hex =~ s/\s+//g;
+          $all->add($name, "\0", $hex, "\0");
+        }
+      }
+    }
+    print $all->hexdigest, "\n";
+  ' "$root" "$allow_symlink"
+}
+
+sync_path() {
+  local path=$1
+  local audit_label=${2:-$(basename "$path")}
+  perl -MFcntl=:DEFAULT -e '
+    use strict;
+    use warnings;
+    sysopen(my $fh, $ARGV[0], O_RDONLY) or die "open: $!\n";
+    $fh->sync or die "sync: $!\n";
+  ' "$path" || fail "fsync failed for $path"
+  if [[ "$ARG_FIXTURE_MODE" == 1 \
+    && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
+    printf 'fsync-%s:%s\n' "$([[ -d "$path" ]] && printf dir || printf file)" \
+      "$audit_label" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
+  fi
+}
+
+sync_tree() {
+  local root=$1
+  perl -MFile::Find -MFcntl=:DEFAULT -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($root) = @ARGV;
+    my (@file, @dir);
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my @s = lstat($File::Find::name);
+          die "lstat: $!\n" unless @s;
+          push @{S_ISDIR($s[2]) ? \@dir : \@file}, $File::Find::name
+            if S_ISDIR($s[2]) || S_ISREG($s[2]);
+        },
+      },
+      $root
+    );
+    for my $path (@file, reverse sort @dir) {
+      sysopen(my $fh, $path, O_RDONLY) or die "open $path: $!\n";
+      $fh->sync or die "sync $path: $!\n";
+    }
+  ' "$root" || fail "recursive fsync failed for $root"
+}
+
+same_device() {
+  local first=$1
+  local second=$2
+  [[ $(perl -e 'my @s=lstat($ARGV[0]); print $s[0]' "$first") == \
+    "$(perl -e 'my @s=lstat($ARGV[0]); print $s[0]' "$second")" ]]
+}
+
+parse_args() {
+  while (($#)); do
+    case "$1" in
+      --fixture-mode) ARG_FIXTURE_MODE=1 ;;
+      --fixture-root) shift; (($#)) || fail "missing --fixture-root value"; ARG_FIXTURE_ROOT=$1 ;;
+      --source-repository) shift; (($#)) || fail "missing --source-repository value"; ARG_SOURCE=$1 ;;
+      --cut-sha) shift; (($#)) || fail "missing --cut-sha value"; ARG_CUT_SHA=$1 ;;
+      --coordinator-archive) shift; (($#)) || fail "missing --coordinator-archive value"; ARG_ARCHIVE=$1 ;;
+      --zw3rk-rehearsal-repository) shift; (($#)) || fail "missing --zw3rk-rehearsal-repository value"; ARG_REHEARSAL=$1 ;;
+      --final-stage-repository) shift; (($#)) || fail "missing --final-stage-repository value"; ARG_FINAL_STAGE=$1 ;;
+      --backup-repository) shift; (($#)) || fail "missing --backup-repository value"; ARG_BACKUP=$1 ;;
+      --failed-final-repository) shift; (($#)) || fail "missing --failed-final-repository value"; ARG_FAILED_FINAL=$1 ;;
+      --authority) shift; (($#)) || fail "missing --authority value"; ARG_AUTHORITY=$1 ;;
+      --protected-www-repository) shift; (($#)) || fail "missing --protected-www-repository value"; ARG_PROTECTED_WWW=$1 ;;
+      --protected-profile-tree) shift; (($#)) || fail "missing --protected-profile-tree value"; ARG_PROTECTED_PROFILE=$1 ;;
+      --action) shift; (($#)) || fail "missing --action value"; ARG_ACTION=$1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) fail "unknown argument: $1" ;;
+    esac
+    shift
+  done
+
+  local name
+  for name in ARG_SOURCE ARG_CUT_SHA ARG_ARCHIVE ARG_REHEARSAL \
+    ARG_FINAL_STAGE ARG_BACKUP ARG_FAILED_FINAL ARG_AUTHORITY \
+    ARG_PROTECTED_WWW ARG_PROTECTED_PROFILE; do
+    [[ -n "${!name}" ]] || fail "missing required option for $name"
+  done
+  [[ "$ARG_CUT_SHA" =~ ^[0-9a-f]{40}$ ]] \
+    || fail "CUT_SHA must be full lowercase 40-hex"
+  if [[ "$COMMAND" == recover ]]; then
+    [[ "$ARG_ACTION" == rollback || "$ARG_ACTION" == complete ]] \
+      || fail "recover requires --action rollback or --action complete"
+  elif [[ -n "$ARG_ACTION" ]]; then
+    fail "--action is valid only for recover"
+  fi
+}
+
+validate_paths() {
+  local path label
+  for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
+    "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" "$ARG_AUTHORITY" \
+    "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE"; do
+    validate_lexical_absolute_path "$path" "finalization path"
+    assert_path_components_safe "$path" "finalization path"
+  done
+  canonical_existing_directory "$ARG_ARCHIVE" "coordinator archive" >/dev/null
+  canonical_existing_directory "$ARG_REHEARSAL" "zw3rk rehearsal repository" >/dev/null
+  canonical_existing_file "$ARG_AUTHORITY" "finalization authority" >/dev/null
+  canonical_existing_directory "$ARG_PROTECTED_WWW" "protected www repository" >/dev/null
+  canonical_existing_directory "$ARG_PROTECTED_PROFILE" "protected profile tree" >/dev/null
+  canonical_existing_directory "$(dirname "$ARG_SOURCE")" "source parent" >/dev/null
+  canonical_existing_directory "$(dirname "$ARG_BACKUP")" "backup parent" >/dev/null
+
+  [[ "$ARG_FINAL_STAGE" == "$ARG_ARCHIVE/finalization/staged/zw3rk-final" ]] \
+    || fail "final stage must use the exact archive finalization path"
+  [[ "$ARG_FAILED_FINAL" == "$ARG_ARCHIVE/finalization/failed/zw3rk-final" ]] \
+    || fail "failed final must use the exact archive finalization path"
+  assert_disjoint "finalization" \
+    "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" "$ARG_BACKUP" \
+    "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" "$ARG_AUTHORITY"
+  assert_disjoint "protected" \
+    "$ARG_FINAL_STAGE" "$ARG_FAILED_FINAL" "$ARG_PROTECTED_WWW" \
+    "$ARG_PROTECTED_PROFILE"
+  if path_contains "$ARG_ARCHIVE" "$ARG_AUTHORITY"; then
+    fail "authority must remain external to the coordinator archive"
+  fi
+
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    canonical_existing_directory "$ARG_FIXTURE_ROOT" "fixture root" >/dev/null
+    [[ -f "$ARG_FIXTURE_ROOT/.bean-zw3rk-finalization-fixture" \
+      && ! -L "$ARG_FIXTURE_ROOT/.bean-zw3rk-finalization-fixture" \
+      && $(<"$ARG_FIXTURE_ROOT/.bean-zw3rk-finalization-fixture") == \
+        bean-zw3rk-finalization-fixture-v1 ]] \
+      || fail "fixture mode requires its exact sandbox marker"
+    for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
+      "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" "$ARG_AUTHORITY" \
+      "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE"; do
+      path_contains "$ARG_FIXTURE_ROOT" "$path" \
+        || fail "fixture path escapes its sandbox: $path"
+    done
+  else
+    [[ -z "$ARG_FIXTURE_ROOT" ]] || fail "normal mode does not accept fixture root"
+    [[ "$ARG_SOURCE" == "$PRODUCTION_SOURCE" ]] \
+      || fail "normal source path differs from ADR-0041"
+    [[ "$ARG_PROTECTED_WWW" == "$PROTECTED_WWW" ]] \
+      || fail "normal protected www path differs from ADR-0041"
+    [[ "$ARG_PROTECTED_PROFILE" == "$PROTECTED_PROFILE" ]] \
+      || fail "normal protected profile path differs from the protected profile tree"
+  fi
+}
+
+validate_authority() {
+  assert_private_authority
+  LC_ALL=C perl -e '
+    use strict;
+    use warnings;
+    local $/;
+    my $actual = <>;
+    my @value = @ARGV;
+    my @key = qw(
+      format scope cut_sha source_repository coordinator_archive
+      zw3rk_rehearsal_repository final_stage_repository backup_repository
+      failed_final_repository expected_final_tree expected_final_commit origin_url
+      protected_www_repository protected_profile_tree
+    );
+    my $expected = join("", map { "$key[$_]=$value[$_]\n" } 0..$#key);
+    exit($actual eq $expected ? 0 : 1);
+  ' "$ARG_AUTHORITY" \
+    bean-zw3rk-source-finalization-authority-v1 \
+    REPLACE_SOURCE_WITH_ZW3RK_ONLY_MASTER \
+    "$ARG_CUT_SHA" "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
+    "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" \
+    "$(property "$ARG_AUTHORITY" expected_final_tree)" \
+    "$(property "$ARG_AUTHORITY" expected_final_commit)" \
+    "$(property "$ARG_AUTHORITY" origin_url)" \
+    "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" \
+    || fail "authority must use the exact v1 schema"
+  [[ $(property "$ARG_AUTHORITY" format) == \
+    bean-zw3rk-source-finalization-authority-v1 \
+    && $(property "$ARG_AUTHORITY" scope) == \
+      REPLACE_SOURCE_WITH_ZW3RK_ONLY_MASTER ]] \
+    || fail "authority scope is not actual zw3rk source replacement"
+  local key
+  for key in cut_sha source_repository coordinator_archive \
+    zw3rk_rehearsal_repository final_stage_repository backup_repository \
+    failed_final_repository protected_www_repository protected_profile_tree; do
+    local expected=
+    case "$key" in
+      cut_sha) expected=$ARG_CUT_SHA ;;
+      source_repository) expected=$ARG_SOURCE ;;
+      coordinator_archive) expected=$ARG_ARCHIVE ;;
+      zw3rk_rehearsal_repository) expected=$ARG_REHEARSAL ;;
+      final_stage_repository) expected=$ARG_FINAL_STAGE ;;
+      backup_repository) expected=$ARG_BACKUP ;;
+      failed_final_repository) expected=$ARG_FAILED_FINAL ;;
+      protected_www_repository) expected=$ARG_PROTECTED_WWW ;;
+      protected_profile_tree) expected=$ARG_PROTECTED_PROFILE ;;
+    esac
+    [[ $(property "$ARG_AUTHORITY" "$key") == "$expected" ]] \
+      || fail "authority $key mismatch"
+  done
+  [[ $(property "$ARG_AUTHORITY" expected_final_tree) =~ ^[0-9a-f]{40}$ \
+    && $(property "$ARG_AUTHORITY" expected_final_commit) =~ ^[0-9a-f]{40}$ ]] \
+    || fail "authority expected Git identities are malformed"
+}
+
+write_git_tree_ledger() {
+  local repository=$1
+  local commit=$2
+  local output=$3
+  perl -MDigest::SHA -e '
+    use strict;
+    use warnings;
+    my ($repository, $commit, $output) = @ARGV;
+    open(my $ls, "-|", "git", "-c", "core.hooksPath=/dev/null", "-C",
+      $repository, "ls-tree", "-rz", "--full-tree", $commit)
+      or die "cannot run git ls-tree: $!\n";
+    local $/ = "\0";
+    my @row;
+    while (defined(my $record = <$ls>)) {
+      $record =~ s/\0\z//;
+      next if $record eq "";
+      my ($meta, $path) = split(/\t/, $record, 2);
+      my ($mode, $type, $object) = split(/ /, $meta, 3);
+      die "unexpected tree entry\n" unless defined $path && $type eq "blob";
+      open(my $cat, "-|", "git", "-c", "core.hooksPath=/dev/null", "-C",
+        $repository, "cat-file", "blob", $object)
+        or die "cannot read blob: $!\n";
+      binmode($cat, ":raw");
+      my $digest = Digest::SHA->new(256);
+      $digest->addfile($cat);
+      close($cat) or die "cannot close git cat-file\n";
+      my $encoded = $path;
+      $encoded =~ s/%/%25/g;
+      $encoded =~ s/([\x00-\x1F\x7F])/sprintf("%%%02X", ord($1))/ge;
+      push @row, [$path, join("\t", $mode, $type, $encoded,
+        $digest->hexdigest, $object)];
+    }
+    close($ls) or die "git ls-tree failed\n";
+    open(my $out, ">:raw", $output) or die "cannot create ledger: $!\n";
+    print {$out} "mode\ttype\tpath\tsha256\tgit_object\n";
+    print {$out} $_->[1], "\n" for sort { $a->[0] cmp $b->[0] } @row;
+    close($out) or die "cannot close ledger: $!\n";
+  ' "$repository" "$commit" "$output" \
+    || fail "could not generate Git tree ledger"
+}
+
+validate_runner_owner_evidence() {
+  local owner=$1
+  local repository=$2
+  local expected_head=$3
+  local expected_tree_sha=$4
+  local evidence="$ARG_ARCHIVE/evidence/$owner"
+  [[ -f "$evidence/final.properties" && ! -L "$evidence/final.properties" \
+    && -f "$evidence/final-tree.tsv" && ! -L "$evidence/final-tree.tsv" ]] \
+    || fail "$owner accepted evidence is absent"
+  [[ $(property "$evidence/final.properties" format) == \
+      bean-local-split-owner-final-v1 \
+    && $(property "$evidence/final.properties" owner) == "$owner" \
+    && $(property "$evidence/final.properties" head) == "$expected_head" \
+    && $(property "$evidence/final.properties" tree_sha256) == \
+      "$expected_tree_sha" ]] \
+    || fail "$owner accepted evidence properties mismatch"
+  [[ $(sha256_file "$evidence/final-tree.tsv") == "$expected_tree_sha" ]] \
+    || fail "$([[ "$owner" == zw3rk ]] && printf zw3rk || printf %s "$owner") final tree evidence SHA-256 mismatch"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+    "$expected_head" ]] || fail "$owner repository HEAD differs from accepted evidence"
+  local temporary
+  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-final-tree.XXXXXX")
+  rm -f "$temporary"
+  write_git_tree_ledger "$repository" HEAD "$temporary"
+  if ! cmp -s "$temporary" "$evidence/final-tree.tsv"; then
+    rm -f "$temporary"
+    fail "$owner repository tree differs from accepted evidence"
+  fi
+  rm -f "$temporary"
+}
+
+validate_runner_archive() {
+  assert_private_archive
+  assert_regular_no_follow_tree "$ARG_ARCHIVE" "coordinator archive"
+  local plan="$ARG_ARCHIVE/plan.properties"
+  local state="$ARG_ARCHIVE/state.properties"
+  [[ $(property "$plan" format) == bean-local-three-owner-split-plan-v1 ]] \
+    || fail "coordinator plan has the wrong format"
+  [[ $(property "$state" state) == ZW3RK_PRUNE_REHEARSAL_STAGED ]] \
+    || fail "actual finalization requires ZW3RK_PRUNE_REHEARSAL_STAGED"
+  [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
+    || fail "coordinator plan/state integrity mismatch"
+  [[ $(property "$plan" fixture_mode) == "$ARG_FIXTURE_MODE" \
+    && $(property "$plan" cut_sha) == "$ARG_CUT_SHA" \
+    && $(property "$plan" source_repository) == "$ARG_SOURCE" \
+    && $(property "$plan" coordinator_archive) == "$ARG_ARCHIVE" \
+    && $(property "$plan" zw3rk_prune_staging) == "$ARG_REHEARSAL" ]] \
+    || fail "coordinator plan differs from explicit finalization inputs"
+  local validation="$ARG_ARCHIVE/evidence/downstream-validation.properties"
+  local validation_sha="$ARG_ARCHIVE/evidence/downstream-validation.sha256"
+  [[ -f "$validation" && ! -L "$validation" \
+    && -f "$validation_sha" && ! -L "$validation_sha" ]] \
+    || fail "accepted downstream validation evidence is absent"
+  [[ $(property "$validation" format) == bean-split-downstream-validation-v1 \
+    && $(property "$validation" cut_sha) == "$ARG_CUT_SHA" ]] \
+    || fail "downstream validation tuple mismatch"
+  [[ $(property "$validation" status) == ACCEPTED ]] \
+    || fail "downstream validation is not ACCEPTED"
+  [[ $(property "$validation_sha" downstream_validation_sha256) == \
+    "$(sha256_file "$validation")" ]] \
+    || fail "downstream validation SHA evidence mismatch"
+  local owner
+  for owner in kalxas bitgongjakso; do
+    [[ $(property "$validation" "${owner}_tree_sha256") == \
+      "$(property "$plan" "${owner}_tree_sha256")" ]] \
+      || fail "downstream validation $owner tree mismatch"
+  done
+  validate_runner_owner_evidence zw3rk "$ARG_REHEARSAL" \
+    "$(property "$plan" zw3rk_rehearsal_head)" \
+    "$(property "$plan" zw3rk_rehearsal_tree_sha256)"
+  [[ $(path_identity "$ARG_REHEARSAL") == \
+    "$(property "$plan" zw3rk_rehearsal_inode)" ]] \
+    || fail "zw3rk rehearsal inode differs from accepted plan"
+}
+
+validate_rehearsal() {
+  [[ -d "$ARG_REHEARSAL/.git" && ! -L "$ARG_REHEARSAL/.git" ]] \
+    || fail "zw3rk rehearsal is not an independent Git repository"
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
+    status --porcelain=v1 --untracked-files=all) ]] \
+    || fail "zw3rk rehearsal repository is not clean"
+  local expected_tree expected_commit actual_tree derived
+  expected_tree=$(property "$ARG_AUTHORITY" expected_final_tree)
+  expected_commit=$(property "$ARG_AUTHORITY" expected_final_commit)
+  actual_tree=$(git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
+    rev-parse 'HEAD^{tree}')
+  [[ "$actual_tree" == "$expected_tree" ]] \
+    || fail "rehearsal tree differs from authority"
+  derived=$(derive_final_commit "$actual_tree")
+  [[ "$derived" == "$expected_commit" ]] \
+    || fail "derived final commit differs from authority"
+  if git -C "$ARG_REHEARSAL" ls-tree -r HEAD \
+    | awk '$1 == "120000" { found=1 } END { exit found ? 0 : 1 }'; then
+    fail "zw3rk rehearsal contains a symlink"
+  fi
+}
+
+derive_final_commit() {
+  local tree_oid=$1
+  local epoch timezone
+  epoch=$(git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" \
+    show -s --format=%ct "$ARG_CUT_SHA" 2>/dev/null \
+    || git -c core.hooksPath=/dev/null -C "$ARG_REHEARSAL" \
+      show -s --format=%ct "$(property "$ARG_ARCHIVE/plan.properties" zw3rk_rehearsal_head)")
+  timezone=$(git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" \
+    show -s --format=%ai "$ARG_CUT_SHA" 2>/dev/null | awk '{print $NF}')
+  if [[ -z "$timezone" ]]; then
+    timezone=+0000
+  fi
+  {
+    printf 'tree %s\n' "$tree_oid"
+    printf 'parent %s\n' "$ARG_CUT_SHA"
+    printf 'author Cardano Bean Split Coordinator <split-coordinator@example.invalid> %s %s\n' \
+      "$epoch" "$timezone"
+    printf 'committer Cardano Bean Split Coordinator <split-coordinator@example.invalid> %s %s\n' \
+      "$epoch" "$timezone"
+    printf '\ncut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA"
+  } | git hash-object -t commit --stdin
+}
+
+git_common_dir() {
+  local repository=$1
+  local common
+  common=$(git -c core.hooksPath=/dev/null -C "$repository" rev-parse \
+    --path-format=absolute --git-common-dir)
+  printf '%s\n' "$common"
+}
+
+write_ref_ledger() {
+  local repository=$1
+  local output=$2
+  git -c core.hooksPath=/dev/null -C "$repository" for-each-ref \
+    --format='%(refname)%09%(objectname)%09%(objecttype)%09%(symref)' refs \
+    | LC_ALL=C sort >"$output"
+}
+
+write_hook_ledger() {
+  local repository=$1
+  local cut_sha=$2
+  local output=$3
+  local hook path kind target object mode
+  : >"$output"
+  for hook in commit-msg pre-commit pre-push; do
+    path="$repository/.git/hooks/$hook"
+    target=-
+    if [[ -L "$path" ]]; then
+      kind=symlink
+      target=$(readlink "$path")
+    else
+      kind=regular
+    fi
+    object=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      rev-parse "$cut_sha:scripts/hooks/$hook")
+    mode=$(git -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
+      | awk '{print $1}')
+    printf '%s\t%s\t%s\t%s\t%s\n' \
+      "$hook" "$kind" "$target" "$mode" "$object" >>"$output"
+  done
+}
+
+validate_safe_config() {
+  local repository=$1
+  local origin_url=$2
+  local key value
+  while IFS= read -r key; do
+    case "$key" in
+      core.repositoryformatversion|core.filemode|core.bare|core.logallrefupdates|\
+      core.ignorecase|core.precomposeunicode|core.hookspath|core.editor|\
+      user.name|user.email|remote.origin.url|remote.origin.fetch|\
+      credential.helper|branch.master.remote|branch.master.merge|\
+      branch.master.vscode-merge-base|branch.undefined.vscode-merge-base|\
+      rerere.enabled|rerere.autoupdate|extensions.worktreeconfig|\
+      lfs.repositoryformatversion) ;;
+      *) fail "source local config contains an unsafe key: $key" ;;
+    esac
+  done < <(git -c core.hooksPath=/dev/null -C "$repository" \
+    config --local --name-only --list | LC_ALL=C sort -u)
+  [[ $(git -C "$repository" config --local --get core.bare) == false ]] \
+    || fail "source core.bare must be false"
+  [[ $(git -C "$repository" config --local --get core.hooksPath) == \
+    "$ARG_SOURCE/.git/hooks" ]] \
+    || fail "source core.hooksPath must be the exact final source hook directory"
+  [[ $(git -C "$repository" config --local --get branch.master.remote) == \
+    origin \
+    && $(git -C "$repository" config --local --get branch.master.merge) == \
+      refs/heads/master ]] \
+    || fail "source master upstream config is unsafe"
+  [[ $(git -C "$repository" remote) == origin \
+    && $(git -C "$repository" remote get-url origin) == "$origin_url" \
+    && $(git -C "$repository" remote get-url --push origin) == "$origin_url" \
+    && $(git -C "$repository" config --local --get-all remote.origin.fetch) == \
+      '+refs/heads/*:refs/remotes/origin/*' ]] \
+    || fail "source origin config differs from authority"
+  while IFS= read -r value; do
+    [[ -z "$value" || "$value" == '!gh auth git-credential' ]] \
+      || fail "source credential helper is not the audited safe value"
+  done < <(git -C "$repository" config --local --get-all credential.helper || true)
+  [[ ! -e "$repository/.git/config.worktree" \
+    && ! -L "$repository/.git/config.worktree" ]] \
+    || fail "source has unexpected worktree-local config"
+}
+
+validate_safe_hooks() {
+  local repository=$1
+  local cut_sha=$2
+  local hooks="$repository/.git/hooks"
+  local path hook resolved expected object actual_mode
+  while IFS= read -r path; do
+    hook=$(basename "$path")
+    case "$hook" in
+      commit-msg|pre-commit|pre-push) ;;
+      *.sample) ;;
+      *) fail "source has an unapproved active Git hook: $hook" ;;
+    esac
+    if [[ -L "$path" && "$hook" == *.sample ]]; then
+      fail "source has a symlink sample Git hook"
+    fi
+  done < <(find -P "$hooks" -mindepth 1 -maxdepth 1 \
+    \( -type f -o -type l \) -print | LC_ALL=C sort)
+  for hook in commit-msg pre-commit pre-push; do
+    path="$hooks/$hook"
+    [[ -f "$path" || -L "$path" ]] \
+      || fail "source is missing approved $hook hook"
+    expected="$repository/scripts/hooks/$hook"
+    [[ -f "$expected" && ! -L "$expected" ]] \
+      || fail "source tracked hook is absent: scripts/hooks/$hook"
+    if [[ -L "$path" ]]; then
+      resolved=$(cd "$(dirname "$path")" && cd "$(dirname "$(readlink "$path")")" \
+        && printf '%s/%s\n' "$(pwd -P)" "$(basename "$(readlink "$path")")")
+      [[ "$resolved" == "$expected" ]] \
+        || fail "source active hook resolves outside its tracked CUT hook"
+    fi
+    object=$(git -c core.hooksPath=/dev/null -C "$repository" \
+      rev-parse "$cut_sha:scripts/hooks/$hook" 2>/dev/null) \
+      || fail "source tracked hook is not committed at CUT"
+    [[ $(git hash-object "$path") == "$object" \
+      && $(git hash-object "$expected") == "$object" ]] \
+      || fail "source active hook differs from its tracked CUT hook"
+    actual_mode=$(git -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
+      | awk '{print $1}')
+    [[ "$actual_mode" == 100755 && -x "$path" && -x "$expected" ]] \
+      || fail "source approved hook mode differs from tracked CUT"
+  done
+}
+
+validate_source_refs() {
+  local repository=$1
+  local cut_sha=$2
+  local ref commit
+  while IFS= read -r ref; do
+    case "$ref" in
+      refs/heads/master|refs/tags/*|refs/remotes/origin/master|\
+      refs/remotes/origin/HEAD) ;;
+      refs/heads/*) fail "source has a non-master local branch: $ref" ;;
+      *) fail "source contains a forbidden ref: $ref" ;;
+    esac
+    if [[ "$ref" == refs/tags/* || "$ref" == refs/remotes/origin/master ]]; then
+      commit=$(git -c core.hooksPath=/dev/null -C "$repository" \
+        rev-list -n 1 "$ref" 2>/dev/null) \
+        || fail "source ref does not resolve to a commit: $ref"
+      git -c core.hooksPath=/dev/null -C "$repository" merge-base \
+        --is-ancestor "$commit" "$cut_sha" \
+        || fail "source ref is not absorbed by CUT: $ref"
+    fi
+  done < <(git -c core.hooksPath=/dev/null -C "$repository" \
+    for-each-ref --format='%(refname)' refs)
+  local heads
+  heads=$(git -C "$repository" for-each-ref --format='%(refname)' refs/heads)
+  [[ "$heads" == refs/heads/master ]] \
+    || fail "source has a non-master local branch"
+}
+
+validate_no_git_operation() {
+  local repository=$1
+  local gitdir="$repository/.git"
+  local marker
+  for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG \
+    index.lock packed-refs.lock shallow grafts; do
+    [[ ! -e "$gitdir/$marker" && ! -L "$gitdir/$marker" ]] \
+      || fail "source has an active Git operation or lock"
+  done
+  for marker in rebase-apply rebase-merge sequencer worktrees; do
+    [[ ! -e "$gitdir/$marker" && ! -L "$gitdir/$marker" ]] \
+      || fail "source has linked Git worktrees or an active Git operation"
+  done
+  [[ ! -e "$gitdir/objects/info/alternates" \
+    && ! -L "$gitdir/objects/info/alternates" ]] \
+    || fail "source uses object alternates"
+}
+
+validate_source_repository() {
+  local repository=$1
+  local expected_inode=${2-}
+  [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
+    || fail "source must have a real .git directory"
+  [[ $(git_common_dir "$repository") == "$repository/.git" ]] \
+    || fail "source Git common directory differs from its .git directory"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD \
+    2>/dev/null) == refs/heads/master ]] \
+    || fail "source HEAD must be symbolic master"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+    "$ARG_CUT_SHA" ]] || fail "source HEAD differs from CUT"
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+    status --porcelain=v1 --untracked-files=all) \
+    && -z $(git -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
+    || fail "source repository is not clean and sterile"
+  local count path
+  count=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    worktree list --porcelain | awk '/^worktree / { count++ } END { print count+0 }')
+  path=$(git -c core.hooksPath=/dev/null -C "$repository" \
+    worktree list --porcelain | awk '/^worktree / { sub(/^worktree /,""); print; exit }')
+  [[ "$count" == 1 && "$path" == "$repository" ]] \
+    || fail "source has linked Git worktrees"
+  validate_no_git_operation "$repository"
+  validate_source_refs "$repository" "$ARG_CUT_SHA"
+  validate_safe_config "$repository" "$(property "$ARG_AUTHORITY" origin_url)"
+  validate_safe_hooks "$repository" "$ARG_CUT_SHA"
+  git -c core.hooksPath=/dev/null -C "$repository" fsck --full \
+    --no-dangling >/dev/null || fail "source Git object closure failed fsck"
+  if [[ -n "$expected_inode" ]]; then
+    [[ $(path_identity "$repository") == "$expected_inode" ]] \
+      || fail "source root inode changed"
+  fi
+}
+
+validate_downstream_repository() {
+  local owner=$1
+  local label=$2
+  local plan="$ARG_ARCHIVE/plan.properties"
+  local repository
+  repository=$(property "$plan" "${owner}_target")
+  canonical_existing_directory "$repository" "$label repository" >/dev/null
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+    status --porcelain=v1 --untracked-files=all) ]] \
+    || fail "$label repository is not clean"
+  validate_runner_owner_evidence "$owner" "$repository" \
+    "$(property "$plan" "${owner}_head")" \
+    "$(property "$plan" "${owner}_tree_sha256")"
+  cold_verify "$repository" "$owner"
+}
+
+cold_verify() {
+  local repository=$1
+  local owner=$2
+  local temporary checkout cache
+  temporary=$(mktemp -d "${TMPDIR:-/tmp}/bean-finalizer-cold-$owner.XXXXXX")
+  checkout="$temporary/repository"
+  cache="$temporary/gradle-user-home"
+  git -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
+    "$repository" "$checkout"
+  (
+    trap 'rm -rf "$temporary"' EXIT
+    make -C "$checkout" policy-check >/dev/null
+    local tuple="$ARG_ARCHIVE/inputs/artifact-tuple.properties"
+    ZW3RK_ARTIFACT_REPOSITORY_URI="file://$(property "$ARG_ARCHIVE/plan.properties" artifact_repository)" \
+    ZW3RK_ARTIFACT_VERSION="$(property "$ARG_ARCHIVE/plan.properties" artifact_version)" \
+    ZW3RK_ARTIFACT_LEDGER_SHA256="$(property "$tuple" ledger_sha256)" \
+    GRADLE_USER_HOME="$cache" \
+      make -C "$checkout" cut-cold-check >/dev/null
+  )
+}
+
+assert_no_shared_inodes() {
+  local stage=$1
+  shift
+  perl -MFile::Find -e '
+    use strict;
+    use warnings;
+    my ($stage, @other) = @ARGV;
+    my %inode;
+    for my $root (@other) {
+      find({no_chdir=>1,follow=>0,wanted=>sub{
+        my @s=lstat($File::Find::name); die "lstat\n" unless @s;
+        $inode{"$s[0]:$s[1]"}=$File::Find::name if -f _;
+      }},$root);
+    }
+    find({no_chdir=>1,follow=>0,wanted=>sub{
+      my @s=lstat($File::Find::name); die "lstat\n" unless @s;
+      if (-f _) {
+        die "shared inode\n" if exists $inode{"$s[0]:$s[1]"};
+        die "hardlinked stage file\n" unless $s[3] == 1;
+      }
+    }},$stage);
+  ' "$stage" "$@" 2>/dev/null \
+    || fail "independent final stage contains a hardlink or shared inode"
+}
+
+install_final_hooks() {
+  local repository=$1
+  local hook
+  for hook in commit-msg pre-commit pre-push; do
+    rm -f "$repository/.git/hooks/$hook"
+    cp "$repository/scripts/hooks/$hook" "$repository/.git/hooks/$hook"
+    chmod 0755 "$repository/.git/hooks/$hook"
+  done
+}
+
+recreate_remote_refs() {
+  local source_ledger=$1
+  local repository=$2
+  local ref object symref
+  while IFS=$'\t' read -r ref symref; do
+    if [[ -n "$symref" ]]; then
+      git -c core.hooksPath=/dev/null -C "$repository" \
+        symbolic-ref --delete "$ref"
+    else
+      git -c core.hooksPath=/dev/null -C "$repository" update-ref -d "$ref"
+    fi
+  done < <(git -C "$repository" for-each-ref \
+    --format='%(refname)%09%(symref)' refs/remotes)
+  while IFS=$'\t' read -r ref object _ symref; do
+    [[ "$ref" == refs/remotes/* ]] || continue
+    if [[ -n "$symref" ]]; then
+      git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref "$ref" "$symref"
+    else
+      git -c core.hooksPath=/dev/null -C "$repository" update-ref "$ref" "$object"
+    fi
+  done <"$source_ledger"
+}
+
+cleanup_prepare() {
+  [[ -n "$PREP_ROOT" && -n "$PREP_ROOT_INODE" ]] || return 0
+  if [[ -d "$PREP_ROOT" && ! -L "$PREP_ROOT" \
+    && $(path_identity "$PREP_ROOT" 2>/dev/null) == "$PREP_ROOT_INODE" ]]; then
+    rm -rf "$PREP_ROOT"
+  elif [[ -e "$PREP_ROOT" || -L "$PREP_ROOT" ]]; then
+    printf '%s\n' \
+      'zw3rk source finalizer: unexpected prepare replacement preserved in place' >&2
+  fi
+}
+
+validate_final_repository() {
+  local repository=$1
+  local expected_inode=${2-}
+  local finalization="$ARG_ARCHIVE/finalization"
+  [[ -d "$repository/.git" && ! -L "$repository/.git" ]] \
+    || fail "final repository is not an independent Git repository"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" symbolic-ref HEAD) == \
+    refs/heads/master ]] || fail "final repository HEAD is not symbolic master"
+  [[ $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
+    "$(property "$ARG_AUTHORITY" expected_final_commit)" \
+    && $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^') == \
+      "$ARG_CUT_SHA" \
+    && $(git -c core.hooksPath=/dev/null -C "$repository" rev-parse 'HEAD^{tree}') == \
+      "$(property "$ARG_AUTHORITY" expected_final_tree)" ]] \
+    || fail "final repository commit/tree/parent tuple mismatch"
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$repository" \
+    status --porcelain=v1 --untracked-files=all) \
+    && -z $(git -c core.hooksPath=/dev/null -C "$repository" clean -ndx) ]] \
+    || fail "final repository is not clean and sterile"
+  [[ ! -e "$repository/.git/objects/info/alternates" \
+    && ! -e "$repository/.git/shallow" ]] \
+    || fail "final repository is shallow or uses alternates"
+  git -c core.hooksPath=/dev/null -C "$repository" fsck --full \
+    --no-dangling >/dev/null || fail "final repository fsck failed"
+  [[ $(sha256_file "$repository/.git/config") == \
+    "$(property "$finalization/plan.properties" final_config_sha256)" ]] \
+    || fail "final repository config differs from accepted plan"
+  local temporary
+  temporary=$(mktemp "${TMPDIR:-/tmp}/bean-final-refs.XXXXXX")
+  write_ref_ledger "$repository" "$temporary"
+  [[ $(sha256_file "$temporary") == \
+    "$(property "$finalization/plan.properties" final_refs_sha256)" ]] \
+    || { rm -f "$temporary"; fail "final repository refs differ from accepted plan"; }
+  rm -f "$temporary"
+  validate_safe_config "$repository" "$(property "$ARG_AUTHORITY" origin_url)"
+  validate_safe_hooks "$repository" "$ARG_CUT_SHA"
+  if [[ -n "$expected_inode" ]]; then
+    [[ $(path_identity "$repository") == "$expected_inode" ]] \
+      || fail "final repository root inode changed"
+  fi
+}
+
+validate_original_against_plan() {
+  local repository=$1
+  local plan="$ARG_ARCHIVE/finalization/plan.properties"
+  validate_source_repository "$repository" "$(property "$plan" source_inode)"
+  [[ $(sha256_file "$repository/.git/config") == \
+    "$(property "$plan" source_config_sha256)" ]] \
+    || fail "original repository config differs from prepared evidence"
+  [[ $(tree_fingerprint "$repository" 1) == \
+    "$(property "$plan" source_tree_fingerprint)" ]] \
+    || fail "original repository no-follow ledger differs from prepared evidence"
+  local refs hooks
+  refs=$(mktemp "${TMPDIR:-/tmp}/bean-original-refs.XXXXXX")
+  hooks=$(mktemp "${TMPDIR:-/tmp}/bean-original-hooks.XXXXXX")
+  write_ref_ledger "$repository" "$refs"
+  write_hook_ledger "$repository" "$ARG_CUT_SHA" "$hooks"
+  if [[ $(sha256_file "$refs") != "$(property "$plan" source_refs_sha256)" \
+    || $(sha256_file "$hooks") != "$(property "$plan" source_hooks_sha256)" ]]; then
+    rm -f "$refs" "$hooks"
+    fail "original repository refs/hooks differ from prepared evidence"
+  fi
+  rm -f "$refs" "$hooks"
+}
+
+write_state() {
+  local state=$1
+  local temporary="$FINALIZATION_ROOT/.state.properties.tmp.$$"
+  local plan="$FINALIZATION_ROOT/plan.properties"
+  (
+    umask 077
+    printf 'format=bean-zw3rk-source-finalization-state-v1\n'
+    printf 'state=%s\n' "$state"
+    printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
+    printf 'authority=%s\n' "$ARG_AUTHORITY"
+    printf 'authority_identity=%s\n' "$(property "$plan" authority_identity)"
+    printf 'authority_sha256=%s\n' "$(property "$plan" authority_sha256)"
+    printf 'source_inode=%s\n' "$(property "$plan" source_inode)"
+    printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
+    printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
+    printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
+  ) >"$temporary"
+  chmod 0600 "$temporary"
+  if [[ "$ARG_FIXTURE_MODE" == 1 \
+    && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
+    printf 'state:%s\n' "$state" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
+  fi
+  sync_path "$temporary" state.properties
+  perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' \
+    "$temporary" "$FINALIZATION_ROOT/state.properties" \
+    || fail "could not atomically replace finalization state"
+  sync_path "$FINALIZATION_ROOT" finalization
+}
+
+assert_finalization_plan() {
+  FINALIZATION_ROOT="$ARG_ARCHIVE/finalization"
+  local plan="$FINALIZATION_ROOT/plan.properties"
+  local state="$FINALIZATION_ROOT/state.properties"
+  [[ -f "$plan" && ! -L "$plan" && -f "$state" && ! -L "$state" ]] \
+    || fail "finalization plan/state is absent"
+  [[ $(property "$plan" format) == bean-zw3rk-source-finalization-plan-v1 \
+    && $(property "$plan" cut_sha) == "$ARG_CUT_SHA" \
+    && $(property "$plan" source_repository) == "$ARG_SOURCE" \
+    && $(property "$plan" coordinator_archive) == "$ARG_ARCHIVE" \
+    && $(property "$plan" rehearsal_repository) == "$ARG_REHEARSAL" \
+    && $(property "$plan" final_stage_repository) == "$ARG_FINAL_STAGE" \
+    && $(property "$plan" backup_repository) == "$ARG_BACKUP" \
+    && $(property "$plan" failed_final_repository) == "$ARG_FAILED_FINAL" \
+    && $(property "$plan" expected_final_tree) == \
+      "$(property "$ARG_AUTHORITY" expected_final_tree)" \
+    && $(property "$plan" expected_final_commit) == \
+      "$(property "$ARG_AUTHORITY" expected_final_commit)" ]] \
+    || fail "finalization plan differs from explicit authority"
+  [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
+    || fail "finalization plan/state integrity mismatch"
+  [[ $(property "$plan" authority_identity) == "$(path_identity "$ARG_AUTHORITY")" ]] \
+    || fail "authority identity changed after prepare"
+  [[ $(property "$plan" authority_sha256) == "$(sha256_file "$ARG_AUTHORITY")" ]] \
+    || fail "authority bytes changed after prepare"
+  [[ $(property "$plan" archive_inode) == "$(path_identity "$ARG_ARCHIVE")" ]] \
+    || fail "coordinator archive inode changed"
+  [[ $(property "$plan" protected_www_inode) == \
+      "$(path_identity "$ARG_PROTECTED_WWW")" \
+    && $(property "$plan" protected_www_fingerprint) == \
+      "$(tree_fingerprint "$ARG_PROTECTED_WWW")" ]] \
+    || fail "protected www repository changed"
+  [[ $(property "$plan" protected_profile_inode) == \
+      "$(path_identity "$ARG_PROTECTED_PROFILE")" \
+    && $(property "$plan" protected_profile_fingerprint) == \
+      "$(tree_fingerprint "$ARG_PROTECTED_PROFILE")" ]] \
+    || fail "protected profile tree changed"
+  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
+  [[ -x "$helper" && ! -L "$helper" \
+    && $(sha256_file "$helper") == "$(property "$plan" rename_helper_sha256)" ]] \
+    || fail "no-replace rename helper differs from prepared evidence"
+}
+
+assert_authority_current() {
+  assert_private_authority
+  local plan="$FINALIZATION_ROOT/plan.properties"
+  [[ $(path_identity "$ARG_AUTHORITY") == "$(property "$plan" authority_identity)" ]] \
+    || fail "authority identity changed after prepare"
+  [[ $(sha256_file "$ARG_AUTHORITY") == "$(property "$plan" authority_sha256)" ]] \
+    || fail "authority bytes changed after prepare"
+  validate_authority
+}
+
+compile_rename_helper() {
+  local source_repository=$1
+  local prep_root=$2
+  local c_source="$prep_root/private/rename-no-replace.c"
+  local binary="$prep_root/bin/rename-no-replace"
+  mkdir -p "$prep_root/private" "$prep_root/bin"
+  git -c core.hooksPath=/dev/null -C "$source_repository" \
+    cat-file blob "$ARG_CUT_SHA:scripts/architecture/rename-no-replace.c" \
+    >"$c_source" \
+    || fail "CUT lacks committed rename-no-replace.c"
+  local compiler
+  compiler=$(command -v cc) || fail "pinned development shell lacks cc"
+  [[ "$compiler" == /* && -x "$compiler" ]] || fail "cc must resolve to an executable absolute path"
+  COMPILER_PATH=$compiler
+  COMPILER_VERSION=$(
+    env -u CC -u CFLAGS -u CPPFLAGS -u LDFLAGS \
+      "$compiler" --version | head -n 1
+  )
+  COMPILER_SHA256=$(sha256_file "$compiler")
+  env -u CC -u CFLAGS -u CPPFLAGS -u LDFLAGS \
+    "$compiler" -std=c11 -O2 -Wall -Wextra -Werror \
+      "$c_source" -o "$binary" \
+    || fail "could not compile no-replace rename helper"
+  chmod 0500 "$binary"
+  "$binary" >/dev/null 2>&1 || [[ $? == 2 ]] \
+    || fail "compiled no-replace rename helper self-check failed"
+}
+
+prepare_finalization() {
+  [[ -d "$ARG_SOURCE" && ! -L "$ARG_SOURCE" ]] \
+    || fail "source repository must exist for prepare"
+  [[ ! -e "$ARG_FINAL_STAGE" && ! -L "$ARG_FINAL_STAGE" \
+    && ! -e "$ARG_BACKUP" && ! -L "$ARG_BACKUP" \
+    && ! -e "$ARG_FAILED_FINAL" && ! -L "$ARG_FAILED_FINAL" \
+    && ! -e "$ARG_ARCHIVE/finalization" \
+    && ! -L "$ARG_ARCHIVE/finalization" ]] \
+    || fail "final stage, backup, failed-final, and finalization namespace must be absent"
+  local stale=()
+  shopt -s nullglob
+  stale=("$ARG_ARCHIVE"/.finalization.preparing.*)
+  shopt -u nullglob
+  ((${#stale[@]} == 0)) || fail "coordinator archive contains a stale finalization namespace"
+  validate_source_repository "$ARG_SOURCE"
+  validate_rehearsal
+  validate_downstream_repository kalxas Kalxas
+  validate_downstream_repository bitgongjakso Bitgongjakso
+  same_device "$(dirname "$ARG_SOURCE")" "$(dirname "$ARG_BACKUP")" \
+    || fail "source and backup parents are on different devices"
+  same_device "$ARG_ARCHIVE" "$(dirname "$ARG_SOURCE")" \
+    || fail "final stage and source parents are on different devices"
+
+  local prep_root="$ARG_ARCHIVE/.finalization.preparing.$$"
+  mkdir -m 0700 "$prep_root"
+  PREP_ROOT=$prep_root
+  PREP_ROOT_INODE=$(path_identity "$prep_root")
+  trap cleanup_prepare EXIT
+  mkdir -p "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
+  chmod 0700 "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
+  compile_rename_helper "$ARG_SOURCE" "$prep_root"
+
+  local source_refs="$prep_root/evidence/source-refs.tsv"
+  local source_hooks="$prep_root/evidence/source-hooks.tsv"
+  local final_refs="$prep_root/evidence/final-refs.tsv"
+  local final_hooks="$prep_root/evidence/final-hooks.tsv"
+  local bundle="$prep_root/evidence/source-before-finalization.bundle"
+  write_ref_ledger "$ARG_SOURCE" "$source_refs"
+  write_hook_ledger "$ARG_SOURCE" "$ARG_CUT_SHA" "$source_hooks"
+  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle create "$bundle" --all
+  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify "$bundle" \
+    >/dev/null || fail "source recovery bundle failed verification"
+  cp "$ARG_SOURCE/.git/config" "$prep_root/evidence/source-config"
+  chmod 0600 "$prep_root"/evidence/*
+
+  local stage="$prep_root/staged/zw3rk-final"
+  git -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
+    --no-checkout "$ARG_SOURCE" "$stage"
+  [[ ! -e "$stage/.git/objects/info/alternates" ]] \
+    || fail "independent final stage retained object alternates"
+  git -c core.hooksPath=/dev/null -C "$stage" fetch --quiet --no-tags \
+    --no-write-fetch-head "$ARG_REHEARSAL" \
+    "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
+  local tree_oid final_commit source_date
+  tree_oid=$(property "$ARG_AUTHORITY" expected_final_tree)
+  source_date=$(git -C "$ARG_SOURCE" show -s --format=%cI "$ARG_CUT_SHA")
+  final_commit=$(
+    printf 'cut: finalize zw3rk retained source at %s\n' "$ARG_CUT_SHA" \
+      | GIT_AUTHOR_NAME="Cardano Bean Split Coordinator" \
+        GIT_AUTHOR_EMAIL="split-coordinator@example.invalid" \
+        GIT_AUTHOR_DATE="$source_date" \
+        GIT_COMMITTER_NAME="Cardano Bean Split Coordinator" \
+        GIT_COMMITTER_EMAIL="split-coordinator@example.invalid" \
+        GIT_COMMITTER_DATE="$source_date" \
+        git -c core.hooksPath=/dev/null -C "$stage" \
+          commit-tree "$tree_oid" -p "$ARG_CUT_SHA"
+  )
+  [[ "$final_commit" == "$(property "$ARG_AUTHORITY" expected_final_commit)" ]] \
+    || fail "derived final commit differs from authority"
+  git -c core.hooksPath=/dev/null -C "$stage" update-ref \
+    refs/heads/master "$final_commit" "$ARG_CUT_SHA"
+  git -c core.hooksPath=/dev/null -C "$stage" reset --hard -q "$final_commit"
+  recreate_remote_refs "$source_refs" "$stage"
+  cp "$ARG_SOURCE/.git/config" "$stage/.git/config"
+  chmod 0600 "$stage/.git/config"
+  install_final_hooks "$stage"
+  write_ref_ledger "$stage" "$final_refs"
+  write_hook_ledger "$stage" "$ARG_CUT_SHA" "$final_hooks"
+  chmod 0600 "$final_refs" "$final_hooks"
+  assert_no_shared_inodes "$stage" "$ARG_SOURCE" "$ARG_REHEARSAL"
+  [[ -z $(git -c core.hooksPath=/dev/null -C "$stage" clean -ndx) ]] \
+    || fail "independent final stage is not sterile"
+  if [[ "$ARG_FIXTURE_MODE" == 0 ]]; then
+    gitleaks git --no-banner --redact "$stage" >/dev/null
+  fi
+  cold_verify "$stage" zw3rk
+  git -c core.hooksPath=/dev/null -C "$stage" fsck --full \
+    --no-dangling >/dev/null
+
+  local expected_refs="$prep_root/evidence/expected-final-refs.tsv"
+  perl -pe '
+    BEGIN { $new = shift @ARGV }
+    if (/^refs\/heads\/master\t/) {
+      s/^refs\/heads\/master\t[0-9a-f]{40}/refs\/heads\/master\t$new/;
+    }
+  ' "$final_commit" "$source_refs" >"$expected_refs"
+  cmp "$expected_refs" "$final_refs" >/dev/null \
+    || fail "final stage did not preserve the accepted ref ledger"
+  chmod 0600 "$expected_refs"
+
+  local plan="$prep_root/plan.properties"
+  {
+    printf 'format=bean-zw3rk-source-finalization-plan-v1\n'
+    printf 'fixture_mode=%s\n' "$ARG_FIXTURE_MODE"
+    printf 'cut_sha=%s\n' "$ARG_CUT_SHA"
+    printf 'source_repository=%s\n' "$ARG_SOURCE"
+    printf 'source_inode=%s\n' "$(path_identity "$ARG_SOURCE")"
+    printf 'source_config_sha256=%s\n' "$(sha256_file "$ARG_SOURCE/.git/config")"
+    printf 'source_refs_sha256=%s\n' "$(sha256_file "$source_refs")"
+    printf 'source_hooks_sha256=%s\n' "$(sha256_file "$source_hooks")"
+    printf 'source_tree_fingerprint=%s\n' "$(tree_fingerprint "$ARG_SOURCE" 1)"
+    printf 'coordinator_archive=%s\n' "$ARG_ARCHIVE"
+    printf 'archive_inode=%s\n' "$(path_identity "$ARG_ARCHIVE")"
+    printf 'rehearsal_repository=%s\n' "$ARG_REHEARSAL"
+    printf 'rehearsal_inode=%s\n' "$(path_identity "$ARG_REHEARSAL")"
+    printf 'rehearsal_head=%s\n' "$(git -C "$ARG_REHEARSAL" rev-parse HEAD)"
+    printf 'final_stage_repository=%s\n' "$ARG_FINAL_STAGE"
+    printf 'final_stage_inode=%s\n' "$(path_identity "$stage")"
+    printf 'backup_repository=%s\n' "$ARG_BACKUP"
+    printf 'failed_final_repository=%s\n' "$ARG_FAILED_FINAL"
+    printf 'expected_final_tree=%s\n' "$tree_oid"
+    printf 'expected_final_commit=%s\n' "$final_commit"
+    printf 'final_config_sha256=%s\n' "$(sha256_file "$stage/.git/config")"
+    printf 'final_refs_sha256=%s\n' "$(sha256_file "$final_refs")"
+    printf 'final_hooks_sha256=%s\n' "$(sha256_file "$final_hooks")"
+    printf 'authority=%s\n' "$ARG_AUTHORITY"
+    printf 'authority_identity=%s\n' "$(path_identity "$ARG_AUTHORITY")"
+    printf 'authority_sha256=%s\n' "$(sha256_file "$ARG_AUTHORITY")"
+    printf 'origin_url=%s\n' "$(property "$ARG_AUTHORITY" origin_url)"
+    printf 'protected_www_repository=%s\n' "$ARG_PROTECTED_WWW"
+    printf 'protected_www_inode=%s\n' "$(path_identity "$ARG_PROTECTED_WWW")"
+    printf 'protected_www_fingerprint=%s\n' "$(tree_fingerprint "$ARG_PROTECTED_WWW")"
+    printf 'protected_profile_tree=%s\n' "$ARG_PROTECTED_PROFILE"
+    printf 'protected_profile_inode=%s\n' "$(path_identity "$ARG_PROTECTED_PROFILE")"
+    printf 'protected_profile_fingerprint=%s\n' \
+      "$(tree_fingerprint "$ARG_PROTECTED_PROFILE")"
+    printf 'source_bundle_sha256=%s\n' "$(sha256_file "$bundle")"
+    printf 'rename_helper_sha256=%s\n' \
+      "$(sha256_file "$prep_root/bin/rename-no-replace")"
+    printf 'compiler_path=%s\n' "$COMPILER_PATH"
+    printf 'compiler_version=%s\n' "$COMPILER_VERSION"
+    printf 'compiler_sha256=%s\n' "$COMPILER_SHA256"
+  } >"$plan"
+  chmod 0600 "$plan"
+  FINALIZATION_ROOT=$prep_root
+  write_state FINAL_PREPARED
+  assert_regular_no_follow_tree "$prep_root" "prepared finalization namespace"
+  sync_tree "$prep_root"
+  local helper="$prep_root/bin/rename-no-replace"
+  "$helper" "$prep_root" "$ARG_ARCHIVE/finalization" \
+    || fail "failed to publish prepared finalization namespace without replacement"
+  sync_path "$ARG_ARCHIVE" coordinator-archive
+  PREP_ROOT=
+  PREP_ROOT_INODE=
+  trap - EXIT
+  FINALIZATION_ROOT="$ARG_ARCHIVE/finalization"
+  printf 'PASS prepared recoverable zw3rk source finalization\n'
+  printf 'NEXT publish with the same exact authority arguments\n'
+}
+
+kind_at() {
+  local path=$1
+  if [[ ! -e "$path" && ! -L "$path" ]]; then
+    printf 'absent\n'
+    return
+  fi
+  if [[ -d "$path/.git" && ! -L "$path/.git" \
+    && $(path_identity "$path" 2>/dev/null) == \
+      "$(property "$FINALIZATION_ROOT/plan.properties" source_inode)" \
+    && $(git -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
+      "$ARG_CUT_SHA" ]]; then
+    printf 'original\n'
+    return
+  fi
+  if [[ -d "$path/.git" && ! -L "$path/.git" \
+    && $(path_identity "$path" 2>/dev/null) == \
+      "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)" \
+    && $(git -c core.hooksPath=/dev/null -C "$path" rev-parse HEAD 2>/dev/null) == \
+      "$(property "$ARG_AUTHORITY" expected_final_commit)" ]]; then
+    printf 'final\n'
+    return
+  fi
+  printf 'unexpected\n'
+}
+
+rename_exact() {
+  local from=$1
+  local to=$2
+  local audit=$3
+  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
+  [[ ! -e "$to" && ! -L "$to" ]] \
+    || fail "rename destination appeared unexpectedly; preserved in place: $to"
+  "$helper" "$from" "$to" \
+    || fail "no-replace rename failed; destination preserved: $to"
+  if [[ "$ARG_FIXTURE_MODE" == 1 \
+    && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
+    printf 'rename:%s\n' "$audit" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
+  fi
+}
+
+fixture_interrupt() {
+  local point=$1
+  [[ "$ARG_FIXTURE_MODE" == 1 ]] || return 0
+  if [[ "${BEAN_ZW3RK_FINALIZER_TEST_BARRIER:-}" == "$point" ]]; then
+    local ready=${BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY:-}
+    local release=${BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE:-}
+    [[ -n "$ready" ]] || fail "fixture barrier lacks ready path"
+    path_contains "$ARG_FIXTURE_ROOT" "$ready" \
+      || fail "fixture barrier ready path escapes sandbox"
+    printf 'ready\n' >"$ready"
+    sync_path "$ready" barrier-ready
+    while :; do
+      if [[ -n "$release" && -e "$release" ]]; then
+        break
+      fi
+      sleep 0.05
+    done
+  fi
+  if [[ "${BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT:-}" == "$point" ]]; then
+    fail "fixture failpoint $point"
+  fi
+}
+
+recover_layout() {
+  local action=$1
+  local source_kind backup_kind stage_kind failed_kind
+  source_kind=$(kind_at "$ARG_SOURCE")
+  backup_kind=$(kind_at "$ARG_BACKUP")
+  stage_kind=$(kind_at "$ARG_FINAL_STAGE")
+  failed_kind=$(kind_at "$ARG_FAILED_FINAL")
+  if [[ "$source_kind" == unexpected ]]; then
+    printf '%s\n' 'zw3rk source finalizer: unexpected source path; preserved in place' >&2
+    return 1
+  fi
+  [[ "$backup_kind" != unexpected ]] \
+    || { printf '%s\n' 'zw3rk source finalizer: unexpected backup path; preserved in place' >&2; return 1; }
+  [[ "$stage_kind" != unexpected ]] \
+    || { printf '%s\n' 'zw3rk source finalizer: unexpected final stage; preserved in place' >&2; return 1; }
+  [[ "$failed_kind" != unexpected ]] \
+    || { printf '%s\n' 'zw3rk source finalizer: unexpected failed-final path; preserved in place' >&2; return 1; }
+
+  local original_count=0 final_count=0 kind
+  for kind in "$source_kind" "$backup_kind" "$stage_kind" "$failed_kind"; do
+    [[ "$kind" == original ]] && original_count=$((original_count + 1))
+    [[ "$kind" == final ]] && final_count=$((final_count + 1))
+  done
+  [[ "$original_count" == 1 && "$final_count" == 1 ]] \
+    || { printf '%s\n' 'zw3rk source finalizer: recovery object placement is ambiguous' >&2; return 1; }
+
+  if [[ "$action" == rollback ]]; then
+    if [[ "$source_kind" == final ]]; then
+      [[ "$failed_kind" == absent ]] || return 1
+      write_state ROLLBACK_FINAL_MOVE_PENDING
+      rename_exact "$ARG_SOURCE" "$ARG_FAILED_FINAL" final-to-failed
+      sync_path "$(dirname "$ARG_SOURCE")" source-parent
+      sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
+      source_kind=absent
+      failed_kind=final
+    fi
+    if [[ "$backup_kind" == original ]]; then
+      [[ "$source_kind" == absent ]] || return 1
+      write_state ROLLBACK_SOURCE_RESTORE_PENDING
+      rename_exact "$ARG_BACKUP" "$ARG_SOURCE" backup-to-source
+      sync_path "$(dirname "$ARG_BACKUP")" backup-parent
+      sync_path "$(dirname "$ARG_SOURCE")" source-parent
+      source_kind=original
+      backup_kind=absent
+    fi
+    if [[ "$failed_kind" == final ]]; then
+      [[ "$stage_kind" == absent ]] || return 1
+      write_state ROLLBACK_STAGE_RESTORE_PENDING
+      rename_exact "$ARG_FAILED_FINAL" "$ARG_FINAL_STAGE" failed-to-stage
+      sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
+      sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
+      failed_kind=absent
+      stage_kind=final
+    fi
+    [[ "$source_kind" == original && "$backup_kind" == absent \
+      && "$stage_kind" == final && "$failed_kind" == absent ]] || return 1
+    validate_original_against_plan "$ARG_SOURCE"
+    validate_final_repository "$ARG_FINAL_STAGE" \
+      "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
+    write_state FINAL_PREPARED
+    return 0
+  fi
+
+  if [[ "$source_kind" == original ]]; then
+    [[ "$backup_kind" == absent ]] || return 1
+    write_state RECOVERY_SOURCE_MOVE_PENDING
+    rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup
+    sync_path "$(dirname "$ARG_SOURCE")" source-parent
+    sync_path "$(dirname "$ARG_BACKUP")" backup-parent
+    source_kind=absent
+    backup_kind=original
+  fi
+  if [[ "$stage_kind" == final ]]; then
+    [[ "$source_kind" == absent ]] || return 1
+    write_state RECOVERY_FINAL_MOVE_PENDING
+    rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source
+    sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
+    sync_path "$(dirname "$ARG_SOURCE")" source-parent
+    source_kind=final
+    stage_kind=absent
+  elif [[ "$failed_kind" == final ]]; then
+    [[ "$source_kind" == absent ]] || return 1
+    write_state RECOVERY_FAILED_FINAL_MOVE_PENDING
+    rename_exact "$ARG_FAILED_FINAL" "$ARG_SOURCE" failed-to-source
+    sync_path "$(dirname "$ARG_FAILED_FINAL")" failed-parent
+    sync_path "$(dirname "$ARG_SOURCE")" source-parent
+    source_kind=final
+    failed_kind=absent
+  fi
+  [[ "$source_kind" == final && "$backup_kind" == original \
+    && "$stage_kind" == absent && "$failed_kind" == absent ]] || return 1
+  validate_final_repository "$ARG_SOURCE" \
+    "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
+  validate_original_against_plan "$ARG_BACKUP"
+  cold_verify "$ARG_SOURCE" zw3rk
+  write_state ZW3RK_SOURCE_FINALIZED
+}
+
+handle_publish_exit() {
+  local status=$1
+  trap - EXIT INT TERM HUP
+  if [[ "$PUBLISH_ACTIVE" == 1 && "$PUBLISH_SUCCESS" == 0 ]]; then
+    if ! recover_layout rollback; then
+      printf '%s\n' \
+        'zw3rk source finalizer: automatic rollback incomplete; use explicit recover' >&2
+    fi
+  fi
+  exit "$status"
+}
+
+handle_publish_signal() {
+  local status=$1
+  trap - EXIT INT TERM HUP
+  if ! recover_layout rollback; then
+    printf '%s\n' \
+      'zw3rk source finalizer: signal rollback incomplete; use explicit recover' >&2
+  fi
+  exit "$status"
+}
+
+publish_finalization() {
+  assert_finalization_plan
+  assert_authority_current
+  [[ $(property "$FINALIZATION_ROOT/state.properties" state) == FINAL_PREPARED ]] \
+    || fail "publish requires FINAL_PREPARED"
+  validate_original_against_plan "$ARG_SOURCE"
+  validate_rehearsal
+  validate_downstream_repository kalxas Kalxas
+  validate_downstream_repository bitgongjakso Bitgongjakso
+  validate_final_repository "$ARG_FINAL_STAGE" \
+    "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
+  assert_no_shared_inodes "$ARG_FINAL_STAGE" "$ARG_SOURCE" "$ARG_REHEARSAL"
+  [[ ! -e "$ARG_BACKUP" && ! -L "$ARG_BACKUP" \
+    && ! -e "$ARG_FAILED_FINAL" && ! -L "$ARG_FAILED_FINAL" ]] \
+    || fail "backup and failed-final paths must remain absent before publish"
+  git -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify \
+    "$FINALIZATION_ROOT/evidence/source-before-finalization.bundle" >/dev/null \
+    || fail "source recovery bundle no longer verifies"
+  [[ $(sha256_file "$FINALIZATION_ROOT/evidence/source-before-finalization.bundle") == \
+    "$(property "$FINALIZATION_ROOT/plan.properties" source_bundle_sha256)" ]] \
+    || fail "source recovery bundle bytes changed"
+  cold_verify "$ARG_FINAL_STAGE" zw3rk
+  same_device "$(dirname "$ARG_SOURCE")" "$(dirname "$ARG_BACKUP")" \
+    || fail "source and backup parents are on different devices"
+  same_device "$(dirname "$ARG_FINAL_STAGE")" "$(dirname "$ARG_SOURCE")" \
+    || fail "stage and source parents are on different devices"
+
+  PUBLISH_ACTIVE=1
+  PUBLISH_SUCCESS=0
+  trap 'handle_publish_exit $?' EXIT
+  trap 'handle_publish_signal 130' INT
+  trap 'handle_publish_signal 143' TERM
+  trap 'handle_publish_signal 129' HUP
+  write_state SOURCE_MOVE_PENDING
+  sync_path "$(dirname "$ARG_SOURCE")" source-parent
+  sync_path "$(dirname "$ARG_BACKUP")" backup-parent
+  fixture_interrupt before-source-move
+  rename_exact "$ARG_SOURCE" "$ARG_BACKUP" source-to-backup
+  sync_path "$(dirname "$ARG_SOURCE")" source-parent
+  sync_path "$(dirname "$ARG_BACKUP")" backup-parent
+  write_state SOURCE_BACKED_UP
+  fixture_interrupt after-source-move
+  write_state FINAL_MOVE_PENDING
+  sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
+  sync_path "$(dirname "$ARG_SOURCE")" source-parent
+  rename_exact "$ARG_FINAL_STAGE" "$ARG_SOURCE" stage-to-source
+  sync_path "$(dirname "$ARG_FINAL_STAGE")" stage-parent
+  sync_path "$(dirname "$ARG_SOURCE")" source-parent
+  write_state FINAL_PUBLISHED_UNVERIFIED
+  fixture_interrupt after-final-move
+  validate_final_repository "$ARG_SOURCE" \
+    "$(property "$FINALIZATION_ROOT/plan.properties" final_stage_inode)"
+  validate_original_against_plan "$ARG_BACKUP"
+  cold_verify "$ARG_SOURCE" zw3rk
+  assert_finalization_plan
+  write_state ZW3RK_SOURCE_FINALIZED
+  PUBLISH_SUCCESS=1
+  PUBLISH_ACTIVE=0
+  trap - EXIT INT TERM HUP
+  printf 'PASS published zw3rk-only source and retained exact original backup\n'
+}
+
+recover_finalization() {
+  assert_finalization_plan
+  assert_authority_current
+  validate_rehearsal
+  validate_downstream_repository kalxas Kalxas
+  validate_downstream_repository bitgongjakso Bitgongjakso
+  recover_layout "$ARG_ACTION" \
+    || fail "explicit $ARG_ACTION recovery could not reach an exact layout"
+  printf 'PASS explicit zw3rk finalization recovery: %s\n' "$ARG_ACTION"
+}
+
+parse_args "$@"
+validate_paths
+validate_authority
+validate_runner_archive
+validate_rehearsal
+
+case "$COMMAND" in
+  prepare) prepare_finalization ;;
+  publish) publish_finalization ;;
+  recover) recover_finalization ;;
+  -h|--help|"") usage; [[ -n "$COMMAND" ]] || exit 2 ;;
+  *) fail "unknown command: $COMMAND" ;;
+esac
