@@ -215,6 +215,9 @@ if [[ "${FIXTURE_OMIT_METADATA_COMPONENT:-0}" == 1 ]]; then
     's#\s*<component group="org\.example" name="reviewed-plugin".*?</component>##s' \
     "$project/gradle/verification-metadata.xml"
 fi
+if [[ -n "${FIXTURE_LATE_OUTPUT:-}" ]]; then
+  mkdir "$FIXTURE_LATE_OUTPUT"
+fi
 SCRIPT
 chmod +x "$FAKE_GRADLE"
 
@@ -389,6 +392,15 @@ expect_failure "inside-generator-root artifact tuple" \
     --artifact-repository "$ARTIFACT_REPOSITORY" \
     --artifact-tuple "$IGNORED_INPUTS/artifact-tuple.properties" \
     --output "$TMP/inside-root-artifact-tuple" --gradle "$FAKE_GRADLE"
+
+late_output="$TMP/late-generator-output"
+FIXTURE_LATE_OUTPUT="$late_output" expect_failure \
+  "late candidate output claim" \
+  "output target was claimed during candidate publication" \
+  run_generator zw3rk "$late_output"
+[[ -d "$late_output" \
+  && -z $(find "$late_output" -mindepth 1 -print -quit) ]] \
+  || fail "late candidate output claimant was modified or nested into"
 
 expect_failure "wrong source SHA" "generator script root HEAD does not equal CUT_SHA" \
   "$GENERATOR" --repository "$SOURCE" \
