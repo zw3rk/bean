@@ -16,18 +16,12 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
-import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /** Converts decoded blocks to ordered storage-neutral index mutations. */
@@ -39,193 +33,128 @@ public final class BlockProjector {
 
   public static List<IndexMutation> project(IngestBlock block) {
     Objects.requireNonNull(block, "block");
-    List<IndexMutation> out = new ArrayList<>();
-    // Block-level: the header protocol version (Koios epoch_block_protocols), when captured at ingest.
+    List<IndexMutation> output = new ArrayList<>();
     if (block.hasProtoVersion()) {
-      out.add(new IndexMutation.PutBlockProtocol(block.slot(), block.protoMajor(), block.protoMinor()));
+      output.add(
+          new IndexMutation.PutBlockProtocol(block.slot(), block.protoMajor(), block.protoMinor()));
     }
-    List<BlockTransaction> txs = block.transactions();
-    for (int i = 0; i < txs.size(); i++) {
-      projectTx(out, txs.get(i), block.point(), block.blockNo(), i);
+    List<BlockTransaction> transactions = block.transactions();
+    for (int index = 0; index < transactions.size(); index++) {
+      projectTransaction(output, transactions.get(index), block.point(), block.blockNo(), index);
     }
-    return List.copyOf(out);
+    return List.copyOf(output);
   }
 
-  private static void projectTx(
-      List<IndexMutation> out,
-      BlockTransaction btx,
+  private static void projectTransaction(
+      List<IndexMutation> output,
+      BlockTransaction blockTransaction,
       IndexPoint point,
-      long blockNo,
+      long blockNumber,
       int blockIndex) {
-    Transaction tx = btx.tx();
-    byte[] txId = tx.txId();
-    String txIdHex = HEX.formatHex(txId);
+    LedgerIndexingProjection.IndexingView projected =
+        LedgerIndexingProjection.fromComponents(
+            blockTransaction.bodyBytes(),
+            blockTransaction.witnessBytes(),
+            blockTransaction.valid(),
+            blockTransaction.auxBytes());
+    byte[] transactionId = projected.transaction().txId();
 
-    out.add(new IndexMutation.PutTx(txId, new TxRecord(point, blockNo, blockIndex)));
-    if (btx.auxBytes() != null) {
-      out.add(new IndexMutation.PutMetadata(point.slot(), new MetadataEntry(txIdHex, btx.auxBytes())));
+    output.add(
+        new IndexMutation.PutTx(transactionId, new TxRecord(point, blockNumber, blockIndex)));
+    byte[] auxiliaryData = projected.transaction().components().auxiliaryDataCbor();
+    if (auxiliaryData != null) {
+      output.add(
+          new IndexMutation.PutMetadata(
+              point.slot(), new MetadataEntry(HEX.formatHex(transactionId), auxiliaryData)));
     }
-    projectWitnessDatumsAndScripts(out, btx.witnessSet());
+    projectArtifacts(output, projected.artifacts());
 
-    if (btx.valid()) {
-      List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
-      Map<Integer, byte[]> spendRedeemers = spendRedeemers(btx.witnessSet(), inputs.size());
-      for (int k = 0; k < inputs.size(); k++) {
-        out.add(
-            new IndexMutation.SpendOutput(
-                OutputRef.of(inputs.get(k)), point, txId, k, spendRedeemers.get(k)));
-      }
-      List<Transaction.Output> outputs = tx.outputs();
-      for (int j = 0; j < outputs.size(); j++) {
-        projectCreateOutput(out, new OutputRef(txId, j), blockIndex, outputs.get(j), point);
-      }
-      tx.mint()
-          .quantities()
-          .forEach(
-              (asset, qty) -> out.add(new IndexMutation.ApplyMint(asset, qty, point.slot(), txId)));
-      projectAccountUpdates(out, tx, point.slot(), txId);
-    } else {
-      Transaction.Collateral coll = tx.collateral();
-      List<Transaction.Input> cin = coll.inputs();
-      for (int k = 0; k < cin.size(); k++) {
-        out.add(new IndexMutation.SpendOutput(OutputRef.of(cin.get(k)), point, txId, k, null));
-      }
-      if (coll.returnOutput() != null) {
-        projectCreateOutput(
-            out, new OutputRef(txId, tx.outputs().size()), blockIndex, coll.returnOutput(), point);
-      }
+    List<LedgerIndexingProjection.Spend> spends = projected.effects().spends();
+    for (int inputIndex = 0; inputIndex < spends.size(); inputIndex++) {
+      LedgerIndexingProjection.Spend spend = spends.get(inputIndex);
+      output.add(
+          new IndexMutation.SpendOutput(
+              new OutputRef(spend.input().txId(), spend.input().index()),
+              point,
+              transactionId,
+              inputIndex,
+              spend.redeemer().map(LedgerIndexingProjection.Redeemer::cbor).orElse(null)));
+    }
+
+    for (LedgerIndexingProjection.CreatedOutput created : projected.effects().createdOutputs()) {
+      projectCreatedOutput(output, transactionId, blockIndex, created, point);
+    }
+    for (var mint : projected.effects().mint()) {
+      output.add(IndexMutation.applyProjectedMint(mint, point.slot(), transactionId));
+    }
+    for (LedgerIndexingProjection.StakeChange change : projected.effects().stakeChanges()) {
+      output.add(IndexMutation.putProjectedStakeChange(change, point.slot(), transactionId));
     }
   }
 
-  /**
-   * Emit a {@link IndexMutation.PutAccountUpdate} per stake-account certificate (Koios {@code
-   * account_updates}): registration / deregistration / delegation. A combined {@code RegDeleg} emits
-   * both a registration and a delegation. Pool/DRep/committee certs are not account updates.
-   */
-  private static void projectAccountUpdates(
-      List<IndexMutation> out, Transaction tx, long slot, byte[] txId) {
-    for (Cert cert : tx.certificates().certs()) {
-      switch (cert) {
-        case Cert.RegStaking r ->
-            out.add(new IndexMutation.PutAccountUpdate(r.stake(), (byte) 0, slot, txId, new byte[0]));
-        case Cert.UnRegStaking u ->
-            out.add(new IndexMutation.PutAccountUpdate(u.stake(), (byte) 1, slot, txId, new byte[0]));
-        case Cert.DelegStaking d ->
-            out.add(
-                new IndexMutation.PutAccountUpdate(
-                    d.stake(), (byte) 2, slot, txId, poolTarget(d.delegatee())));
-        case Cert.RegDeleg rd -> {
-          out.add(new IndexMutation.PutAccountUpdate(rd.stake(), (byte) 0, slot, txId, new byte[0]));
-          out.add(
-              new IndexMutation.PutAccountUpdate(
-                  rd.stake(), (byte) 2, slot, txId, poolTarget(rd.delegatee())));
-        }
-        default -> {
-          // pool / DRep / committee certs are not stake-account updates
-        }
+  private static void projectArtifacts(
+      List<IndexMutation> output, LedgerIndexingProjection.WitnessArtifacts artifacts) {
+    for (LedgerIndexingProjection.Datum datum : artifacts.datums()) {
+      output.add(new IndexMutation.PutDatum(datum.hash(), datum.cbor()));
+    }
+    projectScripts(output, artifacts.scripts(), LedgerIndexingProjection.ScriptLanguage.PLUTUS_V1);
+    projectScripts(output, artifacts.scripts(), LedgerIndexingProjection.ScriptLanguage.PLUTUS_V2);
+    projectScripts(output, artifacts.scripts(), LedgerIndexingProjection.ScriptLanguage.PLUTUS_V3);
+    projectScripts(output, artifacts.scripts(), LedgerIndexingProjection.ScriptLanguage.NATIVE);
+  }
+
+  private static void projectScripts(
+      List<IndexMutation> output,
+      List<LedgerIndexingProjection.Script> scripts,
+      LedgerIndexingProjection.ScriptLanguage language) {
+    for (LedgerIndexingProjection.Script script : scripts) {
+      if (script.language() == language) {
+        output.add(
+            new IndexMutation.PutScript(
+                script.hash(), new ScriptEntry(scriptLanguage(language), script.cbor())));
       }
     }
   }
 
-  /** The pool id a {@code delegatee} delegates stake to, or empty for a vote-only delegation. */
-  private static byte[] poolTarget(Cert.Delegatee delegatee) {
-    return switch (delegatee) {
-      case Cert.Delegatee.Stake s -> s.poolId();
-      case Cert.Delegatee.StakeVote sv -> sv.poolId();
-      case Cert.Delegatee.Vote ignored -> new byte[0];
-    };
-  }
-
-  private static void projectCreateOutput(
-      List<IndexMutation> out,
-      OutputRef ref,
+  private static void projectCreatedOutput(
+      List<IndexMutation> mutations,
+      byte[] transactionId,
       int blockIndex,
-      Transaction.Output txOut,
+      LedgerIndexingProjection.CreatedOutput created,
       IndexPoint point) {
-    Match.DatumRef datum = datumOf(out, txOut.datum());
-    if (txOut.referenceScript() != null) {
-      WitnessSet.PlutusScript rs = txOut.referenceScript();
-      out.add(new IndexMutation.PutScript(rs.scriptHash(), new ScriptEntry(plutusLang(rs), rs.cbor())));
-    }
-    Transaction.Value value = txOut.value();
-    out.add(
-        new IndexMutation.CreateOutput(
-            Match.created(
-                ref,
-                blockIndex,
-                txOut.address(),
-                value.coin(),
-                value.multiAsset(),
-                datum,
-                txOut.referenceScriptHash(),
-                point)));
+    LedgerIndexingProjection.Output projected = created.output();
+    Match.DatumRef datum = datumOf(mutations, projected.datum().orElse(null));
+    projected
+        .referenceScript()
+        .ifPresent(
+            script ->
+                mutations.add(
+                    new IndexMutation.PutScript(
+                        script.hash(),
+                        new ScriptEntry(scriptLanguage(script.language()), script.cbor()))));
+    mutations.add(
+        IndexMutation.createProjectedOutput(
+            new OutputRef(transactionId, created.index()), blockIndex, projected, datum, point));
   }
 
   private static Match.DatumRef datumOf(
-      List<IndexMutation> out, Transaction.Output.OutputDatum od) {
-    if (od == null) {
-      return Match.DatumRef.NONE;
-    }
-    if (od.hash() != null) {
-      return Match.DatumRef.ofHash(od.hash());
-    }
-    byte[] inline = od.inline();
-    byte[] hash = Blake2b.hash256(inline);
-    out.add(new IndexMutation.PutDatum(hash, inline));
-    return Match.DatumRef.ofInline(hash, inline);
-  }
-
-  private static void projectWitnessDatumsAndScripts(
-      List<IndexMutation> out, WitnessSet wits) {
-    for (byte[] datum : wits.plutusDatums()) {
-      out.add(new IndexMutation.PutDatum(Blake2b.hash256(datum), datum));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV1Scripts()) {
-      out.add(new IndexMutation.PutScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V1, s.cbor())));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV2Scripts()) {
-      out.add(new IndexMutation.PutScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V2, s.cbor())));
-    }
-    for (WitnessSet.PlutusScript s : wits.plutusV3Scripts()) {
-      out.add(new IndexMutation.PutScript(s.scriptHash(), new ScriptEntry(ScriptEntry.PLUTUS_V3, s.cbor())));
-    }
-    for (WitnessSet.NativeScriptWitness ns : wits.nativeScripts()) {
-      byte[] raw = ns.rawScript();
-      if (raw != null) {
-        out.add(new IndexMutation.PutScript(ns.scriptHash(), new ScriptEntry(ScriptEntry.NATIVE, raw)));
+      List<IndexMutation> output, LedgerIndexingProjection.OutputDatum datum) {
+    return switch (datum) {
+      case null -> Match.DatumRef.NONE;
+      case LedgerIndexingProjection.DatumHash hash -> Match.DatumRef.ofHash(hash.hash());
+      case LedgerIndexingProjection.InlineDatum inline -> {
+        output.add(new IndexMutation.PutDatum(inline.hash(), inline.cbor()));
+        yield Match.DatumRef.ofInline(inline.hash(), inline.cbor());
       }
-    }
+    };
   }
 
-  private static Map<Integer, byte[]> spendRedeemers(WitnessSet wits, int inputCount) {
-    Map<Integer, byte[]> byInput = new HashMap<>();
-    for (WitnessSet.Redeemer r : wits.redeemers()) {
-      if (r.tag() == WitnessSet.Redeemer.Tag.SPEND
-          && r.index() >= 0
-          && r.index() < inputCount) {
-        byte[] redeemer = redeemerPayload(r);
-        if (redeemer != null) {
-          byInput.put(r.index(), redeemer);
-        }
-      }
-    }
-    return byInput;
-  }
-
-  private static byte[] redeemerPayload(WitnessSet.Redeemer r) {
-    byte[] redeemer = r.redeemerCbor();
-    if (redeemer != null && redeemer.length > 0) {
-      return redeemer;
-    }
-    byte[] datum = r.datum();
-    return datum != null && datum.length > 0 ? datum : null;
-  }
-
-  private static String plutusLang(WitnessSet.PlutusScript s) {
-    return switch (s.language()) {
-      case V1 -> ScriptEntry.PLUTUS_V1;
-      case V2 -> ScriptEntry.PLUTUS_V2;
-      case V3 -> ScriptEntry.PLUTUS_V3;
+  private static String scriptLanguage(LedgerIndexingProjection.ScriptLanguage language) {
+    return switch (language) {
+      case NATIVE -> ScriptEntry.NATIVE;
+      case PLUTUS_V1 -> ScriptEntry.PLUTUS_V1;
+      case PLUTUS_V2 -> ScriptEntry.PLUTUS_V2;
+      case PLUTUS_V3 -> ScriptEntry.PLUTUS_V3;
     };
   }
 }

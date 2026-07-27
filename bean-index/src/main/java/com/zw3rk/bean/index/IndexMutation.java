@@ -19,7 +19,12 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /** Ordered storage-neutral mutations produced from one decoded block. */
@@ -33,6 +38,70 @@ public sealed interface IndexMutation
         IndexMutation.ApplyMint,
         IndexMutation.PutAccountUpdate,
         IndexMutation.PutBlockProtocol {
+
+  /**
+   * Adapt one supported provider output at the index-mutation ownership boundary.
+   *
+   * <p>The index still stores its historical {@link MultiAsset} value internally. Keeping that
+   * conversion here prevents transaction projectors from depending on the private ledger value
+   * model while the broader index-value migration remains outstanding.
+   */
+  static CreateOutput createProjectedOutput(
+      OutputRef ref,
+      int transactionIndex,
+      LedgerIndexingProjection.Output output,
+      Match.DatumRef datum,
+      IndexPoint createdAt) {
+    Objects.requireNonNull(output, "output");
+    byte[] scriptHash =
+        output.referenceScript().map(LedgerIndexingProjection.Script::hash).orElse(null);
+    return new CreateOutput(
+        Match.created(
+            ref,
+            transactionIndex,
+            output.address(),
+            output.value().lovelace(),
+            projectedAssets(output.value()),
+            datum,
+            scriptHash,
+            createdAt));
+  }
+
+  /** Adapt one supported mint asset into the index's historical mutation value. */
+  static ApplyMint applyProjectedMint(
+      LedgerTransactionProjection.Asset asset, long slot, byte[] transactionId) {
+    Objects.requireNonNull(asset, "asset");
+    return new ApplyMint(
+        new AssetId(asset.policyId(), asset.assetName()), asset.quantity(), slot, transactionId);
+  }
+
+  /** Adapt one supported stake-account change into the index's historical mutation value. */
+  static PutAccountUpdate putProjectedStakeChange(
+      LedgerIndexingProjection.StakeChange change, long slot, byte[] transactionId) {
+    Objects.requireNonNull(change, "change");
+    byte type =
+        switch (change.kind()) {
+          case REGISTER -> 0;
+          case DEREGISTER -> 1;
+          case DELEGATE -> 2;
+        };
+    LedgerIndexingProjection.Credential projected = change.credential();
+    Credential credential = new Credential(projected.script(), projected.hash());
+    byte[] target =
+        change.pool().map(LedgerIndexingProjection.Pool::id).orElseGet(() -> new byte[0]);
+    return new PutAccountUpdate(credential, type, slot, transactionId, target);
+  }
+
+  private static MultiAsset projectedAssets(LedgerTransactionProjection.Value value) {
+    Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
+    for (LedgerTransactionProjection.Asset asset : value.assets()) {
+      AssetId id = new AssetId(asset.policyId(), asset.assetName());
+      if (quantities.put(id, asset.quantity()) != null) {
+        throw new IllegalArgumentException("duplicate projected asset " + id);
+      }
+    }
+    return new MultiAsset(quantities);
+  }
 
   record PutTx(byte[] txId, TxRecord record) implements IndexMutation {
     public PutTx {
@@ -117,8 +186,8 @@ public sealed interface IndexMutation
   }
 
   /**
-   * A mint/burn of {@code asset} by signed {@code quantity}, in the tx {@code txId} at {@code slot}.
-   * {@code txId} backs the per-event asset mint-history (Koios {@code asset_history}); it is
+   * A mint/burn of {@code asset} by signed {@code quantity}, in the tx {@code txId} at {@code
+   * slot}. {@code txId} backs the per-event asset mint-history (Koios {@code asset_history}); it is
    * defensively copied.
    */
   record ApplyMint(AssetId asset, BigInteger quantity, long slot, byte[] txId)

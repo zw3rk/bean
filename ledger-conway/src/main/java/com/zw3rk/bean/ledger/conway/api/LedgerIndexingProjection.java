@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
@@ -83,6 +84,33 @@ public final class LedgerIndexingProjection {
    */
   public static IndexingView fromStandalone(byte[] standaloneCbor) {
     return projectTrusted(LedgerTransactionProjection.fromStandalone(standaloneCbor));
+  }
+
+  /**
+   * Project one transaction from its exact raw block components.
+   *
+   * <p>Each supplied component must contain exactly one complete CBOR item. All bytes are
+   * snapshotted before the strict standalone envelope is assembled, and the returned transaction
+   * view retains those exact component encodings. Auxiliary data remains {@code null} when absent.
+   */
+  public static IndexingView fromComponents(
+      byte[] bodyCbor, byte[] witnessSetCbor, boolean phase2Valid, byte[] auxiliaryDataCbor) {
+    byte[] body = exactComponent(bodyCbor, "bodyCbor");
+    byte[] witnesses = exactComponent(witnessSetCbor, "witnessSetCbor");
+    byte[] auxiliary =
+        auxiliaryDataCbor == null ? null : exactComponent(auxiliaryDataCbor, "auxiliaryDataCbor");
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeBool(phase2Valid);
+    if (auxiliary == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(auxiliary);
+    }
+    return fromStandalone(writer.toByteArray());
   }
 
   /**
@@ -360,6 +388,16 @@ public final class LedgerIndexingProjection {
       }
     }
     return Integer.compare(left.length, right.length);
+  }
+
+  private static byte[] exactComponent(byte[] cbor, String name) {
+    byte[] snapshot = Objects.requireNonNull(cbor, name).clone();
+    CborReader reader = new CborReader(MemorySegment.ofArray(snapshot));
+    reader.readRawItem();
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException(name + " has trailing bytes");
+    }
+    return snapshot;
   }
 
   /** One trusted transaction, its applied effects, and its retained witness artifacts. */
