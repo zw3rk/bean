@@ -19,7 +19,7 @@ package com.zw3rk.bean.sentry.ingest;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;

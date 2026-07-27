@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.dex.pending;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 
 /**
  * Resolves a Minswap V2 LP asset from an order datum to trusted live pool-pair context.

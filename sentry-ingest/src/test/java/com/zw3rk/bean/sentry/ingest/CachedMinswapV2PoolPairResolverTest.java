@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;

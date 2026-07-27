@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.dex.pending;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;

@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.dex.pending;
 
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.util.Optional;
 
 /** A protocol's owner-neutral pending-order address matcher and intent decoder. */

@@ -41,7 +41,7 @@ public final class PendingOrderDetector {
     this.orderLookup = Objects.requireNonNull(orderLookup, "orderLookup");
   }
 
-  /** Detect orders in immutable, owner-neutral output values. */
+  /** Detect orders in immutable, Kalxas-owned output values. */
   public List<PendingDexOrder> detect(List<PendingOrderOutput> outputs, String txId) {
     List<PendingDexOrder> orders = new ArrayList<>();
     for (int i = 0; i < outputs.size(); i++) {

@@ -22,8 +22,10 @@ import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.dex.pending.PendingOrderDetector;
 import com.zw3rk.bean.dex.pending.PendingOrderOutput;
 import com.zw3rk.bean.dex.pending.PendingOrders;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryPayload;
@@ -34,8 +36,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -140,6 +144,8 @@ public final class PendingDexOrderPushSink implements MetadataSink {
         return;
       }
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(resp.body());
+      LedgerTransactionProjection.TransactionView projected =
+          LedgerTransactionProjection.fromStandalone(resp.body());
       String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
       if (seenTx.txId().length > 0 && !txId.equals(HexFormat.of().formatHex(seenTx.txId()))) {
         return; // do not stream an order for a body whose announced id disagrees
@@ -148,16 +154,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       for (var order :
           new PendingOrderDetector(registryFactory.apply(network))
               .detect(
-                  decoded.body().outputs().stream()
-                      .map(
-                          output ->
-                              new PendingOrderOutput(
-                                  output.address(),
-                                  output.value().multiAsset(),
-                                  output.value().coin(),
-                                  Optional.ofNullable(
-                                      output.datum() == null ? null : output.datum().inline())))
-                      .toList(),
+                  pendingOutputs(decoded.body(), projected),
                   txId)) {
         String key = network + ":" + PendingOrders.key(order);
         synchronized (seen) {
@@ -181,6 +178,27 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       // Best-effort latency path: malformed txs and detector failures stay in the durable event
       // log.
     }
+  }
+
+  private static List<PendingOrderOutput> pendingOutputs(
+      Transaction transaction, LedgerTransactionProjection.TransactionView projected) {
+    List<Transaction.Output> rawOutputs = transaction.outputs();
+    List<LedgerTransactionProjection.Output> projectedOutputs = projected.outputs();
+    if (rawOutputs.size() != projectedOutputs.size()) {
+      throw new IllegalArgumentException("raw and projected output counts disagree");
+    }
+    List<PendingOrderOutput> outputs = new ArrayList<>(rawOutputs.size());
+    for (int i = 0; i < rawOutputs.size(); i++) {
+      Transaction.Output raw = rawOutputs.get(i);
+      LedgerTransactionProjection.Value value = projectedOutputs.get(i).value();
+      outputs.add(
+          new PendingOrderOutput(
+              raw.address(),
+              LedgerValueAdapter.multiAsset(value),
+              value.lovelace(),
+              Optional.ofNullable(raw.datum() == null ? null : raw.datum().inline())));
+    }
+    return List.copyOf(outputs);
   }
 
   private void reconcileConsumed(String network, Transaction tx, long observedAtUnixNanos) {

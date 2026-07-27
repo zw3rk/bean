@@ -10,6 +10,7 @@ plugins {
 // lode/plan/bean-sentry-infrastructure.md §2.
 dependencies {
     implementation(project(":dex-pending"))
+    implementation(project(":kalxas-chain-adapter"))
     implementation(project(":ledger-conway"))
     implementation(project(":sentry-event"))
 }

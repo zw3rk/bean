@@ -19,7 +19,7 @@ package com.zw3rk.bean.dex.pending;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;

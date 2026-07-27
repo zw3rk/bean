@@ -18,7 +18,7 @@ package com.zw3rk.bean.sentry.ingest;
 
 import com.zw3rk.bean.dex.pending.DexOrderIntent;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.time.Instant;
 import java.util.Optional;
 
