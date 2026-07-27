@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Responders;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Responder side of BlockFetch (we serve blocks to a peer, acting as a relay). For each
@@ -114,6 +115,8 @@ public final class BlockFetchServer {
       }
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (OwnerCallbackFailure ownerFailure) {
+      // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
       // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2),
       // attributing the violation to the peer so it is logged + counted (peer de-peerable).
@@ -142,8 +145,7 @@ public final class BlockFetchServer {
         channel.send(BlockFetch.startBatch());
         for (Point point : serve.points()) {
           byte[] block =
-              reader
-                  .block(point)
+              owner(() -> reader.block(point))
                   .orElseThrow(
                       () ->
                           new IllegalStateException(
@@ -175,7 +177,7 @@ public final class BlockFetchServer {
     }
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
-    Optional<byte[]> first = reader.peekBlock(cursor);
+    Optional<byte[]> first = owner(() -> reader.peekBlock(range.from()));
     if (first.isEmpty()) {
       return new RangePreflight.NotOnChain();
     }
@@ -184,7 +186,7 @@ public final class BlockFetchServer {
       return new RangePreflight.CapExceeded(
           "first block " + bodyBytes + "B exceeds the " + maxRangeBytes + "B batch byte budget");
     }
-    if (!cursor.equals(range.to()) && reader.peekBlock(range.to()).isEmpty()) {
+    if (!cursor.equals(range.to()) && owner(() -> reader.peekBlock(range.to())).isEmpty()) {
       return new RangePreflight.NotOnChain();
     }
     points.add(cursor);
@@ -192,7 +194,8 @@ public final class BlockFetchServer {
       if (points.size() >= maxRangeBlocks) {
         return new RangePreflight.CapExceeded("range exceeds the " + maxRangeBlocks + "-block cap");
       }
-      Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
+      Point previous = cursor;
+      Optional<ChainReader.ServedHeader> next = owner(() -> reader.nextHeader(previous));
       if (next.isEmpty()) {
         return new RangePreflight.NotOnChain();
       }
@@ -200,7 +203,8 @@ public final class BlockFetchServer {
       if (cursor.slotNo() > range.to().slotNo()) {
         return new RangePreflight.NotOnChain();
       }
-      Optional<byte[]> body = reader.peekBlock(cursor);
+      Point bodyPoint = cursor;
+      Optional<byte[]> body = owner(() -> reader.peekBlock(bodyPoint));
       if (body.isEmpty()) {
         return new RangePreflight.NotOnChain();
       }
@@ -228,5 +232,19 @@ public final class BlockFetchServer {
 
     /** We hold the range but it exceeds a responder cap — MsgNoBlocks plus a distinct log. */
     record CapExceeded(String detail) implements RangePreflight {}
+  }
+
+  private static <T> T owner(Supplier<T> callback) {
+    try {
+      return callback.get();
+    } catch (RuntimeException failure) {
+      throw new OwnerCallbackFailure(failure);
+    }
+  }
+
+  private static final class OwnerCallbackFailure extends RuntimeException {
+    private OwnerCallbackFailure(RuntimeException cause) {
+      super(cause);
+    }
   }
 }

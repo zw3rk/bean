@@ -59,6 +59,25 @@ final class RelayServerLifecycleTest {
     assertEquals(0, server.ownedTaskCount());
   }
 
+  @Test
+  @Timeout(10)
+  void closeRetainsCancelsAndJoinsAnAcceptedConnectionTask() throws Exception {
+    RelayServer server = new RelayServer(0, 2, emptyChain());
+    server.start();
+    try (Socket ignored = new Socket("localhost", server.port())) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (server.activeConnections() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+      assertEquals(1, server.activeConnections());
+
+      server.close();
+
+      assertEquals(0, server.ownedTaskCount());
+      assertEquals(0, server.activeConnections());
+    }
+  }
+
   private static ChainReader emptyChain() {
     return new ChainReader() {
       @Override

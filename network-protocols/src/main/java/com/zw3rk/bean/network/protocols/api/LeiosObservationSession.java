@@ -46,9 +46,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>This facade intentionally does not stabilize the working Leios message-record hierarchy.
  * Observations carry only an explicit experimental version, a small stable kind, an optional slot,
- * a copied object identifier, and a copied canonical CBOR re-encoding of the decoded working
- * message. It does not claim verbatim wire-byte capture. The implementation owns the handshake,
- * mux, clients, fetches, tasks, and cancellation.
+ * a copied object identifier, an honest per-kind encoding label, and copied payload bytes.
+ * Structured working messages are canonical re-encodings; fetched transactions are the opaque bytes
+ * received inside the fetched block and make no canonical-CBOR claim. The implementation owns the
+ * handshake, mux, clients, fetches, tasks, and cancellation.
  */
 public final class LeiosObservationSession implements AutoCloseable {
 
@@ -145,16 +146,20 @@ public final class LeiosObservationSession implements AutoCloseable {
     VOTE
   }
 
-  /**
-   * A copied canonical observation projection; no working Leios wire record or verbatim receive
-   * buffer is exposed as API.
-   */
+  /** How {@link Observation#payloadCbor()} was obtained. */
+  public enum Encoding {
+    CANONICAL_REENCODED,
+    OPAQUE_RECEIVED
+  }
+
+  /** A copied observation projection; no working Leios wire record is exposed as API. */
   public record Observation(
       String experimentalVersion,
       Kind kind,
       OptionalLong slot,
       byte[] objectId,
-      byte[] canonicalCbor) {
+      Encoding encoding,
+      byte[] payloadCbor) {
     public Observation {
       if (!EXPERIMENTAL_VERSION.equals(experimentalVersion)) {
         throw new IllegalArgumentException("Leios observations must name " + EXPERIMENTAL_VERSION);
@@ -168,12 +173,17 @@ public final class LeiosObservationSession implements AutoCloseable {
       if (objectId.length != 32) {
         throw new IllegalArgumentException("objectId must be 32 bytes");
       }
-      Objects.requireNonNull(canonicalCbor, "canonicalCbor");
-      if (canonicalCbor.length == 0) {
-        throw new IllegalArgumentException("canonicalCbor must not be empty");
+      Objects.requireNonNull(encoding, "encoding");
+      if ((kind == Kind.TRANSACTION) != (encoding == Encoding.OPAQUE_RECEIVED)) {
+        throw new IllegalArgumentException(
+            "transactions are opaque received bytes; every other kind is canonically re-encoded");
+      }
+      Objects.requireNonNull(payloadCbor, "payloadCbor");
+      if (payloadCbor.length == 0) {
+        throw new IllegalArgumentException("payloadCbor must not be empty");
       }
       objectId = objectId.clone();
-      canonicalCbor = canonicalCbor.clone();
+      payloadCbor = payloadCbor.clone();
     }
 
     /** Return a copy; callers never borrow the session's backing bytes. */
@@ -184,8 +194,8 @@ public final class LeiosObservationSession implements AutoCloseable {
 
     /** Return a copy; callers never borrow the session's backing bytes. */
     @Override
-    public byte[] canonicalCbor() {
-      return canonicalCbor.clone();
+    public byte[] payloadCbor() {
+      return payloadCbor.clone();
     }
 
     @Override
@@ -195,14 +205,15 @@ public final class LeiosObservationSession implements AutoCloseable {
           && kind == observation.kind
           && slot.equals(observation.slot)
           && Arrays.equals(objectId, observation.objectId)
-          && Arrays.equals(canonicalCbor, observation.canonicalCbor);
+          && encoding == observation.encoding
+          && Arrays.equals(payloadCbor, observation.payloadCbor);
     }
 
     @Override
     public int hashCode() {
-      int hash = Objects.hash(experimentalVersion, kind, slot);
+      int hash = Objects.hash(experimentalVersion, kind, slot, encoding);
       hash = 31 * hash + Arrays.hashCode(objectId);
-      return 31 * hash + Arrays.hashCode(canonicalCbor);
+      return 31 * hash + Arrays.hashCode(payloadCbor);
     }
   }
 
@@ -334,14 +345,24 @@ public final class LeiosObservationSession implements AutoCloseable {
         case LeiosBlockNotify.BlockOffer offer -> {
           emit(
               observation(
-                  Kind.OFFER, OptionalLong.of(offer.slot()), offer.ebHash(), offer.encode()));
+                  Kind.OFFER,
+                  OptionalLong.of(offer.slot()),
+                  offer.ebHash(),
+                  Encoding.CANONICAL_REENCODED,
+                  offer.encode()));
           List<LeiosFetch.Block> blocks = fetch.fetchBlocks(List.of(offer.ebHash()));
           for (LeiosFetch.Block block : blocks) {
             observeBlock(offer.slot(), offer.ebHash(), block);
           }
         }
         case LeiosBlockNotify.BlockTxsOffer offer ->
-            emit(observation(Kind.OFFER, OptionalLong.empty(), offer.ebHash(), offer.encode()));
+            emit(
+                observation(
+                    Kind.OFFER,
+                    OptionalLong.empty(),
+                    offer.ebHash(),
+                    Encoding.CANONICAL_REENCODED,
+                    offer.encode()));
         case LeiosBlockNotify.RequestNext ignored ->
             throw new ProtocolException("observer received RequestNext");
         case LeiosBlockNotify.Done ignored -> {
@@ -358,7 +379,11 @@ public final class LeiosObservationSession implements AutoCloseable {
       }
       emit(
           observation(
-              Kind.ENDORSER_BLOCK, OptionalLong.of(slot), actualHash, endorserBlock.encode()));
+              Kind.ENDORSER_BLOCK,
+              OptionalLong.of(slot),
+              actualHash,
+              Encoding.CANONICAL_REENCODED,
+              endorserBlock.encode()));
       List<EndorserBlock.TxRef> references = endorserBlock.references();
       List<byte[]> transactions = block.txs();
       if (transactions.size() != references.size()) {
@@ -370,17 +395,24 @@ public final class LeiosObservationSession implements AutoCloseable {
                 Kind.TRANSACTION,
                 OptionalLong.of(slot),
                 references.get(index).txHash(),
+                Encoding.OPAQUE_RECEIVED,
                 transactions.get(index)));
       }
     }
 
     private void observeVote(LeiosVote vote) {
-      emit(observation(Kind.VOTE, OptionalLong.empty(), vote.ebHash(), vote.encode()));
+      emit(
+          observation(
+              Kind.VOTE,
+              OptionalLong.empty(),
+              vote.ebHash(),
+              Encoding.CANONICAL_REENCODED,
+              vote.encode()));
     }
 
     private static Observation observation(
-        Kind kind, OptionalLong slot, byte[] objectId, byte[] canonicalCbor) {
-      return new Observation(EXPERIMENTAL_VERSION, kind, slot, objectId, canonicalCbor);
+        Kind kind, OptionalLong slot, byte[] objectId, Encoding encoding, byte[] payloadCbor) {
+      return new Observation(EXPERIMENTAL_VERSION, kind, slot, objectId, encoding, payloadCbor);
     }
 
     private void emit(Observation observation) {

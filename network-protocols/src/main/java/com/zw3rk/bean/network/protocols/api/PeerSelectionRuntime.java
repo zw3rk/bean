@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -63,11 +64,17 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   private final ReentrantLock loopLock = new ReentrantLock();
   private final Map<PeerDeliveryObserver.Peer, ManagedConnection> liveConnections =
       new LinkedHashMap<>();
+  private final Set<Thread> ownedJobThreads = ConcurrentHashMap.newKeySet();
+  private final List<RuntimeException> ownerCloseFailures = new java.util.ArrayList<>();
 
   private volatile Lifecycle lifecycle = Lifecycle.NEW;
   private boolean converging;
   private int inFlightDials;
+  private int inFlightJobs;
   private volatile Thread runner;
+  private volatile Thread convergingThread;
+  private volatile Thread closeCoordinator;
+  private RuntimeException terminalCloseFailure;
   private volatile Snapshot published = new Snapshot(Set.of(), Set.of(), Set.of(), false);
 
   private PeerSelectionRuntime(
@@ -83,11 +90,12 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     idle = settings.idle();
     this.ownedExecutor = ownedExecutor;
     ConnectionManager manager = peer -> connect(transport, PeerDeliveryObserver.fromInternal(peer));
+    Executor retainedExecutor = command -> executeOwned(executor, command);
     loop =
         new PeerSelectionLoop(
             manager,
             settings.targets().toInternal(),
-            executor,
+            retainedExecutor,
             settings.rootPeers().stream()
                 .map(PeerDeliveryObserver::toInternal)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet()),
@@ -150,6 +158,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
         throw new IllegalStateException("peer-selection loop is already being driven");
       }
       converging = true;
+      convergingThread = Thread.currentThread();
     } finally {
       lifecycleLock.unlock();
     }
@@ -165,6 +174,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     } finally {
       lifecycleLock.lock();
       try {
+        convergingThread = null;
         converging = false;
         lifecycleChanged.signalAll();
       } finally {
@@ -209,13 +219,19 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   public void close() {
     Thread task;
     List<ManagedConnection> connections;
+    boolean coordinate;
     lifecycleLock.lock();
     try {
       if (lifecycle == Lifecycle.CLOSED) {
+        rethrowTerminalCloseFailure();
         return;
       }
       if (lifecycle == Lifecycle.CLOSING) {
+        if (ownsCurrentTask()) {
+          return;
+        }
         awaitClosed();
+        rethrowTerminalCloseFailure();
         return;
       }
       lifecycle = Lifecycle.CLOSING;
@@ -223,17 +239,43 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       runner = null;
       connections = List.copyOf(liveConnections.values());
       liveConnections.clear();
+      coordinate = ownsCurrentTask();
       lifecycleChanged.signalAll();
     } finally {
       lifecycleLock.unlock();
     }
 
+    if (coordinate) {
+      Thread coordinator =
+          Thread.ofVirtual()
+              .name("peer-selection-close")
+              .unstarted(() -> finishClose(task, connections));
+      closeCoordinator = coordinator;
+      coordinator.start();
+      return;
+    }
+    finishClose(task, connections);
+    lifecycleLock.lock();
+    try {
+      rethrowTerminalCloseFailure();
+    } finally {
+      lifecycleLock.unlock();
+    }
+  }
+
+  private void finishClose(Thread task, List<ManagedConnection> connections) {
     if (task != null) {
       task.interrupt();
       LockSupport.unpark(task);
     }
+    List<Runnable> cancelledJobs = List.of();
     if (ownedExecutor != null) {
-      ownedExecutor.shutdownNow();
+      cancelledJobs = ownedExecutor.shutdownNow();
+    }
+    for (Runnable cancelled : cancelledJobs) {
+      if (cancelled instanceof OwnedJob ownedJob) {
+        ownedJob.cancelBeforeStart();
+      }
     }
     RuntimeException failure = null;
     for (ManagedConnection connection : connections) {
@@ -267,6 +309,11 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       } catch (RuntimeException closeFailure) {
         failure = accumulate(failure, closeFailure);
       }
+      try {
+        awaitJobs();
+      } catch (RuntimeException closeFailure) {
+        failure = accumulate(failure, closeFailure);
+      }
       // A dial completing during close rejects itself before registration. This drain is defensive
       // against a connection that was registered immediately before CLOSING acquired the lock.
       residue = List.copyOf(liveConnections.values());
@@ -284,15 +331,16 @@ public final class PeerSelectionRuntime implements AutoCloseable {
 
     lifecycleLock.lock();
     try {
+      for (RuntimeException closeFailure : ownerCloseFailures) {
+        failure = accumulate(failure, closeFailure);
+      }
+      ownerCloseFailures.clear();
+      terminalCloseFailure = failure;
       lifecycle = Lifecycle.CLOSED;
-      published =
-          new Snapshot(published.known(), published.established(), published.active(), false);
+      published = new Snapshot(published.known(), Set.of(), Set.of(), false);
       lifecycleChanged.signalAll();
     } finally {
       lifecycleLock.unlock();
-    }
-    if (failure != null) {
-      throw failure;
     }
   }
 
@@ -377,7 +425,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
         previous.close();
       }
       if (rejected != null) {
-        safeClose(rejected);
+        closeAndRecord(rejected);
       }
     } finally {
       lifecycleLock.lock();
@@ -447,7 +495,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
         } finally {
           lifecycleLock.unlock();
         }
-        safeClose(external);
+        closeAndRecord(external);
       } finally {
         terminated.countDown();
       }
@@ -521,6 +569,22 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     }
   }
 
+  private void awaitJobs() {
+    long remaining = SHUTDOWN_TIMEOUT.toNanos();
+    while (inFlightJobs > 0 && remaining > 0) {
+      try {
+        remaining = lifecycleChanged.awaitNanos(remaining);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "interrupted while awaiting peer-selection jobs", interrupted);
+      }
+    }
+    if (inFlightJobs != 0) {
+      throw new IllegalStateException("peer-selection jobs did not stop within shutdown timeout");
+    }
+  }
+
   private void awaitConvergence() {
     long remaining = SHUTDOWN_TIMEOUT.toNanos();
     while (converging && remaining > 0) {
@@ -583,11 +647,84 @@ public final class PeerSelectionRuntime implements AutoCloseable {
     }
   }
 
-  private static void safeClose(Connection connection) {
+  private boolean ownsCurrentTask() {
+    Thread current = Thread.currentThread();
+    return current == runner || current == convergingThread || ownedJobThreads.contains(current);
+  }
+
+  private void executeOwned(Executor executor, Runnable command) {
+    OwnedJob ownedJob = new OwnedJob(command);
+    lifecycleLock.lock();
+    try {
+      inFlightJobs++;
+    } finally {
+      lifecycleLock.unlock();
+    }
+    try {
+      executor.execute(ownedJob);
+    } catch (RuntimeException rejected) {
+      ownedJob.cancelBeforeStart();
+      throw rejected;
+    }
+  }
+
+  private final class OwnedJob implements Runnable {
+    private final Runnable command;
+    private final AtomicBoolean claimed = new AtomicBoolean();
+
+    private OwnedJob(Runnable command) {
+      this.command = command;
+    }
+
+    @Override
+    public void run() {
+      if (!claimed.compareAndSet(false, true)) {
+        return;
+      }
+      Thread current = Thread.currentThread();
+      ownedJobThreads.add(current);
+      try {
+        command.run();
+      } finally {
+        ownedJobThreads.remove(current);
+        complete();
+      }
+    }
+
+    private void cancelBeforeStart() {
+      if (claimed.compareAndSet(false, true)) {
+        complete();
+      }
+    }
+
+    private void complete() {
+      lifecycleLock.lock();
+      try {
+        inFlightJobs--;
+        lifecycleChanged.signalAll();
+      } finally {
+        lifecycleLock.unlock();
+      }
+    }
+  }
+
+  private void closeAndRecord(Connection connection) {
     try {
       connection.close();
-    } catch (RuntimeException ignored) {
-      // Continue closing the remaining owner-provided capabilities.
+    } catch (RuntimeException closeFailure) {
+      lifecycleLock.lock();
+      try {
+        ownerCloseFailures.add(closeFailure);
+        lifecycleChanged.signalAll();
+      } finally {
+        lifecycleLock.unlock();
+      }
+    }
+  }
+
+  private void rethrowTerminalCloseFailure() {
+    if (terminalCloseFailure != null) {
+      throw terminalCloseFailure;
     }
   }
 

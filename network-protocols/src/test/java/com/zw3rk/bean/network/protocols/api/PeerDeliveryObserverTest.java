@@ -41,6 +41,9 @@ final class PeerDeliveryObserverTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new PeerDeliveryObserver.Peer(new byte[] {1, 2, 3, 4}, 65_536));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PeerDeliveryObserver.Peer(new byte[] {1, 2, 3, 4}, 0));
   }
 
   @Test

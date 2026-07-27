@@ -73,6 +73,7 @@ public final class InboundN2nListener {
       boolean captureTransactions,
       boolean enforceReturnedTransactionBinding,
       int eventBufferCapacity,
+      boolean peerSharingWilling,
       List<PeerDeliveryObserver.Peer> advertisedPeers,
       boolean experimentalLeiosHold,
       Optional<TransactionDelivery> transactionDelivery) {
@@ -121,6 +122,7 @@ public final class InboundN2nListener {
           captureTransactions,
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
+          false,
           List.of(),
           false,
           Optional.empty());
@@ -146,6 +148,7 @@ public final class InboundN2nListener {
           captureTransactions,
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
+          !advertisedPeers.isEmpty(),
           advertisedPeers,
           false,
           Optional.empty());
@@ -172,6 +175,7 @@ public final class InboundN2nListener {
           captureTransactions,
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
+          !advertisedPeers.isEmpty(),
           advertisedPeers,
           experimentalLeiosHold,
           Optional.empty());
@@ -183,8 +187,13 @@ public final class InboundN2nListener {
    * while this call runs; throwing fails that peer's additive TxSubmission2 session explicitly.
    * Implementations must be thread-safe because inbound peer sessions can deliver concurrently.
    */
-  @FunctionalInterface
   public interface TransactionDelivery {
+    /**
+     * Whether the owner already holds an announced transaction. The id is a provider-owned copy.
+     */
+    boolean hasTransaction(byte[] transactionId);
+
+    /** Deliver a provider-owned copy of a fetched standalone transaction body. */
     void deliver(byte[] rawCbor);
   }
 
@@ -233,6 +242,11 @@ public final class InboundN2nListener {
 
     Optional<N2nResponderSession.Event> poll(Duration timeout) throws InterruptedException;
 
+    /** True only after every listener/responder task and resource has stopped. */
+    default boolean isTerminated() {
+      return true;
+    }
+
     @Override
     void close();
   }
@@ -252,7 +266,10 @@ public final class InboundN2nListener {
     return new TxConsumer() {
       @Override
       public boolean hasTx(byte[] txId) {
-        return false;
+        return settings
+            .transactionDelivery()
+            .map(delivery -> delivery.hasTransaction(txId.clone()))
+            .orElse(false);
       }
 
       @Override
@@ -325,7 +342,10 @@ public final class InboundN2nListener {
         closedDelivered.set(true);
         return event;
       }
-      if (event.isEmpty() && isClosed() && closedDelivered.compareAndSet(false, true)) {
+      if (event.isEmpty()
+          && isClosed()
+          && controller.isTerminated()
+          && closedDelivered.compareAndSet(false, true)) {
         return Optional.of(new Event.Closed(Instant.now()));
       }
       return event;
@@ -368,12 +388,12 @@ public final class InboundN2nListener {
     @Override
     public void close() {
       synchronized (lifecycle) {
-        if (closed) {
+        if (closed && controller.isTerminated()) {
           return;
         }
         closed = true;
-        controller.close();
       }
+      controller.close();
     }
   }
 
@@ -382,6 +402,11 @@ public final class InboundN2nListener {
     private final BlockingQueue<N2nResponderSession.Event> events;
     private final AtomicLong droppedEvents = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean();
+    private final Object closeLifecycle = new Object();
+    private boolean closing;
+    private boolean terminated;
+    private RuntimeException closeFailure;
+    private Thread closeTask;
 
     private RelayController(Settings settings, ChainView chain) throws IOException {
       events = new ArrayBlockingQueue<>(settings.eventBufferCapacity());
@@ -409,7 +434,7 @@ public final class InboundN2nListener {
                           violation.detail(),
                           violation.at())));
       server.violationLog(violationLog);
-      if (!settings.advertisedPeers().isEmpty()) {
+      if (settings.peerSharingWilling()) {
         List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertised =
             settings.advertisedPeers().stream().map(InboundN2nListener::toInternalPeer).toList();
         server.servePeerSharing(limit -> advertised.subList(0, Math.min(limit, advertised.size())));
@@ -460,12 +485,80 @@ public final class InboundN2nListener {
     }
 
     @Override
+    public boolean isTerminated() {
+      synchronized (closeLifecycle) {
+        return terminated;
+      }
+    }
+
+    @Override
     public void close() {
-      running.set(false);
+      boolean finishHere = false;
+      synchronized (closeLifecycle) {
+        if (terminated) {
+          rethrowCloseFailure();
+          return;
+        }
+        if (!closing) {
+          closing = true;
+          running.set(false);
+          if (server.ownsCurrentTask()) {
+            Thread task =
+                Thread.ofVirtual()
+                    .name("inbound-n2n-close")
+                    .unstarted(this::finishCloseWithoutThrowing);
+            closeTask = task;
+            task.start();
+            return;
+          }
+          finishHere = true;
+        } else if (server.ownsCurrentTask()) {
+          return;
+        }
+      }
+      if (finishHere) {
+        finishCloseWithoutThrowing();
+      } else {
+        awaitTermination();
+      }
+      synchronized (closeLifecycle) {
+        rethrowCloseFailure();
+      }
+    }
+
+    private void finishCloseWithoutThrowing() {
+      RuntimeException failure = null;
       try {
         server.close();
+      } catch (RuntimeException closeFailure) {
+        failure = closeFailure;
       } finally {
         events.offer(new N2nResponderSession.Event.Closed(Instant.now()));
+        synchronized (closeLifecycle) {
+          closeFailure = failure;
+          terminated = true;
+          closeLifecycle.notifyAll();
+        }
+      }
+    }
+
+    private void awaitTermination() {
+      synchronized (closeLifecycle) {
+        while (!terminated) {
+          try {
+            closeLifecycle.wait();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                "interrupted while awaiting inbound N2N close", interrupted);
+          }
+        }
+      }
+    }
+
+    private void rethrowCloseFailure() {
+      if (closeFailure != null) {
+        throw closeFailure;
       }
     }
 

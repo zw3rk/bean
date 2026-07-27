@@ -84,8 +84,8 @@ public final class PeerDeliveryObserver {
       if (address.length != 4 && address.length != 16) {
         throw new IllegalArgumentException("peer address must contain 4 or 16 bytes");
       }
-      if (port < 0 || port > 65_535) {
-        throw new IllegalArgumentException("peer port must be in [0,65535]");
+      if (port < 1 || port > 65_535) {
+        throw new IllegalArgumentException("peer port must be in [1,65535]");
       }
       address = address.clone();
     }

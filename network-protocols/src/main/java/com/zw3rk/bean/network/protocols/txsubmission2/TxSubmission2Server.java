@@ -28,6 +28,7 @@ import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
@@ -77,6 +78,8 @@ public final class TxSubmission2Server {
       pull();
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed — expected, quiet
+    } catch (OwnerCallbackFailure ownerFailure) {
+      // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
       // F1: a malformed message, or a window-violation we raised against the untrusted peer (the
       // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly; the supervisor closes the
@@ -123,7 +126,7 @@ public final class TxSubmission2Server {
 
       List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
-        if (!consumer.hasTx(e.txId())) {
+        if (!owner(() -> consumer.hasTx(e.txId()))) {
           toRequest.add(e);
         }
       }
@@ -151,13 +154,13 @@ public final class TxSubmission2Server {
         // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the
         // binding
         // ending the responder before those bodies ever reach receive().
-        boolean enforceBinding = consumer.enforceReturnedTxBinding();
+        boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
         for (int i = 0; i < txs.txs().size(); i++) {
           byte[] tx = txs.txs().get(i);
           if (enforceBinding) {
             verifyReturnedTx(toRequest.get(i), tx);
           }
-          consumer.receive(tx);
+          owner(() -> consumer.receive(tx));
         }
       }
       ackNext = ids.txIds().size(); // acknowledge this batch next round
@@ -210,6 +213,28 @@ public final class TxSubmission2Server {
         throw malformed;
       }
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
+    }
+  }
+
+  private static <T> T owner(Supplier<T> callback) {
+    try {
+      return callback.get();
+    } catch (RuntimeException failure) {
+      throw new OwnerCallbackFailure(failure);
+    }
+  }
+
+  private static void owner(Runnable callback) {
+    try {
+      callback.run();
+    } catch (RuntimeException failure) {
+      throw new OwnerCallbackFailure(failure);
+    }
+  }
+
+  private static final class OwnerCallbackFailure extends RuntimeException {
+    private OwnerCallbackFailure(RuntimeException cause) {
+      super(cause);
     }
   }
 }

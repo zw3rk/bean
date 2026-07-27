@@ -22,12 +22,25 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 final class InboundN2nListenerTest {
 
@@ -143,6 +156,7 @@ final class InboundN2nListenerTest {
   @Test
   void explicitTransactionDeliveryBypassesTheBoundedObservationBufferAndOwnsBytes() {
     byte[][] delivered = new byte[1][];
+    byte[][] queried = new byte[1][];
     AtomicInteger fallbackEvents = new AtomicInteger();
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(
@@ -154,19 +168,175 @@ final class InboundN2nListenerTest {
             true,
             false,
             1,
+            false,
             List.of(),
             false,
-            Optional.of(raw -> delivered[0] = raw));
+            Optional.of(
+                new InboundN2nListener.TransactionDelivery() {
+                  @Override
+                  public boolean hasTransaction(byte[] transactionId) {
+                    queried[0] = transactionId;
+                    return true;
+                  }
+
+                  @Override
+                  public void deliver(byte[] rawCbor) {
+                    delivered[0] = rawCbor;
+                  }
+                }));
     var consumer =
         InboundN2nListener.transactionConsumer(
             settings, ignored -> fallbackEvents.incrementAndGet());
     byte[] raw = {1, 2, 3};
+    byte[] txId = {4, 5, 6};
 
+    assertTrue(consumer.hasTx(txId));
     consumer.receive(raw);
+    txId[0] = 9;
     raw[0] = 9;
 
     assertEquals(
         0, fallbackEvents.get(), "explicit lossless delivery must bypass observation queue");
+    org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {4, 5, 6}, queried[0]);
     org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 2, 3}, delivered[0]);
+  }
+
+  @Test
+  @Timeout(20)
+  void peerSharingWillingnessIsIndependentOfAdvertisementContents() throws Exception {
+    InboundN2nListener.Settings willingEmpty =
+        new InboundN2nListener.Settings(
+            0, 2, 1, false, false, false, true, 32, true, List.of(), false, Optional.empty());
+    InboundN2nListener.Settings unwillingNonEmpty =
+        new InboundN2nListener.Settings(
+            0,
+            2,
+            1,
+            false,
+            false,
+            false,
+            true,
+            32,
+            false,
+            List.of(new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, 3001)),
+            false,
+            Optional.empty());
+
+    assertEquals(1, negotiatedPeerSharing(willingEmpty));
+    assertEquals(0, negotiatedPeerSharing(unwillingNonEmpty));
+  }
+
+  @Test
+  @Timeout(20)
+  void transactionCallbackCanCloseSessionWithoutSelfJoinOrEarlyClosedEvent() throws Exception {
+    AtomicReference<N2nResponderSession> owner = new AtomicReference<>();
+    CountDownLatch callbackReturned = new CountDownLatch(1);
+    InboundN2nListener.Settings settings =
+        new InboundN2nListener.Settings(
+            0,
+            2,
+            1,
+            false,
+            false,
+            true,
+            false,
+            32,
+            false,
+            List.of(),
+            false,
+            Optional.of(
+                new InboundN2nListener.TransactionDelivery() {
+                  @Override
+                  public boolean hasTransaction(byte[] transactionId) {
+                    return false;
+                  }
+
+                  @Override
+                  public void deliver(byte[] rawCbor) {
+                    owner.get().close();
+                    callbackReturned.countDown();
+                  }
+                }));
+    N2nResponderSession listener = InboundN2nListener.open(settings, emptyChain());
+    owner.set(listener);
+    listener.start();
+    try (Socket socket = new Socket("localhost", listener.port())) {
+      Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+      try {
+        mux.start();
+        assertInstanceOf(
+            HandshakeResult.Accepted.class,
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), 2));
+        byte[] txId = new byte[32];
+        byte[] body = {1};
+        TxProvider provider =
+            (fromIndex, max) ->
+                fromIndex == 0 ? List.of(new TxProvider.Entry(txId, body.length, body)) : List.of();
+        Thread.ofVirtual()
+            .start(
+                new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), provider)::run);
+        assertTrue(
+            callbackReturned.await(5, TimeUnit.SECONDS),
+            "callback-triggered close must return without joining its own responder task");
+      } finally {
+        mux.close();
+      }
+    }
+
+    listener.close();
+
+    N2nResponderSession.Event terminal = null;
+    for (int attempt = 0; attempt < 16 && terminal == null; attempt++) {
+      N2nResponderSession.Event event = listener.poll(Duration.ofSeconds(1)).orElse(null);
+      if (event instanceof N2nResponderSession.Event.Closed) {
+        terminal = event;
+      }
+    }
+    assertInstanceOf(N2nResponderSession.Event.Closed.class, terminal);
+    assertEquals(0, listener.snapshot().activeConnections());
+  }
+
+  private static int negotiatedPeerSharing(InboundN2nListener.Settings settings) throws Exception {
+    try (N2nResponderSession listener = InboundN2nListener.open(settings, emptyChain())) {
+      listener.start();
+      try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress("localhost", listener.port()), 5_000);
+        Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        try {
+          mux.start();
+          HandshakeResult result =
+              HandshakeClient.negotiate(
+                  mux.channel(MiniProtocolId.HANDSHAKE), settings.networkMagic(), false, 1);
+          return assertInstanceOf(HandshakeResult.Accepted.class, result).data().peerSharing();
+        } finally {
+          mux.close();
+        }
+      }
+    }
+  }
+
+  private static InboundN2nListener.ChainView emptyChain() {
+    return new InboundN2nListener.ChainView() {
+      @Override
+      public N2nResponderSession.Tip tip() {
+        return new N2nResponderSession.Tip(N2nResponderSession.Point.origin(), -1);
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Point> findIntersect(
+          List<N2nResponderSession.Point> points) {
+        return Optional.of(N2nResponderSession.Point.origin());
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Header> nextHeader(N2nResponderSession.Point cursor) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<byte[]> block(N2nResponderSession.Point point) {
+        return Optional.empty();
+      }
+    };
   }
 }

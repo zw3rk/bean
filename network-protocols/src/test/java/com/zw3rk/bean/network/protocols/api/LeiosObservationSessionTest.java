@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
 final class LeiosObservationSessionTest {
 
   @Test
-  void observationIsExplicitlyExperimentalRawAndOwned() {
+  void observationIsExplicitlyExperimentalEncodedAndOwned() {
     byte[] id = new byte[32];
     byte[] raw = {0x01, 0x02};
     LeiosObservationSession.Observation observation =
@@ -38,15 +38,16 @@ final class LeiosObservationSessionTest {
             LeiosObservationSession.Kind.ENDORSER_BLOCK,
             OptionalLong.of(42),
             id,
+            LeiosObservationSession.Encoding.CANONICAL_REENCODED,
             raw);
     id[0] = 9;
     raw[0] = 9;
     observation.objectId()[1] = 9;
-    observation.canonicalCbor()[1] = 9;
+    observation.payloadCbor()[1] = 9;
 
     assertTrue(observation.experimentalVersion().contains("pre-freeze"));
     assertArrayEquals(new byte[32], observation.objectId());
-    assertArrayEquals(new byte[] {0x01, 0x02}, observation.canonicalCbor());
+    assertArrayEquals(new byte[] {0x01, 0x02}, observation.payloadCbor());
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -55,17 +56,48 @@ final class LeiosObservationSessionTest {
                 LeiosObservationSession.Kind.VOTE,
                 OptionalLong.empty(),
                 new byte[32],
+                LeiosObservationSession.Encoding.CANONICAL_REENCODED,
                 new byte[] {1}));
   }
 
   @Test
-  void observationNamesCanonicalEncodingRatherThanClaimingVerbatimWireBytes() {
+  void observationNamesPerKindEncodingWithoutBlanketCanonicalClaim() {
     var names =
         java.util.Arrays.stream(LeiosObservationSession.Observation.class.getRecordComponents())
             .map(java.lang.reflect.RecordComponent::getName)
             .collect(java.util.stream.Collectors.toSet());
-    assertTrue(names.contains("canonicalCbor"));
+    assertTrue(names.contains("encoding"));
+    assertTrue(names.contains("payloadCbor"));
+    assertTrue(!names.contains("canonicalCbor"));
     assertTrue(!names.contains("rawCbor"));
+  }
+
+  @Test
+  void opaqueTransactionPreservesPossiblyNonCanonicalReceivedBytes() {
+    byte[] nonCanonical = {(byte) 0x9f, 0x01, (byte) 0xff};
+    var observation =
+        new LeiosObservationSession.Observation(
+            LeiosObservationSession.EXPERIMENTAL_VERSION,
+            LeiosObservationSession.Kind.TRANSACTION,
+            OptionalLong.of(42),
+            new byte[32],
+            LeiosObservationSession.Encoding.OPAQUE_RECEIVED,
+            nonCanonical);
+
+    nonCanonical[1] = 9;
+
+    assertEquals(LeiosObservationSession.Encoding.OPAQUE_RECEIVED, observation.encoding());
+    assertArrayEquals(new byte[] {(byte) 0x9f, 0x01, (byte) 0xff}, observation.payloadCbor());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosObservationSession.Observation(
+                LeiosObservationSession.EXPERIMENTAL_VERSION,
+                LeiosObservationSession.Kind.TRANSACTION,
+                OptionalLong.empty(),
+                new byte[32],
+                LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+                new byte[] {1}));
   }
 
   @Test

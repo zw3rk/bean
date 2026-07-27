@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.io.IOException;
 import java.io.PipedInputStream;
@@ -182,6 +183,63 @@ final class BlockFetchServerTest {
         3,
         ((BlockFetchServer.RangePreflight.Serve) served).points().size(),
         "inclusive range [1,3] preflights to three points");
+  }
+
+  @Test
+  @Timeout(15)
+  void ownerReaderFailureIsNotRecordedAsAPeerViolation() throws Exception {
+    FakeChain chain = new FakeChain(2);
+    ChainReader failingOwner =
+        new ChainReader() {
+          @Override
+          public Tip tip() {
+            return chain.tip();
+          }
+
+          @Override
+          public Optional<Point> findIntersect(List<Point> candidates) {
+            return chain.findIntersect(candidates);
+          }
+
+          @Override
+          public Optional<ServedHeader> nextHeader(Point cursor) {
+            return chain.nextHeader(cursor);
+          }
+
+          @Override
+          public Optional<byte[]> block(Point point) {
+            return chain.block(point);
+          }
+
+          @Override
+          public Optional<byte[]> peekBlock(Point point) {
+            throw new IllegalStateException("owner failed");
+          }
+        };
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+    Thread responder =
+        Thread.ofVirtual()
+            .start(
+                new BlockFetchServer(
+                        serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                        failingOwner,
+                        "peer",
+                        violations)
+                    ::run);
+
+    clientMux
+        .channel(MiniProtocolId.BLOCK_FETCH)
+        .send(BlockFetch.requestRange(chain.point(0), chain.point(1)));
+    responder.join(2_000);
+
+    assertTrue(!responder.isAlive());
+    assertEquals(0, violations.total());
   }
 
   /** A small in-memory chain of {@code n} blocks for the server to serve. */

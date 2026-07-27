@@ -602,7 +602,7 @@ public final class OutboundN2nCaptureTransport
 
     @Override
     public boolean isAlive() {
-      return alive.get();
+      return alive.get() && !mux.isClosed();
     }
 
     @Override
@@ -890,6 +890,6 @@ public final class OutboundN2nCaptureTransport
   }
 
   private static PeerDeliveryObserver.Peer zeroPeer() {
-    return new PeerDeliveryObserver.Peer(new byte[] {0, 0, 0, 0}, 0);
+    return new PeerDeliveryObserver.Peer(new byte[] {0, 0, 0, 0}, 1);
   }
 }

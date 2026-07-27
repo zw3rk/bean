@@ -27,7 +27,10 @@ final class N2nResponderSessionTest {
 
   @Test
   void transactionAndPointOwnTheirBytes() {
-    byte[] hash = {1, 2, 3};
+    byte[] hash = new byte[32];
+    hash[0] = 1;
+    hash[1] = 2;
+    hash[2] = 3;
     byte[] cbor = {4, 5, 6};
     N2nResponderSession.Point point = N2nResponderSession.Point.at(7, hash);
     N2nResponderSession.Event.Transaction event =
@@ -38,7 +41,11 @@ final class N2nResponderSessionTest {
     point.hash()[1] = 9;
     event.rawCbor()[1] = 9;
 
-    assertArrayEquals(new byte[] {1, 2, 3}, point.hash());
+    byte[] expectedHash = new byte[32];
+    expectedHash[0] = 1;
+    expectedHash[1] = 2;
+    expectedHash[2] = 3;
+    assertArrayEquals(expectedHash, point.hash());
     assertArrayEquals(new byte[] {4, 5, 6}, event.rawCbor());
   }
 
@@ -60,5 +67,7 @@ final class N2nResponderSessionTest {
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(-1, new byte[] {1}));
     assertThrows(
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(0, new byte[0]));
+    assertThrows(
+        IllegalArgumentException.class, () -> new N2nResponderSession.Point(0, new byte[31]));
   }
 }

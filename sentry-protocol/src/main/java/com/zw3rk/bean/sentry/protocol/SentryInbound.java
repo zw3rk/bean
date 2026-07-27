@@ -144,9 +144,21 @@ public final class SentryInbound implements AutoCloseable {
                 true,
                 false,
                 EVENT_CAPACITY,
+                false,
                 List.of(),
                 true,
-                Optional.of(this.consumer::receive)),
+                Optional.of(
+                    new InboundN2nListener.TransactionDelivery() {
+                      @Override
+                      public boolean hasTransaction(byte[] transactionId) {
+                        return consumer.hasTx(transactionId);
+                      }
+
+                      @Override
+                      public void deliver(byte[] rawCbor) {
+                        consumer.receive(rawCbor);
+                      }
+                    })),
             emptyChain(state));
   }
 

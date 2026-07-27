@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.io.IOException;
 import java.io.PipedInputStream;
@@ -139,6 +140,57 @@ final class ChainSyncServerTest {
     assertEquals(2, notFound.tip().blockNo());
   }
 
+  @Test
+  @Timeout(15)
+  void ownerReaderFailureIsNotRecordedAsAPeerViolation() throws Exception {
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    ChainReader failingOwner =
+        new ChainReader() {
+          @Override
+          public Tip tip() {
+            return new Tip(Point.ORIGIN, 0);
+          }
+
+          @Override
+          public Optional<Point> findIntersect(List<Point> points) {
+            throw new IllegalStateException("owner failed");
+          }
+
+          @Override
+          public Optional<ServedHeader> nextHeader(Point cursor) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<byte[]> block(Point point) {
+            return Optional.empty();
+          }
+        };
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+    serverThread =
+        Thread.ofVirtual()
+            .start(
+                new ChainSyncServer(
+                        serverMux.responderChannel(MiniProtocolId.CHAIN_SYNC),
+                        failingOwner,
+                        "peer",
+                        violations)
+                    ::run);
+
+    clientMux
+        .channel(MiniProtocolId.CHAIN_SYNC)
+        .send(ChainSync.findIntersect(List.of(Point.ORIGIN)));
+    serverThread.join(2_000);
+
+    assertTrue(!serverThread.isAlive());
+    assertEquals(0, violations.total());
+  }
+
   /** A small in-memory chain of {@code n} blocks for the server to serve. */
   private static final class InMemoryChain implements ChainReader {
     private final List<Point> points = new ArrayList<>();
@@ -146,7 +198,8 @@ final class ChainSyncServerTest {
     private final List<byte[]> blocks = new ArrayList<>();
     final List<Long> servedForward = new ArrayList<>(); // announce hook (#59): slots rolled forward
     final java.util.concurrent.atomic.AtomicInteger requestNexts =
-        new java.util.concurrent.atomic.AtomicInteger(); // consumer-observability (#48): poll cadence
+        new java.util.concurrent.atomic
+            .AtomicInteger(); // consumer-observability (#48): poll cadence
 
     @Override
     public void onServedForward(Point point) {

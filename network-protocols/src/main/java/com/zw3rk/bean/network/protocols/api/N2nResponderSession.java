@@ -97,8 +97,8 @@ public interface N2nResponderSession extends AutoCloseable {
       if (slot < 0 && hash.length != 0) {
         throw new IllegalArgumentException("origin must have an empty hash");
       }
-      if (slot >= 0 && hash.length == 0) {
-        throw new IllegalArgumentException("a concrete point must have a hash");
+      if (slot >= 0 && hash.length != 32) {
+        throw new IllegalArgumentException("a concrete point must have a 32-byte hash");
       }
       hash = hash.clone();
     }

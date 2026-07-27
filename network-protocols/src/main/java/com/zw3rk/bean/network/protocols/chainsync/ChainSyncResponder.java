@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The shared ChainSync responder state machine, used by both the N2N {@link ChainSyncServer} and
@@ -111,6 +112,8 @@ public final class ChainSyncResponder {
       }
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
+    } catch (OwnerCallbackFailure ownerFailure) {
+      // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
       // F1: a malformed / out-of-protocol message from the untrusted peer. End cleanly instead of
       // dying silently on a bare thread; the supervisor closes the mux on exit (MUX-W2). Attribute
@@ -120,14 +123,14 @@ public final class ChainSyncResponder {
   }
 
   private void handleIntersect(ChainSyncRequest.FindIntersect find) {
-    Point intersection = reader.findIntersect(find.points()).orElse(null);
+    Point intersection = owner(() -> reader.findIntersect(find.points())).orElse(null);
     if (intersection == null) {
-      channel.send(ChainSync.intersectNotFound(reader.tip()));
+      channel.send(ChainSync.intersectNotFound(owner(reader::tip)));
       return;
     }
     cursor = intersection;
     rollbackPending = true; // the peer must be rolled back to the intersection first
-    channel.send(ChainSync.intersectFound(intersection, reader.tip()));
+    channel.send(ChainSync.intersectFound(intersection, owner(reader::tip)));
   }
 
   /**
@@ -138,10 +141,10 @@ public final class ChainSyncResponder {
   private boolean handleNext() {
     // Consumer observability (#48): record the peer's poll cadence on every RequestNext, before we
     // answer — covers the rollback request below (which serves no header) too. A no-op by default.
-    reader.onRequestNext();
+    owner(reader::onRequestNext);
     if (rollbackPending) {
       rollbackPending = false;
-      channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+      channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
       return true;
     }
     // Reorg detection: if our chain rolled back past the peer's cursor (a fork dropped the block it
@@ -149,21 +152,21 @@ public final class ChainSyncResponder {
     // (the ChainSync contract). nextHeader can't express this — it returns empty both at the tip
     // and
     // for an off-chain cursor — so rollbackPoint disambiguates. Empty for an append-only reader.
-    Optional<Point> reorg = reader.rollbackPoint(cursor);
+    Optional<Point> reorg = owner(() -> reader.rollbackPoint(cursor));
     if (reorg.isPresent()) {
       cursor = reorg.get();
-      channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+      channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
       return true;
     }
-    ChainReader.ServedHeader header = reader.nextHeader(cursor).orElse(null);
+    ChainReader.ServedHeader header = owner(() -> reader.nextHeader(cursor)).orElse(null);
     if (header == null) {
       // DIFF-1: an empty nextHeader is either AT OUR TIP (serveable — park) or UN-SERVEABLE (the
       // cursor is off our chain and rollbackPoint above gave us nothing to roll it back to: an
       // origin cursor on a non-archival window, or a cursor that fell off the back / was
       // re-anchored past). A ChainSync client never re-intersects mid-stream, so parking on an
       // un-serveable cursor wedges it forever. End instead — the mux collapse forces a reconnect.
-      if (!reader.servesCursor(cursor)) {
-        reader.onUnserveableCursor(cursor);
+      if (!owner(() -> reader.servesCursor(cursor))) {
+        owner(() -> reader.onUnserveableCursor(cursor));
         return false;
       }
       // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
@@ -178,24 +181,27 @@ public final class ChainSyncResponder {
         // keep serving) from an un-serveable cursor or a real disconnect (END — DIFF-1: the peer is
         // now off our chain with no rollback we can offer, and cannot re-intersect mid-stream).
         Optional<Point> parkedReorg =
-            channel.isOpen() ? reader.rollbackPoint(cursor) : Optional.empty();
+            channel.isOpen() ? owner(() -> reader.rollbackPoint(cursor)) : Optional.empty();
         if (parkedReorg.isPresent()) {
           cursor = parkedReorg.get();
-          channel.send(ChainSync.rollBackward(cursor, reader.tip()));
+          channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
           return true;
         }
-        if (channel.isOpen() && !reader.servesCursor(cursor)) {
-          reader.onUnserveableCursor(cursor); // parked, then the tail dropped past our cursor
+        if (channel.isOpen() && !owner(() -> reader.servesCursor(cursor))) {
+          owner(() -> reader.onUnserveableCursor(cursor));
+          // parked, then the tail dropped past our cursor
         }
         return false;
       }
     }
-    cursor = header.point();
-    channel.send(ChainSync.rollForward(payload.encode(header), reader.tip()));
+    ChainReader.ServedHeader servedHeader = header;
+    cursor = servedHeader.point();
+    channel.send(
+        ChainSync.rollForward(owner(() -> payload.encode(servedHeader)), owner(reader::tip)));
     // Announce (#59): we just rolled this header forward to the peer — a diffusion-observing reader
     // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both the
     // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
-    reader.onServedForward(header.point());
+    owner(() -> reader.onServedForward(servedHeader.point()));
     return true;
   }
 
@@ -211,13 +217,13 @@ public final class ChainSyncResponder {
     // for
     // our chain to grow — mark it "ready at our tip" for the wait's duration. onTipAvailable always
     // fires (header found OR peer disconnected) so the parked flag is cleared. No-op by default.
-    reader.onAwaitTip();
+    owner(reader::onAwaitTip);
     try {
       while (channel.isOpen()) {
         // A reorg may have dropped our cursor while we were parked; bail so handleNext rolls the
         // peer back (awaitNextHeader would otherwise wait forever for a header past a vanished
         // cursor). Checked each LIVENESS_RECHECK tick — adds no latency to the roll-forward path.
-        if (reader.rollbackPoint(cursor).isPresent()) {
+        if (owner(() -> reader.rollbackPoint(cursor)).isPresent()) {
           return null;
         }
         // DIFF-1: a re-anchor may have dropped the whole tail PAST our cursor while we were parked
@@ -226,18 +232,40 @@ public final class ChainSyncResponder {
         // yield. Bail so handleNext ENDS the responder rather than parking forever for a header
         // past
         // a cursor that is no longer on our chain.
-        if (!reader.servesCursor(cursor)) {
+        if (!owner(() -> reader.servesCursor(cursor))) {
           return null;
         }
         Optional<ChainReader.ServedHeader> header =
-            reader.awaitNextHeader(cursor, LIVENESS_RECHECK);
+            owner(() -> reader.awaitNextHeader(cursor, LIVENESS_RECHECK));
         if (header.isPresent()) {
           return header.get();
         }
       }
       return null;
     } finally {
-      reader.onTipAvailable();
+      owner(reader::onTipAvailable);
+    }
+  }
+
+  private static <T> T owner(Supplier<T> callback) {
+    try {
+      return callback.get();
+    } catch (RuntimeException failure) {
+      throw new OwnerCallbackFailure(failure);
+    }
+  }
+
+  private static void owner(Runnable callback) {
+    try {
+      callback.run();
+    } catch (RuntimeException failure) {
+      throw new OwnerCallbackFailure(failure);
+    }
+  }
+
+  private static final class OwnerCallbackFailure extends RuntimeException {
+    private OwnerCallbackFailure(RuntimeException cause) {
+      super(cause);
     }
   }
 }

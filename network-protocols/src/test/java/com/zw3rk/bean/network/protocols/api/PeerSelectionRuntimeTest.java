@@ -28,6 +28,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -97,6 +99,173 @@ final class PeerSelectionRuntimeTest {
   }
 
   @Test
+  void deadWarmConnectionIsReapedAndRedialed() {
+    AtomicInteger dials = new AtomicInteger();
+    AtomicReference<AtomicBoolean> currentAlive = new AtomicReference<>();
+    PeerSelectionRuntime.Transport transport =
+        peer -> {
+          dials.incrementAndGet();
+          AtomicBoolean alive = new AtomicBoolean(true);
+          currentAlive.set(alive);
+          return Optional.of(connection(peer, new AtomicBoolean(false), alive));
+        };
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 0),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            transport,
+            new PeerDeliveryObserver(),
+            Runnable::run);
+
+    runtime.converge(8);
+    currentAlive.get().set(false);
+    runtime.converge(8);
+
+    assertTrue(dials.get() >= 2, "a dead warm connection must free its slot and be redialed");
+    assertEquals(Set.of(PEER), runtime.snapshot().established());
+    runtime.close();
+  }
+
+  @Test
+  @Timeout(10)
+  void ownerCallbackCanCloseRuntimeWithoutWaitingForItsOwnJob() {
+    PeerSelectionRuntime[] holder = new PeerSelectionRuntime[1];
+    PeerSelectionRuntime.Transport transport =
+        peer -> {
+          holder[0].close();
+          return Optional.empty();
+        };
+    holder[0] =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 0),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            transport,
+            new PeerDeliveryObserver(),
+            Runnable::run);
+
+    holder[0].converge(4);
+    holder[0].close();
+
+    assertFalse(holder[0].snapshot().running());
+    assertTrue(holder[0].snapshot().established().isEmpty());
+    assertTrue(holder[0].snapshot().active().isEmpty());
+  }
+
+  @Test
+  @Timeout(10)
+  void ownerLivenessCallbackCanCloseSynchronousConvergenceWithoutWaitingOnItself() {
+    PeerSelectionRuntime[] holder = new PeerSelectionRuntime[1];
+    holder[0] =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 0),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            peer ->
+                Optional.of(
+                    new PeerSelectionRuntime.Connection() {
+                      @Override
+                      public PeerDeliveryObserver.Peer peer() {
+                        return peer;
+                      }
+
+                      @Override
+                      public void activate() {}
+
+                      @Override
+                      public void deactivate() {}
+
+                      @Override
+                      public List<PeerDeliveryObserver.Peer> discover(int limit) {
+                        return List.of();
+                      }
+
+                      @Override
+                      public boolean isAlive() {
+                        holder[0].close();
+                        return false;
+                      }
+
+                      @Override
+                      public boolean supportsPeerSharing() {
+                        return false;
+                      }
+
+                      @Override
+                      public void close() {}
+                    }),
+            new PeerDeliveryObserver(),
+            Runnable::run);
+
+    holder[0].converge(8);
+    holder[0].close();
+
+    assertTrue(holder[0].snapshot().established().isEmpty());
+    assertTrue(holder[0].snapshot().active().isEmpty());
+  }
+
+  @Test
+  void terminalCloseAggregatesOwnerConnectionFailuresAndClearsLiveSets() {
+    PeerSelectionRuntime runtime =
+        PeerSelectionRuntime.createDeterministic(
+            new PeerSelectionRuntime.Settings(
+                new PeerSelectionRuntime.Targets(0, 1, 1, 1),
+                Set.of(),
+                Set.of(PEER),
+                Duration.ofMillis(1)),
+            peer ->
+                Optional.of(
+                    new PeerSelectionRuntime.Connection() {
+                      @Override
+                      public PeerDeliveryObserver.Peer peer() {
+                        return peer;
+                      }
+
+                      @Override
+                      public void activate() {}
+
+                      @Override
+                      public void deactivate() {}
+
+                      @Override
+                      public List<PeerDeliveryObserver.Peer> discover(int limit) {
+                        return List.of();
+                      }
+
+                      @Override
+                      public boolean isAlive() {
+                        return true;
+                      }
+
+                      @Override
+                      public boolean supportsPeerSharing() {
+                        return false;
+                      }
+
+                      @Override
+                      public void close() {
+                        throw new IllegalStateException("owner close failed");
+                      }
+                    }),
+            new PeerDeliveryObserver(),
+            Runnable::run);
+    runtime.converge(8);
+
+    IllegalStateException failure = assertThrows(IllegalStateException.class, runtime::close);
+
+    assertEquals("owner close failed", failure.getMessage());
+    assertTrue(runtime.snapshot().established().isEmpty());
+    assertTrue(runtime.snapshot().active().isEmpty());
+  }
+
+  @Test
   void targetAndSnapshotInvariantsAreFailClosedAndImmutable() {
     assertThrows(
         IllegalArgumentException.class, () -> new PeerSelectionRuntime.Targets(0, 1, 0, 1));
@@ -140,9 +309,15 @@ final class PeerSelectionRuntimeTest {
     PeerSelectionRuntime.Transport transport =
         peer -> {
           dialing.countDown();
-          try {
-            releaseDial.await();
-          } catch (InterruptedException interrupted) {
+          boolean interrupted = false;
+          while (releaseDial.getCount() != 0) {
+            try {
+              releaseDial.await();
+            } catch (InterruptedException cancellation) {
+              interrupted = true;
+            }
+          }
+          if (interrupted) {
             Thread.currentThread().interrupt();
           }
           return Optional.of(connection(peer, connectionClosed));
@@ -175,6 +350,11 @@ final class PeerSelectionRuntimeTest {
 
   private static PeerSelectionRuntime.Connection connection(
       PeerDeliveryObserver.Peer peer, AtomicBoolean closed) {
+    return connection(peer, closed, new AtomicBoolean(true));
+  }
+
+  private static PeerSelectionRuntime.Connection connection(
+      PeerDeliveryObserver.Peer peer, AtomicBoolean closed, AtomicBoolean alive) {
     return new PeerSelectionRuntime.Connection() {
       @Override
       public PeerDeliveryObserver.Peer peer() {
@@ -194,7 +374,7 @@ final class PeerSelectionRuntimeTest {
 
       @Override
       public boolean isAlive() {
-        return !closed.get();
+        return !closed.get() && alive.get();
       }
 
       @Override

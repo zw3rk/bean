@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -364,5 +365,47 @@ final class TxSubmission2LoopbackTest {
     s.serverThread().join(2_000);
     assertFalse(s.serverThread().isAlive(), "advertised-size mismatch ends the responder");
     assertTrue(s.received().isEmpty(), "a size-mismatched tx reply admits nothing");
+  }
+
+  @Test
+  @Timeout(20)
+  void ownerHasTransactionFailureIsNotRecordedAsAPeerViolation() throws Exception {
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    TxConsumer failingOwner =
+        new TxConsumer() {
+          @Override
+          public boolean hasTx(byte[] txId) {
+            throw new IllegalStateException("owner failed");
+          }
+
+          @Override
+          public void receive(byte[] tx) {}
+        };
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+    Thread responder =
+        Thread.ofVirtual()
+            .start(
+                new TxSubmission2Server(
+                        serverMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                        failingOwner,
+                        "peer",
+                        violations)
+                    ::run);
+    MuxChannel provider = clientMux.channel(MiniProtocolId.TX_SUBMISSION2);
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, provider.receive(TxSubmission2::decode));
+    provider.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(99))))));
+
+    responder.join(2_000);
+
+    assertFalse(responder.isAlive());
+    assertEquals(0, violations.total());
   }
 }

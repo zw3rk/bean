@@ -155,6 +155,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
   private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
   private final Set<Thread> connectionTasks = ConcurrentHashMap.newKeySet();
+  private static final ThreadLocal<Boolean> RESPONDER_TASK = ThreadLocal.withInitial(() -> false);
   private final Object lifecycleLock = new Object();
   private volatile Thread acceptTask;
   private static final long SHUTDOWN_JOIN_MILLIS = 5_000;
@@ -600,10 +601,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     return Thread.ofVirtual()
         .start(
             () -> {
+              RESPONDER_TASK.set(true);
               try {
                 body.run();
               } finally {
-                mux.close();
+                try {
+                  mux.close();
+                } finally {
+                  RESPONDER_TASK.remove();
+                }
               }
             });
   }
@@ -621,7 +627,16 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * txs we stop requesting just idles that mini-protocol — it cannot flood the abandoned channel.
    */
   private static Thread startNonFatalResponder(Mux mux, Runnable body) {
-    return Thread.ofVirtual().start(body);
+    return Thread.ofVirtual()
+        .start(
+            () -> {
+              RESPONDER_TASK.set(true);
+              try {
+                body.run();
+              } finally {
+                RESPONDER_TASK.remove();
+              }
+            });
   }
 
   private void serve(Socket socket) {
@@ -966,6 +981,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     Thread accept = acceptTask;
     long connections = connectionTasks.stream().filter(Thread::isAlive).count();
     return Math.toIntExact(connections + (accept != null && accept.isAlive() ? 1 : 0));
+  }
+
+  /**
+   * Whether the caller is one of this server's owned tasks. Provider facades use this to hand
+   * callback-triggered shutdown to a separate coordinator instead of self-joining.
+   */
+  public boolean ownsCurrentTask() {
+    Thread current = Thread.currentThread();
+    return RESPONDER_TASK.get() || current == acceptTask || connectionTasks.contains(current);
   }
 
   private static RuntimeException joinOwned(Thread task, String description) {
