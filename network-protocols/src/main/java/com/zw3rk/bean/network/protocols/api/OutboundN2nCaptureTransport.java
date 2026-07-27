@@ -964,6 +964,8 @@ public final class OutboundN2nCaptureTransport
   private static PeerDeliveryObserver.Peer peerOf(Event event) {
     return switch (event) {
       case Event.Handshake handshake -> handshake.peer();
+      case Event.HandshakeRefused refused -> refused.peer();
+      case Event.PeerDiscovery discovery -> discovery.peer();
       case Event.RollForward forward -> forward.peer();
       case Event.Rollback rollback -> rollback.peer();
       case Event.Disconnected disconnected -> disconnected.peer();
