@@ -34,8 +34,15 @@ rejected tip `b596f1d0025cba664484f19b2597001006f8c25f` is frozen at
 `bec455ba84509853408ffad66788fbc4bcc7a9ff` and GREEN
 `cb1b34f4ca5062284a06ab4fbc17d9d21732b975`. A final case-normalization audit added RED
 `5d516a94e77347267cd483f8febcd6d4a8609351` and GREEN
-`624cbcb69cd1300aed84f26e6cf5b5fa482ec8a6` for canonical lowercase partial-clone keys. It is not
-merged or pushed and must receive a fresh independent review.
+`624cbcb69cd1300aed84f26e6cf5b5fa482ec8a6` for canonical lowercase partial-clone keys.
+
+Independent review rejected tip `953513f3abd3a4aa087a7d325c685400366fe617`: `_JAVA_OPTIONS` and
+`JAVA_OPTS` remained injectable, symlinked Git object subdirectories escaped storage-independence
+checks, executable ancestry and cleanup still had replacement races, and included local Git
+configuration escaped the claimed rejection. The complete adversarial RED is
+`86f16ab29d243c6f35be89e09ad838fbca6ee9f4`; GREEN is
+`034bd0991f792d79c8f5055ca642512868b47a58`. This tip is not merged or pushed and must receive a
+fresh independent review.
 
 ## Read first
 
@@ -77,6 +84,14 @@ file that is not group/world writable. Its exact path, mode, identity, and SHA-2
 sealed private Git shim prepended to that fixed system path. Caller shadows of `shasum`, `stat`,
 `find`, or other plumbing cannot participate in byte, mode, identity, or inventory decisions.
 
+Production runtime executables additionally require a canonical root-owned ancestor chain with no
+group/world-writable component. Fixture mode permits a sealed user-owned leaf hierarchy only and
+rejects a directly mutable tool parent. The coordinator revalidates canonical path, ancestry,
+mode, identity, and bytes immediately before and after every retained command; the verifier repeats
+canonical ancestry checks before and after each live version command. A fixture child atomically
+replaces the Git parent with a symlink during execution and proves the post-command check fails
+closed.
+
 Each run retains a complete tracked-file checkout ledger with exact source SHA/tree, Git mode and
 blob id, raw-byte SHA-256, and size. The coordinator computes the raw Git blob id directly from
 every checked-out file before execution, repeats the comparison afterward, and requires the
@@ -91,9 +106,13 @@ status.
 Every bound Git call overrides fsmonitor, hooks, and external attributes to inert values.
 Repository-local or worktree-local fsmonitor, hooks, filters, executable diff/merge/upload-pack,
 SSH-command, protocol, checkout-normalization, or attribute configuration is rejected before any
-status-like operation (ordinary status is not used). Grafts, shallow state, ordinary/HTTP
-alternates, partial/promisor configuration, and `.promisor` object markers are inspected in both
-the absolute Git directory and the common Git directory, including linked worktrees.
+status-like operation (ordinary status is not used). Local `include.path` and `includeIf.*.path`
+are rejected, and unsafe/partial-clone queries resolve includes before deciding. Grafts, shallow
+state, ordinary/HTTP alternates, partial/promisor configuration, and `.promisor` object markers are
+inspected in both the absolute Git directory and the common Git directory, including linked
+worktrees. Every reachable object-storage entry must be a real regular file or directory:
+symlinked pack directories and loose-object fanouts are rejected before their contents can escape
+the shared-inode and promisor walks.
 
 The verifier independently repeats the corresponding alternates, common/object-directory, and
 inode checks between the two live authority repositories and validates the sealed per-run
@@ -105,13 +124,18 @@ children, no duplicates, skips, failures, or errors, and no document type or ext
 is bound to the canonical supplied `JAVA_HOME/bin/java`. A sealed Gradle init script asserts both
 the daemon `java.home` and daemon executable and sets every test worker's exact executable; the
 bundle records and verifies those markers and a per-run Java runtime ledger.
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `JAVA_OPTS`, and `GRADLE_OPTS` are removed
+before any runtime child and again from the verifier's explicit child environment, closing both
+HotSpot-agent and Gradle-launcher injection.
 
 Cargo/Rust wrapper, encoded-rustflag, target/profile, and parent `.cargo/config*` injection paths
 are removed or rejected. A private read-only `git` shim pins transitive bare-`git` invocations to
 the explicit reviewed Git executable, and child-Git identity plus actual invocations are recorded
-and verified. Temporary-tree cleanup is bound to the original parent and work-root device/inode:
-if either path is replaced, cleanup refuses recursive deletion and preserves both trees for
-inspection.
+and verified. Temporary-tree cleanup opens the original work root as its working directory, checks
+that descriptor-bound identity, and removes contents only through `.` with no symlink traversal or
+filesystem crossing. It never recursively removes the root pathname: successful cleanup retains an
+empty mode-0500 anchor, while a before-check replacement preserves both trees and an after-check
+replacement preserves the replacement root and refuses pathname removal.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active
@@ -146,7 +170,10 @@ three rows. Cross-platform D08 stays open.
   configuration and runtime injection, all repository-affecting ambient `GIT_*` inputs, a concrete
   `core.autocrlf` checkout-byte rewrite, privileged-shell/direct-execution enforcement,
   `BASH_ENV`, exported-Perl-function and `PERL5OPT` injection, caller `shasum`/`stat`/`find`
-  shadows, poisoned child Git, Java/daemon/worker mismatch, native/tool mutation,
+  shadows, included local Git configuration, symlinked pack/loose-object storage, mutable and
+  atomically replaced tool ancestry, cleanup replacement before and after its identity check,
+  poisoned child Git, all five JVM/Gradle launcher-injection variables, Java/daemon/worker mismatch,
+  native/tool mutation,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
   replacement preservation.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
