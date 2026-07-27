@@ -546,8 +546,19 @@ set -euo pipefail
 test -n "${GRADLE_USER_HOME:-}"
 test ! -e "$GRADLE_USER_HOME"
 mkdir "$GRADLE_USER_HOME"
-printf '%s\t%s\t%s\t%s\n' \
+injection_state=clear
+for variable in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS \
+  GRADLE_OPTS JAVA_OPTS DEFAULT_JVM_OPTS CLASSPATH; do
+  if [[ -v "$variable" ]]; then
+    injection_state=contaminated
+  fi
+done
+while IFS= read -r variable; do
+  [[ "$variable" != ORG_GRADLE_PROJECT_* ]] || injection_state=contaminated
+done < <(compgen -A variable)
+printf '%s\t%s\t%s\t%s\t%s\n' \
   "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
+  "$injection_state" \
   >>"$BEAN_TEST_GRADLE_CAPTURE"
 if [[ "${1-}" == --version ]]; then
   if [[ -n "${BEAN_TEST_SWAP_VERIFIER_TMP_WITH:-}" ]]; then
@@ -594,6 +605,7 @@ chmod 0555 "$fake_gradle"
 export BEAN_TEST_GRADLE_CAPTURE="$gradle_capture"
 
 test_git=$(readlink -f "$(command -v git)")
+test_bash=$(readlink -f "$(command -v bash)")
 runtime_root="$TMP/runtime"
 export JAVA_HOME="$runtime_root/jdk"
 export CARDANO_BEAN_LIBSODIUM="$runtime_root/libsodium"
@@ -882,6 +894,7 @@ expect_failure "shared linked-worktree Git common store" \
 
 shadow_bin="$TMP/shadow-bin"
 shadow_capture="$TMP/shadow-git.capture"
+shadow_bash_capture="$TMP/shadow-bash.capture"
 mkdir "$shadow_bin"
 cat >"$shadow_bin/git" <<'SHADOW'
 #!/usr/bin/env bash
@@ -890,18 +903,141 @@ printf '%s\n' "$*" >>"$BEAN_TEST_GIT_SHADOW_CAPTURE"
 exec "$BEAN_TEST_REAL_GIT" "$@"
 SHADOW
 chmod 0555 "$shadow_bin/git"
+cat >"$shadow_bin/bash" <<'SHADOW'
+#!/bin/sh
+printf '%s\n' "$*" >>"$BEAN_TEST_BASH_SHADOW_CAPTURE"
+exec "$BEAN_TEST_REAL_BASH" "$@"
+SHADOW
+chmod 0555 "$shadow_bin/bash"
 BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   BEAN_TEST_REAL_GIT="$test_git" \
+  BEAN_TEST_BASH_SHADOW_CAPTURE="$shadow_bash_capture" \
+  BEAN_TEST_REAL_BASH="$test_bash" \
   PATH="$shadow_bin:$PATH" \
-  "$coordinator" "${common[@]}" --output "$TMP/shadow-path-proof" >/dev/null
+  "$test_bash" --noprofile --norc -p "$coordinator" \
+    "${common[@]}" --output "$TMP/shadow-path-proof" >/dev/null
 [[ ! -e "$shadow_capture" ]] \
   || fail "PATH-shadow Git executed despite explicit Git authority"
+[[ ! -e "$shadow_bash_capture" ]] \
+  || fail "PATH-shadow Bash executed for a child proof script"
 BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   BEAN_TEST_REAL_GIT="$test_git" \
+  BEAN_TEST_BASH_SHADOW_CAPTURE="$shadow_bash_capture" \
+  BEAN_TEST_REAL_BASH="$test_bash" \
   PATH="$shadow_bin:$PATH" \
-  "$verifier" "${verify_common[@]}" --bundle "$proof_output" >/dev/null
+  "$test_bash" --noprofile --norc -p "$verifier" \
+    "${verify_common[@]}" --bundle "$proof_output" >/dev/null
 [[ ! -e "$shadow_capture" ]] \
   || fail "PATH-shadow Git executed during standalone verification"
+[[ ! -e "$shadow_bash_capture" ]] \
+  || fail "PATH-shadow Bash executed during standalone verification"
+
+startup_hook="$TMP/bash-env-hook"
+startup_capture="$TMP/bash-env.capture"
+cat >"$startup_hook" <<'HOOK'
+printf 'startup:%s\n' "$0" >>"$BEAN_TEST_BASH_ENV_CAPTURE"
+git() {
+  printf 'git:%s\n' "$*" >>"$BEAN_TEST_BASH_ENV_CAPTURE"
+  "$BEAN_TEST_REAL_GIT" "$@"
+}
+export -f git
+HOOK
+BASH_ENV="$startup_hook" \
+  BEAN_TEST_BASH_ENV_CAPTURE="$startup_capture" \
+  BEAN_TEST_REAL_GIT="$test_git" \
+  "$test_bash" --noprofile --norc -p "$coordinator" \
+    "${common[@]}" --output "$TMP/bash-env-proof" >/dev/null
+[[ ! -e "$startup_capture" ]] \
+  || fail "BASH_ENV startup hook executed for a child proof script"
+
+: >"$gradle_capture"
+JAVA_TOOL_OPTIONS='-Dbean.test.java_tool_options=forged' \
+JDK_JAVA_OPTIONS='-Dbean.test.jdk_java_options=forged' \
+_JAVA_OPTIONS='-Dbean.test._java_options=forged' \
+GRADLE_OPTS='-Dbean.test.gradle_opts=forged' \
+JAVA_OPTS='-Dbean.test.java_opts=forged' \
+DEFAULT_JVM_OPTS='-Dbean.test.default_jvm_opts=forged' \
+CLASSPATH="$TMP/forged-classpath" \
+ORG_GRADLE_PROJECT_beanTestInjection=forged \
+  "$test_bash" --noprofile --norc -p "$coordinator" \
+    "${common[@]}" --output "$TMP/injected-runtime-proof" >/dev/null
+awk -F '\t' '$5 != "clear" { bad = 1 } END { exit bad ? 1 : 0 }' \
+  "$gradle_capture" \
+  || fail "JVM/Gradle injection environment reached a Gradle observation or build"
+
+replacement_seed="$TMP/replacement-seed"
+git clone -q --no-local --no-hardlinks "$source_repository" "$replacement_seed"
+printf '# replacement tree\n' >>"$replacement_seed/.gitignore"
+git -C "$replacement_seed" add .gitignore
+git -C "$replacement_seed" -c user.name="Distribution proof fixture" \
+  -c user.email="distribution@example.invalid" -c commit.gpgsign=false \
+  commit -qm "fixture: replacement source tree"
+replacement_sha=$(git -C "$replacement_seed" rev-parse HEAD)
+git -C "$source_repository" fetch -q "$replacement_seed" "$replacement_sha"
+git -C "$source_repository" replace "$source_sha" "$replacement_sha"
+git -C "$source_repository" read-tree "$replacement_sha"
+git -C "$source_repository" checkout-index -a -f
+expect_failure "candidate replacement ref" \
+  "candidate source repository contains replacement refs" \
+  "$coordinator" "${common[@]}" --output "$TMP/replacement-ref-proof"
+git -C "$source_repository" replace -d "$source_sha" >/dev/null
+git -C "$source_repository" read-tree "$source_sha"
+git -C "$source_repository" checkout-index -a -f
+
+printf '# assume-unchanged contamination\n' >>"$source_repository/.gitignore"
+git -C "$source_repository" update-index --assume-unchanged .gitignore
+expect_failure "candidate assume-unchanged working bytes" \
+  "candidate source repository contains assume-unchanged or skip-worktree entries" \
+  "$coordinator" "${common[@]}" --output "$TMP/assume-unchanged-proof"
+git -C "$source_repository" update-index --no-assume-unchanged .gitignore
+git -C "$source_repository" checkout -- .gitignore
+
+printf '# skip-worktree contamination\n' >>"$source_repository/.gitignore"
+git -C "$source_repository" update-index --skip-worktree .gitignore
+expect_failure "candidate skip-worktree working bytes" \
+  "candidate source repository contains assume-unchanged or skip-worktree entries" \
+  "$coordinator" "${common[@]}" --output "$TMP/skip-worktree-proof"
+git -C "$source_repository" update-index --no-skip-worktree .gitignore
+git -C "$source_repository" checkout -- .gitignore
+
+git -C "$source_repository" update-index --fsmonitor >/dev/null 2>&1
+expect_failure "candidate fsmonitor index" \
+  "candidate source repository contains an fsmonitor index extension" \
+  "$coordinator" "${common[@]}" --output "$TMP/fsmonitor-proof"
+git -C "$source_repository" update-index --no-fsmonitor >/dev/null 2>&1
+
+git -C "$source_repository" config remote.proof.promisor true
+expect_failure "candidate promisor configuration" \
+  "candidate source repository contains promisor or partial-clone configuration" \
+  "$coordinator" "${common[@]}" --output "$TMP/promisor-proof"
+git -C "$source_repository" config --unset-all remote.proof.promisor
+
+printf '%s\n' "$source_sha" >"$source_repository/.git/shallow"
+expect_failure "candidate shallow repository" \
+  "candidate source repository contains shallow history" \
+  "$coordinator" "${common[@]}" --output "$TMP/shallow-proof"
+rm "$source_repository/.git/shallow"
+
+printf '%s\n' "$source_sha" >"$source_repository/.git/info/grafts"
+expect_failure "candidate grafts" \
+  "candidate source repository contains grafts" \
+  "$coordinator" "${common[@]}" --output "$TMP/grafts-proof"
+rm "$source_repository/.git/info/grafts"
+
+printf '%s\n' "$tool_repository/.git/objects" \
+  >"$source_repository/.git/objects/info/alternates"
+expect_failure "candidate alternates" \
+  "candidate source repository contains object alternates" \
+  "$coordinator" "${common[@]}" --output "$TMP/alternates-proof"
+rm "$source_repository/.git/objects/info/alternates"
+
+printf '# hidden coordinator contamination\n' >>"$tool_repository/.gitignore"
+git -C "$tool_repository" update-index --assume-unchanged .gitignore
+expect_failure "coordinator assume-unchanged working bytes" \
+  "coordinator script root contains assume-unchanged or skip-worktree entries" \
+  "$coordinator" "${common[@]}" --output "$TMP/tool-assume-unchanged-proof"
+git -C "$tool_repository" update-index --no-assume-unchanged .gitignore
+git -C "$tool_repository" checkout -- .gitignore
 
 nested_artifact="$source_repository/.git/nested-artifacts"
 nested_bundle="$source_repository/.git/nested-proof"
