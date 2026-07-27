@@ -11,6 +11,7 @@ artifact_tuple=
 zw3rk_owner_proof_bundle=
 bitgongjakso_owner_proof_bundle=
 kalxas_owner_proof_bundle=
+git_executable=
 gradle=
 output=
 
@@ -23,7 +24,8 @@ Usage: run-local-split-distribution-proof.sh [--fixture-mode] \
   --zw3rk-owner-proof-bundle IMMUTABLE_DIRECTORY \
   --bitgongjakso-owner-proof-bundle IMMUTABLE_DIRECTORY \
   --kalxas-owner-proof-bundle IMMUTABLE_DIRECTORY \
-  --gradle ABSOLUTE_GRADLE_EXECUTABLE --output ABSENT_ABSOLUTE_DIRECTORY
+  --git ABSOLUTE_GIT_EXECUTABLE --gradle ABSOLUTE_GRADLE_EXECUTABLE \
+  --output ABSENT_ABSOLUTE_DIRECTORY
 
 Production mode performs two fresh no-local source-clone builds of the node distribution,
 verifies and extracts both, requires byte identity, runs native/closure/Bitgong wire checks,
@@ -50,6 +52,7 @@ while (($#)); do
       bitgongjakso_owner_proof_bundle=${1-}
       ;;
     --kalxas-owner-proof-bundle) shift; kalxas_owner_proof_bundle=${1-} ;;
+    --git) shift; git_executable=${1-} ;;
     --gradle) shift; gradle=${1-} ;;
     --output) shift; output=${1-} ;;
     -h|--help) usage; exit 0 ;;
@@ -62,7 +65,7 @@ done
   || fail "--source-sha must be one lowercase 40-hex commit"
 for required in repository artifact_repository artifact_tuple \
   zw3rk_owner_proof_bundle bitgongjakso_owner_proof_bundle \
-  kalxas_owner_proof_bundle gradle output; do
+  kalxas_owner_proof_bundle git_executable gradle output; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
 
@@ -100,7 +103,7 @@ canonical_git_top() {
   local label=$2
   path=$(canonical_directory "$path" "$label")
   local top
-  top=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+  top=$("$git_executable" -C "$path" rev-parse --show-toplevel 2>/dev/null) \
     || fail "$label is not a readable Git worktree"
   top=$(cd "$top" && pwd -P)
   [[ "$path" == "$top" ]] || fail "$label must name its true Git top-level"
@@ -139,6 +142,20 @@ canonical_absent_directory() {
   physical="$parent/$name"
   [[ "$path" == "$physical" ]] || fail "$label must be canonical"
   printf '%s\n' "$physical"
+}
+
+canonical_followed_file() {
+  local path=$1
+  local label=$2
+  local resolved
+  resolved=$(
+    perl -MCwd=abs_path -e '
+      my $path = abs_path(shift);
+      defined($path) or exit 1;
+      print $path;
+    ' "$path"
+  ) || fail "$label cannot be resolved"
+  canonical_file "$resolved" "$label"
 }
 
 path_contains() {
@@ -189,6 +206,13 @@ assert_immutable_regular_file() {
   [[ $(entry_links "$path") == 1 ]] || fail "$label must not be a hard link"
 }
 
+assert_immutable_executable_file() {
+  local path=$1
+  local label=$2
+  assert_immutable_regular_file "$path" "$label"
+  [[ -x "$path" ]] || fail "$label must be executable"
+}
+
 assert_immutable_safe_tree() {
   local root=$1
   local label=$2
@@ -211,9 +235,9 @@ assert_immutable_safe_tree() {
 assert_clean_exact_repository() {
   local path=$1
   local label=$2
-  [[ $(git -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
+  [[ $("$git_executable" -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
     "$source_sha" ]] || fail "$label HEAD differs from source SHA"
-  [[ -z $(git -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
+  [[ -z $("$git_executable" -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "$label must be clean"
 }
 
@@ -349,6 +373,46 @@ make_tree_removable_no_follow() {
   find -P "$root" -type d -exec chmod u+rwx {} + 2>/dev/null || true
 }
 
+write_runtime_tools() {
+  local destination=$1
+  printf 'role\tpath\tidentity\tmode\tsha256\tversion\n' >"$destination"
+  local index
+  for index in "${!runtime_roles[@]}"; do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "${runtime_roles[$index]}" \
+      "${runtime_paths[$index]}" \
+      "$(path_identity "${runtime_paths[$index]}")" \
+      "$(entry_mode "${runtime_paths[$index]}")" \
+      "$(sha256_file "${runtime_paths[$index]}")" \
+      "${runtime_versions[$index]}" \
+      >>"$destination"
+  done
+}
+
+assert_runtime_tools_unchanged() {
+  local label=$1
+  local observed="$work/private/runtime-tools-observed.tsv"
+  write_runtime_tools "$observed"
+  cmp -s "$runtime_tools_baseline" "$observed" \
+    || fail "runtime tool authority changed during $label"
+  rm -f "$observed"
+}
+
+resolve_runtime_library() {
+  local directory=$1
+  local pattern=$2
+  local label=$3
+  local selected
+  selected=$(
+    find -L "$directory" -maxdepth 1 -type f -name "$pattern" -print \
+      | LC_ALL=C sort \
+      | awk 'NR == 1 { first = $0 } END { if (length(first)) print first }'
+  )
+  [[ -n "$selected" ]] || fail "$label is absent from $directory"
+  canonical_followed_file "$selected" "$label"
+}
+
+git_executable=$(canonical_executable "$git_executable" "Git executable")
 ROOT=$(canonical_git_top "$ROOT" "coordinator script root")
 repository=$(canonical_git_top "$repository" "repository")
 artifact_repository=$(canonical_directory "$artifact_repository" "artifact repository")
@@ -368,14 +432,36 @@ output=$(canonical_absent_directory "$output" "output")
 
 assert_clean_exact_repository "$ROOT" "coordinator script root"
 assert_clean_exact_repository "$repository" "repository"
-source_tree=$(git -C "$repository" rev-parse --verify "HEAD^{tree}")
+if path_contains "$ROOT" "$repository" || path_contains "$repository" "$ROOT"; then
+  fail "coordinator and candidate source repositories must be disjoint"
+fi
+[[ "$(path_identity "$ROOT")" != "$(path_identity "$repository")" ]] \
+  || fail "coordinator and candidate source repositories must have distinct identities"
+source_tree=$("$git_executable" -C "$repository" rev-parse --verify "HEAD^{tree}")
 version="0.1.0-cut.${source_sha:0:12}"
+distribution_scope=$(
+  awk -F '\t' 'NR > 1 && $2 == "distribution" { print $1 }' \
+    "$repository/config/architecture/bean-supported-api.tsv" \
+    | LC_ALL=C sort
+)
+[[ "$distribution_scope" == $'DIST-BITGONG\nDIST-KALXAS' ]] \
+  || fail "distribution proof row scope differs from the exact source census"
+native_scope=$(
+  awk -F '\t' 'NR > 1 && $2 == "native" && $1 ~ /^NATIVE-/ { print $1 }' \
+    "$repository/config/architecture/bean-supported-api.tsv" \
+    | LC_ALL=C sort
+)
+[[ "$native_scope" == \
+  $'NATIVE-CRYPTO\nNATIVE-NODE.DIFFUSION\nNATIVE-STORAGE' ]] \
+  || fail "open native row scope differs from the exact source census"
 for proof in \
   "$zw3rk_owner_proof_bundle" "$bitgongjakso_owner_proof_bundle" \
   "$kalxas_owner_proof_bundle"; do
   assert_immutable_safe_tree "$proof" "owner proof bundle"
 done
 assert_immutable_regular_file "$artifact_tuple" "artifact tuple"
+assert_immutable_executable_file "$git_executable" "Git executable"
+assert_immutable_executable_file "$gradle" "Gradle executable"
 
 for source_root in "$ROOT" "$repository"; do
   if path_contains "$source_root" "$output" || path_contains "$output" "$source_root"; then
@@ -384,7 +470,8 @@ for source_root in "$ROOT" "$repository"; do
 done
 for external in \
   "$artifact_repository" "$artifact_tuple" "$zw3rk_owner_proof_bundle" \
-  "$bitgongjakso_owner_proof_bundle" "$kalxas_owner_proof_bundle" "$gradle"; do
+  "$bitgongjakso_owner_proof_bundle" "$kalxas_owner_proof_bundle" \
+  "$git_executable" "$gradle"; do
   for source_root in "$ROOT" "$repository"; do
     if path_contains "$source_root" "$external" \
       || path_contains "$external" "$source_root"; then
@@ -431,51 +518,43 @@ if [[ "$fixture_mode" == 1 ]]; then
 else
   [[ ! -e "$repository/.bean-local-split-distribution-proof-fixture" ]] \
     || fail "production proof cannot use a fixture repository"
-  [[ $(git --version) == "git version 2.54.0" ]] \
+  [[ $("$git_executable" --version) == "git version 2.54.0" ]] \
     || fail "production proof requires pinned Git 2.54.0"
-  [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
-    || fail "JAVA_HOME must name the pinned JDK"
-  for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST \
-    CARDANO_BEAN_LIBSECP256K1; do
-    [[ -n "${!variable:-}" ]] \
-      || fail "$variable must name its pinned native-library directory"
-    resolved_runtime=$(canonical_directory \
-      "${!variable}" "$variable native-library directory")
-    printf -v "$variable" '%s' "$resolved_runtime"
-    export "${variable?}"
-  done
-  JAVA_HOME=$(canonical_directory "$JAVA_HOME" "JAVA_HOME")
-  export JAVA_HOME
-  for runtime_input in \
-    "$JAVA_HOME" "$CARDANO_BEAN_LIBSODIUM" "$CARDANO_BEAN_LIBBLST" \
-    "$CARDANO_BEAN_LIBSECP256K1"; do
-    for source_root in "$ROOT" "$repository"; do
-      if path_contains "$source_root" "$runtime_input" \
-        || path_contains "$runtime_input" "$source_root"; then
-        fail "runtime inputs must be outside every source/tool repository"
-      fi
-    done
-    if path_contains "$output" "$runtime_input" \
-      || path_contains "$runtime_input" "$output"; then
-      fail "output must be disjoint from every runtime input"
-    fi
-  done
 fi
 
-git_executable=$(
-  perl -MCwd=abs_path -e 'my $path = abs_path(shift); defined($path) or exit 1; print $path' \
-    "$(command -v git)"
-)
-[[ -f "$git_executable" ]] || fail "Git executable cannot be hashed"
+[[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
+  || fail "JAVA_HOME must name the pinned JDK"
+for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST \
+  CARDANO_BEAN_LIBSECP256K1; do
+  [[ -n "${!variable:-}" ]] \
+    || fail "$variable must name its pinned native-library directory"
+  resolved_runtime=$(canonical_directory \
+    "${!variable}" "$variable native-library directory")
+  printf -v "$variable" '%s' "$resolved_runtime"
+  export "${variable?}"
+done
+JAVA_HOME=$(canonical_directory "$JAVA_HOME" "JAVA_HOME")
+export JAVA_HOME
+for runtime_input in \
+  "$JAVA_HOME" "$CARDANO_BEAN_LIBSODIUM" "$CARDANO_BEAN_LIBBLST" \
+  "$CARDANO_BEAN_LIBSECP256K1"; do
+  for source_root in "$ROOT" "$repository"; do
+    if path_contains "$source_root" "$runtime_input" \
+      || path_contains "$runtime_input" "$source_root"; then
+      fail "runtime inputs must be outside every source/tool repository"
+    fi
+  done
+  if path_contains "$output" "$runtime_input" \
+    || path_contains "$runtime_input" "$output"; then
+    fail "output must be disjoint from every runtime input"
+  fi
+done
+
 git_executable_sha=$(sha256_file "$git_executable")
 gradle_executable_sha=$(sha256_file "$gradle")
-if [[ "$fixture_mode" == 1 ]]; then
-  jdk_release_sha=$(printf '%064d' 0)
-else
-  [[ -f "$JAVA_HOME/release" && ! -L "$JAVA_HOME/release" ]] \
-    || fail "pinned JDK lacks a regular release file"
-  jdk_release_sha=$(sha256_file "$JAVA_HOME/release")
-fi
+[[ -f "$JAVA_HOME/release" && ! -L "$JAVA_HOME/release" ]] \
+  || fail "pinned JDK lacks a regular release file"
+jdk_release_sha=$(sha256_file "$JAVA_HOME/release")
 
 tuple_values=$(
   LC_ALL=C perl - "$artifact_tuple" <<'PERL'
@@ -569,6 +648,9 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 trap 'cleanup 129' HUP
 
+assert_no_shared_regular_inodes \
+  "$ROOT" "$repository" "coordinator and candidate source repositories"
+
 version_cache="$work/private/gradle-version-cache"
 [[ ! -e "$version_cache" && ! -L "$version_cache" ]] \
   || fail "Gradle version cache must begin absent"
@@ -584,6 +666,48 @@ fi
 [[ -d "$version_cache" && ! -L "$version_cache" ]] \
   || fail "Gradle version cache path could not be retained"
 
+case "$(uname -s)" in
+  Darwin) runtime_extension=dylib ;;
+  Linux) runtime_extension=so ;;
+  *) fail "unsupported runtime-tool OS" ;;
+esac
+java_executable=$(canonical_followed_file "$JAVA_HOME/bin/java" "Java executable")
+jdk_release=$(canonical_file "$JAVA_HOME/release" "JDK release metadata")
+sodium_library=$(resolve_runtime_library \
+  "$CARDANO_BEAN_LIBSODIUM" "libsodium.$runtime_extension" "libsodium runtime")
+blst_library=$(resolve_runtime_library \
+  "$CARDANO_BEAN_LIBBLST" "libblst.$runtime_extension" "blst runtime")
+secp256k1_library=$(resolve_runtime_library \
+  "$CARDANO_BEAN_LIBSECP256K1" "libsecp256k1.$runtime_extension" \
+  "secp256k1 runtime")
+for runtime_file in \
+  "$git_executable" "$gradle" "$java_executable" "$jdk_release" \
+  "$sodium_library" "$blst_library" "$secp256k1_library"; do
+  assert_immutable_regular_file "$runtime_file" "runtime authority file"
+done
+runtime_roles=(
+  git_executable gradle_executable java_executable jdk_release
+  libsodium_library libblst_library libsecp256k1_library
+)
+runtime_paths=(
+  "$git_executable" "$gradle" "$java_executable" "$jdk_release"
+  "$sodium_library" "$blst_library" "$secp256k1_library"
+)
+java_version=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$jdk_release")
+[[ -n "$java_version" ]] || fail "JDK release metadata omits JAVA_VERSION"
+runtime_versions=(
+  "$("$git_executable" --version | sed 's/^git version //')"
+  "$gradle_version"
+  "$java_version"
+  "$java_version"
+  packaged-input
+  packaged-input
+  packaged-input
+)
+runtime_tools_baseline="$work/private/runtime-tools-baseline.tsv"
+write_runtime_tools "$runtime_tools_baseline"
+assert_runtime_tools_unchanged "runtime authority initialization"
+
 cp "$artifact_tuple" "$work/proof/inputs/artifact-tuple.properties"
 chmod 0600 "$work/proof/inputs/artifact-tuple.properties"
 for owner in zw3rk bitgongjakso kalxas; do
@@ -592,18 +716,51 @@ for owner in zw3rk bitgongjakso kalxas; do
     "$work/proof/inputs/owner-proofs/$owner"
 done
 
+artifact_snapshot="$work/private/artifact-repository-snapshot"
+copy_exact_tree "$artifact_repository" "$artifact_snapshot"
+assert_no_shared_regular_inodes \
+  "$artifact_repository" "$artifact_snapshot" "artifact repository snapshot"
+"$artifact_verifier" \
+  --source-repository "$repository" \
+  --source-sha "$source_sha" \
+  --artifact-tuple "$artifact_tuple" \
+  "$artifact_snapshot" >/dev/null \
+  || fail "private artifact repository snapshot failed source-bound verification"
+find "$artifact_snapshot" -type f -exec chmod 0444 {} +
+find "$artifact_snapshot" -type d -exec chmod 0555 {} +
+assert_immutable_safe_tree "$artifact_snapshot" "artifact repository snapshot"
+artifact_snapshot_ledger="$work/proof/inputs/artifact-repository-snapshot.tsv"
+tree_ledger "$artifact_snapshot" "$artifact_snapshot_ledger"
+
+assert_artifact_snapshot_unchanged() {
+  local label=$1
+  local observed="$work/private/artifact-repository-observed.tsv"
+  assert_immutable_safe_tree "$artifact_snapshot" "artifact repository snapshot"
+  tree_ledger "$artifact_snapshot" "$observed"
+  cmp -s "$artifact_snapshot_ledger" "$observed" \
+    || fail "artifact repository snapshot changed during $label"
+  rm -f "$observed"
+  "$artifact_verifier" \
+    --source-repository "$repository" \
+    --source-sha "$source_sha" \
+    --artifact-tuple "$artifact_tuple" \
+    "$artifact_snapshot" >/dev/null \
+    || fail "artifact repository snapshot verification changed during $label"
+}
+assert_artifact_snapshot_unchanged "artifact snapshot initialization"
+
 clone_one="$work/private/source-1"
 clone_two="$work/private/source-2"
 for clone in "$clone_one" "$clone_two"; do
-  git clone -q --no-local --no-hardlinks --no-checkout "$repository" "$clone"
-  git -C "$clone" checkout -q --detach "$source_sha"
-  git -C "$clone" remote remove origin
+  "$git_executable" clone -q --no-local --no-hardlinks --no-checkout "$repository" "$clone"
+  "$git_executable" -C "$clone" checkout -q --detach "$source_sha"
+  "$git_executable" -C "$clone" remote remove origin
   assert_no_alternates "$clone"
   assert_clean_exact_repository "$clone" "fresh source clone"
 done
 assert_no_shared_regular_inodes "$clone_one" "$clone_two" "fresh source clones"
 
-common_git_dir=$(git -C "$repository" rev-parse --git-common-dir)
+common_git_dir=$("$git_executable" -C "$repository" rev-parse --git-common-dir)
 case "$common_git_dir" in
   /*) ;;
   *) common_git_dir="$repository/$common_git_dir" ;;
@@ -676,6 +833,8 @@ run_node_distribution() {
     cp "$node_repository/$evidence" "$proof_run/evidence/$evidence"
   done
   assert_clean_exact_repository "$clone" "node distribution source clone"
+  assert_runtime_tools_unchanged "node distribution run $run"
+  assert_artifact_snapshot_unchanged "node distribution run $run"
 }
 
 run_node_distribution 1 \
@@ -782,7 +941,7 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner Gradle cache must begin absent"
   (
     cd "$owner_root"
-    ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_repository" \
+    ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_snapshot" \
     ZW3RK_ARTIFACT_VERSION="$version" \
     ZW3RK_ARTIFACT_LEDGER_SHA256="$tuple_ledger" \
     GRADLE_USER_HOME="$owner_cache" \
@@ -808,6 +967,8 @@ for owner in zw3rk bitgongjakso kalxas; do
       >>"$application_ledger"
     owner_count=$((owner_count + 1))
   done
+  assert_runtime_tools_unchanged "$owner owner installDist"
+  assert_artifact_snapshot_unchanged "$owner owner installDist"
 done
 [[ "$owner_count" == 13 ]] || fail "owner installDist proof must cover exactly 13 applications"
 
@@ -816,7 +977,7 @@ consumer_cache="$work/private/bitgong-consumer-gradle-cache"
   || fail "Bitgong consumer cache must begin absent"
 (
   cd "$(owner_root_for bitgongjakso)"
-  ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_repository" \
+  ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_snapshot" \
   ZW3RK_ARTIFACT_VERSION="$version" \
   ZW3RK_ARTIFACT_LEDGER_SHA256="$tuple_ledger" \
   GRADLE_USER_HOME="$consumer_cache" \
@@ -830,21 +991,28 @@ printf 'PASS Bitgong external local-N2C distribution consumer\n' \
   >>"$work/proof/node/bitgong-consumer.log"
 [[ -d "$consumer_cache" && ! -L "$consumer_cache" ]] \
   || fail "Bitgong consumer did not use its unique absent Gradle cache"
+assert_runtime_tools_unchanged "Bitgong consumer"
+assert_artifact_snapshot_unchanged "Bitgong consumer"
 
 mkdir -p "$work/proof"
 tools="$work/proof/tools.tsv"
 printf 'path\tsha256\n' >"$tools"
 tool_paths=(
+  scripts/architecture/cut-materializer.pl
   scripts/architecture/materialize-bitgongjakso-rehearsal.sh
   scripts/architecture/materialize-zw3rk-rehearsal.sh
   scripts/architecture/materialize-kalxas-rehearsal.sh
   scripts/architecture/materialize-three-owner-rehearsal.sh
+  scripts/architecture/resolve-three-owner-cut.sh
   scripts/architecture/run-local-split-distribution-proof.sh
   scripts/architecture/verify-local-split-distribution-proof.sh
   scripts/architecture/verify-owner-cold-proof-bundle.sh
+  scripts/check-local-artifact-publication.sh
   scripts/check-local-node-distribution-closure.sh
+  scripts/check-three-owner-extraction-manifests.sh
   scripts/extract-local-node-distribution.sh
-  scripts/run-local-node-distribution-consumer-test.sh
+  scripts/generate-local-artifact-evidence.sh
+  scripts/generate-local-node-distribution-evidence.sh
   scripts/stage-local-node-distribution.sh
   scripts/verify-local-artifact-repository.sh
   scripts/verify-local-node-distribution.sh
@@ -855,11 +1023,63 @@ for path in "${tool_paths[@]}"; do
   printf '%s\t%s\n' "$path" "$(sha256_file "$repository/$path")" >>"$tools"
 done
 
+cp "$runtime_tools_baseline" "$work/proof/runtime-tools.tsv"
+
+census_rows="$work/proof/census-rows.tsv"
+{
+  printf 'disposition\trow_id\tkind\tlocal_gate\tcross_platform_gate\n'
+  printf 'PROVED\tDIST-BITGONG\tdistribution\tD-02A\t-\n'
+  printf 'PROVED\tDIST-KALXAS\tdistribution\tD-02A\t-\n'
+  printf 'OPEN\tNATIVE-CRYPTO\tnative\tD-06\tD-08\n'
+  printf 'OPEN\tNATIVE-NODE.DIFFUSION\tnative\tD-06\tD-08\n'
+  printf 'OPEN\tNATIVE-STORAGE\tnative\tD-06\tD-08\n'
+} >"$census_rows"
+actual_distribution_rows="$work/private/distribution-rows.txt"
+actual_native_rows="$work/private/native-rows.txt"
+awk -F '\t' 'NR > 1 && $2 == "distribution" { print $1 }' \
+  "$repository/config/architecture/bean-supported-api.tsv" \
+  | LC_ALL=C sort >"$actual_distribution_rows"
+awk -F '\t' 'NR > 1 && $2 == "native" && $1 ~ /^NATIVE-/ { print $1 }' \
+  "$repository/config/architecture/bean-supported-api.tsv" \
+  | LC_ALL=C sort >"$actual_native_rows"
+cmp -s "$actual_distribution_rows" <(
+  printf '%s\n' DIST-BITGONG DIST-KALXAS | LC_ALL=C sort
+) || fail "distribution proof row scope differs from the exact source census"
+cmp -s "$actual_native_rows" <(
+  printf '%s\n' NATIVE-CRYPTO NATIVE-NODE.DIFFUSION NATIVE-STORAGE | LC_ALL=C sort
+) || fail "open native row scope differs from the exact source census"
+
+runs="$work/proof/runs.tsv"
+{
+  printf 'run_id\tcommand\ttool_role\tcache_role\texit_code\tlog\tterminal\n'
+  for run in 1 2; do
+    printf 'node-stage-%s\tstage-node-distribution\tgradle_executable\tnode_cache_%s\t0\tnode/run-%s/stage.log\tPASS node distribution stage run %s\n' \
+      "$run" "$run" "$run" "$run"
+    printf 'node-verify-%s\tverify-node-distribution\tsource_tool\t-\t0\tnode/run-%s/verify.log\tPASS node distribution verify run %s\n' \
+      "$run" "$run" "$run"
+    printf 'node-extract-%s\textract-node-distribution\tsource_tool\t-\t0\tnode/run-%s/extract.log\tPASS node distribution extract run %s\n' \
+      "$run" "$run" "$run"
+    printf 'native-smoke-%s\tpackaged-native-smoke\tpackaged_node\t-\t0\tnode/native-smoke-%s.log\tPASS native smoke run %s\n' \
+      "$run" "$run" "$run"
+    printf 'node-closure-%s\tcheck-node-closure\tsource_tool\t-\t0\tnode/closure-%s.log\tPASS node closure run %s\n' \
+      "$run" "$run" "$run"
+  done
+  for owner in zw3rk bitgongjakso kalxas; do
+    printf 'owner-install-%s\towner-install-dist\tgradle_executable\towner_cache_%s\t0\towners/%s/gradle.log\tPASS owner installDist %s\n' \
+      "$owner" "$owner" "$owner" "$owner"
+  done
+  printf 'bitgong-consumer\tbitgong-distribution-consumer\tgradle_executable\tconsumer_cache\t0\tnode/bitgong-consumer.log\tPASS Bitgong external local-N2C distribution consumer\n'
+} >"$runs"
+
 identities="$work/proof/identities.tsv"
 printf 'role\tpath\tidentity\n' >"$identities"
 for role_path in \
+  "coordinator_repository:$ROOT" \
   "source_repository:$repository" \
-  "artifact_repository:$artifact_repository" \
+  "proof_output:$output" \
+  "work_root:$work" \
+  "artifact_repository_input:$artifact_repository" \
+  "artifact_repository_snapshot:$artifact_snapshot" \
   "source_clone_1:$clone_one" "source_clone_2:$clone_two" \
   "node_repository_1:$node_repo_one" "node_repository_2:$node_repo_two" \
   "node_extracted_1:$node_extract_one" "node_extracted_2:$node_extract_two" \
@@ -900,7 +1120,7 @@ execution="$work/proof/execution.properties"
   printf 'source_tree=%s\n' "$source_tree"
   printf 'version=%s\n' "$version"
   printf 'platform=%s\n' "$platform"
-  printf 'git_version=%s\n' "$(git --version | sed 's/^git version //')"
+  printf 'git_version=%s\n' "$("$git_executable" --version | sed 's/^git version //')"
   printf 'gradle_version=%s\n' "$gradle_version"
   printf 'git_executable_sha256=%s\n' "$git_executable_sha"
   printf 'gradle_executable_sha256=%s\n' "$gradle_executable_sha"
@@ -919,11 +1139,22 @@ execution="$work/proof/execution.properties"
   printf 'closure_check_count=2\n'
   printf 'bitgong_consumer_count=1\n'
   printf 'owner_install_dist_count=13\n'
-  printf 'census_authority=distribution-rows-only-native-rows-open-d06-d08\n'
+  printf 'census_authority=DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08\n'
+  printf 'runtime_tools_sha256=%s\n' \
+    "$(sha256_file "$work/proof/runtime-tools.tsv")"
+  printf 'artifact_snapshot_tree_sha256=%s\n' \
+    "$(sha256_file "$artifact_snapshot_ledger")"
+  printf 'census_rows_sha256=%s\n' "$(sha256_file "$census_rows")"
+  printf 'runs_sha256=%s\n' "$(sha256_file "$runs")"
   printf 'supported_api_table_sha256=%s\n' \
     "$(sha256_file "$repository/config/architecture/bean-supported-api.tsv")"
   printf 'authority=ADR-0041-LOCAL-ONLY-NOT-REMOTE-NOT-DEPLOYMENT-NOT-D08\n'
 } >"$execution"
+
+assert_runtime_tools_unchanged "proof publication"
+assert_artifact_snapshot_unchanged "proof publication"
+assert_clean_exact_repository "$ROOT" "coordinator script root"
+assert_clean_exact_repository "$repository" "repository"
 
 manifest="$work/proof/manifest.tsv"
 {
@@ -961,7 +1192,17 @@ assert_immutable_safe_tree "$output" "published distribution proof"
 [[ "$(path_identity "$output")" == "$output_identity" ]] \
   || fail "published output identity changed"
 
-verifier_args=(--repository "$repository" --bundle "$output")
+verifier_args=(
+  --repository "$repository"
+  --bundle "$output"
+  --artifact-repository "$artifact_repository"
+  --expected-git "$git_executable"
+  --expected-gradle "$gradle"
+  --expected-java-home "$JAVA_HOME"
+  --expected-libsodium "$CARDANO_BEAN_LIBSODIUM"
+  --expected-libblst "$CARDANO_BEAN_LIBBLST"
+  --expected-libsecp256k1 "$CARDANO_BEAN_LIBSECP256K1"
+)
 if [[ "$fixture_mode" == 1 ]]; then
   verifier_args=(--allow-fixture "${verifier_args[@]}")
 fi

@@ -28,9 +28,21 @@ expect_failure() {
 make_mutable_copy() {
   local source=$1
   local destination=$2
+  local identity
   cp -R "$source" "$destination"
   find -P "$destination" -type d -exec chmod u+rwx {} +
   find -P "$destination" -type f -exec chmod u+rw {} +
+  if stat -c '%d:%i' "$destination" >/dev/null 2>&1; then
+    identity=$(stat -c '%d:%i' "$destination")
+  else
+    identity=$(stat -f '%d:%i' "$destination")
+  fi
+  DESTINATION="$destination" IDENTITY="$identity" perl -0pi -e '
+    s{^proof_output\t[^\t]+\t[0-9]+:[0-9]+$}
+      {"proof_output\t$ENV{DESTINATION}\t$ENV{IDENTITY}"}me
+      or die "proof-output identity row not found\n";
+  ' "$destination/identities.tsv"
+  rehash_manifest_entry "$destination" identities.tsv
 }
 
 rehash_manifest_entry() {
@@ -53,6 +65,47 @@ remove_manifest_entry() {
     s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}\n}{}m
       or die "manifest row not found\n";
   ' "$bundle/manifest.tsv"
+}
+
+set_property() {
+  local file=$1
+  local key=$2
+  local value=$3
+  KEY="$key" VALUE="$value" perl -0pi -e '
+    s{^\Q$ENV{KEY}\E=.*$}{$ENV{KEY} . "=" . $ENV{VALUE}}me
+      or die "property not found\n";
+  ' "$file"
+}
+
+update_tree_file_entry() {
+  local ledger=$1
+  local relative=$2
+  local source=$3
+  local sha size
+  sha=$(sha256_file "$source")
+  if stat -c '%s' "$source" >/dev/null 2>&1; then
+    size=$(stat -c '%s' "$source")
+  else
+    size=$(stat -f '%z' "$source")
+  fi
+  RELATIVE="$relative" SHA="$sha" SIZE="$size" perl -0pi -e '
+    s{^file\t([0-7]{4})\t\Q$ENV{RELATIVE}\E\t[0-9]+\t[0-9a-f]{64}$}
+      {"file\t$1\t$ENV{RELATIVE}\t$ENV{SIZE}\t$ENV{SHA}"}me
+      or die "tree file row not found\n";
+  ' "$ledger"
+}
+
+update_checksum_entry() {
+  local ledger=$1
+  local relative=$2
+  local source=$3
+  local sha
+  sha=$(sha256_file "$source")
+  RELATIVE="$relative" SHA="$sha" perl -0pi -e '
+    s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}$}
+      {$ENV{RELATIVE} . "\t" . $ENV{SHA}}me
+      or die "checksum row not found\n";
+  ' "$ledger"
 }
 
 seal_tree() {
@@ -101,6 +154,14 @@ while (($#)); do
 done
 grep -Fxq "cut_sha=$source_sha" "$tuple"
 test -f "$repository/artifact.bin"
+expected_tree=$(sed -n 's/^repository_tree_sha256=//p' "$tuple")
+actual_tree=$(
+  (
+    cd "$repository"
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+)
+test "$actual_tree" = "$expected_tree"
 printf 'PASS fake artifact verifier\n'
 FAKE
 
@@ -150,8 +211,6 @@ cd "$ROOT"
 mkdir "$output"
 version="0.1.0-cut.${source_sha:0:12}"
 printf 'archive bytes %s\n' "$version" >"$output/cardano-bean-node-fixture.tar.gz"
-printf 'source_sha=%s\nversion=%s\nos=fixture\narch=fixture\narchive=cardano-bean-node-fixture.tar.gz\n' \
-  "$source_sha" "$version" >"$output/provenance.properties"
 payload=$(mktemp -d)
 trap 'rm -rf "$payload"' EXIT
 mkdir -p "$payload/bin" "$payload/jdk/bin" "$payload/lib" "$payload/lib-native"
@@ -163,6 +222,7 @@ printf 'PASS fixture native smoke\n'
 NODE
 chmod 0555 "$payload/bin/cardano-bean"
 printf 'fixture java\n' >"$payload/jdk/bin/java"
+printf 'JAVA_VERSION="25-fixture"\nIMPLEMENTOR="Fixture"\n' >"$payload/jdk/release"
 printf 'node jar\n' >"$payload/lib/node-app.jar"
 printf 'fixture sodium\n' >"$payload/lib-native/libsodium.fixture"
 printf 'fixture blst\n' >"$payload/lib-native/libblst.fixture"
@@ -185,16 +245,49 @@ printf 'fixture secp\n' >"$payload/lib-native/libsecp256k1.fixture"
           "$mode" "$size"
       done
 ) >"$output/contents.sha256.tsv"
+release_sha=$(awk -F '\t' '$1 == "jdk/release" {print $2}' "$output/contents.sha256.tsv")
+launcher_sha=$(awk -F '\t' '$1 == "bin/cardano-bean" {print $2}' "$output/contents.sha256.tsv")
+inventory_sha=$(shasum -a 256 "$ROOT/config/architecture/module-layers.tsv" | awk '{print $1}')
+{
+  printf 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08\n'
+  printf 'source_sha=%s\n' "$source_sha"
+  printf 'version=%s\n' "$version"
+  printf 'os=fixture\n'
+  printf 'arch=fixture\n'
+  printf 'archive=cardano-bean-node-fixture.tar.gz\n'
+  printf 'archive_format=fixture\n'
+  printf 'tar_tool=fixture\n'
+  printf 'gzip_tool=fixture\n'
+  printf 'jdk_release_sha256=%s\n' "$release_sha"
+  printf 'jdk_java_version=25-fixture\n'
+  printf 'jdk_implementor=Fixture\n'
+  printf 'jdk_file_count=2\n'
+  printf 'jar_count=1\n'
+  printf 'launcher_sha256=%s\n' "$launcher_sha"
+  printf 'required_natives=libsodium.fixture,libblst.fixture,libsecp256k1.fixture\n'
+  printf 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64\n'
+  printf 'network_startup_smoke=LOCAL_N2C_ONLY_NO_EXTERNAL_NETWORK\n'
+  printf 'runtime_closure=ZW3RK_ONLY_EXCLUDES_ALL_BITGONGJAKSO_KALXAS_PROJECT_JARS_AND_SHADED_UTILITIES\n'
+  printf 'runtime_closure_inventory_sha256=%s\n' "$inventory_sha"
+} >"$output/provenance.properties"
+node_sha=$(awk -F '\t' '$1 == "lib/node-app.jar" {print $2}' "$output/contents.sha256.tsv")
+sodium_sha=$(awk -F '\t' '$1 == "lib-native/libsodium.fixture" {print $2}' "$output/contents.sha256.tsv")
+blst_sha=$(awk -F '\t' '$1 == "lib-native/libblst.fixture" {print $2}' "$output/contents.sha256.tsv")
+secp_sha=$(awk -F '\t' '$1 == "lib-native/libsecp256k1.fixture" {print $2}' "$output/contents.sha256.tsv")
+printf '%s\n' \
+  "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"metadata\":{\"component\":{\"type\":\"application\",\"group\":\"com.zw3rk.bean\",\"name\":\"cardano-bean-node\",\"version\":\"$version\",\"properties\":[{\"name\":\"cardano-bean:source-sha\",\"value\":\"$source_sha\"},{\"name\":\"cardano-bean:platform\",\"value\":\"fixture/fixture\"}]}},\"components\":[{\"type\":\"library\",\"name\":\"libblst.fixture\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"$blst_sha\"}]},{\"type\":\"library\",\"name\":\"libsecp256k1.fixture\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"$secp_sha\"}]},{\"type\":\"library\",\"name\":\"libsodium.fixture\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"$sodium_sha\"}]},{\"type\":\"library\",\"name\":\"node-app.jar\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"$node_sha\"}]},{\"type\":\"framework\",\"name\":\"jdk\",\"version\":\"25-fixture\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":\"$release_sha\"}]}]}" \
+  >"$output/sbom.cdx.json"
 rm -rf "$payload"
 trap - EXIT
-printf '{"bomFormat":"CycloneDX"}\n' >"$output/sbom.cdx.json"
 (
   cd "$output"
+  printf 'path\tsha256\n'
   for path in cardano-bean-node-fixture.tar.gz contents.sha256.tsv \
     provenance.properties sbom.cdx.json; do
     printf '%s\t%s\n' "$path" "$(shasum -a 256 "$path" | awk '{print $1}')"
   done
 ) >"$output/sha256sums.tsv"
+printf 'STAGE_FIXTURE_OK\n'
 FAKE
 
 cat >"$source_repository/scripts/verify-local-node-distribution.sh" <<'FAKE'
@@ -238,10 +331,12 @@ printf 'PASS fixture native smoke\n'
 NODE
 chmod 0555 "$output/bin/cardano-bean"
 printf 'fixture java\n' >"$output/jdk/bin/java"
+printf 'JAVA_VERSION="25-fixture"\nIMPLEMENTOR="Fixture"\n' >"$output/jdk/release"
 printf 'node jar\n' >"$output/lib/node-app.jar"
 printf 'fixture sodium\n' >"$output/lib-native/libsodium.fixture"
 printf 'fixture blst\n' >"$output/lib-native/libblst.fixture"
 printf 'fixture secp\n' >"$output/lib-native/libsecp256k1.fixture"
+printf 'EXTRACT_FIXTURE_OK\n'
 FAKE
 
 cat >"$source_repository/scripts/check-local-node-distribution-closure.sh" <<'FAKE'
@@ -327,6 +422,23 @@ exec "\$ROOT/scripts/architecture/materialize-three-owner-rehearsal.sh" \
 FAKE
 done
 
+for source_tool in \
+  scripts/architecture/cut-materializer.pl \
+  scripts/architecture/resolve-three-owner-cut.sh \
+  scripts/check-local-artifact-publication.sh \
+  scripts/check-three-owner-extraction-manifests.sh \
+  scripts/generate-local-artifact-evidence.sh \
+  scripts/generate-local-node-distribution-evidence.sh; do
+  mkdir -p "$source_repository/${source_tool%/*}"
+  if [[ "$source_tool" == *.pl ]]; then
+    printf '#!/usr/bin/env perl\nuse strict;\nuse warnings;\nexit 0;\n' \
+      >"$source_repository/$source_tool"
+  else
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n' \
+      >"$source_repository/$source_tool"
+  fi
+done
+
 chmod 0755 \
   "$source_repository/scripts/"*.sh \
   "$source_repository/scripts/architecture/"*.sh
@@ -335,7 +447,12 @@ cat >"$source_repository/config/architecture/bean-supported-api.tsv" <<'TABLE'
 id	kind	base_sha	consumer_owner	consumer_project	consumer_path	provider_project	provider_symbol	provider_source	classification	purpose	artifact	compatibility	closure	evidence	remediation	decision	status
 DIST-BITGONG	distribution	0000000000000000000000000000000000000000	bitgongjakso	bean-wallet+node-ops-forge+node-ops-tools+relay-app+tx-fuzzer	-	gradle	application+installDist+JavaExec	-	overapproximation	inventory-not-path-sliced-closure	-	lockstep-0.x	runtimeClasspath+applicationDefaultJvmArgs+native-access	fixture	PKG-16D	D-02A	OVERAPPROXIMATION
 DIST-KALXAS	distribution	0000000000000000000000000000000000000000	kalxas	bean-index+sentry-agent+sentry-coordinator+sentry-enricher+sentry-forktracker+sentry-ingest+sentry-validator	-	gradle	application+installDist+JavaExec	-	overapproximation	destination-closure-not-measured	-	lockstep-0.x	runtimeClasspath+applicationDefaultJvmArgs+native-access	fixture	PKG-16C	D-02A	OVERAPPROXIMATION
+NATIVE-CRYPTO	native	0000000000000000000000000000000000000000	kalxas+bitgongjakso	crypto-ffi-sodium	-	crypto-ffi-sodium	libsodium+blst+ed25519batch+libsecp256k1	crypto-ffi-sodium/src/main/java	required	native-runtime-closure-manual	project::crypto-ffi-sodium@0.0.1-SNAPSHOT	lockstep-0.x	macos-aarch64+linux-x86_64+linux-aarch64	fixture	PKG-16,PKG-16B	D-02A	BLOCKED-D06
+NATIVE-NODE.DIFFUSION	native	0000000000000000000000000000000000000000	bitgongjakso	node-diffusion	-	node-diffusion	macos-libproc+FFM	node-diffusion/src/main/java	required	native-runtime-closure-manual	project::node-diffusion@0.0.1-SNAPSHOT	lockstep-0.x	macos-aarch64+macos-x86_64;linux-procfs-no-shared-library	fixture	PKG-16,PKG-16B	D-02A	BLOCKED-D06
+NATIVE-STORAGE	native	0000000000000000000000000000000000000000	kalxas+bitgongjakso	storage	-	storage	FFM-mmap	storage/src/main/java	required	native-access-manual-no-shared-library	project::storage@0.0.1-SNAPSHOT	lockstep-0.x	enable-native-access=ALL-UNNAMED	fixture	PKG-16	D-02A	BLOCKED-D06
 TABLE
+printf 'project\tlayer\towner\tclassification\nnode-app\tnode\tzw3rk\tretained\n' \
+  >"$source_repository/config/architecture/module-layers.tsv"
 
 git init -q "$source_repository"
 git -C "$source_repository" config user.name "Distribution proof fixture"
@@ -352,6 +469,15 @@ git -C "$source_repository" -c commit.gpgsign=false commit --amend --no-edit -q
 source_sha=$(git -C "$source_repository" rev-parse HEAD)
 version="0.1.0-cut.${source_sha:0:12}"
 # The table base is evidence identity, not source HEAD, so the fixture keeps the prior exact base.
+
+seed_repository=$source_repository
+tool_repository="$TMP/tool-source"
+candidate_repository="$TMP/candidate-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$tool_repository"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$candidate_repository"
+git -C "$tool_repository" remote remove origin
+git -C "$candidate_repository" remote remove origin
+source_repository=$candidate_repository
 
 artifact_repository="$TMP/artifacts"
 mkdir "$artifact_repository"
@@ -399,10 +525,24 @@ set -euo pipefail
 test -n "${GRADLE_USER_HOME:-}"
 test ! -e "$GRADLE_USER_HOME"
 mkdir "$GRADLE_USER_HOME"
-printf '%s\t%s\t%s\n' "$GRADLE_USER_HOME" "$PWD" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
+printf '%s\t%s\t%s\t%s\n' \
+  "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
+  >>"$BEAN_TEST_GRADLE_CAPTURE"
 if [[ "${1-}" == --version ]]; then
   printf 'Gradle 9.4.1\n'
   exit 0
+fi
+if [[ -n "${BEAN_TEST_MUTATE_ARTIFACT:-}" \
+  && ! -e "${BEAN_TEST_MUTATE_ARTIFACT}.mutated" ]]; then
+  printf 'changed artifact bytes\n' >"$BEAN_TEST_MUTATE_ARTIFACT"
+  : >"${BEAN_TEST_MUTATE_ARTIFACT}.mutated"
+fi
+if [[ -n "${BEAN_TEST_MUTATE_GRADLE:-}" \
+  && ! -e "$BEAN_TEST_MUTATE_GRADLE" ]]; then
+  chmod u+w "$0"
+  printf '\n# mutated during proof\n' >>"$0"
+  chmod u-w "$0"
+  : >"$BEAN_TEST_MUTATE_GRADLE"
 fi
 for argument in "$@"; do
   case "$argument" in
@@ -419,13 +559,41 @@ for argument in "$@"; do
       ;;
   esac
 done
+printf 'FAKE_GRADLE_OK\n'
 GRADLE
-chmod 0755 "$fake_gradle"
+chmod 0555 "$fake_gradle"
 export BEAN_TEST_GRADLE_CAPTURE="$gradle_capture"
 
+test_git=$(readlink -f "$(command -v git)")
+runtime_root="$TMP/runtime"
+export JAVA_HOME="$runtime_root/jdk"
+export CARDANO_BEAN_LIBSODIUM="$runtime_root/libsodium"
+export CARDANO_BEAN_LIBBLST="$runtime_root/libblst"
+export CARDANO_BEAN_LIBSECP256K1="$runtime_root/libsecp256k1"
+mkdir -p "$JAVA_HOME/bin" "$CARDANO_BEAN_LIBSODIUM" \
+  "$CARDANO_BEAN_LIBBLST" "$CARDANO_BEAN_LIBSECP256K1"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$JAVA_HOME/bin/java"
+printf 'JAVA_VERSION="25-fixture"\nIMPLEMENTOR="Fixture"\n' >"$JAVA_HOME/release"
+case "$(uname -s)" in
+  Darwin) runtime_extension=dylib ;;
+  Linux) runtime_extension=so ;;
+  *) fail "unsupported fixture runtime" ;;
+esac
+printf 'fixture sodium runtime\n' \
+  >"$CARDANO_BEAN_LIBSODIUM/libsodium.$runtime_extension"
+printf 'fixture blst runtime\n' \
+  >"$CARDANO_BEAN_LIBBLST/libblst.$runtime_extension"
+printf 'fixture secp runtime\n' \
+  >"$CARDANO_BEAN_LIBSECP256K1/libsecp256k1.$runtime_extension"
+chmod 0555 "$JAVA_HOME/bin/java"
+chmod 0444 "$JAVA_HOME/release" \
+  "$CARDANO_BEAN_LIBSODIUM/libsodium.$runtime_extension" \
+  "$CARDANO_BEAN_LIBBLST/libblst.$runtime_extension" \
+  "$CARDANO_BEAN_LIBSECP256K1/libsecp256k1.$runtime_extension"
+
 proof_output="$TMP/proof-output"
-coordinator="$source_repository/scripts/architecture/run-local-split-distribution-proof.sh"
-verifier="$source_repository/scripts/architecture/verify-local-split-distribution-proof.sh"
+coordinator="$tool_repository/scripts/architecture/run-local-split-distribution-proof.sh"
+verifier="$tool_repository/scripts/architecture/verify-local-split-distribution-proof.sh"
 common=(
   --fixture-mode
   --repository "$source_repository"
@@ -433,14 +601,26 @@ common=(
   --artifact-repository "$artifact_repository"
   --artifact-tuple "$artifact_tuple"
   "${owner_args[@]}"
+  --git "$test_git"
   --gradle "$fake_gradle"
 )
+
+verify_args=(
+  --repository "$source_repository"
+  --artifact-repository "$artifact_repository"
+  --expected-git "$test_git"
+  --expected-gradle "$fake_gradle"
+  --expected-java-home "$JAVA_HOME"
+  --expected-libsodium "$CARDANO_BEAN_LIBSODIUM"
+  --expected-libblst "$CARDANO_BEAN_LIBBLST"
+  --expected-libsecp256k1 "$CARDANO_BEAN_LIBSECP256K1"
+)
+verify_common=(--allow-fixture "${verify_args[@]}")
 
 "$coordinator" "${common[@]}" --output "$proof_output" >"$TMP/coordinator.out"
 grep -Fq 'PASS: produced local split distribution proof' "$TMP/coordinator.out" \
   || fail "coordinator did not report success"
-"$verifier" --allow-fixture \
-  --repository "$source_repository" --bundle "$proof_output" \
+"$verifier" "${verify_common[@]}" --bundle "$proof_output" \
   >"$TMP/verifier.out"
 grep -Fq 'format=bean-local-split-distribution-proof-v1' "$TMP/verifier.out" \
   || fail "verifier omitted the proof format"
@@ -452,7 +632,7 @@ grep -Fq \
   'scope=node-distribution-packaged-native-smoke+bitgong-wire+owner-install-dist' \
   "$TMP/verifier.out" || fail "verifier omitted exact proof scope"
 grep -Fq \
-  'census_authority=distribution-rows-only-native-rows-open-d06-d08' \
+  'census_authority=DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08' \
   "$TMP/verifier.out" \
   || fail "proof overclaims native census authority"
 
@@ -462,7 +642,9 @@ for required in \
   node/native-smoke-1.log node/native-smoke-2.log \
   node/closure-1.log node/closure-2.log node/bitgong-consumer.log \
   owners/zw3rk/applications.tsv owners/bitgongjakso/applications.tsv \
-  owners/kalxas/applications.tsv execution.properties tools.tsv; do
+  owners/kalxas/applications.tsv execution.properties tools.tsv \
+  runtime-tools.tsv census-rows.tsv runs.tsv \
+  inputs/artifact-repository-snapshot.tsv; do
   test -f "$proof_output/$required" || fail "proof omits $required"
 done
 cmp "$proof_output/node/run-1/repository-tree.tsv" \
@@ -484,17 +666,22 @@ grep -F -- '--rerun-tasks' "$gradle_capture" >/dev/null \
   || fail "Gradle proof omitted --rerun-tasks"
 grep -F -- '--dependency-verification strict' "$gradle_capture" >/dev/null \
   || fail "owner distribution proof omitted strict dependency verification"
-test "$(cut -f1 "$gradle_capture" | LC_ALL=C sort -u | wc -l | tr -d ' ')" = 7 \
-  || fail "every Gradle invocation must use its own initially absent cache"
+test "$(cut -f1 "$gradle_capture" | LC_ALL=C sort -u | wc -l | tr -d ' ')" = 9 \
+  || fail "runner and verifier Gradle calls must use distinct initially absent caches"
 grep -F -- "-PnodeDistribution=$proof_output-does-not-exist" \
   "$gradle_capture" >/dev/null 2>&1 \
   && fail "consumer capture unexpectedly used a forged distribution"
 grep -F -- '-PnodeDistribution=' "$gradle_capture" >/dev/null \
   || fail "Bitgong consumer omitted the external distribution property"
+! grep -F -- "file://$artifact_repository" "$gradle_capture" >/dev/null \
+  || fail "Gradle consumed the mutable artifact input instead of its private snapshot"
+grep -F -- 'file://' "$gradle_capture" \
+  | grep -F -- 'artifact-repository-snapshot' >/dev/null \
+  || fail "Gradle did not consume the private artifact repository snapshot"
 
 expect_failure "fixture bundle without explicit fixture authority" \
   "fixture proof requires --allow-fixture" \
-  "$verifier" --repository "$source_repository" --bundle "$proof_output"
+  "$verifier" "${verify_args[@]}" --bundle "$proof_output"
 
 forged="$TMP/forged"
 cp -R "$proof_output" "$forged"
@@ -504,8 +691,7 @@ printf 'forged\n' >>"$forged/node/native-smoke-1.log"
 find "$forged" -type f -exec chmod 0444 {} +
 find "$forged" -type d -exec chmod 0555 {} +
 expect_failure "forged payload" "payload SHA-256 mismatch" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$forged"
+  "$verifier" "${verify_common[@]}" --bundle "$forged"
 
 omitted="$TMP/omitted"
 cp -R "$proof_output" "$omitted"
@@ -513,8 +699,7 @@ find "$omitted" -type d -exec chmod u+rwx {} +
 rm "$omitted/node/closure-2.log"
 find "$omitted" -type d -exec chmod 0555 {} +
 expect_failure "omitted payload" "bundle file inventory differs" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$omitted"
+  "$verifier" "${verify_common[@]}" --bundle "$omitted"
 
 trailing="$TMP/trailing"
 cp -R "$proof_output" "$trailing"
@@ -524,8 +709,7 @@ printf 'extra=forbidden\n' >>"$trailing/manifest.tsv"
 chmod 0444 "$trailing/manifest.tsv"
 find "$trailing" -type d -exec chmod 0555 {} +
 expect_failure "trailing manifest" "manifest payload row is malformed" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$trailing"
+  "$verifier" "${verify_common[@]}" --bundle "$trailing"
 
 symlinked="$TMP/symlinked"
 cp -R "$proof_output" "$symlinked"
@@ -534,8 +718,7 @@ rm "$symlinked/node/native-smoke-2.log"
 ln -s native-smoke-1.log "$symlinked/node/native-smoke-2.log"
 find "$symlinked" -type d -exec chmod 0555 {} +
 expect_failure "symlinked payload" "symlink or special entry" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$symlinked"
+  "$verifier" "${verify_common[@]}" --bundle "$symlinked"
 
 hardlinked="$TMP/hardlinked"
 cp -R "$proof_output" "$hardlinked"
@@ -544,8 +727,7 @@ rm "$hardlinked/node/native-smoke-2.log"
 ln "$hardlinked/node/native-smoke-1.log" "$hardlinked/node/native-smoke-2.log"
 find "$hardlinked" -type d -exec chmod 0555 {} +
 expect_failure "hardlinked payload" "must not be a hard link" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$hardlinked"
+  "$verifier" "${verify_common[@]}" --bundle "$hardlinked"
 
 header_only="$TMP/header-only"
 make_mutable_copy "$proof_output" "$header_only"
@@ -556,8 +738,7 @@ for relative in \
 done
 seal_tree "$header_only"
 expect_failure "header-only repository ledgers" "tree ledger has no entries" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$header_only"
+  "$verifier" "${verify_common[@]}" --bundle "$header_only"
 
 bad_install_tree="$TMP/bad-install-tree"
 make_mutable_copy "$proof_output" "$bad_install_tree"
@@ -571,8 +752,7 @@ rehash_manifest_entry "$bad_install_tree" "$install_tree"
 rehash_manifest_entry "$bad_install_tree" owners/zw3rk/applications.tsv
 seal_tree "$bad_install_tree"
 expect_failure "header-only installDist tree" "tree ledger has no entries" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$bad_install_tree"
+  "$verifier" "${verify_common[@]}" --bundle "$bad_install_tree"
 
 missing_stage="$TMP/missing-stage"
 make_mutable_copy "$proof_output" "$missing_stage"
@@ -580,17 +760,15 @@ rm "$missing_stage/node/run-1/stage.log"
 remove_manifest_entry "$missing_stage" node/run-1/stage.log
 seal_tree "$missing_stage"
 expect_failure "omitted stage log" "omits required execution log" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$missing_stage"
+  "$verifier" "${verify_common[@]}" --bundle "$missing_stage"
 
 false_pass="$TMP/false-pass"
 make_mutable_copy "$proof_output" "$false_pass"
 printf 'NOT A PASSING TEST\n' >"$false_pass/node/native-smoke-1.log"
 rehash_manifest_entry "$false_pass" node/native-smoke-1.log
 seal_tree "$false_pass"
-expect_failure "PASS substring" "native smoke terminal marker mismatch" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$false_pass"
+expect_failure "PASS substring" "native-smoke-1 terminal marker mismatch" \
+  "$verifier" "${verify_common[@]}" --bundle "$false_pass"
 
 unbound_evidence="$TMP/unbound-evidence"
 make_mutable_copy "$proof_output" "$unbound_evidence"
@@ -601,8 +779,7 @@ rehash_manifest_entry \
 seal_tree "$unbound_evidence"
 expect_failure "evidence detached from repository tree" \
   "node evidence differs from repository tree ledger" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$unbound_evidence"
+  "$verifier" "${verify_common[@]}" --bundle "$unbound_evidence"
 
 colliding_identities="$TMP/colliding-identities"
 make_mutable_copy "$proof_output" "$colliding_identities"
@@ -611,8 +788,202 @@ perl -0pi -e 's{\t[0-9]+:[0-9]+$}{\t1:1}mg' \
 rehash_manifest_entry "$colliding_identities" identities.tsv
 seal_tree "$colliding_identities"
 expect_failure "colliding proof identities" "identity ledger aliases roles" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$colliding_identities"
+  "$verifier" "${verify_common[@]}" --bundle "$colliding_identities"
+
+same_root_args=("${common[@]}")
+for index in "${!same_root_args[@]}"; do
+  if [[ "${same_root_args[$index]}" == "$source_repository" ]]; then
+    same_root_args[index]="$tool_repository"
+    break
+  fi
+done
+expect_failure "aliased coordinator and candidate roots" \
+  "coordinator and candidate source repositories must be disjoint" \
+  "$coordinator" "${same_root_args[@]}" --output "$TMP/same-root-proof"
+
+third_seed="$TMP/third-row-seed"
+third_tool="$TMP/third-row-tool"
+third_candidate="$TMP/third-row-candidate"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$third_seed"
+printf 'DIST-THIRD\tdistribution\t%s\tkalxas\tthird-app\t-\tgradle\tapplication+installDist\t-\trequired\tfixture\t-\tlockstep-0.x\truntimeClasspath\tfixture\tPKG-TEST\tD-02A\tOVERAPPROXIMATION\n' \
+  "$source_sha" >>"$third_seed/config/architecture/bean-supported-api.tsv"
+git -C "$third_seed" add config/architecture/bean-supported-api.tsv
+git -C "$third_seed" -c user.name="Distribution proof fixture" \
+  -c user.email="distribution@example.invalid" -c commit.gpgsign=false \
+  commit -qm "fixture: add an unproved distribution row"
+third_sha=$(git -C "$third_seed" rev-parse HEAD)
+git clone -q --no-local --no-hardlinks "$third_seed" "$third_tool"
+git clone -q --no-local --no-hardlinks "$third_seed" "$third_candidate"
+third_args=("${common[@]}")
+for index in "${!third_args[@]}"; do
+  case "${third_args[$index]}" in
+    "$source_repository") third_args[index]="$third_candidate" ;;
+    "$source_sha") third_args[index]="$third_sha" ;;
+  esac
+done
+expect_failure "additional unproved distribution census row" \
+  "distribution proof row scope differs from the exact source census" \
+  "$third_tool/scripts/architecture/run-local-split-distribution-proof.sh" \
+    "${third_args[@]}" --output "$TMP/third-row-proof"
+
+wrong_identity_path="$TMP/wrong-identity-path"
+make_mutable_copy "$proof_output" "$wrong_identity_path"
+perl -0pi -e 's{^(source_repository)\t[^\t]+\t}{$1\t/forged/source\t}m' \
+  "$wrong_identity_path/identities.tsv"
+rehash_manifest_entry "$wrong_identity_path" identities.tsv
+seal_tree "$wrong_identity_path"
+expect_failure "coherently forged identity path" \
+  "identity source repository differs from verifier argument" \
+  "$verifier" "${verify_common[@]}" --bundle "$wrong_identity_path"
+
+wrong_runtime="$TMP/wrong-runtime"
+make_mutable_copy "$proof_output" "$wrong_runtime"
+zero_sha=$(printf '%064d' 0)
+perl -0pi -e \
+  "s{^(gradle_executable\\t[^\\t]+\\t[^\\t]+\\t[^\\t]+\\t)[0-9a-f]{64}(\\t)}{\\1$zero_sha\\2}m" \
+  "$wrong_runtime/runtime-tools.tsv"
+set_property "$wrong_runtime/execution.properties" \
+  gradle_executable_sha256 "$zero_sha"
+set_property "$wrong_runtime/execution.properties" runtime_tools_sha256 \
+  "$(sha256_file "$wrong_runtime/runtime-tools.tsv")"
+rehash_manifest_entry "$wrong_runtime" runtime-tools.tsv
+rehash_manifest_entry "$wrong_runtime" execution.properties
+seal_tree "$wrong_runtime"
+expect_failure "coherently forged runtime authority" \
+  "runtime tool authority differs from explicit expected tools" \
+  "$verifier" "${verify_common[@]}" --bundle "$wrong_runtime"
+
+wrong_census="$TMP/wrong-census"
+make_mutable_copy "$proof_output" "$wrong_census"
+perl -0pi -e 's/DIST-KALXAS/DIST-FORGED/' "$wrong_census/census-rows.tsv"
+set_property "$wrong_census/execution.properties" census_rows_sha256 \
+  "$(sha256_file "$wrong_census/census-rows.tsv")"
+rehash_manifest_entry "$wrong_census" census-rows.tsv
+rehash_manifest_entry "$wrong_census" execution.properties
+seal_tree "$wrong_census"
+expect_failure "coherently forged census rows" \
+  "census row authority is not the exact proved/open row set" \
+  "$verifier" "${verify_common[@]}" --bundle "$wrong_census"
+
+wrong_runs="$TMP/wrong-runs"
+make_mutable_copy "$proof_output" "$wrong_runs"
+perl -0pi -e 's{^bitgong-consumer\t.*\n}{}m' "$wrong_runs/runs.tsv"
+set_property "$wrong_runs/execution.properties" runs_sha256 \
+  "$(sha256_file "$wrong_runs/runs.tsv")"
+rehash_manifest_entry "$wrong_runs" runs.tsv
+rehash_manifest_entry "$wrong_runs" execution.properties
+seal_tree "$wrong_runs"
+expect_failure "coherently forged run ledger" \
+  "structured run ledger differs from exact execution plan" \
+  "$verifier" "${verify_common[@]}" --bundle "$wrong_runs"
+
+marker_only="$TMP/marker-only"
+make_mutable_copy "$proof_output" "$marker_only"
+printf 'PASS native smoke run 1\n' >"$marker_only/node/native-smoke-1.log"
+rehash_manifest_entry "$marker_only" node/native-smoke-1.log
+seal_tree "$marker_only"
+expect_failure "terminal-marker-only execution log" \
+  "native-smoke-1 terminal marker mismatch" \
+  "$verifier" "${verify_common[@]}" --bundle "$marker_only"
+
+bad_provenance_semantic="$TMP/bad-provenance-semantic"
+make_mutable_copy "$proof_output" "$bad_provenance_semantic"
+for run in 1 2; do
+  evidence="$bad_provenance_semantic/node/run-$run/evidence"
+  set_property "$evidence/provenance.properties" authority FORGED
+  update_checksum_entry \
+    "$evidence/sha256sums.tsv" provenance.properties \
+    "$evidence/provenance.properties"
+  update_tree_file_entry \
+    "$bad_provenance_semantic/node/run-$run/repository-tree.tsv" \
+    provenance.properties "$evidence/provenance.properties"
+  update_tree_file_entry \
+    "$bad_provenance_semantic/node/run-$run/repository-tree.tsv" \
+    sha256sums.tsv "$evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_provenance_semantic" "node/run-$run/evidence/provenance.properties"
+  rehash_manifest_entry \
+    "$bad_provenance_semantic" "node/run-$run/evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_provenance_semantic" "node/run-$run/repository-tree.tsv"
+done
+seal_tree "$bad_provenance_semantic"
+expect_failure "coherently forged provenance" \
+  "node provenance authority mismatch" \
+  "$verifier" "${verify_common[@]}" --bundle "$bad_provenance_semantic"
+
+bad_checksum_semantic="$TMP/bad-checksum-semantic"
+make_mutable_copy "$proof_output" "$bad_checksum_semantic"
+for run in 1 2; do
+  evidence="$bad_checksum_semantic/node/run-$run/evidence"
+  perl -0pi -e '
+    my @line = split /(?<=\n)/, $_;
+    (@line[1,2]) = (@line[2,1]);
+    $_ = join "", @line;
+  ' "$evidence/sha256sums.tsv"
+  update_tree_file_entry \
+    "$bad_checksum_semantic/node/run-$run/repository-tree.tsv" \
+    sha256sums.tsv "$evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_checksum_semantic" "node/run-$run/evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_checksum_semantic" "node/run-$run/repository-tree.tsv"
+done
+seal_tree "$bad_checksum_semantic"
+expect_failure "coherently reordered checksum ledger" \
+  "node checksum ledger inventory mismatch" \
+  "$verifier" "${verify_common[@]}" --bundle "$bad_checksum_semantic"
+
+bad_sbom_semantic="$TMP/bad-sbom-semantic"
+make_mutable_copy "$proof_output" "$bad_sbom_semantic"
+for run in 1 2; do
+  evidence="$bad_sbom_semantic/node/run-$run/evidence"
+  perl -0pi -e 's/"bomFormat":"CycloneDX"/"bomFormat":"FORGED"/' \
+    "$evidence/sbom.cdx.json"
+  update_checksum_entry \
+    "$evidence/sha256sums.tsv" sbom.cdx.json "$evidence/sbom.cdx.json"
+  update_tree_file_entry \
+    "$bad_sbom_semantic/node/run-$run/repository-tree.tsv" \
+    sbom.cdx.json "$evidence/sbom.cdx.json"
+  update_tree_file_entry \
+    "$bad_sbom_semantic/node/run-$run/repository-tree.tsv" \
+    sha256sums.tsv "$evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_sbom_semantic" "node/run-$run/evidence/sbom.cdx.json"
+  rehash_manifest_entry \
+    "$bad_sbom_semantic" "node/run-$run/evidence/sha256sums.tsv"
+  rehash_manifest_entry \
+    "$bad_sbom_semantic" "node/run-$run/repository-tree.tsv"
+done
+seal_tree "$bad_sbom_semantic"
+expect_failure "coherently forged SBOM" \
+  "node SBOM envelope mismatch" \
+  "$verifier" "${verify_common[@]}" --bundle "$bad_sbom_semantic"
+
+printf 'changed artifact bytes\n' >"$artifact_repository/artifact.bin"
+expect_failure "changed live artifact input" \
+  "live artifact repository differs from the embedded source-bound tuple" \
+  "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+printf 'artifact bytes\n' >"$artifact_repository/artifact.bin"
+export BEAN_TEST_MUTATE_ARTIFACT="$artifact_repository/artifact.bin"
+expect_failure "artifact mutation after private snapshot" \
+  "live artifact repository differs from the embedded source-bound tuple" \
+  "$coordinator" "${common[@]}" --output "$TMP/mutated-artifact-proof"
+unset BEAN_TEST_MUTATE_ARTIFACT
+rm -f "$artifact_repository/artifact.bin.mutated"
+printf 'artifact bytes\n' >"$artifact_repository/artifact.bin"
+
+gradle_backup="$TMP/gradle.backup"
+cp "$fake_gradle" "$gradle_backup"
+export BEAN_TEST_MUTATE_GRADLE="$TMP/gradle-mutated.marker"
+expect_failure "runtime executable mutation during proof" \
+  "runtime tool authority changed during node distribution run 1" \
+  "$coordinator" "${common[@]}" --output "$TMP/mutated-gradle-proof"
+unset BEAN_TEST_MUTATE_GRADLE
+chmod u+w "$fake_gradle"
+cp "$gradle_backup" "$fake_gradle"
+chmod 0555 "$fake_gradle"
+rm -f "$TMP/gradle-mutated.marker"
 
 wrong_owner_args=("${common[@]}")
 for index in "${!wrong_owner_args[@]}"; do
@@ -637,12 +1008,16 @@ mkdir "$existing"
 expect_failure "existing output" "output must be absent" \
   "$coordinator" "${common[@]}" --output "$existing"
 
-git -C "$source_repository" -c user.name="Distribution proof fixture" \
+git -C "$seed_repository" -c user.name="Distribution proof fixture" \
   -c user.email="distribution@example.invalid" -c commit.gpgsign=false \
   commit --allow-empty -qm "fixture: advance source"
+advanced_sha=$(git -C "$seed_repository" rev-parse HEAD)
+for fixture_repository in "$tool_repository" "$source_repository"; do
+  git -C "$fixture_repository" fetch -q "$seed_repository" "$advanced_sha"
+  git -C "$fixture_repository" checkout -q --detach "$advanced_sha"
+done
 expect_failure "stale source" "bundle source SHA differs from repository HEAD" \
-  "$verifier" --allow-fixture \
-    --repository "$source_repository" --bundle "$proof_output"
+  "$verifier" "${verify_common[@]}" --bundle "$proof_output"
 
 # shellcheck disable=SC2016 # This is an intentional literal source-code assertion.
 ! grep -Fq 'comm -12 "$left_ids" "$right_ids" | grep -q .' "$COORDINATOR_SOURCE" \
@@ -651,7 +1026,7 @@ grep -Fq 'committed_artifact_verifier' "$COORDINATOR_SOURCE" \
   || fail "executing artifact verifier is not byte-bound to CUT"
 grep -Fq 'work_identity' "$COORDINATOR_SOURCE" \
   || fail "work cleanup is not identity guarded"
-grep -Fq 'assert_no_shared_regular_inodes "$ROOT" "$repository"' \
+grep -Fq '"$ROOT" "$repository" "coordinator and candidate source repositories"' \
   "$COORDINATOR_SOURCE" \
   || fail "coordinator and candidate source roots are not inode-independent"
 grep -Fq 'artifact-repository-snapshot' "$COORDINATOR_SOURCE" \
