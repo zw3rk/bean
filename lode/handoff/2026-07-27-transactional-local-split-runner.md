@@ -22,6 +22,19 @@ date: 2026-07-27
 - Merge, rebase, push, materialization, final-path creation, zw3rk prune, and deployment: not
   performed.
 
+Proof-bound R12 amendment:
+
+- Base: `a022b34fb1221b4d9157ce30d11797b997036083`.
+- Branch/worktree:
+  `split/r12-proof-bridge-a022b34fb` /
+  `/Users/angerman/Projects/iohk/cardano-bean-r12-proof-bridge`.
+- Acceptance RED/GREEN: `392d1a8c3`, `5ee2b5e4e`, `e4a091819`.
+- Independent-build and exact-Gradle RED/GREEN:
+  `5b05735db`, `db44ca2ca`, `772dd271b`, `e21b41286`.
+- Pristine-compile/runner RED/GREEN: `5c98dcecd`, `5c192f7de`, `cd99e04ba`.
+- Merge, rebase, push, normal prepare, owner materialization, final-path creation, zw3rk prune, and
+  deployment remain unperformed.
+
 ## Read first
 
 - [Runner design and evidence](../reports/2026-07-27-transactional-local-split-runner.md)
@@ -47,9 +60,16 @@ date: 2026-07-27
   exact plan hash; promotion binds the three recorded Git inodes, HEADs, tree ledgers, evidence,
   policy, and cold-consumer acceptance; fixture mode cannot write outside its marked fixture
   sandbox.
-- Preparation invokes the supported-API gate with the explicit accepted epoch
-  `--epoch R12 --require-remediated`; it does not trust the checker's older default epoch. A future
-  accepted census epoch requires a coordinated runner and fixture update.
+- Preparation captures one immutable `bean-local-split-acceptance-bundle-v1`, re-verifies the
+  captured copy against the captured artifact tuple and all three full owner proof bundles, builds
+  the exact committed 22-project R12 class domain in a unique absent Gradle home, and only then
+  invokes `check-bean-supported-api.sh --epoch R12 --require-remediated
+  --local-split-acceptance-bundle ...`. The checker still reports proposal-only authority.
+- The current machine-proof scope is deliberately limited to seven exact accepted-family
+  non-`node-app` artifact rows, 80 exact owner-configuration rows, and the one exact global closure
+  row. Type/API rows, adapter artifacts, `node-app`, native rows, both distribution rows, unknown
+  IDs, and unexpected remediation packages remain fatal. Owner review attestations are immutable
+  operator-supplied byte bindings, not authenticated signatures.
 - The zw3rk phase can publish only a rehearsal and requires a separate exact downstream-acceptance
   record plus the unchanged rehearsal-only authority file. It first independently rechecks the
   current Kalxas and Bitgongjakso roots and uses a separate catchable-failure journal.
@@ -67,8 +87,10 @@ date: 2026-07-27
 - Do not run normal `prepare` until the final committed cut passes
   `check-shared-path-placement.sh --require-cut-ready`,
   `check-repository-boundary-contracts.sh --require-source-ready`,
-  `check-bean-supported-api.sh --epoch R12 --require-remediated`, artifact verification, and owner
-  `cut-cold-check`.
+  the proof-bound R12 checker, artifact verification, and owner `cut-cold-check`.
+- Native and distribution rows remain intentionally fatal. Do not expand the acceptance scope
+  until the separate source-bound distribution proof has passed independent review and its full
+  bundle is captured and reverified by the acceptance bridge.
 - Do not invent the persistent coordinator archive path or any owner NOTICE wording.
 - Do not treat fixture mode as history, gitleaks, artifact, or cut evidence.
 - Do not perform actual zw3rk deletion from this runner. After external downstream acceptance,
@@ -90,8 +112,14 @@ date: 2026-07-27
 - final three-owner manifest checker: PASS at zero conditionals;
 - Bash syntax and changed-script ShellCheck: PASS;
 - diff check: PASS.
+- focused independent-artifact-build, acceptance-bundle, exact-row-policy, and R12 compile-helper
+  fixtures: PASS;
+- amended full runner fixture: PASS, including compile-before-checker ordering, acceptance
+  capture, plan binding, and caller-inode swap rejection.
 
-No Gradle or live process was started.
+The real 22-task Gradle compile-helper run was deferred because the scheduled
+`scripts/regen-forge-pdfs.sh` process was active at the required immediate preflight check. No
+competing Gradle, live process, final path, or deployment was started.
 
 ## Next safe move
 

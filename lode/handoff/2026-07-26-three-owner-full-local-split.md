@@ -480,14 +480,18 @@ accepting any returned branch.
 | 2026-07-27 | owner `NOTICE` grant: `scripts/test/owner-root-templates-test.sh`; `scripts/test/shared-path-placement-test.sh`; both checkers; `nix develop -c shellcheck` on the four changed scripts | PASS: 15 root-template paths per owner, `LEGAL readiness=READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`, `--require-cut-ready` rejects 1 blocker (was 2); new negatives cover dropped upstream attribution, missing owner attribution, absent/diverged/bare-copy NOTICE, and legal-marker regression |
 | 2026-07-27 | `scripts/check-three-owner-extraction-manifests.sh` | PRE-EXISTING RED, not from the NOTICE grant: `lode/reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md` (added by `be8756523`) is an unclassified tracked path; reproduced on unmodified `master` |
 | 2026-07-27 | boundary-contract, dependency-direction, and generated-inventory gates | PASS: contracts `39 SOURCE-READY / 3 SOURCE-BLOCKED / 6 DEPLOY-BLOCKED`; graph `38 projects / 113 main / 18 test / 0 exceptions`; 13 application distributions |
+| 2026-07-27 | proof-bound R12 acceptance and runner fixtures | PASS: two independent no-local artifact source trees, exact Gradle 9.4.1/tool/cache binding, immutable C-to-T acceptance replay, 88 exact machine-proof rows (7 artifact, 80 configuration, 1 global closure), pristine 22-project compile before the normal checker, captured-bundle plan binding, and acceptance inode-swap rejection |
 
 ## Next safe move
 
-Close the R12 remediation/API/artifact work before any source cut: resolve the exact 860-row
-non-`PROPOSED` domain, accept replacements for the three source-blocked boundary contracts, and
-seek D-02B only from that regenerated, strict-green evidence. Separately obtain the owner-specific
-durable coordinator archive path (owner-specific `NOTICE` wording was granted 2026-07-27), then
-pin the final cut tuple and rerun the immutable producer plus both cold owner consumers.
+Close the remaining R12 remediation domain before any source cut. The proof-bound bridge can
+exclude only 88 exactly enumerated rows from strict failure; type/API rows, adapter artifacts,
+`node-app`, native rows, and both distribution rows stay fatal. Integrate native/distribution
+evidence only after its separate proof passes independent review. Accept replacements for the
+source-blocked boundary contracts and seek D-02B only from regenerated, strict-green evidence.
+Separately obtain the owner-specific durable coordinator archive path (owner-specific `NOTICE`
+wording was granted 2026-07-27), then pin the final cut tuple and rerun the immutable producer plus
+both cold owner consumers.
 
 Do not create or materialize either final repository yet. The transactional runner may be used
 only after those authority inputs and exact source/artifact gates are accepted.

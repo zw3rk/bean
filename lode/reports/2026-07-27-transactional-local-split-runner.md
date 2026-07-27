@@ -36,6 +36,9 @@ Preparation requires all authority-bearing values on the command line:
 - an existing immutable artifact repository and a supplied
   `bean-local-split-artifact-tuple-v1` binding its cut, version, checksum-ledger hash, and full
   repository-tree hash;
+- an external immutable `bean-local-split-acceptance-bundle-v1` whose source, accepted R12 table,
+  independently repeated artifact builds, candidate manifests, operator review-attestation bytes,
+  and three owner proof manifests bind to that exact tuple and cut;
 - three regular, non-symlink owner-specific NOTICE files;
 - absent Kalxas and Bitgongjakso target paths;
 - an absent persistent coordinator archive path;
@@ -64,8 +67,14 @@ Normal mode uses only a private detached checkout of the committed cut and requi
 - final three-owner manifests and checked history maps;
 - cut-ready shared placement;
 - source-ready repository-boundary contracts;
-- a fully remediated supported API at the explicit accepted R12 epoch, without relying on the
-  checker's older default epoch;
+- a unique initially absent Gradle home, exact Gradle 9.4.1, strict dependency verification,
+  refreshed dependencies, no build cache, rerun tasks, one worker, and the committed exact
+  22-project class task list before the normal R12 bytecode checker;
+- a proof-bound supported API at the explicit R12 epoch. The checker removes only IDs emitted by
+  the exact machine-proof policy: accepted-family non-`node-app` artifacts with
+  `proposed-supported` and remediation `-` or sole `PKG-16B`, exact `CONFIG-*` rows with sole
+  `PKG-16C`/`PKG-16D`, and exact `CLOSURE-CURRENT`. All type/API, adapter artifact, `node-app`,
+  native, distribution, unknown-ID, wrong-status, and wrong-remediation rows remain fatal;
 - the immutable local-publication boundary and exact artifact repository verification;
 - complete owner root templates;
 - pinned Git 2.54.0, git-filter-repo 2.47.0, gitleaks 8.30.1, and Perl v5.34.1;
@@ -137,6 +146,14 @@ Archive-boundary red `a818bb322` reproduces an external-sentinel overwrite throu
 archive-internal evidence symlink, a forbidden protected-`www` target, exact validation-evidence
 cleanup, and unexpected evidence replacement. Green `e554c562f` closes those paths.
 
+The proof-bound amendment adds RED commits `392d1a8c3`, `5b05735db`, `5ee2b5e4e`, `5c98dcecd`,
+`5c192f7de`, and `772dd271b`, followed by GREEN commits `db44ca2ca`, `e4a091819`, `e21b41286`,
+and `cd99e04ba`. Two artifact builds now run in separate `git clone --no-local` source trees with
+separate absent build caches and repositories. Their proof binds source/tool/tree/inode identities,
+Gradle 9.4.1 and executable bytes, and a dedicated initially absent version-probe cache. The
+acceptance bundle permits C-to-T replay only when the fresh R12 table differs solely in column 3
+`base_sha`; all other bytes, row order, observations, and final newline remain exact.
+
 Verified:
 
 - `nix develop -c bash scripts/test/local-three-owner-split-runner-test.sh`
@@ -152,6 +169,10 @@ Verified:
 No Gradle task, final target, persistent coordinator archive, zw3rk prune staging path, remote, live
 service, or deployment was created by this package.
 
+The amended Bash/Perl fixture suites are green. A real run of the new 22-task compile helper
+remains deferred because the scheduled forge-PDF process was active at the immediate process
+preflight; the helper was not allowed to compete for Gradle.
+
 ## Current blocker
 
 The runner is executable machinery, not permission to bypass the current honest blockers. Normal
@@ -159,3 +180,8 @@ The runner is executable machinery, not permission to bypass the current honest 
 source-ready contract/API/artifact gates, and cold standalone owner roots. The operator must then
 supply the literal persistent archive path and owner-approved NOTICE files. Only after both
 promoted downstream trees are independently accepted may the separate zw3rk rehearsal phase run.
+
+The current acceptance bundle does not prove native or application/node distributions. Those rows
+must remain fatal until an independently reviewed source-bound distribution proof is integrated;
+an attestation reviewer string is only an operator-supplied byte binding and is not a
+cryptographically authenticated identity.
