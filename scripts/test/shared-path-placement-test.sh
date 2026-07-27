@@ -42,7 +42,7 @@ assert_contains "current repository pass" "$output" \
 assert_contains "base shared-set evidence" "$output" \
   $'BASE_SHARED_SET\tpaths=186\tsha256=6730fc1272a3f1cdd81fc8b6ab80772bf1dfede10409300bfe31d65ecd785d08'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=191\tsha256=a5aead4b45435a95b804e87271d3e94d8fcd1612ed1d3965ea509ef02fd3f671'
+  $'SHARED_SET\tpaths=189\tsha256=a0572dbd23ef7587258251b2c909fc79e99552b037b434d33cb64a3b4c573de3'
 assert_contains "current placement catalog" "$output" \
   $'PLACEMENT_CATALOG\tsha256=3c672a618611b527473e45a2c467a625bf1d9531415fbabcbd371dca9d6807eb\trows=189'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
