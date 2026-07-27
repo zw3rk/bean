@@ -204,6 +204,25 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner settings do not confine the zw3rk group"
   grep -Fq 'sha256sums.tsv' "$settings_policy" \
     || fail "$owner settings do not verify the producer checksum ledger"
+  grep -Fq 'Files.isRegularFile(declaredPath, LinkOption.NOFOLLOW_LINKS)' \
+    "$settings_policy" \
+    || fail "$owner settings do not reject symbolic-link regular files"
+  grep -Fq \
+    'declaredPath == realPath && realPath.startsWith(containmentRoot)' \
+    "$settings_policy" \
+    || fail "$owner settings do not require canonical confined regular files"
+  grep -Fq \
+    'requireCanonicalRegularFile(provenanceFile, evidenceRealPath' \
+    "$settings_policy" \
+    || fail "$owner settings do not confine canonical producer provenance"
+  grep -Fq \
+    'requireCanonicalRegularFile(ledgerFile, evidenceRealPath' \
+    "$settings_policy" \
+    || fail "$owner settings do not confine the canonical producer ledger"
+  grep -Fq \
+    'requireCanonicalRegularFile(artifact, repositoryRealPath' \
+    "$settings_policy" \
+    || fail "$owner settings do not reject ledger-listed artifact symlinks"
   grep -Fq 'ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER' "$metadata" \
     || fail "$owner verification metadata lacks the zw3rk ledger-binding marker"
   grep -Fq -- '--dependency-verification strict' "$template/Makefile" \
@@ -331,6 +350,48 @@ expect_failure "cold check requires the exact producer ledger hash" \
   "zw3rk Makefile does not require ZW3RK_ARTIFACT_LEDGER_SHA256 for the cold dependency target" \
   "$CHECKER" "$fixture"
 restore_fixture
+
+for owner in zw3rk bitgongjakso kalxas; do
+  settings_policy="$fixture/config/architecture/$owner-root-template/gradle/zw3rk-cut-repository.settings.gradle.kts"
+
+  perl -pi -e 's/, LinkOption[.]NOFOLLOW_LINKS//' "$settings_policy"
+  expect_failure "$owner evidence regular files cannot follow symlinks" \
+    "$owner cut repository policy does not reject symbolic-link regular files" \
+    "$CHECKER" "$fixture"
+  restore_fixture
+
+  perl -pi -e \
+    's/declaredPath == realPath && realPath[.]startsWith[(]containmentRoot[)]/declaredPath != realPath/' \
+    "$settings_policy"
+  expect_failure "$owner evidence paths must be canonical and confined" \
+    "$owner cut repository policy does not require canonical confined regular files" \
+    "$CHECKER" "$fixture"
+  restore_fixture
+
+  perl -pi -e \
+    's/requireCanonicalRegularFile[(]provenanceFile, evidenceRealPath/requireCanonicalRegularFile(provenanceFile, repositoryRealPath/' \
+    "$settings_policy"
+  expect_failure "$owner provenance must remain in the evidence tree" \
+    "$owner cut repository policy does not confine canonical producer provenance" \
+    "$CHECKER" "$fixture"
+  restore_fixture
+
+  perl -pi -e \
+    's/requireCanonicalRegularFile[(]ledgerFile, evidenceRealPath/requireCanonicalRegularFile(ledgerFile, repositoryRealPath/' \
+    "$settings_policy"
+  expect_failure "$owner ledger must remain in the evidence tree" \
+    "$owner cut repository policy does not confine the canonical producer ledger" \
+    "$CHECKER" "$fixture"
+  restore_fixture
+
+  perl -pi -e \
+    's/requireCanonicalRegularFile[(]artifact, repositoryRealPath/artifact.toPath(/' \
+    "$settings_policy"
+  expect_failure "$owner ledger-listed artifacts cannot be symlinks" \
+    "$owner cut repository policy does not reject ledger-listed artifact symlinks" \
+    "$CHECKER" "$fixture"
+  restore_fixture
+done
 
 perl -pi -e 's/BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK/READY/' \
   "$fixture/config/architecture/bitgongjakso-root-template/README.md"
