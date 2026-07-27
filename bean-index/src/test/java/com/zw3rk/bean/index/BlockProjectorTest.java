@@ -27,6 +27,8 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -188,6 +190,68 @@ final class BlockProjectorTest {
     assertEquals(2, spends.stream().filter(spend -> spend.redeemer() != null).count());
   }
 
+  @Test
+  void byronProductionShapeUsesDecodedTransactionWhenRawBodyIsUnavailable() {
+    byte[] txId = filled(32, 0x81);
+    Transaction transaction =
+        new Transaction(
+            txId,
+            List.of(),
+            List.of(new Transaction.Output(ADDRESS, Transaction.Value.ada(1_500_000))),
+            0);
+    BlockTransaction byron =
+        new BlockTransaction(
+            transaction, new byte[0], new WitnessSet(List.of()), noWitnesses(), null, true);
+
+    List<IndexMutation> mutations =
+        BlockProjector.project(new IngestBlock(point(300, 0xC3), 3, List.of(byron)));
+
+    assertEquals(2, mutations.size());
+    assertArrayEquals(txId, assertInstanceOf(IndexMutation.PutTx.class, mutations.get(0)).txId());
+    IndexMutation.CreateOutput create =
+        assertInstanceOf(IndexMutation.CreateOutput.class, mutations.get(1));
+    assertEquals(new OutputRef(txId, 0), create.match().ref());
+    assertArrayEquals(ADDRESS, create.match().address());
+  }
+
+  @Test
+  void preConwayDecodedTransactionIsNotRedecodedUnderConwayRules() {
+    byte[] body = preConwayBody();
+    Transaction transaction = ConwayTx.decodeBody(body, true);
+    BlockTransaction preConway =
+        new BlockTransaction(
+            transaction, body, new WitnessSet(List.of()), noWitnesses(), null, true);
+
+    List<IndexMutation> mutations =
+        BlockProjector.project(new IngestBlock(point(400, 0xD4), 4, List.of(preConway)));
+
+    assertEquals(1, mutations.size());
+    assertArrayEquals(
+        transaction.txId(), assertInstanceOf(IndexMutation.PutTx.class, mutations.get(0)).txId());
+  }
+
+  @Test
+  void repositorySyntheticBlockTransactionPreservesSuppliedIdentityAndEffects() {
+    byte[] address = Fixtures.baseAddress(0x01, 0x02);
+    Transaction transaction =
+        Fixtures.tx(
+            0x91, List.of(Fixtures.input(0x92, 3)), List.of(Fixtures.adaOut(address, 2_000_000)));
+
+    List<IndexMutation> mutations =
+        BlockProjector.project(
+            new IngestBlock(point(500, 0xE5), 5, List.of(Fixtures.btx(transaction))));
+
+    assertEquals(3, mutations.size());
+    assertArrayEquals(
+        transaction.txId(), assertInstanceOf(IndexMutation.PutTx.class, mutations.get(0)).txId());
+    assertEquals(
+        new OutputRef(Fixtures.txId(0x92), 3),
+        assertInstanceOf(IndexMutation.SpendOutput.class, mutations.get(1)).ref());
+    assertEquals(
+        new OutputRef(transaction.txId(), 0),
+        assertInstanceOf(IndexMutation.CreateOutput.class, mutations.get(2)).match().ref());
+  }
+
   private static byte[] validBody() {
     return new CborWriter()
         .writeMapHeader(5)
@@ -248,6 +312,26 @@ final class BlockProjectorTest {
         .writeEncoded(output(COLLATERAL_ADDRESS, 2_000_000, null, null, -1, null))
         .writeUInt(17)
         .writeUInt(2_000_000)
+        .toByteArray();
+  }
+
+  private static byte[] preConwayBody() {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeUInt(5)
+        .writeBytes(filled(28, 0x31))
+        .writeBytes(filled(28, 0x32))
+        .writeBytes(filled(32, 0x33))
         .toByteArray();
   }
 
