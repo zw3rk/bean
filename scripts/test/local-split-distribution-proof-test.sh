@@ -560,7 +560,10 @@ printf '%s\t%s\t%s\t%s\t%s\n' \
   "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
   "$injection_state" \
   >>"$BEAN_TEST_GRADLE_CAPTURE"
-if [[ "${1-}" == --version ]]; then
+for argument in "$@"; do
+  [[ "$argument" != --version ]] || gradle_version_request=1
+done
+if [[ "${gradle_version_request:-0}" == 1 ]]; then
   if [[ -n "${BEAN_TEST_SWAP_VERIFIER_TMP_WITH:-}" ]]; then
     runtime_root=${GRADLE_USER_HOME%/*}
     mv "$runtime_root" "$runtime_root.original"
@@ -643,6 +646,7 @@ common=(
   --artifact-tuple "$artifact_tuple"
   "${owner_args[@]}"
   --git "$test_git"
+  --bash "$test_bash"
   --gradle "$fake_gradle"
 )
 
@@ -650,6 +654,7 @@ verify_args=(
   --repository "$source_repository"
   --artifact-repository "$artifact_repository"
   --expected-git "$test_git"
+  --expected-bash "$test_bash"
   --expected-gradle "$fake_gradle"
   --expected-java-home "$JAVA_HOME"
   --expected-libsodium "$CARDANO_BEAN_LIBSODIUM"
@@ -676,6 +681,9 @@ grep -Fq \
   'census_authority=DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08' \
   "$TMP/verifier.out" \
   || fail "proof overclaims native census authority"
+[[ "$(grep -Fxc 'verified_rows=DIST-BITGONG,DIST-KALXAS' \
+  "$TMP/verifier.out" || true)" == 1 ]] \
+  || fail "verifier must emit the exact DIST row set exactly once"
 
 for required in \
   node/run-1/repository-tree.tsv node/run-2/repository-tree.tsv \
@@ -1038,6 +1046,10 @@ expect_failure "coordinator assume-unchanged working bytes" \
   "$coordinator" "${common[@]}" --output "$TMP/tool-assume-unchanged-proof"
 git -C "$tool_repository" update-index --no-assume-unchanged .gitignore
 git -C "$tool_repository" checkout -- .gitignore
+if ! git -C "$source_repository" diff-files --quiet --ignore-submodules=none --; then
+  git -C "$source_repository" diff-files --name-status >&2
+  fail "source-authority negative tests did not restore candidate tracked bytes"
+fi
 
 nested_artifact="$source_repository/.git/nested-artifacts"
 nested_bundle="$source_repository/.git/nested-proof"
