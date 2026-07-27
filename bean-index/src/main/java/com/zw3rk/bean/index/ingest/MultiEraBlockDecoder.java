@@ -25,7 +25,6 @@ import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -259,7 +258,7 @@ public final class MultiEraBlockDecoder {
               .map(
                   o ->
                       new Transaction.Output(
-                          o.address(), new Transaction.Value(o.coin(), MultiAsset.EMPTY)))
+                          o.address(), Transaction.Value.ada(o.coin())))
               .toList();
       Transaction tx = new Transaction(bt.txId(), inputs, outputs, 0L);
       out.add(
