@@ -679,13 +679,27 @@ zw3rk_materialized=$(
 bitgongjakso_materialized=$(
   materialize_owner_root bitgongjakso cross-owner-cache-bitgongjakso proof-injected
 )
+preexisting_empty_cache="$TMP/preexisting-empty-gradle-home"
+mkdir "$preexisting_empty_cache"
+expect_failure "a pre-existing empty Gradle home is not cold" \
+  "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSENT" \
+  run_cold_check \
+    "$zw3rk_materialized" "$preexisting_empty_cache" "$fake_gradle"
+symlink_cache="$TMP/symlink-gradle-home"
+ln -s "$TMP/absent-gradle-home-target" "$symlink_cache"
+expect_failure "a symlink Gradle home is not cold" \
+  "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSENT" \
+  run_cold_check "$zw3rk_materialized" "$symlink_cache" "$fake_gradle"
+expect_failure "a relative Gradle home is forbidden" \
+  "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSOLUTE" \
+  run_cold_check "$zw3rk_materialized" relative-gradle-home "$fake_gradle"
 shared_cache="$TMP/cross-owner-gradle-home"
 run_cold_check "$zw3rk_materialized" "$shared_cache" "$fake_gradle" \
   || fail "zw3rk materialized root could not create the isolated cold cache"
 [[ -f "$shared_cache/caches/fake-gradle-invocation" ]] \
   || fail "zw3rk materialized root did not create the cold cache fixture"
 expect_failure "a different owner cannot reuse the zw3rk cold cache" \
-  "COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY" \
+  "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSENT" \
   run_cold_check "$bitgongjakso_materialized" "$shared_cache" "$fake_gradle"
 
 printf 'PASS: CUT-05B owner root overlay fixtures\n'

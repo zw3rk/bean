@@ -2,6 +2,9 @@
 # Prepare and promote the authorized local three-owner split without pruning the zw3rk source tree.
 set -euo pipefail
 
+RUNNER_ARCHITECTURE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+OWNER_PROOF_VERIFIER="$RUNNER_ARCHITECTURE_DIR/verify-owner-cold-proof-bundle.sh"
+
 COMMAND=${1-}
 [[ -n "$COMMAND" ]] && shift
 
@@ -56,6 +59,9 @@ ARG_KALXAS_TARGET=
 ARG_BITGONG_TARGET=
 ARG_ARCHIVE=
 ARG_ARCHIVE_AUTHORITY=
+ARG_ZW3RK_OWNER_PROOF=
+ARG_BITGONG_OWNER_PROOF=
+ARG_KALXAS_OWNER_PROOF=
 ARG_ZW3RK_PRUNE=
 ARG_PRUNE_AUTHORITY=
 ARG_DOWNSTREAM_VALIDATION=
@@ -77,6 +83,9 @@ usage:
     --bitgongjakso-target ABSENT_ABSOLUTE_PATH
     --coordinator-archive ABSENT_ABSOLUTE_PATH
     --coordinator-archive-authority ABSOLUTE_PRIVATE_FILE
+    --zw3rk-owner-proof-bundle ABSOLUTE_IMMUTABLE_DIR
+    --bitgongjakso-owner-proof-bundle ABSOLUTE_IMMUTABLE_DIR
+    --kalxas-owner-proof-bundle ABSOLUTE_IMMUTABLE_DIR
     --zw3rk-prune-staging ABSENT_ABSOLUTE_PATH
     --zw3rk-prune-authority ABSOLUTE_FILE
 
@@ -400,6 +409,148 @@ assert_caller_file_unchanged() {
     || fail "$label caller identity changed during revalidation"
 }
 
+owner_proof_paths() {
+  local owner=$1
+  printf '%s\n' buildSrc/gradle.lockfile gradle/verification-metadata.xml
+  case "$owner" in
+    zw3rk)
+      printf '%s\n' \
+        bean-platform/gradle.lockfile benchmark/gradle.lockfile \
+        cbor/gradle.lockfile consensus/gradle.lockfile crypto/gradle.lockfile \
+        crypto-ffi-sodium/gradle.lockfile ledger-byron/gradle.lockfile \
+        ledger-conway/gradle.lockfile ledger-dijkstra/gradle.lockfile \
+        network-mux/gradle.lockfile network-protocols/gradle.lockfile \
+        node-app/gradle.lockfile node-diagnostics/gradle.lockfile \
+        node-diffusion/gradle.lockfile \
+        node-observability-api/gradle.lockfile plutus-uplc/gradle.lockfile \
+        storage/gradle.lockfile testkit/gradle.lockfile
+      ;;
+    bitgongjakso)
+      printf '%s\n' \
+        bean-commons/gradle.lockfile bean-wallet/gradle.lockfile \
+        node-ops-forge/gradle.lockfile node-ops-perf/gradle.lockfile \
+        node-ops-tools/gradle.lockfile relay-app/gradle.lockfile \
+        relay-runtime/gradle.lockfile tx-fuzzer/gradle.lockfile
+      ;;
+    kalxas)
+      printf '%s\n' \
+        bean-index/gradle.lockfile dex-pending/gradle.lockfile \
+        kalxas-chain-adapter/gradle.lockfile \
+        kalxas-chain-model/gradle.lockfile sentry-agent/gradle.lockfile \
+        sentry-coordinator/gradle.lockfile sentry-domain/gradle.lockfile \
+        sentry-enricher/gradle.lockfile sentry-event/gradle.lockfile \
+        sentry-forktracker/gradle.lockfile sentry-ingest/gradle.lockfile \
+        sentry-protocol/gradle.lockfile sentry-spool/gradle.lockfile \
+        sentry-validator/gradle.lockfile
+      ;;
+    *)
+      fail "unknown owner proof inventory: $owner"
+      ;;
+  esac
+}
+
+verify_owner_proof_bundle() {
+  local bundle=$1
+  local owner=$2
+  local version="0.1.0-cut.${ARG_CUT_SHA:0:12}"
+  local committed_verifier="$ARG_SOURCE/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+  [[ -x "$OWNER_PROOF_VERIFIER" && ! -L "$OWNER_PROOF_VERIFIER" ]] \
+    || fail "owner proof verifier is absent, non-executable, or a symlink"
+  [[ -x "$committed_verifier" && ! -L "$committed_verifier" ]] \
+    || fail "committed owner proof verifier is absent, non-executable, or a symlink"
+  [[ $(sha256_file "$committed_verifier") == \
+    "$(sha256_file "$OWNER_PROOF_VERIFIER")" ]] \
+    || fail "committed owner proof verifier differs from the executing runner"
+  bash "$committed_verifier" \
+    --repository "$ARG_SOURCE" \
+    --bundle "$bundle" \
+    --owner "$owner" \
+    --cut-sha "$ARG_CUT_SHA" \
+    --version "$version"
+}
+
+capture_owner_proof_bundle() {
+  local source=$1
+  local destination=$2
+  local owner=$3
+  local expected_identity=$4
+  local before_identity after_identity path parent
+  before_identity=$(path_identity "$source" directory 2>/dev/null) \
+    || fail "$owner owner proof caller identity changed before capture"
+  [[ "$before_identity" == "$expected_identity" ]] \
+    || fail "$owner owner proof caller identity changed before capture"
+  verify_owner_proof_bundle "$source" "$owner" >/dev/null
+  [[ ! -e "$destination" && ! -L "$destination" ]] \
+    || fail "$owner owner proof private capture path must be absent"
+  mkdir -m 0700 "$destination"
+  capture_regular_file \
+    "$source/manifest.tsv" "$destination/manifest.tsv" \
+    "$owner owner proof manifest"
+  while IFS= read -r path; do
+    parent=${path%/*}
+    mkdir -p "$destination/$parent"
+    capture_regular_file \
+      "$source/$path" "$destination/$path" "$owner owner proof $path"
+  done < <(owner_proof_paths "$owner")
+  find "$destination" -type f -exec chmod 0400 {} +
+  find "$destination" -type d -exec chmod 0500 {} +
+  verify_owner_proof_bundle "$destination" "$owner" >/dev/null
+  after_identity=$(path_identity "$source" directory 2>/dev/null) \
+    || fail "$owner owner proof caller identity changed during capture"
+  [[ "$after_identity" == "$expected_identity" ]] \
+    || fail "$owner owner proof caller identity changed during capture"
+  verify_owner_proof_bundle "$source" "$owner" >/dev/null
+}
+
+assert_caller_bundle_unchanged() {
+  local bundle=$1
+  local expected_identity=$2
+  local expected_manifest_sha=$3
+  local owner=$4
+  local actual_identity actual_manifest_sha
+  actual_identity=$(path_identity "$bundle" directory 2>/dev/null) \
+    || fail "$owner owner proof caller identity changed after prepare"
+  [[ "$actual_identity" == "$expected_identity" ]] \
+    || fail "$owner owner proof caller identity changed after prepare"
+  verify_owner_proof_bundle "$bundle" "$owner" >/dev/null
+  actual_manifest_sha=$(sha256_file "$bundle/manifest.tsv")
+  [[ "$actual_manifest_sha" == "$expected_manifest_sha" ]] \
+    || fail "$owner owner proof caller bytes changed after prepare"
+  actual_identity=$(path_identity "$bundle" directory 2>/dev/null) \
+    || fail "$owner owner proof caller identity changed during revalidation"
+  [[ "$actual_identity" == "$expected_identity" ]] \
+    || fail "$owner owner proof caller identity changed during revalidation"
+}
+
+inject_owner_proof_bundle() {
+  local bundle=$1
+  local repository=$2
+  local owner=$3
+  local path parent temporary
+  verify_owner_proof_bundle "$bundle" "$owner" >/dev/null
+  while IFS= read -r path; do
+    parent=${path%/*}
+    [[ -d "$repository/$parent" && ! -L "$repository/$parent" ]] \
+      || fail "$owner proof target parent is absent or a symlink: $parent"
+    if [[ "$path" == gradle/verification-metadata.xml ]]; then
+      [[ -f "$repository/$path" && ! -L "$repository/$path" ]] \
+        || fail "$owner proof target must be an existing regular file: $path"
+    else
+      [[ ! -e "$repository/$path" && ! -L "$repository/$path" ]] \
+        || fail "$owner proof lock target must be absent: $path"
+    fi
+    temporary="$repository/$parent/.owner-proof-capture.$$"
+    [[ ! -e "$temporary" && ! -L "$temporary" ]] \
+      || fail "$owner proof private injection path must be absent: $parent"
+    capture_regular_file \
+      "$bundle/$path" "$temporary" "$owner owner proof injection $path"
+    chmod 0644 "$temporary"
+    mv -f "$temporary" "$repository/$path"
+    cmp -s "$bundle/$path" "$repository/$path" \
+      || fail "$owner proof bytes changed during injection: $path"
+  done < <(owner_proof_paths "$owner")
+}
+
 device_id() {
   if stat -f '%d' "$1" >/dev/null 2>&1; then
     stat -f '%d' "$1"
@@ -502,6 +653,7 @@ require_committed_helpers() {
   for path in \
     scripts/architecture/cut-materializer.pl \
     scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/verify-owner-cold-proof-bundle.sh \
     scripts/architecture/materialize-three-owner-rehearsal.sh \
     scripts/architecture/materialize-kalxas-rehearsal.sh \
     scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
@@ -632,7 +784,12 @@ verify_materialized_repository() {
   local artifact_repository=$3
   local version=$4
   local fixture_mode=$5
+  local gradle_user_home=$6
   local ledger_sha
+  [[ "$gradle_user_home" == /* ]] \
+    || fail "$owner cold check GRADLE_USER_HOME must be absolute"
+  [[ ! -e "$gradle_user_home" && ! -L "$gradle_user_home" ]] \
+    || fail "$owner cold check GRADLE_USER_HOME must be uniquely absent"
   [[ -f "$repository/LICENSE" && ! -L "$repository/LICENSE" \
     && -f "$repository/NOTICE" && ! -L "$repository/NOTICE" \
     && -f "$repository/config/license-header.txt" \
@@ -651,7 +808,27 @@ verify_materialized_repository() {
   ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_repository" \
   ZW3RK_ARTIFACT_VERSION="$version" \
   ZW3RK_ARTIFACT_LEDGER_SHA256="$ledger_sha" \
+  GRADLE_USER_HOME="$gradle_user_home" \
     make -C "$repository" cut-cold-check >/dev/null
+}
+
+verify_materialized_repository_with_fresh_cache() {
+  local repository=$1
+  local owner=$2
+  local artifact_repository=$3
+  local version=$4
+  local fixture_mode=$5
+  local private_parent absent_cache
+  private_parent=$(
+    mktemp -d "${TMPDIR:-/tmp}/bean-owner-cold-$owner.XXXXXX"
+  )
+  absent_cache="$private_parent/gradle-user-home"
+  (
+    trap 'rm -rf "$private_parent"' EXIT
+    verify_materialized_repository \
+      "$repository" "$owner" "$artifact_repository" "$version" "$fixture_mode" \
+      "$absent_cache"
+  )
 }
 
 generate_tree_ledger() {
@@ -730,7 +907,7 @@ verify_owner_against_evidence() {
   rm -f "$temporary"
   [[ "$actual_tree" == "$expected_tree" ]] \
     || fail "$label recomputed target tree SHA-256 mismatch"
-  verify_materialized_repository \
+  verify_materialized_repository_with_fresh_cache \
     "$repository" "$owner" "$artifact_repository" "$version" "$fixture_mode"
 }
 
@@ -786,6 +963,9 @@ reset_common_args() {
   ARG_BITGONG_TARGET=
   ARG_ARCHIVE=
   ARG_ARCHIVE_AUTHORITY=
+  ARG_ZW3RK_OWNER_PROOF=
+  ARG_BITGONG_OWNER_PROOF=
+  ARG_KALXAS_OWNER_PROOF=
   ARG_ZW3RK_PRUNE=
   ARG_PRUNE_AUTHORITY=
   ARG_DOWNSTREAM_VALIDATION=
@@ -813,6 +993,12 @@ parse_common_args() {
         shift
         ARG_ARCHIVE_AUTHORITY=${1-}
         ;;
+      --zw3rk-owner-proof-bundle) shift; ARG_ZW3RK_OWNER_PROOF=${1-} ;;
+      --bitgongjakso-owner-proof-bundle)
+        shift
+        ARG_BITGONG_OWNER_PROOF=${1-}
+        ;;
+      --kalxas-owner-proof-bundle) shift; ARG_KALXAS_OWNER_PROOF=${1-} ;;
       --zw3rk-prune-staging) shift; ARG_ZW3RK_PRUNE=${1-} ;;
       --zw3rk-prune-authority) shift; ARG_PRUNE_AUTHORITY=${1-} ;;
       --downstream-validation)
@@ -841,6 +1027,12 @@ parse_common_args() {
   [[ -n "$ARG_ARCHIVE" ]] || fail "$phase is missing --coordinator-archive"
   [[ -n "$ARG_ARCHIVE_AUTHORITY" ]] \
     || fail "$phase is missing --coordinator-archive-authority"
+  [[ -n "$ARG_ZW3RK_OWNER_PROOF" ]] \
+    || fail "$phase is missing --zw3rk-owner-proof-bundle"
+  [[ -n "$ARG_BITGONG_OWNER_PROOF" ]] \
+    || fail "$phase is missing --bitgongjakso-owner-proof-bundle"
+  [[ -n "$ARG_KALXAS_OWNER_PROOF" ]] \
+    || fail "$phase is missing --kalxas-owner-proof-bundle"
   [[ -n "$ARG_ZW3RK_PRUNE" ]] || fail "$phase is missing --zw3rk-prune-staging"
   [[ -n "$ARG_PRUNE_AUTHORITY" ]] \
     || fail "$phase is missing --zw3rk-prune-authority"
@@ -913,6 +1105,18 @@ validate_common_inputs() {
     canonical_file \
       "$ARG_ARCHIVE_AUTHORITY" "coordinator archive authority"
   )
+  ARG_ZW3RK_OWNER_PROOF=$(
+    canonical_existing_regular_directory \
+      "$ARG_ZW3RK_OWNER_PROOF" "zw3rk owner proof bundle"
+  )
+  ARG_BITGONG_OWNER_PROOF=$(
+    canonical_existing_regular_directory \
+      "$ARG_BITGONG_OWNER_PROOF" "Bitgongjakso owner proof bundle"
+  )
+  ARG_KALXAS_OWNER_PROOF=$(
+    canonical_existing_regular_directory \
+      "$ARG_KALXAS_OWNER_PROOF" "Kalxas owner proof bundle"
+  )
   ARG_KALXAS_TARGET=$(
     canonical_destination_path "$ARG_KALXAS_TARGET" "Kalxas target"
   )
@@ -942,7 +1146,9 @@ validate_common_inputs() {
   fi
   local protected_output
   for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
-    "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
+    "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
+    "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+    "$ARG_KALXAS_OWNER_PROOF"; do
     if path_contains "$PROTECTED_BITGONG_WWW" "$protected_output" \
       || path_contains "$protected_output" "$PROTECTED_BITGONG_WWW"; then
       fail "split path must not contain or be inside the protected Bitgongjakso www repository"
@@ -957,11 +1163,19 @@ validate_common_inputs() {
     "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
   assert_distinct_paths \
     "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
-    "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"
+    "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" "$ARG_ZW3RK_OWNER_PROOF" \
+    "$ARG_BITGONG_OWNER_PROOF" "$ARG_KALXAS_OWNER_PROOF"
   validate_target_identities
   assert_outside_source \
     "$ARG_SOURCE" "$ARG_ARCHIVE_AUTHORITY" \
     "coordinator archive authority"
+  assert_outside_source \
+    "$ARG_SOURCE" "$ARG_ZW3RK_OWNER_PROOF" "zw3rk owner proof bundle"
+  assert_outside_source \
+    "$ARG_SOURCE" "$ARG_BITGONG_OWNER_PROOF" \
+    "Bitgongjakso owner proof bundle"
+  assert_outside_source \
+    "$ARG_SOURCE" "$ARG_KALXAS_OWNER_PROOF" "Kalxas owner proof bundle"
   local output
   for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -974,6 +1188,10 @@ validate_common_inputs() {
     || fail "source license header is absent or a symlink"
   require_committed_helpers "$ARG_SOURCE"
   check_source_identity "$ARG_SOURCE" "$ARG_CUT_SHA"
+  verify_owner_proof_bundle "$ARG_ZW3RK_OWNER_PROOF" zw3rk >/dev/null
+  verify_owner_proof_bundle \
+    "$ARG_BITGONG_OWNER_PROOF" bitgongjakso >/dev/null
+  verify_owner_proof_bundle "$ARG_KALXAS_OWNER_PROOF" kalxas >/dev/null
   check_artifact_tuple \
     "$ARG_ARTIFACT_TUPLE" "$ARG_ARTIFACT_REPOSITORY" "$ARG_CUT_SHA"
   if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
@@ -985,7 +1203,9 @@ validate_common_inputs() {
     local fixture_root
     fixture_root=$(dirname "$ARG_SOURCE")
     for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
-      "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
+      "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
+      "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
+      "$ARG_KALXAS_OWNER_PROOF"; do
       path_contains "$fixture_root" "$output" \
         || fail "--fixture-mode output escapes the fixture sandbox: $output"
     done
@@ -1066,6 +1286,14 @@ assert_plan_binding() {
     || fail "explicit coordinator archive authority differs from prepared authority"
   [[ $(property "$plan" coordinator_archive_approved_path) == "$ARG_ARCHIVE" ]] \
     || fail "prepared archive approval differs from explicit coordinator archive"
+  [[ $(property "$plan" zw3rk_owner_proof_bundle) == "$ARG_ZW3RK_OWNER_PROOF" ]] \
+    || fail "explicit zw3rk owner proof bundle differs from prepared authority"
+  [[ $(property "$plan" bitgongjakso_owner_proof_bundle) == \
+    "$ARG_BITGONG_OWNER_PROOF" ]] \
+    || fail "explicit Bitgongjakso owner proof bundle differs from prepared authority"
+  [[ $(property "$plan" kalxas_owner_proof_bundle) == \
+    "$ARG_KALXAS_OWNER_PROOF" ]] \
+    || fail "explicit Kalxas owner proof bundle differs from prepared authority"
   [[ $(property "$plan" zw3rk_prune_staging) == "$ARG_ZW3RK_PRUNE" ]] \
     || fail "explicit zw3rk prune staging differs from prepared authority"
   [[ $(property "$plan" zw3rk_prune_authority) == "$ARG_PRUNE_AUTHORITY" ]] \
@@ -1098,6 +1326,32 @@ check_bound_inputs() {
     "$(property "$plan" coordinator_archive_authority_identity)" \
     "$(property "$plan" coordinator_archive_authority_sha256)" \
     "coordinator archive authority"
+  assert_caller_bundle_unchanged \
+    "$ARG_ZW3RK_OWNER_PROOF" "$(property "$plan" zw3rk_owner_proof_identity)" \
+    "$(property "$plan" zw3rk_owner_proof_manifest_sha256)" zw3rk
+  assert_caller_bundle_unchanged \
+    "$ARG_BITGONG_OWNER_PROOF" \
+    "$(property "$plan" bitgongjakso_owner_proof_identity)" \
+    "$(property "$plan" bitgongjakso_owner_proof_manifest_sha256)" \
+    bitgongjakso
+  assert_caller_bundle_unchanged \
+    "$ARG_KALXAS_OWNER_PROOF" \
+    "$(property "$plan" kalxas_owner_proof_identity)" \
+    "$(property "$plan" kalxas_owner_proof_manifest_sha256)" kalxas
+  local owner captured_bundle expected_manifest_sha
+  for owner in zw3rk bitgongjakso kalxas; do
+    captured_bundle="$archive/inputs/$owner-owner-proof"
+    [[ -d "$captured_bundle" && ! -L "$captured_bundle" \
+      && -O "$captured_bundle" ]] \
+      || fail "captured $owner owner proof is absent, non-regular, or a symlink"
+    verify_owner_proof_bundle "$captured_bundle" "$owner" >/dev/null
+    expected_manifest_sha=$(
+      property "$plan" "${owner}_owner_proof_manifest_sha256"
+    )
+    [[ $(sha256_file "$captured_bundle/manifest.tsv") == \
+      "$expected_manifest_sha" ]] \
+      || fail "captured $owner owner proof differs from prepared authority"
+  done
   local captured key expected label
   for key in artifact_tuple zw3rk_notice bitgongjakso_notice kalxas_notice \
     zw3rk_prune_authority coordinator_archive_authority; do
@@ -1141,6 +1395,7 @@ check_bound_inputs() {
 
 cleanup_prepare_global() {
   if [[ "$PREPARE_CLEANUP" == 1 && -n "$PREPARE_STAGE" ]]; then
+    find -P "$PREPARE_STAGE" -type d -exec chmod u+rwx {} + 2>/dev/null || true
     rm -rf "$PREPARE_STAGE"
   fi
 }
@@ -1447,12 +1702,18 @@ prepare_split() {
   mkdir -p "$stage/private" "$stage/inputs" "$stage/staged" "$stage/evidence"
   local artifact_identity zw3rk_notice_identity bitgong_notice_identity
   local kalxas_notice_identity authority_identity archive_authority_identity
+  local zw3rk_proof_identity bitgong_proof_identity kalxas_proof_identity
   artifact_identity=$(path_identity "$ARG_ARTIFACT_TUPLE" file)
   zw3rk_notice_identity=$(path_identity "$ARG_ZW3RK_NOTICE" file)
   bitgong_notice_identity=$(path_identity "$ARG_BITGONG_NOTICE" file)
   kalxas_notice_identity=$(path_identity "$ARG_KALXAS_NOTICE" file)
   authority_identity=$(path_identity "$ARG_PRUNE_AUTHORITY" file)
   archive_authority_identity=$(path_identity "$ARG_ARCHIVE_AUTHORITY" file)
+  zw3rk_proof_identity=$(path_identity "$ARG_ZW3RK_OWNER_PROOF" directory)
+  bitgong_proof_identity=$(
+    path_identity "$ARG_BITGONG_OWNER_PROOF" directory
+  )
+  kalxas_proof_identity=$(path_identity "$ARG_KALXAS_OWNER_PROOF" directory)
   capture_regular_file \
     "$ARG_ARTIFACT_TUPLE" "$stage/inputs/artifact-tuple.properties" \
     "artifact tuple"
@@ -1470,6 +1731,16 @@ prepare_split() {
     "$ARG_ARCHIVE_AUTHORITY" \
     "$stage/inputs/coordinator-archive-authority.properties" \
     "coordinator archive authority"
+  capture_owner_proof_bundle \
+    "$ARG_ZW3RK_OWNER_PROOF" "$stage/inputs/zw3rk-owner-proof" zw3rk \
+    "$zw3rk_proof_identity"
+  capture_owner_proof_bundle \
+    "$ARG_BITGONG_OWNER_PROOF" \
+    "$stage/inputs/bitgongjakso-owner-proof" bitgongjakso \
+    "$bitgong_proof_identity"
+  capture_owner_proof_bundle \
+    "$ARG_KALXAS_OWNER_PROOF" "$stage/inputs/kalxas-owner-proof" kalxas \
+    "$kalxas_proof_identity"
   validate_prune_authority \
     "$stage/inputs/zw3rk-prune-authority.properties" "$ARG_SOURCE" "$ARG_CUT_SHA"
   validate_archive_authority \
@@ -1534,18 +1805,40 @@ prepare_split() {
   copy_legal_inputs \
     "$bitgong" "$checkout" "$stage/inputs/bitgongjakso.NOTICE"
   copy_legal_inputs "$zw3rk" "$checkout" "$stage/inputs/zw3rk.NOTICE"
+  local fixture_delayed_proof=0
+  if [[ "$ARG_FIXTURE_MODE" == 1 \
+    && "${BEAN_SPLIT_RUNNER_TEST_DELAY_OWNER_PROOF:-}" == 1 ]]; then
+    fixture_delayed_proof=1
+  else
+    inject_owner_proof_bundle \
+      "$stage/inputs/kalxas-owner-proof" "$kalxas" kalxas
+    inject_owner_proof_bundle \
+      "$stage/inputs/bitgongjakso-owner-proof" "$bitgong" bitgongjakso
+    inject_owner_proof_bundle \
+      "$stage/inputs/zw3rk-owner-proof" "$zw3rk" zw3rk
+  fi
   commit_assembled_root "$kalxas" "$ARG_CUT_SHA" kalxas "$checkout"
   commit_assembled_root "$bitgong" "$ARG_CUT_SHA" bitgongjakso "$checkout"
   commit_assembled_root "$zw3rk" "$ARG_CUT_SHA" zw3rk-prune-rehearsal "$checkout"
+  if [[ "$fixture_delayed_proof" == 1 ]]; then
+    inject_owner_proof_bundle \
+      "$stage/inputs/kalxas-owner-proof" "$kalxas" kalxas
+    inject_owner_proof_bundle \
+      "$stage/inputs/bitgongjakso-owner-proof" "$bitgong" bitgongjakso
+    inject_owner_proof_bundle \
+      "$stage/inputs/zw3rk-owner-proof" "$zw3rk" zw3rk
+  fi
 
   local version="0.1.0-cut.${ARG_CUT_SHA:0:12}"
   verify_materialized_repository \
-    "$kalxas" kalxas "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
+    "$kalxas" kalxas "$ARG_ARTIFACT_REPOSITORY" "$version" \
+    "$ARG_FIXTURE_MODE" "$stage/private/gradle-user-home-kalxas"
   verify_materialized_repository \
     "$bitgong" bitgongjakso "$ARG_ARTIFACT_REPOSITORY" "$version" \
-    "$ARG_FIXTURE_MODE"
+    "$ARG_FIXTURE_MODE" "$stage/private/gradle-user-home-bitgongjakso"
   verify_materialized_repository \
-    "$zw3rk" zw3rk "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE"
+    "$zw3rk" zw3rk "$ARG_ARTIFACT_REPOSITORY" "$version" "$ARG_FIXTURE_MODE" \
+    "$stage/private/gradle-user-home-zw3rk"
   write_final_tree_evidence \
     "$checkout" "$kalxas" "$stage/evidence/kalxas" kalxas
   write_final_tree_evidence \
@@ -1575,6 +1868,16 @@ prepare_split() {
     "$ARG_ARCHIVE_AUTHORITY" "$archive_authority_identity" \
     "$(sha256_file "$stage/inputs/coordinator-archive-authority.properties")" \
     "coordinator archive authority"
+  assert_caller_bundle_unchanged \
+    "$ARG_ZW3RK_OWNER_PROOF" "$zw3rk_proof_identity" \
+    "$(sha256_file "$stage/inputs/zw3rk-owner-proof/manifest.tsv")" zw3rk
+  assert_caller_bundle_unchanged \
+    "$ARG_BITGONG_OWNER_PROOF" "$bitgong_proof_identity" \
+    "$(sha256_file \
+      "$stage/inputs/bitgongjakso-owner-proof/manifest.tsv")" bitgongjakso
+  assert_caller_bundle_unchanged \
+    "$ARG_KALXAS_OWNER_PROOF" "$kalxas_proof_identity" \
+    "$(sha256_file "$stage/inputs/kalxas-owner-proof/manifest.tsv")" kalxas
 
   local git_version filter_version gitleaks_version perl_version
   local kalxas_tree bitgong_tree zw3rk_tree
@@ -1623,6 +1926,21 @@ prepare_split() {
     printf 'coordinator_archive_authority_sha256=%s\n' \
       "$(sha256_file "$stage/inputs/coordinator-archive-authority.properties")"
     printf 'coordinator_archive_approved_path=%s\n' "$ARG_ARCHIVE"
+    printf 'zw3rk_owner_proof_bundle=%s\n' "$ARG_ZW3RK_OWNER_PROOF"
+    printf 'zw3rk_owner_proof_identity=%s\n' "$zw3rk_proof_identity"
+    printf 'zw3rk_owner_proof_manifest_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/zw3rk-owner-proof/manifest.tsv")"
+    printf 'bitgongjakso_owner_proof_bundle=%s\n' \
+      "$ARG_BITGONG_OWNER_PROOF"
+    printf 'bitgongjakso_owner_proof_identity=%s\n' \
+      "$bitgong_proof_identity"
+    printf 'bitgongjakso_owner_proof_manifest_sha256=%s\n' \
+      "$(sha256_file \
+        "$stage/inputs/bitgongjakso-owner-proof/manifest.tsv")"
+    printf 'kalxas_owner_proof_bundle=%s\n' "$ARG_KALXAS_OWNER_PROOF"
+    printf 'kalxas_owner_proof_identity=%s\n' "$kalxas_proof_identity"
+    printf 'kalxas_owner_proof_manifest_sha256=%s\n' \
+      "$(sha256_file "$stage/inputs/kalxas-owner-proof/manifest.tsv")"
     printf 'zw3rk_prune_staging=%s\n' "$ARG_ZW3RK_PRUNE"
     printf 'zw3rk_prune_authority=%s\n' "$ARG_PRUNE_AUTHORITY"
     printf 'zw3rk_prune_authority_identity=%s\n' "$authority_identity"

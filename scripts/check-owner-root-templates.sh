@@ -107,7 +107,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "c63e59be0ffce51db097c79c787646efce653e2c7a10197981f2a8534436e944",
     "Makefile" =>
-      "7d3a9fa09052aad11e4d2a444fbaebc10b8e01124cc72341fcaf7bdb6160a190",
+      "89b13647dc0aa5b00b3fd3d3bc33c1a76c6dbb1f9f66744a1a12da85704456c9",
   },
   bitgongjakso => {
     "README.md" =>
@@ -117,7 +117,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "c2057644fa25dc785188ccd0f4a258ce59faefacf38197ad8f06d972ce13e7e3",
     "Makefile" =>
-      "64f13c16b63324f9cfff1cc9f8e24189cdbf421a9e800e51d99670dcefd0facb",
+      "d525ebc68ccc884ed7af82f1b68eb3b0c6dd962ff031e279841643ff5fdeb937",
   },
   kalxas => {
     "README.md" =>
@@ -127,7 +127,7 @@ my %approved_policy_sha256 = (
     "CLAUDE.md" =>
       "8b0c6e5a24678ab9743df038ab607cd81a897eae2ecf2bc6fc751028f28a9183",
     "Makefile" =>
-      "c17aba8b4b38c5436826dc5350bef25eed7ed9896e4c75810d4a9d84b19ba601",
+      "2fd67f73066043003b3ac8be3bff2145173845fe042960b0314141c3630e620d",
   },
 );
 my $canonical_workflow_template = <<'WORKFLOW';
@@ -651,7 +651,16 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       && $cache_position > $pending_marker_position;
   fail("$owner Makefile does not require a fresh isolated Gradle user home")
     unless index($makefile, "COLD_PROOF_GRADLE_USER_HOME_REQUIRED") >= 0
-      && index($makefile, "COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY") >= 0;
+      && index(
+        $makefile,
+        "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSOLUTE",
+      ) >= 0
+      && index(
+        $makefile,
+        "COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSENT",
+      ) >= 0
+      && index($makefile, 'test -e "$$GRADLE_USER_HOME"') >= 0
+      && index($makefile, 'test -L "$$GRADLE_USER_HOME"') >= 0;
   for my $variable (
     "ZW3RK_ARTIFACT_REPOSITORY_URI",
     "ZW3RK_ARTIFACT_VERSION",

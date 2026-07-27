@@ -4,15 +4,26 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 VERIFIER="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-proof-bundle-test.XXXXXX")
-trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT
-
-CUT_SHA=0123456789abcdef0123456789abcdef01234567
-VERSION=0.1.0-cut.0123456789ab
+trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
+
+REVIEW_REPOSITORY="$TMP/review-repository"
+mkdir "$REVIEW_REPOSITORY"
+git -C "$REVIEW_REPOSITORY" init -q
+git -C "$REVIEW_REPOSITORY" config user.name "Owner proof review fixture"
+git -C "$REVIEW_REPOSITORY" config user.email owner-proof@example.invalid
+mkdir "$REVIEW_REPOSITORY/subdirectory"
+printf 'reviewed owner proof policy fixture\n' >"$REVIEW_REPOSITORY/README.md"
+printf 'tracked nested fixture\n' >"$REVIEW_REPOSITORY/subdirectory/README.md"
+git -C "$REVIEW_REPOSITORY" add README.md subdirectory/README.md
+git -C "$REVIEW_REPOSITORY" commit -qm "fixture: bind owner proof review"
+CUT_SHA=$(git -C "$REVIEW_REPOSITORY" rev-parse HEAD)
+VERSION="0.1.0-cut.${CUT_SHA:0:12}"
+ROOT=$REVIEW_REPOSITORY
 
 expect_failure() {
   local label=$1
@@ -84,16 +95,46 @@ make_bundle() {
   local owner=$1
   local name=$2
   local bundle="$TMP/$name"
-  local project
+  local project first_project=
   rm -rf "$bundle"
   mkdir -p "$bundle/buildSrc" "$bundle/gradle"
   while IFS= read -r project; do
     mkdir -p "$bundle/$project"
     printf 'empty=compileClasspath\n' >"$bundle/$project/gradle.lockfile"
+    [[ -n "$first_project" ]] || first_project=$project
   done < <(owner_projects "$owner")
-  printf 'empty=classpath\n' >"$bundle/buildSrc/gradle.lockfile"
-  cp "$ROOT/config/architecture/$owner-root-template/gradle/verification-metadata.xml" \
-    "$bundle/gradle/verification-metadata.xml"
+  printf 'org.example:reviewed-library:1.0=compileClasspath\n' \
+    >"$bundle/$first_project/gradle.lockfile"
+  printf 'org.example:reviewed-plugin:2.0=classpath\n' \
+    >"$bundle/buildSrc/gradle.lockfile"
+  cat >"$bundle/gradle/verification-metadata.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+  <configuration>
+    <verify-metadata>true</verify-metadata>
+    <verify-signatures>false</verify-signatures>
+    <trusted-artifacts>
+      <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
+      <trust group="com.zw3rk.bean"
+        reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+    </trusted-artifacts>
+  </configuration>
+  <components>
+    <component group="org.example" name="reviewed-library" version="1.0">
+      <artifact name="reviewed-library-1.0.jar">
+        <sha256 value="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          origin="Reviewed owner cold proof fixture"/>
+      </artifact>
+    </component>
+    <component group="org.example" name="reviewed-plugin" version="2.0">
+      <artifact name="reviewed-plugin-2.0.jar">
+        <sha256 value="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          origin="Reviewed owner cold proof fixture"/>
+      </artifact>
+    </component>
+  </components>
+</verification-metadata>
+XML
   write_manifest "$owner" "$bundle"
   freeze_bundle "$bundle"
   printf '%s\n' "$bundle"
@@ -113,63 +154,152 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner positive bundle did not emit its canonical manifest SHA"
 done
 
+expect_failure "nested repository path" \
+  "repository must be its true Git top-level" \
+  "$VERIFIER" --repository "$REVIEW_REPOSITORY/subdirectory" \
+    --bundle "$bundle" --owner kalxas --cut-sha "$CUT_SHA" --version "$VERSION"
+printf 'dirty source fixture\n' >"$REVIEW_REPOSITORY/untracked"
+expect_failure "dirty repository binding" "repository must be clean at CUT_SHA" \
+  "$VERIFIER" --repository "$REVIEW_REPOSITORY" \
+    --bundle "$bundle" --owner kalxas --cut-sha "$CUT_SHA" --version "$VERSION"
+rm "$REVIEW_REPOSITORY/untracked"
+
 bundle=$(make_bundle zw3rk wrong-owner)
-chmod u+w "$bundle/manifest.tsv"
+chmod u+w "$bundle" "$bundle/manifest.tsv"
 perl -pi -e 's/^owner=zw3rk$/owner=kalxas/' "$bundle/manifest.tsv"
-chmod a-w "$bundle/manifest.tsv"
+freeze_bundle "$bundle"
 expect_failure "wrong owner" "bundle owner mismatch" \
-  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+  "$VERIFIER" --repository "$REVIEW_REPOSITORY" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
 bundle=$(make_bundle zw3rk wrong-cut)
-chmod u+w "$bundle/manifest.tsv"
+chmod u+w "$bundle" "$bundle/manifest.tsv"
 perl -pi -e 's/^cut_sha=.*/cut_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
   "$bundle/manifest.tsv"
-chmod a-w "$bundle/manifest.tsv"
+freeze_bundle "$bundle"
 expect_failure "wrong CUT SHA" "bundle CUT_SHA mismatch" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
 bundle=$(make_bundle zw3rk wrong-version)
-chmod u+w "$bundle/manifest.tsv"
+chmod u+w "$bundle" "$bundle/manifest.tsv"
 perl -pi -e 's/^version=.*/version=0.1.0-cut.aaaaaaaaaaaa/' "$bundle/manifest.tsv"
-chmod a-w "$bundle/manifest.tsv"
+freeze_bundle "$bundle"
 expect_failure "wrong version" "bundle version mismatch" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
 bundle=$(make_bundle zw3rk false-metadata)
-chmod u+w "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+chmod u+w "$bundle" "$bundle/gradle" \
+  "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
 perl -pi -e \
   's#<verify-metadata>true</verify-metadata>#<verify-metadata>false</verify-metadata>#' \
   "$bundle/gradle/verification-metadata.xml"
 write_manifest zw3rk "$bundle"
 freeze_bundle "$bundle"
 expect_failure "false metadata verification" \
-  "bundle verification metadata differs from reviewed owner policy" \
+  "bundle verification metadata policy or lock completeness failure" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
 bundle=$(make_bundle zw3rk wildcard-trust)
-chmod u+w "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
-perl -pi -e 's#group="com\\.zw3rk\\.bean"#groupRegex=".*"#' \
+chmod u+w "$bundle" "$bundle/gradle" \
+  "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+perl -pi -e 's#group="com\.zw3rk\.bean"#groupRegex=".*"#' \
   "$bundle/gradle/verification-metadata.xml"
 write_manifest zw3rk "$bundle"
 freeze_bundle "$bundle"
 expect_failure "wildcard trust" \
-  "bundle verification metadata differs from reviewed owner policy" \
+  "bundle verification metadata policy or lock completeness failure" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
 bundle=$(make_bundle zw3rk extra-trust)
-chmod u+w "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+chmod u+w "$bundle" "$bundle/gradle" \
+  "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
 perl -0pi -e \
   's#</trusted-artifacts>#<trust group="org.example"/>\\n      </trusted-artifacts>#' \
   "$bundle/gradle/verification-metadata.xml"
 write_manifest zw3rk "$bundle"
 freeze_bundle "$bundle"
 expect_failure "additional trust" \
-  "bundle verification metadata differs from reviewed owner policy" \
+  "bundle verification metadata policy or lock completeness failure" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk pending-marker)
+chmod u+w "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+printf '%s\n' '<!-- THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF -->' \
+  >>"$bundle/gradle/verification-metadata.xml"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "pending metadata marker" "pending marker is forbidden" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk missing-locked-component)
+chmod u+w "$bundle" "$bundle/gradle" \
+  "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+perl -0pi -e \
+  's#\s*<component group="org\.example" name="reviewed-plugin".*?</component>##s' \
+  "$bundle/gradle/verification-metadata.xml"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "missing locked metadata component" \
+  "metadata is missing locked component org.example:reviewed-plugin:2.0" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk unreviewed-origin)
+chmod u+w "$bundle" "$bundle/gradle" \
+  "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+perl -pi -e 's/origin="Reviewed /origin="Generated /' \
+  "$bundle/gradle/verification-metadata.xml"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "unreviewed checksum origin" \
+  "SHA-256 must be exact and reviewed" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk wrong-zw3rk-lock-version)
+chmod u+w "$bundle/consensus/gradle.lockfile" "$bundle/manifest.tsv"
+printf 'com.zw3rk.bean:cbor:0.1.0-cut.aaaaaaaaaaaa=compileClasspath\n' \
+  >"$bundle/consensus/gradle.lockfile"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "wrong zw3rk lock version" \
+  "zw3rk lock version differs from bundle version" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk dynamic-lock-version)
+chmod u+w "$bundle/bean-platform/gradle.lockfile" "$bundle/manifest.tsv"
+printf 'org.example:reviewed-library:1.+=compileClasspath\n' \
+  >"$bundle/bean-platform/gradle.lockfile"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "dynamic lock version" \
+  "mutable, placeholder, or dynamic version" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk malformed-empty-lock)
+chmod u+w "$bundle/consensus/gradle.lockfile" "$bundle/manifest.tsv"
+printf 'empty=\n' >"$bundle/consensus/gradle.lockfile"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "malformed empty lock row" "malformed empty lock row" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk control-lock)
+chmod u+w "$bundle/consensus/gradle.lockfile" "$bundle/manifest.tsv"
+printf 'empty=compileClasspath\r\n' >"$bundle/consensus/gradle.lockfile"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+expect_failure "control byte lockfile" \
+  "contains a control byte, CR, or lacks a final newline" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 
@@ -229,6 +359,16 @@ printf '../escape\t%s\n' \
   >>"$bundle/manifest.tsv"
 chmod a-w "$bundle/manifest.tsv"
 expect_failure "unsafe manifest path" "bundle manifest contains an unsafe path" \
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION"
+
+bundle=$(make_bundle zw3rk control-path)
+chmod u+w "$bundle"
+printf 'unexpected\n' >"$bundle/"$'bad\nname'
+chmod 0444 "$bundle/"$'bad\nname'
+chmod a-w "$bundle"
+expect_failure "control-byte filesystem path" \
+  "bundle manifest contains an unsafe path" \
   "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
     --cut-sha "$CUT_SHA" --version "$VERSION"
 

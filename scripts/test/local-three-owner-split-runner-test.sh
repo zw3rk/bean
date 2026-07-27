@@ -7,7 +7,16 @@ source "$ROOT/scripts/test/cut-materializer-fixture.sh"
 
 RUNNER="$ROOT/scripts/architecture/run-local-three-owner-split.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-split-runner-test.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+mkdir "$TMP/bin"
+cat >"$TMP/bin/gitleaks" <<'GITLEAKS'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+GITLEAKS
+chmod +x "$TMP/bin/gitleaks"
+PATH="$TMP/bin:$PATH"
+export PATH
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -101,6 +110,7 @@ prepare_fixture() {
   for path in \
     scripts/architecture/cut-materializer.pl \
     scripts/architecture/resolve-three-owner-cut.sh \
+    scripts/architecture/verify-owner-cold-proof-bundle.sh \
     scripts/architecture/materialize-three-owner-rehearsal.sh \
     scripts/architecture/materialize-kalxas-rehearsal.sh \
     scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
@@ -111,6 +121,9 @@ prepare_fixture() {
 
   local owner
   for owner in kalxas bitgongjakso zw3rk; do
+    mkdir -p \
+      "$fixture/config/architecture/$owner-root-template/gradle" \
+      "$fixture/config/architecture/$owner-root-template/buildSrc"
     cat >"$fixture/config/architecture/$owner-root-template/Makefile" <<'MAKE'
 .PHONY: policy-check cut-cold-check
 policy-check:
@@ -119,10 +132,27 @@ cut-cold-check:
 	@test -n "$$ZW3RK_ARTIFACT_REPOSITORY_URI"
 	@test -n "$$ZW3RK_ARTIFACT_VERSION"
 	@test -n "$$ZW3RK_ARTIFACT_LEDGER_SHA256"
+	@test -n "$$GRADLE_USER_HOME"
+	@case "$$GRADLE_USER_HOME" in /*) ;; *) exit 1 ;; esac
+	@test ! -e "$$GRADLE_USER_HOME"
+	@if test -n "$$BEAN_OWNER_COLD_CACHE_AUDIT_LOG"; then \
+	  printf '%s\t%s\n' "$(CURDIR)" "$$GRADLE_USER_HOME" \
+	    >>"$$BEAN_OWNER_COLD_CACHE_AUDIT_LOG"; \
+	fi
+	@mkdir "$$GRADLE_USER_HOME"
 	@printf 'PASS fixture cold consumer\n'
 MAKE
     printf 'rootProject.name = "fixture"\n' \
       >"$fixture/config/architecture/$owner-root-template/settings.gradle.kts"
+    printf 'plugins { `kotlin-dsl` }\n' \
+      >"$fixture/config/architecture/$owner-root-template/buildSrc/build.gradle.kts"
+    while IFS= read -r project; do
+      mkdir -p "$fixture/config/architecture/$owner-root-template/$project"
+      printf 'plugins { java }\n' \
+        >"$fixture/config/architecture/$owner-root-template/$project/build.gradle.kts"
+    done < <(owner_proof_projects "$owner")
+    cp "$ROOT/config/architecture/$owner-root-template/gradle/verification-metadata.xml" \
+      "$fixture/config/architecture/$owner-root-template/gradle/verification-metadata.xml"
   done
 
   write_gate "$fixture/scripts/check-shared-path-placement.sh" "placement"
@@ -210,15 +240,45 @@ write_owner_proof_bundle() {
   local owner=$2
   local cut_sha=$3
   local version="0.1.0-cut.${cut_sha:0:12}"
-  local project path
+  local project path first_project=
   mkdir -p "$bundle/buildSrc" "$bundle/gradle"
   while IFS= read -r project; do
     mkdir -p "$bundle/$project"
     printf 'empty=compileClasspath\n' >"$bundle/$project/gradle.lockfile"
+    [[ -n "$first_project" ]] || first_project=$project
   done < <(owner_proof_projects "$owner")
-  printf 'empty=classpath\n' >"$bundle/buildSrc/gradle.lockfile"
-  cp "$ROOT/config/architecture/$owner-root-template/gradle/verification-metadata.xml" \
-    "$bundle/gradle/verification-metadata.xml"
+  printf 'org.example:reviewed-library:1.0=compileClasspath\n' \
+    >"$bundle/$first_project/gradle.lockfile"
+  printf 'org.example:reviewed-plugin:2.0=classpath\n' \
+    >"$bundle/buildSrc/gradle.lockfile"
+  cat >"$bundle/gradle/verification-metadata.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+  <configuration>
+    <verify-metadata>true</verify-metadata>
+    <verify-signatures>false</verify-signatures>
+    <trusted-artifacts>
+      <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
+      <trust group="com.zw3rk.bean"
+        reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+    </trusted-artifacts>
+  </configuration>
+  <components>
+    <component group="org.example" name="reviewed-library" version="1.0">
+      <artifact name="reviewed-library-1.0.jar">
+        <sha256 value="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          origin="Reviewed owner cold proof fixture"/>
+      </artifact>
+    </component>
+    <component group="org.example" name="reviewed-plugin" version="2.0">
+      <artifact name="reviewed-plugin-2.0.jar">
+        <sha256 value="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          origin="Reviewed owner cold proof fixture"/>
+      </artifact>
+    </component>
+  </components>
+</verification-metadata>
+XML
   {
     printf 'format=bean-owner-cold-proof-bundle-v1\n'
     printf 'owner=%s\n' "$owner"
@@ -336,6 +396,10 @@ runner_prepare_without_archive_authority() {
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
 
+runner_prepare_with_delayed_proof() {
+  BEAN_SPLIT_RUNNER_TEST_DELAY_OWNER_PROOF=1 runner_prepare "$@"
+}
+
 runner_publish() {
   local fixture=$1
   local cut_sha=$2
@@ -405,8 +469,20 @@ expect_failure "API gate rejects the wrong epoch" \
   "$api_gate" --epoch R10 --require-remediated "$fixture"
 "$api_gate" --epoch R12 --require-remediated "$fixture" >/dev/null
 
-runner_prepare "$fixture" "$cut_sha" "$base"
+cache_audit="$base/inputs/owner-cold-cache-audit.tsv"
+BEAN_OWNER_COLD_CACHE_AUDIT_LOG="$cache_audit" \
+  runner_prepare "$fixture" "$cut_sha" "$base"
 [[ -d "$base/coordinator/transaction" ]] || fail "prepare did not publish coordinator archive"
+[[ $(wc -l <"$cache_audit" | tr -d ' ') == 3 ]] \
+  || fail "prepare did not run exactly three owner cold caches"
+[[ $(cut -f2 "$cache_audit" | LC_ALL=C sort -u | wc -l | tr -d ' ') == 3 ]] \
+  || fail "prepare reused a Gradle user home across owners"
+for owner in kalxas bitgongjakso zw3rk; do
+  grep -Eq \
+    $'\t.*/\\.transaction\\.staging\\.[^/]*/private/gradle-user-home-'"$owner"'$' \
+    "$cache_audit" \
+    || fail "prepare did not use the absent stage-private $owner Gradle home"
+done
 assert_owner_proof_committed \
   "$base/coordinator/transaction/staged/kalxas" kalxas 14
 assert_owner_proof_committed \
@@ -437,6 +513,15 @@ grep -Fxq "coordinator_archive_authority_sha256=$authority_sha" "$state" \
   || fail "prepare state did not bind the external archive authority hash"
 grep -Fxq "coordinator_archive_approved_path=$archive_canonical" "$state" \
   || fail "prepare state did not bind the approved archive path"
+for owner in zw3rk bitgongjakso kalxas; do
+  proof="$base/inputs/$owner-owner-proof"
+  proof_canonical=$(cd "$proof" && pwd -P)
+  proof_sha=$(shasum -a 256 "$proof/manifest.tsv" | awk '{print $1}')
+  grep -Fxq "${owner}_owner_proof_bundle=$proof_canonical" "$plan" \
+    || fail "prepare plan did not bind the $owner proof path"
+  grep -Fxq "${owner}_owner_proof_manifest_sha256=$proof_sha" "$plan" \
+    || fail "prepare plan did not bind the $owner proof manifest"
+done
 [[ $(<"$base/coordinator/transaction/staged/kalxas/NOTICE") == \
   "Kalxas owner-specific notice" ]] || fail "Kalxas NOTICE bytes changed"
 [[ $(<"$base/coordinator/transaction/staged/bitgongjakso/NOTICE") == \
@@ -461,6 +546,17 @@ expect_failure "NOTICE swap" "Kalxas NOTICE caller identity changed after prepar
   runner_publish "$fixture" "$cut_sha" "$base"
 rm "$base/inputs/kalxas.NOTICE"
 mv "$base/inputs/kalxas.NOTICE.accepted" "$base/inputs/kalxas.NOTICE"
+
+kalxas_proof="$base/inputs/kalxas-owner-proof"
+mv "$kalxas_proof" "$kalxas_proof.accepted"
+cp -R "$kalxas_proof.accepted" "$kalxas_proof"
+expect_failure "owner proof caller swap" \
+  "kalxas owner proof caller identity changed after prepare" \
+  runner_publish "$fixture" "$cut_sha" "$base"
+find -P "$kalxas_proof" -type d -exec chmod u+rwx {} +
+rm -rf "$kalxas_proof"
+mv "$kalxas_proof.accepted" "$kalxas_proof"
+
 runner_publish "$fixture" "$cut_sha" "$base"
 [[ -d "$base/kalxas/cardano-bean" && -d "$base/bitgongjakso/cardano-bean" ]] \
   || fail "publish-downstream did not publish both repositories"
@@ -557,12 +653,15 @@ BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$validation_ready" \
   runner_stage_zw3rk "$fixture" "$cut_sha" "$base" \
   >"$base/validation-promotion.log" 2>&1 &
 validation_pid=$!
-for _ in {1..100}; do
+for _ in {1..400}; do
   [[ -f "$validation_ready" ]] && break
   sleep 0.05
 done
 [[ -f "$validation_ready" ]] \
-  || fail "validation evidence replacement barrier was not reached"
+  || {
+    cat "$base/validation-promotion.log" >&2
+    fail "validation evidence replacement barrier was not reached"
+  }
 mv "$base/coordinator/transaction/evidence/downstream-validation.properties" \
   "$base/inputs/downstream-validation.promoted-original"
 printf 'unexpected validation evidence replacement\n' \
@@ -640,6 +739,34 @@ expect_failure "stale SHA" "source HEAD does not equal CUT_SHA" \
   runner_prepare "$stale_fixture" "$stale_sha" "$stale_base"
 [[ ! -e "$stale_base/coordinator/transaction" ]] \
   || fail "stale SHA left a coordinator archive"
+
+after_commit_fixture=$(prepare_fixture after-commit-proof)
+after_commit_sha=$(git -C "$after_commit_fixture" rev-parse HEAD)
+after_commit_base="$TMP/after-commit-proof/run"
+mkdir -p "$after_commit_base/kalxas" "$after_commit_base/bitgongjakso" \
+  "$after_commit_base/coordinator"
+write_external_inputs \
+  "$after_commit_base" "$after_commit_sha" "$after_commit_fixture"
+expect_failure "after-commit proof injection" \
+  "kalxas materialized repository is dirty" \
+  runner_prepare_with_delayed_proof \
+    "$after_commit_fixture" "$after_commit_sha" "$after_commit_base"
+[[ ! -e "$after_commit_base/coordinator/transaction" \
+  && ! -e "$after_commit_base/kalxas/cardano-bean" \
+  && ! -e "$after_commit_base/bitgongjakso/cardano-bean" ]] \
+  || fail "after-commit proof injection left a partial split path"
+mv "$after_commit_base/inputs/zw3rk-owner-proof" \
+  "$after_commit_base/inputs/zw3rk-owner-proof.accepted"
+cp -R "$after_commit_base/inputs/bitgongjakso-owner-proof" \
+  "$after_commit_base/inputs/zw3rk-owner-proof"
+expect_failure "cross-owner proof bundle" "bundle file inventory differs" \
+  runner_prepare \
+    "$after_commit_fixture" "$after_commit_sha" "$after_commit_base"
+find -P "$after_commit_base/inputs/zw3rk-owner-proof" \
+  -type d -exec chmod u+rwx {} +
+rm -rf "$after_commit_base/inputs/zw3rk-owner-proof"
+mv "$after_commit_base/inputs/zw3rk-owner-proof.accepted" \
+  "$after_commit_base/inputs/zw3rk-owner-proof"
 
 authority_fixture=$(prepare_fixture archive-authority)
 authority_sha_cut=$(git -C "$authority_fixture" rev-parse HEAD)
@@ -966,7 +1093,7 @@ BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$signal_ready" \
   runner_publish "$signal_fixture" "$signal_sha" "$signal_base" \
   >"$signal_base/publish.log" 2>&1 &
 signal_pid=$!
-for _ in {1..100}; do
+for _ in {1..400}; do
   [[ -f "$signal_ready" ]] && break
   sleep 0.05
 done
@@ -997,7 +1124,7 @@ BEAN_SPLIT_RUNNER_TEST_BARRIER_READY="$recovery_ready" \
   runner_publish "$recovery_fixture" "$recovery_sha" "$recovery_base" \
   >"$recovery_base/publish.log" 2>&1 &
 recovery_pid=$!
-for _ in {1..100}; do
+for _ in {1..400}; do
   [[ -f "$recovery_ready" ]] && break
   sleep 0.05
 done

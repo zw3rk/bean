@@ -58,8 +58,12 @@ cut-cold-preflight: policy-check
 	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_REQUIRED' >&2; \
 	  exit 1; \
 	}
-	@if test -n "$$(find "$$GRADLE_USER_HOME" -mindepth 1 -print -quit 2>/dev/null)"; then \
-	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_NOT_EMPTY' >&2; \
+	@case "$$GRADLE_USER_HOME" in /*) ;; *) \
+	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSOLUTE' >&2; \
+	  exit 1; \
+	esac
+	@if test -e "$$GRADLE_USER_HOME" || test -L "$$GRADLE_USER_HOME"; then \
+	  printf '%s\n' 'COLD_PROOF_GRADLE_USER_HOME_MUST_BE_ABSENT' >&2; \
 	  exit 1; \
 	fi
 
