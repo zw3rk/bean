@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.defi;
 
 import com.zw3rk.bean.index.Match;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.Objects;
 import java.util.Optional;

@@ -23,8 +23,11 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,8 +62,14 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   }
 
   @Override
-  public List<DexOrderBookFill> decode(long slot, long blockNo, Transaction tx, QueryIndex index) {
+  public List<DexOrderBookFill> decode(
+      long slot,
+      long blockNo,
+      Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
+      QueryIndex index) {
     Objects.requireNonNull(tx, "tx");
+    Objects.requireNonNull(projected, "projected");
     Objects.requireNonNull(index, "index");
     try {
       Optional<ConfigContext> config = configContext(tx, index);
@@ -77,7 +86,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
           continue;
         }
         Optional<DexOrderBookFill> row =
-            decodeOrder(slot, blockNo, tx, fillIndex, ref, match.get(), config.get());
+            decodeOrder(
+                slot, blockNo, tx, projected, fillIndex, ref, match.get(), config.get());
         if (row.isPresent()) {
           out.add(row.get());
           fillIndex++;
@@ -93,6 +103,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       long slot,
       long blockNo,
       Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
       int fillIndex,
       OutputRef ref,
       Match match,
@@ -105,7 +116,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
         || !offerMatches(match, datum.get(), config.config())) {
       return Optional.empty();
     }
-    Optional<Integer> payoutIndex = exactPayoutIndex(tx, datum.get(), config.config());
+    Optional<Integer> payoutIndex =
+        exactPayoutIndex(projected, datum.get(), config.config());
     if (payoutIndex.isEmpty()) {
       return Optional.empty();
     }
@@ -315,10 +327,12 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   }
 
   private static Optional<Integer> exactPayoutIndex(
-      Transaction tx, OrderDatum datum, GeniusYieldConfigDecoder.Config config) {
+      LedgerTransactionProjection.TransactionView projected,
+      OrderDatum datum,
+      GeniusYieldConfigDecoder.Config config) {
     List<Integer> matches = new ArrayList<>();
-    for (int i = 0; i < tx.outputs().size(); i++) {
-      Transaction.Output out = tx.outputs().get(i);
+    for (int i = 0; i < projected.outputs().size(); i++) {
+      LedgerTransactionProjection.Output out = projected.outputs().get(i);
       if (Arrays.equals(out.address(), datum.creator())
           && exactValue(out.value(), datum.request(), config)) {
         matches.add(i);
@@ -328,20 +342,22 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   }
 
   private static boolean exactValue(
-      Transaction.Value value,
+      LedgerTransactionProjection.Value value,
       AssetAmount expected,
       GeniusYieldConfigDecoder.Config config) {
-    if (!allAssetQuantitiesPositive(value)) {
+    MultiAsset assets = LedgerValueAdapter.multiAsset(value);
+    if (!allAssetQuantitiesPositive(assets)) {
       return false;
     }
     if (expected.asset().isEmpty()) {
-      return positiveAssets(value).isEmpty()
-          && BigInteger.valueOf(value.coin()).equals(expected.amount());
+      return positiveAssets(assets).isEmpty()
+          && BigInteger.valueOf(value.lovelace()).equals(expected.amount());
     }
-    return BigInteger.valueOf(value.coin()).equals(config.minDeposit())
-        && positiveAssets(value).size() == 1
-        && sameAsset(positiveAssets(value).getFirst().asset(), expected.asset())
-        && positiveAssets(value).getFirst().amount().equals(expected.amount());
+    List<AssetAmount> positive = positiveAssets(assets);
+    return BigInteger.valueOf(value.lovelace()).equals(config.minDeposit())
+        && positive.size() == 1
+        && sameAsset(positive.getFirst().asset(), expected.asset())
+        && positive.getFirst().amount().equals(expected.amount());
   }
 
   private static List<AssetAmount> positiveAssets(Match match) {
@@ -362,8 +378,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
         .toList();
   }
 
-  private static List<AssetAmount> positiveAssets(Transaction.Value value) {
-    return value.multiAsset().quantities().entrySet().stream()
+  private static List<AssetAmount> positiveAssets(MultiAsset value) {
+    return value.quantities().entrySet().stream()
         .filter(e -> e.getValue().signum() > 0)
         .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
         .toList();
@@ -373,8 +389,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     return match.assets().quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
-  private static boolean allAssetQuantitiesPositive(Transaction.Value value) {
-    return value.multiAsset().quantities().values().stream().allMatch(v -> v.signum() > 0);
+  private static boolean allAssetQuantitiesPositive(MultiAsset value) {
+    return value.quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
   private static boolean isV2OrderSpend(Match match) {

@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HexFormat;

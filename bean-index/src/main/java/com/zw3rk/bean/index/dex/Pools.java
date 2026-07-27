@@ -19,9 +19,12 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -54,14 +57,26 @@ public final class Pools {
       if (!btx.valid()) {
         continue; // phase-2-failed txs produce only collateral
       }
-      String txId = HexFormat.of().formatHex(btx.tx().txId());
-      for (Transaction.Output o : btx.tx().outputs()) {
-        MultiAsset value = o.value().multiAsset();
+      LedgerTransactionProjection.TransactionView projected =
+          LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
+      String txId = HexFormat.of().formatHex(projected.txId());
+      for (int i = 0; i < btx.tx().outputs().size(); i++) {
+        Transaction.Output o = btx.tx().outputs().get(i);
+        LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
+        MultiAsset value = LedgerValueAdapter.multiAsset(projectedOutput.value());
         byte[] datum = datumBytes(o, datumIndex);
         registry
             .poolDexOf(value)
             .flatMap(
-                d -> d.decodePool(value, o.value().coin(), datum, o.address(), slot, blockNo, txId))
+                d ->
+                    d.decodePool(
+                        value,
+                        projectedOutput.value().lovelace(),
+                        datum,
+                        projectedOutput.address(),
+                        slot,
+                        blockNo,
+                        txId))
             .ifPresent(ps -> out.put(ps.key(), ps));
       }
     }

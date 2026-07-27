@@ -17,8 +17,10 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.dex.pending.Dex;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -53,12 +55,14 @@ public final class SundaeSwapV3TradeDecoder {
       long slot,
       long blockNo,
       Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
       PoolState previousPool,
       List<byte[]> consumedOrderDatums) {
     return decodeConsumedOrders(
         slot,
         blockNo,
         tx,
+        projected,
         previousPool,
         consumedOrderDatums.stream().map(datum -> new ConsumedOrder("", datum)).toList());
   }
@@ -67,15 +71,18 @@ public final class SundaeSwapV3TradeDecoder {
       long slot,
       long blockNo,
       Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
       PoolState previousPool,
       List<ConsumedOrder> consumedOrders) {
     Objects.requireNonNull(tx, "tx");
+    Objects.requireNonNull(projected, "projected");
     Objects.requireNonNull(previousPool, "previousPool");
     Objects.requireNonNull(consumedOrders, "consumedOrders");
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {
       return Optional.empty();
     }
-    Optional<PoolState> current = currentPool(slot, blockNo, tx, previousPool.poolId());
+    Optional<PoolState> current =
+        currentPool(slot, blockNo, tx, projected, previousPool.poolId());
     if (current.isEmpty() || !sameAssetPair(previousPool, current.get())) {
       return Optional.empty();
     }
@@ -87,13 +94,26 @@ public final class SundaeSwapV3TradeDecoder {
         .map(match -> trade.get().withOrderDetail(orderDetail(previousPool, trade.get(), match)));
   }
 
-  private Optional<PoolState> currentPool(long slot, long blockNo, Transaction tx, String poolId) {
-    String txId = HexFormat.of().formatHex(tx.txId());
+  private Optional<PoolState> currentPool(
+      long slot,
+      long blockNo,
+      Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
+      String poolId) {
+    String txId = HexFormat.of().formatHex(projected.txId());
     List<PoolState> matches = new ArrayList<>();
-    for (Transaction.Output o : tx.outputs()) {
+    for (int i = 0; i < tx.outputs().size(); i++) {
+      Transaction.Output o = tx.outputs().get(i);
+      LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
       byte[] inline = o.datum() == null ? null : o.datum().inline();
       def.decodePool(
-              o.value().multiAsset(), o.value().coin(), inline, o.address(), slot, blockNo, txId)
+              LedgerValueAdapter.multiAsset(projectedOutput.value()),
+              projectedOutput.value().lovelace(),
+              inline,
+              projectedOutput.address(),
+              slot,
+              blockNo,
+              txId)
           .filter(p -> p.poolId().equals(poolId))
           .ifPresent(matches::add);
     }

@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.cnt.PlutusData;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.Optional;
 

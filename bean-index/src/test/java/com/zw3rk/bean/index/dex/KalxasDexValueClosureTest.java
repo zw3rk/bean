@@ -80,6 +80,9 @@ final class KalxasDexValueClosureTest {
       assertFalse(
           content.contains("com.zw3rk.bean.ledger.conway.MultiAsset"),
           () -> source + " names private ledger MultiAsset");
+      assertFalse(
+          content.contains(".multiAsset()"),
+          () -> source + " invokes the private ledger MultiAsset accessor");
     }
   }
 

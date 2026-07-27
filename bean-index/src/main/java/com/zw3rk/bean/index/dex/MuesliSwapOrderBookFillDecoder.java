@@ -23,8 +23,11 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -57,8 +60,14 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
   }
 
   @Override
-  public List<DexOrderBookFill> decode(long slot, long blockNo, Transaction tx, QueryIndex index) {
+  public List<DexOrderBookFill> decode(
+      long slot,
+      long blockNo,
+      Transaction tx,
+      LedgerTransactionProjection.TransactionView projected,
+      QueryIndex index) {
     Objects.requireNonNull(tx, "tx");
+    Objects.requireNonNull(projected, "projected");
     Objects.requireNonNull(index, "index");
     try {
       List<OrderInput> orders = orderInputs(slot, tx, index);
@@ -75,7 +84,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       orders = resolvedOrders.get();
       List<Integer> payoutIndexes = new ArrayList<>();
       for (OrderInput order : orders) {
-        Optional<Integer> payout = exactPayoutIndex(tx, order);
+        Optional<Integer> payout = exactPayoutIndex(projected, order);
         if (payout.isEmpty()) {
           return List.of();
         }
@@ -247,10 +256,11 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return Optional.of(new AssetAmount(Optional.empty(), peerRequest.amount()));
   }
 
-  private Optional<Integer> exactPayoutIndex(Transaction tx, OrderInput order) {
+  private Optional<Integer> exactPayoutIndex(
+      LedgerTransactionProjection.TransactionView projected, OrderInput order) {
     List<Integer> matches = new ArrayList<>();
-    for (int i = 0; i < tx.outputs().size(); i++) {
-      Transaction.Output out = tx.outputs().get(i);
+    for (int i = 0; i < projected.outputs().size(); i++) {
+      LedgerTransactionProjection.Output out = projected.outputs().get(i);
       if (creatorMatches(out.address(), order.datum().creator())
           && exactValue(out.value(), order.datum().request())) {
         matches.add(i);
@@ -272,26 +282,28 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return false;
   }
 
-  private static boolean exactValue(Transaction.Value value, AssetAmount expected) {
-    if (!allAssetQuantitiesPositive(value)) {
+  private static boolean exactValue(
+      LedgerTransactionProjection.Value value, AssetAmount expected) {
+    MultiAsset assets = LedgerValueAdapter.multiAsset(value);
+    if (!allAssetQuantitiesPositive(assets)) {
       return false;
     }
     if (expected.asset().isEmpty()) {
-      return BigInteger.valueOf(value.coin())
+      return BigInteger.valueOf(value.lovelace())
               .equals(expected.amount().add(BigInteger.valueOf(CREATOR_NATIVE_PAYOUT_ADA)))
-          && positiveAssets(value).isEmpty();
+          && positiveAssets(assets).isEmpty();
     }
-    if (value.coin() != CREATOR_NATIVE_PAYOUT_ADA) {
+    if (value.lovelace() != CREATOR_NATIVE_PAYOUT_ADA) {
       return false;
     }
-    List<AssetAmount> assets = positiveAssets(value);
-    return assets.size() == 1
-        && sameAsset(assets.getFirst().asset(), expected.asset())
-        && assets.getFirst().amount().equals(expected.amount());
+    List<AssetAmount> positive = positiveAssets(assets);
+    return positive.size() == 1
+        && sameAsset(positive.getFirst().asset(), expected.asset())
+        && positive.getFirst().amount().equals(expected.amount());
   }
 
-  private static List<AssetAmount> positiveAssets(Transaction.Value value) {
-    return value.multiAsset().quantities().entrySet().stream()
+  private static List<AssetAmount> positiveAssets(MultiAsset value) {
+    return value.quantities().entrySet().stream()
         .filter(e -> e.getValue().signum() > 0)
         .map(e -> new AssetAmount(Optional.of(e.getKey()), e.getValue()))
         .toList();
@@ -301,8 +313,8 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return match.assets().quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
-  private static boolean allAssetQuantitiesPositive(Transaction.Value value) {
-    return value.multiAsset().quantities().values().stream().allMatch(v -> v.signum() > 0);
+  private static boolean allAssetQuantitiesPositive(MultiAsset value) {
+    return value.quantities().values().stream().allMatch(v -> v.signum() > 0);
   }
 
   private DexOrderBookFill row(

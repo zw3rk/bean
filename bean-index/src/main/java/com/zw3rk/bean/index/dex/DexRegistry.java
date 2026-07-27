@@ -19,7 +19,7 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.dex.pending.DexOrderDef;
 import com.zw3rk.bean.dex.pending.DexOrderLookup;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPairResolver;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;

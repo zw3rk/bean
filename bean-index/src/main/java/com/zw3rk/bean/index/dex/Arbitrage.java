@@ -91,7 +91,7 @@ public final class Arbitrage {
     return side(p.assetA()) + "|" + side(p.assetB());
   }
 
-  private static String side(Optional<com.zw3rk.bean.ledger.conway.AssetId> s) {
+  private static String side(Optional<com.zw3rk.bean.kalxas.model.AssetId> s) {
     return s.map(Object::toString).orElse("ada");
   }
 }

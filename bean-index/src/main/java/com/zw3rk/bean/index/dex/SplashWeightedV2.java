@@ -18,8 +18,8 @@ package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.Map;

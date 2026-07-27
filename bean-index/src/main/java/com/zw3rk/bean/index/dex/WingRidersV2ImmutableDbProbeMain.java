@@ -24,10 +24,13 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Files;
@@ -244,7 +247,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
           .append("target_tx_witness_datums=")
           .append(btx.witnessSet() == null ? 0 : btx.witnessSet().plutusDatums().size())
           .append('\n');
-      probeOutputs(report, block, btx.tx(), replayIndex);
+      probeOutputs(report, block, btx, replayIndex);
     }
     if (!found) {
       report.append("target_tx_present=false\n");
@@ -283,12 +286,17 @@ public final class WingRidersV2ImmutableDbProbeMain {
   }
 
   private static void probeOutputs(
-      StringBuilder report, IngestBlock block, Transaction tx, QueryIndex replayIndex) {
+      StringBuilder report, IngestBlock block, BlockTransaction blockTx, QueryIndex replayIndex) {
+    Transaction tx = blockTx.tx();
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerIndexingProjection.fromBlockTransaction(blockTx).transaction();
     for (int i = 0; i < tx.outputs().size(); i++) {
       int outputIndex = i;
       Transaction.Output out = tx.outputs().get(i);
-      MultiAsset value = out.value().multiAsset();
-      String paymentCredential = CardanoAddress.paymentCredentialHex(out.address()).orElse("");
+      LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
+      MultiAsset value = LedgerValueAdapter.multiAsset(projectedOutput.value());
+      String paymentCredential =
+          CardanoAddress.paymentCredentialHex(projectedOutput.address()).orElse("");
       boolean hasWingPolicy =
           value.quantities().keySet().stream()
               .anyMatch(WingRidersV2ImmutableDbProbeMain::isWingLiquidityPolicy);
@@ -307,21 +315,21 @@ public final class WingRidersV2ImmutableDbProbeMain {
       Optional<PoolState> directPool =
           DEF.decodePool(
               value,
-              out.value().coin(),
+              projectedOutput.value().lovelace(),
               directDatum,
-              out.address(),
+              projectedOutput.address(),
               block.slot(),
               block.blockNo(),
-              HEX.formatHex(tx.txId()));
+              HEX.formatHex(projected.txId()));
       Optional<PoolState> resolvedPool =
           DEF.decodePool(
               value,
-              out.value().coin(),
+              projectedOutput.value().lovelace(),
               resolvedDatum,
-              out.address(),
+              projectedOutput.address(),
               block.slot(),
               block.blockNo(),
-              HEX.formatHex(tx.txId()));
+              HEX.formatHex(projected.txId()));
 
       report
           .append("output#")
@@ -345,7 +353,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
           .append("output#")
           .append(i)
           .append("_coin=")
-          .append(out.value().coin())
+          .append(projectedOutput.value().lovelace())
           .append('\n')
           .append("output#")
           .append(i)
