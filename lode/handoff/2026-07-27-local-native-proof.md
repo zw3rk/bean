@@ -8,10 +8,14 @@ date: 2026-07-27
 
 ## Landing state
 
-Work is on `split/local-native-proof-a022b34fb`, based exactly on
-`a022b34fb1221b4d9157ce30d11797b997036083`. RED is the commit range
-`2d7921a8be5e25e5ac0f5cad84c4115ee25a7d52..ed5331439`; GREEN is
-`3418c9a8c830485292b836cc9c7b51ac4254278d`. It is not merged or pushed.
+The first implementation ended at `1208091c67a96aaaf2b6fa038ac526e5aac5f97e` and failed independent
+review. That rejected state is retained at `backup/local-native-proof-rejected-1208091c6`.
+
+The repair is on `split/local-native-proof-hardening-1208091c6`, based exactly on that rejected
+tip. Its separate RED commits are `48557cfc74d65954e58c91f3b38dbd71ecd791a4`,
+`4a5105e3e007c11dc7fff418a06304bc6deb3cf7`, and
+`f11a1a6c282bfd8bd5b7fb3e112b0135dc78cdec`. GREEN is
+`fd6be36051b40151cf2548d24fe8716ce35fd266`. It is not merged or pushed.
 
 ## Read first
 
@@ -29,6 +33,27 @@ separate clean exact-SHA no-local/no-hardlink clones. It binds and rechecks the 
 canonical immutable tool path/mode/device/inode/bytes/version and exact expected arguments, native
 library source identities and private sealed no-hardlink snapshots, command logs, JUnit XML, result
 properties, and complete bundle inventory.
+
+The repaired authority boundary treats the repository root, candidate checkout, and both run
+clones as four independent roots. The coordinator rejects ordinary or HTTP alternates, shared Git
+common-object directories, and any shared regular-file inode across those roots, both before and
+after execution. The verifier independently repeats the corresponding alternates, common-object,
+and inode checks between the two live authority repositories and validates the sealed per-run
+inventories. The exact three-row contract and the supported-API census are parsed rather than
+matched as free text; their committed bytes and stable row fields are part of the evidence.
+
+JUnit evidence is parsed structurally with `XML::Parser`: one root suite, exact direct testcase
+children, no duplicates, skips, failures, or errors, and no document type or external entity. Java
+is bound to the canonical supplied `JAVA_HOME/bin/java`. A sealed Gradle init script asserts both
+the daemon `java.home` and daemon executable and sets every test worker's exact executable; the
+bundle records and verifies those markers and a per-run Java runtime ledger.
+
+Cargo/Rust wrapper, encoded-rustflag, target/profile, and parent `.cargo/config*` injection paths
+are removed or rejected. A private read-only `git` shim pins transitive bare-`git` invocations to
+the explicit reviewed Git executable, and child-Git identity plus actual invocations are recorded
+and verified. Temporary-tree cleanup is bound to the original parent and work-root device/inode:
+if either path is replaced, cleanup refuses recursive deletion and preserves both trees for
+inspection.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active
@@ -54,22 +79,25 @@ three rows. Cross-platform D08 stays open.
 ## Verification
 
 - `bash scripts/test/local-split-native-proof-test.sh` — PASS. This covers two no-local/no-hardlink
-  fixture runs plus wrong source/platform/rows, every exact non-skipped JUnit testcase, missing
-  secp loadability, forged/swapped logs and arguments, same/nested authority roots, colliding
-  caches, clone alternates/shared inodes, native/tool mutation, extra/truncated/malformed payload,
-  and writable/symlink/hardlink rejection.
+  fixture runs plus wrong source/platform/rows/census, every exact non-skipped JUnit testcase,
+  comment/text-forged XML, missing secp loadability, forged/swapped logs and arguments, same/nested
+  authority roots, ordinary and HTTP alternates, linked worktrees with a shared common object
+  store, cross-root hardlinks, colliding caches, parent Cargo configuration and runtime injection,
+  poisoned child Git, Java/daemon/worker mismatch, native/tool mutation,
+  extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
+  replacement preservation.
 - `/nix/store/5lr3z3mqgj186p8drycnnkxh7zs13kf0-shellcheck-0.11.0-bin/bin/shellcheck
   scripts/architecture/run-local-split-native-proof.sh
   scripts/architecture/verify-local-split-native-proof.sh
   scripts/test/local-split-native-proof-test.sh` — PASS.
-- `bash -n` on all three shell files, `git diff --check`, and `bash scripts/lode-index.sh --check`
-  after refreshing the index — PASS.
+- `bash -n` on all three shell files and `git diff --check` — PASS.
 
 Scheduled forge-PDF regeneration was active during the synthetic work. No Nix environment, real
 Gradle, Java, Cargo/Rust build, formatter, remote, deployment, or live action was started.
 
 ## Next safe move
 
-Obtain an independent review of GREEN `3418c9a8c`, then rebase/linearize it with the other accepted
-split proof slices. At final candidate C, run the real two-run current-platform proof with the exact
+Obtain an independent review of the repaired tip. Do not accept the earlier review or the synthetic
+fixture as production proof. After acceptance, rebase/linearize it with the other accepted split
+proof slices. At final candidate C, run the real two-run current-platform proof with the exact
 immutable Nix tools and bind its accepted bundle into the C/T acceptance evidence.
