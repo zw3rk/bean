@@ -39,7 +39,7 @@ import static com.zw3rk.bean.fuzzer.TxTemplates.vkeyWits;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -338,34 +338,14 @@ public final class ConwayTxFuzzer {
       if (in == null) {
         return List.of();
       }
-      ConwayBlockBody body =
-          ConwayBlockBody.decode(BlockView.decode(in.readAllBytes()).bodySegments());
-      List<byte[]> seeds = new ArrayList<>();
-      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        seeds.add(standaloneFromBlockTx(bt));
-      }
-      return List.copyOf(seeds);
+      return LedgerTransactionProjection.fromBlockSegments(
+              BlockView.decode(in.readAllBytes()).bodySegments())
+          .stream()
+          .map(LedgerTransactionProjection.TransactionView::standaloneCbor)
+          .toList();
     } catch (Exception e) {
       return List.of(); // a missing/garbled seed file must never break the fuzzer
     }
-  }
-
-  /**
-   * Reassemble a block transaction into standalone {@code [body, wits, is_valid, aux/null]} CBOR.
-   */
-  private static byte[] standaloneFromBlockTx(ConwayBlockBody.BlockTransaction bt) {
-    CborWriter w =
-        new CborWriter()
-            .writeArrayHeader(4)
-            .writeEncoded(bt.bodyBytes())
-            .writeEncoded(bt.witnessBytes())
-            .writeBool(bt.valid());
-    if (bt.auxBytes() != null) {
-      w.writeEncoded(bt.auxBytes());
-    } else {
-      w.writeNull();
-    }
-    return w.toByteArray();
   }
 
   /** A real on-chain tx with random byte flips or a truncation — realistic structure, mutated. */
