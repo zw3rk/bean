@@ -120,7 +120,7 @@ final class EntityApiTest {
   void assetMetadataFromCip26Registry() {
     Cip26Cache cip26 = new Cip26Cache((Cip26Cache.Source) a -> java.util.Optional.empty());
     cip26.put(
-        bean,
+        KalxasFixtures.asset(bean),
         new Cip26Entry(
             Cip26Registry.subjectOf(KalxasFixtures.asset(bean)),
             "Bean Token",

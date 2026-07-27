@@ -19,7 +19,7 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -41,12 +41,13 @@ import net.jqwik.api.Provide;
 /**
  * Property tests for the index core (ADR-0011; rules 4/8): rollback is idempotent — applying a
  * chain and rolling back to an earlier tip yields exactly the state of having applied only the
- * prefix — and rollback-to-origin empties. Self-contained jqwik generators (the {@code propertyTest}
- * source set cannot see the {@code test} fixtures).
+ * prefix — and rollback-to-origin empties. Self-contained jqwik generators (the {@code
+ * propertyTest} source set cannot see the {@code test} fixtures).
  */
 class IndexProperties {
 
-  private static final AssetId FOO = new AssetId(fill(28, 0xF0), "FOO".getBytes(StandardCharsets.UTF_8));
+  private static final AssetId FOO =
+      new AssetId(fill(28, 0xF0), "FOO".getBytes(StandardCharsets.UTF_8));
 
   record Out(int addrFill, long coin) {}
 
@@ -85,7 +86,8 @@ class IndexProperties {
                 Arbitraries.integers().between(1, 200), Arbitraries.longs().between(1L, 1_000_000L))
             .as(Out::new);
     Arbitrary<BlockSpec> spec =
-        Combinators.combine(out.list().ofMinSize(1).ofMaxSize(3), Arbitraries.longs().between(0L, 1000L))
+        Combinators.combine(
+                out.list().ofMinSize(1).ofMaxSize(3), Arbitraries.longs().between(0L, 1000L))
             .as(BlockSpec::new);
     Arbitrary<List<BlockSpec>> blocks = spec.list().ofMinSize(2).ofMaxSize(8);
     return blocks.flatMap(
@@ -143,7 +145,8 @@ class IndexProperties {
   }
 
   private static MultiAsset oneAsset(AssetId id, long qty) {
-    return new MultiAsset(Map.of(id, BigInteger.valueOf(qty)));
+    var ledgerId = new com.zw3rk.bean.ledger.conway.AssetId(id.policyId(), id.assetName());
+    return new MultiAsset(Map.of(ledgerId, BigInteger.valueOf(qty)));
   }
 
   private static byte[] fill(int len, int b) {

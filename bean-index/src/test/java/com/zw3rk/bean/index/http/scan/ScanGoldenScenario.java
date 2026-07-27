@@ -20,6 +20,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -374,7 +375,7 @@ final class ScanGoldenScenario {
                         List.of(),
                         List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(id, qty))),
                         Fixtures.oneAsset(id, qty))))));
-    return new ScanAssetApi(index).asset(id);
+    return new ScanAssetApi(index).asset(KalxasFixtures.asset(id));
   }
 
   // ---- reward account --------------------------------------------------------------------------

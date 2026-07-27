@@ -83,7 +83,7 @@ final class ScanTxApiTest {
                       0,
                       resolvedAddr,
                       7_000_000L,
-                      MultiAsset.EMPTY,
+                      com.zw3rk.bean.kalxas.model.MultiAsset.EMPTY,
                       Match.DatumRef.NONE,
                       null,
                       new IndexPoint(1, filled(32, 0x01))))

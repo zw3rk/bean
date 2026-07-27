@@ -87,10 +87,11 @@ final class RocksDbReadViewTest {
       assertTrue(
           view.holderProjectionReady(), "live-applied store has a current holder projection");
       // The precomputed projection the CNT emit reads: BEAN is held by ADDR_A + ADDR_B ⇒ 2.
-      assertEquals(2L, view.assetHolderCount(BEAN), "precomputed holder count");
+      assertEquals(
+          2L, view.assetHolderCount(KalxasFixtures.asset(BEAN)), "precomputed holder count");
       assertEquals(
           AssetAnalytics.holderCount(heap, KalxasFixtures.asset(BEAN)),
-          Math.toIntExact(view.assetHolderCount(BEAN)),
+          Math.toIntExact(view.assetHolderCount(KalxasFixtures.asset(BEAN))),
           "precomputed holder count equals the derived count");
     }
   }
@@ -148,7 +149,10 @@ final class RocksDbReadViewTest {
       view.catchUp(); // frozen tip ⇒ no-op; must not throw
       assertReadViewMatches(heap, view);
       assertTrue(view.holderProjectionReady(), "checkpoint carries a current holder projection");
-      assertEquals(2L, view.assetHolderCount(BEAN), "precomputed holder count from the frozen tip");
+      assertEquals(
+          2L,
+          view.assetHolderCount(KalxasFixtures.asset(BEAN)),
+          "precomputed holder count from the frozen tip");
     }
   }
 
@@ -179,7 +183,10 @@ final class RocksDbReadViewTest {
             BigInteger.valueOf(5),
             view.assetSupply(KalxasFixtures.asset(BEAN)),
             "secondary sees the mint");
-        assertEquals(2L, view.assetHolderCount(BEAN), "secondary sees the holder projection");
+        assertEquals(
+            2L,
+            view.assetHolderCount(KalxasFixtures.asset(BEAN)),
+            "secondary sees the holder projection");
       }
     }
   }
@@ -217,7 +224,7 @@ final class RocksDbReadViewTest {
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.holderProjectionReady());
-      assertEquals(2L, view.assetHolderCount(BEAN));
+      assertEquals(2L, view.assetHolderCount(KalxasFixtures.asset(BEAN)));
     }
   }
 

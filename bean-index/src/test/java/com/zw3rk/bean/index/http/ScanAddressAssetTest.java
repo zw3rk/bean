@@ -94,7 +94,7 @@ final class ScanAddressAssetTest {
     assertTrue(asset.contains("\"holderCount\":1"), asset);
     assertTrue(asset.contains("\"metadata\":null"), asset); // stubbed enrichment
 
-    String holders = api.holdersByAsset(bean);
+    String holders = api.holdersByAsset(KalxasFixtures.asset(bean));
     assertTrue(holders.contains(CardanoAddress.toBech32(addrB)), holders);
     assertTrue(holders.contains("\"quantity\":7"), holders);
 

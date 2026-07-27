@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -217,9 +217,9 @@ class RocksDbRollbackProperties {
         byte[] addr = address(op.addr());
         AssetId a = ASSETS[op.assetA()];
         AssetId b = ASSETS[op.assetB()];
-        Map<AssetId, BigInteger> bundle = new LinkedHashMap<>();
-        bundle.merge(a, BigInteger.valueOf(op.qty()), BigInteger::add);
-        bundle.merge(b, BigInteger.valueOf(op.qty() + 1L), BigInteger::add);
+        Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> bundle = new LinkedHashMap<>();
+        bundle.merge(toLedger(a), BigInteger.valueOf(op.qty()), BigInteger::add);
+        bundle.merge(toLedger(b), BigInteger.valueOf(op.qty() + 1L), BigInteger::add);
         MultiAsset multi = new MultiAsset(bundle);
         int n = txCounter[0]++;
         byte[] txid = txId(n);
@@ -265,7 +265,7 @@ class RocksDbRollbackProperties {
   }
 
   private static MultiAsset negate(MultiAsset bundle) {
-    Map<AssetId, BigInteger> m = new LinkedHashMap<>();
+    Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> m = new LinkedHashMap<>();
     bundle.quantities().forEach((asset, qty) -> m.put(asset, qty.negate()));
     return new MultiAsset(m);
   }
@@ -357,7 +357,7 @@ class RocksDbRollbackProperties {
    * policy, so one policy-map per asset is unambiguous.
    */
   private static byte[] aux721(MultiAsset bundle, int n) {
-    List<Map.Entry<AssetId, BigInteger>> minted =
+    List<Map.Entry<com.zw3rk.bean.ledger.conway.AssetId, BigInteger>> minted =
         bundle.quantities().entrySet().stream().filter(e -> e.getValue().signum() > 0).toList();
     CborWriter w =
         new CborWriter()
@@ -367,7 +367,7 @@ class RocksDbRollbackProperties {
             .writeMapHeader(1)
             .writeUInt(721) // CIP-25 label
             .writeMapHeader(minted.size());
-    for (Map.Entry<AssetId, BigInteger> e : minted) {
+    for (Map.Entry<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> e : minted) {
       w.writeBytes(e.getKey().policyId())
           .writeMapHeader(1)
           .writeBytes(e.getKey().assetName())
@@ -383,9 +383,13 @@ class RocksDbRollbackProperties {
   }
 
   private static MultiAsset oneAsset(AssetId id, long qty) {
-    Map<AssetId, BigInteger> m = new LinkedHashMap<>();
-    m.put(id, BigInteger.valueOf(qty));
+    Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> m = new LinkedHashMap<>();
+    m.put(toLedger(id), BigInteger.valueOf(qty));
     return new MultiAsset(m);
+  }
+
+  private static com.zw3rk.bean.ledger.conway.AssetId toLedger(AssetId id) {
+    return new com.zw3rk.bean.ledger.conway.AssetId(id.policyId(), id.assetName());
   }
 
   private static byte[] address(int idx) {

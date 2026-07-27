@@ -288,7 +288,7 @@ final class SundaeV3FastBackfillRocksDbVsLsmTest {
             c.pool().ref(),
             c.pool().match().address(),
             c.pool().match().coin(),
-            c.pool().match().assets(),
+            KalxasFixtures.toLedger(c.pool().match().assets()),
             c.pool().inlineDatum());
     IngestBlock orderCreate =
         createBlock(
@@ -298,7 +298,7 @@ final class SundaeV3FastBackfillRocksDbVsLsmTest {
             c.order().ref(),
             c.order().match().address(),
             c.order().match().coin(),
-            c.order().match().assets(),
+            KalxasFixtures.toLedger(c.order().match().assets()),
             c.order().inlineDatum());
     return List.of(poolCreate, orderCreate, c.block());
   }

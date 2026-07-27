@@ -20,8 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.ArrayList;
@@ -37,7 +38,9 @@ import org.junit.jupiter.api.Test;
  */
 final class ScanListCapTest {
 
-  /** Mirrors ScanAddressApi/ScanAssetApi MAX_LIST_ITEMS (private) — kept equal to Page.MAX_LIMIT. */
+  /**
+   * Mirrors ScanAddressApi/ScanAssetApi MAX_LIST_ITEMS (private) — kept equal to Page.MAX_LIMIT.
+   */
   private static final int CAP = 1000;
 
   private final byte[] whale = Fixtures.baseAddress(0x11, 0x22);
@@ -52,11 +55,15 @@ final class ScanListCapTest {
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
-            Fixtures.point(100, 0xB1), 1, List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), outs)))));
+            Fixtures.point(100, 0xB1),
+            1,
+            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), outs)))));
     return index;
   }
 
-  /** One minting block: {@code count} outputs each carrying 1 {@code popular}, to distinct holders. */
+  /**
+   * One minting block: {@code count} outputs each carrying 1 {@code popular}, to distinct holders.
+   */
   private InMemoryIndex manyHoldersIndex(int count) {
     List<Transaction.Output> outs = new ArrayList<>(count);
     for (int i = 0; i < count; i++) {
@@ -69,7 +76,9 @@ final class ScanListCapTest {
         new IngestBlock(
             Fixtures.point(200, 0xC2),
             1,
-            List.of(Fixtures.btx(Fixtures.txMint(0x20, List.of(), outs, Fixtures.oneAsset(popular, count))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(0x20, List.of(), outs, Fixtures.oneAsset(popular, count))))));
     return index;
   }
 
@@ -86,7 +95,8 @@ final class ScanListCapTest {
     ScanAddressApi api = new ScanAddressApi(whaleUtxoIndex(CAP + 5));
     String json = api.utxoList(whale);
     assertEquals(CAP, count(json, "\"txId\":"), "utxos must be capped at MAX_LIST_ITEMS");
-    assertTrue(json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
+    assertTrue(
+        json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
   }
 
   @Test
@@ -102,15 +112,19 @@ final class ScanListCapTest {
     ScanAddressApi api = new ScanAddressApi(whaleUtxoIndex(CAP + 5));
     String json = api.address(whale);
     assertTrue(count(json, "\"txId\":") <= CAP, "utxo rows must be bounded");
-    assertTrue(json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
+    assertTrue(
+        json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
   }
 
   @Test
   void holdersByAssetCapsAPopularToken() {
     ScanAssetApi api = new ScanAssetApi(manyHoldersIndex(CAP + 5));
-    String json = api.holdersByAsset(popular);
+    String json = api.holdersByAsset(KalxasFixtures.asset(popular));
     assertEquals(CAP, count(json, "\"quantity\":"), "holders must be capped at MAX_LIST_ITEMS");
-    assertTrue(json.contains("\"holderCount\":" + (CAP + 5)), "true holder count preserved: " + json.substring(0, Math.min(120, json.length())));
-    assertTrue(json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
+    assertTrue(
+        json.contains("\"holderCount\":" + (CAP + 5)),
+        "true holder count preserved: " + json.substring(0, Math.min(120, json.length())));
+    assertTrue(
+        json.contains("\"truncated\":true"), json.substring(0, Math.min(200, json.length())));
   }
 }

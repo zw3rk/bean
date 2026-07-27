@@ -39,8 +39,8 @@ import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.index.projection.TableSpec;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -73,7 +73,7 @@ final class CntDexExportMainTest {
 
   @Test
   void cip26DirPopulatesCntAssetRows(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("index");
     buildOneAssetIndex(indexDir, bean);
 
@@ -98,7 +98,7 @@ final class CntDexExportMainTest {
 
   @Test
   void tokenMetadataFlagWritesExplicitMetadataRows(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("index");
     buildOneAssetIndex(indexDir, bean);
 
@@ -120,7 +120,7 @@ final class CntDexExportMainTest {
 
   @Test
   void missingCip26DirWarnsAndLeavesRegistryFieldsEmpty(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("index");
     buildOneAssetIndex(indexDir, bean);
 
@@ -141,7 +141,7 @@ final class CntDexExportMainTest {
 
   @Test
   void cntOnlyDoesNotEmitOrRewriteDexOutputs(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("index");
     buildOneAssetIndex(indexDir, bean);
 
@@ -191,7 +191,7 @@ final class CntDexExportMainTest {
 
   @Test
   void rocksDbIndexSelectsRocksDbCntPath(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("rocks");
     buildOneAssetRocksIndex(indexDir, bean);
 
@@ -236,7 +236,7 @@ final class CntDexExportMainTest {
 
   @Test
   void checkpointModeReadsAFrozenSnapshotDir(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path checkpointDir = dir.resolve("frozen");
     buildOneAssetRocksCheckpoint(dir.resolve("rocks"), checkpointDir, bean);
 
@@ -314,7 +314,7 @@ final class CntDexExportMainTest {
 
   @Test
   void rocksDbReadModeRejectsUnknownValue(@TempDir Path dir) throws Exception {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Path indexDir = dir.resolve("rocks");
     buildOneAssetRocksIndex(indexDir, bean);
     IllegalArgumentException ex =
@@ -1685,9 +1685,11 @@ final class CntDexExportMainTest {
     MultiAsset value =
         new MultiAsset(
             Map.of(
-                new AssetId(MIN_POOL_NFT_POLICY, "p".getBytes(StandardCharsets.UTF_8)),
+                new com.zw3rk.bean.ledger.conway.AssetId(
+                    MIN_POOL_NFT_POLICY, "p".getBytes(StandardCharsets.UTF_8)),
                 BigInteger.ONE,
-                new AssetId(MIN_TOKEN_POLICY, "MIN".getBytes(StandardCharsets.UTF_8)),
+                new com.zw3rk.bean.ledger.conway.AssetId(
+                    MIN_TOKEN_POLICY, "MIN".getBytes(StandardCharsets.UTF_8)),
                 BigInteger.valueOf(min)));
     Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
     return new IngestBlock(
@@ -1795,7 +1797,7 @@ final class CntDexExportMainTest {
         0,
         output.address(),
         output.value().coin(),
-        output.value().multiAsset(),
+        KalxasFixtures.fromLedger(output.value().multiAsset()),
         datum,
         output.referenceScriptHash(),
         block.point());
@@ -1808,7 +1810,7 @@ final class CntDexExportMainTest {
         0,
         Fixtures.baseAddress(0x0A, 0x0B),
         2_000_000L,
-        Fixtures.oneAsset(asset, 1),
+        KalxasFixtures.oneAsset(asset, 1),
         Match.DatumRef.NONE,
         null,
         Fixtures.point(101, 0x5B));
@@ -1966,6 +1968,7 @@ final class CntDexExportMainTest {
   }
 
   private static void buildOneAssetIndex(Path indexDir, AssetId asset) throws IOException {
+    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
       index.apply(
           new IngestBlock(
@@ -1978,15 +1981,14 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02),
-                                  2_000_000L,
-                                  Fixtures.oneAsset(asset, 7))),
-                          Fixtures.oneAsset(asset, 7))))));
+                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
+                          rawValue)))));
       index.compact();
     }
   }
 
   private static void buildOneAssetRocksIndex(Path indexDir, AssetId asset) throws IOException {
+    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
       index.apply(
           new IngestBlock(
@@ -1999,15 +2001,14 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02),
-                                  2_000_000L,
-                                  Fixtures.oneAsset(asset, 7))),
-                          Fixtures.oneAsset(asset, 7))))));
+                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
+                          rawValue)))));
     }
   }
 
   private static void buildOneAssetRocksCheckpoint(Path indexDir, Path checkpointDir, AssetId asset)
       throws IOException {
+    MultiAsset rawValue = KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7));
     try (RocksDbIndex index = RocksDbIndex.open(indexDir)) {
       index.apply(
           new IngestBlock(
@@ -2020,10 +2021,8 @@ final class CntDexExportMainTest {
                           List.of(),
                           List.of(
                               Fixtures.assetOut(
-                                  Fixtures.baseAddress(0x01, 0x02),
-                                  2_000_000L,
-                                  Fixtures.oneAsset(asset, 7))),
-                          Fixtures.oneAsset(asset, 7))))));
+                                  Fixtures.baseAddress(0x01, 0x02), 2_000_000L, rawValue)),
+                          rawValue)))));
       // Freeze the tip on the live writer, then let the export open the checkpoint read-only.
       index.checkpoint(checkpointDir);
     }

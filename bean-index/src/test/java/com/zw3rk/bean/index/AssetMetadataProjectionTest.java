@@ -83,10 +83,11 @@ final class AssetMetadataProjectionTest {
                 mintTx(0x10, Fixtures.oneAsset(bean, 1), aux721(bean, "Bean #1", "ipfs://Q")))));
 
     assertEquals(1, meta.size());
-    Cip25Metadata md = meta.cip25(bean).orElseThrow();
+    Cip25Metadata md = meta.cip25(KalxasFixtures.asset(bean)).orElseThrow();
     assertEquals("Bean #1", md.name());
     assertEquals("ipfs://Q", md.image());
-    assertTrue(meta.cip25(ghost).isEmpty(), "an asset never minted has no metadata");
+    assertTrue(
+        meta.cip25(KalxasFixtures.asset(ghost)).isEmpty(), "an asset never minted has no metadata");
   }
 
   @Test
@@ -96,7 +97,8 @@ final class AssetMetadataProjectionTest {
         mintTx(0x10, Fixtures.oneAsset(bean, 1), aux721(bean, "Bean #1", "ipfs://Q"));
     meta.apply(new IngestBlock(Fixtures.point(100, 0xA1), 7, List.of(btx)));
 
-    AssetMetadataProjection.Cip25Record record = meta.cip25Record(bean).orElseThrow();
+    AssetMetadataProjection.Cip25Record record =
+        meta.cip25Record(KalxasFixtures.asset(bean)).orElseThrow();
     assertEquals("Bean #1", record.metadata().name());
     assertEquals(100L, record.slotNo());
     assertEquals(7L, record.blockNo());
@@ -114,7 +116,7 @@ final class AssetMetadataProjectionTest {
 
     assertEquals(
         "declared",
-        meta.cip25(bean).orElseThrow().name(),
+        meta.cip25(KalxasFixtures.asset(bean)).orElseThrow().name(),
         "the ownership migration must not change the historical declared-body fold");
   }
 
@@ -132,7 +134,8 @@ final class AssetMetadataProjectionTest {
             2,
             List.of(mintTx(0x11, Fixtures.oneAsset(bean, 1), aux721(bean, "new", "ipfs://new")))));
 
-    assertEquals("new", meta.cip25(bean).orElseThrow().name(), "the latest mint wins");
+    assertEquals(
+        "new", meta.cip25(KalxasFixtures.asset(bean)).orElseThrow().name(), "the latest mint wins");
   }
 
   // ---- negative --------------------------------------------------------------------------------
@@ -148,7 +151,9 @@ final class AssetMetadataProjectionTest {
             List.of(
                 mintTx(0x10, Fixtures.oneAsset(bean, 1), aux721(ghost, "spoof", "ipfs://evil")))));
 
-    assertTrue(meta.cip25(ghost).isEmpty(), "no metadata injected for an un-minted asset");
+    assertTrue(
+        meta.cip25(KalxasFixtures.asset(ghost)).isEmpty(),
+        "no metadata injected for an un-minted asset");
     assertEquals(0, meta.size());
   }
 
@@ -163,7 +168,9 @@ final class AssetMetadataProjectionTest {
             1,
             List.of(mintTx(0x10, burn, aux721(bean, "should-not-stick", "ipfs://x")))));
 
-    assertTrue(meta.cip25(bean).isEmpty(), "a burn (negative quantity) never updates metadata");
+    assertTrue(
+        meta.cip25(KalxasFixtures.asset(bean)).isEmpty(),
+        "a burn (negative quantity) never updates metadata");
   }
 
   @Test
@@ -173,7 +180,7 @@ final class AssetMetadataProjectionTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1), 1, List.of(mintTx(0x10, Fixtures.oneAsset(bean, 1), null))));
     assertEquals(0, meta.size());
-    assertTrue(meta.cip25(bean).isEmpty());
+    assertTrue(meta.cip25(KalxasFixtures.asset(bean)).isEmpty());
   }
 
   // ---- rollback --------------------------------------------------------------------------------
@@ -192,18 +199,20 @@ final class AssetMetadataProjectionTest {
             Fixtures.point(200, 0xA2),
             2,
             List.of(mintTx(0x11, Fixtures.oneAsset(bean, 1), aux721(bean, "v2", "ipfs://2")))));
-    assertEquals("v2", meta.cip25(bean).orElseThrow().name());
+    assertEquals("v2", meta.cip25(KalxasFixtures.asset(bean)).orElseThrow().name());
 
     // Roll back the second block: the earlier mint's metadata must be restored (inverse-op
     // journal).
     meta.rollbackTo(p1);
     assertEquals(
-        "v1", meta.cip25(bean).orElseThrow().name(), "prior metadata restored on rollback");
+        "v1",
+        meta.cip25(KalxasFixtures.asset(bean)).orElseThrow().name(),
+        "prior metadata restored on rollback");
     assertEquals(p1, meta.tip().orElseThrow());
 
     meta.rollbackToOrigin();
     assertEquals(0, meta.size());
-    assertTrue(meta.cip25(bean).isEmpty());
+    assertTrue(meta.cip25(KalxasFixtures.asset(bean)).isEmpty());
     assertTrue(meta.tip().isEmpty());
   }
 
@@ -217,10 +226,11 @@ final class AssetMetadataProjectionTest {
             Fixtures.point(200, 0xA2),
             2,
             List.of(mintTx(0x11, Fixtures.oneAsset(bean, 1), aux721(bean, "Bean", "ipfs://b")))));
-    assertTrue(meta.cip25(bean).isPresent());
+    assertTrue(meta.cip25(KalxasFixtures.asset(bean)).isPresent());
 
     meta.rollbackTo(p1);
-    assertTrue(meta.cip25(bean).isEmpty(), "a rolled-back mint's metadata is gone");
+    assertTrue(
+        meta.cip25(KalxasFixtures.asset(bean)).isEmpty(), "a rolled-back mint's metadata is gone");
   }
 
   @Test
@@ -242,6 +252,6 @@ final class AssetMetadataProjectionTest {
                     List.of(
                         mintTx(
                             0x11, Fixtures.oneAsset(ghost, 1), aux721(ghost, "y", "ipfs://y"))))));
-    assertFalse(meta.cip25(ghost).isPresent());
+    assertFalse(meta.cip25(KalxasFixtures.asset(ghost)).isPresent());
   }
 }
