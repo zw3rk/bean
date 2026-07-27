@@ -16,11 +16,15 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -37,11 +41,14 @@ import java.util.OptionalLong;
  * CBOR machinery, native memory, and ledger validation types do not cross this boundary. The
  * protocol-parameter array is the one exception to semantic re-encoding: it is copied exactly from
  * {@code state}, because consumers must be able to re-serve that source item byte-for-byte. Output
- * CBOR is instead freshly and canonically encoded from decoded semantics.
+ * CBOR is instead freshly encoded from decoded semantics, with a deterministic outer map and exact
+ * reference-script source bytes so their hashes remain valid.
  *
- * <p>A reader permits one active {@link OutputCursor} at a time. A cursor is confined to the thread
- * that created it and owns its file channel and mapping arena until close. Sequential cursors are
- * allowed after the prior cursor closes.
+ * <p>A reader permits one active {@link OutputCursor} at a time. Reader operations and cursor
+ * operations are confined to their creator threads; {@link #close()} is the exception so an owner
+ * may perform emergency cleanup from another thread. Such cleanup serializes with an active cursor
+ * operation before releasing its file channel and mapping arena. Sequential cursors are allowed
+ * after the prior cursor closes.
  *
  * <p>The reader intentionally does not retain every transaction reference to prove global
  * uniqueness: doing so would defeat the bounded-heap contract. Consumers importing a snapshot into
@@ -60,15 +67,18 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   private final int networkId;
   private final Limits limits;
   private final Header header;
+  private final Thread creator;
 
   private boolean closed;
   private Cursor activeCursor;
 
-  private LedgerSnapshotReader(Path tablePath, int networkId, Limits limits, Header header) {
+  private LedgerSnapshotReader(
+      Path tablePath, int networkId, Limits limits, Header header, Thread creator) {
     this.tablePath = tablePath;
     this.networkId = networkId;
     this.limits = limits;
     this.header = header;
+    this.creator = creator;
   }
 
   /**
@@ -141,7 +151,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
     try {
       Header header = LedgerSnapshotCodec.decodeHeader(state);
-      return new LedgerSnapshotReader(tablePath, networkId, limits, header);
+      return new LedgerSnapshotReader(tablePath, networkId, limits, header, Thread.currentThread());
     } catch (RuntimeException e) {
       throw format(statePath, "invalid snapshot state: " + safeMessage(e), e, OptionalLong.empty());
     }
@@ -149,6 +159,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
 
   /** Immutable snapshot header, including the exact raw protocol-parameter source item. */
   public synchronized Header header() {
+    requireCreator();
     requireOpen();
     return header;
   }
@@ -160,6 +171,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
    * @throws SnapshotFormatException if its framing is malformed or violates a configured bound
    */
   public synchronized OutputCursor openOutputs() throws IOException {
+    requireCreator();
     requireOpen();
     if (activeCursor != null) {
       throw new IllegalStateException("a snapshot output cursor is already active");
@@ -180,13 +192,16 @@ public final class LedgerSnapshotReader implements AutoCloseable {
 
   /** Close the reader and any active cursor, releasing its channel and mapping arena. */
   @Override
-  public synchronized void close() throws IOException {
-    if (closed) {
-      return;
+  public void close() throws IOException {
+    Cursor cursor;
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      cursor = activeCursor;
+      activeCursor = null;
     }
-    closed = true;
-    Cursor cursor = activeCursor;
-    activeCursor = null;
     if (cursor != null) {
       cursor.forceClose();
     }
@@ -206,6 +221,12 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   private void requireOpen() {
     if (closed) {
       throw new IllegalStateException("snapshot reader is closed");
+    }
+  }
+
+  private void requireCreator() {
+    if (Thread.currentThread() != creator) {
+      throw new IllegalStateException("snapshot reader is confined to its creator thread");
     }
   }
 
@@ -250,27 +271,35 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   }
 
   private static byte[] readBounded(Path path, long maximum, String label) throws IOException {
-    long size = Files.size(path);
-    if (size > maximum) {
-      throw format(
-          path,
-          label + " is " + size + " bytes, exceeding configured maximum " + maximum,
-          null,
-          OptionalLong.empty());
+    try (FileChannel channel =
+        FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+      long size = channel.size();
+      if (size > maximum) {
+        throw format(
+            path,
+            label + " is " + size + " bytes, exceeding configured maximum " + maximum,
+            null,
+            OptionalLong.empty());
+      }
+      if (size > Integer.MAX_VALUE) {
+        throw format(
+            path,
+            label + " cannot be materialised as a Java byte array",
+            null,
+            OptionalLong.empty());
+      }
+      ByteBuffer buffer = ByteBuffer.allocate(Math.toIntExact(size));
+      while (buffer.hasRemaining()) {
+        if (channel.read(buffer) < 0) {
+          throw format(path, label + " was truncated while being read", null, OptionalLong.empty());
+        }
+      }
+      ByteBuffer growthProbe = ByteBuffer.allocate(1);
+      if (channel.read(growthProbe) >= 0 || channel.size() > size) {
+        throw format(path, label + " changed or grew while being read", null, OptionalLong.empty());
+      }
+      return buffer.array();
     }
-    if (size > Integer.MAX_VALUE) {
-      throw format(
-          path, label + " cannot be materialised as a Java byte array", null, OptionalLong.empty());
-    }
-    byte[] bytes = Files.readAllBytes(path);
-    if (bytes.length > maximum) {
-      throw format(
-          path,
-          label + " grew beyond its configured maximum while being read",
-          null,
-          OptionalLong.empty());
-    }
-    return bytes;
   }
 
   private static SnapshotFormatException format(
@@ -522,10 +551,13 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
   }
 
-  /** Reference-script option carried by an output. */
-  public sealed interface ReferenceScript permits NativeScript, PlutusScript {}
+  /** Reference-script option carried by an output, including its exact 28-byte identity. */
+  public sealed interface ReferenceScript permits NativeScript, PlutusScript {
+    /** Blake2b-224 of the language tag followed by the exact source script bytes. */
+    byte[] scriptHash();
+  }
 
-  /** A semantically decoded and canonically encoded native script. */
+  /** A validated native script retaining its exact source CBOR bytes. */
   public record NativeScript(byte[] cbor) implements ReferenceScript {
     public NativeScript {
       cbor = Objects.requireNonNull(cbor, "cbor").clone();
@@ -534,6 +566,11 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     @Override
     public byte[] cbor() {
       return cbor.clone();
+    }
+
+    @Override
+    public byte[] scriptHash() {
+      return hashScript(0, cbor);
     }
 
     @Override
@@ -554,7 +591,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     V3
   }
 
-  /** A Plutus reference script; its opaque flat-program byte-string payload is copied. */
+  /** A Plutus reference script retaining its exact opaque flat-program byte-string payload. */
   public record PlutusScript(PlutusLanguage language, byte[] bytes) implements ReferenceScript {
     public PlutusScript {
       Objects.requireNonNull(language, "language");
@@ -564,6 +601,11 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     @Override
     public byte[] bytes() {
       return bytes.clone();
+    }
+
+    @Override
+    public byte[] scriptHash() {
+      return hashScript(language.ordinal() + 1, bytes);
     }
 
     @Override
@@ -577,6 +619,13 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     public int hashCode() {
       return 31 * language.hashCode() + Arrays.hashCode(bytes);
     }
+  }
+
+  private static byte[] hashScript(int languageTag, byte[] bytes) {
+    byte[] tagged = new byte[bytes.length + 1];
+    tagged[0] = (byte) languageTag;
+    System.arraycopy(bytes, 0, tagged, 1, bytes.length);
+    return Blake2b.hash224(tagged);
   }
 
   /** One fully copied, immutable snapshot output. */
@@ -681,19 +730,19 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
 
     @Override
-    public OptionalLong declaredCount() {
+    public synchronized OptionalLong declaredCount() {
       requireUsable();
       return decoded.declaredCount();
     }
 
     @Override
-    public long consumed() {
+    public synchronized long consumed() {
       requireUsable();
       return decoded.consumed();
     }
 
     @Override
-    public boolean hasNext() throws IOException {
+    public synchronized boolean hasNext() throws IOException {
       requireUsable();
       try {
         return decoded.hasNext();
@@ -711,7 +760,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
 
     @Override
-    public Output next() throws IOException {
+    public synchronized Output next() throws IOException {
       requireUsable();
       try {
         return decoded.next();
@@ -731,7 +780,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
 
     @Override
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
       requireCreator();
       forceClose();
     }
@@ -745,7 +794,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
       }
     }
 
-    private void forceClose() throws IOException {
+    private synchronized void forceClose() throws IOException {
       if (cursorClosed) {
         return;
       }

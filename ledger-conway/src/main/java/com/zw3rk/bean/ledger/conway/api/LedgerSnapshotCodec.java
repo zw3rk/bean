@@ -325,6 +325,9 @@ final class LedgerSnapshotCodec {
           throw new DecodeException("MemPack TxIn must be 33..40 bytes, got " + keyLength);
         }
         byte[] transactionId = key.asSlice(0, 32).toArray(ValueLayout.JAVA_BYTE);
+        if (keyLength > 33 && key.get(ValueLayout.JAVA_BYTE, 32) == 0) {
+          throw new DecodeException("MemPack TxIn index has a non-canonical leading zero");
+        }
         long index = 0;
         for (long i = 32; i < keyLength; i++) {
           int next = key.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
@@ -636,7 +639,7 @@ final class LedgerSnapshotCodec {
               "canonical native script exceeds maxReferenceScriptBytes="
                   + limits.maxReferenceScriptBytes());
         }
-        yield new LedgerSnapshotReader.NativeScript(canonical);
+        yield new LedgerSnapshotReader.NativeScript(source);
       }
       case 1 -> {
         LedgerSnapshotReader.PlutusLanguage language =
