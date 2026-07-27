@@ -302,16 +302,18 @@ CREATE TABLE IF NOT EXISTS sentry.tx_lost_fate
 ENGINE = ReplacingMergeTree(classified_at)
 ORDER BY (network, fork_id, losing_block_hash, tx_id);
 
--- Quarantined dry-run validity labelling (design §D). One row per (tx, tip): "would a real node
--- accept this captured tx at this tip". Produced by bean-index's DryRunValidator replaying the tx
--- through Conway phase-1 over an EPHEMERAL, NON-PROPAGATING ledger view (quarantine) — the captured
--- tx never reaches a real mempool or the network.
+-- Quarantined dry-run validity labelling (design §D). One row per (tx, tip): "would the modelled
+-- rules accept this captured tx at this tip". Produced by sentry-validator's DryRunValidator through
+-- the provider-owned LedgerDryRun facade over an EPHEMERAL, NON-PROPAGATING ledger view
+-- (quarantine) — the captured tx never reaches a real mempool or the network.
 --   result='reject' ALWAYS MEANS "at this tip", NEVER "invalid everywhere": the same tx may accept
 --   once the UTxO catches up or at a later tip. A reject is a SIGNAL fed to analytics, never a gate
 --   and never dropped — which is why every row carries (tip_hash, tip_slot).
 --   validation_mode='dryrun' is the ephemeral path built here; 'quarantined_mempool' is a future
---   variant. Phase-2 (Plutus) validity is deferred (design §D.3) — until it is wired, phase-2 checks
---   pass, so an 'accept' is a phase-1 accept (phase-2-deferred).
+--   variant.
+--   validation_mode='dryrun' selects LedgerDryRun PHASE_ONE_AND_SCRIPTS: modelled Conway phase-1 plus modelled Plutus script evaluation; 'accept' means both selected stages accepted.
+--   reject_class exact domain: '' | 'unresolved_input' | 'genuine' | 'malformed_transaction' | 'internal_error'.
+--   Only 'genuine' is page-worthy; malformed/internal failures are never genuine.
 -- LIVE WIRING IS INFRA-GATED (§D status note): the live tip + protocol-params fetch over N2C
 -- LocalStateQuery, a synced real UTxO snapshot to validate against, and the continuous
 -- capture→validate→spool loop are the follow-on; the validator + this table are the buildable seam.
@@ -325,9 +327,9 @@ CREATE TABLE IF NOT EXISTS sentry.tx_validation_result
     validation_mode      LowCardinality(String),   -- 'dryrun' | 'quarantined_mempool'
     protocol_params_hash String,                   -- hash of the pparams the tip was validated under
     result               LowCardinality(String),   -- 'accept' | 'reject'
-    reject_reason        String,                   -- '' on accept; the phase-1 failure text on reject
+    reject_reason        String,                   -- '' on accept; provider-owned failure text on reject
     settled              UInt8 DEFAULT 0,          -- 1 = tip is reorg-proof (final); 0 = volatile (may flip)
-    reject_class         LowCardinality(String) DEFAULT '', -- '' | 'unresolved_input' (UTxO-lag) | 'genuine' (§6)
+    reject_class         LowCardinality(String) DEFAULT '', -- '' | 'unresolved_input' | 'genuine' | 'malformed_transaction' | 'internal_error'
     validated_at         DateTime DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(validated_at)

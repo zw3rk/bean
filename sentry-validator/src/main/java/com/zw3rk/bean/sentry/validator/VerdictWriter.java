@@ -35,6 +35,12 @@ import java.nio.file.StandardOpenOption;
  * only free-text field, so it is JSON-escaped. The table is a {@code
  * ReplacingMergeTree(validated_at)} keyed by {@code (network, tx_id, tip_hash)}, so re-appending
  * the same verdict on a restart dedupes.
+ *
+ * <p>{@code dryrun} means the provider-owned {@code PHASE_ONE_AND_SCRIPTS} path: modelled Conway
+ * phase one plus modelled Plutus script evaluation. The exact {@code reject_class} domain is {@code
+ * ''}, {@code unresolved_input}, {@code genuine}, {@code malformed_transaction}, and {@code
+ * internal_error}. Only {@code genuine} is page-worthy; malformed and internal failures are never
+ * promoted to genuine.
  */
 public final class VerdictWriter implements VerdictSink {
 
@@ -86,7 +92,7 @@ public final class VerdictWriter implements VerdictSink {
         .append(v.settled() ? 1 : 0)
         .append(','); // 1 = reorg-proof; 0 = volatile
     // Stable provider mapping: '' | unresolved_input | genuine | malformed_transaction |
-    // internal_error. In particular, internal failures stay outside settled-genuine alerting.
+    // internal_error. Only genuine is page-worthy; malformed/internal failures are never genuine.
     field(b, "reject_class", v.rejectClass());
     return b.append('}').toString();
   }
