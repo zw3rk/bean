@@ -45,8 +45,14 @@ assert_contains "Bitgongjakso project scope" "$output" \
   $'OWNER\tbitgongjakso\tprojects=8\treadiness=BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK'
 assert_contains "Kalxas project scope" "$output" \
   $'OWNER\tkalxas\tprojects=12\treadiness=BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK'
-assert_contains "legal assembly blocker" "$output" \
-  $'LEGAL\tshared-inputs=3\treadiness=BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
+assert_contains "legal assembly readiness" "$output" \
+  $'LEGAL\tshared-inputs=3\treadiness=READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
+assert_contains "zw3rk notice identity" "$output" \
+  $'NOTICE\tzw3rk\tupstream-attribution=retained\troot-identical=yes'
+assert_contains "bitgongjakso notice identity" "$output" \
+  $'NOTICE\tbitgongjakso\tupstream-attribution=retained\troot-identical=no'
+assert_contains "kalxas notice identity" "$output" \
+  $'NOTICE\tkalxas\tupstream-attribution=retained\troot-identical=no'
 
 fixture="$TMP/source"
 git clone -q --shared "$ROOT" "$fixture"
@@ -129,12 +135,37 @@ expect_failure "missing downstream readiness blocker" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-printf '\nNOTICE readiness: READY.\n' \
-  >>"$fixture/config/architecture/zw3rk-root-template/README.md"
-expect_failure "README cannot promote NOTICE assembly" \
-  "zw3rk README.md contradicts exact legal blocker BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY" \
+perl -ni -e 'print unless /Copyright 2026 zw3rk pte. ltd./' \
+  "$fixture/config/architecture/kalxas-root-template/NOTICE"
+expect_failure "downstream NOTICE cannot drop upstream attribution" \
+  "kalxas NOTICE does not retain the upstream zw3rk pte. ltd. attribution" \
   "$CHECKER" "$fixture"
 restore_fixture
+
+perl -ni -e 'print unless /bitgongjakso[.]co[.]kr/' \
+  "$fixture/config/architecture/bitgongjakso-root-template/NOTICE"
+expect_failure "downstream NOTICE must name its owner" \
+  "bitgongjakso NOTICE does not carry the owner attribution" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+rm -f "$fixture/config/architecture/zw3rk-root-template/NOTICE"
+expect_failure "owner root must carry a NOTICE" \
+  "zw3rk template path set differs: missing=NOTICE" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+printf 'Additional unapproved attribution.\n' \
+  >>"$fixture/config/architecture/zw3rk-root-template/NOTICE"
+expect_failure "zw3rk NOTICE must equal the source NOTICE" \
+  "zw3rk NOTICE differs from the repository-root NOTICE" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+cp "$ROOT/NOTICE" "$fixture/config/architecture/kalxas-root-template/NOTICE"
+expect_failure "downstream NOTICE cannot be a bare upstream copy" \
+  "kalxas NOTICE does not open with the owner root identity kalxas-cardano-data" \
+  "$CHECKER" "$fixture"
 
 perl -pi -e \
   's/BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK/STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED/' \
@@ -152,10 +183,10 @@ expect_failure "policy prose cannot promote owner readiness" \
 restore_fixture
 
 perl -pi -e \
-  's/BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY/READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY/' \
+  's/READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY/BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY/' \
   "$fixture/config/architecture/kalxas-root-template/CLAUDE.md"
-expect_failure "policy root cannot contradict legal blocker" \
-  "kalxas CLAUDE.md lacks exact legal blocker BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY" \
+expect_failure "policy root cannot regress the legal marker" \
+  "kalxas CLAUDE.md lacks exact legal marker READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY" \
   "$CHECKER" "$fixture"
 restore_fixture
 

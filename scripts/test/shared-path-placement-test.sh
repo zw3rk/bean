@@ -40,13 +40,16 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=168\tsha256=0694cbd65432ddcbef06422cf80b06b7e8c4eafb652b5ceb279a4b7822f86fcd'
+  $'BASE_SHARED_SET\tpaths=170\tsha256=93c858591187744b599e207a26afc3f89169d8ffe3afdbbcbdca3d8815b13e79'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=171\tsha256=e7b6dfadd399c88ed3ef3f7d8cf44cc2eedebc0392f41f98452c21c93277f59e'
+  $'SHARED_SET\tpaths=173\tsha256=aa17b38e6be72be10df5fb4310fb6956843dc17e5fbd0cc2209e94987791ae2d'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=4fdbc8477ad9ebcb3e2a270fc939672ab39cb8f479b46a2e4e614c0479a9bee7\trows=171'
-assert_contains "notice authority remains explicit" "$output" \
-  $'BLOCKED\tNOTICE\towner-specific-notice-wording'
+  $'PLACEMENT_CATALOG\tsha256=10e279644dccb68bf58b4715814279da3f3945adb938c4f8a753733ba5d68548\trows=173'
+[[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
+  || fail "notice authority is granted: NOTICE is still an explicit blocker"
+blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
+[[ "$blocker_count" == "1" ]] \
+  || fail "expected exactly one remaining placement blocker, got $blocker_count"
 assert_contains "coordinator archive remains explicit" "$output" \
   $'BLOCKED\tconfig/architecture/shared-path-placement.tsv\tdurable-coordinator-archive-path'
 
@@ -73,7 +76,7 @@ cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
 
 expect_failure "cut-ready rejects authority blockers" \
-  "--require-cut-ready rejects 2 blocked or planned placements" \
+  "--require-cut-ready rejects 1 blocked or planned placements" \
   "$CHECKER" --require-cut-ready "$fixture"
 
 restore_fixture() {
@@ -139,10 +142,10 @@ expect_failure "owner destinations are injective" \
 restore_fixture
 
 perl -pi -e \
-  's/^NOTICE\towner-root-generated\tbitgongjakso,zw3rk,kalxas\tNOTICE\towner-specific\tall-owners\towner-specific-notice-wording\tBLOCKED$/NOTICE\towner-root-generated\tbitgongjakso,zw3rk,kalxas\tNOTICE\towner-specific\tall-owners\t-\tREADY/' \
+  's/^NOTICE\towner-root-generated\tbitgongjakso,zw3rk,kalxas\tNOTICE\towner-specific\tall-owners\towner-specific-notice-granted\tREADY$/NOTICE\towner-root-copy\tbitgongjakso,zw3rk,kalxas\tNOTICE\t-\tsplit-coordinator\t-\tREADY/' \
   "$catalog"
-expect_failure "notice authority cannot be silently promoted" \
-  "NOTICE must remain BLOCKED on owner-specific-notice-wording" \
+expect_failure "notice cannot become a byte-exact shared copy" \
+  "NOTICE must stay owner-generated under granted owner-specific wording" \
   "$CHECKER" "$fixture"
 restore_fixture
 
