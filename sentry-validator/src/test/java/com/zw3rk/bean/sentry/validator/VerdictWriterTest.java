@@ -39,7 +39,9 @@ final class VerdictWriterTest {
 
   @Test
   void schemaAndSerializationDeclareTheExactScriptValidationContract() throws Exception {
-    String schema = Files.readString(Path.of("config", "sentry-clickhouse", "schema.sql"));
+    String schema =
+        Files.readString(
+            repositoryRoot().resolve("config").resolve("sentry-clickhouse").resolve("schema.sql"));
     String contract = normalizeSqlLineComments(schema);
     assertTrue(
         contract.contains(
@@ -70,6 +72,17 @@ final class VerdictWriterTest {
 
   private static String normalizeSqlLineComments(String sql) {
     return sql.replaceAll("(?m)^\\s*--\\s?", " ").replaceAll("\\s+", " ").trim();
+  }
+
+  private static Path repositoryRoot() {
+    Path current = Path.of("").toAbsolutePath();
+    while (current != null && !Files.isDirectory(current.resolve("config/sentry-clickhouse"))) {
+      current = current.getParent();
+    }
+    if (current == null) {
+      throw new IllegalStateException("cannot locate repository root");
+    }
+    return current;
   }
 
   @Test
