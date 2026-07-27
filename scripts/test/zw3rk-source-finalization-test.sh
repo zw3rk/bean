@@ -35,6 +35,46 @@ path_identity() {
   ' "$1"
 }
 
+assert_no_shared_regular_inode() {
+  perl -MFile::Find -e '
+    use strict;
+    use warnings;
+    my ($stage, @other) = @ARGV;
+    my %other_inode;
+    for my $root (@other) {
+      find(
+        {
+          no_chdir => 1,
+          follow => 0,
+          wanted => sub {
+            lstat($File::Find::name) or die "lstat: $!\n";
+            return unless -f _;
+            my @s = stat(_);
+            $other_inode{"$s[0]:$s[1]"} = $File::Find::name;
+          },
+        },
+        $root
+      );
+    }
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          lstat($File::Find::name) or die "lstat: $!\n";
+          return unless -f _;
+          my @s = stat(_);
+          my $key = "$s[0]:$s[1]";
+          die "$File::Find::name shares an inode with $other_inode{$key}\n"
+            if exists $other_inode{$key};
+        },
+      },
+      $stage
+    );
+  ' "$1" "$2" "$3" \
+    || fail "independent final stage shares a regular-file inode"
+}
+
 write_fixture_makefile() {
   local path=$1
   cat >"$path" <<'MAKE'
@@ -236,6 +276,9 @@ assert_prepared() {
     || fail "independent final stage is absent"
   [[ ! -e "$archive/finalization/staged/zw3rk-final/.git/objects/info/alternates" ]] \
     || fail "independent final stage retained object alternates"
+  assert_no_shared_regular_inode \
+    "$archive/finalization/staged/zw3rk-final" \
+    "$base/source/cardano-bean" "$base/zw3rk-prune-rehearsal"
   [[ $(git -C "$archive/finalization/staged/zw3rk-final" rev-parse HEAD) == \
     "$(<"$base/expected-commit")" ]] \
     || fail "prepared final commit differs"
@@ -291,6 +334,12 @@ write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddddddddddddd
   "$(<"$wrong_tree/expected-commit")"
 expect_failure "wrong expected tree" "rehearsal tree differs from authority" \
   run_finalizer prepare "$wrong_tree"
+
+smuggled_authority=$(new_fixture smuggled-authority)
+printf 'unexpected=smuggled\n' \
+  >>"$smuggled_authority/zw3rk-source-finalization-authority.properties"
+expect_failure "authority schema smuggling" "authority must use the exact v1 schema" \
+  run_finalizer prepare "$smuggled_authority"
 
 unaccepted=$(new_fixture unaccepted)
 sed -i.bak 's/status=ACCEPTED/status=REJECTED/' \
