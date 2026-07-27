@@ -17,3 +17,4 @@ title: "research/leios/ index"
 - [Musashi respin wire (prototype-2026w27/w28) — what changed and what bean must emit](respin-wire-2026-07.md)
 - [Leios σ under-count → HEADER_CRYPTO leadership false-reject (#114/#158)](sigma-undercount-header-false-reject.md)
 - [Leios testnet wire — the live prototype (vs the CIP / bean)](testnet-wire.md)
+- [prototype-2026w30 delta — what changed since bean's w27/w28 pin](w30-delta.md)
