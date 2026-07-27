@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.api;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -27,13 +28,18 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -182,6 +188,121 @@ final class OutboundN2nCaptureTransportTest {
         observedRequestedPeerSharing(settings(false, List.of(PEER))));
   }
 
+  @Test
+  @Timeout(10)
+  void explicitKeepAlivePolicyProbesImmediatelyThenAtItsOwnInterval() throws Exception {
+    Duration interval = Duration.ofMillis(80);
+    try (KeepAlivePeer peer = KeepAlivePeer.responding();
+        OutboundN2nCaptureTransport transport =
+            OutboundN2nCaptureTransport.open(
+                settings(Duration.ofSeconds(2), Duration.ofMillis(500)),
+                new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                    interval, Duration.ofMillis(250)))) {
+      PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
+      long activatedAt = System.nanoTime();
+      connection.activate();
+
+      assertTrue(peer.awaitProbes(3, Duration.ofSeconds(2)), "three probes should arrive");
+      List<Long> probes = peer.probeNanos();
+      assertTrue(
+          probes.getFirst() - activatedAt < Duration.ofMillis(500).toNanos(),
+          "the first probe is immediate");
+      assertTrue(
+          probes.get(1) - probes.getFirst() >= Duration.ofMillis(50).toNanos(),
+          "the configured interval separates successful probes");
+      assertTrue(
+          probes.get(2) - probes.get(1) >= Duration.ofMillis(50).toNanos(),
+          "the configured interval remains stable");
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void keepAliveResponseDeadlineIsIndependentOfTheLongerReadTimeout() throws Exception {
+    try (KeepAlivePeer peer = KeepAlivePeer.silent();
+        OutboundN2nCaptureTransport transport =
+            OutboundN2nCaptureTransport.open(
+                settings(Duration.ofSeconds(2), Duration.ofMillis(500)),
+                new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                    Duration.ofSeconds(1), Duration.ofMillis(100)))) {
+      PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
+      long activatedAt = System.nanoTime();
+      connection.activate();
+
+      assertTrue(peer.awaitProbes(1, Duration.ofSeconds(1)), "the immediate probe should arrive");
+      assertTrue(
+          awaitViolation(transport, Duration.ofSeconds(1)),
+          "a silent peer must fail at the per-probe deadline");
+      assertTrue(
+          System.nanoTime() - activatedAt < Duration.ofSeconds(1).toNanos(),
+          "the two-second bearer read timeout must not mask the 100 ms keepalive deadline");
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void closeInterruptsAKeepAliveTaskSleepingForALongPolicyInterval() throws Exception {
+    try (KeepAlivePeer peer = KeepAlivePeer.responding()) {
+      OutboundN2nCaptureTransport transport =
+          OutboundN2nCaptureTransport.open(
+              settings(Duration.ofSeconds(2), Duration.ofMillis(300)),
+              new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                  Duration.ofSeconds(30), Duration.ofMillis(250)));
+      PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
+      connection.activate();
+      assertTrue(peer.awaitProbes(1, Duration.ofSeconds(1)), "the initial probe should complete");
+
+      long closeStarted = System.nanoTime();
+      assertDoesNotThrow(transport::close);
+      assertTrue(
+          System.nanoTime() - closeStarted < Duration.ofSeconds(1).toNanos(),
+          "close must interrupt the long inter-probe sleep before joining");
+    }
+  }
+
+  @Test
+  void keepAlivePolicyCannotPromiseADeadlineBeyondTheBearerReadTimeout() {
+    OutboundN2nCaptureTransport.Settings settings =
+        settings(Duration.ofMillis(250), Duration.ofMillis(250));
+    OutboundN2nCaptureTransport.KeepAlivePolicy policy =
+        new OutboundN2nCaptureTransport.KeepAlivePolicy(
+            Duration.ofMillis(100), Duration.ofMillis(500));
+
+    assertThrows(
+        IllegalArgumentException.class, () -> OutboundN2nCaptureTransport.open(settings, policy));
+  }
+
+  @Test
+  @Timeout(10)
+  void legacyOpenStillUsesReadTimeoutAsItsInterProbeInterval() throws Exception {
+    Duration readTimeout = Duration.ofMillis(250);
+    try (KeepAlivePeer peer = KeepAlivePeer.respondingWithInboundTraffic();
+        OutboundN2nCaptureTransport transport =
+            OutboundN2nCaptureTransport.open(settings(readTimeout, Duration.ofMillis(500)))) {
+      PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
+      connection.activate();
+      assertTrue(peer.awaitProbes(1, Duration.ofSeconds(1)), "the first legacy probe is immediate");
+      assertFalse(
+          peer.awaitProbes(2, Duration.ofMillis(100)),
+          "legacy open must not replace readTimeout with the new policy default");
+      assertTrue(
+          peer.awaitProbes(2, Duration.ofSeconds(1)),
+          "legacy open keeps readTimeout as its inter-probe interval");
+    }
+  }
+
+  private static boolean awaitViolation(OutboundN2nCaptureTransport transport, Duration timeout)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    while (System.nanoTime() < deadline) {
+      Optional<OutboundN2nCaptureTransport.Event> event = transport.poll(Duration.ofMillis(25));
+      if (event.orElse(null) instanceof OutboundN2nCaptureTransport.Event.Violation) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static int observedRequestedPeerSharing(OutboundN2nCaptureTransport.Settings settings)
       throws Exception {
     try (ServerSocket listener = new ServerSocket(0)) {
@@ -298,14 +419,142 @@ final class OutboundN2nCaptureTransportTest {
   }
 
   private static OutboundN2nCaptureTransport.Settings settings() {
+    return settings(Duration.ofSeconds(1), Duration.ofSeconds(1));
+  }
+
+  private static OutboundN2nCaptureTransport.Settings settings(
+      Duration readTimeout, Duration shutdownTimeout) {
     return new OutboundN2nCaptureTransport.Settings(
         2,
         Duration.ofSeconds(1),
         Duration.ofSeconds(1),
-        Duration.ofSeconds(1),
-        Duration.ofSeconds(1),
+        readTimeout,
+        shutdownTimeout,
         32,
         2,
         List.of());
+  }
+
+  private static final class KeepAlivePeer implements AutoCloseable {
+    private final ServerSocket listener;
+    private final boolean respond;
+    private final boolean driveInboundTraffic;
+    private final List<Long> probeNanos = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Mux> mux = new AtomicReference<>();
+    private final AtomicReference<Thread> inboundKeepAlive = new AtomicReference<>();
+    private final AtomicReference<Throwable> failure = new AtomicReference<>();
+    private final AtomicBoolean closing = new AtomicBoolean();
+    private final AtomicBoolean handshakeComplete = new AtomicBoolean();
+    private final Thread server;
+
+    private KeepAlivePeer(boolean respond, boolean driveInboundTraffic) throws Exception {
+      this.listener = new ServerSocket(0);
+      this.respond = respond;
+      this.driveInboundTraffic = driveInboundTraffic;
+      server = Thread.ofVirtual().name("keepalive-policy-peer").start(this::serve);
+    }
+
+    static KeepAlivePeer responding() throws Exception {
+      return new KeepAlivePeer(true, false);
+    }
+
+    static KeepAlivePeer respondingWithInboundTraffic() throws Exception {
+      return new KeepAlivePeer(true, true);
+    }
+
+    static KeepAlivePeer silent() throws Exception {
+      return new KeepAlivePeer(false, false);
+    }
+
+    PeerDeliveryObserver.Peer peer() {
+      return new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+    }
+
+    List<Long> probeNanos() {
+      return List.copyOf(probeNanos);
+    }
+
+    boolean awaitProbes(int count, Duration timeout) throws InterruptedException {
+      long deadline = System.nanoTime() + timeout.toNanos();
+      while (probeNanos.size() < count) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          return false;
+        }
+        TimeUnit.NANOSECONDS.sleep(Math.min(remaining, Duration.ofMillis(5).toNanos()));
+      }
+      return true;
+    }
+
+    private void serve() {
+      try (Socket socket = listener.accept()) {
+        Mux accepted = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        mux.set(accepted);
+        accepted.start();
+        HandshakeServer.respond(
+            accepted.responderChannel(MiniProtocolId.HANDSHAKE), settings().networkMagic());
+        handshakeComplete.set(true);
+        if (driveInboundTraffic) {
+          inboundKeepAlive.set(
+              Thread.ofVirtual()
+                  .name("keepalive-policy-inbound-traffic")
+                  .start(() -> driveInboundKeepAlive(accepted)));
+        }
+        var keepAlive = accepted.responderChannel(MiniProtocolId.KEEP_ALIVE);
+        while (!accepted.isClosed()) {
+          switch (keepAlive.receive(KeepAlive::decodeRequest)) {
+            case KeepAlive.Request.Probe probe -> {
+              probeNanos.add(System.nanoTime());
+              if (respond) {
+                keepAlive.send(KeepAlive.response(probe.cookie()));
+              }
+            }
+            case KeepAlive.Request.Done ignored -> {
+              return;
+            }
+          }
+        }
+      } catch (Throwable serverFailure) {
+        if (!closing.get() && !handshakeComplete.get()) {
+          failure.set(serverFailure);
+        }
+      }
+    }
+
+    private void driveInboundKeepAlive(Mux accepted) {
+      KeepAliveClient client = new KeepAliveClient(accepted.channel(MiniProtocolId.KEEP_ALIVE));
+      int cookie = 1;
+      try {
+        while (!accepted.isClosed()) {
+          client.probe(cookie++);
+          Thread.sleep(Duration.ofMillis(25));
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      } catch (RuntimeException closed) {
+        // The test/transport close owns this mux and terminates the reverse-direction traffic.
+      }
+    }
+
+    @Override
+    public void close() throws Exception {
+      closing.set(true);
+      Mux accepted = mux.get();
+      if (accepted != null) {
+        accepted.close();
+      }
+      listener.close();
+      server.join(2_000);
+      assertFalse(server.isAlive(), "keepalive test peer must terminate");
+      Thread inbound = inboundKeepAlive.get();
+      if (inbound != null) {
+        inbound.join(2_000);
+        assertFalse(inbound.isAlive(), "reverse keepalive traffic must terminate");
+      }
+      Throwable serverFailure = failure.get();
+      if (serverFailure != null) {
+        throw new AssertionError("keepalive test peer failed", serverFailure);
+      }
+    }
   }
 }
