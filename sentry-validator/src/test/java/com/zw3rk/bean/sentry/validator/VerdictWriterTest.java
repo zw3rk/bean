@@ -31,10 +31,41 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * The tx_validation_result feed (#88): a verdict serializes to a single JSONEachRow line whose keys
  * match the ClickHouse columns, the validator-only columns (validation_mode='dryrun',
- * validator_node_id) are filled, numbers are unquoted, and a free-text reject_reason is
- * JSON-escaped so it never breaks the line.
+ * validator_node_id) are filled, the schema promises phase one plus scripts and the exact stable
+ * reject-class domain, numbers are unquoted, and a free-text reject_reason is JSON-escaped so it
+ * never breaks the line.
  */
 final class VerdictWriterTest {
+
+  @Test
+  void schemaAndSerializationDeclareTheExactScriptValidationContract() throws Exception {
+    String schema = Files.readString(Path.of("config", "sentry-clickhouse", "schema.sql"));
+    assertTrue(
+        schema.contains(
+            "validation_mode='dryrun' selects LedgerDryRun PHASE_ONE_AND_SCRIPTS: modelled Conway"
+                + " phase-1 plus modelled Plutus script evaluation; 'accept' means both selected"
+                + " stages accepted."),
+        "schema must describe the implemented provider validation mode");
+    assertTrue(
+        schema.contains(
+            "reject_class exact domain: '' | 'unresolved_input' | 'genuine' |"
+                + " 'malformed_transaction' | 'internal_error'."),
+        "schema must carry the complete stable reject-class domain");
+    assertTrue(
+        schema.contains(
+            "Only 'genuine' is page-worthy; malformed/internal failures are never genuine."),
+        "schema must preserve the paging invariant");
+    assertFalse(schema.contains("Phase-2 (Plutus) validity is deferred"), schema);
+    assertFalse(schema.contains("phase-2-deferred"), schema);
+
+    assertExactJson(DryRunValidator.Result.ACCEPT, "", DryRunValidator.REJECT_NONE);
+    assertExactJson(
+        DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_UNRESOLVED_INPUT);
+    assertExactJson(DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_GENUINE);
+    assertExactJson(
+        DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_MALFORMED_TRANSACTION);
+    assertExactJson(DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_INTERNAL_ERROR);
+  }
 
   @Test
   void acceptVerdictMapsToTheTableColumns() {
@@ -161,5 +192,21 @@ final class VerdictWriterTest {
             false,
             DryRunValidator.REJECT_GENUINE));
     assertEquals(2, Files.readAllLines(out).size());
+  }
+
+  private static void assertExactJson(Result result, String reason, String rejectClass) {
+    Verdict verdict =
+        new Verdict("preview", "tx", "tip", 42, "pph", result, reason, true, rejectClass);
+    assertEquals(
+        "{\"network\":\"preview\",\"tx_id\":\"tx\",\"validator_node_id\":\"node\","
+            + "\"tip_hash\":\"tip\",\"tip_slot\":42,\"validation_mode\":\"dryrun\","
+            + "\"protocol_params_hash\":\"pph\",\"result\":\""
+            + (result == Result.ACCEPT ? "accept" : "reject")
+            + "\",\"reject_reason\":\""
+            + reason
+            + "\",\"settled\":1,\"reject_class\":\""
+            + rejectClass
+            + "\"}",
+        VerdictWriter.toJson(verdict, "node"));
   }
 }
