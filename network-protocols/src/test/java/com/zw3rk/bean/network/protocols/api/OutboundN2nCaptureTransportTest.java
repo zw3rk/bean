@@ -158,8 +158,7 @@ final class OutboundN2nCaptureTransportTest {
 
     List<PeerDeliveryObserver.Peer> discovered = new ArrayList<>(List.of(PEER));
     OutboundN2nCaptureTransport.Event.PeerDiscovery discovery =
-        new OutboundN2nCaptureTransport.Event.PeerDiscovery(
-            PEER, discovered, Instant.EPOCH);
+        new OutboundN2nCaptureTransport.Event.PeerDiscovery(PEER, discovered, Instant.EPOCH);
     discovered.clear();
     assertEquals(List.of(PEER), discovery.peers());
     assertThrows(UnsupportedOperationException.class, () -> discovery.peers().clear());
@@ -228,11 +227,9 @@ final class OutboundN2nCaptureTransportTest {
                     }
                   });
       PeerDeliveryObserver.Peer refusedPeer =
-          new PeerDeliveryObserver.Peer(
-              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+          new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, listener.getLocalPort());
 
-      try (OutboundN2nCaptureTransport transport =
-          OutboundN2nCaptureTransport.open(settings())) {
+      try (OutboundN2nCaptureTransport transport = OutboundN2nCaptureTransport.open(settings())) {
         assertTrue(transport.connect(refusedPeer).isEmpty());
         OutboundN2nCaptureTransport.Event.HandshakeRefused refused =
             awaitEvent(
@@ -287,13 +284,11 @@ final class OutboundN2nCaptureTransportTest {
                     }
                   });
       PeerDeliveryObserver.Peer source =
-          new PeerDeliveryObserver.Peer(
-              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+          new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, listener.getLocalPort());
 
       try (OutboundN2nCaptureTransport transport =
           OutboundN2nCaptureTransport.open(settings(true, List.of()))) {
-        PeerSelectionRuntime.Connection connection =
-            transport.connect(source).orElseThrow();
+        PeerSelectionRuntime.Connection connection = transport.connect(source).orElseThrow();
         assertEquals(List.of(expected), connection.discover(1));
         OutboundN2nCaptureTransport.Event.PeerDiscovery discovery =
             awaitEvent(
@@ -355,8 +350,7 @@ final class OutboundN2nCaptureTransportTest {
                     }
                   });
       PeerDeliveryObserver.Peer refused =
-          new PeerDeliveryObserver.Peer(
-              new byte[] {127, 0, 0, 1}, listener.getLocalPort());
+          new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, listener.getLocalPort());
 
       try (OutboundN2nCaptureTransport transport =
           OutboundN2nCaptureTransport.open(settingsWithEventCapacity(1))) {
@@ -384,8 +378,7 @@ final class OutboundN2nCaptureTransportTest {
           delivered.add(event);
           switch (event) {
             case OutboundN2nCaptureTransport.CaptureEvent.RollForward forward ->
-                fetched.set(
-                    holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow());
+                fetched.set(holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow());
             case OutboundN2nCaptureTransport.CaptureEvent.Rollback ignored ->
                 polled.set(pollUnchecked(holder[0]).orElseThrow());
           }
@@ -393,8 +386,7 @@ final class OutboundN2nCaptureTransportTest {
     try (OutboundN2nCaptureTransport transport =
         OutboundN2nCaptureTransport.fromDialer(
             settingsWithEventCapacity(1),
-            (peer, ignored) ->
-                Optional.of(link(peer, () -> {}, Optional.of(new byte[] {7, 8, 9}))),
+            (peer, ignored) -> Optional.of(link(peer, () -> {}, Optional.of(new byte[] {7, 8, 9}))),
             delivery)) {
       holder[0] = transport;
       PeerSelectionRuntime.Connection connection = transport.connect(PEER).orElseThrow();
@@ -407,8 +399,7 @@ final class OutboundN2nCaptureTransportTest {
 
       assertInstanceOf(
           OutboundN2nCaptureTransport.CaptureEvent.RollForward.class, delivered.get(0));
-      assertInstanceOf(
-          OutboundN2nCaptureTransport.CaptureEvent.Rollback.class, delivered.get(1));
+      assertInstanceOf(OutboundN2nCaptureTransport.CaptureEvent.Rollback.class, delivered.get(1));
       OutboundN2nCaptureTransport.CaptureEvent.RollForward forward =
           (OutboundN2nCaptureTransport.CaptureEvent.RollForward) delivered.getFirst();
       raw[0] = 9;
@@ -427,7 +418,9 @@ final class OutboundN2nCaptureTransportTest {
   void callbackFailureIsExplicitlyClassifiedAsDeliveryFailure() throws Exception {
     try (OutboundN2nCaptureTransport transport =
         OutboundN2nCaptureTransport.fromDialer(
-            settings(), (peer, ignored) -> Optional.of(link(peer)), event -> {
+            settings(),
+            (peer, ignored) -> Optional.of(link(peer)),
+            event -> {
               throw new IllegalStateException("delivery failed");
             })) {
       assertThrows(RuntimeException.class, () -> transport.emit(rollback(PEER, 0)));
@@ -487,8 +480,7 @@ final class OutboundN2nCaptureTransportTest {
         Thread.ofVirtual()
             .start(
                 () ->
-                    emitCapturingFailure(
-                        transport, rollForward(PEER, 1, new byte[] {1}), failure));
+                    emitCapturingFailure(transport, rollForward(PEER, 1, new byte[] {1}), failure));
     Thread second =
         Thread.ofVirtual()
             .start(() -> emitCapturingFailure(transport, rollback(other, 0), failure));
@@ -499,8 +491,7 @@ final class OutboundN2nCaptureTransportTest {
     assertFalse(second.isAlive(), "the concurrent callback must not await the closing callback");
     assertTrue(failure.get() == null, () -> "callback failed: " + failure.get());
     assertEquals(1, terminalEvents.size(), "callback mode retains exactly one CLOSED queue event");
-    assertInstanceOf(
-        OutboundN2nCaptureTransport.Event.Closed.class, terminalEvents.getFirst());
+    assertInstanceOf(OutboundN2nCaptureTransport.Event.Closed.class, terminalEvents.getFirst());
     assertTrue(transport.poll(Duration.ZERO).isEmpty());
   }
 
@@ -695,8 +686,7 @@ final class OutboundN2nCaptureTransportTest {
       throws InterruptedException {
     long deadline = System.nanoTime() + timeout.toNanos();
     while (System.nanoTime() < deadline) {
-      Optional<OutboundN2nCaptureTransport.Event> event =
-          transport.poll(Duration.ofMillis(25));
+      Optional<OutboundN2nCaptureTransport.Event> event = transport.poll(Duration.ofMillis(25));
       if (event.isPresent() && type.isInstance(event.get())) {
         return type.cast(event.get());
       }
