@@ -1,0 +1,626 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Immutable, owner-neutral projection of the facts a chain index applies from a Conway transaction.
+ *
+ * <p>This facade deliberately does not mirror the ledger's transaction, certificate, or witness
+ * implementation types. It groups the supported boundary into three capabilities:
+ *
+ * <ul>
+ *   <li>the trusted {@link LedgerTransactionProjection.TransactionView}, retaining the exact body,
+ *       witness-set, auxiliary-data, and standalone CBOR;
+ *   <li>the effects that actually apply, with phase-2-invalid transactions reduced to collateral
+ *       consumption and collateral return; and
+ *   <li>the exact datum, script, and redeemer artifacts carried by the witness set.
+ * </ul>
+ *
+ * <p>Every mutable input is copied, every collection is unmodifiable, and no public signature
+ * exposes a private ledger model type.
+ */
+public final class LedgerIndexingProjection {
+
+  private static final Comparator<LedgerTransactionProjection.Asset> ASSET_ORDER =
+      (left, right) -> {
+        int policy = compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+      };
+
+  private LedgerIndexingProjection() {}
+
+  /**
+   * Project every transaction from a strict four-segment Conway block body.
+   *
+   * <p>Block order and every original transaction component are preserved. The base projection
+   * performs the strict vector/cardinality and complete-CBOR checks before any effects are
+   * returned.
+   */
+  public static List<IndexingView> fromBlockSegments(List<byte[]> bodySegments) {
+    return LedgerTransactionProjection.fromBlockSegments(bodySegments).stream()
+        .map(LedgerIndexingProjection::projectTrusted)
+        .toList();
+  }
+
+  /**
+   * Project one exact standalone Conway transaction envelope.
+   *
+   * <p>The base projection verifies definite four-element arity, complete input consumption, and
+   * the exact component bytes before this facade derives indexing effects.
+   */
+  public static IndexingView fromStandalone(byte[] standaloneCbor) {
+    return projectTrusted(LedgerTransactionProjection.fromStandalone(standaloneCbor));
+  }
+
+  /**
+   * Project an existing owner-neutral transaction view.
+   *
+   * <p>The exact standalone envelope is decoded again through the trusted transaction projection,
+   * so a caller-constructed view cannot smuggle inconsistent decoded fields past the boundary.
+   */
+  public static IndexingView fromTransaction(
+      LedgerTransactionProjection.TransactionView transaction) {
+    Objects.requireNonNull(transaction, "transaction");
+    return fromStandalone(transaction.standaloneCbor());
+  }
+
+  private static IndexingView projectTrusted(
+      LedgerTransactionProjection.TransactionView transaction) {
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(transaction.standaloneCbor());
+    Transaction body = decoded.body();
+    WitnessSet witnesses = decoded.witnessSet();
+    WitnessArtifacts artifacts = projectArtifacts(witnesses);
+    AppliedEffects effects =
+        decoded.valid()
+            ? validEffects(body, decoded.rawBody(), artifacts.redeemers())
+            : invalidEffects(body, decoded.rawBody());
+    return new IndexingView(transaction, effects, artifacts);
+  }
+
+  private static AppliedEffects validEffects(
+      Transaction transaction, byte[] rawBody, List<Redeemer> redeemers) {
+    Map<Integer, Redeemer> spendRedeemers = new HashMap<>();
+    for (Redeemer redeemer : redeemers) {
+      if (redeemer.purpose() == RedeemerPurpose.SPEND) {
+        spendRedeemers.put(redeemer.index(), redeemer);
+      }
+    }
+
+    List<Transaction.Input> sortedInputs = ScriptContextBuilder.sortedInputs(transaction.inputs());
+    List<Spend> spends = new ArrayList<>(sortedInputs.size());
+    for (int i = 0; i < sortedInputs.size(); i++) {
+      spends.add(
+          new Spend(projectInput(sortedInputs.get(i)), Optional.ofNullable(spendRedeemers.get(i))));
+    }
+
+    List<byte[]> rawOutputs = ConwayTx.rawOutputs(rawBody);
+    List<CreatedOutput> outputs = new ArrayList<>(transaction.outputs().size());
+    for (int i = 0; i < transaction.outputs().size(); i++) {
+      byte[] rawOutput = i < rawOutputs.size() ? rawOutputs.get(i) : null;
+      outputs.add(new CreatedOutput(i, projectOutput(transaction.outputs().get(i), rawOutput)));
+    }
+
+    List<LedgerTransactionProjection.Asset> mint =
+        transaction.mint().quantities().entrySet().stream()
+            .map(LedgerIndexingProjection::projectAsset)
+            .sorted(ASSET_ORDER)
+            .toList();
+    return new AppliedEffects(spends, outputs, mint, stakeChanges(transaction));
+  }
+
+  private static AppliedEffects invalidEffects(Transaction transaction, byte[] rawBody) {
+    List<Spend> spends =
+        transaction.collateral().inputs().stream()
+            .map(input -> new Spend(projectInput(input), Optional.empty()))
+            .toList();
+    List<CreatedOutput> outputs;
+    if (transaction.collateral().returnOutput() == null) {
+      outputs = List.of();
+    } else {
+      outputs =
+          List.of(
+              new CreatedOutput(
+                  transaction.outputs().size(),
+                  projectOutput(
+                      transaction.collateral().returnOutput(),
+                      ConwayTx.rawCollateralReturn(rawBody))));
+    }
+    return new AppliedEffects(spends, outputs, List.of(), List.of());
+  }
+
+  private static WitnessArtifacts projectArtifacts(WitnessSet witnesses) {
+    List<Datum> datums =
+        witnesses.plutusDatums().stream()
+            .map(cbor -> new Datum(Blake2b.hash256(cbor), cbor))
+            .toList();
+    List<Script> scripts = new ArrayList<>();
+    for (WitnessSet.NativeScriptWitness script : witnesses.nativeScripts()) {
+      if (script.rawScript() != null) {
+        scripts.add(new Script(ScriptLanguage.NATIVE, script.scriptHash(), script.rawScript()));
+      }
+    }
+    addPlutusScripts(scripts, ScriptLanguage.PLUTUS_V1, witnesses.plutusV1Scripts());
+    addPlutusScripts(scripts, ScriptLanguage.PLUTUS_V2, witnesses.plutusV2Scripts());
+    addPlutusScripts(scripts, ScriptLanguage.PLUTUS_V3, witnesses.plutusV3Scripts());
+
+    List<Redeemer> redeemers =
+        witnesses.redeemers().stream().map(LedgerIndexingProjection::projectRedeemer).toList();
+    return new WitnessArtifacts(datums, scripts, redeemers);
+  }
+
+  private static void addPlutusScripts(
+      List<Script> output, ScriptLanguage language, List<WitnessSet.PlutusScript> scripts) {
+    for (WitnessSet.PlutusScript script : scripts) {
+      output.add(new Script(language, script.scriptHash(), script.cbor()));
+    }
+  }
+
+  private static Redeemer projectRedeemer(WitnessSet.Redeemer redeemer) {
+    return new Redeemer(
+        switch (redeemer.tag()) {
+          case SPEND -> RedeemerPurpose.SPEND;
+          case MINT -> RedeemerPurpose.MINT;
+          case CERT -> RedeemerPurpose.CERT;
+          case REWARD -> RedeemerPurpose.REWARD;
+          case VOTE -> RedeemerPurpose.VOTE;
+          case PROPOSE -> RedeemerPurpose.PROPOSE;
+        },
+        redeemer.index(),
+        redeemer.redeemerCbor(),
+        redeemer.exUnitsMem(),
+        redeemer.exUnitsSteps());
+  }
+
+  private static List<StakeChange> stakeChanges(Transaction transaction) {
+    List<StakeChange> changes = new ArrayList<>();
+    for (Cert certificate : transaction.certificates().certs()) {
+      switch (certificate) {
+        case Cert.RegStaking registration ->
+            changes.add(
+                new StakeChange(
+                    StakeChangeKind.REGISTER,
+                    projectCredential(registration.stake()),
+                    Optional.empty()));
+        case Cert.UnRegStaking deregistration ->
+            changes.add(
+                new StakeChange(
+                    StakeChangeKind.DEREGISTER,
+                    projectCredential(deregistration.stake()),
+                    Optional.empty()));
+        case Cert.DelegStaking delegation ->
+            changes.add(
+                new StakeChange(
+                    StakeChangeKind.DELEGATE,
+                    projectCredential(delegation.stake()),
+                    pool(delegation.delegatee())));
+        case Cert.RegDeleg registrationAndDelegation -> {
+          Credential credential = projectCredential(registrationAndDelegation.stake());
+          changes.add(new StakeChange(StakeChangeKind.REGISTER, credential, Optional.empty()));
+          changes.add(
+              new StakeChange(
+                  StakeChangeKind.DELEGATE,
+                  credential,
+                  pool(registrationAndDelegation.delegatee())));
+        }
+        default -> {
+          // Pool, DRep, and committee certificates belong to LedgerStateEventProjection.
+        }
+      }
+    }
+    return List.copyOf(changes);
+  }
+
+  private static Optional<Pool> pool(Cert.Delegatee delegatee) {
+    return switch (delegatee) {
+      case Cert.Delegatee.Stake stake -> Optional.of(new Pool(stake.poolId()));
+      case Cert.Delegatee.StakeVote stakeAndVote -> Optional.of(new Pool(stakeAndVote.poolId()));
+      case Cert.Delegatee.Vote ignored -> Optional.empty();
+    };
+  }
+
+  private static Credential projectCredential(
+      com.zw3rk.bean.ledger.conway.Credential credential) {
+    return new Credential(credential.isScript(), credential.hash());
+  }
+
+  private static LedgerTransactionProjection.Input projectInput(Transaction.Input input) {
+    return new LedgerTransactionProjection.Input(input.txId(), input.index());
+  }
+
+  private static Output projectOutput(Transaction.Output output, byte[] rawOutput) {
+    return new Output(
+        output.address(),
+        projectValue(output.value()),
+        projectDatum(output.datum()),
+        Optional.ofNullable(referenceScript(rawOutput)));
+  }
+
+  private static Optional<OutputDatum> projectDatum(Transaction.Output.OutputDatum datum) {
+    if (datum == null) {
+      return Optional.empty();
+    }
+    if (datum.hash() != null) {
+      return Optional.of(new DatumHash(datum.hash()));
+    }
+    return Optional.of(new InlineDatum(Blake2b.hash256(datum.inline()), datum.inline()));
+  }
+
+  private static LedgerTransactionProjection.Value projectValue(Transaction.Value value) {
+    List<LedgerTransactionProjection.Asset> assets =
+        value.multiAsset().quantities().entrySet().stream()
+            .map(LedgerIndexingProjection::projectAsset)
+            .sorted(ASSET_ORDER)
+            .toList();
+    return new LedgerTransactionProjection.Value(value.coin(), assets);
+  }
+
+  private static LedgerTransactionProjection.Asset projectAsset(
+      Map.Entry<AssetId, BigInteger> entry) {
+    return new LedgerTransactionProjection.Asset(
+        entry.getKey().policyId(), entry.getKey().assetName(), entry.getValue());
+  }
+
+  /**
+   * Read the exact original script content from a raw output.
+   *
+   * <p>The decoded ledger output deliberately retains no native reference-script body. The exact
+   * raw output is therefore authoritative here: native scripts retain their encoded CBOR item,
+   * while Plutus scripts retain the byte-string payload hashed by the ledger.
+   */
+  private static Script referenceScript(byte[] rawOutput) {
+    if (rawOutput == null) {
+      return null;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawOutput));
+    if (reader.peekMajorType() != 5) {
+      return null;
+    }
+    long count = reader.readMapHeader();
+    boolean indefinite = count < 0;
+    Script found = null;
+    for (long i = 0; indefinite ? !reader.tryReadBreak() : i < count; i++) {
+      long key = reader.readUInt();
+      byte[] value = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      if (key == 3) {
+        found = decodeReferenceScript(value);
+      }
+    }
+    return found;
+  }
+
+  private static Script decodeReferenceScript(byte[] encoded) {
+    try {
+      CborReader outer = new CborReader(MemorySegment.ofArray(encoded));
+      CborReader script = new CborReader(outer.readCborInCbor());
+      long fields = script.readArrayHeader();
+      if (fields != 2) {
+        return null;
+      }
+      int type = Math.toIntExact(script.readUInt());
+      ScriptLanguage language = ScriptLanguage.ofTag(type);
+      byte[] cbor =
+          type == 0
+              ? script.readRawItem().toArray(ValueLayout.JAVA_BYTE)
+              : script.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (script.hasRemaining() || outer.hasRemaining()) {
+        return null;
+      }
+      return new Script(language, scriptHash(type, cbor), cbor);
+    } catch (RuntimeException malformed) {
+      return null;
+    }
+  }
+
+  private static byte[] scriptHash(int tag, byte[] cbor) {
+    byte[] tagged = new byte[cbor.length + 1];
+    tagged[0] = (byte) tag;
+    System.arraycopy(cbor, 0, tagged, 1, cbor.length);
+    return Blake2b.hash224(tagged);
+  }
+
+  private static int compareUnsigned(byte[] left, byte[] right) {
+    int common = Math.min(left.length, right.length);
+    for (int i = 0; i < common; i++) {
+      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
+      if (compared != 0) {
+        return compared;
+      }
+    }
+    return Integer.compare(left.length, right.length);
+  }
+
+  /** One trusted transaction, its applied effects, and its retained witness artifacts. */
+  public record IndexingView(
+      LedgerTransactionProjection.TransactionView transaction,
+      AppliedEffects effects,
+      WitnessArtifacts artifacts) {
+
+    public IndexingView {
+      Objects.requireNonNull(transaction, "transaction");
+      Objects.requireNonNull(effects, "effects");
+      Objects.requireNonNull(artifacts, "artifacts");
+    }
+  }
+
+  /** Effects that actually apply after respecting the transaction's phase-2 validity. */
+  public record AppliedEffects(
+      List<Spend> spends,
+      List<CreatedOutput> createdOutputs,
+      List<LedgerTransactionProjection.Asset> mint,
+      List<StakeChange> stakeChanges) {
+
+    public AppliedEffects {
+      spends = List.copyOf(Objects.requireNonNull(spends, "spends"));
+      createdOutputs = List.copyOf(Objects.requireNonNull(createdOutputs, "createdOutputs"));
+      mint = List.copyOf(Objects.requireNonNull(mint, "mint"));
+      stakeChanges = List.copyOf(Objects.requireNonNull(stakeChanges, "stakeChanges"));
+    }
+  }
+
+  /** Exact witness artifacts, retained even when phase-2 validity is false. */
+  public record WitnessArtifacts(
+      List<Datum> datums, List<Script> scripts, List<Redeemer> redeemers) {
+
+    public WitnessArtifacts {
+      datums = List.copyOf(Objects.requireNonNull(datums, "datums"));
+      scripts = List.copyOf(Objects.requireNonNull(scripts, "scripts"));
+      redeemers = List.copyOf(Objects.requireNonNull(redeemers, "redeemers"));
+    }
+  }
+
+  /** One consumed output reference and its canonical spend redeemer, when present. */
+  public record Spend(LedgerTransactionProjection.Input input, Optional<Redeemer> redeemer) {
+
+    public Spend {
+      Objects.requireNonNull(input, "input");
+      redeemer = redeemer == null ? Optional.empty() : redeemer;
+    }
+  }
+
+  /** One created output with its ledger output index. */
+  public record CreatedOutput(long index, Output output) {
+
+    public CreatedOutput {
+      if (index < 0) {
+        throw new IllegalArgumentException("output index must be non-negative");
+      }
+      Objects.requireNonNull(output, "output");
+    }
+  }
+
+  /** An output's complete value and indexable datum/reference-script facts. */
+  public record Output(
+      byte[] address,
+      LedgerTransactionProjection.Value value,
+      Optional<OutputDatum> datum,
+      Optional<Script> referenceScript) {
+
+    public Output {
+      address = Objects.requireNonNull(address, "address").clone();
+      Objects.requireNonNull(value, "value");
+      datum = datum == null ? Optional.empty() : datum;
+      referenceScript = referenceScript == null ? Optional.empty() : referenceScript;
+    }
+
+    @Override
+    public byte[] address() {
+      return address.clone();
+    }
+  }
+
+  /** An output datum, either a hash reference or exact inline Plutus-data CBOR. */
+  public sealed interface OutputDatum permits DatumHash, InlineDatum {
+
+    /** The datum hash used by the output. */
+    byte[] hash();
+  }
+
+  /** A datum-hash output. */
+  public record DatumHash(byte[] hash) implements OutputDatum {
+
+    public DatumHash {
+      hash = Objects.requireNonNull(hash, "hash").clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
+
+  /** An inline datum and its hash over the exact inner Plutus-data CBOR. */
+  public record InlineDatum(byte[] hash, byte[] cbor) implements OutputDatum {
+
+    public InlineDatum {
+      hash = Objects.requireNonNull(hash, "hash").clone();
+      cbor = Objects.requireNonNull(cbor, "cbor").clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
+    }
+  }
+
+  /** A witness datum and its hash over the exact Plutus-data CBOR. */
+  public record Datum(byte[] hash, byte[] cbor) {
+
+    public Datum {
+      hash = Objects.requireNonNull(hash, "hash").clone();
+      cbor = Objects.requireNonNull(cbor, "cbor").clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
+    }
+  }
+
+  /** The stable script-language tags used by Cardano script hashes. */
+  public enum ScriptLanguage {
+    NATIVE(0),
+    PLUTUS_V1(1),
+    PLUTUS_V2(2),
+    PLUTUS_V3(3);
+
+    private final int tag;
+
+    ScriptLanguage(int tag) {
+      this.tag = tag;
+    }
+
+    /** The byte tag prepended when hashing this script language. */
+    public int tag() {
+      return tag;
+    }
+
+    private static ScriptLanguage ofTag(int tag) {
+      return switch (tag) {
+        case 0 -> NATIVE;
+        case 1 -> PLUTUS_V1;
+        case 2 -> PLUTUS_V2;
+        case 3 -> PLUTUS_V3;
+        default -> throw new IllegalArgumentException("unknown script language tag " + tag);
+      };
+    }
+  }
+
+  /** One exact native or Plutus script and its ledger script hash. */
+  public record Script(ScriptLanguage language, byte[] hash, byte[] cbor) {
+
+    public Script {
+      Objects.requireNonNull(language, "language");
+      hash = Objects.requireNonNull(hash, "hash").clone();
+      cbor = Objects.requireNonNull(cbor, "cbor").clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
+    }
+  }
+
+  /** Stable redeemer purposes in their Conway wire order. */
+  public enum RedeemerPurpose {
+    SPEND,
+    MINT,
+    CERT,
+    REWARD,
+    VOTE,
+    PROPOSE
+  }
+
+  /** One exact redeemer payload and execution-unit budget. */
+  public record Redeemer(RedeemerPurpose purpose, int index, byte[] cbor, long memory, long steps) {
+
+    public Redeemer {
+      Objects.requireNonNull(purpose, "purpose");
+      if (index < 0) {
+        throw new IllegalArgumentException("redeemer index must be non-negative");
+      }
+      cbor = Objects.requireNonNull(cbor, "cbor").clone();
+      if (memory < 0 || steps < 0) {
+        throw new IllegalArgumentException("redeemer execution units must be non-negative");
+      }
+    }
+
+    @Override
+    public byte[] cbor() {
+      return cbor.clone();
+    }
+  }
+
+  /** A key- or script-based staking credential. */
+  public record Credential(boolean script, byte[] hash) {
+
+    public Credential {
+      hash = Objects.requireNonNull(hash, "hash").clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
+
+  /** A stake pool identifier. */
+  public record Pool(byte[] id) {
+
+    public Pool {
+      id = Objects.requireNonNull(id, "id").clone();
+    }
+
+    @Override
+    public byte[] id() {
+      return id.clone();
+    }
+  }
+
+  /** The stake-account changes needed by an account-history index. */
+  public enum StakeChangeKind {
+    REGISTER,
+    DEREGISTER,
+    DELEGATE
+  }
+
+  /** One ordered stake-account change; vote-only delegation has no pool. */
+  public record StakeChange(StakeChangeKind kind, Credential credential, Optional<Pool> pool) {
+
+    public StakeChange {
+      Objects.requireNonNull(kind, "kind");
+      Objects.requireNonNull(credential, "credential");
+      pool = pool == null ? Optional.empty() : pool;
+      if (kind != StakeChangeKind.DELEGATE && pool.isPresent()) {
+        throw new IllegalArgumentException("only delegation may carry a pool");
+      }
+    }
+  }
+}
