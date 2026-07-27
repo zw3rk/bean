@@ -22,8 +22,11 @@ Work is on `split/local-native-proof-a022b34fb`, based exactly on
 The proof format is `bean-local-split-native-proof-v1` and closes exactly the current-platform
 machine-evidence rows `NATIVE-CRYPTO`, `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE`. It repeats the
 fixed test commands in two fresh no-local clones with separate initially absent Gradle, Cargo, and
-Rust target directories. It binds the source commit/tree, exact tool bytes and versions, native
-library bytes, command logs, JUnit XML, result properties, and complete bundle inventory.
+Rust target directories. The executing tool checkout and candidate source checkout are themselves
+separate clean exact-SHA no-local/no-hardlink clones. It binds and rechecks the source commit/tree,
+canonical immutable tool path/mode/device/inode/bytes/version and exact expected arguments, native
+library source identities and private sealed no-hardlink snapshots, command logs, JUnit XML, result
+properties, and complete bundle inventory.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active

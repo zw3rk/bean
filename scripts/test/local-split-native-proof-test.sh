@@ -72,64 +72,68 @@ seal_tree() {
   "node-diffusion:node-app" ]] \
   || fail "diffusion row ownership must remain distinct from its node-app evidence location"
 
-source_repository="$TMP/source"
+seed_repository="$TMP/seed"
 mkdir -p \
-  "$source_repository/scripts/architecture" \
-  "$source_repository/config/architecture" \
-  "$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium" \
-  "$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto" \
-  "$source_repository/crypto-ffi-sodium/native/ed25519-batch/src" \
-  "$source_repository/node-app/src/main/java/com/zw3rk/bean/node" \
-  "$source_repository/node-app/src/test/java/com/zw3rk/bean/node" \
-  "$source_repository/storage/src/test/java/com/zw3rk/bean/storage" \
-  "$source_repository/fixture-native/libsodium" \
-  "$source_repository/fixture-native/blst" \
-  "$source_repository/fixture-native/secp256k1"
+  "$seed_repository/scripts/architecture" \
+  "$seed_repository/config/architecture" \
+  "$seed_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium" \
+  "$seed_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto" \
+  "$seed_repository/crypto-ffi-sodium/native/ed25519-batch/src" \
+  "$seed_repository/node-app/src/main/java/com/zw3rk/bean/node" \
+  "$seed_repository/node-app/src/test/java/com/zw3rk/bean/node" \
+  "$seed_repository/storage/src/test/java/com/zw3rk/bean/storage" \
+  "$seed_repository/fixture-native/libsodium" \
+  "$seed_repository/fixture-native/blst" \
+  "$seed_repository/fixture-native/secp256k1"
 cp "$COORDINATOR_SOURCE" \
-  "$source_repository/scripts/architecture/run-local-split-native-proof.sh"
+  "$seed_repository/scripts/architecture/run-local-split-native-proof.sh"
 cp "$VERIFIER_SOURCE" \
-  "$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
-cp "$ROWS_SOURCE" "$source_repository/config/architecture/r12-native-proof-rows.tsv"
+  "$seed_repository/scripts/architecture/verify-local-split-native-proof.sh"
+cp "$ROWS_SOURCE" "$seed_repository/config/architecture/r12-native-proof-rows.tsv"
 printf '%s\n' bean-local-split-native-proof-fixture-v1 \
-  >"$source_repository/.bean-local-split-native-proof-fixture"
-printf '%s\n' '**/build/' '**/target/' >"$source_repository/.gitignore"
-printf '%s\n' 'plugins {}' >"$source_repository/build.gradle.kts"
-printf '%s\n' 'rootProject.name = "native-proof-fixture"' >"$source_repository/settings.gradle.kts"
-printf '%s\n' 'verification metadata fixture' >"$source_repository/gradle-verification-metadata.xml"
+  >"$seed_repository/.bean-local-split-native-proof-fixture"
+printf '%s\n' '**/build/' '**/target/' 'nested/' >"$seed_repository/.gitignore"
+printf '%s\n' 'plugins {}' >"$seed_repository/build.gradle.kts"
+printf '%s\n' 'rootProject.name = "native-proof-fixture"' >"$seed_repository/settings.gradle.kts"
+printf '%s\n' 'verification metadata fixture' >"$seed_repository/gradle-verification-metadata.xml"
 printf '%s\n' 'class SodiumEd25519Test fixture' \
-  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/SodiumEd25519Test.java"
+  >"$seed_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/SodiumEd25519Test.java"
 printf '%s\n' 'class Ed25519BatchNativeTest fixture' \
-  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/Ed25519BatchNativeTest.java"
+  >"$seed_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/Ed25519BatchNativeTest.java"
 printf '%s\n' 'class Bls12381KeygenTest fixture' \
-  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/Bls12381KeygenTest.java"
+  >"$seed_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/Bls12381KeygenTest.java"
 printf '%s\n' 'class NodeDistributionNativeSmokeMain fixture System.load' \
-  >"$source_repository/node-app/src/main/java/com/zw3rk/bean/node/NodeDistributionNativeSmokeMain.java"
+  >"$seed_repository/node-app/src/main/java/com/zw3rk/bean/node/NodeDistributionNativeSmokeMain.java"
 printf '%s\n' 'class ProcessMemoryTest fixture residentIsPlausibleOnDarwinOrLinux' \
-  >"$source_repository/node-app/src/test/java/com/zw3rk/bean/node/ProcessMemoryTest.java"
+  >"$seed_repository/node-app/src/test/java/com/zw3rk/bean/node/ProcessMemoryTest.java"
 printf '%s\n' 'class RawUtxoStoreTest fixture reopenPersisted mmap' \
-  >"$source_repository/storage/src/test/java/com/zw3rk/bean/storage/RawUtxoStoreTest.java"
+  >"$seed_repository/storage/src/test/java/com/zw3rk/bean/storage/RawUtxoStoreTest.java"
 printf '%s\n' '[package]' 'name = "ed25519-batch-fixture"' 'version = "0.0.0"' \
-  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.toml"
+  >"$seed_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.toml"
 printf '%s\n' '# fixture lock' \
-  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.lock"
+  >"$seed_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.lock"
 printf '%s\n' 'fixture rust cdylib source' \
-  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/src/lib.rs"
+  >"$seed_repository/crypto-ffi-sodium/native/ed25519-batch/src/lib.rs"
 printf '%s\n' 'fixture libsodium' \
-  >"$source_repository/fixture-native/libsodium/libsodium.fixture"
+  >"$seed_repository/fixture-native/libsodium/libsodium.fixture"
 printf '%s\n' 'fixture blst' \
-  >"$source_repository/fixture-native/blst/libblst.fixture"
+  >"$seed_repository/fixture-native/blst/libblst.fixture"
 printf '%s\n' 'fixture secp256k1' \
-  >"$source_repository/fixture-native/secp256k1/libsecp256k1.fixture"
+  >"$seed_repository/fixture-native/secp256k1/libsecp256k1.fixture"
 chmod 0755 \
-  "$source_repository/scripts/architecture/run-local-split-native-proof.sh" \
-  "$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
+  "$seed_repository/scripts/architecture/run-local-split-native-proof.sh" \
+  "$seed_repository/scripts/architecture/verify-local-split-native-proof.sh"
 
-git init -q "$source_repository"
-git -C "$source_repository" config user.name "Native proof fixture"
-git -C "$source_repository" config user.email "native-proof@example.invalid"
-git -C "$source_repository" add .
-git -C "$source_repository" -c commit.gpgsign=false commit -qm "fixture: native proof source"
-source_sha=$(git -C "$source_repository" rev-parse HEAD)
+git init -q "$seed_repository"
+git -C "$seed_repository" config user.name "Native proof fixture"
+git -C "$seed_repository" config user.email "native-proof@example.invalid"
+git -C "$seed_repository" add .
+git -C "$seed_repository" -c commit.gpgsign=false commit -qm "fixture: native proof source"
+source_sha=$(git -C "$seed_repository" rev-parse HEAD)
+tool_repository="$TMP/tool-repository"
+source_repository="$TMP/source-repository"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$tool_repository"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$source_repository"
 
 tools="$TMP/tools"
 mkdir "$tools"
@@ -137,8 +141,10 @@ fake_gradle="$tools/gradle"
 fake_java="$tools/java"
 fake_cargo="$tools/cargo"
 fake_rustc="$tools/rustc"
-real_git=$(command -v git)
-[[ "$real_git" == /* ]] || fail "test requires an absolute git executable"
+system_git=$(command -v git)
+[[ "$system_git" == /* ]] || fail "test requires an absolute git executable"
+fake_git="$tools/git"
+cp "$system_git" "$fake_git"
 
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
@@ -261,13 +267,13 @@ set -euo pipefail
 [[ "${1-}" == "--version" ]] || exit 1
 printf '%s\n' 'rustc 1.93.0 (fixture)'
 FAKE_RUSTC
-chmod 0755 "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc"
+chmod 0555 "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc" "$fake_git"
 
 output_parent="$TMP/output"
 mkdir "$output_parent"
 bundle="$output_parent/native-proof"
-coordinator="$source_repository/scripts/architecture/run-local-split-native-proof.sh"
-verifier="$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
+coordinator="$tool_repository/scripts/architecture/run-local-split-native-proof.sh"
+verifier="$tool_repository/scripts/architecture/verify-local-split-native-proof.sh"
 common=(
   --fixture-mode
   --repository "$source_repository"
@@ -276,7 +282,7 @@ common=(
   --java "$fake_java"
   --cargo "$fake_cargo"
   --rustc "$fake_rustc"
-  --git "$real_git"
+  --git "$fake_git"
   --output "$bundle"
 )
 
@@ -293,6 +299,8 @@ grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   || fail "coordinator left a symlink in the proof"
 [[ -z "$(git -C "$source_repository" status --porcelain=v1 --untracked-files=all)" ]] \
   || fail "coordinator mutated the source repository"
+[[ -z "$(git -C "$tool_repository" status --porcelain=v1 --untracked-files=all)" ]] \
+  || fail "coordinator mutated the tool repository"
 [[ "$(grep -Rhc '<testsuite ' "$bundle"/runs/*/junit/*.xml | awk '{s+=$1} END{print s}')" == 10 ]] \
   || fail "proof did not retain five exact JUnit suites for both runs"
 [[ "$(grep -Rhc 'skipped=\"0\" failures=\"0\" errors=\"0\"' \
@@ -322,6 +330,18 @@ expect_failure "output collision" "output must be absent" \
 expect_failure "output inside source" "outside the source repository" \
   "$coordinator" "${common[@]:0:${#common[@]}-2}" \
     --output "$source_repository/forbidden-output"
+same_root_common=("${common[@]/$source_repository/$tool_repository}")
+same_root_common=("${same_root_common[@]:0:${#same_root_common[@]}-2}" \
+  --output "$output_parent/same-root")
+expect_failure "same tool and source root" "tool root and source repository must be disjoint" \
+  "$coordinator" "${same_root_common[@]}"
+nested_repository="$tool_repository/nested/source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$nested_repository"
+nested_root_common=("${common[@]/$source_repository/$nested_repository}")
+nested_root_common=("${nested_root_common[@]:0:${#nested_root_common[@]}-2}" \
+  --output "$output_parent/nested-root")
+expect_failure "nested tool and source roots" "tool root and source repository must be disjoint" \
+  "$coordinator" "${nested_root_common[@]}"
 expect_failure "colliding cold caches" "proof work paths must be pairwise disjoint" \
   env BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_CACHES=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
@@ -334,6 +354,27 @@ expect_failure "clone shared inode" "fresh source clones share regular-file inod
   env BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_CLONES=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$output_parent/clone-hardlinks"
+expect_failure "native input coherent swap" "native input changed after snapshot" \
+  env BEAN_NATIVE_PROOF_FIXTURE_MUTATE_NATIVE=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/native-swap"
+mutated_tools="$TMP/mutated-tools"
+cp -R "$tools" "$mutated_tools"
+find "$mutated_tools" -type f -exec chmod 0555 {} +
+tool_mutation_common=(
+  --fixture-mode
+  --repository "$source_repository"
+  --source-sha "$source_sha"
+  --gradle "$mutated_tools/gradle"
+  --java "$mutated_tools/java"
+  --cargo "$mutated_tools/cargo"
+  --rustc "$mutated_tools/rustc"
+  --git "$mutated_tools/git"
+  --output "$output_parent/tool-swap"
+)
+expect_failure "runtime tool coherent swap" "runtime tool changed after execution" \
+  env BEAN_NATIVE_PROOF_FIXTURE_MUTATE_TOOL=1 \
+    "$coordinator" "${tool_mutation_common[@]}"
 
 negative_root="$TMP/negative"
 mkdir "$negative_root"
