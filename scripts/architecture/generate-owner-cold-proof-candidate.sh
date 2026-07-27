@@ -155,6 +155,14 @@ entry_mode() {
   fi
 }
 
+path_identity() {
+  if stat -c '%d:%i' "$1" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$1"
+  else
+    stat -f '%d:%i' "$1"
+  fi
+}
+
 owner_projects() {
   case "$1" in
     zw3rk)
@@ -324,11 +332,20 @@ output_name=${output##*/}
 private=$(mktemp -d "$output_parent/.${output_name}.private.XXXXXX")
 stage=$(mktemp -d "$output_parent/.${output_name}.staging.XXXXXX")
 installed=0
+reservation_active=0
+reservation_identity=
 cleanup() {
   find -P "$private" "$stage" -type d -exec chmod u+rwx {} + 2>/dev/null || true
   rm -rf "$private"
   if [[ "$installed" == 0 ]]; then
     rm -rf "$stage"
+  fi
+  if [[ "$reservation_active" == 1 \
+    && -d "$output" && ! -L "$output" \
+    && "$(path_identity "$output" 2>/dev/null || true)" == \
+      "$reservation_identity" ]]; then
+    find -P "$output" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+    rm -rf "$output"
   fi
 }
 trap cleanup EXIT
@@ -535,6 +552,33 @@ done <"$expected_payload"
 
 assert_source_roots_unchanged
 verify_artifact_inputs
-mv "$stage" "$output"
+[[ ! -e "$output" && ! -L "$output" ]] \
+  || fail "output target was claimed during candidate publication"
+mkdir -m 0700 "$output" 2>/dev/null \
+  || fail "output target was claimed during candidate publication"
+reservation_active=1
+reservation_identity=$(path_identity "$output")
+find "$stage" -type d -exec chmod u+rwx {} +
+shopt -s dotglob nullglob
+stage_entries=("$stage"/*)
+shopt -u dotglob nullglob
+((${#stage_entries[@]} > 0)) || fail "candidate staging directory is empty"
+mv "${stage_entries[@]}" "$output/"
+rmdir "$stage"
+find "$output" -type d -exec chmod 0555 {} +
+while IFS= read -r path; do
+  [[ -f "$output/$path" && ! -L "$output/$path" ]] \
+    || fail "published candidate payload is absent: $path"
+  [[ "$(sha256_file "$output/$path")" == \
+    "$(awk -F '\t' -v wanted="$path" '$1 == wanted {print $2}' \
+      "$output/candidate-manifest.tsv")" ]] \
+    || fail "published candidate payload differs from its manifest: $path"
+done <"$expected_payload"
+[[ -f "$output/candidate-manifest.tsv" \
+  && ! -L "$output/candidate-manifest.tsv" ]] \
+  || fail "published candidate manifest is absent"
+assert_source_roots_unchanged
+verify_artifact_inputs
 installed=1
+reservation_active=0
 printf 'PASS: generated unreviewed owner cold-proof candidate: %s\n' "$output"

@@ -156,6 +156,14 @@ entry_links() {
   fi
 }
 
+path_identity() {
+  if stat -c '%d:%i' "$1" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$1"
+  else
+    stat -f '%d:%i' "$1"
+  fi
+}
+
 assert_immutable() {
   local path=$1
   local mode
@@ -387,12 +395,21 @@ PERL
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-package-verify.XXXXXX")
 stage=
 installed=0
+reservation_active=0
+reservation_identity=
 cleanup() {
   find -P "$tmp" -type d -exec chmod u+rwx {} + 2>/dev/null || true
   rm -rf "$tmp"
   if [[ -n "$stage" && "$installed" == 0 ]]; then
     find -P "$stage" -type d -exec chmod u+rwx {} + 2>/dev/null || true
     rm -rf "$stage"
+  fi
+  if [[ "$reservation_active" == 1 \
+    && -d "$output" && ! -L "$output" \
+    && "$(path_identity "$output" 2>/dev/null || true)" == \
+      "$reservation_identity" ]]; then
+    find -P "$output" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+    rm -rf "$output"
   fi
 }
 trap cleanup EXIT
@@ -534,7 +551,7 @@ validate_candidate
   || fail "reviewed metadata changed during bundle packaging"
 assert_source_roots_unchanged
 
-verifier_output=$(
+stage_verifier_output=$(
   "$VERIFIER" \
     --repository "$repository" \
     --bundle "$stage" \
@@ -542,12 +559,42 @@ verifier_output=$(
     --cut-sha "$cut_sha" \
     --version "$version"
 ) || fail "reviewed metadata or packaged bundle failed the landed verifier"
+[[ "$stage_verifier_output" == bundle_sha256=* ]] \
+  || fail "landed verifier did not emit the bundle identity"
 
 validate_candidate
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle verification"
 assert_source_roots_unchanged
-mv "$stage" "$output"
+[[ ! -e "$output" && ! -L "$output" ]] \
+  || fail "output target was claimed during bundle publication"
+mkdir -m 0700 "$output" 2>/dev/null \
+  || fail "output target was claimed during bundle publication"
+reservation_active=1
+reservation_identity=$(path_identity "$output")
+find "$stage" -type d -exec chmod u+rwx {} +
+shopt -s dotglob nullglob
+stage_entries=("$stage"/*)
+shopt -u dotglob nullglob
+((${#stage_entries[@]} > 0)) || fail "bundle staging directory is empty"
+mv "${stage_entries[@]}" "$output/"
+rmdir "$stage"
+find "$output" -type d -exec chmod 0555 {} +
+verifier_output=$(
+  "$VERIFIER" \
+    --repository "$repository" \
+    --bundle "$output" \
+    --owner "$owner" \
+    --cut-sha "$cut_sha" \
+    --version "$version"
+) || fail "published reviewed bundle failed exact verification"
+[[ "$verifier_output" == "$stage_verifier_output" ]] \
+  || fail "published reviewed bundle identity differs from staging"
+validate_candidate
+[[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
+  || fail "reviewed metadata changed during bundle publication"
+assert_source_roots_unchanged
 installed=1
+reservation_active=0
 printf '%s\n' "$verifier_output"
 printf 'PASS: packaged reviewed owner cold-proof bundle: %s\n' "$output"
