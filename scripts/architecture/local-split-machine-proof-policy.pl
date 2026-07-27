@@ -6,7 +6,7 @@ sub fail {
   die "local-split-machine-proof-policy: $_[0]\n";
 }
 
-my ($table, $artifact_family, $scope);
+my ($table, $artifact_family, $scope, $native_rows, $distribution_rows);
 while (@ARGV) {
   my $argument = shift @ARGV;
   if ($argument eq "--table") {
@@ -18,12 +18,26 @@ while (@ARGV) {
   } elsif ($argument eq "--scope") {
     @ARGV or fail("--scope requires a value");
     $scope = shift @ARGV;
+  } elsif ($argument eq "--native-rows") {
+    @ARGV or fail("--native-rows requires a value");
+    $native_rows = shift @ARGV;
+  } elsif ($argument eq "--distribution-rows") {
+    @ARGV or fail("--distribution-rows requires a value");
+    $distribution_rows = shift @ARGV;
   } elsif ($argument eq "-h" || $argument eq "--help") {
     print <<'USAGE';
 Usage: local-split-machine-proof-policy.pl \
   --table R12_TABLE \
   --artifact-family ZW3RK_ARTIFACT_FAMILY \
   --scope artifact+configuration+global-closure
+
+Usage with accepted current-platform native and distribution proof:
+  local-split-machine-proof-policy.pl \
+    --table R12_TABLE \
+    --artifact-family ZW3RK_ARTIFACT_FAMILY \
+    --scope artifact+configuration+native+distribution+global-closure \
+    --native-rows NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE \
+    --distribution-rows DIST-BITGONG,DIST-KALXAS
 USAGE
     exit 0;
   } else {
@@ -33,8 +47,21 @@ USAGE
 defined($table) or fail("--table is required");
 defined($artifact_family) or fail("--artifact-family is required");
 defined($scope) or fail("--scope is required");
-$scope eq "artifact+configuration+global-closure"
+my $full_scope =
+  $scope eq "artifact+configuration+native+distribution+global-closure";
+$scope eq "artifact+configuration+global-closure" || $full_scope
   or fail("unsupported machine proof scope: $scope");
+if ($full_scope) {
+  defined($native_rows) or fail("--native-rows is required for the full proof scope");
+  defined($distribution_rows)
+    or fail("--distribution-rows is required for the full proof scope");
+  $native_rows eq "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE"
+    or fail("native proof rows differ from the exact scope");
+  $distribution_rows eq "DIST-BITGONG,DIST-KALXAS"
+    or fail("distribution proof rows differ from the exact scope");
+} elsif (defined($native_rows) || defined($distribution_rows)) {
+  fail("native/distribution proof rows require the full proof scope");
+}
 
 sub slurp {
   my ($path, $label) = @_;
@@ -85,6 +112,7 @@ my $header = join "\t", qw(
   or fail("R12 table header differs from the exact schema");
 my %seen_id;
 my @eligible;
+my (%accepted_native, %accepted_distribution);
 for my $line (@table_line) {
   my @field = split /\t/, $line, -1;
   @field == 18 or fail("R12 table row does not contain exactly 18 columns");
@@ -152,6 +180,114 @@ for my $line (@table_line) {
     next;
   }
 
+  if ($full_scope && $id =~ /\ANATIVE-(?:CRYPTO|NODE\.DIFFUSION|STORAGE)\z/) {
+    my $valid =
+      $id eq "NATIVE-CRYPTO"
+        ? $kind eq "native"
+          && $consumer_owner eq "kalxas+bitgongjakso"
+          && $consumer_project eq "crypto-ffi-sodium"
+          && $consumer_path eq "-"
+          && $provider_project eq "crypto-ffi-sodium"
+          && $provider_symbol eq "libsodium+blst+ed25519batch+libsecp256k1"
+          && $provider_source eq "crypto-ffi-sodium/src/main/java"
+          && $classification eq "required"
+          && $purpose eq "native-runtime-closure-manual"
+          && $artifact eq "project::crypto-ffi-sodium\@0.0.1-SNAPSHOT"
+          && $compatibility eq "lockstep-0.x"
+          && $closure eq "macos-aarch64+linux-x86_64+linux-aarch64"
+          && $evidence
+            eq "base-source-scan+flake-native-bundle+System.mapLibraryName+FFM+enable-native-access"
+          && $remediation eq "PKG-16,PKG-16B"
+          && $decision eq "D-02A"
+          && $status eq "BLOCKED-D06"
+        : $id eq "NATIVE-NODE.DIFFUSION"
+          ? $kind eq "native"
+            && $consumer_owner eq "bitgongjakso"
+            && $consumer_project eq "node-diffusion"
+            && $consumer_path eq "-"
+            && $provider_project eq "node-diffusion"
+            && $provider_symbol eq "macos-libproc+FFM"
+            && $provider_source
+              eq "node-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java"
+            && $classification eq "required"
+            && $purpose eq "native-runtime-closure-manual"
+            && $artifact eq "project::node-diffusion\@0.0.1-SNAPSHOT"
+            && $compatibility eq "lockstep-0.x"
+            && $closure
+              eq "macos-aarch64+macos-x86_64;linux-procfs-no-shared-library"
+            && $evidence eq "base-source-scan+libproc+FFM+enable-native-access"
+            && $remediation eq "PKG-16,PKG-16B"
+            && $decision eq "D-02A"
+            && $status eq "BLOCKED-D06"
+          : $kind eq "native"
+            && $consumer_owner eq "kalxas+bitgongjakso"
+            && $consumer_project eq "storage"
+            && $consumer_path eq "-"
+            && $provider_project eq "storage"
+            && $provider_symbol eq "FFM-mmap"
+            && $provider_source eq "storage/src/main/java"
+            && $classification eq "required"
+            && $purpose eq "native-access-manual-no-shared-library"
+            && $artifact eq "project::storage\@0.0.1-SNAPSHOT"
+            && $compatibility eq "lockstep-0.x"
+            && $closure eq "enable-native-access=ALL-UNNAMED"
+            && $evidence eq "ADR-0008+ADR-0010"
+            && $remediation eq "PKG-16"
+            && $decision eq "D-02A"
+            && $status eq "BLOCKED-D06";
+    $valid
+      or fail("R12 native row differs from the exact machine-proof contract: $id");
+    $accepted_native{$id} = 1;
+    push @eligible, $id;
+    next;
+  }
+
+  if ($full_scope && $id =~ /\ADIST-(?:BITGONG|KALXAS)\z/) {
+    my $valid =
+      $id eq "DIST-BITGONG"
+        ? $kind eq "distribution"
+          && $consumer_owner eq "bitgongjakso"
+          && $consumer_project
+            eq "bean-wallet+node-ops-forge+node-ops-tools+relay-app+tx-fuzzer"
+          && $consumer_path eq "-"
+          && $provider_project eq "gradle"
+          && $provider_symbol eq "application+installDist+JavaExec"
+          && $provider_source eq "-"
+          && $classification eq "overapproximation"
+          && $purpose eq "inventory-not-path-sliced-closure"
+          && $artifact eq "-"
+          && $compatibility eq "lockstep-0.x"
+          && $closure
+            eq "runtimeClasspath+applicationDefaultJvmArgs+native-access"
+          && $evidence eq "r12-committed-application-plugin-inventory"
+          && $remediation eq "PKG-16D"
+          && $decision eq "D-02A"
+          && $status eq "OVERAPPROXIMATION"
+        : $kind eq "distribution"
+          && $consumer_owner eq "kalxas"
+          && $consumer_project
+            eq "bean-index+sentry-agent+sentry-coordinator+sentry-enricher+sentry-forktracker+sentry-ingest+sentry-validator"
+          && $consumer_path eq "-"
+          && $provider_project eq "gradle"
+          && $provider_symbol eq "application+installDist+JavaExec"
+          && $provider_source eq "-"
+          && $classification eq "overapproximation"
+          && $purpose eq "destination-closure-not-measured"
+          && $artifact eq "-"
+          && $compatibility eq "lockstep-0.x"
+          && $closure
+            eq "runtimeClasspath+applicationDefaultJvmArgs+native-access"
+          && $evidence eq "r12-committed-application-plugin-inventory"
+          && $remediation eq "PKG-16C"
+          && $decision eq "D-02A"
+          && $status eq "OVERAPPROXIMATION";
+    $valid
+      or fail("R12 distribution row differs from the exact machine-proof contract: $id");
+    $accepted_distribution{$id} = 1;
+    push @eligible, $id;
+    next;
+  }
+
   if ($id eq "CLOSURE-CURRENT") {
     next unless $kind eq "closure";
     next unless $consumer_owner eq "-"
@@ -166,6 +302,17 @@ for my $line (@table_line) {
     next unless $remediation eq "PKG-16C,PKG-16D";
     next unless $decision eq "D-02A" && $status eq "OVERAPPROXIMATION";
     push @eligible, $id;
+  }
+}
+
+if ($full_scope) {
+  for my $id (qw(NATIVE-CRYPTO NATIVE-NODE.DIFFUSION NATIVE-STORAGE)) {
+    $accepted_native{$id}
+      or fail("R12 table omits exact machine-proven native row: $id");
+  }
+  for my $id (qw(DIST-BITGONG DIST-KALXAS)) {
+    $accepted_distribution{$id}
+      or fail("R12 table omits exact machine-proven distribution row: $id");
   }
 }
 
