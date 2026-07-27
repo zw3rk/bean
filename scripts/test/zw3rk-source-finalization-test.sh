@@ -101,6 +101,19 @@ git_commit_all() {
     git -C "$repository" commit -qm "$message"
 }
 
+install_safe_fixture_hooks() {
+  local repository=$1
+  mkdir -p "$repository/scripts/hooks"
+  local hook
+  for hook in pre-commit commit-msg pre-push; do
+    {
+      printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+      printf "printf 'PASS fixture %s hook\\\\n' >/dev/null\n" "$hook"
+    } >"$repository/scripts/hooks/$hook"
+    chmod +x "$repository/scripts/hooks/$hook"
+  done
+}
+
 expected_final_commit() {
   local source=$1
   local cut_sha=$2
@@ -163,11 +176,22 @@ new_fixture() {
   printf 'combined source\n' >"$source/combined.txt"
   printf 'zw3rk node\n' >"$source/node.txt"
   write_fixture_makefile "$source/Makefile"
+  install_safe_fixture_hooks "$source"
   git_commit_all "$source" "fixture: combined cut"
   git -C "$source" remote add origin \
     https://example.invalid/zw3rk/cardano-bean.git
   git -C "$source" config branch.master.remote origin
   git -C "$source" config branch.master.merge refs/heads/master
+  git -C "$source" config core.hooksPath "$source/.git/hooks"
+  git -C "$source" config extensions.worktreeConfig true
+  git -C "$source" config rerere.enabled true
+  git -C "$source" config rerere.autoupdate false
+  git -C "$source" config --add credential.helper ""
+  git -C "$source" config --add credential.helper '!gh auth git-credential'
+  cp "$source/scripts/hooks/pre-commit" "$source/.git/hooks/pre-commit"
+  chmod +x "$source/.git/hooks/pre-commit"
+  ln -s ../../scripts/hooks/commit-msg "$source/.git/hooks/commit-msg"
+  ln -s ../../scripts/hooks/pre-push "$source/.git/hooks/pre-push"
   local cut_sha
   cut_sha=$(git -C "$source" rev-parse HEAD)
   printf '%s\n' "$cut_sha" >"$base/cut-sha"
@@ -177,6 +201,7 @@ new_fixture() {
   git -C "$rehearsal" config user.email "fixture@example.invalid"
   printf 'zw3rk node retained\n' >"$rehearsal/node.txt"
   write_fixture_makefile "$rehearsal/Makefile"
+  install_safe_fixture_hooks "$rehearsal"
   git_commit_all "$rehearsal" "fixture: accepted zw3rk rehearsal"
   local rehearsal_head tree_oid final_commit
   rehearsal_head=$(git -C "$rehearsal" rev-parse HEAD)
@@ -199,10 +224,16 @@ new_fixture() {
     printf 'version=0.1.0-cut.%s\n' "${cut_sha:0:12}"
     printf 'ledger_sha256=%s\n' "$(sha256_file "$base/artifacts/ledger.tsv")"
   } >"$archive/inputs/artifact-tuple.properties"
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" git-tree-ledger \
+    --repository "$rehearsal" --commit HEAD \
+    --output "$archive/evidence/zw3rk/final-tree.tsv"
+  local accepted_tree_sha
+  accepted_tree_sha=$(sha256_file "$archive/evidence/zw3rk/final-tree.tsv")
   {
-    printf 'format=bean-owner-final-tree-v1\n'
+    printf 'format=bean-local-split-owner-final-v1\n'
     printf 'owner=zw3rk\n'
-    printf 'tree_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
+    printf 'head=%s\n' "$rehearsal_head"
+    printf 'tree_sha256=%s\n' "$accepted_tree_sha"
   } >"$archive/evidence/zw3rk/final.properties"
   {
     printf 'format=bean-split-downstream-validation-v1\n'
@@ -225,7 +256,7 @@ new_fixture() {
     printf 'zw3rk_prune_staging=%s\n' "$rehearsal"
     printf 'zw3rk_rehearsal_inode=%s\n' "$(path_identity "$rehearsal")"
     printf 'zw3rk_rehearsal_head=%s\n' "$rehearsal_head"
-    printf 'zw3rk_rehearsal_tree_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
+    printf 'zw3rk_rehearsal_tree_sha256=%s\n' "$accepted_tree_sha"
     printf 'coordinator_archive=%s\n' "$archive"
   } >"$archive/plan.properties"
   {
@@ -290,8 +321,12 @@ assert_prepared() {
     || fail "prepared final tree differs from rehearsal"
   git -C "$archive/finalization/staged/zw3rk-final" fsck --full --no-dangling \
     >/dev/null
-  git -C "$archive/finalization/evidence/source-before-finalization.bundle" \
-    bundle verify >/dev/null
+  [[ -f "$archive/finalization/evidence/source-before-finalization.bundle" \
+    && ! -L "$archive/finalization/evidence/source-before-finalization.bundle" ]] \
+    || fail "source recovery bundle is absent or a symlink"
+  git -C "$base/source/cardano-bean" bundle verify \
+    "$archive/finalization/evidence/source-before-finalization.bundle" \
+    >/dev/null
 }
 
 wait_for_barrier() {
@@ -369,10 +404,10 @@ expect_failure "unsafe config" "source local config contains an unsafe key" \
   run_finalizer prepare "$unsafe_config"
 
 active_hook=$(new_fixture active-hook)
-printf '#!/usr/bin/env bash\nexit 0\n' \
+printf '#!/usr/bin/env bash\nprintf unsafe\n' \
   >"$active_hook/source/cardano-bean/.git/hooks/pre-commit"
 chmod +x "$active_hook/source/cardano-bean/.git/hooks/pre-commit"
-expect_failure "active hook" "source has an active or symlink Git hook" \
+expect_failure "active hook" "source active hook differs from its tracked CUT hook" \
   run_finalizer prepare "$active_hook"
 
 linked=$(new_fixture linked-worktree)
