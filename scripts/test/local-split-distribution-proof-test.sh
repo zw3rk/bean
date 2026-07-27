@@ -152,7 +152,41 @@ version="0.1.0-cut.${source_sha:0:12}"
 printf 'archive bytes %s\n' "$version" >"$output/cardano-bean-node-fixture.tar.gz"
 printf 'source_sha=%s\nversion=%s\nos=fixture\narch=fixture\narchive=cardano-bean-node-fixture.tar.gz\n' \
   "$source_sha" "$version" >"$output/provenance.properties"
-printf 'contents\n' >"$output/contents.sha256.tsv"
+payload=$(mktemp -d)
+trap 'rm -rf "$payload"' EXIT
+mkdir -p "$payload/bin" "$payload/jdk/bin" "$payload/lib" "$payload/lib-native"
+cat >"$payload/bin/cardano-bean" <<'NODE'
+#!/usr/bin/env bash
+set -euo pipefail
+test "${1-}" = native-smoke
+printf 'PASS fixture native smoke\n'
+NODE
+chmod 0555 "$payload/bin/cardano-bean"
+printf 'fixture java\n' >"$payload/jdk/bin/java"
+printf 'node jar\n' >"$payload/lib/node-app.jar"
+printf 'fixture sodium\n' >"$payload/lib-native/libsodium.fixture"
+printf 'fixture blst\n' >"$payload/lib-native/libblst.fixture"
+printf 'fixture secp\n' >"$payload/lib-native/libsecp256k1.fixture"
+(
+  cd "$payload"
+  printf 'path\tsha256\tmode\tsize\n'
+  find . -type f -print0 | LC_ALL=C sort -z \
+    | while IFS= read -r -d '' path; do
+        relative=${path#./}
+        if stat -c '%a' "$path" >/dev/null 2>&1; then
+          mode=$(stat -c '%a' "$path")
+          size=$(stat -c '%s' "$path")
+        else
+          mode=$(stat -f '%Lp' "$path")
+          size=$(stat -f '%z' "$path")
+        fi
+        printf '%s\t%s\t%04d\t%s\n' \
+          "$relative" "$(shasum -a 256 "$path" | awk '{print $1}')" \
+          "$mode" "$size"
+      done
+) >"$output/contents.sha256.tsv"
+rm -rf "$payload"
+trap - EXIT
 printf '{"bomFormat":"CycloneDX"}\n' >"$output/sbom.cdx.json"
 (
   cd "$output"
@@ -195,7 +229,7 @@ while (($#)); do
   shift
 done
 test -f "$repository/sha256sums.tsv"
-mkdir -p "$output/bin" "$output/lib"
+mkdir -p "$output/bin" "$output/jdk/bin" "$output/lib" "$output/lib-native"
 cat >"$output/bin/cardano-bean" <<'NODE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -203,7 +237,11 @@ test "${1-}" = native-smoke
 printf 'PASS fixture native smoke\n'
 NODE
 chmod 0555 "$output/bin/cardano-bean"
+printf 'fixture java\n' >"$output/jdk/bin/java"
 printf 'node jar\n' >"$output/lib/node-app.jar"
+printf 'fixture sodium\n' >"$output/lib-native/libsodium.fixture"
+printf 'fixture blst\n' >"$output/lib-native/libblst.fixture"
+printf 'fixture secp\n' >"$output/lib-native/libsecp256k1.fixture"
 FAKE
 
 cat >"$source_repository/scripts/check-local-node-distribution-closure.sh" <<'FAKE'
@@ -265,10 +303,12 @@ for application in $applications; do
     continue
   fi
   mkdir -p "$output/$application"
-  printf 'application {\n    mainClass.set("fixture.%s.Main")\n}\n' "$application" \
+  printf 'plugins {\n    application\n}\napplication {\n    mainClass.set("fixture.%s.Main")\n}\n' \
+    "$application" \
     >"$output/$application/build.gradle.kts"
 done
-if [[ -n "${BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP:-}" ]]; then
+if [[ "$owner" == bitgongjakso \
+  && -n "${BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP:-}" ]]; then
   application=$BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP
   mkdir -p "$output/$application"
   printf 'plugins {\n    application\n}\n' >"$output/$application/build.gradle.kts"
@@ -413,7 +453,7 @@ grep -Fq \
   "$TMP/verifier.out" || fail "verifier omitted exact proof scope"
 grep -Fq \
   'census_authority=distribution-rows-only-native-rows-open-d06-d08' \
-  "$proof_output/execution.properties" \
+  "$TMP/verifier.out" \
   || fail "proof overclaims native census authority"
 
 for required in \
@@ -577,7 +617,7 @@ expect_failure "colliding proof identities" "identity ledger aliases roles" \
 wrong_owner_args=("${common[@]}")
 for index in "${!wrong_owner_args[@]}"; do
   if [[ "${wrong_owner_args[$index]}" == "$TMP/zw3rk-proof" ]]; then
-    wrong_owner_args[$index]="$TMP/kalxas-proof"
+    wrong_owner_args[index]="$TMP/kalxas-proof"
   fi
 done
 expect_failure "swapped owner proof" "zw3rk owner proof failed" \
@@ -604,6 +644,7 @@ expect_failure "stale source" "bundle source SHA differs from repository HEAD" \
   "$verifier" --allow-fixture \
     --repository "$source_repository" --bundle "$proof_output"
 
+# shellcheck disable=SC2016 # This is an intentional literal source-code assertion.
 ! grep -Fq 'comm -12 "$left_ids" "$right_ids" | grep -q .' "$COORDINATOR_SOURCE" \
   || fail "shared-inode detection remains SIGPIPE-prone under pipefail"
 grep -Fq 'committed_artifact_verifier' "$COORDINATOR_SOURCE" \

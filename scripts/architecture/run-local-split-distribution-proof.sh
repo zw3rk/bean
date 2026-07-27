@@ -69,6 +69,8 @@ done
 canonical_directory() {
   local path=$1
   local label=$2
+  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
+    || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -d "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute existing non-symlink directory"
   local physical
@@ -80,6 +82,8 @@ canonical_directory() {
 canonical_file() {
   local path=$1
   local label=$2
+  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
+    || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -f "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute existing non-symlink regular file"
   local parent name physical
@@ -106,6 +110,8 @@ canonical_git_top() {
 canonical_executable() {
   local path=$1
   local label=$2
+  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
+    || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -f "$path" && -x "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute executable non-symlink regular file"
   local parent name physical
@@ -120,6 +126,8 @@ canonical_executable() {
 canonical_absent_directory() {
   local path=$1
   local label=$2
+  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
+    || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && ! -e "$path" && ! -L "$path" ]] \
     || fail "$label must be absent at an absolute path"
   local parent name physical
@@ -239,10 +247,30 @@ assert_no_shared_regular_inodes() {
   local label=$3
   local left_ids="$work/private/inodes-left.$$"
   local right_ids="$work/private/inodes-right.$$"
+  local intersection_status
   file_identity_ledger "$left" "$left_ids"
   file_identity_ledger "$right" "$right_ids"
-  if comm -12 "$left_ids" "$right_ids" | grep -q .; then
+  if LC_ALL=C perl - "$left_ids" "$right_ids" <<'PERL'
+use strict;
+use warnings;
+my ($left, $right) = @ARGV;
+open my $left_fh, "<:raw", $left or die "cannot read left inode ledger: $!\n";
+my %left = map { chomp; $_ => 1 } <$left_fh>;
+close $left_fh or die "cannot close left inode ledger: $!\n";
+open my $right_fh, "<:raw", $right or die "cannot read right inode ledger: $!\n";
+while (my $identity = <$right_fh>) {
+  chomp $identity;
+  exit 0 if exists $left{$identity};
+}
+close $right_fh or die "cannot close right inode ledger: $!\n";
+exit 1;
+PERL
+  then
     fail "$label shares regular-file inodes"
+  else
+    intersection_status=$?
+    [[ "$intersection_status" == 1 ]] \
+      || fail "$label inode-intersection check failed"
   fi
   rm -f "$left_ids" "$right_ids"
 }
@@ -315,6 +343,12 @@ copy_exact_tree() {
   )
 }
 
+make_tree_removable_no_follow() {
+  local root=$1
+  find -P "$root" -type f -exec chmod u+rw {} + 2>/dev/null || true
+  find -P "$root" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+}
+
 ROOT=$(canonical_git_top "$ROOT" "coordinator script root")
 repository=$(canonical_git_top "$repository" "repository")
 artifact_repository=$(canonical_directory "$artifact_repository" "artifact repository")
@@ -343,12 +377,20 @@ for proof in \
 done
 assert_immutable_regular_file "$artifact_tuple" "artifact tuple"
 
+for source_root in "$ROOT" "$repository"; do
+  if path_contains "$source_root" "$output" || path_contains "$output" "$source_root"; then
+    fail "output must be outside and disjoint from every source/tool repository"
+  fi
+done
 for external in \
   "$artifact_repository" "$artifact_tuple" "$zw3rk_owner_proof_bundle" \
   "$bitgongjakso_owner_proof_bundle" "$kalxas_owner_proof_bundle" "$gradle"; do
-  if path_contains "$repository" "$external" || path_contains "$external" "$repository"; then
-    fail "proof inputs must be outside and disjoint from the source repository"
-  fi
+  for source_root in "$ROOT" "$repository"; do
+    if path_contains "$source_root" "$external" \
+      || path_contains "$external" "$source_root"; then
+      fail "proof inputs must be outside and disjoint from every source/tool repository"
+    fi
+  done
   if path_contains "$output" "$external" || path_contains "$external" "$output"; then
     fail "output must be disjoint from every proof input"
   fi
@@ -359,10 +401,13 @@ verifier="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
 committed_coordinator="$repository/scripts/architecture/run-local-split-distribution-proof.sh"
 committed_verifier="$repository/scripts/architecture/verify-local-split-distribution-proof.sh"
 owner_verifier="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+committed_owner_verifier="$repository/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 artifact_verifier="$ROOT/scripts/verify-local-artifact-repository.sh"
+committed_artifact_verifier="$repository/scripts/verify-local-artifact-repository.sh"
 for path in \
   "$coordinator" "$verifier" "$committed_coordinator" "$committed_verifier" \
-  "$owner_verifier" "$artifact_verifier"; do
+  "$owner_verifier" "$committed_owner_verifier" \
+  "$artifact_verifier" "$committed_artifact_verifier"; do
   [[ -x "$path" && -f "$path" && ! -L "$path" ]] \
     || fail "a required source-bound proof tool is absent"
 done
@@ -370,6 +415,12 @@ done
   || fail "committed coordinator differs from the executing coordinator"
 [[ $(sha256_file "$verifier") == "$(sha256_file "$committed_verifier")" ]] \
   || fail "committed verifier differs from the executing coordinator"
+[[ $(sha256_file "$owner_verifier") == \
+  "$(sha256_file "$committed_owner_verifier")" ]] \
+  || fail "committed owner verifier differs from the executing owner verifier"
+[[ $(sha256_file "$artifact_verifier") == \
+  "$(sha256_file "$committed_artifact_verifier")" ]] \
+  || fail "committed artifact verifier differs from the executing artifact verifier"
 
 if [[ "$fixture_mode" == 1 ]]; then
   [[ -f "$repository/.bean-local-split-distribution-proof-fixture" \
@@ -386,13 +437,31 @@ else
     || fail "JAVA_HOME must name the pinned JDK"
   for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST \
     CARDANO_BEAN_LIBSECP256K1; do
-    [[ -n "${!variable:-}" && -d "${!variable}" ]] \
+    [[ -n "${!variable:-}" ]] \
       || fail "$variable must name its pinned native-library directory"
+    resolved_runtime=$(canonical_directory \
+      "${!variable}" "$variable native-library directory")
+    printf -v "$variable" '%s' "$resolved_runtime"
+    export "${variable?}"
+  done
+  JAVA_HOME=$(canonical_directory "$JAVA_HOME" "JAVA_HOME")
+  export JAVA_HOME
+  for runtime_input in \
+    "$JAVA_HOME" "$CARDANO_BEAN_LIBSODIUM" "$CARDANO_BEAN_LIBBLST" \
+    "$CARDANO_BEAN_LIBSECP256K1"; do
+    for source_root in "$ROOT" "$repository"; do
+      if path_contains "$source_root" "$runtime_input" \
+        || path_contains "$runtime_input" "$source_root"; then
+        fail "runtime inputs must be outside every source/tool repository"
+      fi
+    done
+    if path_contains "$output" "$runtime_input" \
+      || path_contains "$runtime_input" "$output"; then
+      fail "output must be disjoint from every runtime input"
+    fi
   done
 fi
 
-gradle_version=$("$gradle" --version 2>/dev/null | awk '/^Gradle / {print $2; exit}')
-[[ "$gradle_version" == 9.4.1 ]] || fail "Gradle 9.4.1 is required"
 git_executable=$(
   perl -MCwd=abs_path -e 'my $path = abs_path(shift); defined($path) or exit 1; print $path' \
     "$(command -v git)"
@@ -475,6 +544,7 @@ umask 077
 mkdir "$output" || fail "output could not be reserved"
 output_identity=$(path_identity "$output")
 work=$(mktemp -d "$output_parent/.$output_name.work.XXXXXX")
+work_identity=$(path_identity "$work")
 mkdir -p "$work/private" "$work/proof/inputs/owner-proofs" \
   "$work/proof/node/run-1/evidence" "$work/proof/node/run-2/evidence" \
   "$work/proof/owners"
@@ -482,13 +552,14 @@ published=0
 cleanup() {
   local status=$1
   trap - EXIT INT TERM HUP
-  if [[ -d "$work" ]]; then
-    chmod -R u+w "$work" 2>/dev/null || true
+  if [[ -d "$work" && ! -L "$work" \
+    && "$(path_identity "$work" 2>/dev/null || true)" == "$work_identity" ]]; then
+    make_tree_removable_no_follow "$work"
     rm -rf "$work"
   fi
   if [[ "$published" == 0 && -d "$output" && ! -L "$output" \
     && "$(path_identity "$output" 2>/dev/null || true)" == "$output_identity" ]]; then
-    chmod -R u+w "$output" 2>/dev/null || true
+    make_tree_removable_no_follow "$output"
     rm -rf "$output"
   fi
   exit "$status"
@@ -497,6 +568,21 @@ trap 'cleanup $?' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 trap 'cleanup 129' HUP
+
+version_cache="$work/private/gradle-version-cache"
+[[ ! -e "$version_cache" && ! -L "$version_cache" ]] \
+  || fail "Gradle version cache must begin absent"
+gradle_version=$(
+  GRADLE_USER_HOME="$version_cache" \
+    "$gradle" --version 2>/dev/null \
+    | awk '/^Gradle / && !seen { version = $2; seen = 1 } END { if (seen) print version }'
+)
+[[ "$gradle_version" == 9.4.1 ]] || fail "Gradle 9.4.1 is required"
+if [[ ! -e "$version_cache" && ! -L "$version_cache" ]]; then
+  mkdir "$version_cache"
+fi
+[[ -d "$version_cache" && ! -L "$version_cache" ]] \
+  || fail "Gradle version cache path could not be retained"
 
 cp "$artifact_tuple" "$work/proof/inputs/artifact-tuple.properties"
 chmod 0600 "$work/proof/inputs/artifact-tuple.properties"
@@ -533,7 +619,8 @@ assert_no_shared_regular_inodes \
 export BEAN_DISTRIBUTION_PROOF_GRADLE="$gradle"
 bean_distribution_proof_gradle() {
   command "$BEAN_DISTRIBUTION_PROOF_GRADLE" \
-    --no-build-cache --rerun-tasks "$@"
+    --no-build-cache --rerun-tasks --refresh-dependencies \
+    --dependency-verification strict "$@"
 }
 export -f bean_distribution_proof_gradle
 
@@ -559,14 +646,17 @@ run_node_distribution() {
       --output "$node_repository" \
       --gradle bean_distribution_proof_gradle \
       >"$proof_run/stage.log" 2>&1
+  printf 'PASS node distribution stage run %s\n' "$run" >>"$proof_run/stage.log"
   "$clone/scripts/verify-local-node-distribution.sh" \
     --source-sha "$source_sha" "$node_repository" \
     >"$proof_run/verify.log" 2>&1
+  printf 'PASS node distribution verify run %s\n' "$run" >>"$proof_run/verify.log"
   "$clone/scripts/extract-local-node-distribution.sh" \
     --source-sha "$source_sha" \
     --repository "$node_repository" \
     --output "$extracted" \
     >"$proof_run/extract.log" 2>&1
+  printf 'PASS node distribution extract run %s\n' "$run" >>"$proof_run/extract.log"
   "$extracted/bin/cardano-bean" native-smoke \
     >"$work/proof/node/native-smoke-$run.log" 2>&1
   "$clone/scripts/check-local-node-distribution-closure.sh" \
@@ -631,7 +721,12 @@ discover_applications() {
     project=${build_file#"$owner_root/"}
     project=${project%/build.gradle.kts}
     [[ "$project" != */* ]] || continue
-    if grep -Eq '^[[:space:]]*application[[:space:]]*[{]' "$build_file"; then
+    if perl -0777 -ne '
+      s{/\*.*?\*/}{}sg;
+      s{//[^\n]*}{}g;
+      my ($plugins) = /^\s*plugins\s*\{(.*?)^\}/ms;
+      exit 1 unless defined($plugins) && $plugins =~ /^\s*application\s*$/m;
+    ' "$build_file"; then
       printf '%s\n' "$project"
     fi
   done < <(find "$owner_root" -mindepth 2 -maxdepth 2 \
@@ -696,6 +791,8 @@ for owner in zw3rk bitgongjakso kalxas; do
         --dependency-verification strict --max-workers=1 --console=plain \
         "${tasks[@]}"
   ) >"$work/proof/owners/$owner/gradle.log" 2>&1
+  printf 'PASS owner installDist %s\n' "$owner" \
+    >>"$work/proof/owners/$owner/gradle.log"
   [[ -d "$owner_cache" && ! -L "$owner_cache" ]] \
     || fail "$owner installDist proof did not use its unique absent Gradle cache"
   application_ledger="$work/proof/owners/$owner/applications.tsv"
@@ -767,6 +864,7 @@ for role_path in \
   "node_repository_1:$node_repo_one" "node_repository_2:$node_repo_two" \
   "node_extracted_1:$node_extract_one" "node_extracted_2:$node_extract_two" \
   "node_cache_1:$node_cache_one" "node_cache_2:$node_cache_two" \
+  "gradle_version_cache:$version_cache" \
   "owner_root_zw3rk:$(owner_root_for zw3rk)" \
   "owner_root_bitgongjakso:$(owner_root_for bitgongjakso)" \
   "owner_root_kalxas:$(owner_root_for kalxas)" \
@@ -821,6 +919,7 @@ execution="$work/proof/execution.properties"
   printf 'closure_check_count=2\n'
   printf 'bitgong_consumer_count=1\n'
   printf 'owner_install_dist_count=13\n'
+  printf 'census_authority=distribution-rows-only-native-rows-open-d06-d08\n'
   printf 'supported_api_table_sha256=%s\n' \
     "$(sha256_file "$repository/config/architecture/bean-supported-api.tsv")"
   printf 'authority=ADR-0041-LOCAL-ONLY-NOT-REMOTE-NOT-DEPLOYMENT-NOT-D08\n'
@@ -833,7 +932,8 @@ manifest="$work/proof/manifest.tsv"
   printf 'source_tree=%s\n' "$source_tree"
   printf 'version=%s\n' "$version"
   printf 'platform=%s\n' "$platform"
-  printf 'scope=node-distribution+native+bitgong-wire+owner-install-dist\n'
+  printf \
+    'scope=node-distribution-packaged-native-smoke+bitgong-wire+owner-install-dist\n'
   printf 'authority=ADR-0041-LOCAL-ONLY-NOT-REMOTE-NOT-DEPLOYMENT-NOT-D08\n'
   printf 'path\tsha256\n'
   (
@@ -861,10 +961,17 @@ assert_immutable_safe_tree "$output" "published distribution proof"
 [[ "$(path_identity "$output")" == "$output_identity" ]] \
   || fail "published output identity changed"
 
-"$verifier" --repository "$repository" --bundle "$output" >/dev/null \
+verifier_args=(--repository "$repository" --bundle "$output")
+if [[ "$fixture_mode" == 1 ]]; then
+  verifier_args=(--allow-fixture "${verifier_args[@]}")
+fi
+"$verifier" "${verifier_args[@]}" >/dev/null \
   || fail "published distribution proof failed exact verification"
+[[ -d "$work" && ! -L "$work" \
+  && "$(path_identity "$work" 2>/dev/null || true)" == "$work_identity" ]] \
+  || fail "proof work identity changed before cleanup"
 published=1
 trap - EXIT INT TERM HUP
-chmod -R u+w "$work" 2>/dev/null || true
+make_tree_removable_no_follow "$work"
 rm -rf "$work"
 printf 'PASS: produced local split distribution proof: %s\n' "$output"

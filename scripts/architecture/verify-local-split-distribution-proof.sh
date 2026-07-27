@@ -5,14 +5,17 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 repository=
 bundle=
+allow_fixture=0
 
 usage() {
   cat <<'USAGE'
 Usage: verify-local-split-distribution-proof.sh \
+  [--allow-fixture] \
   --repository CLEAN_GIT_TOP --bundle IMMUTABLE_DISTRIBUTION_PROOF
 
 This verifies local ADR-0041 machine evidence only. It grants no remote, deployment,
 durable-publication, live-system, credential-transfer, or cross-platform authority.
+The fixture flag is test-only and must never be used by an acceptance packager.
 USAGE
 }
 
@@ -23,6 +26,7 @@ fail() {
 
 while (($#)); do
   case "$1" in
+    --allow-fixture) allow_fixture=1 ;;
     --repository) shift; repository=${1-} ;;
     --bundle) shift; bundle=${1-} ;;
     -h|--help) usage; exit 0 ;;
@@ -37,6 +41,8 @@ done
 canonical_directory() {
   local path=$1
   local label=$2
+  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
+    || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -d "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute existing non-symlink directory"
   local physical
@@ -100,13 +106,13 @@ done
 
 validation=$(
   LC_ALL=C perl -MDigest::SHA=sha256_hex -MFile::Find - \
-    "$bundle" "$repository" "$source_sha" "$source_tree" <<'PERL'
+    "$bundle" "$repository" "$source_sha" "$source_tree" "$allow_fixture" <<'PERL'
 use strict;
 use warnings;
 use Digest::SHA qw(sha256_hex);
 use File::Find;
 
-my ($bundle, $repository, $source_sha, $source_tree) = @ARGV;
+my ($bundle, $repository, $source_sha, $source_tree, $allow_fixture) = @ARGV;
 
 sub slurp {
   my ($path, $label) = @_;
@@ -139,6 +145,20 @@ sub safe_path {
       && $path =~ /\A[A-Za-z0-9._\/-]+\z/;
 }
 
+sub safe_tree_path {
+  my ($path, $label) = @_;
+  die "$label contains an unsafe tree path\n"
+    unless length($path)
+      && $path !~ /[\x00-\x1f\x7f]/
+      && $path !~ m{\A/}
+      && $path ne "."
+      && $path ne ".."
+      && $path !~ m{\A\.\./}
+      && $path !~ m{/\.\.(?:/|\z)}
+      && $path !~ m{//}
+      && $path !~ m{/\z};
+}
+
 sub parse_properties {
   my ($path, $label, @keys) = @_;
   my $bytes = slurp($path, $label);
@@ -156,6 +176,88 @@ sub parse_properties {
     $value{$key} = $entry;
   }
   return \%value;
+}
+
+sub parse_tree_ledger {
+  my ($path, $label) = @_;
+  my $bytes = slurp($path, $label);
+  safe_text($bytes, $label);
+  my @line = split /\n/, $bytes;
+  die "$label has the wrong tree-ledger header\n"
+    unless @line && shift(@line) eq "type\tmode\tpath\tsize\tsha256";
+  die "$label tree ledger has no entries\n" unless @line;
+  my (%entry, @order);
+  for my $line (@line) {
+    my ($type, $mode, $relative, $size, $sha, @extra) = split /\t/, $line, -1;
+    die "$label tree-ledger row is malformed\n"
+      unless !@extra
+        && defined($sha)
+        && ($type eq "directory" || $type eq "file")
+        && $mode =~ /\A[0-7]{4}\z/
+        && $size =~ /\A(?:0|[1-9][0-9]*)\z/;
+    safe_tree_path($relative, $label);
+    die "$label repeats tree path: $relative\n" if exists $entry{$relative};
+    if ($type eq "directory") {
+      die "$label directory row is malformed: $relative\n"
+        unless $size eq "0" && $sha eq "-";
+    } else {
+      die "$label file row is malformed: $relative\n"
+        unless $sha =~ /\A[0-9a-f]{64}\z/;
+    }
+    $entry{$relative} = {
+      type => $type,
+      mode => $mode,
+      size => $size,
+      sha => $sha,
+    };
+    push @order, $relative;
+  }
+  die "$label tree paths are not strictly sorted\n"
+    unless join("\0", @order) eq join("\0", sort @order);
+  for my $relative (keys %entry) {
+    my $parent = $relative;
+    while ($parent =~ s{/[^/]+\z}{}) {
+      die "$label omits parent directory: $parent\n"
+        unless exists($entry{$parent}) && $entry{$parent}{type} eq "directory";
+    }
+  }
+  return (\%entry, $bytes);
+}
+
+sub require_terminal_log {
+  my ($payload, $bundle, $relative, $label, $terminal) = @_;
+  die "distribution proof omits required execution log: $relative\n"
+    unless exists $payload->{$relative};
+  my $bytes = slurp("$bundle/$relative", $label);
+  safe_text($bytes, $label);
+  die "$label terminal marker mismatch\n"
+    unless $bytes =~ /\Q$terminal\E\n\z/;
+}
+
+sub parse_contents_ledger {
+  my ($bytes, $label) = @_;
+  safe_text($bytes, $label);
+  my @line = split /\n/, $bytes;
+  die "$label header mismatch\n"
+    unless @line && shift(@line) eq "path\tsha256\tmode\tsize";
+  die "$label has no entries\n" unless @line;
+  my (%entry, @order);
+  for my $line (@line) {
+    my ($path, $sha, $mode, $size, @extra) = split /\t/, $line, -1;
+    die "$label row is malformed\n"
+      unless !@extra
+        && defined($size)
+        && $sha =~ /\A[0-9a-f]{64}\z/
+        && $mode =~ /\A[0-7]{4}\z/
+        && $size =~ /\A(?:0|[1-9][0-9]*)\z/;
+    safe_tree_path($path, $label);
+    die "$label repeats path: $path\n" if exists $entry{$path};
+    $entry{$path} = { sha => $sha, mode => $mode, size => $size };
+    push @order, $path;
+  }
+  die "$label paths are not strictly sorted\n"
+    unless join("\0", @order) eq join("\0", sort @order);
+  return \%entry;
 }
 
 my @manifest_key = qw(
@@ -188,10 +290,14 @@ die "distribution proof platform is malformed\n"
   unless $manifest{platform} =~ /\A(?:darwin|linux|fixture)\/(?:aarch64|x86_64|fixture)\z/;
 die "distribution proof scope mismatch\n"
   unless $manifest{scope}
-    eq "node-distribution+native+bitgong-wire+owner-install-dist";
+    eq "node-distribution-packaged-native-smoke+bitgong-wire+owner-install-dist";
 die "distribution proof authority mismatch\n"
   unless $manifest{authority}
     eq "ADR-0041-LOCAL-ONLY-NOT-REMOTE-NOT-DEPLOYMENT-NOT-D08";
+die "fixture proof requires --allow-fixture\n"
+  if $manifest{platform} eq "fixture/fixture" && !$allow_fixture;
+die "--allow-fixture cannot authorize a production-platform proof\n"
+  if $manifest{platform} ne "fixture/fixture" && $allow_fixture;
 die "distribution proof manifest columns mismatch\n"
   unless $manifest_line[@manifest_key] eq "path\tsha256";
 
@@ -266,8 +372,8 @@ my @execution_key = qw(
   clone_mode clone_count gradle_cache_mode build_cache rerun_tasks
   dependency_verification alternates shared_inodes node_repository_equality
   node_extraction_equality native_smoke_count closure_check_count
-  bitgong_consumer_count owner_install_dist_count supported_api_table_sha256
-  authority
+  bitgong_consumer_count owner_install_dist_count census_authority
+  supported_api_table_sha256 authority
 );
 my $execution = parse_properties(
   "$bundle/execution.properties", "execution properties", @execution_key
@@ -278,6 +384,16 @@ die "execution source SHA mismatch\n" unless $execution->{source_sha} eq $source
 die "execution source tree mismatch\n" unless $execution->{source_tree} eq $source_tree;
 die "execution version mismatch\n" unless $execution->{version} eq $manifest{version};
 die "execution platform mismatch\n" unless $execution->{platform} eq $manifest{platform};
+if ($manifest{platform} eq "fixture/fixture") {
+  die "fixture JDK identity mismatch\n"
+    unless $execution->{jdk_release_sha256} eq "0" x 64;
+} else {
+  die "production Git version mismatch\n" unless $execution->{git_version} eq "2.54.0";
+  die "production Gradle version mismatch\n"
+    unless $execution->{gradle_version} eq "9.4.1";
+  die "production JDK identity cannot be all zeroes\n"
+    if $execution->{jdk_release_sha256} eq "0" x 64;
+}
 die "execution tool SHA-256 is malformed\n"
   unless $execution->{git_executable_sha256} =~ /\A[0-9a-f]{64}\z/
     && $execution->{gradle_executable_sha256} =~ /\A[0-9a-f]{64}\z/
@@ -307,43 +423,118 @@ die "execution supported-API table mismatch\n"
       "$repository/config/architecture/bean-supported-api.tsv",
       "committed supported-API table"
     ));
+die "execution census authority overclaims native rows\n"
+  unless $execution->{census_authority}
+    eq "distribution-rows-only-native-rows-open-d06-d08";
 die "execution authority mismatch\n"
   unless $execution->{authority} eq $manifest{authority};
 
-for my $relative (qw(
-  node/run-1/repository-tree.tsv
-  node/run-2/repository-tree.tsv
-  node/run-1/extracted-tree.tsv
-  node/run-2/extracted-tree.tsv
-)) {
-  die "distribution proof omits required tree ledger: $relative\n"
-    unless exists $payload{$relative};
-  my $bytes = slurp("$bundle/$relative", $relative);
-  safe_text($bytes, $relative);
-  my @line = split /\n/, $bytes;
-  die "$relative has the wrong tree-ledger header\n"
-    unless @line && $line[0] eq "type\tmode\tpath\tsize\tsha256";
+my (@repository_tree, @repository_tree_bytes, @extracted_tree, @extracted_tree_bytes);
+for my $run (1, 2) {
+  my $repository_relative = "node/run-$run/repository-tree.tsv";
+  my $extracted_relative = "node/run-$run/extracted-tree.tsv";
+  for my $relative ($repository_relative, $extracted_relative) {
+    die "distribution proof omits required tree ledger: $relative\n"
+      unless exists $payload{$relative};
+  }
+  ($repository_tree[$run], $repository_tree_bytes[$run]) =
+    parse_tree_ledger("$bundle/$repository_relative", $repository_relative);
+  ($extracted_tree[$run], $extracted_tree_bytes[$run]) =
+    parse_tree_ledger("$bundle/$extracted_relative", $extracted_relative);
 }
 die "node distribution repositories are not byte-identical\n"
-  unless slurp("$bundle/node/run-1/repository-tree.tsv", "first repository tree")
-    eq slurp("$bundle/node/run-2/repository-tree.tsv", "second repository tree");
+  unless $repository_tree_bytes[1] eq $repository_tree_bytes[2];
 die "node distribution extractions are not byte-identical\n"
-  unless slurp("$bundle/node/run-1/extracted-tree.tsv", "first extracted tree")
-    eq slurp("$bundle/node/run-2/extracted-tree.tsv", "second extracted tree");
+  unless $extracted_tree_bytes[1] eq $extracted_tree_bytes[2];
+
+my ($proof_os, $proof_arch) = split m{/}, $manifest{platform}, 2;
+my $archive = $manifest{platform} eq "fixture/fixture"
+  ? "cardano-bean-node-fixture.tar.gz"
+  : "cardano-bean-node-$manifest{version}-$proof_os-$proof_arch.tar.gz";
+my %expected_repository_file = map { $_ => 1 } (
+  $archive, "contents.sha256.tsv", "provenance.properties",
+  "sbom.cdx.json", "sha256sums.tsv"
+);
+die "node distribution repository inventory mismatch\n"
+  unless join("\0", sort keys %{$repository_tree[1]})
+    eq join("\0", sort keys %expected_repository_file);
+for my $path (keys %expected_repository_file) {
+  die "node distribution repository contains a non-file: $path\n"
+    unless $repository_tree[1]{$path}{type} eq "file";
+}
+
+for my $required_directory (qw(bin jdk lib lib-native)) {
+  die "node extraction omits required directory: $required_directory\n"
+    unless exists($extracted_tree[1]{$required_directory})
+      && $extracted_tree[1]{$required_directory}{type} eq "directory";
+}
+die "node extraction omits executable launcher\n"
+  unless exists($extracted_tree[1]{"bin/cardano-bean"})
+    && $extracted_tree[1]{"bin/cardano-bean"}{type} eq "file"
+    && (oct($extracted_tree[1]{"bin/cardano-bean"}{mode}) & 0111);
+for my $native_prefix (qw(libsodium. libblst. libsecp256k1.)) {
+  die "node extraction omits packaged native: $native_prefix\n"
+    unless grep {
+      /\Alib-native\/\Q$native_prefix\E/
+        && $extracted_tree[1]{$_}{type} eq "file"
+    } keys %{$extracted_tree[1]};
+}
 
 for my $run (1, 2) {
+  my %retained_evidence;
   for my $name (qw(provenance.properties contents.sha256.tsv sbom.cdx.json sha256sums.tsv)) {
     my $relative = "node/run-$run/evidence/$name";
     die "distribution proof omits node evidence: $relative\n"
       unless exists $payload{$relative};
+    my $bytes = slurp("$bundle/$relative", $relative);
+    $retained_evidence{$name} = $bytes;
+    die "node evidence differs from repository tree ledger: $relative\n"
+      unless sha256_hex($bytes) eq $repository_tree[$run]{$name}{sha}
+        && length($bytes) == $repository_tree[$run]{$name}{size};
   }
-  my $native = slurp("$bundle/node/native-smoke-$run.log", "native smoke log");
-  die "native smoke did not pass\n" unless $native =~ /PASS/;
-  my $closure = slurp("$bundle/node/closure-$run.log", "closure log");
-  die "node closure check did not pass\n" unless $closure =~ /PASS/;
+  my $contents = parse_contents_ledger(
+    $retained_evidence{"contents.sha256.tsv"},
+    "node run $run contents ledger"
+  );
+  my %extracted_file = map {
+    $_ => $extracted_tree[$run]{$_}
+  } grep {
+    $extracted_tree[$run]{$_}{type} eq "file"
+  } keys %{$extracted_tree[$run]};
+  die "node contents ledger differs from extracted file inventory\n"
+    unless join("\0", sort keys %$contents)
+      eq join("\0", sort keys %extracted_file);
+  for my $path (keys %extracted_file) {
+    die "node contents ledger differs from extracted tree hash: $path\n"
+      unless $contents->{$path}{sha} eq $extracted_file{$path}{sha}
+        && $contents->{$path}{mode} eq $extracted_file{$path}{mode}
+        && $contents->{$path}{size} eq $extracted_file{$path}{size};
+  }
+  require_terminal_log(
+    \%payload, $bundle, "node/run-$run/stage.log",
+    "node stage log", "PASS node distribution stage run $run"
+  );
+  require_terminal_log(
+    \%payload, $bundle, "node/run-$run/verify.log",
+    "node verify log", "PASS node distribution verify run $run"
+  );
+  require_terminal_log(
+    \%payload, $bundle, "node/run-$run/extract.log",
+    "node extract log", "PASS node distribution extract run $run"
+  );
+  require_terminal_log(
+    \%payload, $bundle, "node/native-smoke-$run.log",
+    "native smoke", "PASS native smoke run $run"
+  );
+  require_terminal_log(
+    \%payload, $bundle, "node/closure-$run.log",
+    "node closure", "PASS node closure run $run"
+  );
 }
-die "Bitgong external-wire consumer did not pass\n"
-  unless slurp("$bundle/node/bitgong-consumer.log", "Bitgong consumer log") =~ /PASS/;
+require_terminal_log(
+  \%payload, $bundle, "node/bitgong-consumer.log", "Bitgong consumer",
+  "PASS Bitgong external local-N2C distribution consumer"
+);
 
 my $table = slurp(
   "$repository/config/architecture/bean-supported-api.tsv",
@@ -373,6 +564,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   die "$owner application ledger header mismatch\n"
     unless @line && $line[0] eq "application\ttask\toutput_tree_sha256";
   my %actual;
+  my @application_order;
   for my $index (1 .. $#line) {
     my ($application, $task, $tree, @extra) = split /\t/, $line[$index], -1;
     die "$owner application ledger row is malformed\n"
@@ -382,15 +574,23 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
         && $task eq ":$application:installDist"
         && $tree =~ /\A[0-9a-f]{64}\z/;
     die "$owner application ledger repeats $application\n" if $actual{$application}++;
+    push @application_order, $application;
     my $tree_path = "owners/$owner/install-trees/$application.tsv";
     die "$owner application ledger omits output tree $tree_path\n"
       unless exists $payload{$tree_path}
         && sha256_hex(slurp("$bundle/$tree_path", $tree_path)) eq $tree;
+    parse_tree_ledger("$bundle/$tree_path", "$owner $application install tree");
     ++$application_count;
   }
+  die "$owner application ledger is not strictly sorted\n"
+    unless join("\0", @application_order) eq join("\0", sort @application_order);
   die "application inventory mismatch for $owner\n"
     unless join("\0", sort keys %actual)
       eq join("\0", sort keys %{$expected_application{$owner}});
+  require_terminal_log(
+    \%payload, $bundle, "owners/$owner/gradle.log", "$owner Gradle log",
+    "PASS owner installDist $owner"
+  );
 }
 die "owner installDist count mismatch\n" unless $application_count == 13;
 
@@ -401,6 +601,8 @@ die "identity ledger header mismatch\n"
   unless @identity_line
     && $identity_line[0] eq "role\tpath\tidentity";
 my %identity_role;
+my %identity_value;
+my %identity_path;
 for my $index (1 .. $#identity_line) {
   my ($role, $path, $identity, @extra) = split /\t/, $identity_line[$index], -1;
   die "identity ledger row is malformed\n"
@@ -411,16 +613,22 @@ for my $index (1 .. $#identity_line) {
       && $path !~ /[\x00-\x1f\x7f=]/
       && $identity =~ /\A[0-9]+:[0-9]+\z/;
   die "identity ledger repeats role $role\n" if $identity_role{$role}++;
+  die "identity ledger aliases roles at $identity\n" if $identity_value{$identity}++;
+  die "identity ledger repeats path $path\n" if $identity_path{$path}++;
 }
-for my $role (qw(
+my @required_identity = qw(
   source_repository artifact_repository source_clone_1 source_clone_2
   node_repository_1 node_repository_2 node_extracted_1 node_extracted_2
-  node_cache_1 node_cache_2 owner_root_zw3rk owner_root_bitgongjakso
+  node_cache_1 node_cache_2 gradle_version_cache
+  owner_root_zw3rk owner_root_bitgongjakso
   owner_root_kalxas owner_cache_zw3rk owner_cache_bitgongjakso
   owner_cache_kalxas consumer_cache
-)) {
+);
+for my $role (@required_identity) {
   die "identity ledger omits $role\n" unless $identity_role{$role};
 }
+die "identity ledger contains an unexpected role\n"
+  unless keys(%identity_role) == @required_identity;
 
 my $tools = slurp("$bundle/tools.tsv", "tool ledger");
 safe_text($tools, "tool ledger");
@@ -439,6 +647,10 @@ for my $index (1 .. $#tool_line) {
     unless sha256_hex(slurp("$repository/$path", $path)) eq $sha;
 }
 my @required_tool = qw(
+  scripts/architecture/materialize-bitgongjakso-rehearsal.sh
+  scripts/architecture/materialize-zw3rk-rehearsal.sh
+  scripts/architecture/materialize-kalxas-rehearsal.sh
+  scripts/architecture/materialize-three-owner-rehearsal.sh
   scripts/architecture/run-local-split-distribution-proof.sh
   scripts/architecture/verify-local-split-distribution-proof.sh
   scripts/architecture/verify-owner-cold-proof-bundle.sh
@@ -446,11 +658,14 @@ my @required_tool = qw(
   scripts/extract-local-node-distribution.sh
   scripts/run-local-node-distribution-consumer-test.sh
   scripts/stage-local-node-distribution.sh
+  scripts/verify-local-artifact-repository.sh
   scripts/verify-local-node-distribution.sh
 );
 for my $path (@required_tool) {
   die "tool ledger omits $path\n" unless $tool{$path};
 }
+die "tool ledger contains an unexpected path\n"
+  unless keys(%tool) == @required_tool;
 
 my $tuple = parse_properties(
   "$bundle/inputs/artifact-tuple.properties",
@@ -470,6 +685,7 @@ print "source_sha=$manifest{source_sha}\n";
 print "version=$manifest{version}\n";
 print "platform=$manifest{platform}\n";
 print "scope=$manifest{scope}\n";
+print "census_authority=$execution->{census_authority}\n";
 print "manifest_sha256=" . sha256_hex($manifest_bytes) . "\n";
 PERL
 ) || fail "bundle validation failed"

@@ -44,17 +44,26 @@ records local-only evidence for:
 - exact committed-tool hashes, runtime-tool hashes, filesystem identities, artifact tuple, and
   full embedded reviewed owner proof bundles.
 
+The packaged-native smoke is deliberately narrower than a native-census acceptance gate: on the
+one recorded host it executes the node distribution's packaged libsodium and blst bindings and
+loads its packaged libsecp256k1. It does not prove the ed25519-batch replay library,
+`node-diffusion` libproc behavior, storage mmap behavior, or any other platform. Consequently this
+bundle can discharge the two exact `DIST-*` rows only. Every `NATIVE-*` row remains open under D-06
+and D-08.
+
 The verifier interface reserved for the outer acceptance bundle is:
 
     scripts/architecture/verify-local-split-distribution-proof.sh \
       --repository CLEAN_GIT_TOP \
       --bundle IMMUTABLE_DISTRIBUTION_PROOF
 
-It emits the proof format, source SHA, version, platform, exact scope, and manifest SHA-256. The
+It emits the proof format, source SHA, version, platform, exact scope, census authority, and
+manifest SHA-256. The
 outer acceptance packager must compare the embedded artifact tuple byte-for-byte with its tuple,
 compare each embedded owner-proof manifest with the corresponding outer owner bundle, then invoke
-this verifier on its captured copy. Native and distribution census rows remain fatal until that
-integration is complete.
+this verifier on its captured copy. Distribution and native census rows remain fatal until the
+relevant evidence is integrated, but this proof is sufficient only for the distribution rows.
+Native rows require their separate exact native/platform evidence.
 
 This is local same-host machine evidence only. It grants no D-08 cross-platform, remote,
 durable-publication, deployment, credential-transfer, or live-system authority.
@@ -66,8 +75,9 @@ durable-publication, deployment, credential-transfer, or live-system authority.
 - `scripts/test/local-split-distribution-proof-test.sh`: pass.
 - `git diff --check`: pass.
 - Synthetic negatives pass for forged and omitted payloads, trailing manifest data, symlink and
-  hardlink payload substitution, swapped owner proof, omitted application, pre-existing output,
-  and stale source identity.
+  hardlink payload substitution, swapped owner proof, omitted and plugin-only applications,
+  pre-existing output, stale source identity, header-only or malformed tree evidence, detached
+  retained evidence, colliding identities, omitted logs, and false `PASS` substrings.
 
 The scheduled `scripts/regen-forge-pdfs.sh` restarted before Nix verification. Focused ShellCheck,
 the real two-build node distribution, native/consumer executions, and real 13-application Gradle
@@ -81,5 +91,5 @@ proof are therefore deferred, not claimed.
 4. When the forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
 5. At final C and again at T, invoke the production coordinator with the exact artifact tuple,
    all three reviewed owner proof bundles, the pinned Gradle executable, and a new external output.
-6. Add the captured proof to the outer acceptance bundle before allowing native or distribution
-   rows to be evidence-discharged.
+6. Add the captured proof to the outer acceptance bundle before allowing the two distribution rows
+   to be evidence-discharged. Keep all native rows blocked pending their exact platform evidence.
