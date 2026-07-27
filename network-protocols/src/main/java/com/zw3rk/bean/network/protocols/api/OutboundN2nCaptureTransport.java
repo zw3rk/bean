@@ -79,12 +79,40 @@ public final class OutboundN2nCaptureTransport
 
   /** Construct the real provider-owned TCP/N2N transport. */
   public static OutboundN2nCaptureTransport open(Settings settings) {
+    Objects.requireNonNull(settings, "settings");
+    return open(
+        settings,
+        new KeepAlivePolicy(settings.readTimeout(), KeepAliveClient.DEFAULT_RESPONSE_TIMEOUT),
+        false);
+  }
+
+  /**
+   * Construct the real provider-owned TCP/N2N transport with an explicit keepalive cadence and
+   * per-probe response deadline.
+   *
+   * <p>The deadline cannot exceed the mux's steady-state read timeout: otherwise the bearer could
+   * close first and the advertised keepalive deadline would not be the bound callers selected.
+   */
+  public static OutboundN2nCaptureTransport open(
+      Settings settings, KeepAlivePolicy keepAlivePolicy) {
+    return open(settings, keepAlivePolicy, true);
+  }
+
+  private static OutboundN2nCaptureTransport open(
+      Settings settings, KeepAlivePolicy keepAlivePolicy, boolean validateAgainstReadTimeout) {
+    Objects.requireNonNull(settings, "settings");
+    Objects.requireNonNull(keepAlivePolicy, "keepAlivePolicy");
+    if (validateAgainstReadTimeout
+        && keepAlivePolicy.responseDeadline().compareTo(settings.readTimeout()) > 0) {
+      throw new IllegalArgumentException("keepalive responseDeadline must not exceed readTimeout");
+    }
     OutboundN2nCaptureTransport[] holder = new OutboundN2nCaptureTransport[1];
     OutboundN2nCaptureTransport transport =
         new OutboundN2nCaptureTransport(
             settings,
             (peer, configured) ->
-                RealLink.connect(peer, configured, event -> holder[0].emit(event)));
+                RealLink.connect(
+                    peer, configured, keepAlivePolicy, event -> holder[0].emit(event)));
     holder[0] = transport;
     return transport;
   }
@@ -316,6 +344,14 @@ public final class OutboundN2nCaptureTransport
     }
   }
 
+  /** Independent keepalive probe cadence and response deadline. */
+  public record KeepAlivePolicy(Duration interval, Duration responseDeadline) {
+    public KeepAlivePolicy {
+      requirePositive(interval, "interval");
+      requirePositive(responseDeadline, "responseDeadline");
+    }
+  }
+
   /** Stable capture failure categories. */
   public enum FailureKind {
     CORRUPTION,
@@ -496,6 +532,7 @@ public final class OutboundN2nCaptureTransport
 
     private final PeerDeliveryObserver.Peer peer;
     private final Settings settings;
+    private final KeepAlivePolicy keepAlivePolicy;
     private final EventSink events;
     private final Mux mux;
     private final int negotiatedPeerSharing;
@@ -511,11 +548,13 @@ public final class OutboundN2nCaptureTransport
     private RealLink(
         PeerDeliveryObserver.Peer peer,
         Settings settings,
+        KeepAlivePolicy keepAlivePolicy,
         EventSink events,
         Mux mux,
         int negotiatedPeerSharing) {
       this.peer = peer;
       this.settings = settings;
+      this.keepAlivePolicy = keepAlivePolicy;
       this.events = events;
       this.mux = mux;
       this.negotiatedPeerSharing = negotiatedPeerSharing;
@@ -524,7 +563,10 @@ public final class OutboundN2nCaptureTransport
     }
 
     private static Optional<Link> connect(
-        PeerDeliveryObserver.Peer peer, Settings settings, EventSink events) {
+        PeerDeliveryObserver.Peer peer,
+        Settings settings,
+        KeepAlivePolicy keepAlivePolicy,
+        EventSink events) {
       Mux mux = null;
       try {
         var address = java.net.InetAddress.getByAddress(peer.address());
@@ -550,7 +592,9 @@ public final class OutboundN2nCaptureTransport
           return Optional.empty();
         }
         mux.readTimeoutMillis(millis(settings.readTimeout()));
-        RealLink link = new RealLink(peer, settings, events, mux, accepted.data().peerSharing());
+        RealLink link =
+            new RealLink(
+                peer, settings, keepAlivePolicy, events, mux, accepted.data().peerSharing());
         events.emit(
             new Event.Handshake(
                 peer,
@@ -737,11 +781,13 @@ public final class OutboundN2nCaptureTransport
     }
 
     private void keepAlive() {
-      KeepAliveClient client = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+      KeepAliveClient client =
+          new KeepAliveClient(
+              mux.channel(MiniProtocolId.KEEP_ALIVE), keepAlivePolicy.responseDeadline());
       while (alive.get()) {
         client.probe(KEEPALIVE_COOKIE);
         try {
-          Thread.sleep(settings.readTimeout());
+          Thread.sleep(keepAlivePolicy.interval());
         } catch (InterruptedException interrupted) {
           Thread.currentThread().interrupt();
           return;
@@ -753,6 +799,20 @@ public final class OutboundN2nCaptureTransport
       if (alive.compareAndSet(true, false)) {
         mux.close();
         events.emit(new Event.Disconnected(peer, reason, Instant.now()));
+      }
+      interruptTasks();
+    }
+
+    private void interruptTasks() {
+      List<Thread> snapshot;
+      synchronized (lifecycle) {
+        snapshot = List.copyOf(tasks);
+      }
+      Thread current = Thread.currentThread();
+      for (Thread task : snapshot) {
+        if (task != current) {
+          task.interrupt();
+        }
       }
     }
 
