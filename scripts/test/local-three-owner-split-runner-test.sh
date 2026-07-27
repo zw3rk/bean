@@ -9,19 +9,26 @@ RUNNER="$ROOT/scripts/architecture/run-local-three-owner-split.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-split-runner-test.XXXXXX")
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin"
+mkdir "$TMP/tool-real"
 cat >"$TMP/bin/gitleaks" <<'GITLEAKS'
 #!/usr/bin/env bash
 set -euo pipefail
 exit 0
 GITLEAKS
 chmod +x "$TMP/bin/gitleaks"
-cat >"$TMP/bin/gradle" <<'GRADLE'
+cat >"$TMP/tool-real/gradle" <<'GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'fixture Gradle must be invoked through the committed class helper\n' >&2
 exit 1
 GRADLE
-chmod +x "$TMP/bin/gradle"
+chmod +x "$TMP/tool-real/gradle"
+ln -s "$TMP/tool-real/gradle" "$TMP/bin/gradle"
+[[ -L "$TMP/bin/gradle" ]] \
+  || {
+    printf 'FAIL: fixture Gradle must enter PATH through a symlink\n' >&2
+    exit 1
+  }
 PATH="$TMP/bin:$PATH"
 export PATH
 
@@ -141,7 +148,15 @@ while (($#)); do
 done
 [[ "$(git -C "$repository" rev-parse HEAD)" == "$source_sha" ]] || exit 1
 [[ ! -e "$cache" && ! -L "$cache" ]] || exit 1
-[[ -x "$gradle" ]] || exit 1
+[[ "$gradle" == /* && -f "$gradle" && -x "$gradle" && ! -L "$gradle" ]] || {
+  printf 'fixture class helper: Gradle must be a physical executable\n' >&2
+  exit 1
+}
+gradle_parent=$(cd "${gradle%/*}" && pwd -P)
+[[ "$gradle" == "$gradle_parent/${gradle##*/}" ]] || {
+  printf 'fixture class helper: Gradle must be canonical\n' >&2
+  exit 1
+}
 mkdir "$cache" "$repository/build"
 printf 'compiled before checker\n' >"$repository/build/r12-classes.marker"
 printf 'PASS fixture R12 classes\n'
