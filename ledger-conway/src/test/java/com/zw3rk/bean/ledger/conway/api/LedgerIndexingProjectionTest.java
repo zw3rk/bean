@@ -167,6 +167,41 @@ final class LedgerIndexingProjectionTest {
   }
 
   @Test
+  void rawComponentEntrySnapshotsExactBytesAndRejectsNonComponentInput() {
+    byte[] body = validBody();
+    byte[] witnesses = richWitnesses();
+    byte[] auxiliary =
+        new CborWriter().writeMapHeader(1).writeUInt(9).writeText("components").toByteArray();
+    byte[] expectedBody = body.clone();
+    byte[] expectedWitnesses = witnesses.clone();
+    byte[] expectedAuxiliary = auxiliary.clone();
+
+    LedgerIndexingProjection.IndexingView view =
+        LedgerIndexingProjection.fromComponents(body, witnesses, true, auxiliary);
+    mutate(body);
+    mutate(witnesses);
+    mutate(auxiliary);
+
+    assertArrayEquals(expectedBody, view.transaction().components().bodyCbor());
+    assertArrayEquals(expectedWitnesses, view.transaction().components().witnessSetCbor());
+    assertArrayEquals(expectedAuxiliary, view.transaction().components().auxiliaryDataCbor());
+    assertTrue(view.transaction().phase2Valid());
+    assertEquals(2, view.effects().spends().size());
+    assertEquals(4, view.artifacts().scripts().size());
+
+    byte[] trailingBody = Arrays.copyOf(expectedBody, expectedBody.length + 1);
+    trailingBody[trailingBody.length - 1] = (byte) 0xf6;
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            LedgerIndexingProjection.fromComponents(
+                trailingBody, expectedWitnesses, true, expectedAuxiliary));
+    assertThrows(
+        NullPointerException.class,
+        () -> LedgerIndexingProjection.fromComponents(expectedBody, null, true, null));
+  }
+
+  @Test
   void phaseTwoInvalidTransactionAppliesOnlyCollateralButRetainsArtifacts() {
     byte[] body = invalidBody();
     byte[] witnesses = richWitnesses();
