@@ -302,6 +302,88 @@ assert_source_roots_unchanged() {
   fi
 }
 
+write_metadata_artifact_ledger() {
+  local metadata=$1
+  local ledger=$2
+  local error
+  error=$(
+    LC_ALL=C perl - "$metadata" "$ledger" <<'PERL' 2>&1
+use strict;
+use warnings;
+
+my ($metadata_path, $ledger_path) = @ARGV;
+open(my $metadata_fh, "<", $metadata_path) or die "cannot read metadata\n";
+my $xml = do { local $/; <$metadata_fh> };
+close($metadata_fh) or die "cannot close metadata\n";
+
+sub parse_attrs {
+    my ($raw, $label) = @_;
+    my %attrs;
+    pos($raw) = 0;
+    while ($raw =~ /\G\s+([A-Za-z][A-Za-z0-9_-]*)="([^"]*)"/gc) {
+        die "$label repeats attribute $1\n" if exists $attrs{$1};
+        $attrs{$1} = $2;
+    }
+    my $position = pos($raw) // 0;
+    die "$label has unsupported or malformed attributes\n"
+        unless substr($raw, $position) =~ /^\s*$/;
+    return %attrs;
+}
+
+my @row;
+while ($xml =~ m{<component\b([^>]*)>(.*?)</component>}sg) {
+    my ($component_attrs, $component_body) = ($1, $2);
+    my %component = parse_attrs($component_attrs, "component");
+    die "component coordinates must be exact\n"
+        unless keys(%component) == 3
+            && defined $component{group}
+            && defined $component{name}
+            && defined $component{version};
+    next if $component{group} eq "com.zw3rk.bean";
+    while ($component_body =~ m{<artifact\b([^>]*)>(.*?)</artifact>}sg) {
+        my ($artifact_attrs, $artifact_body) = ($1, $2);
+        my %artifact = parse_attrs($artifact_attrs, "artifact");
+        die "artifact name must be exact\n"
+            unless keys(%artifact) == 1
+                && defined $artifact{name}
+                && $artifact{name} ne "";
+        my @sha = $artifact_body =~ m{<sha256\b([^>]*)/>}sg;
+        die "artifact must have exactly one SHA-256\n" unless @sha == 1;
+        my %sha = parse_attrs($sha[0], "SHA-256");
+        die "artifact SHA-256 must be exact\n"
+            unless defined $sha{value}
+                && $sha{value} =~ /^[0-9a-f]{64}$/;
+        for my $field (
+            $component{group},
+            $component{name},
+            $component{version},
+            $artifact{name}
+        ) {
+            die "metadata artifact identity contains a control byte\n"
+                if $field =~ /[\x00-\x1f\x7f]/;
+        }
+        push @row, join(
+            "\t",
+            $component{group},
+            $component{name},
+            $component{version},
+            $artifact{name},
+            $sha{value}
+        );
+    }
+}
+@row = sort @row;
+for (my $index = 1; $index < @row; $index++) {
+    die "metadata repeats an artifact SHA-256 identity\n"
+        if $row[$index] eq $row[$index - 1];
+}
+open(my $ledger_fh, ">", $ledger_path) or die "cannot write metadata ledger\n";
+print {$ledger_fh} "$_\n" for @row;
+close($ledger_fh) or die "cannot close metadata ledger\n";
+PERL
+  ) || fail "cannot derive exact metadata artifact SHA-256 set: $error"
+}
+
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-package-verify.XXXXXX")
 stage=
 installed=0
@@ -407,6 +489,12 @@ validate_candidate() {
 
 validate_candidate
 candidate_manifest_sha=$(sha256_file "$candidate/candidate-manifest.tsv")
+write_metadata_artifact_ledger \
+  "$candidate/gradle/verification-metadata.xml" \
+  "$tmp/candidate-artifacts.tsv"
+write_metadata_artifact_ledger "$reviewed_metadata" "$tmp/reviewed-artifacts.tsv"
+cmp -s "$tmp/candidate-artifacts.tsv" "$tmp/reviewed-artifacts.tsv" \
+  || fail "reviewed metadata artifact SHA-256 set differs from candidate evidence"
 assert_source_roots_unchanged
 
 output_parent=${output%/*}
