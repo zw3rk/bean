@@ -8,9 +8,9 @@ title: "ADR-0040: Split Cardano Bean into zw3rk, Bitgongjakso, and Kalxas produc
 - **Status:** Accepted for boundary preparation; source cuts remain gated
 - **Date:** 2026-07-23
 - **Decision base:** `1e24d1e5c903b655edc556e50e39206e7f14a6be`
-- **Latest implementation checkpoint:** `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`
 - **Related:** [three-owner scope and execution dossier](../reports/2026-07-23-three-owner-split-scope-and-execution.md),
   [post-consumer R3 checkpoint](../reports/2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md),
+  [active full local split handoff](../handoff/2026-07-26-three-owner-full-local-split.md),
   [execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md), and
   [coordination ledger](../handoff/2026-07-23-repository-boundary-coordination.md)
 
@@ -41,7 +41,7 @@ Three independent read-only inventories at the decision base confirmed:
 - no aligned, immutable zw3rk artifact family or BOM. The root still uses
   `0.0.1-SNAPSHOT`.
 
-The implementation checkpoint closes the 19-project checker defect: all 29 projects and
+Early preparation work closed the 19-project checker defect: all 29 projects and
 82 direct main edges are now classified, with nine declared test/integration edges and seven explicit
 temporary exceptions. PKG-09 removed `benchmark -> bean-index`; PKG-07C removed the accidental
 Kalxas-side `testkit` edges. The artifact/BOM absence and the seven declared exception edges remain.
@@ -242,20 +242,12 @@ Source ownership does not transfer deployment authority. Kalxas DEP-01..05 and B
 BDEP-01..03 remain separate owner-gated programs with immutable artifacts, credential ownership,
 canaries, observation windows, and rollback.
 
-## Implementation status
+## Current implementation evidence
 
-The ownership decision is unchanged after the first preparation and repair waves. Merged packages
-include PKG-01, PKG-02, PKG-03/03B, PKG-04, PKG-06/06C, PKG-07/07C, PKG-09,
-PKG-13A/B/C, and their mandatory supported-API census/fan-out/manifest refreshes.
-
-The R3 proposal has 1,706 rows, including 1,602 production type rows. It leaves 1,189 non-`PROPOSED`
-rows assigned exactly once across 84 bounded cards. The checker continues to emit
-`PROPOSES_D02B_NOT_ACCEPTED`, and the provisional extraction manifests continue to emit
-`NOT_D01B_NOT_CUT_AUTHORITY`.
-
-The next safe packages are PKG-01B and B02-FUZZER-N2C, followed by a mandatory supported-API
-refresh. B03-WALLET-LEDGER remains blocked on LP-DEC. This status is execution evidence under the
-decision, not a new ownership or cut decision.
+Execution status is intentionally not duplicated in this ADR. The
+[active full local split handoff](../handoff/2026-07-26-three-owner-full-local-split.md) records the
+current committed checkpoint, remaining source blockers, and next safe move. This ADR remains the
+ownership and boundary decision.
 
 ## Remaining gates
 

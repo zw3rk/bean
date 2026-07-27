@@ -438,6 +438,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-27-pkg-06b-repository-boundary-contracts.md](reports/2026-07-27-pkg-06b-repository-boundary-contracts.md) — PKG-06B repository boundary contract catalog
 - [reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md](reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md) — PKG-07B-R12 API-remediation fan-out at `c7a7927b1`
 - [reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md](reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md) — PKG-07R12 proposed zw3rk API census at `c7a7927b1`
+- [reports/2026-07-27-tech-debt-sweep-75.md](reports/2026-07-27-tech-debt-sweep-75.md) — Rule 7 tech-debt sweep 75 - final audit evidence
 - [reports/2026-07-27-transactional-local-split-runner.md](reports/2026-07-27-transactional-local-split-runner.md) — Fail-closed transactional local split runner
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final

@@ -188,8 +188,9 @@ tuple.
 
 - The local split has enough decisions to proceed without inventing a remote or publishing
   `node-app`.
-- The current 1,975 conditionals and 1,189 remediation rows remain implementation work; this ADR
-  does not relabel them as complete.
+- At the decision base, 1,975 conditionals and 1,189 remediation rows remained implementation
+  work; this ADR did not relabel them as complete. Current counts live in the
+  [full local split handoff](../handoff/2026-07-26-three-owner-full-local-split.md).
 - Local repositories can be source-authoritative and independently buildable against the immutable
   local artifact repository, but production ownership transfer still requires durable publication,
   remotes, protected checks, duty rosters, and separately authorized deployments.
