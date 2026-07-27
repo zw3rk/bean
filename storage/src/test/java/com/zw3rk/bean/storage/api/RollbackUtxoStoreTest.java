@@ -230,7 +230,7 @@ final class RollbackUtxoStoreTest {
 
     Path corrupt = temporaryDirectory.resolve("corrupt");
     Files.createDirectories(corrupt);
-    Files.writeString(corrupt.resolve("manifest"), "not a manifest");
+    Files.writeString(corrupt.resolve("MANIFEST"), "not a manifest");
     assertThrows(
         RollbackUtxoStore.CorruptStoreException.class,
         () -> RollbackUtxoStore.createOrOpen(corrupt, open));
