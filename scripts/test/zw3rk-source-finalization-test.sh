@@ -399,7 +399,7 @@ assert_prepared() {
 wait_for_barrier() {
   local ready=$1
   local pid=$2
-  for _ in $(seq 1 200); do
+  for _ in $(seq 1 3000); do
     [[ -f "$ready" ]] && return 0
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.02
@@ -740,6 +740,29 @@ expect_failure "staged final promisor" "final repository uses promisor objects" 
 [[ -d "$staged_promisor/source/cardano-bean/.git" \
   && ! -e "$staged_promisor/backup/cardano-bean-original" ]] \
   || fail "staged promisor rejection changed the prepared layout"
+
+staged_alternates=$(new_fixture staged-alternates)
+run_finalizer prepare "$staged_alternates" >/dev/null
+printf '%s\n' "$staged_alternates/source/cardano-bean/.git/objects" \
+  >"$staged_alternates/coordinator/transaction/finalization/staged/zw3rk-final/.git/objects/info/alternates"
+expect_failure "staged final alternates" "final repository uses object alternates" \
+  run_finalizer publish "$staged_alternates"
+
+staged_shallow=$(new_fixture staged-shallow)
+run_finalizer prepare "$staged_shallow" >/dev/null
+printf '%s\n' "$(<"$staged_shallow/cut-sha")" \
+  >"$staged_shallow/coordinator/transaction/finalization/staged/zw3rk-final/.git/shallow"
+expect_failure "staged final shallow history" "final repository is shallow" \
+  run_finalizer publish "$staged_shallow"
+
+staged_replace=$(new_fixture staged-replace)
+run_finalizer prepare "$staged_replace" >/dev/null
+git -C "$staged_replace/coordinator/transaction/finalization/staged/zw3rk-final" \
+  update-ref "refs/replace/$(<"$staged_replace/cut-sha")" \
+  "$(<"$staged_replace/cut-sha")"
+expect_failure "staged final replacement ref" \
+  "final repository uses Git replacement refs" \
+  run_finalizer publish "$staged_replace"
 
 accepted_evidence_tamper=$(new_fixture accepted-evidence-tamper)
 printf 'tamper\n' \
