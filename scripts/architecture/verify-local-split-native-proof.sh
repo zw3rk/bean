@@ -70,6 +70,7 @@ bundle=$(canonical_directory "$bundle" "native proof bundle")
 
 validation=$(
   LC_ALL=C perl -MCwd=abs_path -MDigest::SHA=sha256_hex -MFile::Find \
+    -MXML::Parser \
     -MFile::Temp=tempdir - \
     "$ROOT" "$repository" "$bundle" "$allow_fixture" \
     "$gradle" "$java" "$cargo" "$rustc" "$git_tool" <<'PERL'
@@ -84,6 +85,9 @@ my (
   $root, $repository, $bundle, $allow_fixture,
   $expected_gradle, $expected_java, $expected_cargo, $expected_rustc, $expected_git,
 ) = @ARGV;
+
+die "Git alternate-object environment is forbidden\n"
+  if length($ENV{GIT_ALTERNATE_OBJECT_DIRECTORIES} // "");
 
 sub slurp {
   my ($path, $label) = @_;
@@ -167,6 +171,88 @@ sub file_identity {
 sub path_contains {
   my ($parent, $child) = @_;
   return $child eq $parent || index($child, "$parent/") == 0;
+}
+
+sub git_common_directory {
+  my ($git, $path) = @_;
+  my $common = git_output(
+    $git, "-C", $path, "rev-parse", "--path-format=absolute", "--git-common-dir"
+  );
+  my $canonical = abs_path($common);
+  die "cannot canonicalize Git common directory\n" unless defined $canonical;
+  return $canonical;
+}
+
+sub assert_no_git_alternates {
+  my ($git, $path, $label) = @_;
+  my $git_dir = git_output($git, "-C", $path, "rev-parse", "--absolute-git-dir");
+  my $common = git_common_directory($git, $path);
+  my %directory = ($git_dir => 1, $common => 1);
+  for my $directory (keys %directory) {
+    die "$label has Git alternates\n"
+      if -e "$directory/objects/info/alternates"
+        || -l "$directory/objects/info/alternates";
+    die "$label has Git HTTP alternates\n"
+      if -e "$directory/objects/info/http-alternates"
+        || -l "$directory/objects/info/http-alternates";
+  }
+}
+
+sub parse_junit_suite {
+  my ($path, $class, $expected) = @_;
+  my $xml = slurp($path, "$class JUnit XML");
+  safe_text($xml, "$class JUnit XML");
+  my ($depth, $root_count) = (0, 0);
+  my (@actual, %seen);
+  my $parser = XML::Parser->new(
+    NoExpand => 1,
+    Handlers => {
+      Doctype => sub { die "JUnit XML must not contain a doctype\n" },
+      ExternEnt => sub { die "JUnit XML must not contain an external entity\n" },
+      Start => sub {
+        my ($expat, $element, %attribute) = @_;
+        if ($depth == 0) {
+          die "JUnit suite root mismatch\n" unless $element eq "testsuite";
+          ++$root_count;
+          my $count = @{$expected};
+          die "JUnit suite identity mismatch\n"
+            unless defined($attribute{name}) && $attribute{name} eq $class;
+          die "JUnit suite was skipped or failed\n"
+            unless defined($attribute{tests}) && $attribute{tests} eq "$count"
+              && defined($attribute{skipped}) && $attribute{skipped} eq "0"
+              && defined($attribute{failures}) && $attribute{failures} eq "0"
+              && defined($attribute{errors}) && $attribute{errors} eq "0";
+        } elsif ($element eq "testcase") {
+          die "JUnit testcase is not a direct suite child\n" unless $depth == 1;
+          die "JUnit testcase structure mismatch\n"
+            unless defined($attribute{name})
+              && defined($attribute{classname})
+              && $attribute{classname} eq $class;
+          my $name = $attribute{name};
+          $name =~ s/\(\)\z//;
+          die "JUnit testcase repeats a name\n" if $seen{$name}++;
+          push @actual, $name;
+        } elsif ($element eq "skipped" || $element eq "failure" || $element eq "error") {
+          die "JUnit suite was skipped or failed\n";
+        } elsif ($depth == 1
+          && $element ne "properties"
+          && $element ne "system-out"
+          && $element ne "system-err") {
+          die "JUnit suite has an unexpected direct child\n";
+        }
+        ++$depth;
+      },
+      End => sub {
+        --$depth;
+        die "JUnit XML nesting underflow\n" if $depth < 0;
+      },
+    },
+  );
+  eval { $parser->parse($xml); 1 }
+    or die "JUnit testcase structure mismatch: $@";
+  die "JUnit suite root mismatch\n" unless $root_count == 1 && $depth == 0;
+  die "JUnit testcase mismatch\n"
+    unless join("\0", sort @actual) eq join("\0", sort @{$expected});
 }
 
 sub git_output {
@@ -322,7 +408,7 @@ my @junit = (
   "TEST-com.zw3rk.bean.storage.RawUtxoStoreTest.xml",
 );
 my @log = qw(cargo-build crypto diffusion storage node-classes node-smoke);
-my @version = qw(cargo git gradle java rustc);
+my @version = qw(cargo child-git git gradle java rustc);
 my @native = (
   "libblst.$extension",
   "libed25519batch.$extension",
@@ -331,7 +417,9 @@ my @native = (
 );
 my %expected_payload = map { $_ => 1 } qw(
   actual-arguments.tsv
+  execution-environment.properties
   expected-arguments.tsv
+  gradle-native-proof.init.gradle
   source-inputs.tsv
   tools.tsv
 );
@@ -341,6 +429,7 @@ for my $run (qw(one two)) {
   $expected_payload{"runs/$run/versions/$_.log"} = 1 for @version;
   $expected_payload{"runs/$run/native/$_"} = 1 for @native;
   $expected_payload{"runs/$run/native-libraries.tsv"} = 1;
+  $expected_payload{"runs/$run/java-runtime.tsv"} = 1;
   $expected_payload{"runs/$run/result.properties"} = 1;
   $expected_payload{"runs/$run/tree.tsv"} = 1;
 }
@@ -403,25 +492,92 @@ for my $path (keys %payload) {
 
 my $expected_arguments = <<'ARGUMENTS';
 command	arguments
-gradle-version	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict --version
+gradle-version	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init --version
 java-version	-version
 cargo-version	--version
 rustc-version	--version
 git-version	--version
+child-git-version	--version
 cargo-build	build --release --locked --manifest-path crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
-crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
-diffusion-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :node-app:test --tests com.zw3rk.bean.node.ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
-storage-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :storage:test --tests com.zw3rk.bean.storage.RawUtxoStoreTest.reopenPersisted
-node-classes	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :node-app:installDist
+crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
+diffusion-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :node-app:test --tests com.zw3rk.bean.node.ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
+storage-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :storage:test --tests com.zw3rk.bean.storage.RawUtxoStoreTest.reopenPersisted
+node-classes	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :node-app:installDist
 node-smoke	--enable-native-access=ALL-UNNAMED -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libsecp256k1.path=SNAPSHOT/libsecp256k1.PLATFORM -cp node-app/build/install/node-app/lib/* com.zw3rk.bean.node.NodeDistributionNativeSmokeMain
 ARGUMENTS
 die "native proof expected tool arguments differ\n"
   unless slurp("$bundle/expected-arguments.tsv", "expected arguments") eq $expected_arguments;
 
+my $expected_gradle_init = <<'GRADLE_INIT';
+import org.gradle.api.GradleException
+import org.gradle.api.tasks.testing.Test
+
+def expectedHome = new File(System.getenv("BEAN_NATIVE_PROOF_JAVA_HOME")).canonicalPath
+def expectedJava = new File(System.getenv("BEAN_NATIVE_PROOF_JAVA_EXECUTABLE")).canonicalPath
+def daemonHome = new File(System.getProperty("java.home")).canonicalPath
+def daemonJava = new File(
+    ProcessHandle.current().info().command().orElse("")
+).canonicalPath
+if (daemonHome != expectedHome) {
+    throw new GradleException("native proof Gradle daemon Java home mismatch")
+}
+if (daemonJava != expectedJava) {
+    throw new GradleException("native proof Gradle daemon Java executable mismatch")
+}
+println("NATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=${daemonHome}")
+println("NATIVE_PROOF_GRADLE_DAEMON_JAVA_EXECUTABLE=${daemonJava}")
+
+gradle.allprojects {
+    tasks.withType(Test).configureEach {
+        executable = expectedJava
+        doFirst {
+            def workerJava = new File(executable).canonicalPath
+            if (workerJava != expectedJava) {
+                throw new GradleException("native proof test-worker Java executable mismatch")
+            }
+            println("NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=${workerJava}")
+        }
+    }
+}
+GRADLE_INIT
+die "native proof Gradle init authority differs\n"
+  unless slurp("$bundle/gradle-native-proof.init.gradle", "Gradle init authority")
+    eq $expected_gradle_init;
+
 my %expected_argument;
 my @expected_argument_line = split /\n/, $expected_arguments;
 die "expected argument header mismatch\n"
   unless shift(@expected_argument_line) eq "command\targuments";
+my ($environment, $environment_bytes) = parse_properties(
+  "$bundle/execution-environment.properties",
+  "execution environment",
+  qw(
+    format java_home java_executable git_executable git_sha256 child_git path
+    java_environment rust_environment
+  ),
+);
+die "execution environment format mismatch\n"
+  unless $environment->{format} eq "bean-local-split-native-execution-environment-v1";
+die "execution environment Java path mismatch\n"
+  unless $environment->{java_executable} eq $expected_java
+    && $environment->{java_home} . "/bin/java" eq $expected_java;
+safe_absolute($environment->{java_home}, "execution environment Java home");
+safe_absolute($environment->{java_executable}, "execution environment Java executable");
+die "execution environment Java home is not canonical\n"
+  unless defined(abs_path($environment->{java_home}))
+    && abs_path($environment->{java_home}) eq $environment->{java_home};
+die "execution environment Git path mismatch\n"
+  unless $environment->{git_executable} eq $expected_git
+    && $environment->{git_sha256} =~ /\A[0-9a-f]{64}\z/
+    && file_sha($expected_git) eq $environment->{git_sha256};
+die "execution environment child Git authority mismatch\n"
+  unless $environment->{child_git} eq "SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT"
+    && $environment->{path}
+      eq "BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH"
+    && $environment->{java_environment}
+      eq "JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET"
+    && $environment->{rust_environment}
+      eq "PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET";
 for my $line (@expected_argument_line) {
   my ($command, $arguments, @extra) = split /\t/, $line, -1;
   die "expected argument row is malformed\n"
@@ -437,7 +593,7 @@ die "actual argument ledger header mismatch\n"
   unless shift(@actual_argument_line) eq "run\tcommand\tindex\targument";
 my @command_order = qw(
   gradle-version java-version cargo-version rustc-version git-version
-  cargo-build crypto-tests diffusion-test storage-test node-classes node-smoke
+  child-git-version cargo-build crypto-tests diffusion-test storage-test node-classes node-smoke
 );
 my %actual_argument;
 my %seen_command;
@@ -466,6 +622,7 @@ for my $run (qw(one two)) {
       "cargo-version" => "TOOL:cargo",
       "rustc-version" => "TOOL:rustc",
       "git-version" => "TOOL:git",
+      "child-git-version" => "CHILD:git",
       "cargo-build" => "TOOL:cargo",
       "crypto-tests" => "TOOL:gradle",
       "diffusion-test" => "TOOL:gradle",
@@ -481,6 +638,7 @@ for my $run (qw(one two)) {
 }
 
 my @source_input = (
+  "config/architecture/bean-supported-api.tsv",
   "config/architecture/r12-native-proof-rows.tsv",
   "crypto-ffi-sodium/native/ed25519-batch/Cargo.lock",
   "crypto-ffi-sodium/native/ed25519-batch/Cargo.toml",
@@ -511,6 +669,64 @@ for my $index (0 .. $#source_input) {
       && -f "$repository/$path"
       && !-l "$repository/$path"
       && file_sha("$repository/$path") eq $sha;
+}
+
+my $expected_native_rows = <<'NATIVE_ROWS';
+row_id	row_module	evidence_location	evidence
+NATIVE-CRYPTO	crypto-ffi-sodium	crypto-ffi-sodium+node-app	SodiumEd25519Test;Bls12381KeygenTest;Ed25519BatchNativeTest;NodeDistributionNativeSmokeMain
+NATIVE-NODE.DIFFUSION	node-diffusion	node-app	ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
+NATIVE-STORAGE	storage	storage	RawUtxoStoreTest.reopenPersisted
+NATIVE_ROWS
+die "native row contract mismatch\n"
+  unless slurp(
+    "$repository/config/architecture/r12-native-proof-rows.tsv",
+    "native row contract",
+  ) eq $expected_native_rows;
+my $census_bytes = slurp(
+  "$repository/config/architecture/bean-supported-api.tsv",
+  "supported API census",
+);
+safe_text($census_bytes, "supported API census");
+my @census_line = split /\n/, $census_bytes;
+my @census_header = split /\t/, shift(@census_line), -1;
+my %census_column;
+@census_column{@census_header} = (0 .. $#census_header);
+for my $required (qw(
+  id kind consumer_owner consumer_project provider_project provider_symbol provider_source
+)) {
+  die "native row census omits required field\n" unless exists $census_column{$required};
+}
+my %expected_census = (
+  "NATIVE-CRYPTO" => [
+    "native", "kalxas+bitgongjakso", "crypto-ffi-sodium", "crypto-ffi-sodium",
+    "libsodium+blst+ed25519batch+libsecp256k1", "crypto-ffi-sodium/src/main/java",
+  ],
+  "NATIVE-NODE.DIFFUSION" => [
+    "native", "bitgongjakso", "node-diffusion", "node-diffusion",
+    "macos-libproc+FFM", "node-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java",
+  ],
+  "NATIVE-STORAGE" => [
+    "native", "kalxas+bitgongjakso", "storage", "storage",
+    "FFM-mmap", "storage/src/main/java",
+  ],
+);
+my %observed_census;
+for my $line (@census_line) {
+  my @field = split /\t/, $line, -1;
+  my $id = $field[$census_column{id}];
+  next unless exists $expected_census{$id};
+  die "native row census repeats a row\n" if exists $observed_census{$id};
+  $observed_census{$id} = [
+    @field[@census_column{qw(
+      kind consumer_owner consumer_project provider_project provider_symbol provider_source
+    )}]
+  ];
+}
+for my $id (sort keys %expected_census) {
+  die "native row census omits a row\n" unless exists $observed_census{$id};
+  die "native row census field mismatch\n"
+    unless join("\0", @{$observed_census{$id}})
+      eq join("\0", @{$expected_census{$id}});
 }
 
 my $tools_bytes = slurp("$bundle/tools.tsv", "tool ledger");
@@ -567,8 +783,12 @@ my %version_argument = (
   gradle => [
     qw(
       --no-daemon --no-build-cache --rerun-tasks --refresh-dependencies
-      --max-workers=1 --console=plain --dependency-verification=strict --version
-    )
+      --max-workers=1 --console=plain --dependency-verification=strict
+    ),
+    "-Dorg.gradle.java.home=$environment->{java_home}",
+    "--init-script",
+    "$bundle/gradle-native-proof.init.gradle",
+    "--version",
   ],
   java => ["-version"],
   cargo => ["--version"],
@@ -576,7 +796,14 @@ my %version_argument = (
   git => ["--version"],
 );
 my %version_environment = (
-  gradle => { GRADLE_USER_HOME => $verification_gradle_home },
+  gradle => {
+    GRADLE_USER_HOME => $verification_gradle_home,
+    JAVA_HOME => $environment->{java_home},
+    JDK25 => $environment->{java_home},
+    JAVA_TOOL_OPTIONS => "",
+    JDK_JAVA_OPTIONS => "",
+    GRADLE_OPTS => "",
+  },
   java => {},
   cargo => {},
   rustc => {},
@@ -662,7 +889,15 @@ for my $path ($root, $repository) {
   );
   die "proof authority repository has partial-clone or promisor semantics\n"
     if length($unsafe_config);
+  assert_no_git_alternates(
+    $tool{git},
+    $path,
+    $path eq $root ? "tool root" : "source repository",
+  );
 }
+die "tool root and source repository share Git common object store\n"
+  if git_common_directory($tool{git}, $root)
+    eq git_common_directory($tool{git}, $repository);
 
 my %root_identity;
 find(
@@ -808,9 +1043,32 @@ for my $run (qw(one two)) {
         unless $bytes =~
           /NODE_DISTRIBUTION_NATIVE_OK[^\n]*libsodium=[^\s]+[^\n]*blst=[^\s]+[^\n]*secp256k1=[^\s]+/;
     }
+    if ($command eq "crypto"
+      || $command eq "diffusion"
+      || $command eq "storage"
+      || $command eq "node-classes") {
+      die "Gradle daemon Java-home evidence mismatch\n"
+        unless index(
+          $bytes,
+          "\nNATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=$environment->{java_home}\n",
+        ) >= 0;
+      die "Gradle daemon Java-executable evidence mismatch\n"
+        unless index(
+          $bytes,
+          "\nNATIVE_PROOF_GRADLE_DAEMON_JAVA_EXECUTABLE=$expected_java\n",
+        ) >= 0;
+    }
+    if ($command eq "crypto" || $command eq "diffusion" || $command eq "storage") {
+      die "Gradle test-worker Java evidence mismatch\n"
+        unless index(
+          $bytes,
+          "\nNATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=$expected_java\n",
+        ) >= 0;
+    }
   }
   my %version_terminal = (
     cargo => "CARGO_VERSION_OK",
+    "child-git" => "CHILD_GIT_VERSION_OK",
     git => "GIT_VERSION_OK",
     gradle => "GRADLE_VERSION_OK",
     java => "JAVA_VERSION_OK",
@@ -834,29 +1092,33 @@ for my $run (qw(one two)) {
     die "Git version evidence mismatch\n"
       if $name eq "git" && $bytes !~ /^git version [^\n]+$/m;
   }
+  die "child Git version differs from explicit Git\n"
+    unless execution_log_body(
+      "$bundle/runs/$run/versions/child-git.log",
+      $run,
+      "child-git-version",
+      "CHILD_GIT_VERSION_OK",
+    ) eq execution_log_body(
+      "$bundle/runs/$run/versions/git.log",
+      $run,
+      "git-version",
+      "GIT_VERSION_OK",
+    );
+
+  my $expected_java_runtime =
+      "component\tjava_home\tjava_executable\n"
+    . "gradle-daemon\t$environment->{java_home}\t$expected_java\n"
+    . "crypto-test-worker\t$environment->{java_home}\t$expected_java\n"
+    . "diffusion-test-worker\t$environment->{java_home}\t$expected_java\n"
+    . "storage-test-worker\t$environment->{java_home}\t$expected_java\n"
+    . "node-smoke\t$environment->{java_home}\t$expected_java\n";
+  die "Java runtime ledger mismatch\n"
+    unless slurp("$bundle/runs/$run/java-runtime.tsv", "$run Java runtime ledger")
+      eq $expected_java_runtime;
 
   for my $class (sort keys %expected_test) {
     my $xml_path = "$bundle/runs/$run/junit/TEST-$class.xml";
-    my $xml = slurp($xml_path, "$class JUnit XML");
-    safe_text($xml, "$class JUnit XML");
-    my $expected_count = @{$expected_test{$class}};
-    die "JUnit suite identity mismatch\n"
-      unless $xml =~ /<testsuite\b[^>]*\bname="\Q$class\E"/;
-    die "JUnit suite was skipped or failed\n"
-      unless $xml =~ /<testsuite\b[^>]*\btests="$expected_count"/
-        && $xml =~ /<testsuite\b[^>]*\bskipped="0"/
-        && $xml =~ /<testsuite\b[^>]*\bfailures="0"/
-        && $xml =~ /<testsuite\b[^>]*\berrors="0"/
-        && $xml !~ /<(?:skipped|failure|error)\b/;
-    my @actual;
-    while ($xml =~ /<testcase\b[^>]*\bname="([^"]+)"[^>]*\bclassname="\Q$class\E"/g) {
-      my $name = $1;
-      $name =~ s/\(\)\z//;
-      push @actual, $name;
-    }
-    die "JUnit testcase mismatch\n"
-      unless join("\0", sort @actual)
-        eq join("\0", sort @{$expected_test{$class}});
+    parse_junit_suite($xml_path, $class, $expected_test{$class});
   }
 
   my $native_bytes = slurp(

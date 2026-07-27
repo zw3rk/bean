@@ -55,6 +55,8 @@ done
 for required in repository gradle java cargo rustc git_tool output; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
+[[ -z "${GIT_ALTERNATE_OBJECT_DIRECTORIES-}" ]] \
+  || fail "Git alternate-object environment is forbidden"
 
 forbidden_path_bytes() {
   LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 0 : 1)' "$1"
@@ -245,12 +247,124 @@ assert_clean_exact_repository() {
     || fail "$label has partial-clone or promisor semantics"
 }
 
+git_common_directory() {
+  local repository_path=$1
+  local common
+  common=$("$git_tool" -C "$repository_path" rev-parse \
+    --path-format=absolute --git-common-dir 2>/dev/null) \
+    || fail "cannot resolve Git common directory: $repository_path"
+  common=$(canonical_directory "$common" "Git common directory")
+  printf '%s\n' "$common"
+}
+
 assert_no_alternates() {
   local clone=$1
+  local label=${2:-fresh source clone retained Git alternates}
   local git_dir
   git_dir=$("$git_tool" -C "$clone" rev-parse --absolute-git-dir)
   [[ ! -e "$git_dir/objects/info/alternates" && ! -L "$git_dir/objects/info/alternates" ]] \
-    || fail "fresh source clone retained Git alternates"
+    || fail "$label has Git alternates"
+  [[ ! -e "$git_dir/objects/info/http-alternates" \
+    && ! -L "$git_dir/objects/info/http-alternates" ]] \
+    || fail "$label has Git HTTP alternates"
+  local common_dir
+  common_dir=$(git_common_directory "$clone")
+  if [[ "$common_dir" != "$git_dir" ]]; then
+    [[ ! -e "$common_dir/objects/info/alternates" \
+      && ! -L "$common_dir/objects/info/alternates" ]] \
+      || fail "$label has Git alternates"
+    [[ ! -e "$common_dir/objects/info/http-alternates" \
+      && ! -L "$common_dir/objects/info/http-alternates" ]] \
+      || fail "$label has Git HTTP alternates"
+  fi
+}
+
+assert_distinct_git_common_directories() {
+  local left=$1
+  local right=$2
+  local label=$3
+  [[ "$(git_common_directory "$left")" != "$(git_common_directory "$right")" ]] \
+    || fail "$label"
+}
+
+assert_native_row_contract() {
+  local rows=$1
+  local census=$2
+  LC_ALL=C perl - "$rows" "$census" <<'PERL' \
+    || fail "native row contract mismatch"
+use strict;
+use warnings;
+my ($rows_path, $census_path) = @ARGV;
+my $expected = <<'ROWS';
+row_id	row_module	evidence_location	evidence
+NATIVE-CRYPTO	crypto-ffi-sodium	crypto-ffi-sodium+node-app	SodiumEd25519Test;Bls12381KeygenTest;Ed25519BatchNativeTest;NodeDistributionNativeSmokeMain
+NATIVE-NODE.DIFFUSION	node-diffusion	node-app	ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
+NATIVE-STORAGE	storage	storage	RawUtxoStoreTest.reopenPersisted
+ROWS
+open my $rows_fh, "<:raw", $rows_path or die "cannot read native rows: $!\n";
+my $actual;
+{
+  local $/;
+  $actual = <$rows_fh>;
+}
+close $rows_fh or die "cannot close native rows: $!\n";
+die "exact native rows differ\n" unless defined($actual) && $actual eq $expected;
+
+open my $census_fh, "<:raw", $census_path or die "cannot read census: $!\n";
+my $header = <$census_fh>;
+die "census header mismatch\n" unless defined($header);
+chomp $header;
+my @header = split /\t/, $header, -1;
+my %column;
+@column{@header} = (0 .. $#header);
+for my $required (qw(id kind consumer_owner consumer_project provider_project provider_symbol provider_source)) {
+  die "census omits $required\n" unless exists $column{$required};
+}
+my %expected_census = (
+  "NATIVE-CRYPTO" => [
+    "native", "kalxas+bitgongjakso", "crypto-ffi-sodium", "crypto-ffi-sodium",
+    "libsodium+blst+ed25519batch+libsecp256k1", "crypto-ffi-sodium/src/main/java",
+  ],
+  "NATIVE-NODE.DIFFUSION" => [
+    "native", "bitgongjakso", "node-diffusion", "node-diffusion",
+    "macos-libproc+FFM", "node-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java",
+  ],
+  "NATIVE-STORAGE" => [
+    "native", "kalxas+bitgongjakso", "storage", "storage",
+    "FFM-mmap", "storage/src/main/java",
+  ],
+);
+my %observed;
+while (my $line = <$census_fh>) {
+  chomp $line;
+  my @field = split /\t/, $line, -1;
+  my $id = $field[$column{id}];
+  next unless exists $expected_census{$id};
+  die "census repeats native row\n" if exists $observed{$id};
+  $observed{$id} = [
+    @field[@column{qw(kind consumer_owner consumer_project provider_project provider_symbol provider_source)}]
+  ];
+}
+close $census_fh or die "cannot close census: $!\n";
+for my $id (sort keys %expected_census) {
+  die "census omits native row\n" unless exists $observed{$id};
+  die "census native row fields differ\n"
+    unless join("\0", @{$observed{$id}}) eq join("\0", @{$expected_census{$id}});
+}
+PERL
+}
+
+assert_no_cargo_configuration() {
+  local directory=$1
+  while :; do
+    for cargo_config in "$directory/.cargo/config" "$directory/.cargo/config.toml"; do
+      [[ ! -e "$cargo_config" && ! -L "$cargo_config" ]] \
+        || fail "parent Cargo configuration is forbidden: $cargo_config"
+    done
+    [[ "$directory" == / ]] && break
+    directory=${directory%/*}
+    [[ -n "$directory" ]] || directory=/
+  done
 }
 
 tool_record() {
@@ -288,6 +402,11 @@ repository=$(canonical_git_top "$repository" "source repository")
 assert_disjoint_roots "$ROOT" "$repository" "tool root and source repository"
 assert_clean_exact_repository "$ROOT" "tool root"
 assert_clean_exact_repository "$repository" "source repository"
+assert_no_alternates "$ROOT" "tool root"
+assert_no_alternates "$repository" "source repository"
+assert_distinct_git_common_directories \
+  "$ROOT" "$repository" \
+  "tool root and source repository share Git common object store"
 
 gradle=$(canonical_immutable_executable "$gradle" "Gradle executable")
 java=$(canonical_immutable_executable "$java" "Java executable")
@@ -301,14 +420,102 @@ parent=${output%/*}
 name=${output##*/}
 work=$(mktemp -d "$parent/.${name}.work.XXXXXX")
 work=$(cd "$work" && pwd -P)
+parent_identity=$(entry_identity "$parent")
+work_identity=$(entry_identity "$work")
 cleanup() {
-  if [[ -d "$work" ]]; then
-    chmod -R u+rwX "$work" 2>/dev/null || true
-    rm -rf "$work"
+  local incoming=$?
+  trap - EXIT
+  if [[ ! -d "$parent" || -L "$parent" \
+    || "$(entry_identity "$parent" 2>/dev/null || true)" != "$parent_identity" ]]; then
+    printf '%s\n' \
+      "run-local-split-native-proof: output parent identity changed; refusing recursive cleanup: $work" \
+      >&2
+    exit 1
   fi
+  if [[ ! -d "$work" || -L "$work" \
+    || "$(entry_identity "$work" 2>/dev/null || true)" != "$work_identity" ]]; then
+    printf '%s\n' \
+      "run-local-split-native-proof: work root identity changed; refusing recursive cleanup: $work" \
+      >&2
+    exit 1
+  fi
+  find -P "$work" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  rm -rf -- "$work"
+  exit "$incoming"
 }
 trap cleanup EXIT
 mkdir "$work/private"
+
+sanitize_path() {
+  local raw=$1
+  local component physical result='' seen=''
+  IFS=: read -r -a components <<<"$raw"
+  for component in "${components[@]}"; do
+    [[ -n "$component" && "$component" == /* ]] \
+      || fail "PATH contains an empty or relative directory"
+    ! forbidden_path_bytes "$component" || fail "PATH contains a forbidden byte"
+    [[ -d "$component" ]] || continue
+    physical=$(cd "$component" && pwd -P)
+    ! forbidden_path_bytes "$physical" || fail "canonical PATH contains a forbidden byte"
+    [[ $'\n'"$seen"$'\n' != *$'\n'"$physical"$'\n'* ]] || continue
+    seen+="$physical"$'\n'
+    result+="${result:+:}$physical"
+  done
+  [[ -n "$result" ]] || fail "PATH has no usable absolute directories"
+  printf '%s\n' "$result"
+}
+
+java_bin=${java%/*}
+[[ "${java##*/}" == java && "${java_bin##*/}" == bin ]] \
+  || fail "Java executable must be the canonical JAVA_HOME/bin/java"
+java_home=${java_bin%/*}
+java_home=$(canonical_directory "$java_home" "Java home")
+[[ "$java_home/bin/java" == "$java" ]] \
+  || fail "Java executable differs from canonical Java home"
+
+tool_bin="$work/tool-bin"
+mkdir "$tool_bin"
+ln -s "$git_tool" "$tool_bin/git"
+chmod 0555 "$tool_bin"
+child_git_shim="$tool_bin/git"
+tool_bin_identity=$(entry_identity "$tool_bin")
+symlink_identity() {
+  LC_ALL=C perl -e '
+    my @stat = lstat($ARGV[0]);
+    die "cannot lstat symlink\n" unless @stat && -l _;
+    print "$stat[0]:$stat[1]\n";
+  ' "$1"
+}
+child_git_shim_identity=$(symlink_identity "$child_git_shim")
+assert_child_git_shim() {
+  [[ -d "$tool_bin" && ! -L "$tool_bin" \
+    && "$(entry_identity "$tool_bin")" == "$tool_bin_identity" \
+    && -L "$child_git_shim" \
+    && "$(symlink_identity "$child_git_shim")" == "$child_git_shim_identity" \
+    && "$(readlink "$child_git_shim")" == "$git_tool" ]] \
+    || fail "bound child Git shim changed during execution"
+}
+assert_child_git_shim
+
+sanitized_path=$(sanitize_path "${PATH-}")
+export PATH="$tool_bin:$sanitized_path"
+export JAVA_HOME="$java_home"
+export JDK25="$java_home"
+export BEAN_NATIVE_PROOF_JAVA_HOME="$java_home"
+export BEAN_NATIVE_PROOF_JAVA_EXECUTABLE="$java"
+export BEAN_NATIVE_PROOF_GIT_EXECUTABLE="$git_tool"
+export BEAN_NATIVE_PROOF_CHILD_GIT_SHIM="$child_git_shim"
+export BEAN_NATIVE_PROOF_RUSTC_EXECUTABLE="$rustc"
+unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS GRADLE_OPTS
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+unset CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
+unset CARGO_ENCODED_RUSTFLAGS
+unset CARGO_HOME CARGO_TARGET_DIR RUSTC RUSTFLAGS
+for cargo_environment_prefix in CARGO_BUILD_ CARGO_TARGET_ CARGO_PROFILE_; do
+  while IFS= read -r cargo_environment_name; do
+    [[ -n "$cargo_environment_name" ]] && unset "$cargo_environment_name"
+  done < <(compgen -A variable "$cargo_environment_prefix")
+done
 
 assert_no_shared_regular_inodes \
   "$ROOT" "$repository" \
@@ -322,12 +529,14 @@ source_tree=$("$git_tool" -C "$repository" rev-parse "HEAD^{tree}")
 root_coordinator="$ROOT/scripts/architecture/run-local-split-native-proof.sh"
 root_verifier="$ROOT/scripts/architecture/verify-local-split-native-proof.sh"
 root_rows="$ROOT/config/architecture/r12-native-proof-rows.tsv"
+root_census="$ROOT/config/architecture/bean-supported-api.tsv"
 source_coordinator="$repository/scripts/architecture/run-local-split-native-proof.sh"
 source_verifier="$repository/scripts/architecture/verify-local-split-native-proof.sh"
 source_rows="$repository/config/architecture/r12-native-proof-rows.tsv"
+source_census="$repository/config/architecture/bean-supported-api.tsv"
 for bound in \
-  "$root_coordinator" "$root_verifier" "$root_rows" \
-  "$source_coordinator" "$source_verifier" "$source_rows"; do
+  "$root_coordinator" "$root_verifier" "$root_rows" "$root_census" \
+  "$source_coordinator" "$source_verifier" "$source_rows" "$source_census"; do
   [[ -f "$bound" && ! -L "$bound" ]] || fail "source-bound proof input is absent or a symlink"
 done
 [[ $(sha256_file "$root_coordinator") == "$(sha256_file "$source_coordinator")" ]] \
@@ -336,6 +545,10 @@ done
   || fail "executing verifier differs from candidate verifier"
 [[ $(sha256_file "$root_rows") == "$(sha256_file "$source_rows")" ]] \
   || fail "executing row contract differs from candidate row contract"
+[[ $(sha256_file "$root_census") == "$(sha256_file "$source_census")" ]] \
+  || fail "executing census differs from candidate census"
+assert_native_row_contract "$root_rows" "$root_census"
+assert_native_row_contract "$source_rows" "$source_census"
 
 if ((fixture_mode)); then
   [[ -f "$ROOT/.bean-local-split-native-proof-fixture" \
@@ -436,6 +649,7 @@ bundle="$work/bundle"
 mkdir -p "$bundle/runs"
 
 source_inputs=(
+  config/architecture/bean-supported-api.tsv
   config/architecture/r12-native-proof-rows.tsv
   crypto-ffi-sodium/native/ed25519-batch/Cargo.lock
   crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
@@ -458,19 +672,55 @@ source_inputs=(
   done
 } >"$bundle/source-inputs.tsv"
 
+gradle_init="$bundle/gradle-native-proof.init.gradle"
+cat >"$gradle_init" <<'GRADLE_INIT'
+import org.gradle.api.GradleException
+import org.gradle.api.tasks.testing.Test
+
+def expectedHome = new File(System.getenv("BEAN_NATIVE_PROOF_JAVA_HOME")).canonicalPath
+def expectedJava = new File(System.getenv("BEAN_NATIVE_PROOF_JAVA_EXECUTABLE")).canonicalPath
+def daemonHome = new File(System.getProperty("java.home")).canonicalPath
+def daemonJava = new File(
+    ProcessHandle.current().info().command().orElse("")
+).canonicalPath
+if (daemonHome != expectedHome) {
+    throw new GradleException("native proof Gradle daemon Java home mismatch")
+}
+if (daemonJava != expectedJava) {
+    throw new GradleException("native proof Gradle daemon Java executable mismatch")
+}
+println("NATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=${daemonHome}")
+println("NATIVE_PROOF_GRADLE_DAEMON_JAVA_EXECUTABLE=${daemonJava}")
+
+gradle.allprojects {
+    tasks.withType(Test).configureEach {
+        executable = expectedJava
+        doFirst {
+            def workerJava = new File(executable).canonicalPath
+            if (workerJava != expectedJava) {
+                throw new GradleException("native proof test-worker Java executable mismatch")
+            }
+            println("NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=${workerJava}")
+        }
+    }
+}
+GRADLE_INIT
+chmod 0444 "$gradle_init"
+
 expected_arguments="$bundle/expected-arguments.tsv"
 cat >"$expected_arguments" <<'ARGUMENTS'
 command	arguments
-gradle-version	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict --version
+gradle-version	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init --version
 java-version	-version
 cargo-version	--version
 rustc-version	--version
 git-version	--version
+child-git-version	--version
 cargo-build	build --release --locked --manifest-path crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
-crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
-diffusion-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :node-app:test --tests com.zw3rk.bean.node.ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
-storage-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :storage:test --tests com.zw3rk.bean.storage.RawUtxoStoreTest.reopenPersisted
-node-classes	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict :node-app:installDist
+crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
+diffusion-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :node-app:test --tests com.zw3rk.bean.node.ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
+storage-test	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :storage:test --tests com.zw3rk.bean.storage.RawUtxoStoreTest.reopenPersisted
+node-classes	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init :node-app:installDist
 node-smoke	--enable-native-access=ALL-UNNAMED -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libsecp256k1.path=SNAPSHOT/libsecp256k1.PLATFORM -cp node-app/build/install/node-app/lib/* com.zw3rk.bean.node.NodeDistributionNativeSmokeMain
 ARGUMENTS
 actual_arguments="$bundle/actual-arguments.tsv"
@@ -484,6 +734,9 @@ gradle_args=(
   --max-workers=1
   --console=plain
   --dependency-verification=strict
+  "-Dorg.gradle.java.home=$java_home"
+  --init-script
+  "$gradle_init"
 )
 
 write_log_header() {
@@ -511,6 +764,9 @@ run_logged() {
       "$cargo") normalized=TOOL:cargo ;;
       "$rustc") normalized=TOOL:rustc ;;
       "$git_tool") normalized=TOOL:git ;;
+      "$child_git_shim") normalized=CHILD:git ;;
+      "-Dorg.gradle.java.home=$java_home") normalized=-Dorg.gradle.java.home=JAVA_HOME ;;
+      "$gradle_init") normalized=PROOF:gradle-init ;;
       -Dcardano.bean.*.path="$bundle/runs/$run/native/"*)
         normalized="${normalized%%=*}=SNAPSHOT/${normalized##*/}"
         ;;
@@ -594,8 +850,20 @@ for run in one two; do
     printf '%s\n' "$repository/.git/objects" >"$git_dir/objects/info/alternates"
   fi
   assert_no_alternates "$clone"
+  assert_distinct_git_common_directories \
+    "$ROOT" "$clone" "tool root and fresh source clone share Git common object store"
+  assert_distinct_git_common_directories \
+    "$repository" "$clone" "source repository and fresh source clone share Git common object store"
 
   if [[ "$run" == one ]]; then
+    if ((fixture_mode)) \
+      && [[ "${BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_TOOL_CLONE-0}" == 1 ]]; then
+      rm "$clone/settings.gradle.kts"
+      ln "$ROOT/settings.gradle.kts" "$clone/settings.gradle.kts"
+    fi
+    assert_no_shared_regular_inodes \
+      "$ROOT" "$clone" \
+      "tool root and fresh source clone share regular-file inodes" "$work/private"
     assert_no_shared_regular_inodes \
       "$repository" "$clone" \
       "fresh source clone shares regular-file inodes with candidate repository" "$work/private"
@@ -608,9 +876,15 @@ for run in one two; do
       "$work/clone-one" "$clone" \
       "fresh source clones share regular-file inodes" "$work/private"
     assert_no_shared_regular_inodes \
+      "$ROOT" "$clone" \
+      "tool root and fresh source clone share regular-file inodes" "$work/private"
+    assert_no_shared_regular_inodes \
       "$repository" "$clone" \
       "fresh source clone shares regular-file inodes with candidate repository" "$work/private"
+    assert_distinct_git_common_directories \
+      "$work/clone-one" "$clone" "fresh source clones share Git common object store"
   fi
+  assert_child_git_shim
 
   snapshot_native "$libsodium_source" "$run_bundle/native/libsodium.$extension"
   snapshot_native "$blst_source" "$run_bundle/native/libblst.$extension"
@@ -638,9 +912,12 @@ for run in one two; do
     "$rustc" --version
   run_logged "$run_bundle/versions/git.log" "$run" git-version GIT_VERSION_OK \
     "$git_tool" --version
+  run_logged "$run_bundle/versions/child-git.log" "$run" \
+    child-git-version CHILD_GIT_VERSION_OK "$child_git_shim" --version
 
   (
     cd "$clone"
+    assert_no_cargo_configuration "$clone"
     BEAN_NATIVE_PROOF_PLATFORM_EXT="$extension" \
       CARGO_HOME="$cargo_home" \
       CARGO_TARGET_DIR="$cargo_target" \
@@ -650,6 +927,7 @@ for run in one two; do
         "$cargo" build --release --locked \
           --manifest-path crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
   )
+  assert_child_git_shim
   batch_built="$cargo_target/release/libed25519batch.$extension"
   [[ -f "$batch_built" && ! -L "$batch_built" ]] \
     || fail "Cargo did not build the expected ed25519 batch cdylib"
@@ -691,6 +969,7 @@ for run in one two; do
         -cp 'node-app/build/install/node-app/lib/*' \
         com.zw3rk.bean.node.NodeDistributionNativeSmokeMain
   )
+  assert_child_git_shim
 
   copy_junit \
     "$clone/crypto-ffi-sodium/build/test-results/test/TEST-com.zw3rk.bean.crypto.sodium.SodiumEd25519Test.xml" \
@@ -707,6 +986,28 @@ for run in one two; do
   copy_junit \
     "$clone/storage/build/test-results/test/TEST-com.zw3rk.bean.storage.RawUtxoStoreTest.xml" \
     "$run_bundle/junit/TEST-com.zw3rk.bean.storage.RawUtxoStoreTest.xml"
+
+  {
+    printf 'component\tjava_home\tjava_executable\n'
+    printf 'gradle-daemon\t%s\t%s\n' "$java_home" "$java"
+    printf 'crypto-test-worker\t%s\t%s\n' "$java_home" "$java"
+    printf 'diffusion-test-worker\t%s\t%s\n' "$java_home" "$java"
+    printf 'storage-test-worker\t%s\t%s\n' "$java_home" "$java"
+    printf 'node-smoke\t%s\t%s\n' "$java_home" "$java"
+  } >"$run_bundle/java-runtime.tsv"
+  for gradle_log in crypto diffusion storage node-classes; do
+    grep -Fxq "NATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=$java_home" \
+      "$run_bundle/logs/$gradle_log.log" \
+      || fail "$gradle_log omitted exact Gradle daemon Java-home evidence"
+    grep -Fxq "NATIVE_PROOF_GRADLE_DAEMON_JAVA_EXECUTABLE=$java" \
+      "$run_bundle/logs/$gradle_log.log" \
+      || fail "$gradle_log omitted exact Gradle daemon Java-executable evidence"
+  done
+  for worker_log in crypto diffusion storage; do
+    grep -Fxq "NATIVE_PROOF_TEST_WORKER_JAVA_EXECUTABLE=$java" \
+      "$run_bundle/logs/$worker_log.log" \
+      || fail "$worker_log omitted exact test-worker Java evidence"
+  done
 
   {
     printf 'library\tsource_path\tsource_mode\tsource_identity\tsource_size\tsource_sha256\tsnapshot_sha256\n'
@@ -748,7 +1049,30 @@ for run in one two; do
   tree_ledger "$run_bundle" "$run_bundle/tree.tsv"
   chmod 0444 "$run_bundle/tree.tsv"
   assert_clean_exact_repository "$clone" "completed source clone $run"
+  if ((fixture_mode)) && [[ "${BEAN_NATIVE_PROOF_FIXTURE_ADD_LATE_ALTERNATE-0}" == 1 ]] \
+    && [[ "$run" == two ]]; then
+    git_dir=$("$git_tool" -C "$clone" rev-parse --absolute-git-dir)
+    printf '%s\n' "$repository/.git/objects" >"$git_dir/objects/info/alternates"
+  fi
+  assert_no_alternates "$clone" "fresh source clone retained Git alternates after execution"
 done
+
+proof_roots=("$ROOT" "$repository" "$work/clone-one" "$work/clone-two")
+proof_labels=("tool root" "source repository" "fresh source clone one" "fresh source clone two")
+for ((left = 0; left < ${#proof_roots[@]}; left++)); do
+  assert_no_alternates "${proof_roots[$left]}" "${proof_labels[$left]}"
+  assert_clean_exact_repository "${proof_roots[$left]}" "${proof_labels[$left]} after execution"
+  for ((right = left + 1; right < ${#proof_roots[@]}; right++)); do
+    assert_distinct_git_common_directories \
+      "${proof_roots[$left]}" "${proof_roots[$right]}" \
+      "${proof_labels[$left]} and ${proof_labels[$right]} share Git common object store"
+    assert_no_shared_regular_inodes \
+      "${proof_roots[$left]}" "${proof_roots[$right]}" \
+      "${proof_labels[$left]} and ${proof_labels[$right]} share regular-file inodes" \
+      "$work/private"
+  done
+done
+assert_child_git_shim
 
 one_normalized="$work/private/result-one.normalized"
 two_normalized="$work/private/result-two.normalized"
@@ -791,6 +1115,18 @@ assert_clean_exact_repository "$repository" "source repository after execution"
       "$(sha256_file "$bundle/runs/two/versions/$tool_name.log")"
   done
 } >"$bundle/tools.tsv"
+
+{
+  printf 'format=bean-local-split-native-execution-environment-v1\n'
+  printf 'java_home=%s\n' "$java_home"
+  printf 'java_executable=%s\n' "$java"
+  printf 'git_executable=%s\n' "$git_tool"
+  printf 'git_sha256=%s\n' "$(sha256_file "$git_tool")"
+  printf 'child_git=SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT\n'
+  printf 'path=BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH\n'
+  printf 'java_environment=JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET\n'
+  printf 'rust_environment=PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET\n'
+} >"$bundle/execution-environment.properties"
 
 manifest="$bundle/manifest.tsv"
 {
@@ -838,6 +1174,9 @@ assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
 assert_clean_exact_repository "$ROOT" "tool root before publication"
 assert_clean_exact_repository "$repository" "source repository before publication"
+assert_no_alternates "$ROOT" "tool root"
+assert_no_alternates "$repository" "source repository"
+assert_child_git_shim
 
 chmod 0755 "$bundle"
 mv "$bundle" "$output"
@@ -851,4 +1190,11 @@ done
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
+assert_child_git_shim
+if ((fixture_mode)) && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT-0}" == 1 ]]; then
+  replacement_original="$work.replaced-original"
+  mv "$work" "$replacement_original"
+  mkdir "$work"
+  printf 'preserve this replacement\n' >"$work/replacement-sentinel"
+fi
 printf 'PASS: immutable two-run local native proof: %s\n' "$output"

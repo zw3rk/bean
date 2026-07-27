@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-local-split-native-proof.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-native-proof.sh"
 ROWS_SOURCE="$ROOT/config/architecture/r12-native-proof-rows.tsv"
+CENSUS_SOURCE="$ROOT/config/architecture/bean-supported-api.tsv"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-native-proof-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
@@ -59,7 +60,7 @@ rehash_run_entry() {
   local relative=$2
   local run=${relative#runs/}
   run=${run%%/*}
-  local run_relative=${relative#runs/$run/}
+  local run_relative=${relative#runs/"$run"/}
   local sha size mode tree_relative
   sha=$(sha256_file "$bundle/$relative")
   size=$(stat -f '%z' "$bundle/$relative" 2>/dev/null || stat -c '%s' "$bundle/$relative")
@@ -85,6 +86,7 @@ seal_tree() {
 [[ -x "$VERIFIER_SOURCE" ]] \
   || fail "missing executable native-proof verifier: $VERIFIER_SOURCE"
 [[ -f "$ROWS_SOURCE" ]] || fail "missing native-proof row contract"
+[[ -f "$CENSUS_SOURCE" ]] || fail "missing supported API census"
 [[ "$(sed -n '2,$p' "$ROWS_SOURCE" | cut -f1 | paste -sd, -)" == \
   "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE" ]] \
   || fail "native-proof row contract does not name exactly the three R12 native rows"
@@ -110,6 +112,7 @@ cp "$COORDINATOR_SOURCE" \
 cp "$VERIFIER_SOURCE" \
   "$seed_repository/scripts/architecture/verify-local-split-native-proof.sh"
 cp "$ROWS_SOURCE" "$seed_repository/config/architecture/r12-native-proof-rows.tsv"
+cp "$CENSUS_SOURCE" "$seed_repository/config/architecture/bean-supported-api.tsv"
 printf '%s\n' bean-local-split-native-proof-fixture-v1 \
   >"$seed_repository/.bean-local-split-native-proof-fixture"
 printf '%s\n' '**/build/' '**/target/' 'nested/' >"$seed_repository/.gitignore"
@@ -204,6 +207,7 @@ for required in \
   }
 done
 printf 'NATIVE_PROOF_GRADLE_DAEMON_JAVA_HOME=%s\n' "$JAVA_HOME"
+printf 'NATIVE_PROOF_GRADLE_DAEMON_JAVA_EXECUTABLE=%s\n' "$expected_java"
 xml() {
   local module=$1
   local class=$2
@@ -516,6 +520,11 @@ expect_failure "work-root replacement cleanup" \
   env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$output_parent/work-root-replacement"
+[[ -n "$(find -P "$output_parent" -maxdepth 2 -name replacement-sentinel -print -quit)" ]] \
+  || fail "cleanup identity mismatch did not preserve the replacement root"
+[[ -n "$(find -P "$output_parent" -maxdepth 1 -type d \
+  -name '*.replaced-original' -print -quit)" ]] \
+  || fail "cleanup identity mismatch did not preserve the original work root"
 
 wrong_row_seed="$TMP/wrong-row-seed"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
@@ -573,7 +582,7 @@ tool_mutation_common=(
   --repository "$source_repository"
   --source-sha "$source_sha"
   --gradle "$mutated_tools/gradle"
-  --java "$mutated_tools/java"
+  --java "$mutated_tools/jdk/bin/java"
   --cargo "$mutated_tools/cargo"
   --rustc "$mutated_tools/rustc"
   --git "$mutated_tools/git"
@@ -641,7 +650,7 @@ CLASS=com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest perl -0pi -e '
 ' "$negative_root/comment-forged-suite/$comment_relative"
 rehash_run_entry "$negative_root/comment-forged-suite" "$comment_relative"
 seal_tree "$negative_root/comment-forged-suite"
-expect_failure "comment-forged native suite" "JUnit testcase structure mismatch" \
+expect_failure "comment-forged native suite" "JUnit testcase mismatch" \
   verify_fixture "$negative_root/comment-forged-suite"
 
 make_mutable_copy "$bundle" "$negative_root/missing-secp"
