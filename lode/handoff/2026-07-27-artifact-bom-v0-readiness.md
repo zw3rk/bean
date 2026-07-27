@@ -9,11 +9,14 @@ status: accepted
 
 ## Landing state
 
-- Branch: `split/artifact-bom-v0-2407350c0`
-- Worktree: `/Users/angerman/Projects/iohk/cardano-bean-artifact-bom-v0`
-- Base: clean `master` `2407350c0d287f28d754273867aa7609a61a080f`
-- Red: `8040bbc30` (`test(architecture): require accepted artifact family`)
-- Green: the commit containing this handoff; record its exact SHA in the coordinator before
+- Branch: `split/artifact-bom-proof-tooling-be37cfaf7`
+- Worktree: `/Users/angerman/Projects/iohk/cardano-bean-artifact-proof-tooling`
+- Base: `be37cfaf7ab470cc0bbe0365866c5d8afff5284a`
+- Accepted-family predecessor: branch `split/artifact-bom-v0-2407350c0`, based on
+  `2407350c0d287f28d754273867aa7609a61a080f`
+- Proof-tooling red: `3ed7c45b0` (`test(architecture): require shared artifact proof tuple`)
+- Proof-tooling implementation: `14e2ca91e`, `63677dc70`, `dc390f276`, and `45d589d08`
+- Handoff update: the commit containing this update; record its exact SHA in the coordinator before
   integration
 - Merge/push: not performed by this package
 - Authority: local source/configuration work only; no runtime staging, publication, remote, or
@@ -39,30 +42,57 @@ status: accepted
   project-platform, snapshot, latest, range, and dynamic fallbacks fail closed.
 - Generated provenance and verification require `artifact_family_status=accepted`.
 - `node-app` remains forbidden from Maven publication.
+- `verify-local-artifact-repository.sh` can compare two independently produced repositories,
+  requires complete path/type/file-byte identity, and writes a runner-compatible
+  `bean-local-split-artifact-tuple-v1` only after both repositories pass the accepted-family
+  verifier.
+- The tuple binds the exact `cut_sha`, derived version, evidence-ledger SHA-256, and runner-compatible
+  repository-tree SHA-256. It is atomically published without overwrite, read-only, canonical,
+  strict-order, and rejected when writable, symlinked, malformed, or mismatched.
+- Supplying `--source-repository` binds verification to a clean checkout whose `HEAD` is exactly
+  `--source-sha`; the current source repository is the fail-closed default.
+- Both Bitgongjakso and Kalxas standalone runners accept the same
+  `--artifact-repository`/`--artifact-tuple` pair, verify it before invoking Gradle, and leave the
+  supplied repository untouched. Supplying only half of the pair fails.
 
 ## Blockers and pickup points
 
 - `ARTIFACT-BOM-V0` intentionally remains `SOURCE-BLOCKED`; do not edit the boundary-contract row
   until the final producer and cold-consumer proof is reviewed.
-- No repository was staged and no runtime tuple or final `CUT_SHA` was produced here.
+- No real repository was staged, no real two-build comparison was run, and no runtime tuple or final
+  `CUT_SHA` was produced here. The new tests use deterministic synthetic repositories and a rejecting
+  fake Gradle only.
 - The accepted family must be replayed on the final combined source tip if this branch is rebased;
   rerun all static fixtures after conflict resolution.
-- Runtime pickup is the existing clean-tree producer path plus both standalone owner consumers.
-  Record the actual source SHA/version/ledger tuple outside the source commit so recording it does
-  not change the version.
+- Runtime pickup is the existing clean-tree producer path run twice into separate new directories,
+  followed by the comparator and both standalone owner consumers in exact-repository mode. Record
+  the actual source SHA/version/ledger/tree tuple outside the source and artifact repositories so
+  recording it does not change the version or either compared tree.
 
 ## Verification
 
 - publication checker: PASS, 15 accepted coordinates
 - publication fixtures: PASS
 - fake-repository staging/evidence fixtures: PASS
+- clean-source identity, dirty-source rejection, and wrong-HEAD rejection: PASS
+- complete two-repository byte comparison and empty-directory mismatch rejection: PASS
+- exact tuple generation/validation plus writable, symlinked, mismatched, and overwrite rejection:
+  PASS
+- shared Bitgongjakso/Kalxas exact-repository mode with rejecting fake Gradle: PASS
+- standalone external-consumer fixture/checker: PASS
+- standalone local-artifact publication fixture/checker: PASS
+- three-owner runner fixture: architecture checks PASS; the wider fixture then stopped because
+  `gitleaks` is unavailable outside the pinned development shell
 - changed-shell Bash syntax: PASS
 - `git diff --check`: PASS
-- Nix/Gradle/Java/real staging/materialization: intentionally not run
+- ShellCheck: unavailable outside the pinned development shell
+- Nix/Gradle/Java/network/real staging/materialization: intentionally not run
 
 ## Next safe move
 
-Review and integrate this source/configuration package. On the final combined clean tip, run the
-real producer twice, compare the complete repository ledgers, run both cold standalone consumers,
-record the tuple and platform evidence, and only then prepare the separate
-`ARTIFACT-BOM-V0` `SOURCE-READY` transition.
+Review and integrate this source/configuration package. On the final combined clean tip, enter the
+pinned development shell, run the real producer twice into distinct new repositories, compare them
+with `verify-local-artifact-repository.sh --compare-repository ... --tuple-output ...`, and pass that
+one first repository and tuple to both owner wrappers. Preserve the tuple and platform evidence
+outside the source checkout. Only after the two cold consumers succeed against that exact accepted
+repository should a separate `ARTIFACT-BOM-V0` `SOURCE-READY` transition be prepared.
