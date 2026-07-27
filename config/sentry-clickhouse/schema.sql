@@ -311,9 +311,10 @@ ORDER BY (network, fork_id, losing_block_hash, tx_id);
 --   and never dropped — which is why every row carries (tip_hash, tip_slot).
 --   validation_mode='dryrun' is the ephemeral path built here; 'quarantined_mempool' is a future
 --   variant.
---   validation_mode='dryrun' selects LedgerDryRun PHASE_ONE_AND_SCRIPTS: modelled Conway phase-1 plus modelled Plutus script evaluation; 'accept' means both selected stages accepted.
---   reject_class exact domain: '' | 'unresolved_input' | 'genuine' | 'malformed_transaction' | 'internal_error'.
---   Only 'genuine' is page-worthy; malformed/internal failures are never genuine.
+--   validation_mode='dryrun' selects LedgerDryRun PHASE_ONE_AND_SCRIPTS: modelled Conway phase-1
+--   plus modelled Plutus script evaluation; 'accept' means both selected stages accepted.
+--   reject_class exact domain: '' | 'unresolved_input' | 'genuine' | 'malformed_transaction' |
+--   'internal_error'. Only 'genuine' is page-worthy; malformed/internal failures are never genuine.
 -- LIVE WIRING IS INFRA-GATED (§D status note): the live tip + protocol-params fetch over N2C
 -- LocalStateQuery, a synced real UTxO snapshot to validate against, and the continuous
 -- capture→validate→spool loop are the follow-on; the validator + this table are the buildable seam.

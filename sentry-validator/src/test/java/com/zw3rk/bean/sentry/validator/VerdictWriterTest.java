@@ -40,23 +40,24 @@ final class VerdictWriterTest {
   @Test
   void schemaAndSerializationDeclareTheExactScriptValidationContract() throws Exception {
     String schema = Files.readString(Path.of("config", "sentry-clickhouse", "schema.sql"));
+    String contract = normalizeSqlLineComments(schema);
     assertTrue(
-        schema.contains(
+        contract.contains(
             "validation_mode='dryrun' selects LedgerDryRun PHASE_ONE_AND_SCRIPTS: modelled Conway"
                 + " phase-1 plus modelled Plutus script evaluation; 'accept' means both selected"
                 + " stages accepted."),
         "schema must describe the implemented provider validation mode");
     assertTrue(
-        schema.contains(
+        contract.contains(
             "reject_class exact domain: '' | 'unresolved_input' | 'genuine' |"
                 + " 'malformed_transaction' | 'internal_error'."),
         "schema must carry the complete stable reject-class domain");
     assertTrue(
-        schema.contains(
+        contract.contains(
             "Only 'genuine' is page-worthy; malformed/internal failures are never genuine."),
         "schema must preserve the paging invariant");
-    assertFalse(schema.contains("Phase-2 (Plutus) validity is deferred"), schema);
-    assertFalse(schema.contains("phase-2-deferred"), schema);
+    assertFalse(contract.contains("Phase-2 (Plutus) validity is deferred"), schema);
+    assertFalse(contract.contains("phase-2-deferred"), schema);
 
     assertExactJson(DryRunValidator.Result.ACCEPT, "", DryRunValidator.REJECT_NONE);
     assertExactJson(
@@ -65,6 +66,10 @@ final class VerdictWriterTest {
     assertExactJson(
         DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_MALFORMED_TRANSACTION);
     assertExactJson(DryRunValidator.Result.REJECT, "reason", DryRunValidator.REJECT_INTERNAL_ERROR);
+  }
+
+  private static String normalizeSqlLineComments(String sql) {
+    return sql.replaceAll("(?m)^\\s*--\\s?", " ").replaceAll("\\s+", " ").trim();
   }
 
   @Test
