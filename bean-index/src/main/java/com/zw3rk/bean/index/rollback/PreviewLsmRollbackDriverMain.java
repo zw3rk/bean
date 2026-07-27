@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.rollback;
 
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
@@ -58,11 +58,10 @@ public final class PreviewLsmRollbackDriverMain {
     long baseSlot = Long.parseLong(manifest.getProperty("tipSlot", "-1"));
     byte[] baseHash = HEX.parseHex(manifest.getProperty("tipHash", ""));
 
-    try (ImmutableDb immutableDb = new ImmutableDb(immutableDbDir);
-        EventLog events = EventLog.open(eventLog)) {
-      ImmutableDb.StoredBlock base =
-          immutableDb
-              .get(baseHash)
+    try (SettledBlockReader settledBlocks = SettledBlockReader.open(immutableDbDir)) {
+      SettledBlockReader.Block base =
+          settledBlocks
+              .find(baseHash)
               .orElseThrow(
                   () ->
                       new IllegalStateException(
@@ -70,20 +69,20 @@ public final class PreviewLsmRollbackDriverMain {
                               + lsmDir.resolve(LsmBackendFactory.MANIFEST)
                               + " is not present in "
                               + immutableDbDir));
-      if (base.slotNo() != baseSlot) {
+      if (base.point().slot() != baseSlot) {
         throw new IllegalStateException(
             "LSM manifest tip slot "
                 + baseSlot
                 + " does not match ImmutableDB block slot "
-                + base.slotNo());
+                + base.point().slot());
       }
-      List<ImmutableDb.StoredBlock> blocks = new ArrayList<>();
+      List<SettledBlockReader.Block> blocks = new ArrayList<>();
       blocks.add(base);
       for (int i = 1; i <= forwardCount; i++) {
-        long blockNo = base.blockNo() + i;
+        long blockNo = base.blockNumber() + i;
         blocks.add(
-            immutableDb
-                .atNumber(blockNo)
+            settledBlocks
+                .read(blockNo)
                 .orElseThrow(
                     () ->
                         new IllegalStateException(
@@ -93,16 +92,17 @@ public final class PreviewLsmRollbackDriverMain {
                                 + forwardCount)));
       }
 
-      RollbackWindowChainReader reader = RollbackWindowChainReader.fromStoredBlocks(blocks);
-      try (ScriptedRollbackPeer peer =
-          new ScriptedRollbackPeer(
-              port,
-              networkMagic,
-              reader,
-              reader.firstPoint(),
-              forwardCount,
-              rollbackDelayMillis,
-              events)) {
+      RollbackWindowChainReader reader = RollbackWindowChainReader.fromSettledBlocks(blocks);
+      try (EventLog events = EventLog.open(eventLog);
+          ScriptedRollbackPeer peer =
+              new ScriptedRollbackPeer(
+                  port,
+                  networkMagic,
+                  reader,
+                  reader.firstPoint(),
+                  forwardCount,
+                  rollbackDelayMillis,
+                  events)) {
         peer.start();
         System.out.println("[rollback-driver] listening on port " + peer.port());
         System.out.println("[rollback-driver] rollback point slot " + reader.firstPoint().slotNo());
@@ -179,7 +179,10 @@ public final class PreviewLsmRollbackDriverMain {
       }
       return new EventLog(
           Files.newBufferedWriter(
-              path, StandardOpenOption.CREATE, StandardOpenOption.APPEND, StandardOpenOption.WRITE));
+              path,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND,
+              StandardOpenOption.WRITE));
     }
 
     @Override

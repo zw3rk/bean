@@ -19,7 +19,7 @@ package com.zw3rk.bean.index.rollback;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -31,7 +31,7 @@ import java.util.Optional;
  * A small immutable chain window used by the preview rollback driver.
  *
  * <p>The first block is the rollback target, normally the LSM generation tip. Later blocks are real
- * ImmutableDB blocks above that target and remain fetchable through BlockFetch while the scripted
+ * settled blocks above that target and remain fetchable through BlockFetch while the scripted
  * ChainSync responder emits a rollback back to the target.
  */
 public final class RollbackWindowChainReader implements ChainReader {
@@ -60,11 +60,16 @@ public final class RollbackWindowChainReader implements ChainReader {
     }
   }
 
-  public static RollbackWindowChainReader fromStoredBlocks(List<ImmutableDb.StoredBlock> blocks) {
+  public static RollbackWindowChainReader fromSettledBlocks(List<SettledBlockReader.Block> blocks) {
     List<Block> window = new ArrayList<>(blocks.size());
-    for (ImmutableDb.StoredBlock block : blocks) {
+    for (SettledBlockReader.Block block : blocks) {
       window.add(
-          new Block(block.blockNo(), block.slotNo(), block.hash(), block.header(), block.body()));
+          new Block(
+              block.blockNumber(),
+              block.point().slot(),
+              block.point().hash(),
+              block.headerCbor(),
+              block.bodyCbor()));
     }
     return new RollbackWindowChainReader(window);
   }
@@ -154,6 +159,7 @@ public final class RollbackWindowChainReader implements ChainReader {
     return index == null ? Optional.empty() : Optional.of(blocks.get(index));
   }
 
+  /** Owner-local block value whose byte arrays are copied at construction and access. */
   public record Block(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
     public Block {
       if (blockNo < 0) {
@@ -165,6 +171,21 @@ public final class RollbackWindowChainReader implements ChainReader {
       hash = hash.clone();
       header = header.clone();
       body = body.clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+
+    @Override
+    public byte[] header() {
+      return header.clone();
+    }
+
+    @Override
+    public byte[] body() {
+      return body.clone();
     }
 
     public Point point() {

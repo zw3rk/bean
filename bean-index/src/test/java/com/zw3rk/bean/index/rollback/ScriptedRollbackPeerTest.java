@@ -147,18 +147,18 @@ final class ScriptedRollbackPeerTest {
     assertEquals(7, reader.firstBlockNo());
     assertEquals(2, reader.windowSize());
     assertArrayEquals(hash(7), firstPoint.hash());
-    assertArrayEquals(header(7), reader.nextHeader(Point.ORIGIN).orElseThrow().header());
+    assertArrayEquals(header(7), reader.blockByHash(hash(7)).orElseThrow().header());
     assertArrayEquals(body(7), reader.block(firstPoint).orElseThrow());
 
     byte[] exposedHash = reader.blockByHash(hash(7)).orElseThrow().hash();
-    byte[] exposedHeader = reader.nextHeader(Point.ORIGIN).orElseThrow().header();
+    byte[] exposedHeader = reader.blockByHash(hash(7)).orElseThrow().header();
     byte[] exposedBody = reader.block(firstPoint).orElseThrow();
     exposedHash[0] = 2;
     exposedHeader[0] = 2;
     exposedBody[0] = 2;
 
     assertArrayEquals(hash(7), reader.firstPoint().hash());
-    assertArrayEquals(header(7), reader.nextHeader(Point.ORIGIN).orElseThrow().header());
+    assertArrayEquals(header(7), reader.blockByHash(hash(7)).orElseThrow().header());
     assertArrayEquals(body(7), reader.block(firstPoint).orElseThrow());
   }
 
@@ -192,17 +192,33 @@ final class ScriptedRollbackPeerTest {
   }
 
   @Test
+  void validatesManifestBaseBeforeCreatingTheEventLog(@TempDir Path temporaryDirectory)
+      throws Exception {
+    Path immutable = writeImmutable(temporaryDirectory, 1);
+    Path lsmDir = writeManifest(temporaryDirectory, 0, hash(7));
+    Path eventLog = temporaryDirectory.resolve("events/rollback.log");
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> runDriver(lsmDir, immutable, eventLog, 1));
+
+    assertTrue(failure.getMessage().contains("is not present in"));
+    assertFalse(Files.exists(eventLog));
+  }
+
+  @Test
   void validatesForwardWindowBeforeCreatingTheEventLog(@TempDir Path temporaryDirectory)
       throws Exception {
     Path immutable = writeImmutable(temporaryDirectory, 1);
     Path lsmDir = writeManifest(temporaryDirectory, 0, hash(0));
     Path eventLog = temporaryDirectory.resolve("events/rollback.log");
+    List<String> before = immutableFileState(immutable);
 
     IllegalStateException failure =
         assertThrows(IllegalStateException.class, () -> runDriver(lsmDir, immutable, eventLog, 1));
 
     assertTrue(failure.getMessage().contains("required by --forward-count=1"));
     assertFalse(Files.exists(eventLog));
+    assertEquals(before, immutableFileState(immutable));
   }
 
   private static SettledBlockReader.Block settledBlock(
@@ -243,6 +259,23 @@ final class ScriptedRollbackPeerTest {
           "--forward-count=" + forwardCount,
           "--event-log=" + eventLog
         });
+  }
+
+  private static List<String> immutableFileState(Path root) throws IOException {
+    List<Path> files;
+    try (var walk = Files.walk(root)) {
+      files = walk.filter(Files::isRegularFile).sorted().toList();
+    }
+    List<String> state = new ArrayList<>(files.size());
+    for (Path file : files) {
+      state.add(
+          root.relativize(file)
+              + "|"
+              + Files.size(file)
+              + "|"
+              + Files.getLastModifiedTime(file).toMillis());
+    }
+    return List.copyOf(state);
   }
 
   private static List<RollbackWindowChainReader.Block> blocks(int count) {
