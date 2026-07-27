@@ -30,6 +30,11 @@ cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsec
 production secp256k1 implementation remains the reviewed BouncyCastle composition; this proves the
 packaged native library is loadable, not that production Plutus secp calls use it.
 
+The `NATIVE-NODE.DIFFUSION` census row remains owned by the `node-diffusion` module. Its present
+current-platform process-memory probe is compiled and run from `node-app`; that evidence location
+does not transfer ownership of the row. The verifier requires every exact testcase in the three
+crypto classes, including all five non-skipped `Ed25519BatchNativeTest` methods.
+
 ## Blockers and pickup points
 
 The proof is current-platform only: Darwin or Linux on aarch64 or x86_64. Cross-platform decision

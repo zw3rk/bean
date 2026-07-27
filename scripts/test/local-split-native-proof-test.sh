@@ -68,6 +68,9 @@ seal_tree() {
 [[ "$(sed -n '2,$p' "$ROWS_SOURCE" | cut -f1 | paste -sd, -)" == \
   "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE" ]] \
   || fail "native-proof row contract does not name exactly the three R12 native rows"
+[[ "$(awk -F '\t' '$1 == "NATIVE-NODE.DIFFUSION" { print $2 ":" $3 }' "$ROWS_SOURCE")" == \
+  "node-diffusion:node-app" ]] \
+  || fail "diffusion row ownership must remain distinct from its node-app evidence location"
 
 source_repository="$TMP/source"
 mkdir -p \
@@ -159,23 +162,40 @@ done
 xml() {
   local module=$1
   local class=$2
-  local name=$3
+  shift 2
   local dir="$module/build/test-results/test"
   mkdir -p "$dir"
-  printf '%s\n' \
+  {
+    printf '%s\n' \
     '<?xml version="1.0" encoding="UTF-8"?>' \
-    "<testsuite name=\"$class\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\">" \
-    "  <testcase name=\"$name\" classname=\"$class\"/>" \
-    '</testsuite>' >"$dir/TEST-$class.xml"
+      "<testsuite name=\"$class\" tests=\"$#\" skipped=\"0\" failures=\"0\" errors=\"0\">"
+    for name in "$@"; do
+      printf '  <testcase name="%s" classname="%s"/>\n' "$name" "$class"
+    done
+    printf '%s\n' '</testsuite>'
+  } >"$dir/TEST-$class.xml"
 }
 case " $* " in
   *" :crypto-ffi-sodium:test "*)
     xml crypto-ffi-sodium com.zw3rk.bean.crypto.sodium.SodiumEd25519Test \
-      agreesWithBouncyCastleOnManyHonestSignatures
+      agreesWithBouncyCastleOnManyHonestSignatures \
+      rejectsACorruptedSignature \
+      rejectsAWrongMessage
     xml crypto-ffi-sodium com.zw3rk.bean.crypto.Bls12381KeygenTest \
-      keygenMatchesMithrilGolden
+      keygenMatchesMithrilGolden \
+      keygenIsDeterministic \
+      distinctIkmYieldsDistinctKey \
+      generatedKeyIsAValidScalarInRange \
+      generatedKeyDerivesInSubgroupPoints \
+      keygenRejectsShortIkm \
+      g1GeneratorIsTheCanonicalBasePoint \
+      g1GeneratorIsInSubgroup
     xml crypto-ffi-sodium com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest \
-      acceptsAWholeBatchOfValidSignatures
+      acceptsAWholeBatchOfValidSignatures \
+      rejectsABatchWithOneCorruptedSignature \
+      rejectsABatchWithAWrongMessage \
+      emptyBatchIsVacuouslyValid \
+      mismatchedListSizesThrow
     printf 'NATIVE_CRYPTO_JUNIT_OK libsodium blst ed25519batch\n'
     ;;
   *" :node-app:test "*)
@@ -278,6 +298,17 @@ grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
 [[ "$(grep -Rhc 'skipped=\"0\" failures=\"0\" errors=\"0\"' \
   "$bundle"/runs/*/junit/*.xml | awk '{s+=$1} END{print s}')" == 10 ]] \
   || fail "proof contains a skipped or failed suite"
+for testcase in \
+  acceptsAWholeBatchOfValidSignatures \
+  rejectsABatchWithOneCorruptedSignature \
+  rejectsABatchWithAWrongMessage \
+  emptyBatchIsVacuouslyValid \
+  mismatchedListSizesThrow; do
+  [[ "$(grep -Rhc "name=\"$testcase\"" \
+    "$bundle"/runs/*/junit/TEST-com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest.xml \
+    | awk '{s+=$1} END{print s}')" == 2 ]] \
+    || fail "proof omitted exact Ed25519 batch testcase: $testcase"
+done
 [[ "$(grep -Rhc 'NODE_DISTRIBUTION_NATIVE_OK .*secp256k1=' \
   "$bundle"/runs/*/logs/node-smoke.log | awk '{s+=$1} END{print s}')" == 2 ]] \
   || fail "proof did not retain both exact secp loadability markers"
