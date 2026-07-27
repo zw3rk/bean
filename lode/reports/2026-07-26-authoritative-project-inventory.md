@@ -30,7 +30,7 @@ classification change, edge change, or application-root change makes verificatio
 | Measure | Count |
 |---|---:|
 | Projects | 40 |
-| Direct production edges | 115 |
+| Direct production edges | 118 |
 | Direct test/integration edges | 18 |
 | Live temporary exceptions | 0 |
 | Application distributions | 13 |
@@ -98,6 +98,8 @@ not transitive.
 | `bean-index` | `implementation` | `consensus` |
 | `bean-index` | `implementation` | `crypto` |
 | `bean-index` | `implementation` | `dex-pending` |
+| `bean-index` | `implementation` | `kalxas-chain-adapter` |
+| `bean-index` | `implementation` | `kalxas-chain-model` |
 | `bean-index` | `implementation` | `ledger-byron` |
 | `bean-index` | `implementation` | `ledger-conway` |
 | `bean-index` | `implementation` | `network-protocols` |
@@ -120,7 +122,7 @@ not transitive.
 | `consensus` | `implementation` | `network-protocols` |
 | `consensus` | `implementation` | `storage` |
 | `crypto-ffi-sodium` | `implementation` | `crypto` |
-| `dex-pending` | `api` | `ledger-conway` |
+| `dex-pending` | `api` | `kalxas-chain-model` |
 | `dex-pending` | `implementation` | `cbor` |
 | `kalxas-chain-adapter` | `api` | `kalxas-chain-model` |
 | `kalxas-chain-adapter` | `api` | `ledger-conway` |
@@ -191,6 +193,7 @@ not transitive.
 | `sentry-forktracker` | `implementation` | `sentry-domain` |
 | `sentry-forktracker` | `implementation` | `sentry-event` |
 | `sentry-ingest` | `implementation` | `dex-pending` |
+| `sentry-ingest` | `implementation` | `kalxas-chain-adapter` |
 | `sentry-ingest` | `implementation` | `ledger-conway` |
 | `sentry-ingest` | `implementation` | `sentry-event` |
 | `sentry-protocol` | `api` | `network-protocols` |
@@ -290,6 +293,8 @@ graph TD
   bean_index -->|implementation| consensus
   bean_index -->|implementation| crypto
   bean_index -->|implementation| dex_pending
+  bean_index -->|implementation| kalxas_chain_adapter
+  bean_index -->|implementation| kalxas_chain_model
   bean_index -->|implementation| ledger_byron
   bean_index -->|implementation| ledger_conway
   bean_index -->|implementation| network_protocols
@@ -312,7 +317,7 @@ graph TD
   consensus -->|implementation| network_protocols
   consensus -->|implementation| storage
   crypto_ffi_sodium -->|implementation| crypto
-  dex_pending -->|api| ledger_conway
+  dex_pending -->|api| kalxas_chain_model
   dex_pending -->|implementation| cbor
   kalxas_chain_adapter -->|api| kalxas_chain_model
   kalxas_chain_adapter -->|api| ledger_conway
@@ -383,6 +388,7 @@ graph TD
   sentry_forktracker -->|implementation| sentry_domain
   sentry_forktracker -->|implementation| sentry_event
   sentry_ingest -->|implementation| dex_pending
+  sentry_ingest -->|implementation| kalxas_chain_adapter
   sentry_ingest -->|implementation| ledger_conway
   sentry_ingest -->|implementation| sentry_event
   sentry_protocol -->|api| network_protocols

@@ -79,7 +79,7 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # genesis-sync probe. CUT-04 then removes tx-fuzzer's in-process node integration edge in favor of
 # its external distribution test.
 assert_contains "current project count" "$actual_output" \
-  "40 projects; 115 direct main edges; 18 declared test/integration edges"
+  "40 projects; 118 direct main edges; 18 declared test/integration edges"
 assert_contains "Kalxas chain model is a dependency-free owner-local leaf" "$actual_output" \
   $'PROJECT\tkalxas-chain-model\tlayer=0\towner=kalxas\trole=chain-model-library\tdisposition=move'
 assert_contains "Kalxas chain adapter is owner-local" "$actual_output" \
