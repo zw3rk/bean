@@ -40,6 +40,8 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -218,6 +220,25 @@ final class ScanPoolAccountTest {
     assertTrue(r.contains("\"stake\":5001000"), r); // 5 ADA UTxO + 1000 reward (genuinely derived)
     assertTrue(r.contains("\"rewardsAvailable\":1000"), r);
     assertTrue(r.contains("\"rewardsWithdrawn\":null"), r); // history stubbed
+  }
+
+  @Test
+  void ownerNeutralAccountViewPreservesCredentialKindAndAccounting() {
+    LedgerAccountingProjection accounting = accounting();
+
+    CredentialRef key = new CredentialRef(false, delegator);
+    AccountView registered = accounting.account(key);
+    assertEquals(key, registered.credential());
+    assertTrue(registered.registered());
+    assertEquals(5_000_000L, registered.utxoStake());
+    assertEquals(1_000L, registered.rewards());
+
+    CredentialRef script = new CredentialRef(true, Fixtures.hash28(0x55));
+    AccountView unknown = accounting.account(script);
+    assertEquals(script, unknown.credential());
+    assertFalse(unknown.registered());
+    assertEquals(0L, unknown.utxoStake());
+    assertEquals(0L, unknown.rewards());
   }
 
   /**
