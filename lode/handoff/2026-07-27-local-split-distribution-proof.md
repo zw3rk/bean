@@ -9,13 +9,16 @@ date: 2026-07-27
 ## Landing state
 
 - Worktree:
-  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-hardening`
-- Branch: `split/local-distribution-proof-hardening-49c1acb65`
+  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-final-hardening`
+- Branch: `split/local-distribution-proof-final-hardening-79c4f5f00`
 - Reviewed predecessor: `49c1acb657855ad307b264bccfa9084f014c2322`
-- Review-base backup: `backup/local-distribution-proof-review-base-49c1acb65`
+- Rejected review tip: `79c4f5f00da4d1d184f49a751d3b8040f2992fa4`
+- Repair-base backup: `backup/local-distribution-proof-hardening-reviewed-79c4f5f00`
 - Original RED/GREEN: `704b1953f` / `aa55c95d5`
 - Review-hardening RED: `1801e0dbb`
 - Review-hardening GREEN: `c2007732c`
+- Final-hardening RED: `293e16891`
+- Final-hardening GREEN: `842ec7179`
 - Merge/push state: not merged and not pushed.
 
 ## Read first
@@ -45,6 +48,24 @@ records local-only evidence for:
 - exact committed-tool hashes, runtime-tool hashes, filesystem identities, artifact tuple, and
   full embedded reviewed owner proof bundles.
 
+The final hardening closes the independent-review gaps rather than relying on asserted properties:
+
+- the executing coordinator checkout and candidate checkout must be independent, non-containing
+  clean exact-SHA roots with no shared regular-file inodes;
+- the accepted artifact repository is copied without hard links into a private
+  `artifact-repository-snapshot`, reverified against the exact tuple, sealed read-only, checked
+  after every phase, and is the only repository URI any Gradle consumer receives;
+- Git, Gradle, the JDK executable/release file, and the three selected native-library files are
+  bound by canonical path, device/inode identity, immutable mode, SHA-256, and version. The runner
+  rechecks the authority throughout; the verifier requires the same tools explicitly and
+  recomputes it;
+- `census-rows.tsv` proves exactly `DIST-BITGONG` and `DIST-KALXAS`, while explicitly leaving
+  `NATIVE-CRYPTO`, `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE` open under D-06/D-08;
+- `identities.tsv` binds live coordinator, candidate, artifact-input, and proof-output roots and
+  derives every deleted private role from one exact work root; and
+- `runs.tsv`, full tree ledgers, exact provenance/checksum schemas, and the semantic CycloneDX
+  component inventory replace free-form `PASS` substring evidence.
+
 The packaged-native smoke is deliberately narrower than a native-census acceptance gate: on the
 one recorded host it executes the node distribution's packaged libsodium and blst bindings and
 loads its packaged libsecp256k1. It does not prove the ed25519-batch replay library,
@@ -56,7 +77,14 @@ The verifier interface reserved for the outer acceptance bundle is:
 
     scripts/architecture/verify-local-split-distribution-proof.sh \
       --repository CLEAN_GIT_TOP \
-      --bundle IMMUTABLE_DISTRIBUTION_PROOF
+      --bundle IMMUTABLE_DISTRIBUTION_PROOF \
+      --artifact-repository VERIFIED_ARTIFACT_REPOSITORY \
+      --expected-git IMMUTABLE_GIT \
+      --expected-gradle IMMUTABLE_GRADLE \
+      --expected-java-home IMMUTABLE_JDK \
+      --expected-libsodium DIRECTORY \
+      --expected-libblst DIRECTORY \
+      --expected-libsecp256k1 DIRECTORY
 
 It emits the proof format, source SHA, version, platform, exact scope, census authority, and
 manifest SHA-256. The
@@ -73,25 +101,32 @@ durable-publication, deployment, credential-transfer, or live-system authority.
 
 - RED failed on the absent coordinator as intended.
 - `bash -n` on both new scripts and their fixture: pass.
-- `scripts/test/local-split-distribution-proof-test.sh`: pass.
-- focused Nix ShellCheck on the coordinator, verifier, and fixture: pass.
+- `scripts/test/local-split-distribution-proof-test.sh`: pass after final hardening.
+- focused Nix ShellCheck on the final-hardening coordinator, verifier, and fixture: pending a
+  Forge-PDF-regeneration-free window.
 - `scripts/lode-check.sh` and `scripts/lode-index.sh --check`: pass.
 - `git diff --check`: pass.
 - Synthetic negatives pass for forged and omitted payloads, trailing manifest data, symlink and
   hardlink payload substitution, swapped owner proof, omitted and plugin-only applications,
   pre-existing output, stale source identity, header-only or malformed tree evidence, detached
   retained evidence, colliding identities, omitted logs, and false `PASS` substrings.
+- Coherently rehashed negatives additionally cover aliased coordinator/candidate roots, an
+  additional unproved distribution row, forged canonical identity layout, forged runtime
+  authority, forged exact census/run ledgers, marker-only logs, semantically forged provenance,
+  reordered checksums, a forged SBOM, mutation of the live artifact input after snapshot, and a
+  runtime executable changing during the proof.
 
 The real two-build node distribution, native/consumer executions, and real 13-application Gradle
 proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently re-review the repaired range `49c1acb65..c2007732c`.
+1. Independently re-review the final-hardening range `79c4f5f00..842ec7179` plus this handoff.
 2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
 3. Classify the three new paths in the final extraction/shared-placement manifests.
-4. When the forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
+4. When the Forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
 5. At final C and again at T, invoke the production coordinator with the exact artifact tuple,
    all three reviewed owner proof bundles, the pinned Gradle executable, and a new external output.
-6. Add the captured proof to the outer acceptance bundle before allowing the two distribution rows
-   to be evidence-discharged. Keep all native rows blocked pending their exact platform evidence.
+6. Update the outer acceptance packager to pass the exact expected tool/artifact arguments, then
+   add the captured proof before allowing only `DIST-BITGONG` and `DIST-KALXAS` to be
+   evidence-discharged. Keep all native rows blocked pending their exact platform evidence.
