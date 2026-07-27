@@ -57,8 +57,7 @@ final class N2nResponderSessionTest {
   void originIsTheOnlyNegativeSlotPoint() {
     assertEquals(N2nResponderSession.Point.origin(), N2nResponderSession.Point.origin());
     assertThrows(
-        IllegalArgumentException.class,
-        () -> new N2nResponderSession.Point(-1, new byte[] {1}));
+        IllegalArgumentException.class, () -> new N2nResponderSession.Point(-1, new byte[] {1}));
     assertThrows(
         IllegalArgumentException.class, () -> new N2nResponderSession.Point(0, new byte[0]));
   }

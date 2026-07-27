@@ -78,7 +78,10 @@ final class PeerSelectionRuntimeTest {
                 });
     PeerSelectionRuntime.Settings settings =
         new PeerSelectionRuntime.Settings(
-            new PeerSelectionRuntime.Targets(0, 1, 1, 1), Set.of(), Set.of(PEER), Duration.ofMillis(1));
+            new PeerSelectionRuntime.Targets(0, 1, 1, 1),
+            Set.of(),
+            Set.of(PEER),
+            Duration.ofMillis(1));
 
     try (PeerSelectionRuntime runtime =
         PeerSelectionRuntime.createDeterministic(

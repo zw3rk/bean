@@ -46,14 +46,12 @@ final class PeerDeliveryObserverTest {
   @Test
   void immutableDeliveryObservationsFeedQualityWithoutExposingMutableMetrics() {
     PeerDeliveryObserver observer = new PeerDeliveryObserver();
-    PeerDeliveryObserver.Peer peer =
-        new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, 3001);
+    PeerDeliveryObserver.Peer peer = new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, 3001);
 
     observer.observe(new PeerDeliveryObserver.Delivery(peer, 2, Instant.EPOCH));
     assertTrue(observer.quality(peer) > 0.0);
     assertEquals(Set.of(peer), observer.snapshot(Set.of(peer)).keySet());
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> observer.snapshot(Set.of(peer)).put(peer, 0.0));
+        UnsupportedOperationException.class, () -> observer.snapshot(Set.of(peer)).put(peer, 0.0));
   }
 }

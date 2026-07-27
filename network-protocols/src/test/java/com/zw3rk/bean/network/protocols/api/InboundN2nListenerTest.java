@@ -39,9 +39,7 @@ final class InboundN2nListenerTest {
         () -> new InboundN2nListener.Settings(0, 2, 1, false, false, false, true, 0));
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            new InboundN2nListener.Settings(
-                65_536, 2, 1, false, false, false, true, 32));
+        () -> new InboundN2nListener.Settings(65_536, 2, 1, false, false, false, true, 32));
   }
 
   @Test
