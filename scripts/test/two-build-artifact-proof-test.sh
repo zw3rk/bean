@@ -70,7 +70,7 @@ done
 "$gradle" synthetic-publish
 mkdir -p "$GRADLE_USER_HOME" "$output"
 printf 'byte-identical synthetic artifact\n' >"$output/artifact.bin"
-printf '%s\t%s\t%s\n' "$source_sha" "$output" "$GRADLE_USER_HOME" \
+printf '%s\t%s\t%s\t%s\n' "$root" "$source_sha" "$output" "$GRADLE_USER_HOME" \
   >>"$BEAN_TEST_STAGER_CAPTURE"
 FAKE_STAGER
 chmod 0755 "$fixture/scripts/stage-local-artifact-repository.sh"
@@ -126,13 +126,22 @@ cmp -s "$repository/artifact.bin" "$compare_repository/artifact.bin" || {
   printf 'fake verifier: repositories differ\n' >&2
   exit 1
 }
+tree_sha=$(
+  (
+    cd "$repository"
+    find . -type f -print0 \
+      | LC_ALL=C sort -z \
+      | xargs -0 shasum -a 256
+  ) | shasum -a 256 | awk '{print $1}'
+)
 {
   printf 'format=bean-local-split-artifact-tuple-v1\n'
   printf 'cut_sha=%s\n' "$source_sha"
   printf 'version=0.1.0-cut.%s\n' "${source_sha:0:12}"
   printf 'ledger_sha256=%064d\n' 0
-  printf 'repository_tree_sha256=%064d\n' 1
+  printf 'repository_tree_sha256=%s\n' "$tree_sha"
 } >"$tuple_output"
+chmod 0400 "$tuple_output"
 printf '%s\t%s\t%s\t%s\t%s\n' \
   "$source_repository" "$source_sha" "$repository" "$compare_repository" "$tuple_output" \
   >>"$BEAN_TEST_VERIFIER_CAPTURE"
@@ -158,7 +167,10 @@ printf '%s\t%s\n' "$GRADLE_USER_HOME" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
 FAKE_GRADLE
 chmod 0755 "$fake_gradle"
 
-mkdir "$TMP/outputs" "$TMP/caches" "$TMP/tuples" "$TMP/noncanonical-parent"
+mkdir "$TMP/checkouts" "$TMP/outputs" "$TMP/caches" "$TMP/tuples" \
+  "$TMP/noncanonical-parent"
+first_source_checkout="$TMP/checkouts/first"
+second_source_checkout="$TMP/checkouts/second"
 first_repository="$TMP/outputs/first"
 second_repository="$TMP/outputs/second"
 first_cache="$TMP/caches/first"
@@ -172,7 +184,7 @@ gradle_capture="$TMP/gradle.capture"
 export BEAN_TEST_STAGER_CAPTURE="$stager_capture"
 export BEAN_TEST_VERIFIER_CAPTURE="$verifier_capture"
 export BEAN_TEST_GRADLE_CAPTURE="$gradle_capture"
-export BEAN_TEST_EXPECTED_SOURCE="$source_repository"
+export BEAN_TEST_EXPECTED_SOURCE="$first_source_checkout"
 export BEAN_TEST_EXPECTED_SHA="$source_sha"
 export BEAN_TEST_EXPECTED_FIRST_REPOSITORY="$first_repository"
 export BEAN_TEST_EXPECTED_SECOND_REPOSITORY="$second_repository"
@@ -181,6 +193,8 @@ export BEAN_TEST_EXPECTED_TUPLE="$tuple_output"
 common=(
   --source-repository "$source_repository"
   --source-sha "$source_sha"
+  --first-source-checkout "$first_source_checkout"
+  --second-source-checkout "$second_source_checkout"
   --first-repository "$first_repository"
   --second-repository "$second_repository"
   --first-gradle-cache "$first_cache"
@@ -195,12 +209,17 @@ assert_contains "positive run" "$(cat "$TMP/positive.out")" \
   "PASS: two cold artifact builds are byte-identical"
 [[ -d "$first_repository" && -d "$second_repository" ]] \
   || fail "positive run did not create both repositories"
+[[ -d "$first_source_checkout/.git" && -d "$second_source_checkout/.git" ]] \
+  || fail "positive run did not create both independent source checkouts"
+[[ ! -e "$first_source_checkout/.git/objects/info/alternates" \
+  && ! -e "$second_source_checkout/.git/objects/info/alternates" ]] \
+  || fail "source checkouts use forbidden object alternates"
 [[ -d "$first_cache" && -d "$second_cache" ]] \
   || fail "positive run did not use both cold Gradle caches"
 [[ -f "$tuple_output" ]] || fail "positive run did not create the exact tuple"
 [[ -f "$proof_output" ]] || fail "positive run did not create the two-build proof"
 expected_tuple_sha=$(shasum -a 256 "$tuple_output" | awk '{print $1}')
-expected_tree_sha=$(printf '%064d' 1)
+expected_tree_sha=$(awk -F= '$1 == "repository_tree_sha256" { print $2 }' "$tuple_output")
 first_repository_identity=$(
   if stat -c '%d:%i' "$first_repository" >/dev/null 2>&1; then
     stat -c '%d:%i' "$first_repository"
@@ -229,6 +248,26 @@ second_cache_identity=$(
     stat -f '%d:%i' "$second_cache"
   fi
 )
+first_source_identity=$(
+  if stat -c '%d:%i' "$first_source_checkout" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$first_source_checkout"
+  else
+    stat -f '%d:%i' "$first_source_checkout"
+  fi
+)
+second_source_identity=$(
+  if stat -c '%d:%i' "$second_source_checkout" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$second_source_checkout"
+  else
+    stat -f '%d:%i' "$second_source_checkout"
+  fi
+)
+source_tree=$(git -C "$source_repository" rev-parse "$source_sha^{tree}")
+stager_sha=$(shasum -a 256 \
+  "$source_repository/scripts/stage-local-artifact-repository.sh" | awk '{print $1}')
+verifier_sha=$(shasum -a 256 \
+  "$fixture/scripts/verify-local-artifact-repository.sh" | awk '{print $1}')
+coordinator_sha=$(shasum -a 256 "$coordinator" | awk '{print $1}')
 expected_proof=$(
   printf '%s\n' \
     'format=bean-two-build-artifact-proof-v1' \
@@ -237,6 +276,18 @@ expected_proof=$(
     "artifact_tuple_sha256=$expected_tuple_sha" \
     "ledger_sha256=$(printf '%064d' 0)" \
     "repository_tree_sha256=$expected_tree_sha" \
+    "source_git_tree_sha=$source_tree" \
+    "artifact_stager_sha256=$stager_sha" \
+    "artifact_verifier_sha256=$verifier_sha" \
+    "coordinator_sha256=$coordinator_sha" \
+    "first_source_checkout=$first_source_checkout" \
+    "first_source_checkout_identity=$first_source_identity" \
+    "first_source_checkout_head=$source_sha" \
+    "first_source_checkout_tree=$source_tree" \
+    "second_source_checkout=$second_source_checkout" \
+    "second_source_checkout_identity=$second_source_identity" \
+    "second_source_checkout_head=$source_sha" \
+    "second_source_checkout_tree=$source_tree" \
     "first_repository=$first_repository" \
     "first_repository_identity=$first_repository_identity" \
     "first_repository_tree_sha256=$expected_tree_sha" \
@@ -248,8 +299,10 @@ expected_proof=$(
     "second_gradle_cache=$second_cache" \
     "second_gradle_cache_identity=$second_cache_identity" \
     'build_count=2' \
+    'source_checkout_mode=independent-no-local' \
     'gradle_cache_mode=distinct-absent' \
-    'build_cache=disabled'
+    'build_cache=disabled' \
+    'rerun_tasks=required'
 )
 [[ "$(<"$proof_output")" == "$expected_proof" ]] \
   || fail "two-build proof differs from the exact schema"
@@ -259,8 +312,13 @@ expected_proof=$(
   || fail "positive run did not invoke the verifier exactly once"
 [[ "$(wc -l <"$gradle_capture" | tr -d ' ')" == 2 ]] \
   || fail "positive run did not invoke Gradle exactly twice"
-[[ "$(grep -Fc -- '--no-build-cache synthetic-publish' "$gradle_capture")" == 2 ]] \
-  || fail "both Gradle invocations did not enforce --no-build-cache"
+[[ "$(grep -Fc -- '--no-build-cache --rerun-tasks synthetic-publish' \
+  "$gradle_capture")" == 2 ]] \
+  || fail "both Gradle invocations did not enforce no-cache task reruns"
+grep -Fq "$first_source_checkout"$'\t'"$source_sha"$'\t' "$stager_capture" \
+  || fail "first build did not run from its independent source checkout"
+grep -Fq "$second_source_checkout"$'\t'"$source_sha"$'\t' "$stager_capture" \
+  || fail "second build did not run from its independent source checkout"
 grep -Fq "$first_cache"$'\t' "$gradle_capture" \
   || fail "first build did not use the first cold cache"
 grep -Fq "$second_cache"$'\t' "$gradle_capture" \
@@ -276,9 +334,13 @@ negative_cache_one="$TMP/caches/negative-one"
 negative_cache_two="$TMP/caches/negative-two"
 negative_tuple="$TMP/tuples/negative.properties"
 negative_proof="$TMP/tuples/negative-proof.properties"
+negative_first_checkout="$TMP/checkouts/negative-first"
+negative_second_checkout="$TMP/checkouts/negative-second"
 negative_common=(
   --source-repository "$source_repository"
   --source-sha "$source_sha"
+  --first-source-checkout "$negative_first_checkout"
+  --second-source-checkout "$negative_second_checkout"
   --first-repository "$negative_output_one"
   --second-repository "$negative_output_two"
   --first-gradle-cache "$negative_cache_one"
@@ -308,6 +370,9 @@ expect_failure "repository below source" "proof paths must be outside source rep
 expect_failure "same repository" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_output_two/$negative_output_one}"
 
+expect_failure "checkout/repository collision" "proof paths must be pairwise disjoint" \
+  "$coordinator" "${negative_common[@]/$negative_first_checkout/$negative_output_one}"
+
 expect_failure "repository/cache collision" "proof paths must be pairwise disjoint" \
   "$coordinator" "${negative_common[@]/$negative_cache_one/$negative_output_one}"
 
@@ -320,6 +385,11 @@ expect_failure "tuple/proof collision" "proof paths must be pairwise disjoint" \
 mkdir "$negative_cache_one"
 expect_failure "existing cache" "first Gradle cache must be absent" \
   "$coordinator" "${negative_common[@]}"
+
+existing_checkout="$TMP/checkouts/existing"
+mkdir "$existing_checkout"
+expect_failure "existing checkout" "first source checkout must be absent" \
+  "$coordinator" "${negative_common[@]/$negative_first_checkout/$existing_checkout}"
 rmdir "$negative_cache_one"
 
 mkdir "$negative_output_one"

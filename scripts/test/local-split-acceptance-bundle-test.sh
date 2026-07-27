@@ -57,6 +57,8 @@ cp "$PACKAGER_SOURCE" \
   "$coordinator/scripts/architecture/package-local-split-acceptance-bundle.sh"
 cp "$VERIFIER_SOURCE" \
   "$coordinator/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+cp "$ROOT/scripts/architecture/run-two-build-artifact-proof.sh" \
+  "$coordinator/scripts/architecture/run-two-build-artifact-proof.sh"
 
 cat >"$coordinator/scripts/verify-local-artifact-repository.sh" <<'FAKE_ARTIFACT'
 #!/usr/bin/env bash
@@ -82,6 +84,8 @@ done
 printf 'PASS fake artifact repository\n'
 FAKE_ARTIFACT
 chmod 0755 "$coordinator/scripts/verify-local-artifact-repository.sh"
+cp "$coordinator/scripts/verify-local-artifact-repository.sh" \
+  "$coordinator/scripts/stage-local-artifact-repository.sh"
 
 cat >"$coordinator/scripts/architecture/verify-owner-cold-proof-bundle.sh" <<'FAKE_OWNER'
 #!/usr/bin/env bash
@@ -119,7 +123,7 @@ git -C "$coordinator" -c commit.gpgsign=false commit -qm \
   "fixture: add local split acceptance tools"
 
 source_repository="$TMP/source"
-git clone -q --shared "$coordinator" "$source_repository"
+git clone -q --no-local "$coordinator" "$source_repository"
 source_sha=$(git -C "$source_repository" rev-parse HEAD)
 version="0.1.0-cut.${source_sha:0:12}"
 packager="$coordinator/scripts/architecture/package-local-split-acceptance-bundle.sh"
@@ -146,6 +150,13 @@ tuple="$proof/artifacts/tuple.properties"
 tuple_sha=$(sha256_file "$tuple")
 
 two_build_proof="$proof/artifacts/two-build-proof.properties"
+source_tree=$(git -C "$source_repository" rev-parse "$source_sha^{tree}")
+stager_sha=$(sha256_file \
+  "$source_repository/scripts/stage-local-artifact-repository.sh")
+verifier_sha=$(sha256_file \
+  "$coordinator/scripts/verify-local-artifact-repository.sh")
+coordinator_sha=$(sha256_file \
+  "$coordinator/scripts/architecture/run-two-build-artifact-proof.sh")
 {
   printf 'format=bean-two-build-artifact-proof-v1\n'
   printf 'cut_sha=%s\n' "$source_sha"
@@ -153,6 +164,20 @@ two_build_proof="$proof/artifacts/two-build-proof.properties"
   printf 'artifact_tuple_sha256=%s\n' "$tuple_sha"
   printf 'ledger_sha256=%s\n' "$ledger_sha"
   printf 'repository_tree_sha256=%s\n' "$tree_sha"
+  printf 'source_git_tree_sha=%s\n' "$source_tree"
+  printf 'artifact_stager_sha256=%s\n' "$stager_sha"
+  printf 'artifact_verifier_sha256=%s\n' "$verifier_sha"
+  printf 'coordinator_sha256=%s\n' "$coordinator_sha"
+  printf 'first_source_checkout=%s\n' "$source_repository"
+  printf 'first_source_checkout_identity=%s\n' \
+    "$(path_identity "$source_repository")"
+  printf 'first_source_checkout_head=%s\n' "$source_sha"
+  printf 'first_source_checkout_tree=%s\n' "$source_tree"
+  printf 'second_source_checkout=%s\n' "$coordinator"
+  printf 'second_source_checkout_identity=%s\n' \
+    "$(path_identity "$coordinator")"
+  printf 'second_source_checkout_head=%s\n' "$source_sha"
+  printf 'second_source_checkout_tree=%s\n' "$source_tree"
   printf 'first_repository=%s\n' "$proof/artifacts/first"
   printf 'first_repository_identity=%s\n' \
     "$(path_identity "$proof/artifacts/first")"
@@ -168,8 +193,10 @@ two_build_proof="$proof/artifacts/two-build-proof.properties"
   printf 'second_gradle_cache_identity=%s\n' \
     "$(path_identity "$proof/caches/second")"
   printf 'build_count=2\n'
+  printf 'source_checkout_mode=independent-no-local\n'
   printf 'gradle_cache_mode=distinct-absent\n'
   printf 'build_cache=disabled\n'
+  printf 'rerun_tasks=required\n'
 } >"$two_build_proof"
 
 table_header=$'id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path\tprovider_project\tprovider_symbol\tprovider_source\tclassification\tpurpose\tartifact\tcompatibility\tclosure\tevidence\tremediation\tdecision\tstatus'
@@ -289,6 +316,8 @@ verify_common=(
 grep -Fq "source_sha=$source_sha" "$proof/verify.out" \
   || fail "acceptance verifier did not emit its source identity"
 grep -Fq 'machine_proof_scope=artifact+configuration+native+distribution+global-closure' \
+  "$proof/verify.out" && fail "acceptance verifier overclaimed distribution proof"
+grep -Fq 'machine_proof_scope=artifact+configuration+native+global-closure' \
   "$proof/verify.out" || fail "acceptance verifier emitted the wrong proof scope"
 
 forged="$TMP/forged"
