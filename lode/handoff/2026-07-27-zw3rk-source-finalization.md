@@ -37,6 +37,14 @@ date: 2026-07-27
   - RED `da162fa88` — exact external tool authority and publish/recovery recheck contract;
   - GREEN `d9577cfc9` — immutable physical tool binding, sealed execution environment, and raw
     packed-ref rejection.
+- Fourth independent-review cold-execution repair candidate:
+  - frozen reviewed predecessor `9223a6a4c63ec0e40f5267e2855c50d0ff10ce61`;
+  - rejected-predecessor backup `backup/zw3rk-finalizer-round4-rejected-9223a6a4c`;
+  - feature branch `codex/zw3rk-finalizer-round4-repair`;
+  - RED `12fc7e5cf` — startup-hook, Make-shell, Gradle, JVM, Nix, and dynamic Gradle-property
+    reproductions;
+  - GREEN `b417d2d75` — privileged direct startup, exact Gradle/Java/JDK authority, and allowlisted
+    cold Make execution.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -65,13 +73,21 @@ date: 2026-07-27
   replacement, shallow, promisor, alternates, and operation-state rejection at stage, source, or
   failed-final locations. Recovery fully validates both recognized objects in place before writing
   a new state or moving either one.
-- Ambient Git configuration is isolated, and inherited make dry-run/include/recursive flags are
-  removed from cold checks so required recipes cannot be skipped.
+- The finalizer has a direct-only `#!/bin/bash -p` startup boundary. Normal
+  `bash finalize-zw3rk-source.sh` invocation is rejected, and `BASH_ENV`, imported functions, and
+  shell-option injection cannot execute before the first script line.
+- Cold checks run under `env -i` with exact command-line Gradle and
+  `SHELL=/bin/sh`/`.SHELLFLAGS=-c`. The child receives the authority JDK home and only
+  authority-tool/system directories in `PATH`; JVM/Gradle/Nix knobs and dynamic
+  `ORG_GRADLE_PROJECT_*` inputs are absent.
 - Git, Make, and the C compiler are exact physical non-symlink, caller-immutable tools whose
   path+mode+device/inode+SHA-256+version tuple is repeated in the CLI and external authority.
   Prepare, publish, and recovery recheck the tuple; all semantic calls use the absolute paths;
   child PATH excludes writable directories; and tool shadow/function plus loader/language-runtime
   injection fails before a journal write or rename.
+- Gradle and Java are likewise exact physical path+mode+device/inode+SHA-256 authorities, and the
+  immutable JDK home has its own path+device/inode binding. The Java executable must be exactly
+  `<java_home>/bin/java`.
 - Any raw packed direct `refs/remotes/origin/HEAD` row is rejected even when a safe loose symbolic
   ref hides it.
 - The original repository is moved, never copied or deleted, to an external exact same-device
@@ -123,11 +139,13 @@ The full synthetic suite passed on Darwin with:
 Static ShellCheck, Bash syntax, C warning/error compilation, placement fixtures, documentation
 index, and diff gates are recorded in the final feature commit handoff once complete.
 
-The round-3 candidate repeated the complete synthetic suite successfully after the final source
-edit. Bash syntax, diff, shared-placement fixtures, and the lode-index check are green. Its exact C
-helper is warning/error compiled throughout the synthetic suite. The changed-shell-file ShellCheck
-repeat remains deferred while the scheduled forge-PDF regeneration process is active; do not start
-a competing Nix process to force that diagnostic.
+The round-4 candidate repeated the complete synthetic suite successfully after the final source
+edit, including real GNU make 4.4 `.SHELLFLAGS`, caller-owned child-Bash shadow, direct startup,
+malicious Gradle/JVM/Nix environment, exact Gradle/Java/JDK authority, and every pre-existing
+transaction/recovery case. Bash 3.2 and current Bash syntax, diff, and shared-placement fixtures
+are green. Its exact C helper is warning/error compiled throughout the synthetic suite. The
+changed-shell-file ShellCheck repeat remains deferred while the scheduled forge-PDF regeneration
+process is active; do not start a competing Nix process to force that diagnostic.
 
 ## Next safe move
 
