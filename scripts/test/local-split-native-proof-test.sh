@@ -322,6 +322,18 @@ expect_failure "output collision" "output must be absent" \
 expect_failure "output inside source" "outside the source repository" \
   "$coordinator" "${common[@]:0:${#common[@]}-2}" \
     --output "$source_repository/forbidden-output"
+expect_failure "colliding cold caches" "proof work paths must be pairwise disjoint" \
+  env BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_CACHES=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/cache-collision"
+expect_failure "clone alternates" "fresh source clone retained Git alternates" \
+  env BEAN_NATIVE_PROOF_FIXTURE_ADD_ALTERNATE=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/clone-alternates"
+expect_failure "clone shared inode" "fresh source clones share regular-file inodes" \
+  env BEAN_NATIVE_PROOF_FIXTURE_HARDLINK_CLONES=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/clone-hardlinks"
 
 negative_root="$TMP/negative"
 mkdir "$negative_root"
