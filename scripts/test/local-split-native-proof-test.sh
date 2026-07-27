@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-local-split-native-proof.sh"
+VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-native-proof.sh"
+ROWS_SOURCE="$ROOT/config/architecture/r12-native-proof-rows.tsv"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-native-proof-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
+trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+expect_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  [[ "$output" == *"$expected"* ]] \
+    || fail "$label: expected '$expected', got: $output"
+}
+
+sha256_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+make_mutable_copy() {
+  local source=$1
+  local destination=$2
+  cp -R "$source" "$destination"
+  find -P "$destination" -type d -exec chmod u+rwx {} +
+  find -P "$destination" -type f -exec chmod u+rw {} +
+}
+
+rehash_payload() {
+  local bundle=$1
+  local relative=$2
+  local sha
+  sha=$(sha256_file "$bundle/$relative")
+  RELATIVE="$relative" SHA="$sha" perl -0pi -e '
+    my $quoted = quotemeta($ENV{RELATIVE});
+    s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}$}{$ENV{RELATIVE}\t$ENV{SHA}}m
+      or die "manifest payload row not found\n";
+  ' "$bundle/manifest.tsv"
+}
+
+seal_tree() {
+  local root=$1
+  find -P "$root" -type f -exec chmod 0444 {} +
+  find -P "$root" -type d -exec chmod 0555 {} +
+}
+
+[[ -x "$COORDINATOR_SOURCE" ]] \
+  || fail "missing executable native-proof coordinator: $COORDINATOR_SOURCE"
+[[ -x "$VERIFIER_SOURCE" ]] \
+  || fail "missing executable native-proof verifier: $VERIFIER_SOURCE"
+[[ -f "$ROWS_SOURCE" ]] || fail "missing native-proof row contract"
+[[ "$(sed -n '2,$p' "$ROWS_SOURCE" | cut -f1 | paste -sd, -)" == \
+  "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE" ]] \
+  || fail "native-proof row contract does not name exactly the three R12 native rows"
+
+source_repository="$TMP/source"
+mkdir -p \
+  "$source_repository/scripts/architecture" \
+  "$source_repository/config/architecture" \
+  "$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium" \
+  "$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto" \
+  "$source_repository/crypto-ffi-sodium/native/ed25519-batch/src" \
+  "$source_repository/node-app/src/main/java/com/zw3rk/bean/node" \
+  "$source_repository/node-app/src/test/java/com/zw3rk/bean/node" \
+  "$source_repository/storage/src/test/java/com/zw3rk/bean/storage" \
+  "$source_repository/fixture-native/libsodium" \
+  "$source_repository/fixture-native/blst" \
+  "$source_repository/fixture-native/secp256k1"
+cp "$COORDINATOR_SOURCE" \
+  "$source_repository/scripts/architecture/run-local-split-native-proof.sh"
+cp "$VERIFIER_SOURCE" \
+  "$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
+cp "$ROWS_SOURCE" "$source_repository/config/architecture/r12-native-proof-rows.tsv"
+printf '%s\n' bean-local-split-native-proof-fixture-v1 \
+  >"$source_repository/.bean-local-split-native-proof-fixture"
+printf '%s\n' '**/build/' '**/target/' >"$source_repository/.gitignore"
+printf '%s\n' 'plugins {}' >"$source_repository/build.gradle.kts"
+printf '%s\n' 'rootProject.name = "native-proof-fixture"' >"$source_repository/settings.gradle.kts"
+printf '%s\n' 'verification metadata fixture' >"$source_repository/gradle-verification-metadata.xml"
+printf '%s\n' 'class SodiumEd25519Test fixture' \
+  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/SodiumEd25519Test.java"
+printf '%s\n' 'class Ed25519BatchNativeTest fixture' \
+  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/sodium/Ed25519BatchNativeTest.java"
+printf '%s\n' 'class Bls12381KeygenTest fixture' \
+  >"$source_repository/crypto-ffi-sodium/src/test/java/com/zw3rk/bean/crypto/Bls12381KeygenTest.java"
+printf '%s\n' 'class NodeDistributionNativeSmokeMain fixture System.load' \
+  >"$source_repository/node-app/src/main/java/com/zw3rk/bean/node/NodeDistributionNativeSmokeMain.java"
+printf '%s\n' 'class ProcessMemoryTest fixture residentIsPlausibleOnDarwinOrLinux' \
+  >"$source_repository/node-app/src/test/java/com/zw3rk/bean/node/ProcessMemoryTest.java"
+printf '%s\n' 'class RawUtxoStoreTest fixture reopenPersisted mmap' \
+  >"$source_repository/storage/src/test/java/com/zw3rk/bean/storage/RawUtxoStoreTest.java"
+printf '%s\n' '[package]' 'name = "ed25519-batch-fixture"' 'version = "0.0.0"' \
+  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.toml"
+printf '%s\n' '# fixture lock' \
+  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/Cargo.lock"
+printf '%s\n' 'fixture rust cdylib source' \
+  >"$source_repository/crypto-ffi-sodium/native/ed25519-batch/src/lib.rs"
+printf '%s\n' 'fixture libsodium' \
+  >"$source_repository/fixture-native/libsodium/libsodium.fixture"
+printf '%s\n' 'fixture blst' \
+  >"$source_repository/fixture-native/blst/libblst.fixture"
+printf '%s\n' 'fixture secp256k1' \
+  >"$source_repository/fixture-native/secp256k1/libsecp256k1.fixture"
+chmod 0755 \
+  "$source_repository/scripts/architecture/run-local-split-native-proof.sh" \
+  "$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
+
+git init -q "$source_repository"
+git -C "$source_repository" config user.name "Native proof fixture"
+git -C "$source_repository" config user.email "native-proof@example.invalid"
+git -C "$source_repository" add .
+git -C "$source_repository" -c commit.gpgsign=false commit -qm "fixture: native proof source"
+source_sha=$(git -C "$source_repository" rev-parse HEAD)
+
+tools="$TMP/tools"
+mkdir "$tools"
+fake_gradle="$tools/gradle"
+fake_java="$tools/java"
+fake_cargo="$tools/cargo"
+fake_rustc="$tools/rustc"
+real_git=$(command -v git)
+[[ "$real_git" == /* ]] || fail "test requires an absolute git executable"
+
+cat >"$fake_gradle" <<'FAKE_GRADLE'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ " $* " == *" --version "* ]]; then
+  printf '%s\n' \
+    '------------------------------------------------------------' \
+    'Gradle 9.4.1' \
+    '------------------------------------------------------------' \
+    'JVM: 25 (Fixture)'
+  exit 0
+fi
+for required in \
+  --no-daemon --no-build-cache --rerun-tasks --refresh-dependencies \
+  --max-workers=1 --console=plain --dependency-verification=strict; do
+  [[ " $* " == *" $required "* ]] || {
+    printf 'fake gradle: missing strict flag %s\n' "$required" >&2
+    exit 1
+  }
+done
+xml() {
+  local module=$1
+  local class=$2
+  local name=$3
+  local dir="$module/build/test-results/test"
+  mkdir -p "$dir"
+  printf '%s\n' \
+    '<?xml version="1.0" encoding="UTF-8"?>' \
+    "<testsuite name=\"$class\" tests=\"1\" skipped=\"0\" failures=\"0\" errors=\"0\">" \
+    "  <testcase name=\"$name\" classname=\"$class\"/>" \
+    '</testsuite>' >"$dir/TEST-$class.xml"
+}
+case " $* " in
+  *" :crypto-ffi-sodium:test "*)
+    xml crypto-ffi-sodium com.zw3rk.bean.crypto.sodium.SodiumEd25519Test \
+      agreesWithBouncyCastleOnManyHonestSignatures
+    xml crypto-ffi-sodium com.zw3rk.bean.crypto.Bls12381KeygenTest \
+      keygenMatchesMithrilGolden
+    xml crypto-ffi-sodium com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest \
+      acceptsAWholeBatchOfValidSignatures
+    printf 'NATIVE_CRYPTO_JUNIT_OK libsodium blst ed25519batch\n'
+    ;;
+  *" :node-app:test "*)
+    xml node-app com.zw3rk.bean.node.ProcessMemoryTest \
+      residentIsPlausibleOnDarwinOrLinux
+    printf 'NATIVE_DIFFUSION_JUNIT_OK process-memory\n'
+    ;;
+  *" :storage:test "*)
+    xml storage com.zw3rk.bean.storage.RawUtxoStoreTest reopenPersisted
+    printf 'NATIVE_STORAGE_JUNIT_OK ffm-mmap\n'
+    ;;
+  *" :node-app:installDist "*)
+    mkdir -p node-app/build/install/node-app/lib
+    printf 'fixture node app jar\n' >node-app/build/install/node-app/lib/node-app.jar
+    printf 'NATIVE_NODE_CLASSES_OK\n'
+    ;;
+  *)
+    printf 'fake gradle: unexpected invocation: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac
+FAKE_GRADLE
+
+cat >"$fake_java" <<'FAKE_JAVA'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1-}" == "-version" ]]; then
+  printf '%s\n' 'openjdk version "25.0.2" 2026-01-20' >&2
+  exit 0
+fi
+[[ " $* " == *" NodeDistributionNativeSmokeMain "* ]] || {
+  printf 'fake java: wrong main class\n' >&2
+  exit 1
+}
+[[ " $* " == *" -Dcardano.bean.libsodium.path="* ]] || exit 1
+[[ " $* " == *" -Dcardano.bean.libblst.path="* ]] || exit 1
+[[ " $* " == *" -Dcardano.bean.libsecp256k1.path="* ]] || exit 1
+printf '%s\n' \
+  'NODE_DISTRIBUTION_NATIVE_OK libsodium=libsodium.fixture blst=libblst.fixture secp256k1=libsecp256k1.fixture'
+FAKE_JAVA
+
+cat >"$fake_cargo" <<'FAKE_CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1-}" == "--version" ]]; then
+  printf '%s\n' 'cargo 1.93.0 (fixture)'
+  exit 0
+fi
+[[ " $* " == *" build "* && " $* " == *" --release "* && " $* " == *" --locked "* ]] || {
+  printf 'fake cargo: wrong build invocation\n' >&2
+  exit 1
+}
+[[ -n "${CARGO_HOME-}" && -n "${CARGO_TARGET_DIR-}" ]] || exit 1
+mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR/release"
+printf 'fixture ed25519 batch cdylib\n' \
+  >"$CARGO_TARGET_DIR/release/libed25519batch.${BEAN_NATIVE_PROOF_PLATFORM_EXT:?}"
+printf 'NATIVE_ED25519BATCH_BUILD_OK\n'
+FAKE_CARGO
+
+cat >"$fake_rustc" <<'FAKE_RUSTC'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1-}" == "--version" ]] || exit 1
+printf '%s\n' 'rustc 1.93.0 (fixture)'
+FAKE_RUSTC
+chmod 0755 "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc"
+
+output_parent="$TMP/output"
+mkdir "$output_parent"
+bundle="$output_parent/native-proof"
+coordinator="$source_repository/scripts/architecture/run-local-split-native-proof.sh"
+verifier="$source_repository/scripts/architecture/verify-local-split-native-proof.sh"
+common=(
+  --fixture-mode
+  --repository "$source_repository"
+  --source-sha "$source_sha"
+  --gradle "$fake_gradle"
+  --java "$fake_java"
+  --cargo "$fake_cargo"
+  --rustc "$fake_rustc"
+  --git "$real_git"
+  --output "$bundle"
+)
+
+"$coordinator" "${common[@]}" >"$TMP/positive.out"
+grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
+  || fail "coordinator omitted its terminal marker"
+"$verifier" --allow-fixture --repository "$source_repository" --bundle "$bundle" \
+  >"$TMP/verify.out"
+grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
+  "$TMP/verify.out" || fail "verifier omitted exact native rows"
+[[ -z "$(find -P "$bundle" -perm -0222 -print -quit)" ]] \
+  || fail "coordinator left writable proof entries"
+[[ -z "$(find -P "$bundle" -type l -print -quit)" ]] \
+  || fail "coordinator left a symlink in the proof"
+[[ -z "$(git -C "$source_repository" status --porcelain=v1 --untracked-files=all)" ]] \
+  || fail "coordinator mutated the source repository"
+[[ "$(grep -Rhc '<testsuite ' "$bundle"/runs/*/junit/*.xml | awk '{s+=$1} END{print s}')" == 10 ]] \
+  || fail "proof did not retain five exact JUnit suites for both runs"
+[[ "$(grep -Rhc 'skipped=\"0\" failures=\"0\" errors=\"0\"' \
+  "$bundle"/runs/*/junit/*.xml | awk '{s+=$1} END{print s}')" == 10 ]] \
+  || fail "proof contains a skipped or failed suite"
+[[ "$(grep -Rhc 'NODE_DISTRIBUTION_NATIVE_OK .*secp256k1=' \
+  "$bundle"/runs/*/logs/node-smoke.log | awk '{s+=$1} END{print s}')" == 2 ]] \
+  || fail "proof did not retain both exact secp loadability markers"
+[[ "$(find "$output_parent" -maxdepth 1 -type d -name '.native-proof.work.*' -print -quit)" == "" ]] \
+  || fail "coordinator retained private build work"
+
+expect_failure "fixture proof needs opt-in" "fixture proof requires --allow-fixture" \
+  "$verifier" --repository "$source_repository" --bundle "$bundle"
+expect_failure "output collision" "output must be absent" \
+  "$coordinator" "${common[@]}"
+expect_failure "output inside source" "outside the source repository" \
+  "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+    --output "$source_repository/forbidden-output"
+
+negative_root="$TMP/negative"
+mkdir "$negative_root"
+
+make_mutable_copy "$bundle" "$negative_root/wrong-source"
+perl -0pi -e 's/^source_sha=[0-9a-f]{40}$/source_sha=0000000000000000000000000000000000000000/m' \
+  "$negative_root/wrong-source/manifest.tsv"
+seal_tree "$negative_root/wrong-source"
+expect_failure "wrong source" "bundle source SHA differs" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/wrong-source"
+
+make_mutable_copy "$bundle" "$negative_root/wrong-platform"
+perl -0pi -e 's/^platform=fixture\\/fixture$/platform=darwin\\/aarch64/m' \
+  "$negative_root/wrong-platform/manifest.tsv"
+seal_tree "$negative_root/wrong-platform"
+expect_failure "wrong platform" "fixture proof platform mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/wrong-platform"
+
+make_mutable_copy "$bundle" "$negative_root/wrong-rows"
+perl -0pi -e 's/^rows=.*$/rows=NATIVE-CRYPTO,NATIVE-STORAGE/m' \
+  "$negative_root/wrong-rows/manifest.tsv"
+seal_tree "$negative_root/wrong-rows"
+expect_failure "wrong rows" "native proof rows mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/wrong-rows"
+
+make_mutable_copy "$bundle" "$negative_root/skipped"
+skipped_relative=runs/one/junit/TEST-com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest.xml
+perl -0pi -e 's/skipped="0"/skipped="1"/' "$negative_root/skipped/$skipped_relative"
+rehash_payload "$negative_root/skipped" "$skipped_relative"
+seal_tree "$negative_root/skipped"
+expect_failure "skipped native suite" "JUnit suite was skipped or failed" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/skipped"
+
+make_mutable_copy "$bundle" "$negative_root/forged-suite"
+forged_relative=runs/one/junit/TEST-com.zw3rk.bean.node.ProcessMemoryTest.xml
+perl -0pi -e 's/residentIsPlausibleOnDarwinOrLinux/heapIsAlwaysReadable/' \
+  "$negative_root/forged-suite/$forged_relative"
+rehash_payload "$negative_root/forged-suite" "$forged_relative"
+seal_tree "$negative_root/forged-suite"
+expect_failure "forged native suite" "JUnit testcase mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/forged-suite"
+
+make_mutable_copy "$bundle" "$negative_root/missing-secp"
+secp_relative=runs/two/logs/node-smoke.log
+perl -0pi -e 's/ secp256k1=[^\\n]+//' "$negative_root/missing-secp/$secp_relative"
+rehash_payload "$negative_root/missing-secp" "$secp_relative"
+seal_tree "$negative_root/missing-secp"
+expect_failure "missing secp marker" "node native smoke marker mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/missing-secp"
+
+make_mutable_copy "$bundle" "$negative_root/swapped-log"
+mv "$negative_root/swapped-log/runs/one/logs/crypto.log" \
+  "$negative_root/swapped-log/runs/one/logs/crypto.swap"
+mv "$negative_root/swapped-log/runs/two/logs/crypto.log" \
+  "$negative_root/swapped-log/runs/one/logs/crypto.log"
+mv "$negative_root/swapped-log/runs/one/logs/crypto.swap" \
+  "$negative_root/swapped-log/runs/two/logs/crypto.log"
+rehash_payload "$negative_root/swapped-log" runs/one/logs/crypto.log
+rehash_payload "$negative_root/swapped-log" runs/two/logs/crypto.log
+seal_tree "$negative_root/swapped-log"
+expect_failure "swapped run logs" "execution log run marker mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/swapped-log"
+
+make_mutable_copy "$bundle" "$negative_root/extra-file"
+printf 'smuggled\n' >"$negative_root/extra-file/extra"
+seal_tree "$negative_root/extra-file"
+expect_failure "extra file" "bundle file inventory differs" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/extra-file"
+
+make_mutable_copy "$bundle" "$negative_root/truncated"
+sed -i.bak '$d' "$negative_root/truncated/manifest.tsv"
+rm "$negative_root/truncated/manifest.tsv.bak"
+seal_tree "$negative_root/truncated"
+expect_failure "truncated manifest" "manifest payload inventory mismatch" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/truncated"
+
+make_mutable_copy "$bundle" "$negative_root/malformed"
+printf 'authority=smuggled\n' >>"$negative_root/malformed/manifest.tsv"
+seal_tree "$negative_root/malformed"
+expect_failure "malformed manifest" "manifest payload row is malformed" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/malformed"
+
+make_mutable_copy "$bundle" "$negative_root/writable"
+chmod u+w "$negative_root/writable/runs/one/result.properties"
+expect_failure "writable payload" "proof entry must be immutable" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/writable"
+
+make_mutable_copy "$bundle" "$negative_root/symlink"
+rm "$negative_root/symlink/runs/one/result.properties"
+ln -s ../two/result.properties "$negative_root/symlink/runs/one/result.properties"
+seal_tree "$negative_root/symlink"
+expect_failure "symlink payload" "symlink or special entry" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/symlink"
+
+make_mutable_copy "$bundle" "$negative_root/hardlink"
+rm "$negative_root/hardlink/runs/one/result.properties"
+ln "$negative_root/hardlink/runs/two/result.properties" \
+  "$negative_root/hardlink/runs/one/result.properties"
+seal_tree "$negative_root/hardlink"
+expect_failure "hardlink payload" "proof file must not be a hard link" \
+  "$verifier" --allow-fixture --repository "$source_repository" \
+    --bundle "$negative_root/hardlink"
+
+printf 'PASS: local native proof coordinator and verifier fixtures\n'

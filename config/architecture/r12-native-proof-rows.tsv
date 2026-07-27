@@ -1,0 +1,4 @@
+row_id	module	evidence
+NATIVE-CRYPTO	crypto-ffi-sodium	SodiumEd25519Test;Bls12381KeygenTest;Ed25519BatchNativeTest;NodeDistributionNativeSmokeMain
+NATIVE-NODE.DIFFUSION	node-app	ProcessMemoryTest.residentIsPlausibleOnDarwinOrLinux
+NATIVE-STORAGE	storage	RawUtxoStoreTest.reopenPersisted
