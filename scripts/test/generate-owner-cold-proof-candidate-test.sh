@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-GENERATOR="$ROOT/scripts/architecture/generate-owner-cold-proof-candidate.sh"
+GENERATOR_SOURCE="$ROOT/scripts/architecture/generate-owner-cold-proof-candidate.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-candidate-test.XXXXXX")
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
@@ -64,7 +64,7 @@ owner_projects() {
   esac
 }
 
-[[ -x "$GENERATOR" ]] || fail "candidate generator is absent or non-executable"
+[[ -x "$GENERATOR_SOURCE" ]] || fail "candidate generator is absent or non-executable"
 
 SOURCE="$TMP/source"
 ARTIFACT_REPOSITORY="$TMP/artifact-repository"
@@ -73,6 +73,8 @@ FAKE_GRADLE="$TMP/fake-gradle"
 GRADLE_LOG="$TMP/gradle.log"
 MATERIALIZER_LOG="$TMP/materializer.log"
 mkdir -p "$SOURCE/scripts/architecture" "$ARTIFACT_REPOSITORY/.bean-evidence"
+cp "$GENERATOR_SOURCE" \
+  "$SOURCE/scripts/architecture/generate-owner-cold-proof-candidate.sh"
 
 cat >"$SOURCE/scripts/verify-local-artifact-repository.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -225,6 +227,7 @@ git -C "$SOURCE" config user.email owner-candidate@example.invalid
 git -C "$SOURCE" add .
 git -C "$SOURCE" commit -qm "fixture: candidate source"
 CUT_SHA=$(git -C "$SOURCE" rev-parse HEAD)
+GENERATOR="$SOURCE/scripts/architecture/generate-owner-cold-proof-candidate.sh"
 VERSION="0.1.0-cut.${CUT_SHA:0:12}"
 LEDGER_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 TREE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -308,6 +311,63 @@ buildsrc_cache=$(sed -n '2s/\t.*//p' "$GRADLE_LOG")
   || fail "Gradle caches were reused across candidate runs"
 [[ $(wc -l <"$MATERIALIZER_LOG" | tr -d ' ') == 3 ]] \
   || fail "one committed-object materializer was not used per owner"
+
+SOURCE_CLONE="$TMP/source-clone"
+git clone -q "$SOURCE" "$SOURCE_CLONE"
+"$GENERATOR" \
+  --repository "$SOURCE_CLONE" \
+  --cut-sha "$CUT_SHA" \
+  --version "$VERSION" \
+  --owner zw3rk \
+  --artifact-repository "$ARTIFACT_REPOSITORY" \
+  --artifact-tuple "$ARTIFACT_TUPLE" \
+  --output "$TMP/distinct-clean-checkout" \
+  --gradle "$FAKE_GRADLE" >/dev/null \
+  || fail "distinct clean checkout at the exact CUT_SHA was rejected"
+
+FOREIGN_ROOT="$TMP/foreign-generator-root"
+mkdir -p "$FOREIGN_ROOT/scripts/architecture"
+cp "$GENERATOR_SOURCE" \
+  "$FOREIGN_ROOT/scripts/architecture/generate-owner-cold-proof-candidate.sh"
+printf 'foreign generator root\n' >"$FOREIGN_ROOT/README.md"
+git -C "$FOREIGN_ROOT" init -q
+git -C "$FOREIGN_ROOT" config user.name "Foreign generator fixture"
+git -C "$FOREIGN_ROOT" config user.email foreign-generator@example.invalid
+git -C "$FOREIGN_ROOT" add .
+git -C "$FOREIGN_ROOT" commit -qm "fixture: foreign generator root"
+FOREIGN_GENERATOR="$FOREIGN_ROOT/scripts/architecture/generate-owner-cold-proof-candidate.sh"
+expect_failure "different-HEAD generator root" \
+  "generator script root HEAD does not equal CUT_SHA" \
+  "$FOREIGN_GENERATOR" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$TMP/foreign-generator-output" --gradle "$FAKE_GRADLE"
+
+printf 'dirty generator root\n' >"$SOURCE/generator-root-dirty"
+expect_failure "dirty generator root" \
+  "generator script root must be clean at CUT_SHA" \
+  "$GENERATOR" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$TMP/dirty-generator-root" --gradle "$FAKE_GRADLE"
+rm "$SOURCE/generator-root-dirty"
+
+expect_failure "repository subdirectory" "repository must be its true Git top-level" \
+  "$GENERATOR" --repository "$SOURCE/scripts" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$TMP/repository-subdirectory" --gradle "$FAKE_GRADLE"
+
+expect_failure "inside-generator-root output" \
+  "output target must be outside the generator script root" \
+  "$GENERATOR" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$SOURCE/inside-generator-root" --gradle "$FAKE_GRADLE"
 
 expect_failure "wrong source SHA" "repository HEAD does not equal CUT_SHA" \
   "$GENERATOR" --repository "$SOURCE" \
