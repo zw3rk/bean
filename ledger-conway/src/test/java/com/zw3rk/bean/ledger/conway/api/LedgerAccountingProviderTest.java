@@ -497,6 +497,297 @@ final class LedgerAccountingProviderTest {
   }
 
   @Test
+  void requiresExactParentStrictlyLaterSlotAndAnActualRollbackPoint() {
+    LedgerAccountingProvider.Point floor =
+        new LedgerAccountingProvider.Point(70_000L, bytes(32, 0x20));
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromLedgerCheckpoint(
+            identity(),
+            "CONWAY",
+            configuration(),
+            seededLedgerCheckpoint(),
+            null,
+            false,
+            Optional.of(floor),
+            LedgerAccountingProvider.GovernanceSeed.empty(),
+            List.of());
+    byte[] atFloor = provider.checkpoint();
+    LedgerAccountingProvider.Point first =
+        new LedgerAccountingProvider.Point(70_001L, bytes(32, 0x21));
+    provider.apply(blockWithParent(10L, floor, first, 42L, 0x41, List.of(), List.of()));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            provider.apply(
+                blockWithParent(
+                    11L,
+                    floor,
+                    new LedgerAccountingProvider.Point(70_002L, bytes(32, 0x22)),
+                    42L,
+                    0x42,
+                    List.of(),
+                    List.of())),
+        "a numerically contiguous block must still name the exact current parent");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            provider.apply(
+                blockWithParent(
+                    11L,
+                    first,
+                    new LedgerAccountingProvider.Point(70_001L, bytes(32, 0x7F)),
+                    42L,
+                    0x42,
+                    List.of(),
+                    List.of())),
+        "a sibling hash at the same slot is not later in chain order");
+
+    LedgerAccountingProvider.Point second =
+        new LedgerAccountingProvider.Point(70_003L, bytes(32, 0x23));
+    provider.apply(blockWithParent(11L, first, second, 42L, 0x42, List.of(), List.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> provider.rollbackTo(new LedgerAccountingProvider.Point(70_002L, bytes(32, 0x24))),
+        "a fabricated point between two retained blocks cannot become the provider tip");
+
+    provider.rollbackTo(floor);
+    assertArrayEquals(atFloor, provider.checkpoint(), "the exact seed floor is rollback-reachable");
+  }
+
+  @Test
+  void snapshotSeedStreamsTheFullUtxoIndexAndContinuesAfterASpend() {
+    LedgerAccountingProvider.Point floor =
+        new LedgerAccountingProvider.Point(50_000L, bytes(32, 0x73));
+    byte[] seededTxId = bytes(32, 0x19);
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromSnapshotState(
+            identity(),
+            "CONWAY",
+            configuration(),
+            minimalSnapshotState(),
+            floor,
+            List.of(
+                new LedgerAccountingProvider.UtxoSeed(
+                    seededTxId, 0L, baseAddress(0x71), 9_000_000L)));
+
+    provider.apply(
+        blockWithParent(
+            10L,
+            floor,
+            new LedgerAccountingProvider.Point(50_001L, bytes(32, 0x74)),
+            42L,
+            0x41,
+            List.of(spendTx(seededTxId, 0L, 0x72, 8_800_000L, 200_000L)),
+            List.of()));
+
+    assertEquals(0L, provider.account(credential(0x71)).utxoStake());
+    assertEquals(8_800_000L, provider.account(credential(0x72)).utxoStake());
+    assertEquals(200_000L, provider.state().pots().orElseThrow().fees());
+  }
+
+  @Test
+  void invalidTransactionAccruesExactCollateralFeeAndReturnStake() {
+    LedgerAccountingProvider.Point floor =
+        new LedgerAccountingProvider.Point(80_000L, bytes(32, 0x30));
+    byte[] collateralTxId = bytes(32, 0x31);
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromLedgerCheckpoint(
+            identity(),
+            "CONWAY",
+            configuration(),
+            seededLedgerCheckpoint(),
+            null,
+            false,
+            Optional.of(floor),
+            LedgerAccountingProvider.GovernanceSeed.empty(),
+            List.of(
+                new LedgerAccountingProvider.UtxoSeed(
+                    collateralTxId, 0L, baseAddress(0x71), 5_000_000L)));
+
+    provider.apply(
+        blockWithParent(
+            10L,
+            floor,
+            new LedgerAccountingProvider.Point(80_001L, bytes(32, 0x32)),
+            42L,
+            0x41,
+            List.of(invalidCollateralTx(collateralTxId, 0L, 0x72, 3_000_000L, 2_000_000L)),
+            List.of()));
+
+    assertEquals(0L, provider.account(credential(0x71)).utxoStake());
+    assertEquals(3_000_000L, provider.account(credential(0x72)).utxoStake());
+    assertEquals(2_000_000L, provider.state().pots().orElseThrow().fees());
+  }
+
+  @Test
+  void boundaryInputIsOwnerNeutralAndCarriesNoPrivateCodecPayload() {
+    var boundary =
+        new LedgerAccountingProvider.BoundaryInput(
+            43L,
+            List.of(),
+            List.of(),
+            Set.of(),
+            new LedgerAccountingProvider.CommitteeInput(
+                List.of(), java.math.BigInteger.ZERO, java.math.BigInteger.ONE, false, false),
+            List.of(),
+            false);
+    assertEquals(43L, boundary.enteredEpoch());
+    assertTrue(
+        Arrays.stream(LedgerAccountingProvider.BoundaryInput.class.getRecordComponents())
+            .noneMatch(component -> component.getName().equals("stateCheckpoint")),
+        "an external owner must not manufacture GovStateCheckpointCodec bytes");
+
+    byte[] txId = bytes(32, 0x41);
+    byte[] rawBody =
+        new CborWriter().writeMapHeader(3).writeUInt(0).writeTag(258).writeArrayHeader(0)
+            .writeUInt(1).writeArrayHeader(0).writeUInt(2).writeUInt(0).toByteArray();
+    var seed =
+        LedgerAccountingProvider.GovernanceSeed.fromTransactions(
+            List.of(new LedgerAccountingProvider.SeedTransaction(txId, rawBody)));
+    rawBody[0] = 0;
+    assertNotEquals(0, Byte.toUnsignedInt(seed.transactions().getFirst().rawBody()[0]));
+  }
+
+  @Test
+  void rejectsNonConwayConstructionFiveItemEnvelopesAndTrailingData() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            LedgerAccountingProvider.fromLedgerCheckpoint(
+                identity(),
+                "BABBAGE",
+                configuration(),
+                seededLedgerCheckpoint(),
+                null,
+                false));
+
+    byte[] fiveItems =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeBool(true)
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+    byte[] trailing =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeBool(true)
+            .writeNull()
+            .writeUInt(1)
+            .toByteArray();
+    LedgerAccountingProvider provider = provider();
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            provider.apply(
+                block(
+                    1L,
+                    new LedgerAccountingProvider.Point(90_000L, bytes(32, 0x40)),
+                    42L,
+                    0x41,
+                    List.of(fiveItems),
+                    List.of())));
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            provider.apply(
+                block(
+                    1L,
+                    new LedgerAccountingProvider.Point(90_001L, bytes(32, 0x41)),
+                    42L,
+                    0x41,
+                    List.of(trailing),
+                    List.of())));
+  }
+
+  @Test
+  void validlyRehashedSemanticCheckpointTamperingFailsClosed() {
+    LedgerAccountingProvider provider = provider();
+    provider.apply(
+        block(
+            1L,
+            new LedgerAccountingProvider.Point(100_000L, bytes(32, 0x50)),
+            42L,
+            0x41,
+            List.of(),
+            List.of()));
+
+    byte[] absentTip = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] inconsistentFrontier = replaceCheckpointPayloadField(provider.checkpoint(), 3, absentTip);
+    assertThrows(
+        IllegalStateException.class,
+        () -> LedgerAccountingProvider.restore(identity(), inconsistentFrontier),
+        "a rehashed payload cannot detach a known block number/fingerprint from its tip");
+
+    LedgerAccountingProvider.Point floor =
+        new LedgerAccountingProvider.Point(100_100L, bytes(32, 0x51));
+    LedgerAccountingProvider withLiveIndex =
+        LedgerAccountingProvider.fromLedgerCheckpoint(
+            identity(),
+            "CONWAY",
+            configuration(),
+            seededLedgerCheckpoint(),
+            null,
+            false,
+            Optional.of(floor),
+            LedgerAccountingProvider.GovernanceSeed.empty(),
+            List.of(
+                new LedgerAccountingProvider.UtxoSeed(
+                    bytes(32, 0x52), 0L, baseAddress(0x71), 5_000_000L)));
+    byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] inconsistentStake = replaceCheckpointPayloadField(withLiveIndex.checkpoint(), 12, emptyMap);
+    assertThrows(
+        IllegalStateException.class,
+        () -> LedgerAccountingProvider.restore(identity(), inconsistentStake),
+        "a validly rehashed aggregate/index mismatch must fail semantic validation");
+  }
+
+  @Test
+  void aLaterBoundaryFailureRewindsEarlierTicksProtocolRelationAndCounters() {
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromLedgerCheckpoint(
+            identity(),
+            "CONWAY",
+            configuration(),
+            seededLedgerCheckpoint(),
+            bootstrapProtocol(),
+            true);
+    byte[] before = provider.checkpoint();
+    LedgerAccountingProvider.CredentialRef duplicate = credential(0x71);
+    LedgerAccountingProvider.BoundaryInput first = emptyBoundary(43L);
+    LedgerAccountingProvider.BoundaryInput invalidSecond =
+        new LedgerAccountingProvider.BoundaryInput(
+            44L,
+            List.of(
+                new LedgerAccountingProvider.CredentialAmount(duplicate, 1L),
+                new LedgerAccountingProvider.CredentialAmount(duplicate, 2L)),
+            List.of(),
+            Set.of(),
+            new LedgerAccountingProvider.CommitteeInput(
+                List.of(), java.math.BigInteger.ZERO, java.math.BigInteger.ONE, false, false),
+            List.of(),
+            true);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            provider.apply(
+                block(
+                    1L,
+                    new LedgerAccountingProvider.Point(100_200L, bytes(32, 0x53)),
+                    44L,
+                    0x41,
+                    List.of(),
+                    List.of(first, invalidSecond))));
+    assertArrayEquals(before, provider.checkpoint());
+  }
+
+  @Test
   void identityPointsAndCollectionsAreDefensivelyOwned() {
     byte[] genesis = bytes(32, 0x11);
     var identity = new LedgerAccountingProvider.ChainIdentity("preview", 0, 2L, genesis);
@@ -699,6 +990,102 @@ final class LedgerAccountingProviderTest {
         bytes(28, issuerByte),
         transactions,
         boundaries);
+  }
+
+  private static LedgerAccountingProvider.Block blockWithParent(
+      long blockNo,
+      LedgerAccountingProvider.Point parent,
+      LedgerAccountingProvider.Point point,
+      long epoch,
+      int issuerByte,
+      List<byte[]> transactions,
+      List<LedgerAccountingProvider.BoundaryInput> boundaries) {
+    return new LedgerAccountingProvider.Block(
+        identity(),
+        "CONWAY",
+        blockNo,
+        Optional.of(parent),
+        point,
+        epoch,
+        bytes(28, issuerByte),
+        transactions,
+        boundaries);
+  }
+
+  private static LedgerAccountingProvider.BoundaryInput emptyBoundary(long epoch) {
+    return new LedgerAccountingProvider.BoundaryInput(
+        epoch,
+        List.of(),
+        List.of(),
+        Set.of(),
+        new LedgerAccountingProvider.CommitteeInput(
+            List.of(), java.math.BigInteger.ZERO, java.math.BigInteger.ONE, false, false),
+        List.of(),
+        true);
+  }
+
+  private static byte[] spendTx(
+      byte[] inputTxId, long inputIndex, int outputCredential, long outputCoin, long fee) {
+    CborWriter body = new CborWriter().writeMapHeader(3);
+    body
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(inputIndex);
+    body
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(baseAddress(outputCredential))
+        .writeUInt(1)
+        .writeUInt(outputCoin);
+    body.writeUInt(2).writeUInt(fee);
+    return standalone(body.toByteArray(), true);
+  }
+
+  private static byte[] invalidCollateralTx(
+      byte[] inputTxId, long inputIndex, int returnCredential, long returnCoin, long totalCollateral) {
+    CborWriter body = new CborWriter().writeMapHeader(6);
+    body.writeUInt(0).writeTag(258).writeArrayHeader(0);
+    body.writeUInt(1).writeArrayHeader(0);
+    body.writeUInt(2).writeUInt(0);
+    body
+        .writeUInt(13)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(inputIndex);
+    body
+        .writeUInt(16)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(baseAddress(returnCredential))
+        .writeUInt(1)
+        .writeUInt(returnCoin);
+    body.writeUInt(17).writeUInt(totalCollateral);
+    return standalone(body.toByteArray(), false);
+  }
+
+  private static byte[] standalone(byte[] body, boolean valid) {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(valid)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] baseAddress(int stakingCredential) {
+    byte[] address = new byte[57];
+    address[0] = 0;
+    Arrays.fill(address, 1, 29, (byte) 0x60);
+    Arrays.fill(address, 29, 57, (byte) stakingCredential);
+    return address;
   }
 
   private static byte[] seededLedgerCheckpoint() {
@@ -1020,6 +1407,38 @@ final class LedgerAccountingProviderTest {
       if (i == 11) {
         payloadReader.skipValue();
         changed.writeBytes(new byte[] {1, 2, 3});
+      } else {
+        changed.writeEncoded(payloadReader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+    }
+    byte[] changedPayload = changed.toByteArray();
+    try {
+      return new CborWriter()
+          .writeArrayHeader(4)
+          .writeText(magic)
+          .writeUInt(version)
+          .writeBytes(changedPayload)
+          .writeBytes(MessageDigest.getInstance("SHA-256").digest(changedPayload))
+          .toByteArray();
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new AssertionError(impossible);
+    }
+  }
+
+  private static byte[] replaceCheckpointPayloadField(
+      byte[] checkpoint, int replacementIndex, byte[] encodedReplacement) {
+    CborReader wrapper = new CborReader(MemorySegment.ofArray(checkpoint));
+    wrapper.readArrayHeader();
+    String magic = wrapper.readTextString();
+    long version = wrapper.readUInt();
+    byte[] payload = wrapper.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    CborReader payloadReader = new CborReader(MemorySegment.ofArray(payload));
+    long fields = payloadReader.readArrayHeader();
+    CborWriter changed = new CborWriter().writeArrayHeader(fields);
+    for (int i = 0; i < fields; i++) {
+      if (i == replacementIndex) {
+        payloadReader.skipValue();
+        changed.writeEncoded(encodedReplacement);
       } else {
         changed.writeEncoded(payloadReader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
