@@ -18,8 +18,10 @@ package com.zw3rk.bean.wallet.engine;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Input;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Output;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
 import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
 import com.zw3rk.bean.wallet.core.Bech32;
@@ -269,9 +271,8 @@ public final class SyncEngine {
   private static MempoolView.Entry decodeMempoolEntry(byte[] genTx, WalletScan scan) {
     try {
       byte[] standalone = unwrapGenTx(genTx);
-      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone);
-      Transaction body = decoded.body();
-      String txId = HEX.formatHex(ConwayTx.txId(decoded.rawBody()));
+      TransactionView body = LedgerTransactionProjection.fromStandalone(standalone);
+      String txId = HEX.formatHex(body.txId());
 
       long totalOut = 0;
       long myOut = 0;
@@ -279,22 +280,22 @@ public final class SyncEngine {
       Set<Integer> accounts = new HashSet<>();
       // Outputs paying our addresses are value coming in; keep all outputs for the flow graph.
       List<MempoolView.Out> outputs = new ArrayList<>();
-      List<Transaction.Output> txOutputs = body.outputs();
+      List<Output> txOutputs = body.outputs();
       for (int i = 0; i < txOutputs.size(); i++) {
-        Transaction.Output output = txOutputs.get(i);
-        totalOut += output.value().coin();
+        Output output = txOutputs.get(i);
+        totalOut += output.value().lovelace();
         String addrHex = HEX.formatHex(output.address());
         Integer account = scan.addrToAccount().get(addrHex);
         boolean ours = account != null;
         if (ours) {
-          myOut += output.value().coin();
+          myOut += output.value().lovelace();
           accounts.add(account);
         }
-        outputs.add(new MempoolView.Out(txId + "#" + i, addrHex, output.value().coin(), ours));
+        outputs.add(new MempoolView.Out(txId + "#" + i, addrHex, output.value().lovelace(), ours));
       }
       // Inputs that are our UTxOs are value going out; keep all input keys for the flow graph.
       List<String> inputs = new ArrayList<>();
-      for (Transaction.Input input : body.inputs()) {
+      for (Input input : body.inputs()) {
         String key = HEX.formatHex(input.txId()) + "#" + input.index();
         inputs.add(key);
         Owned owned = scan.utxoIndex().get(key);

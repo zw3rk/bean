@@ -17,7 +17,7 @@
 package com.zw3rk.bean.wallet.engine;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.wallet.core.AddressBuilder;
@@ -230,7 +230,7 @@ public final class ChainFollower {
     history.applyBlock(
         view.header().blockNo(),
         view.header().slot(),
-        ConwayBlockBody.decode(view.bodySegments()),
+        LedgerTransactionProjection.fromBlockSegments(view.bodySegments()),
         forward.tip().blockNo());
     TxHistory snap = history.snapshot();
     historySink.accept(snap);

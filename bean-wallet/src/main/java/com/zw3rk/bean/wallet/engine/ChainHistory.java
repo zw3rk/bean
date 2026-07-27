@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.wallet.engine;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Input;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Output;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
 import com.zw3rk.bean.wallet.state.MempoolView;
 import com.zw3rk.bean.wallet.state.TxHistory;
 import java.util.ArrayDeque;
@@ -81,7 +81,7 @@ final class ChainHistory {
   }
 
   /** Record the wallet-relevant transactions in a rolled-forward block. */
-  void applyBlock(long blockNo, long slot, ConwayBlockBody body, long tipBlockNoNow) {
+  void applyBlock(long blockNo, long slot, List<TransactionView> transactions, long tipBlockNoNow) {
     // Idempotent per height: ignore a block at or below the highest we've applied (a re-fetch).
     if (blockNo <= highestBlockNo) {
       tipBlockNo = Math.max(tipBlockNo, tipBlockNoNow);
@@ -89,29 +89,28 @@ final class ChainHistory {
     }
     highestBlockNo = blockNo;
     List<TxHistory.Tx> relevant = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      Transaction tx = bt.tx();
-      String txId = HEX.formatHex(ConwayTx.txId(bt.bodyBytes()));
+    for (TransactionView tx : transactions) {
+      String txId = HEX.formatHex(tx.txId());
 
       long myOut = 0;
       Set<Integer> accounts = new HashSet<>();
       List<MempoolView.Out> outputs = new ArrayList<>();
-      List<Transaction.Output> txOuts = tx.outputs();
+      List<Output> txOuts = tx.outputs();
       for (int i = 0; i < txOuts.size(); i++) {
-        Transaction.Output o = txOuts.get(i);
+        Output o = txOuts.get(i);
         String addr = HEX.formatHex(o.address());
         Integer account = ourAddrToAccount.get(addr);
         boolean ours = account != null;
         if (ours) {
-          myOut += o.value().coin();
+          myOut += o.value().lovelace();
           accounts.add(account);
         }
-        outputs.add(new MempoolView.Out(txId + "#" + i, addr, o.value().coin(), ours));
+        outputs.add(new MempoolView.Out(txId + "#" + i, addr, o.value().lovelace(), ours));
       }
 
       long myIn = 0;
       List<String> inputs = new ArrayList<>();
-      for (Transaction.Input in : tx.inputs()) {
+      for (Input in : tx.inputs()) {
         String key = HEX.formatHex(in.txId()) + "#" + in.index();
         inputs.add(key);
         Long v = ourUtxoValues.get(key);
