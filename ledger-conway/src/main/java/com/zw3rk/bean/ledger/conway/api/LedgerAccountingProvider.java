@@ -69,15 +69,16 @@ import java.util.Set;
  * state, certificate fold, reward rotation, governance relation, protocol-parameter enactment, and
  * checkpoint snapshot remain private to this class.
  *
- * <p>The provider is writer-confined. Callers may read returned values from other threads because
- * all arrays and collections cross the boundary as owned copies.
+ * <p>The provider is not internally synchronized: callers must serialize mutations. Returned values
+ * may be read from other threads because all arrays and collections cross the boundary as owned
+ * copies.
  */
 public final class LedgerAccountingProvider {
 
   private static final String CHECKPOINT_MAGIC = "bean-ledger-accounting-provider";
   private static final int CHECKPOINT_VERSION = 1;
   private static final int CHECKPOINT_WRAPPER_ARITY = 4;
-  private static final int CHECKPOINT_PAYLOAD_ARITY = 16;
+  private static final int CHECKPOINT_PAYLOAD_ARITY = 17;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
   private static final Comparator<Credential> CREDENTIAL_ORDER =
@@ -97,6 +98,7 @@ public final class LedgerAccountingProvider {
   private String era;
   private Point tip;
   private long lastBlockNo = -1;
+  private byte[] lastBlockFingerprint;
   private long txThisEpoch;
   private byte[] rawProtocol;
   private boolean protocolComplete;
@@ -265,7 +267,12 @@ public final class LedgerAccountingProvider {
     Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex = readLiveIndex(r);
     boolean degraded = r.readBool();
     String degradedReason = readOptionalText(r);
+    byte[] lastBlockFingerprint = readOptionalBytes(r);
     requireConsumed(r, "accounting provider checkpoint payload");
+    if ((lastBlockNo >= 0) != (lastBlockFingerprint != null)) {
+      throw new IllegalStateException(
+          "checkpoint last-block number and fingerprint presence are inconsistent");
+    }
 
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
@@ -280,6 +287,7 @@ public final class LedgerAccountingProvider {
     provider.lifetimePoolRewards.putAll(lifetimeRewards);
     provider.degraded = degraded;
     provider.degradedReason = degradedReason;
+    provider.lastBlockFingerprint = lastBlockFingerprint;
     return provider;
   }
 
@@ -289,11 +297,30 @@ public final class LedgerAccountingProvider {
    */
   public ApplyResult apply(Block block) {
     Objects.requireNonNull(block, "block");
+    if (!identity.equals(block.chain())) {
+      throw new IllegalArgumentException(
+          "block chain identity " + block.chain() + " does not match provider " + identity);
+    }
+    if (!era.equals(block.era())) {
+      throw new IllegalArgumentException(
+          "block era " + block.era() + " does not match provider era " + era);
+    }
     if (degraded) {
       return new ApplyResult(state(), List.of());
     }
+    byte[] fingerprint = blockFingerprint(block);
     if (lastBlockNo >= 0 && block.blockNo() <= lastBlockNo) {
-      return new ApplyResult(state(), List.of());
+      if (block.blockNo() == lastBlockNo
+          && tip != null
+          && tip.equals(block.point())
+          && MessageDigest.isEqual(lastBlockFingerprint, fingerprint)) {
+        return new ApplyResult(state(), List.of());
+      }
+      throw new IllegalArgumentException(
+          "block "
+              + block.blockNo()
+              + " is not an exact redelivery of provider tip block "
+              + lastBlockNo);
     }
     if (tip != null && block.point().compareTo(tip) <= 0) {
       throw new IllegalArgumentException(
@@ -326,60 +353,66 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException("an unseeded provider cannot consume boundary inputs");
     }
 
+    List<ConwayTx.DecodedTransaction> transactions = decodeTransactions(block);
     LocalUndo before = snapshotLocal(block.point());
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
-    era = block.era();
-    List<BoundaryResult> boundaryResults = new ArrayList<>();
-    while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
-      long completedEpoch = ledger.currentEpoch();
-      Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
-      RewardsCalculator.Result rewards = rewardUpdate();
-      completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
-      if (rewards != null) {
-        rewards
-            .poolRewards()
-            .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
-      }
-      txThisEpoch = 0;
-      ledger.tickEpoch(rewards);
-      BoundaryInput input = boundaries.get(completedEpoch + 1);
-      if (input != null) {
-        boundaryResults.add(evaluateBoundary(input));
-      }
-    }
-    if (block.issuerPoolId() != null) {
-      ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
-    }
-    txThisEpoch += block.standaloneTransactions().size();
-    for (byte[] bytes : block.standaloneTransactions()) {
-      requireSingleItem(bytes, "standalone transaction");
-      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bytes);
-      if (decoded.valid()) {
-        Transaction transaction = decoded.body();
-        ledger.applyTransaction(transaction);
-        ledger.accrueFees(transaction.fee());
-        TxStakeCerts certificates = StakeDelegationCerts.fromTxBody(decoded.rawBody());
-        if (!certificates.isEmpty()) {
-          ledger.applyStakeCerts(certificates);
+    try {
+      List<BoundaryResult> boundaryResults = new ArrayList<>();
+      while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
+        long completedEpoch = ledger.currentEpoch();
+        Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
+        RewardsCalculator.Result rewards = rewardUpdate();
+        completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
+        if (rewards != null) {
+          rewards
+              .poolRewards()
+              .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
         }
-      } else {
-        ledger.applyInvalidTransactionCollateral(decoded.body());
+        txThisEpoch = 0;
+        ledger.tickEpoch(rewards);
+        BoundaryInput input = boundaries.get(completedEpoch + 1);
+        if (input != null) {
+          boundaryResults.add(evaluateBoundary(input));
+        }
       }
-    }
-    ledger.commitBlock();
+      if (block.issuerPoolId() != null) {
+        ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
+      }
+      txThisEpoch += transactions.size();
+      for (ConwayTx.DecodedTransaction decoded : transactions) {
+        if (decoded.valid()) {
+          Transaction transaction = decoded.body();
+          ledger.applyTransaction(transaction);
+          ledger.accrueFees(transaction.fee());
+          TxStakeCerts certificates = StakeDelegationCerts.fromTxBody(decoded.rawBody());
+          if (!certificates.isEmpty()) {
+            ledger.applyStakeCerts(certificates);
+          }
+        } else {
+          ledger.applyInvalidTransactionCollateral(decoded.body());
+        }
+      }
+      ledger.commitBlock();
 
-    localJournal.addLast(before);
-    while (localJournal.size() > configuration.maxRollbackDepth()) {
-      localJournal.removeFirst();
+      localJournal.addLast(before);
+      while (localJournal.size() > configuration.maxRollbackDepth()) {
+        localJournal.removeFirst();
+      }
+      tip = block.point();
+      lastBlockNo = block.blockNo();
+      lastBlockFingerprint = fingerprint;
+      return new ApplyResult(state(), boundaryResults);
+    } catch (RuntimeException | Error failure) {
+      ledger.rollbackTo(new LedgerPoint(block.point().slot(), block.point().hash()));
+      restoreLocal(before);
+      throw failure;
     }
-    tip = block.point();
-    lastBlockNo = block.blockNo();
-    return new ApplyResult(state(), boundaryResults);
   }
 
   /**
    * Roll back every applied block strictly after {@code target}. A target older than the retained
-   * window fails closed rather than returning a partly rewound state.
+   * window fails closed rather than returning a partly rewound state. Restored checkpoints carry no
+   * in-memory inverse closures, so their tip is the rollback floor until new blocks are applied.
    */
   public void rollbackTo(Point target) {
     Objects.requireNonNull(target, "target");
@@ -429,6 +462,7 @@ public final class LedgerAccountingProvider {
     writeLiveIndex(payload, ledger.incrementalStakeIndex());
     payload.writeBool(degraded);
     writeOptionalText(payload, degradedReason);
+    writeOptionalBytes(payload, lastBlockFingerprint);
     byte[] payloadBytes = payload.toByteArray();
 
     CborWriter wrapper = new CborWriter();
@@ -622,7 +656,8 @@ public final class LedgerAccountingProvider {
         Map.copyOf(lifetimePoolRewards),
         copy(rawProtocol),
         protocolComplete,
-        relation);
+        relation,
+        copy(lastBlockFingerprint));
   }
 
   private void restoreLocal(LocalUndo undo) {
@@ -637,6 +672,94 @@ public final class LedgerAccountingProvider {
     rawProtocol = copy(undo.rawProtocol());
     protocolComplete = undo.protocolComplete();
     relation = undo.relation();
+    lastBlockFingerprint = copy(undo.lastBlockFingerprint());
+  }
+
+  private static List<ConwayTx.DecodedTransaction> decodeTransactions(Block block) {
+    List<ConwayTx.DecodedTransaction> decoded =
+        new ArrayList<>(block.standaloneTransactions().size());
+    for (byte[] bytes : block.standaloneTransactions()) {
+      CborReader envelope = reader(bytes);
+      long arity = envelope.readArrayHeader();
+      if (arity != 4) {
+        throw new IllegalStateException(
+            "Conway standalone transaction must have 4 items, was " + arity);
+      }
+      requireSingleItem(bytes, "standalone transaction");
+      decoded.add(ConwayTx.decodeTransaction(bytes));
+    }
+    return List.copyOf(decoded);
+  }
+
+  private static byte[] blockFingerprint(Block block) {
+    CborWriter writer = new CborWriter().writeArrayHeader(8);
+    writeIdentity(writer, block.chain());
+    writer.writeText(block.era());
+    writer.writeUInt(block.blockNo());
+    writePoint(writer, block.point());
+    writer.writeUInt(block.epoch());
+    writeOptionalBytes(writer, block.issuerPoolId());
+    List<byte[]> transactions = block.standaloneTransactions();
+    writer.writeArrayHeader(transactions.size());
+    transactions.forEach(writer::writeBytes);
+    writer.writeArrayHeader(block.boundaries().size());
+    block.boundaries().forEach(boundary -> writeBoundaryFingerprint(writer, boundary));
+    return sha256(writer.toByteArray());
+  }
+
+  private static void writeBoundaryFingerprint(CborWriter writer, BoundaryInput boundary) {
+    writer.writeArrayHeader(8);
+    writer.writeUInt(boundary.enteredEpoch());
+    writer.writeBytes(boundary.stateCheckpoint());
+    writeCredentialAmounts(writer, boundary.stakeByCredential());
+    writeCredentialAmounts(writer, boundary.poolStakeByCredential());
+    List<CredentialRef> expired = new ArrayList<>(boundary.expiredDReps());
+    expired.sort(
+        Comparator.comparing(CredentialRef::script)
+            .thenComparing(CredentialRef::hash, UNSIGNED_BYTES));
+    writer.writeArrayHeader(expired.size());
+    expired.forEach(value -> writeCredentialRef(writer, value));
+    CommitteeInput committee = boundary.committee();
+    writer.writeArrayHeader(5).writeArrayHeader(committee.members().size());
+    for (CommitteeMemberInput member : committee.members()) {
+      writer.writeArrayHeader(2);
+      if (member.hotCredential().isPresent()) {
+        writer.writeArrayHeader(1);
+        writeCredentialRef(writer, member.hotCredential().orElseThrow());
+      } else {
+        writer.writeArrayHeader(0);
+      }
+      writer.writeBool(member.active());
+    }
+    writer.writeBytes(committee.quorumNumerator().toByteArray());
+    writer.writeBytes(committee.quorumDenominator().toByteArray());
+    writer.writeBool(committee.elected());
+    writer.writeBool(committee.healthy());
+    writer.writeArrayHeader(boundary.actionExpiries().size());
+    for (ActionExpiry expiry : boundary.actionExpiries()) {
+      writer.writeArrayHeader(2);
+      writeActionId(writer, expiry.actionId());
+      writer.writeUInt(expiry.expiresAfter());
+    }
+    writer.writeBool(boundary.enforce());
+  }
+
+  private static void writeCredentialAmounts(
+      CborWriter writer, List<CredentialAmount> credentialAmounts) {
+    writer.writeArrayHeader(credentialAmounts.size());
+    for (CredentialAmount amount : credentialAmounts) {
+      writer.writeArrayHeader(2);
+      writeCredentialRef(writer, amount.credential());
+      writer.writeUInt(amount.lovelace());
+    }
+  }
+
+  private static void writeCredentialRef(CborWriter writer, CredentialRef credential) {
+    writer.writeArrayHeader(2).writeBool(credential.script()).writeBytes(credential.hash());
+  }
+
+  private static void writeActionId(CborWriter writer, ActionId action) {
+    writer.writeArrayHeader(2).writeBytes(action.transactionId()).writeUInt(action.index());
   }
 
   private static Map<Long, BoundaryInput> boundaryMap(List<BoundaryInput> inputs) {
@@ -981,15 +1104,22 @@ public final class LedgerAccountingProvider {
       Map<String, Long> lifetimePoolRewards,
       byte[] rawProtocol,
       boolean protocolComplete,
-      GovRelation relation) {
+      GovRelation relation,
+      byte[] lastBlockFingerprint) {
 
     private LocalUndo {
       rawProtocol = copy(rawProtocol);
+      lastBlockFingerprint = copy(lastBlockFingerprint);
     }
 
     @Override
     public byte[] rawProtocol() {
       return copy(rawProtocol);
+    }
+
+    @Override
+    public byte[] lastBlockFingerprint() {
+      return copy(lastBlockFingerprint);
     }
   }
 
@@ -1098,6 +1228,7 @@ public final class LedgerAccountingProvider {
 
   /** One ordered block input; every byte array is copied at construction and access. */
   public record Block(
+      ChainIdentity chain,
       String era,
       long blockNo,
       Point point,
@@ -1107,6 +1238,7 @@ public final class LedgerAccountingProvider {
       List<BoundaryInput> boundaries) {
 
     public Block {
+      Objects.requireNonNull(chain, "chain");
       era = requireEra(era);
       Objects.requireNonNull(point, "point");
       Objects.requireNonNull(standaloneTransactions, "standaloneTransactions");
@@ -1446,6 +1578,24 @@ public final class LedgerAccountingProvider {
     @Override
     public byte[] vrfKeyHash() {
       return copy(vrfKeyHash);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof PoolStakeView value
+          && Arrays.equals(poolId, value.poolId)
+          && Arrays.equals(vrfKeyHash, value.vrfKeyHash)
+          && stakeNumerator == value.stakeNumerator
+          && stakeDenominator == value.stakeDenominator
+          && totalStake == value.totalStake;
+    }
+
+    @Override
+    public int hashCode() {
+      int hash = 31 * Arrays.hashCode(poolId) + Arrays.hashCode(vrfKeyHash);
+      hash = 31 * hash + Long.hashCode(stakeNumerator);
+      hash = 31 * hash + Long.hashCode(stakeDenominator);
+      return 31 * hash + Long.hashCode(totalStake);
     }
   }
 
