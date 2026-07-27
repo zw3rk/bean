@@ -521,6 +521,26 @@ proof_value() {
     "$two_build_proof"
 }
 
+proof_gradle=$(canonical_existing_file \
+  "$(proof_value gradle_executable)" "two-build proof Gradle executable")
+[[ "$(sha256_file "$proof_gradle")" == \
+  "$(proof_value gradle_executable_sha256)" ]] \
+  || fail "Gradle executable bytes differ from the two-build proof"
+[[ "$(proof_value gradle_version)" == 9.4.1 ]] \
+  || fail "two-build proof Gradle version differs from 9.4.1"
+proof_version_cache=$(
+  canonical_existing_directory \
+    "$(proof_value gradle_version_cache)" "two-build proof Gradle version cache"
+)
+[[ "$(path_identity "$proof_version_cache")" == \
+  "$(proof_value gradle_version_cache_identity)" ]] \
+  || fail "Gradle version cache identity changed after the two-build proof"
+case "$output" in
+  "$proof_version_cache"|"$proof_version_cache"/*)
+    fail "output must be outside the Gradle version cache"
+    ;;
+esac
+
 first_source_checkout=$(
   canonical_existing_directory \
     "$(proof_value first_source_checkout)" "first proof source checkout"

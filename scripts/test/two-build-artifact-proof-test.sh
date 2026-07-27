@@ -165,7 +165,7 @@ cat >"$fake_gradle" <<'FAKE_GRADLE'
 set -euo pipefail
 if [[ "${1-}" == --version ]]; then
   printf '%s\n' "$GRADLE_USER_HOME" >"$BEAN_TEST_GRADLE_VERSION_CAPTURE"
-  mkdir "$GRADLE_USER_HOME"
+  [[ -d "$GRADLE_USER_HOME" && ! -L "$GRADLE_USER_HOME" ]] || exit 1
   printf 'Gradle 9.4.1\n'
   exit 0
 fi
@@ -429,6 +429,7 @@ sed 's/Gradle 9[.]4[.]1/Gradle 9.4.0/' "$fake_gradle" >"$wrong_gradle"
 chmod 0755 "$wrong_gradle"
 expect_failure "wrong Gradle version" "Gradle version must be exactly 9.4.1" \
   "$coordinator" "${negative_common[@]/$fake_gradle/$wrong_gradle}"
+rmdir "$negative_version_cache"
 
 existing_checkout="$TMP/checkouts/existing"
 mkdir "$existing_checkout"

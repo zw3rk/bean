@@ -478,6 +478,8 @@ my $proof = parse_properties(
   [qw(
     format cut_sha version artifact_tuple_sha256 ledger_sha256 repository_tree_sha256
     source_git_tree_sha artifact_stager_sha256 artifact_verifier_sha256 coordinator_sha256
+    gradle_executable gradle_executable_sha256 gradle_version
+    gradle_version_cache gradle_version_cache_identity
     first_source_checkout first_source_checkout_identity
     first_source_checkout_head first_source_checkout_tree
     second_source_checkout second_source_checkout_identity
@@ -514,6 +516,10 @@ die "two-build proof artifact verifier SHA-256 mismatch\n"
   unless $proof->{artifact_verifier_sha256} eq $artifact_verifier_sha;
 die "two-build proof coordinator SHA-256 mismatch\n"
   unless $proof->{coordinator_sha256} eq $coordinator_sha;
+die "two-build proof Gradle executable is malformed\n"
+  unless $proof->{gradle_executable} =~ m{\A/}
+    && $proof->{gradle_executable_sha256} =~ /\A[0-9a-f]{64}\z/
+    && $proof->{gradle_version} eq "9.4.1";
 die "two-build proof policy mismatch\n"
   unless $proof->{build_count} eq "2"
     && $proof->{source_checkout_mode} eq "independent-no-local"
@@ -522,7 +528,7 @@ die "two-build proof policy mismatch\n"
     && $proof->{rerun_tasks} eq "required";
 for my $path_key (qw(
   first_source_checkout second_source_checkout first_repository second_repository
-  first_gradle_cache second_gradle_cache
+  first_gradle_cache second_gradle_cache gradle_version_cache
 )) {
   die "two-build proof contains a non-absolute path\n"
     unless $proof->{$path_key} =~ m{\A/};
@@ -530,7 +536,7 @@ for my $path_key (qw(
 for my $identity_key (qw(
   first_source_checkout_identity second_source_checkout_identity
   first_repository_identity second_repository_identity
-  first_gradle_cache_identity second_gradle_cache_identity
+  first_gradle_cache_identity second_gradle_cache_identity gradle_version_cache_identity
 )) {
   die "two-build proof contains a malformed path identity\n"
     unless $proof->{$identity_key} =~ /\A[0-9]+:[0-9]+\z/;
@@ -539,7 +545,7 @@ my %identity;
 for my $identity_key (qw(
   first_source_checkout_identity second_source_checkout_identity
   first_repository_identity second_repository_identity
-  first_gradle_cache_identity second_gradle_cache_identity
+  first_gradle_cache_identity second_gradle_cache_identity gradle_version_cache_identity
 )) {
   die "two-build proof repeats a repository or cache identity\n"
     if $identity{$proof->{$identity_key}}++;

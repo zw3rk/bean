@@ -12,6 +12,7 @@ FIRST_REPOSITORY=
 SECOND_REPOSITORY=
 FIRST_GRADLE_CACHE=
 SECOND_GRADLE_CACHE=
+GRADLE_VERSION_CACHE=
 TUPLE_OUTPUT=
 PROOF_OUTPUT=
 GRADLE=
@@ -26,6 +27,7 @@ usage() {
     '       --second-repository ABSOLUTE_ABSENT_DIRECTORY' \
     '       --first-gradle-cache ABSOLUTE_ABSENT_DIRECTORY' \
     '       --second-gradle-cache ABSOLUTE_ABSENT_DIRECTORY' \
+    '       --gradle-version-cache ABSOLUTE_ABSENT_DIRECTORY' \
     '       --tuple-output ABSOLUTE_ABSENT_FILE' \
     '       --proof-output ABSOLUTE_ABSENT_FILE --gradle ABSOLUTE_EXECUTABLE'
 }
@@ -63,6 +65,10 @@ while (($#)); do
     --second-gradle-cache)
       shift
       SECOND_GRADLE_CACHE=${1-}
+      ;;
+    --gradle-version-cache)
+      shift
+      GRADLE_VERSION_CACHE=${1-}
       ;;
     --tuple-output)
       shift
@@ -308,21 +314,24 @@ PERL
     || fail "artifact repositories do not match the exact tuple tree"
 
   local source_tree stager_sha verifier_sha coordinator_sha
+  local gradle_sha
   source_tree=$(git -C "$SOURCE_REPOSITORY" rev-parse "$SOURCE_SHA^{tree}")
   stager_sha=$(sha256_file \
     "$SOURCE_REPOSITORY/scripts/stage-local-artifact-repository.sh")
   verifier_sha=$(sha256_file "$VERIFIER")
   coordinator_sha=$(sha256_file \
     "$ROOT/scripts/architecture/run-two-build-artifact-proof.sh")
+  gradle_sha=$(sha256_file "$GRADLE")
   local first_source_identity second_source_identity
   local first_repository_identity second_repository_identity
-  local first_cache_identity second_cache_identity
+  local first_cache_identity second_cache_identity version_cache_identity
   first_source_identity=$(path_identity "$FIRST_SOURCE_CHECKOUT")
   second_source_identity=$(path_identity "$SECOND_SOURCE_CHECKOUT")
   first_repository_identity=$(path_identity "$FIRST_REPOSITORY")
   second_repository_identity=$(path_identity "$SECOND_REPOSITORY")
   first_cache_identity=$(path_identity "$FIRST_GRADLE_CACHE")
   second_cache_identity=$(path_identity "$SECOND_GRADLE_CACHE")
+  version_cache_identity=$(path_identity "$GRADLE_VERSION_CACHE")
   local identities=(
     "$first_source_identity"
     "$second_source_identity"
@@ -330,6 +339,7 @@ PERL
     "$second_repository_identity"
     "$first_cache_identity"
     "$second_cache_identity"
+    "$version_cache_identity"
   )
   local left right
   for ((left = 0; left < ${#identities[@]}; left++)); do
@@ -346,7 +356,8 @@ PERL
     "$FIRST_REPOSITORY" "$first_repository_identity" \
     "$SECOND_REPOSITORY" "$second_repository_identity" \
     "$FIRST_GRADLE_CACHE" "$first_cache_identity" \
-    "$SECOND_GRADLE_CACHE" "$second_cache_identity"; do
+    "$SECOND_GRADLE_CACHE" "$second_cache_identity" \
+    "$GRADLE" "$GRADLE_VERSION_CACHE" "$version_cache_identity"; do
     assert_safe_property_value "$property" "two-build proof path or identity"
   done
 
@@ -367,6 +378,11 @@ PERL
       printf 'artifact_stager_sha256=%s\n' "$stager_sha"
       printf 'artifact_verifier_sha256=%s\n' "$verifier_sha"
       printf 'coordinator_sha256=%s\n' "$coordinator_sha"
+      printf 'gradle_executable=%s\n' "$GRADLE"
+      printf 'gradle_executable_sha256=%s\n' "$gradle_sha"
+      printf 'gradle_version=9.4.1\n'
+      printf 'gradle_version_cache=%s\n' "$GRADLE_VERSION_CACHE"
+      printf 'gradle_version_cache_identity=%s\n' "$version_cache_identity"
       printf 'first_source_checkout=%s\n' "$FIRST_SOURCE_CHECKOUT"
       printf 'first_source_checkout_identity=%s\n' "$first_source_identity"
       printf 'first_source_checkout_head=%s\n' "$SOURCE_SHA"
@@ -418,6 +434,9 @@ FIRST_REPOSITORY=$(canonical_absent_path "$FIRST_REPOSITORY" "first repository")
 SECOND_REPOSITORY=$(canonical_absent_path "$SECOND_REPOSITORY" "second repository")
 FIRST_GRADLE_CACHE=$(canonical_absent_path "$FIRST_GRADLE_CACHE" "first Gradle cache")
 SECOND_GRADLE_CACHE=$(canonical_absent_path "$SECOND_GRADLE_CACHE" "second Gradle cache")
+GRADLE_VERSION_CACHE=$(
+  canonical_absent_path "$GRADLE_VERSION_CACHE" "Gradle version cache"
+)
 TUPLE_OUTPUT=$(canonical_absent_path "$TUPLE_OUTPUT" "tuple output")
 PROOF_OUTPUT=$(canonical_absent_path "$PROOF_OUTPUT" "proof output")
 GRADLE=$(canonical_executable "$GRADLE" "Gradle executable")
@@ -429,6 +448,7 @@ proof_paths=(
   "$SECOND_REPOSITORY"
   "$FIRST_GRADLE_CACHE"
   "$SECOND_GRADLE_CACHE"
+  "$GRADLE_VERSION_CACHE"
   "$TUPLE_OUTPUT"
   "$PROOF_OUTPUT"
 )
@@ -461,6 +481,15 @@ SOURCE_VERIFIER="$SOURCE_REPOSITORY/scripts/verify-local-artifact-repository.sh"
   || fail "source repository lacks the executable artifact verifier"
 [[ "$(sha256_file "$VERIFIER")" == "$(sha256_file "$SOURCE_VERIFIER")" ]] \
   || fail "source artifact verifier differs from the executing verifier"
+
+mkdir "$GRADLE_VERSION_CACHE"
+gradle_version_output=$(
+  GRADLE_USER_HOME="$GRADLE_VERSION_CACHE" "$GRADLE" --version
+) || fail "Gradle version probe failed"
+[[ "$(printf '%s\n' "$gradle_version_output" \
+    | grep -c '^Gradle 9[.]4[.]1$')" -eq 1 ]] \
+  || fail "Gradle version must be exactly 9.4.1"
+assert_existing_canonical_directory "$GRADLE_VERSION_CACHE" "Gradle version cache"
 
 git clone --quiet --no-local --no-checkout -- \
   "$SOURCE_REPOSITORY" "$FIRST_SOURCE_CHECKOUT"
