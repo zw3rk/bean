@@ -22,7 +22,17 @@ could still affect a run. That reviewed tip is frozen at
 `backup/local-native-proof-git-env-rejected-daeca7890`. Its repair is on
 `split/local-native-proof-git-env-repair-daeca7890`, with RED
 `fc387172053ec8df2d51724f5af6b50106b2b9fa` and GREEN
-`3aa6bac69e307ec615acd987a8561281070e8697`. It is not merged or pushed and must receive a fresh
+`3aa6bac69e307ec615acd987a8561281070e8697`.
+
+A further independent review rejected that candidate because shell startup/imported-function and
+Perl state remained injectable, repository-local executable Git configuration could affect
+commands, index flags could hide changed tool-root bytes from ordinary clean status, and
+linked-worktree Git state was not checked in both the absolute and common Git directories. The
+rejected tip `b596f1d0025cba664484f19b2597001006f8c25f` is frozen at
+`backup/local-native-proof-shell-git-rejected-b596f1d00`. Its repair is on
+`split/local-native-proof-shell-git-repair-b596f1d00`, with RED
+`bec455ba84509853408ffad66788fbc4bcc7a9ff` and GREEN
+`cb1b34f4ca5062284a06ab4fbc17d9d21732b975`. It is not merged or pushed and must receive a fresh
 independent review.
 
 ## Read first
@@ -31,7 +41,7 @@ independent review.
 - `scripts/test/local-split-native-proof-test.sh`
 - `lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md`
 
-## Accepted design
+## Candidate design
 
 The proof format is `bean-local-split-native-proof-v1` and closes exactly the current-platform
 machine-evidence rows `NATIVE-CRYPTO`, `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE`. It repeats the
@@ -51,12 +61,37 @@ and object-store variables are one fail-closed input class. All `GIT_*` state is
 each bound Git call; system/global config and replacement objects stay disabled for coordinator,
 verifier, and transitive child Git.
 
+The coordinator and verifier must be executed directly through their absolute privileged
+`/bin/bash -p` shebangs; an explicit interpreter invocation is rejected. Privileged startup
+suppresses `BASH_ENV` and imported functions before the first script statement, after which the
+scripts reject ambient shell-startup/function and every `PERL*` input. Perl is an explicit
+canonical immutable `--perl` authority, is included in the retained tool/version ledger, and is
+the only interpreter used for proof parsing and hashing.
+
+Caller `PATH` is discarded before any external command. Proof plumbing is restricted to
+`/usr/bin:/bin`, and every used system executable is required to resolve to a root-owned regular
+file that is not group/world writable. Its exact path, mode, identity, and SHA-256 are retained in
+`system-tools.tsv` and independently rechecked by the verifier. Transitive Git receives only the
+sealed private Git shim prepended to that fixed system path. Caller shadows of `shasum`, `stat`,
+`find`, or other plumbing cannot participate in byte, mode, identity, or inventory decisions.
+
 Each run retains a complete tracked-file checkout ledger with exact source SHA/tree, Git mode and
 blob id, raw-byte SHA-256, and size. The coordinator computes the raw Git blob id directly from
 every checked-out file before execution, repeats the comparison afterward, and requires the
 ledgers to remain byte-identical. The verifier matches both ledgers to the exact candidate commit
-tree and independently hashes the candidate checkout. This closes clean-status false negatives
-such as `core.autocrlf` normalizing a byte-rewritten checkout back to a clean status.
+tree and independently hashes the complete candidate and tool checkouts. Ordinary clean status is
+not proof authority: a direct filesystem walk rejects untracked or special entries regardless of
+ignore rules, `assume-unchanged`, `skip-worktree`, or fsmonitor state. The full authority ledgers
+are re-created and compared after both runs and again before publication. This closes clean-status
+false negatives such as `core.autocrlf` normalizing a byte-rewritten checkout back to a clean
+status.
+
+Every bound Git call overrides fsmonitor, hooks, and external attributes to inert values.
+Repository-local or worktree-local fsmonitor, hooks, filters, executable diff/merge/upload-pack,
+SSH-command, protocol, checkout-normalization, or attribute configuration is rejected before any
+status-like operation (ordinary status is not used). Grafts, shallow state, ordinary/HTTP
+alternates, partial/promisor configuration, and `.promisor` object markers are inspected in both
+the absolute Git directory and the common Git directory, including linked worktrees.
 
 The verifier independently repeats the corresponding alternates, common/object-directory, and
 inode checks between the two live authority repositories and validates the sealed per-run
@@ -103,10 +138,13 @@ three rows. Cross-platform D08 stays open.
   fixture runs plus wrong source/platform/rows/census, every exact non-skipped JUnit testcase,
   comment/text-forged XML, missing secp loadability, forged/swapped logs and arguments, same/nested
   authority roots, ordinary and HTTP alternates, linked worktrees with a shared common object
-  store, distinct canonical object stores, cross-root hardlinks, colliding caches, parent Cargo
+  store, absolute/common Git-directory graft/shallow/promisor state, repository-local fsmonitor
+  (proven not executed), hooks and executable config, `assume-unchanged` and `skip-worktree`,
+  distinct canonical object stores, cross-root hardlinks, colliding caches, parent Cargo
   configuration and runtime injection, all repository-affecting ambient `GIT_*` inputs, a concrete
-  `core.autocrlf` checkout-byte rewrite, poisoned child Git, Java/daemon/worker mismatch,
-  native/tool mutation,
+  `core.autocrlf` checkout-byte rewrite, privileged-shell/direct-execution enforcement,
+  `BASH_ENV`, exported-Perl-function and `PERL5OPT` injection, caller `shasum`/`stat`/`find`
+  shadows, poisoned child Git, Java/daemon/worker mismatch, native/tool mutation,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
   replacement preservation.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
