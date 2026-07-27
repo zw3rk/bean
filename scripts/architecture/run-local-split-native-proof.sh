@@ -339,7 +339,7 @@ assert_clean_exact_repository() {
       || fail "$label has unsafe repository-local Git configuration"
   fi
   [[ -z $(bound_git -C "$path" config --get-regexp \
-    '^(extensions\.partialClone|remote\..*\.promisor)$' 2>/dev/null || true) ]] \
+    '^(extensions\.partialclone|remote\..*\.promisor)$' 2>/dev/null || true) ]] \
     || fail "$label has partial-clone or promisor semantics"
   assert_git_storage_closed "$path" "$label"
 }

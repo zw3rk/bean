@@ -1104,7 +1104,7 @@ for my $path ($root, $repository) {
     $path,
     "config",
     "--get-regexp",
-    '^(extensions\.partialClone|remote\..*\.promisor)$',
+    '^(extensions[.]partialclone|remote[.].*[.]promisor)$',
   );
   die "proof authority repository has partial-clone or promisor semantics\n"
     if length($partial_config);
