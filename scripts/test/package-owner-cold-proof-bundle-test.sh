@@ -336,10 +336,13 @@ expect_failure "candidate metadata as review" \
   run_packager zw3rk "$candidate" \
     "$candidate/gradle/verification-metadata.xml" "$TMP/candidate-as-review"
 
-printf 'dirty\n' >"$SOURCE/untracked"
+printf 'dirty\n' >"$SOURCE_CLONE/untracked"
 expect_failure "dirty source" "repository must be clean at CUT_SHA" \
-  run_packager zw3rk "$candidate" "$REVIEWED_METADATA" "$TMP/dirty-source"
-rm "$SOURCE/untracked"
+  "$PACKAGER" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --output "$TMP/dirty-source"
+rm "$SOURCE_CLONE/untracked"
 
 expect_failure "wrong version" "version must be derived from the full CUT_SHA" \
   "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \

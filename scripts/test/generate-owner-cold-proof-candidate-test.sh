@@ -369,7 +369,7 @@ expect_failure "inside-generator-root output" \
     --artifact-tuple "$ARTIFACT_TUPLE" \
     --output "$SOURCE/inside-generator-root" --gradle "$FAKE_GRADLE"
 
-expect_failure "wrong source SHA" "repository HEAD does not equal CUT_SHA" \
+expect_failure "wrong source SHA" "generator script root HEAD does not equal CUT_SHA" \
   "$GENERATOR" --repository "$SOURCE" \
     --cut-sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     --version 0.1.0-cut.aaaaaaaaaaaa --owner zw3rk \
@@ -389,10 +389,14 @@ expect_failure "inside-artifact output" \
   "output target must be outside the artifact repository" \
   run_generator zw3rk "$ARTIFACT_REPOSITORY/inside-artifact"
 
-printf 'dirty\n' >"$SOURCE/untracked"
+printf 'dirty\n' >"$SOURCE_CLONE/untracked"
 expect_failure "dirty source" "repository must be clean at CUT_SHA" \
-  run_generator zw3rk "$TMP/dirty-source"
-rm "$SOURCE/untracked"
+  "$GENERATOR" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk \
+    --artifact-repository "$ARTIFACT_REPOSITORY" \
+    --artifact-tuple "$ARTIFACT_TUPLE" \
+    --output "$TMP/dirty-source" --gradle "$FAKE_GRADLE"
+rm "$SOURCE_CLONE/untracked"
 
 FIXTURE_GRADLE_VERSION=9.4.0 expect_failure \
   "wrong Gradle version" "Gradle 9.4.1 is required" \

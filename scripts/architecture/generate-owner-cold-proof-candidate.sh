@@ -179,6 +179,21 @@ owner_projects() {
   esac
 }
 
+generator_root=$(canonical_existing_directory "$ROOT" "generator script root")
+generator_top=$(git -C "$generator_root" rev-parse --show-toplevel 2>/dev/null) \
+  || fail "generator script root must be a Git worktree"
+generator_top=$(
+  canonical_existing_directory "$generator_top" "generator script root Git top-level"
+)
+[[ "$generator_root" == "$generator_top" ]] \
+  || fail "generator script root must be its true Git top-level"
+generator_head=$(git -C "$generator_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "generator script root must have a valid HEAD"
+[[ "$generator_head" == "$cut_sha" ]] \
+  || fail "generator script root HEAD does not equal CUT_SHA"
+[[ -z $(git -C "$generator_root" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "generator script root must be clean at CUT_SHA"
+
 repository=$(canonical_existing_directory "$repository" "repository")
 repository_top=$(git -C "$repository" rev-parse --show-toplevel 2>/dev/null) \
   || fail "repository must be a Git worktree"
@@ -199,6 +214,10 @@ artifact_tuple=$(canonical_existing_file "$artifact_tuple" "artifact tuple")
 output=$(canonical_absent_output "$output")
 path_is_within "$output" "$repository" \
   && fail "output target must be outside the source repository"
+if [[ "$generator_root" != "$repository" ]]; then
+  path_is_within "$output" "$generator_root" \
+    && fail "output target must be outside the generator script root"
+fi
 path_is_within "$output" "$artifact_repository" \
   && fail "output target must be outside the artifact repository"
 path_is_within "$artifact_repository" "$repository" \
@@ -240,11 +259,18 @@ artifact_tuple_sha=$(sha256_file "$artifact_tuple")
 
 materializer="$repository/scripts/architecture/materialize-$owner-rehearsal.sh"
 artifact_verifier="$repository/scripts/verify-local-artifact-repository.sh"
+committed_generator="$repository/scripts/architecture/generate-owner-cold-proof-candidate.sh"
 [[ -x "$materializer" && -f "$materializer" && ! -L "$materializer" ]] \
   || fail "committed owner materializer is absent, non-executable, or a symlink"
 [[ -x "$artifact_verifier" && -f "$artifact_verifier" \
   && ! -L "$artifact_verifier" ]] \
   || fail "committed artifact verifier is absent, non-executable, or a symlink"
+[[ -x "$committed_generator" && -f "$committed_generator" \
+  && ! -L "$committed_generator" ]] \
+  || fail "committed candidate generator is absent, non-executable, or a symlink"
+[[ "$(sha256_file "$committed_generator")" == \
+  "$(sha256_file "$generator_root/scripts/architecture/generate-owner-cold-proof-candidate.sh")" ]] \
+  || fail "committed candidate generator differs from the executing script root"
 
 if [[ "$gradle" == */* ]]; then
   [[ -x "$gradle" && -f "$gradle" ]] \
@@ -256,13 +282,20 @@ fi
 gradle_version=$("$gradle" --version 2>/dev/null | awk '/^Gradle / {print $2; exit}')
 [[ "$gradle_version" == 9.4.1 ]] || fail "Gradle 9.4.1 is required"
 
-assert_repository_unchanged() {
+assert_source_roots_unchanged() {
   local head
   head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
     || fail "repository changed during candidate generation"
   [[ "$head" == "$cut_sha" \
     && -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "repository changed during candidate generation"
+  if [[ "$generator_root" != "$repository" ]]; then
+    head=$(git -C "$generator_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+      || fail "generator script root changed during candidate generation"
+    [[ "$head" == "$cut_sha" \
+      && -z $(git -C "$generator_root" status --porcelain=v1 --untracked-files=all) ]] \
+      || fail "generator script root changed during candidate generation"
+  fi
 }
 
 verify_artifact_inputs() {
@@ -277,7 +310,7 @@ verify_artifact_inputs() {
 }
 
 verify_artifact_inputs
-assert_repository_unchanged
+assert_source_roots_unchanged
 
 umask 077
 output_parent=${output%/*}
@@ -316,7 +349,7 @@ done
   || fail "owner materializer did not create its private output"
 [[ -d "$materialization_evidence" && ! -L "$materialization_evidence" ]] \
   || fail "owner materializer did not create distinct private evidence"
-assert_repository_unchanged
+assert_source_roots_unchanged
 verify_artifact_inputs
 
 init_script="$private/resolve-all-lockable-configurations.gradle"
@@ -364,7 +397,7 @@ GRADLE_USER_HOME="$buildsrc_cache" \
     "${common_gradle_args[@]}"
 [[ -d "$buildsrc_cache" && ! -L "$buildsrc_cache" ]] \
   || fail "buildSrc Gradle did not use its distinct absent cache"
-assert_repository_unchanged
+assert_source_roots_unchanged
 
 ZW3RK_ARTIFACT_REPOSITORY_URI="file://$artifact_repository" \
 ZW3RK_ARTIFACT_VERSION="$version" \
@@ -375,7 +408,7 @@ GRADLE_USER_HOME="$root_cache" \
     "${common_gradle_args[@]}"
 [[ -d "$root_cache" && ! -L "$root_cache" ]] \
   || fail "root Gradle did not use its distinct absent cache"
-assert_repository_unchanged
+assert_source_roots_unchanged
 verify_artifact_inputs
 
 expected_payload="$private/expected-payload"
@@ -494,7 +527,7 @@ while IFS= read -r path; do
     || fail "candidate manifest verification failed: $path"
 done <"$expected_payload"
 
-assert_repository_unchanged
+assert_source_roots_unchanged
 verify_artifact_inputs
 mv "$stage" "$output"
 installed=1

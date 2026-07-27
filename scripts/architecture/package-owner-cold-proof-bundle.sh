@@ -3,7 +3,6 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-VERIFIER="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 repository=
 cut_sha=
 version=
@@ -88,8 +87,6 @@ done
 expected_version="0.1.0-cut.${cut_sha:0:12}"
 [[ "$version" == "$expected_version" ]] \
   || fail "version must be derived from the full CUT_SHA as $expected_version"
-[[ -x "$VERIFIER" && -f "$VERIFIER" && ! -L "$VERIFIER" ]] \
-  || fail "landed owner proof verifier is absent, non-executable, or a symlink"
 
 canonical_existing_directory() {
   local path=$1
@@ -206,6 +203,21 @@ owner_projects() {
   esac
 }
 
+packager_root=$(canonical_existing_directory "$ROOT" "packager script root")
+packager_top=$(git -C "$packager_root" rev-parse --show-toplevel 2>/dev/null) \
+  || fail "packager script root must be a Git worktree"
+packager_top=$(
+  canonical_existing_directory "$packager_top" "packager script root Git top-level"
+)
+[[ "$packager_root" == "$packager_top" ]] \
+  || fail "packager script root must be its true Git top-level"
+packager_head=$(git -C "$packager_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+  || fail "packager script root must have a valid HEAD"
+[[ "$packager_head" == "$cut_sha" ]] \
+  || fail "packager script root HEAD does not equal CUT_SHA"
+[[ -z $(git -C "$packager_root" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "packager script root must be clean at CUT_SHA"
+
 repository=$(canonical_existing_directory "$repository" "repository")
 repository_top=$(git -C "$repository" rev-parse --show-toplevel 2>/dev/null) \
   || fail "repository must be a Git worktree"
@@ -219,17 +231,44 @@ repository_head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev
 [[ -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "repository must be clean at CUT_SHA"
 
+root_packager="$packager_root/scripts/architecture/package-owner-cold-proof-bundle.sh"
+root_verifier="$packager_root/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+committed_packager="$repository/scripts/architecture/package-owner-cold-proof-bundle.sh"
+committed_verifier="$repository/scripts/architecture/verify-owner-cold-proof-bundle.sh"
+for binding in \
+  "$root_packager" "$root_verifier" "$committed_packager" "$committed_verifier"; do
+  [[ -x "$binding" && -f "$binding" && ! -L "$binding" ]] \
+    || fail "packager or landed verifier is absent, non-executable, or a symlink"
+done
+[[ "$(sha256_file "$root_packager")" == "$(sha256_file "$committed_packager")" ]] \
+  || fail "committed owner proof packager differs from the executing script root"
+[[ "$(sha256_file "$root_verifier")" == "$(sha256_file "$committed_verifier")" ]] \
+  || fail "committed owner proof verifier differs from the executing script root"
+VERIFIER=$committed_verifier
+
 candidate=$(canonical_existing_directory "$candidate" "candidate")
 reviewed_metadata=$(canonical_existing_file "$reviewed_metadata" "reviewed metadata")
 output=$(canonical_absent_output "$output")
 path_is_within "$candidate" "$repository" \
   && fail "candidate must be outside the source repository"
+if [[ "$packager_root" != "$repository" ]]; then
+  path_is_within "$candidate" "$packager_root" \
+    && fail "candidate must be outside the packager script root"
+fi
 path_is_within "$reviewed_metadata" "$repository" \
   && fail "reviewed metadata must be outside the source repository"
+if [[ "$packager_root" != "$repository" ]]; then
+  path_is_within "$reviewed_metadata" "$packager_root" \
+    && fail "reviewed metadata must be outside the packager script root"
+fi
 path_is_within "$reviewed_metadata" "$candidate" \
   && fail "reviewed metadata must be independent of the candidate directory"
 path_is_within "$output" "$repository" \
   && fail "output target must be outside the source repository"
+if [[ "$packager_root" != "$repository" ]]; then
+  path_is_within "$output" "$packager_root" \
+    && fail "output target must be outside the packager script root"
+fi
 path_is_within "$output" "$candidate" \
   && fail "output target must be outside the candidate"
 
@@ -247,13 +286,20 @@ LC_ALL=C perl -0777 -e '
   || fail "reviewed metadata contains a control byte or lacks a final newline"
 reviewed_metadata_sha=$(sha256_file "$reviewed_metadata")
 
-assert_repository_unchanged() {
+assert_source_roots_unchanged() {
   local head
   head=$(git -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
     || fail "repository changed during bundle packaging"
   [[ "$head" == "$cut_sha" \
     && -z $(git -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "repository changed during bundle packaging"
+  if [[ "$packager_root" != "$repository" ]]; then
+    head=$(git -C "$packager_root" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+      || fail "packager script root changed during bundle packaging"
+    [[ "$head" == "$cut_sha" \
+      && -z $(git -C "$packager_root" status --porcelain=v1 --untracked-files=all) ]] \
+      || fail "packager script root changed during bundle packaging"
+  fi
 }
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-package-verify.XXXXXX")
@@ -361,7 +407,7 @@ validate_candidate() {
 
 validate_candidate
 candidate_manifest_sha=$(sha256_file "$candidate/candidate-manifest.tsv")
-assert_repository_unchanged
+assert_source_roots_unchanged
 
 output_parent=${output%/*}
 output_name=${output##*/}
@@ -398,7 +444,7 @@ validate_candidate
   || fail "candidate changed during bundle packaging"
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle packaging"
-assert_repository_unchanged
+assert_source_roots_unchanged
 
 verifier_output=$(
   "$VERIFIER" \
@@ -412,7 +458,7 @@ verifier_output=$(
 validate_candidate
 [[ "$(sha256_file "$reviewed_metadata")" == "$reviewed_metadata_sha" ]] \
   || fail "reviewed metadata changed during bundle verification"
-assert_repository_unchanged
+assert_source_roots_unchanged
 mv "$stage" "$output"
 installed=1
 printf '%s\n' "$verifier_output"
