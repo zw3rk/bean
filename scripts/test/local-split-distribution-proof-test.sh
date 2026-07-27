@@ -609,6 +609,20 @@ export BEAN_TEST_GRADLE_CAPTURE="$gradle_capture"
 
 test_git=$(readlink -f "$(command -v git)")
 test_bash=$(readlink -f "$(command -v bash)")
+system_tools="$TMP/system-tools.tsv"
+{
+  printf 'command\tpath\n'
+  for command in \
+    awk basename cat chmod cmp cp cut dirname find grep gzip head install ln \
+    mkdir mktemp mv perl readlink rm sed sh shasum sort stat tail tar tr uname \
+    xargs; do
+    path=$(type -P "$command")
+    [[ -n "$path" ]] || fail "fixture system tool is absent: $command"
+    path=$(readlink -f "$path")
+    printf '%s\t%s\n' "$command" "$path"
+  done
+} >"$system_tools"
+chmod 0400 "$system_tools"
 runtime_root="$TMP/runtime"
 export JAVA_HOME="$runtime_root/jdk"
 export CARDANO_BEAN_LIBSODIUM="$runtime_root/libsodium"
@@ -648,6 +662,7 @@ common=(
   --git "$test_git"
   --bash "$test_bash"
   --gradle "$fake_gradle"
+  --system-tools "$system_tools"
 )
 
 verify_args=(
@@ -656,6 +671,7 @@ verify_args=(
   --expected-git "$test_git"
   --expected-bash "$test_bash"
   --expected-gradle "$fake_gradle"
+  --expected-system-tools "$system_tools"
   --expected-java-home "$JAVA_HOME"
   --expected-libsodium "$CARDANO_BEAN_LIBSODIUM"
   --expected-libblst "$CARDANO_BEAN_LIBBLST"
@@ -903,6 +919,7 @@ expect_failure "shared linked-worktree Git common store" \
 shadow_bin="$TMP/shadow-bin"
 shadow_capture="$TMP/shadow-git.capture"
 shadow_bash_capture="$TMP/shadow-bash.capture"
+shadow_system_capture="$TMP/shadow-system.capture"
 mkdir "$shadow_bin"
 cat >"$shadow_bin/git" <<'SHADOW'
 #!/usr/bin/env bash
@@ -917,10 +934,21 @@ printf '%s\n' "$*" >>"$BEAN_TEST_BASH_SHADOW_CAPTURE"
 exec "$BEAN_TEST_REAL_BASH" "$@"
 SHADOW
 chmod 0555 "$shadow_bin/bash"
+for command in perl shasum stat find awk; do
+  target=$(awk -F '\t' -v command="$command" '$1 == command { print $2 }' \
+    "$system_tools")
+  cat >"$shadow_bin/$command" <<SHADOW
+#!/bin/sh
+printf '%s\\n' '$command' >>"\$BEAN_TEST_SYSTEM_SHADOW_CAPTURE"
+exec '$target' "\$@"
+SHADOW
+  chmod 0555 "$shadow_bin/$command"
+done
 BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   BEAN_TEST_REAL_GIT="$test_git" \
   BEAN_TEST_BASH_SHADOW_CAPTURE="$shadow_bash_capture" \
   BEAN_TEST_REAL_BASH="$test_bash" \
+  BEAN_TEST_SYSTEM_SHADOW_CAPTURE="$shadow_system_capture" \
   PATH="$shadow_bin:$PATH" \
   "$test_bash" --noprofile --norc -p "$coordinator" \
     "${common[@]}" --output "$TMP/shadow-path-proof" >/dev/null
@@ -928,10 +956,13 @@ BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   || fail "PATH-shadow Git executed despite explicit Git authority"
 [[ ! -e "$shadow_bash_capture" ]] \
   || fail "PATH-shadow Bash executed for a child proof script"
+[[ ! -e "$shadow_system_capture" ]] \
+  || fail "PATH-shadow Perl/hash/stat/find/awk executed during proof"
 BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   BEAN_TEST_REAL_GIT="$test_git" \
   BEAN_TEST_BASH_SHADOW_CAPTURE="$shadow_bash_capture" \
   BEAN_TEST_REAL_BASH="$test_bash" \
+  BEAN_TEST_SYSTEM_SHADOW_CAPTURE="$shadow_system_capture" \
   PATH="$shadow_bin:$PATH" \
   "$test_bash" --noprofile --norc -p "$verifier" \
     "${verify_common[@]}" --bundle "$proof_output" >/dev/null
@@ -939,6 +970,8 @@ BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
   || fail "PATH-shadow Git executed during standalone verification"
 [[ ! -e "$shadow_bash_capture" ]] \
   || fail "PATH-shadow Bash executed during standalone verification"
+[[ ! -e "$shadow_system_capture" ]] \
+  || fail "PATH-shadow Perl/hash/stat/find/awk executed during standalone verification"
 
 startup_hook="$TMP/bash-env-hook"
 startup_capture="$TMP/bash-env.capture"
@@ -1046,6 +1079,9 @@ expect_failure "coordinator assume-unchanged working bytes" \
   "$coordinator" "${common[@]}" --output "$TMP/tool-assume-unchanged-proof"
 git -C "$tool_repository" update-index --no-assume-unchanged .gitignore
 git -C "$tool_repository" checkout -- .gitignore
+git -C "$source_repository" read-tree --reset "$source_sha"
+git -C "$source_repository" checkout-index -a -f
+git -C "$source_repository" update-index --refresh >/dev/null
 if ! git -C "$source_repository" diff-files --quiet --ignore-submodules=none --; then
   git -C "$source_repository" diff-files --name-status >&2
   fail "source-authority negative tests did not restore candidate tracked bytes"
