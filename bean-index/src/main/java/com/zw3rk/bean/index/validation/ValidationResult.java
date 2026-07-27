@@ -16,54 +16,73 @@
  */
 package com.zw3rk.bean.index.validation;
 
-import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.index.IndexPoint;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The outcome of a quarantined dry-run phase-1 validation of one captured transaction against a
- * chain tip (Workstream D; lode/plan/bean-sentry-enrichment-design.md §D). A {@link
- * DryRunValidator} produces one of these per tx; the enrichment pipeline renders it into a {@code
- * sentry.tx_validation_result} row.
+ * Local outcome of a quarantined transaction validation against an index point.
  *
- * <p><b>"Rejected" always means <em>at this tip</em>, never "invalid everywhere".</b> A reject is a
- * signal fed to analytics — the same tx may accept once the UTxO catches up (an input it spends
- * gets created) or once a later tip is reached, and may reject again if a competing tx spends its
- * inputs first. A reject is therefore <em>never</em> a gate and <em>never</em> dropped: every
- * result carries the {@code tip} it was judged at so a downstream consumer reads it as "result,
- * relative to T", not "permanent verdict". The {@code tip} + {@code network} are recorded on both
- * arms for exactly this reason.
+ * <p>“Rejected” always means <em>at this point</em>, never “invalid everywhere”. Both arms retain
+ * the transaction id, local {@link IndexPoint}, and network label. The rejection category and
+ * optional standard {@code HardForkApplyTxErr} wire bytes are owned by this package; no private
+ * ledger model or exception type crosses the consumer boundary.
  *
- * <p>Phase-2 (Plutus) validity is deferred (design §D.3): until it is wired into the validator,
- * phase-2 checks pass, so an {@code Accept} is a phase-1 accept (phase-2-deferred), not a full
- * accept. See {@link DryRunValidator}.
+ * <p>Every byte array is copied at construction and access.
  */
 public sealed interface ValidationResult permits ValidationResult.Accept, ValidationResult.Reject {
 
-  /** The real Cardano transaction id this result is about (a defensive copy is returned). */
-  byte[] txId();
+  /** Stable local rejection categories projected from the supported ledger facade. */
+  enum Rejection {
+    MALFORMED_TRANSACTION,
+    UNRESOLVED_INPUT,
+    PHASE_ONE,
+    PHASE_TWO,
+    INTERNAL_ERROR
+  }
 
-  /** The chain tip this verdict is relative to (never "invalid everywhere"). */
-  LedgerPoint tip();
-
-  /** The network the tip belongs to (e.g. {@code "preview"}). */
-  String network();
-
-  /** Whether this tx was accepted (phase-1) at the tip. */
-  boolean accepted();
-
-  /** A phase-1 accept of the transaction at the tip (phase-2 deferred — see the interface doc). */
-  record Accept(byte[] txId, LedgerPoint tip, String network) implements ValidationResult {
-    public Accept {
-      txId = txId.clone();
+  /**
+   * Local structured rejection evidence.
+   *
+   * @param code stable local category
+   * @param hardForkApplyTxErrCbor optional standard LocalTxSubmission error CBOR
+   */
+  record StructuredFailure(Rejection code, Optional<byte[]> hardForkApplyTxErrCbor) {
+    public StructuredFailure {
+      Objects.requireNonNull(code, "code");
+      hardForkApplyTxErrCbor =
+          Objects.requireNonNull(hardForkApplyTxErrCbor, "hardForkApplyTxErrCbor")
+              .map(bytes -> Objects.requireNonNull(bytes, "hardForkApplyTxErrCbor value").clone());
     }
 
-    /**
-     * The transaction id; the returned array is a defensive copy, safe for the caller to retain or
-     * mutate.
-     */
+    @Override
+    public Optional<byte[]> hardForkApplyTxErrCbor() {
+      return hardForkApplyTxErrCbor.map(bytes -> bytes.clone());
+    }
+  }
+
+  /** The real transaction id, or empty bytes when malformed input has no decodable id. */
+  byte[] txId();
+
+  /** The local index point this result is relative to. */
+  IndexPoint tip();
+
+  /** The network the point belongs to. */
+  String network();
+
+  /** Whether the selected dry-run checks accepted the transaction. */
+  boolean accepted();
+
+  /** A phase-one accept of the transaction at the point. */
+  record Accept(byte[] txId, IndexPoint tip, String network) implements ValidationResult {
+    public Accept {
+      txId = Objects.requireNonNull(txId, "txId").clone();
+      Objects.requireNonNull(tip, "tip");
+      Objects.requireNonNull(network, "network");
+    }
+
     @Override
     public byte[] txId() {
       return txId.clone();
@@ -75,28 +94,18 @@ public sealed interface ValidationResult permits ValidationResult.Accept, Valida
     }
   }
 
-  /**
-   * A phase-1 reject of the transaction at the tip. {@code rejectReason} is the human-readable
-   * failure text; {@code structured} carries the modelled Conway {@link ConwayApplyTxErr} when one
-   * is available (e.g. {@link ConwayApplyTxErr.BadInputsUtxo} for a missing input), and is empty
-   * for a decode failure or a rule without a structured form.
-   */
+  /** A point-relative reject with local category, reason, and optional standard wire evidence. */
   record Reject(
-      byte[] txId,
-      LedgerPoint tip,
-      String network,
-      String rejectReason,
-      Optional<ConwayApplyTxErr> structured)
+      byte[] txId, IndexPoint tip, String network, String rejectReason, StructuredFailure failure)
       implements ValidationResult {
     public Reject {
-      txId = txId.clone();
-      structured = structured == null ? Optional.empty() : structured;
+      txId = Objects.requireNonNull(txId, "txId").clone();
+      Objects.requireNonNull(tip, "tip");
+      Objects.requireNonNull(network, "network");
+      Objects.requireNonNull(rejectReason, "rejectReason");
+      Objects.requireNonNull(failure, "failure");
     }
 
-    /**
-     * The transaction id; the returned array is a defensive copy, safe for the caller to retain or
-     * mutate.
-     */
     @Override
     public byte[] txId() {
       return txId.clone();
@@ -108,81 +117,75 @@ public sealed interface ValidationResult permits ValidationResult.Accept, Valida
     }
   }
 
-  /** An {@link Accept} factory. */
-  static Accept accept(byte[] txId, LedgerPoint tip, String network) {
+  /** Construct a local accept result. */
+  static Accept accept(byte[] txId, IndexPoint tip, String network) {
     return new Accept(txId, tip, network);
   }
 
-  /** A {@link Reject} factory with a structured Conway error. */
+  /** Construct a local reject result from stable category and optional standard wire evidence. */
   static Reject reject(
       byte[] txId,
-      LedgerPoint tip,
+      IndexPoint tip,
       String network,
       String rejectReason,
-      Optional<ConwayApplyTxErr> structured) {
-    return new Reject(txId, tip, network, rejectReason, structured);
-  }
-
-  /** A {@link Reject} factory without a structured error (e.g. a decode failure). */
-  static Reject reject(byte[] txId, LedgerPoint tip, String network, String rejectReason) {
-    return new Reject(txId, tip, network, rejectReason, Optional.empty());
+      Rejection rejection,
+      Optional<byte[]> hardForkApplyTxErrCbor) {
+    return new Reject(
+        txId, tip, network, rejectReason, new StructuredFailure(rejection, hardForkApplyTxErrCbor));
   }
 
   /**
-   * Render this result as a single {@code sentry.tx_validation_result} JSONEachRow object (design
-   * §D.2). The {@code validatorNodeId} and {@code protocolParamsHash} are threaded in by the caller
-   * (the node identity + a hash of the protocol parameters the tip was validated under), and {@code
-   * validatedAtEpochSec} is the wall-clock second the validation ran. The {@code validation_mode}
-   * is fixed to {@code "dryrun"} — this is the ephemeral, non-propagating path; a {@code
-   * "quarantined_mempool"} variant is a future addition. {@code result} is {@code "accept"} /
-   * {@code "reject"}; {@code reject_reason} is {@code ""} on an accept.
+   * Render this result as one {@code sentry.tx_validation_result} JSONEachRow object.
+   *
+   * <p>The established accept/reject fields and point-relative interpretation are unchanged.
    */
   default String toJson(
       String validatorNodeId, String protocolParamsHash, long validatedAtEpochSec) {
     HexFormat hex = HexFormat.of();
-    StringBuilder b = new StringBuilder(384).append('{');
-    field(b, "network", network()).append(',');
-    field(b, "tx_id", hex.formatHex(txId())).append(',');
-    field(b, "validator_node_id", validatorNodeId).append(',');
-    field(b, "tip_hash", hex.formatHex(tip().hash())).append(',');
-    b.append("\"tip_slot\":").append(tip().slot()).append(',');
-    field(b, "validation_mode", "dryrun").append(',');
-    field(b, "protocol_params_hash", protocolParamsHash).append(',');
-    field(b, "result", accepted() ? "accept" : "reject").append(',');
-    field(b, "reject_reason", this instanceof Reject r ? r.rejectReason() : "").append(',');
-    b.append("\"validated_at\":").append(validatedAtEpochSec);
-    return b.append('}').toString();
+    StringBuilder builder = new StringBuilder(384).append('{');
+    field(builder, "network", network()).append(',');
+    field(builder, "tx_id", hex.formatHex(txId())).append(',');
+    field(builder, "validator_node_id", validatorNodeId).append(',');
+    field(builder, "tip_hash", tip().hashHex()).append(',');
+    builder.append("\"tip_slot\":").append(tip().slot()).append(',');
+    field(builder, "validation_mode", "dryrun").append(',');
+    field(builder, "protocol_params_hash", protocolParamsHash).append(',');
+    field(builder, "result", accepted() ? "accept" : "reject").append(',');
+    field(builder, "reject_reason", this instanceof Reject reject ? reject.rejectReason() : "")
+        .append(',');
+    builder.append("\"validated_at\":").append(validatedAtEpochSec);
+    return builder.append('}').toString();
   }
 
-  private static StringBuilder field(StringBuilder b, String key, String value) {
-    return b.append('"').append(key).append("\":").append(quote(value));
+  private static StringBuilder field(StringBuilder builder, String key, String value) {
+    return builder.append('"').append(key).append("\":").append(quote(value));
   }
 
-  /** Minimal JSON string escaping (mirrors the bean-index feed renderers, e.g. PoolDimFeed). */
-  private static String quote(String s) {
-    StringBuilder b = new StringBuilder(s.length() + 2).append('"');
-    for (int i = 0; i < s.length(); i++) {
-      char c = s.charAt(i);
-      switch (c) {
-        case '"' -> b.append("\\\"");
-        case '\\' -> b.append("\\\\");
-        case '\n' -> b.append("\\n");
-        case '\r' -> b.append("\\r");
-        case '\t' -> b.append("\\t");
+  /** Minimal JSON string escaping shared with the other bean-index feed renderers. */
+  private static String quote(String value) {
+    StringBuilder builder = new StringBuilder(value.length() + 2).append('"');
+    for (int i = 0; i < value.length(); i++) {
+      char character = value.charAt(i);
+      switch (character) {
+        case '"' -> builder.append("\\\"");
+        case '\\' -> builder.append("\\\\");
+        case '\n' -> builder.append("\\n");
+        case '\r' -> builder.append("\\r");
+        case '\t' -> builder.append("\\t");
         default -> {
-          if (c < 0x20) {
-            b.append(String.format("\\u%04x", (int) c));
+          if (character < 0x20) {
+            builder.append(String.format("\\u%04x", (int) character));
           } else {
-            b.append(c);
+            builder.append(character);
           }
         }
       }
     }
-    return b.append('"').toString();
+    return builder.append('"').toString();
   }
 
-  /** Equality over arrays — records' default identity-on-array{@code []} is not what we want. */
-  static boolean sameId(ValidationResult a, ValidationResult b) {
-    return Arrays.equals(a.txId(), b.txId());
+  /** Equality over transaction-id arrays rather than record array identity. */
+  static boolean sameId(ValidationResult left, ValidationResult right) {
+    return Arrays.equals(left.txId(), right.txId());
   }
 }
