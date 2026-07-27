@@ -452,11 +452,6 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   if ($owner eq "zw3rk") {
     $canonical_repository_policy = $repository_policy;
     $canonical_verification_metadata = $verification_metadata;
-  } else {
-    fail("$owner cut repository policy differs from the zw3rk template")
-      unless $repository_policy eq $canonical_repository_policy;
-    fail("$owner dependency verification metadata differs from the zw3rk template")
-      unless $verification_metadata eq $canonical_verification_metadata;
   }
   for my $variable (
     "ZW3RK_ARTIFACT_REPOSITORY_URI",
@@ -476,6 +471,37 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   ) {
     fail("$owner cut repository policy lacks strict binding $required")
       unless index($repository_policy, $required) >= 0;
+  }
+  fail("$owner cut repository policy does not reject symbolic-link regular files")
+    unless index(
+      $repository_policy,
+      "Files.isRegularFile(declaredPath, LinkOption.NOFOLLOW_LINKS)",
+    ) >= 0;
+  fail("$owner cut repository policy does not require canonical confined regular files")
+    unless index(
+      $repository_policy,
+      "declaredPath == realPath && realPath.startsWith(containmentRoot)",
+    ) >= 0;
+  fail("$owner cut repository policy does not confine canonical producer provenance")
+    unless index(
+      $repository_policy,
+      "requireCanonicalRegularFile(provenanceFile, evidenceRealPath,",
+    ) >= 0;
+  fail("$owner cut repository policy does not confine the canonical producer ledger")
+    unless index(
+      $repository_policy,
+      "requireCanonicalRegularFile(ledgerFile, evidenceRealPath,",
+    ) >= 0;
+  fail("$owner cut repository policy does not reject ledger-listed artifact symlinks")
+    unless index(
+      $repository_policy,
+      "requireCanonicalRegularFile(artifact, repositoryRealPath,",
+    ) >= 0;
+  if ($owner ne "zw3rk") {
+    fail("$owner cut repository policy differs from the zw3rk template")
+      unless $repository_policy eq $canonical_repository_policy;
+    fail("$owner dependency verification metadata differs from the zw3rk template")
+      unless $verification_metadata eq $canonical_verification_metadata;
   }
   fail("$owner dependency verification metadata lacks settings-ledger binding")
     unless index(

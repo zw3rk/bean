@@ -351,44 +351,44 @@ expect_failure "cold check requires the exact producer ledger hash" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-for owner in zw3rk bitgongjakso kalxas; do
-  settings_policy="$fixture/config/architecture/$owner-root-template/gradle/zw3rk-cut-repository.settings.gradle.kts"
+for hardening_owner in zw3rk bitgongjakso kalxas; do
+  settings_policy="$fixture/config/architecture/$hardening_owner-root-template/gradle/zw3rk-cut-repository.settings.gradle.kts"
 
   perl -pi -e 's/, LinkOption[.]NOFOLLOW_LINKS//' "$settings_policy"
-  expect_failure "$owner evidence regular files cannot follow symlinks" \
-    "$owner cut repository policy does not reject symbolic-link regular files" \
+  expect_failure "$hardening_owner evidence regular files cannot follow symlinks" \
+    "$hardening_owner cut repository policy does not reject symbolic-link regular files" \
     "$CHECKER" "$fixture"
   restore_fixture
 
   perl -pi -e \
     's/declaredPath == realPath && realPath[.]startsWith[(]containmentRoot[)]/declaredPath != realPath/' \
     "$settings_policy"
-  expect_failure "$owner evidence paths must be canonical and confined" \
-    "$owner cut repository policy does not require canonical confined regular files" \
+  expect_failure "$hardening_owner evidence paths must be canonical and confined" \
+    "$hardening_owner cut repository policy does not require canonical confined regular files" \
     "$CHECKER" "$fixture"
   restore_fixture
 
   perl -pi -e \
     's/requireCanonicalRegularFile[(]provenanceFile, evidenceRealPath/requireCanonicalRegularFile(provenanceFile, repositoryRealPath/' \
     "$settings_policy"
-  expect_failure "$owner provenance must remain in the evidence tree" \
-    "$owner cut repository policy does not confine canonical producer provenance" \
+  expect_failure "$hardening_owner provenance must remain in the evidence tree" \
+    "$hardening_owner cut repository policy does not confine canonical producer provenance" \
     "$CHECKER" "$fixture"
   restore_fixture
 
   perl -pi -e \
     's/requireCanonicalRegularFile[(]ledgerFile, evidenceRealPath/requireCanonicalRegularFile(ledgerFile, repositoryRealPath/' \
     "$settings_policy"
-  expect_failure "$owner ledger must remain in the evidence tree" \
-    "$owner cut repository policy does not confine the canonical producer ledger" \
+  expect_failure "$hardening_owner ledger must remain in the evidence tree" \
+    "$hardening_owner cut repository policy does not confine the canonical producer ledger" \
     "$CHECKER" "$fixture"
   restore_fixture
 
   perl -pi -e \
     's/requireCanonicalRegularFile[(]artifact, repositoryRealPath/artifact.toPath(/' \
     "$settings_policy"
-  expect_failure "$owner ledger-listed artifacts cannot be symlinks" \
-    "$owner cut repository policy does not reject ledger-listed artifact symlinks" \
+  expect_failure "$hardening_owner ledger-listed artifacts cannot be symlinks" \
+    "$hardening_owner cut repository policy does not reject ledger-listed artifact symlinks" \
     "$CHECKER" "$fixture"
   restore_fixture
 done

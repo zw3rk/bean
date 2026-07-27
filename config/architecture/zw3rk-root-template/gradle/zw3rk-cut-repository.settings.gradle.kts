@@ -1,5 +1,8 @@
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.security.MessageDigest
 import org.gradle.api.initialization.resolve.RepositoriesMode
 
@@ -15,6 +18,22 @@ fun sha256(file: File): String =
         .getInstance("SHA-256")
         .digest(file.readBytes())
         .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+
+fun requireCanonicalRegularFile(
+    file: File,
+    containmentRoot: Path,
+    label: String,
+): File {
+    val declaredPath = file.toPath().toAbsolutePath().normalize()
+    check(Files.isRegularFile(declaredPath, LinkOption.NOFOLLOW_LINKS)) {
+        "$label must be one existing non-symlink regular file"
+    }
+    val realPath = declaredPath.toRealPath()
+    check(declaredPath == realPath && realPath.startsWith(containmentRoot)) {
+        "$label must be canonical and confined to ${containmentRoot.toUri()}"
+    }
+    return realPath.toFile()
+}
 
 val repositoryArgument = requiredCutEnvironment("ZW3RK_ARTIFACT_REPOSITORY_URI")
 val repositoryUri =
@@ -52,12 +71,21 @@ check(expectedLedgerSha.matches(Regex("[0-9a-f]{64}"))) {
 }
 
 val evidenceDirectory = cutRepository.resolve(".bean-evidence")
+val evidencePath = evidenceDirectory.toPath().toAbsolutePath().normalize()
+check(Files.isDirectory(evidencePath, LinkOption.NOFOLLOW_LINKS)) {
+    "zw3rk artifact repository lacks a non-symlink .bean-evidence directory"
+}
+val evidenceRealPath = evidencePath.toRealPath()
+check(evidencePath == evidenceRealPath && evidenceRealPath.startsWith(repositoryRealPath)) {
+    "zw3rk artifact evidence directory must be canonical and confined to the repository"
+}
 val provenanceFile = evidenceDirectory.resolve("provenance.properties")
 val ledgerFile = evidenceDirectory.resolve("sha256sums.tsv")
-check(provenanceFile.isFile && ledgerFile.isFile) {
-    "zw3rk artifact repository lacks regular provenance or checksum evidence"
-}
-check(sha256(ledgerFile) == expectedLedgerSha) {
+val verifiedProvenanceFile =
+    requireCanonicalRegularFile(provenanceFile, evidenceRealPath, "zw3rk artifact provenance")
+val verifiedLedgerFile =
+    requireCanonicalRegularFile(ledgerFile, evidenceRealPath, "zw3rk artifact checksum ledger")
+check(sha256(verifiedLedgerFile) == expectedLedgerSha) {
     "zw3rk artifact checksum ledger differs from ZW3RK_ARTIFACT_LEDGER_SHA256"
 }
 
@@ -82,7 +110,7 @@ fun strictProperties(file: File): Map<String, String> {
     return result
 }
 
-val provenance = strictProperties(provenanceFile)
+val provenance = strictProperties(verifiedProvenanceFile)
 val sourceSha = provenance["source_sha"].orEmpty()
 check(sourceSha.matches(Regex("[0-9a-f]{40}"))) {
     "producer provenance source_sha is malformed"
@@ -94,7 +122,7 @@ check(provenance["authority"] == "LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_
     "producer local-only authority marker is absent"
 }
 
-val ledgerText = ledgerFile.readText(Charsets.UTF_8)
+val ledgerText = verifiedLedgerFile.readText(Charsets.UTF_8)
 check(ledgerText.endsWith("\n") && !ledgerText.contains('\r') && !ledgerText.contains('\u0000')) {
     "producer checksum ledger must be newline-terminated UTF-8 without CR or NUL"
 }
@@ -126,10 +154,10 @@ ledgerLines.drop(1).forEach { line ->
         "duplicate producer checksum-ledger path: $relative"
     }
     val artifact = cutRepository.resolve(relative)
-    check(artifact.isFile && artifact.toPath().toRealPath().startsWith(repositoryRealPath)) {
-        "producer checksum-ledger path is missing, non-regular, or escapes the repository: $relative"
-    }
-    check(sha256(artifact) == expectedSha) {
+    val artifactLabel = "producer checksum-ledger path $relative"
+    val verifiedArtifact =
+        requireCanonicalRegularFile(artifact, repositoryRealPath, artifactLabel)
+    check(sha256(verifiedArtifact) == expectedSha) {
         "producer artifact checksum mismatch: $relative"
     }
 }
