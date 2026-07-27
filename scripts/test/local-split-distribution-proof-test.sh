@@ -651,5 +651,21 @@ grep -Fq 'committed_artifact_verifier' "$COORDINATOR_SOURCE" \
   || fail "executing artifact verifier is not byte-bound to CUT"
 grep -Fq 'work_identity' "$COORDINATOR_SOURCE" \
   || fail "work cleanup is not identity guarded"
+grep -Fq 'assert_no_shared_regular_inodes "$ROOT" "$repository"' \
+  "$COORDINATOR_SOURCE" \
+  || fail "coordinator and candidate source roots are not inode-independent"
+grep -Fq 'artifact-repository-snapshot' "$COORDINATOR_SOURCE" \
+  || fail "artifact consumption is not bound to a private verified snapshot"
+grep -Fq 'runtime-tools.tsv' "$COORDINATOR_SOURCE" \
+  || fail "runtime tool identity is not retained"
+grep -Fq -- '--expected-gradle' "$VERIFIER_SOURCE" \
+  || fail "verifier does not bind the expected Gradle executable"
+grep -Fq 'census-rows.tsv' "$VERIFIER_SOURCE" \
+  || fail "verifier does not bind exact proved and open census rows"
+grep -Fq 'runs.tsv' "$VERIFIER_SOURCE" \
+  || fail "verifier does not parse structured execution records"
+grep -Fq 'scripts/generate-local-node-distribution-evidence.sh' \
+  "$COORDINATOR_SOURCE" \
+  || fail "executed distribution evidence generator is absent from the tool ledger"
 
 printf 'PASS: local split distribution proof fixture\n'
