@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,20 @@ import org.junit.jupiter.api.Test;
  * synthetic baseline.
  */
 final class RealSeedTest {
+
+  @Test
+  void productionFuzzerUsesOnlyTheSupportedLedgerApi() {
+    List<String> forbidden =
+        Arrays.stream(ConwayTxFuzzer.class.getDeclaredMethods())
+            .flatMap(method -> Arrays.stream(method.getParameterTypes()))
+            .map(Class::getName)
+            .filter(name -> name.startsWith("com.zw3rk.bean.ledger.conway."))
+            .filter(name -> !name.startsWith("com.zw3rk.bean.ledger.conway.api."))
+            .sorted()
+            .toList();
+
+    assertEquals(List.of(), forbidden);
+  }
 
   @Test
   void realSeedsLoadAndDecode() {
