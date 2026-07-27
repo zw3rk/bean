@@ -217,8 +217,7 @@ final class LedgerAccountingProviderTest {
   void evaluatesExplicitBoundariesAndAdvancesThePParamsRelation() {
     byte[] committeeHot = bytes(28, 0x61);
     byte[] protocol = bootstrapProtocol();
-    SeededProposal first =
-        parameterChangeSeed(Optional.empty(), committeeHot, 10L, 0x51);
+    SeededProposal first = parameterChangeSeed(Optional.empty(), committeeHot, 10L, 0x51);
     SeededProposal second =
         parameterChangeSeed(Optional.of(first.actionId()), committeeHot, 11L, 0x52);
     LedgerAccountingProvider provider =
@@ -269,9 +268,7 @@ final class LedgerAccountingProviderTest {
                 List.of(),
                 List.of(boundary(44L, second.actionId(), committeeHot))));
 
-    assertEquals(
-        List.of(first.actionId()),
-        firstResult.boundaries().getFirst().enactedActionIds());
+    assertEquals(List.of(first.actionId()), firstResult.boundaries().getFirst().enactedActionIds());
     assertEquals(
         List.of(second.actionId()),
         secondResult.boundaries().getFirst().enactedActionIds(),
@@ -293,8 +290,7 @@ final class LedgerAccountingProviderTest {
   void rollbackRestoresTransactionsRewardsPotsPoolsProtocolAndRelation() {
     byte[] protocol = bootstrapProtocol();
     byte[] committeeHot = bytes(28, 0x61);
-    SeededProposal proposal =
-        parameterChangeSeed(Optional.empty(), committeeHot, 10L, 0x55);
+    SeededProposal proposal = parameterChangeSeed(Optional.empty(), committeeHot, 10L, 0x55);
     LedgerAccountingProvider provider =
         LedgerAccountingProvider.fromLedgerCheckpoint(
             identity(),
@@ -418,12 +414,12 @@ final class LedgerAccountingProviderTest {
                     List.of())),
         "points must increase");
     assertThrows(
-        IllegalStateException.class,
+        IllegalArgumentException.class,
         () ->
             provider.rollbackTo(
                 LedgerAccountingProvider.Frontier.at(
-                    new LedgerAccountingProvider.Point(29_000L, bytes(32, 0x65)), 0L)),
-        "a target before the retained journal fails closed");
+                    new LedgerAccountingProvider.Point(29_000L, bytes(32, 0x65)), 1L)),
+        "a fabricated frontier at a retained block number fails closed");
 
     assertThrows(
         IllegalArgumentException.class,
@@ -551,7 +547,7 @@ final class LedgerAccountingProviderTest {
         () ->
             restored.rollbackTo(
                 LedgerAccountingProvider.Frontier.at(
-                    new LedgerAccountingProvider.Point(59_999L, bytes(32, 0x75)), 0L)),
+                    new LedgerAccountingProvider.Point(59_999L, bytes(32, 0x75)), 1L)),
         "a restored checkpoint's tip is its explicit rollback floor");
   }
 
@@ -576,8 +572,7 @@ final class LedgerAccountingProviderTest {
     LedgerAccountingProvider.Point first =
         new LedgerAccountingProvider.Point(70_000L, bytes(32, 0x20));
     provider.apply(block(1L, first, 42L, 0x41, List.of(), List.of()));
-    assertEquals(
-        LedgerAccountingProvider.Frontier.at(first, 1L), provider.state().frontier());
+    assertEquals(LedgerAccountingProvider.Frontier.at(first, 1L), provider.state().frontier());
     provider.rollbackTo(LedgerAccountingProvider.Frontier.origin());
     assertEquals(LedgerAccountingProvider.Frontier.origin(), provider.state().frontier());
     assertArrayEquals(atOrigin, provider.checkpoint());
@@ -603,9 +598,7 @@ final class LedgerAccountingProviderTest {
         new LedgerAccountingProvider.Point(70_001L, bytes(32, 0x21));
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            provider.apply(
-                blockWithParent(11L, floor, first, 42L, 0x41, List.of(), List.of())),
+        () -> provider.apply(blockWithParent(11L, floor, first, 42L, 0x41, List.of(), List.of())),
         "a settled block-nine frontier requires block ten as its first successor");
     provider.apply(blockWithParent(10L, floor, first, 42L, 0x41, List.of(), List.of()));
 
@@ -749,13 +742,19 @@ final class LedgerAccountingProviderTest {
 
     byte[] txId = bytes(32, 0x41);
     byte[] rawBody =
-        new CborWriter().writeMapHeader(3).writeUInt(0).writeTag(258).writeArrayHeader(0)
-            .writeUInt(1).writeArrayHeader(0).writeUInt(2).writeUInt(0).toByteArray();
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
     var seed =
         LedgerAccountingProvider.BoundaryStateSeed.fromTransactions(
-            List.of(
-                new LedgerAccountingProvider.SeedTransaction(
-                    txId, standalone(rawBody, true))));
+            List.of(new LedgerAccountingProvider.SeedTransaction(txId, standalone(rawBody, true))));
     rawBody[0] = 0;
     assertNotEquals(
         0, Byte.toUnsignedInt(seed.transactions().getFirst().standaloneTransaction()[0]));
@@ -833,7 +832,8 @@ final class LedgerAccountingProviderTest {
             List.of()));
 
     byte[] absentTip = new CborWriter().writeArrayHeader(0).toByteArray();
-    byte[] inconsistentFrontier = replaceCheckpointPayloadField(provider.checkpoint(), 3, absentTip);
+    byte[] inconsistentFrontier =
+        replaceCheckpointPayloadField(provider.checkpoint(), 3, absentTip);
     assertThrows(
         IllegalStateException.class,
         () -> LedgerAccountingProvider.restore(identity(), inconsistentFrontier),
@@ -855,7 +855,8 @@ final class LedgerAccountingProviderTest {
                 new LedgerAccountingProvider.UtxoSeed(
                     bytes(32, 0x52), 0L, baseAddress(0x71), 5_000_000L)));
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
-    byte[] inconsistentStake = replaceCheckpointPayloadField(withLiveIndex.checkpoint(), 12, emptyMap);
+    byte[] inconsistentStake =
+        replaceCheckpointPayloadField(withLiveIndex.checkpoint(), 11, emptyMap);
     assertThrows(
         IllegalStateException.class,
         () -> LedgerAccountingProvider.restore(identity(), inconsistentStake),
@@ -917,15 +918,7 @@ final class LedgerAccountingProviderTest {
     var point = new LedgerAccountingProvider.Point(2_000L, pointHash);
     var block =
         new LedgerAccountingProvider.Block(
-            identity(),
-            "CONWAY",
-            1L,
-            LedgerAccountingProvider.Frontier.origin(),
-            point,
-            42L,
-            issuer,
-            List.of(),
-            List.of());
+            identity(), "CONWAY", 1L, Optional.empty(), point, 42L, issuer, List.of(), List.of());
     pointHash[0] = 0;
     issuer[0] = 0;
 
@@ -1082,18 +1075,15 @@ final class LedgerAccountingProviderTest {
     assertThrows(UnsupportedOperationException.class, () -> state.blocksThisEpoch().put("b", 2L));
     byte[] seedTxId = bytes(32, 0x66);
     byte[] seedStandalone = standalone(emptyTxBody(), true);
-    var seedTransaction =
-        new LedgerAccountingProvider.SeedTransaction(seedTxId, seedStandalone);
+    var seedTransaction = new LedgerAccountingProvider.SeedTransaction(seedTxId, seedStandalone);
     var utxoSeed =
-        new LedgerAccountingProvider.UtxoSeed(
-            seedTxId, 0L, baseAddress(0x71), 1_000_000L);
+        new LedgerAccountingProvider.UtxoSeed(seedTxId, 0L, baseAddress(0x71), 1_000_000L);
     var boundarySeed =
         LedgerAccountingProvider.BoundaryStateSeed.fromTransactions(List.of(seedTransaction));
     seedTxId[0] = 0;
     seedStandalone[0] = 0;
     assertEquals(
-        0x66,
-        Byte.toUnsignedInt(boundarySeed.transactions().getFirst().transactionId()[0]));
+        0x66, Byte.toUnsignedInt(boundarySeed.transactions().getFirst().transactionId()[0]));
     assertNotEquals(
         0, Byte.toUnsignedInt(boundarySeed.transactions().getFirst().standaloneTransaction()[0]));
     assertEquals(0x66, Byte.toUnsignedInt(utxoSeed.transactionId()[0]));
@@ -1182,15 +1172,13 @@ final class LedgerAccountingProviderTest {
   private static byte[] spendTx(
       byte[] inputTxId, long inputIndex, int outputCredential, long outputCoin, long fee) {
     CborWriter body = new CborWriter().writeMapHeader(3);
-    body
-        .writeUInt(0)
+    body.writeUInt(0)
         .writeTag(258)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(inputTxId)
         .writeUInt(inputIndex);
-    body
-        .writeUInt(1)
+    body.writeUInt(1)
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
@@ -1202,20 +1190,22 @@ final class LedgerAccountingProviderTest {
   }
 
   private static byte[] invalidCollateralTx(
-      byte[] inputTxId, long inputIndex, int returnCredential, long returnCoin, long totalCollateral) {
+      byte[] inputTxId,
+      long inputIndex,
+      int returnCredential,
+      long returnCoin,
+      long totalCollateral) {
     CborWriter body = new CborWriter().writeMapHeader(6);
     body.writeUInt(0).writeTag(258).writeArrayHeader(0);
     body.writeUInt(1).writeArrayHeader(0);
     body.writeUInt(2).writeUInt(0);
-    body
-        .writeUInt(13)
+    body.writeUInt(13)
         .writeTag(258)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(inputTxId)
         .writeUInt(inputIndex);
-    body
-        .writeUInt(16)
+    body.writeUInt(16)
         .writeMapHeader(2)
         .writeUInt(0)
         .writeBytes(baseAddress(returnCredential))
@@ -1339,9 +1329,7 @@ final class LedgerAccountingProviderTest {
             java.math.BigInteger.TWO,
             true,
             true),
-        List.of(
-            new LedgerAccountingProvider.ActionExpiry(
-                actionId, 1_000L)),
+        List.of(new LedgerAccountingProvider.ActionExpiry(actionId, 1_000L)),
         true);
   }
 
@@ -1516,7 +1504,9 @@ final class LedgerAccountingProviderTest {
         .writeUInt(0)
         .writeUInt(0)
         .writeEncoded(gov.toByteArray())
-        .writeMapHeader(0);
+        .writeMapHeader(1);
+    writeCredential(state, bytes(28, 0x71));
+    state.writeUInt(9_000_000L);
     state.writeArrayHeader(4).writeEncoded(snapshot.toByteArray()).writeUInt(0);
     state.writeArrayHeader(0);
     state
@@ -1604,7 +1594,7 @@ final class LedgerAccountingProviderTest {
     long fields = payloadReader.readArrayHeader();
     CborWriter changed = new CborWriter().writeArrayHeader(fields);
     for (int i = 0; i < fields; i++) {
-      if (i == 11) {
+      if (i == 10) {
         payloadReader.skipValue();
         changed.writeBytes(new byte[] {1, 2, 3});
       } else {
