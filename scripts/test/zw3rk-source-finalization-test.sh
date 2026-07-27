@@ -107,9 +107,10 @@ new_downstream_repository() {
 git_commit_all() {
   local repository=$1
   local message=$2
+  local commit_date=${3:-2026-07-27T01:02:03+00:00}
   git -C "$repository" add -A
-  GIT_AUTHOR_DATE=2026-07-27T01:02:03+00:00 \
-  GIT_COMMITTER_DATE=2026-07-27T01:02:03+00:00 \
+  GIT_AUTHOR_DATE="$commit_date" \
+  GIT_COMMITTER_DATE="$commit_date" \
     git -C "$repository" commit -qm "$message"
 }
 
@@ -219,9 +220,13 @@ new_fixture() {
   printf 'zw3rk node retained\n' >"$rehearsal/node.txt"
   write_fixture_makefile "$rehearsal/Makefile"
   install_safe_fixture_hooks "$rehearsal"
-  git_commit_all "$rehearsal" "fixture: accepted zw3rk rehearsal"
+  git_commit_all "$rehearsal" "fixture: accepted zw3rk rehearsal" \
+    2026-07-28T04:05:06+00:00
   local rehearsal_head tree_oid final_commit
   rehearsal_head=$(git -C "$rehearsal" rev-parse HEAD)
+  [[ $(git -C "$source" show -s --format=%ct "$cut_sha") != \
+    "$(git -C "$rehearsal" show -s --format=%ct "$rehearsal_head")" ]] \
+    || fail "recovery fixture must use distinct CUT and rehearsal timestamps"
   tree_oid=$(git -C "$rehearsal" rev-parse 'HEAD^{tree}')
   final_commit=$(expected_final_commit "$source" "$cut_sha" "$tree_oid")
   printf '%s\n' "$tree_oid" >"$base/expected-tree"
@@ -536,10 +541,29 @@ git -C "$extra_ref/source/cardano-bean" branch unabsorbed
 expect_failure "extra branch" "source has a non-master local branch" \
   run_finalizer prepare "$extra_ref"
 
+grafted=$(new_fixture grafted)
+printf '%s\n' "$(<"$grafted/cut-sha")" \
+  >"$grafted/source/cardano-bean/.git/info/grafts"
+expect_failure "legacy grafts" "source uses Git grafts" \
+  run_finalizer prepare "$grafted"
+
 unsafe_config=$(new_fixture unsafe-config)
 git -C "$unsafe_config/source/cardano-bean" config alias.surprise status
 expect_failure "unsafe config" "source local config contains an unsafe key" \
   run_finalizer prepare "$unsafe_config"
+
+duplicate_origin=$(new_fixture duplicate-origin)
+git -C "$duplicate_origin/source/cardano-bean" config --add \
+  remote.origin.url https://example.invalid/unsafe-duplicate.git
+expect_failure "duplicate origin URL" "source origin URL must occur exactly once" \
+  run_finalizer prepare "$duplicate_origin"
+
+unsafe_origin_head=$(new_fixture unsafe-origin-head)
+git -C "$unsafe_origin_head/source/cardano-bean" symbolic-ref \
+  refs/remotes/origin/HEAD refs/remotes/origin/not-master
+expect_failure "unsafe origin HEAD" \
+  "source origin HEAD must target refs/remotes/origin/master" \
+  run_finalizer prepare "$unsafe_origin_head"
 
 active_hook=$(new_fixture active-hook)
 printf '#!/usr/bin/env bash\nprintf unsafe\n' \
@@ -601,6 +625,51 @@ printf 'dirty downstream\n' \
   >>"$downstream_mutation/kalxas/cardano-bean/owner.txt"
 expect_failure "downstream mutation" "Kalxas repository is not clean" \
   run_finalizer publish "$downstream_mutation"
+
+runner_plan_mutation=$(new_fixture runner-plan-mutation)
+run_finalizer prepare "$runner_plan_mutation" >/dev/null
+printf 'unbound_after_prepare=unsafe\n' \
+  >>"$runner_plan_mutation/coordinator/transaction/plan.properties"
+{
+  printf 'state=ZW3RK_PRUNE_REHEARSAL_STAGED\n'
+  printf 'plan_sha256=%s\n' \
+    "$(sha256_file \
+      "$runner_plan_mutation/coordinator/transaction/plan.properties")"
+} >"$runner_plan_mutation/coordinator/transaction/state.properties"
+expect_failure "runner plan mutation after prepare" \
+  "runner plan bytes changed after prepare" \
+  run_finalizer publish "$runner_plan_mutation"
+
+runner_state_replacement=$(new_fixture runner-state-replacement)
+run_finalizer prepare "$runner_state_replacement" >/dev/null
+mv "$runner_state_replacement/coordinator/transaction/state.properties" \
+  "$runner_state_replacement/coordinator/transaction/state.accepted"
+cp "$runner_state_replacement/coordinator/transaction/state.accepted" \
+  "$runner_state_replacement/coordinator/transaction/state.properties"
+expect_failure "runner state replacement after prepare" \
+  "runner state identity changed after prepare" \
+  run_finalizer publish "$runner_state_replacement"
+
+downstream_evidence_mutation=$(new_fixture downstream-evidence-mutation)
+run_finalizer prepare "$downstream_evidence_mutation" >/dev/null
+printf 'unbound_after_prepare=unsafe\n' \
+  >>"$downstream_evidence_mutation/coordinator/transaction/evidence/downstream-validation.properties"
+{
+  printf 'downstream_validation_sha256=%s\n' \
+    "$(sha256_file \
+      "$downstream_evidence_mutation/coordinator/transaction/evidence/downstream-validation.properties")"
+} >"$downstream_evidence_mutation/coordinator/transaction/evidence/downstream-validation.sha256"
+expect_failure "downstream evidence mutation after prepare" \
+  "downstream validation bytes changed after prepare" \
+  run_finalizer publish "$downstream_evidence_mutation"
+
+artifact_tuple_mutation=$(new_fixture artifact-tuple-mutation)
+run_finalizer prepare "$artifact_tuple_mutation" >/dev/null
+printf 'unbound_after_prepare=unsafe\n' \
+  >>"$artifact_tuple_mutation/coordinator/transaction/inputs/artifact-tuple.properties"
+expect_failure "artifact tuple mutation after prepare" \
+  "artifact tuple bytes changed after prepare" \
+  run_finalizer publish "$artifact_tuple_mutation"
 
 accepted_evidence_tamper=$(new_fixture accepted-evidence-tamper)
 printf 'tamper\n' \
