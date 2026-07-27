@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,6 +49,29 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class ProjectionBundleStoreTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final String DEX_POOLS_V1_HASH =
+      "93cbb676273ad4c89246c054fcba1b83f8422d1cb36eb464195be39bc1bb420b";
+  private static final String DEX_POOLS_V1_HEX =
+      "85756265616e2d696e6465782d70726f6a656374696f6e01696465782d706f6f6c738218645820"
+          + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "828218645820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "a1a1a1a1a1a1a16c4d494e535741505f56313a708f6a4d494e535741505f56316170"
+          + "f61a000f424082581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          + "45544f4b454e1927101903e51903e81903e31903e81903e51903e8186401627478";
+  private static final String DEX_TRADES_V1_HASH =
+      "f4d3327510f66d7a7026440d124558c30a718c57da7de429e3ed2fbe0bb0d656";
+  private static final String DEX_TRADES_V1_HEX =
+      "85756265616e2d696e6465782d70726f6a656374696f6e016a6465782d7472616465738218645820"
+          + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "848218645820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "a1a1a1a1a1a1a16c4d494e535741505f56313a708f6a4d494e535741505f56316170"
+          + "f61a000f424082581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          + "45544f4b454e1927101903e51903e81903e31903e81903e51903e8186401627478"
+          + "a1696164617c746f6b656e82186401a1696164617c746f6b656e818a6a4d494e535741"
+          + "505f56316170f6186482581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          + "aaaaaaaa45544f4b454e0a186401627478f6";
 
   @TempDir Path tmp;
 
@@ -57,10 +81,12 @@ final class ProjectionBundleStoreTest {
     Path projections = tmp.resolve("projections");
 
     List<ProjectionSnapshot> snapshots = ProjectionBundleStore.writeBundle(projections, bundle);
-    ProjectionBundleStore.Bundle restored = ProjectionBundleStore.readBundle(projections, snapshots);
+    ProjectionBundleStore.Bundle restored =
+        ProjectionBundleStore.readBundle(projections, snapshots);
 
     assertEquals(4, snapshots.size());
-    assertTrue(snapshots.stream().allMatch(s -> s.version() == ProjectionBundleStore.FORMAT_VERSION));
+    assertTrue(
+        snapshots.stream().allMatch(s -> s.version() == ProjectionBundleStore.FORMAT_VERSION));
     for (ProjectionSnapshot snapshot : snapshots) {
       assertTrue(snapshot.path().startsWith(snapshot.name() + "-" + snapshot.contentHash()));
       assertTrue(snapshot.path().endsWith(".cbor"));
@@ -76,8 +102,7 @@ final class ProjectionBundleStoreTest {
     assertEquals(995, restored.dexPools().latest().get("MINSWAP_V1:p").bidFeeNumerator());
     assertEquals(997, restored.dexPools().latest().get("MINSWAP_V1:p").askFeeNumerator());
     assertEquals(
-        BigInteger.valueOf(100),
-        restored.dexTrades().byPair().get("ada|token").adaVolume());
+        BigInteger.valueOf(100), restored.dexTrades().byPair().get("ada|token").adaVolume());
     assertEquals(1, restored.dexTrades().recent().get("ada|token").size());
     assertTrue(
         restored.dexTrades().recent().get("ada|token").getFirst().orderDetail().isEmpty(),
@@ -206,6 +231,25 @@ final class ProjectionBundleStoreTest {
   }
 
   @Test
+  void dexProjectionV1BytesHashesAndFileNamesStayCompatible() throws Exception {
+    Path projections = tmp.resolve("v1-goldens");
+    List<ProjectionSnapshot> snapshots = ProjectionBundleStore.writeBundle(projections, bundle());
+
+    assertProjectionGolden(
+        projections,
+        snapshots,
+        ProjectionBundleStore.DEX_POOLS,
+        DEX_POOLS_V1_HASH,
+        DEX_POOLS_V1_HEX);
+    assertProjectionGolden(
+        projections,
+        snapshots,
+        ProjectionBundleStore.DEX_TRADES,
+        DEX_TRADES_V1_HASH,
+        DEX_TRADES_V1_HEX);
+  }
+
+  @Test
   void rejectsUnsupportedProjectionFormatVersion() throws Exception {
     Path file = tmp.resolve("handle.cbor");
     IndexPoint tip = tip();
@@ -238,8 +282,7 @@ final class ProjectionBundleStoreTest {
                 "cardano",
                 List.of(new HandleIndex.Move(Fixtures.baseAddress(0x01, 0x02), tip.slot()))));
     PoolState pool = poolState(tip);
-    DexPoolTracker.Snapshot dexPools =
-        new DexPoolTracker.Snapshot(tip, Map.of(pool.key(), pool));
+    DexPoolTracker.Snapshot dexPools = new DexPoolTracker.Snapshot(tip, Map.of(pool.key(), pool));
     DexTrade trade =
         new DexTrade(
             Dex.MINSWAP_V1,
@@ -266,8 +309,7 @@ final class ProjectionBundleStoreTest {
     Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
     Cert.Anchor anchor = new Cert.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
-    Governance.Voter voter =
-        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
     GovState gov =
         GovState.seeded(
             Map.of(
@@ -281,7 +323,9 @@ final class ProjectionBundleStoreTest {
     return new LedgerProjection.Snapshot(
         tip,
         Map.of(poolHex(), Fixtures.hash32(0x0C)),
-        Map.of(poolHex(), new Cert.PoolRegister.MetadataRef("https://pool.example", Fixtures.hash32(0x0F))),
+        Map.of(
+            poolHex(),
+            new Cert.PoolRegister.MetadataRef("https://pool.example", Fixtures.hash32(0x0F))),
         Map.of(
             poolHex(),
             new LedgerProjection.PoolParams(
@@ -321,7 +365,8 @@ final class ProjectionBundleStoreTest {
   }
 
   private static AssetId asset() {
-    return new AssetId(Fixtures.hash28(0xAA), "TOKEN".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    return new AssetId(
+        Fixtures.hash28(0xAA), "TOKEN".getBytes(java.nio.charset.StandardCharsets.UTF_8));
   }
 
   private static DexTrade sundaeTrade(IndexPoint tip) {
@@ -357,10 +402,7 @@ final class ProjectionBundleStoreTest {
         .writeNull()
         .writeInteger(BigInteger.valueOf(100));
     writeAsset(w, Optional.of(asset()));
-    w.writeInteger(BigInteger.TEN)
-        .writeUInt(tip.slot())
-        .writeUInt(1)
-        .writeText("legacy-tx");
+    w.writeInteger(BigInteger.TEN).writeUInt(tip.slot()).writeUInt(1).writeText("legacy-tx");
   }
 
   private static void writeLegacyPoolState(CborWriter w, IndexPoint tip) {
@@ -396,5 +438,21 @@ final class ProjectionBundleStoreTest {
 
   private static String poolHex() {
     return java.util.HexFormat.of().formatHex(Fixtures.hash28(0x0B));
+  }
+
+  private static void assertProjectionGolden(
+      Path dir,
+      List<ProjectionSnapshot> snapshots,
+      String name,
+      String expectedHash,
+      String expectedHex)
+      throws Exception {
+    ProjectionSnapshot snapshot =
+        snapshots.stream().filter(s -> s.name().equals(name)).findFirst().orElseThrow();
+    String expectedFile = name + "-" + expectedHash + ".cbor";
+    assertEquals(ProjectionBundleStore.FORMAT_VERSION, snapshot.version());
+    assertEquals(expectedHash, snapshot.contentHash());
+    assertEquals(expectedFile, snapshot.path());
+    assertEquals(expectedHex, HEX.formatHex(Files.readAllBytes(dir.resolve(expectedFile))));
   }
 }

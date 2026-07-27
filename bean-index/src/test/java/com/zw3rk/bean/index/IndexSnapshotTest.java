@@ -16,18 +16,32 @@
  */
 package com.zw3rk.bean.index;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Snapshot persist + resume yields a query-equivalent index (ADR-0011; rules 4/8). */
 final class IndexSnapshotTest {
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final String LEGACY_MATCH_HEX =
+      "8a582011111111111111111111111111111111111111111111111111111111111111110002426101"
+          + "1a000f4240808300f6f6f68218645820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1f6";
+  private static final String LEGACY_META_HEX =
+      "838218645820a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "a1a1a1a18183581c0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+          + "0a0a0a444245414e078183581c0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+          + "a0a0a0a0a0a0a0a444245414e1864";
 
   @TempDir Path dir;
 
@@ -46,14 +60,21 @@ final class IndexSnapshotTest {
                     Fixtures.txMint(
                         0x10,
                         List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
+                        List.of(
+                            Fixtures.adaOut(addrA, 1_000_000L),
+                            Fixtures.assetOut(addrB, 2_000_000L, Fixtures.oneAsset(bean, 7))),
                         Fixtures.oneAsset(bean, 7))))));
     // Spend addrA's output so the snapshot includes a completed lifecycle.
     idx.apply(
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
-            List.of(Fixtures.btx(Fixtures.tx(0x20, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.adaOut(addrB, 900_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x20,
+                        List.of(Fixtures.input(0x10, 0)),
+                        List.of(Fixtures.adaOut(addrB, 900_000L)))))));
     return idx;
   }
 
@@ -89,10 +110,39 @@ final class IndexSnapshotTest {
         new IngestBlock(
             Fixtures.point(300, 0xC3),
             3,
-            List.of(Fixtures.btx(Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(addrA, 5L)))))));
+            List.of(
+                Fixtures.btx(Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(addrA, 5L)))))));
     assertEquals(Fixtures.point(300, 0xC3), loaded.tip().orElseThrow());
     // And rolls back to the resumed tip.
     loaded.rollbackTo(Fixtures.point(200, 0xB2));
     assertEquals(Fixtures.point(200, 0xB2), loaded.tip().orElseThrow());
+  }
+
+  @Test
+  void loadsPinnedLegacyMetaAndMatchBytesThenRewritesIdentically() throws IOException {
+    Path legacy = dir.resolve("legacy");
+    Files.createDirectories(legacy);
+    byte[] legacyMatch = HEX.parseHex(LEGACY_MATCH_HEX);
+    byte[] legacyMeta = HEX.parseHex(LEGACY_META_HEX);
+    Match decodedMatch = MatchCodec.decode(legacyMatch);
+    try (SegmentMatchStore ignored =
+        SegmentMatchStore.build(legacy.resolve("matches"), List.of(decodedMatch))) {
+      // SegmentMatchStore owns its container layout; MatchCodec's persisted payload is pinned here.
+    }
+    Files.write(legacy.resolve("meta.cbor"), legacyMeta);
+
+    InMemoryIndex loaded = IndexSnapshot.load(legacy);
+
+    assertEquals(Fixtures.point(100, 0xA1), loaded.tip().orElseThrow());
+    assertEquals(List.of(decodedMatch), loaded.allMatches());
+    assertArrayEquals(legacyMatch, MatchCodec.encode(loaded.allMatches().getFirst()));
+    assertEquals(BigInteger.valueOf(7), loaded.assetSupply(bean));
+    assertEquals(100L, loaded.assetFirstMintSlot(bean).orElseThrow());
+
+    Path rewritten = dir.resolve("rewritten");
+    IndexSnapshot.save(loaded, rewritten);
+    assertArrayEquals(legacyMeta, Files.readAllBytes(rewritten.resolve("meta.cbor")));
+    InMemoryIndex reloaded = IndexSnapshot.load(rewritten);
+    assertArrayEquals(legacyMatch, MatchCodec.encode(reloaded.allMatches().getFirst()));
   }
 }

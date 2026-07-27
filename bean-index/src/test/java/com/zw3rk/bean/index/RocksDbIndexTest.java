@@ -108,6 +108,30 @@ final class RocksDbIndexTest {
   }
 
   @Test
+  void restartQueriesAssetStoredUnderPinnedLegacyPolicyThenNameKey(@TempDir Path dir)
+      throws Exception {
+    byte[] legacyKey =
+        HexFormat.of()
+            .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
+    AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
+    assertEquals(BEAN, legacyAsset);
+    assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
+
+    try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
+      rocks.apply(sameBlockTwoMintsTwoHolders());
+    }
+    mutateDb(
+        dir,
+        (db, cf) -> db.put(cf.get("assetSupply"), legacyKey, BigInteger.valueOf(12).toByteArray()));
+
+    try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
+      assertEquals(BigInteger.valueOf(12), reopened.assetSupply(legacyAsset));
+      assertEquals(2, reopened.matchesByAsset(legacyAsset).size());
+      assertEquals(400L, reopened.assetFirstMintSlot(legacyAsset).orElseThrow());
+    }
+  }
+
+  @Test
   void sameBlockAssetDeltasAccumulateBeforeWriteBatchCommit(@TempDir Path dir) throws IOException {
     IngestBlock block = sameBlockTwoMintsTwoHolders();
     InMemoryIndex expected = new InMemoryIndex();

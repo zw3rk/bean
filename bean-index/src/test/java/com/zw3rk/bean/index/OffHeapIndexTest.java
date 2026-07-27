@@ -41,6 +41,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -370,6 +371,51 @@ final class OffHeapIndexTest {
       assertEquals(lastPoint, reopened.tip().orElseThrow(), "tip restored from disk, not origin");
       assertSameIndex(heap, reopened); // every query matches without re-folding
       assertEquals(1500, reopened.allMatches().size());
+    }
+  }
+
+  @Test
+  void reopenQueriesAssetStoredUnderPinnedLegacyPolicyThenNameKey(@TempDir Path dir)
+      throws IOException {
+    byte[] legacyKey =
+        HexFormat.of()
+            .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
+    AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
+    assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
+    IngestBlock block =
+        new IngestBlock(
+            Fixtures.point(100, 0xA1),
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.txMint(
+                        0x55,
+                        List.of(),
+                        List.of(
+                            Fixtures.assetOut(
+                                Fixtures.baseAddress(0x01, 0x02),
+                                2_000_000L,
+                                Fixtures.oneAsset(legacyAsset, 7))),
+                        Fixtures.oneAsset(legacyAsset, 7)))));
+
+    try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
+      off.apply(block);
+      off.compact();
+    }
+
+    try (OffHeapIndex reopened = OffHeapIndex.openExisting(dir)) {
+      assertEquals(BigInteger.valueOf(7), reopened.assetSupply(legacyAsset));
+      assertEquals(1, reopened.matchesByAsset(legacyAsset).size());
+      assertEquals(
+          legacyAsset,
+          reopened
+              .matchesByAsset(legacyAsset)
+              .getFirst()
+              .assets()
+              .quantities()
+              .keySet()
+              .iterator()
+              .next());
     }
   }
 
