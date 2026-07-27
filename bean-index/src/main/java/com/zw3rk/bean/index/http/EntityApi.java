@@ -31,7 +31,7 @@ import com.zw3rk.bean.index.cnt.Cip25Metadata;
 import com.zw3rk.bean.index.cnt.Cip26Cache;
 import com.zw3rk.bean.index.cnt.Cip68;
 import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.Arrays;

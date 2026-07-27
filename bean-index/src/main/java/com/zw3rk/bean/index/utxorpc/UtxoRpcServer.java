@@ -25,7 +25,7 @@ import com.zw3rk.bean.index.http.HttpReq;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.index.http.JsonParser;
 import com.zw3rk.bean.index.http.QueryHttpTransport;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;

@@ -42,7 +42,7 @@ import com.zw3rk.bean.index.http.scan.ScanNetworkApi;
 import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;

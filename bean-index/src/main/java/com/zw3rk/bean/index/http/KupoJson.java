@@ -20,7 +20,7 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.ScriptEntry;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;

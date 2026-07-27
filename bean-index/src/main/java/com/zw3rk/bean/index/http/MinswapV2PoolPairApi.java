@@ -22,7 +22,7 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.dex.MinswapV2QueryIndexPoolPairResolver;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
