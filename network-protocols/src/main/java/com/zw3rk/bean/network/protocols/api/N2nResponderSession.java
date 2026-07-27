@@ -94,8 +94,8 @@ public interface N2nResponderSession extends AutoCloseable {
   record Point(long slot, byte[] hash) {
     public Point {
       Objects.requireNonNull(hash, "hash");
-      if (slot < 0 && hash.length != 0) {
-        throw new IllegalArgumentException("origin must have an empty hash");
+      if (slot < -1 || (slot == -1 && hash.length != 0)) {
+        throw new IllegalArgumentException("origin must be slot -1 with an empty hash");
       }
       if (slot >= 0 && hash.length != 32) {
         throw new IllegalArgumentException("a concrete point must have a 32-byte hash");
@@ -115,7 +115,7 @@ public interface N2nResponderSession extends AutoCloseable {
     }
 
     public boolean isOrigin() {
-      return slot < 0;
+      return slot == -1;
     }
 
     /** Return a copy; callers never borrow the session's backing bytes. */

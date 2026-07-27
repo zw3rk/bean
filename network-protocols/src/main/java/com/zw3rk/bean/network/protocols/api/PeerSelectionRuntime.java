@@ -187,19 +187,19 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   public void setTargets(Targets targets) {
     Objects.requireNonNull(targets, "targets");
     Thread task;
-    lifecycleLock.lock();
+    loopLock.lock();
     try {
-      requireOpen();
-      loopLock.lock();
+      lifecycleLock.lock();
       try {
+        requireOpen();
         loop.setTargets(targets.toInternal());
         publish(lifecycle == Lifecycle.RUNNING);
+        task = runner;
       } finally {
-        loopLock.unlock();
+        lifecycleLock.unlock();
       }
-      task = runner;
     } finally {
-      lifecycleLock.unlock();
+      loopLock.unlock();
     }
     if (task != null) {
       LockSupport.unpark(task);
@@ -254,6 +254,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       coordinator.start();
       return;
     }
+    closeCoordinator = Thread.currentThread();
     finishClose(task, connections);
     lifecycleLock.lock();
     try {
@@ -337,7 +338,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       ownerCloseFailures.clear();
       terminalCloseFailure = failure;
       lifecycle = Lifecycle.CLOSED;
-      published = new Snapshot(published.known(), Set.of(), Set.of(), false);
+      published = new Snapshot(Set.of(), Set.of(), Set.of(), false);
       lifecycleChanged.signalAll();
     } finally {
       lifecycleLock.unlock();
@@ -649,7 +650,10 @@ public final class PeerSelectionRuntime implements AutoCloseable {
 
   private boolean ownsCurrentTask() {
     Thread current = Thread.currentThread();
-    return current == runner || current == convergingThread || ownedJobThreads.contains(current);
+    return current == runner
+        || current == convergingThread
+        || current == closeCoordinator
+        || ownedJobThreads.contains(current);
   }
 
   private void executeOwned(Executor executor, Runnable command) {

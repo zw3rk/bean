@@ -265,6 +265,7 @@ public final class OutboundN2nCaptureTransport
       Duration shutdownTimeout,
       int eventCapacity,
       int maxConnections,
+      boolean peerSharingWilling,
       List<PeerDeliveryObserver.Peer> advertisedPeers) {
     public Settings {
       if (networkMagic < 0 || networkMagic > 0xFFFF_FFFFL) {
@@ -286,6 +287,32 @@ public final class OutboundN2nCaptureTransport
         throw new IllegalArgumentException(
             "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
       }
+    }
+
+    /**
+     * Back-compatible settings: infer willingness from a non-empty advertisement. New callers
+     * should pass {@code peerSharingWilling} explicitly so willingness and current contents remain
+     * independent.
+     */
+    public Settings(
+        long networkMagic,
+        Duration connectTimeout,
+        Duration handshakeTimeout,
+        Duration readTimeout,
+        Duration shutdownTimeout,
+        int eventCapacity,
+        int maxConnections,
+        List<PeerDeliveryObserver.Peer> advertisedPeers) {
+      this(
+          networkMagic,
+          connectTimeout,
+          handshakeTimeout,
+          readTimeout,
+          shutdownTimeout,
+          eventCapacity,
+          maxConnections,
+          !advertisedPeers.isEmpty(),
+          advertisedPeers);
     }
   }
 
@@ -509,9 +536,9 @@ public final class OutboundN2nCaptureTransport
                 millis(settings.handshakeTimeout()),
                 Mux.N2N_PROTOCOLS);
         int requestedPeerSharing =
-            settings.advertisedPeers().isEmpty()
-                ? Handshake.PEER_SHARING_DISABLED
-                : Handshake.PEER_SHARING_ENABLED;
+            settings.peerSharingWilling()
+                ? Handshake.PEER_SHARING_ENABLED
+                : Handshake.PEER_SHARING_DISABLED;
         HandshakeResult result =
             HandshakeClient.negotiate(
                 mux.channel(MiniProtocolId.HANDSHAKE),
@@ -565,7 +592,7 @@ public final class OutboundN2nCaptureTransport
             task(
                 "serve-keepalive",
                 new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run));
-        if (negotiatedPeerSharing >= Handshake.PEER_SHARING_ENABLED) {
+        if (settings.peerSharingWilling()) {
           newTasks.add(
               task(
                   "serve-peer-sharing",

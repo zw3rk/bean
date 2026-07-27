@@ -27,8 +27,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
@@ -186,7 +185,7 @@ final class OutboundN2nCaptureTransportTest {
   private static int observedRequestedPeerSharing(OutboundN2nCaptureTransport.Settings settings)
       throws Exception {
     try (ServerSocket listener = new ServerSocket(0)) {
-      AtomicReference<HandshakeResult> result = new AtomicReference<>();
+      AtomicReference<Integer> requestedPeerSharing = new AtomicReference<>();
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread server =
           Thread.ofVirtual()
@@ -198,11 +197,18 @@ final class OutboundN2nCaptureTransportTest {
                               new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
                       try {
                         mux.start();
-                        result.set(
-                            HandshakeServer.respond(
-                                mux.responderChannel(MiniProtocolId.HANDSHAKE),
-                                settings.networkMagic(),
-                                Handshake.PEER_SHARING_ENABLED));
+                        var channel = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+                        var proposal = channel.receive(Handshake::decodeProposal);
+                        int version = proposal.lastKey();
+                        requestedPeerSharing.set(proposal.get(version).peerSharing());
+                        channel.send(
+                            Handshake.acceptVersion(
+                                version,
+                                new VersionData(
+                                    settings.networkMagic(),
+                                    false,
+                                    Handshake.PEER_SHARING_ENABLED,
+                                    false)));
                       } finally {
                         mux.close();
                       }
@@ -220,7 +226,7 @@ final class OutboundN2nCaptureTransportTest {
       if (failure.get() != null) {
         throw new AssertionError("handshake server failed", failure.get());
       }
-      return ((HandshakeResult.Accepted) result.get()).data().peerSharing();
+      return requestedPeerSharing.get();
     }
   }
 
