@@ -106,9 +106,12 @@ final class SettledBlockReaderTest {
       assertEquals(new SettledBlockReader.Cursor(42), end.cursor());
 
       SettledBlockReader.Point point = new SettledBlockReader.Point(100, hash0);
-      assertEquals(new SettledBlockReader.Cursor(41), reader.cursorAfter(point).orElseThrow());
-      assertTrue(
-          reader.cursorAfter(new SettledBlockReader.Point(999, hash0)).isEmpty(),
+      SettledBlockReader.FollowingCursor following =
+          assertInstanceOf(SettledBlockReader.FollowingCursor.class, reader.cursorAfter(point));
+      assertEquals(new SettledBlockReader.Cursor(41), following.cursor());
+      assertInstanceOf(
+          SettledBlockReader.UnknownPoint.class,
+          reader.cursorAfter(new SettledBlockReader.Point(999, hash0)),
           "a matching hash at the wrong slot is not the requested point");
 
       byte[] leakedHash = first.point().hash();
@@ -161,6 +164,11 @@ final class SettledBlockReaderTest {
               SettledBlockReader.TerminalBlock.class,
               reader.read(new SettledBlockReader.Cursor(Long.MAX_VALUE)));
       assertEquals(Long.MAX_VALUE, terminal.block().blockNumber());
+      SettledBlockReader.TerminalPoint terminalPoint =
+          assertInstanceOf(
+              SettledBlockReader.TerminalPoint.class,
+              reader.cursorAfter(new SettledBlockReader.Point(100, filled(32, 0x25))));
+      assertEquals(new SettledBlockReader.Point(100, filled(32, 0x25)), terminalPoint.point());
     }
   }
 

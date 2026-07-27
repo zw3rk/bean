@@ -55,4 +55,31 @@ class ManifestTest {
     Files.write(dir.resolve(Manifest.FILE), new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
     assertThrows(StorageException.class, () -> Manifest.read(dir));
   }
+
+  @Test
+  void providerManifestUsesHandleRelativeNoFollowAtomicPublication(@TempDir Path dir)
+      throws Exception {
+    Manifest manifest = new Manifest(1, 42, List.of());
+    Path target = dir.resolve("outside-target");
+    Files.writeString(target, "sentinel");
+    Files.createSymbolicLink(dir.resolve(Manifest.FILE + ".tmp"), target);
+
+    try (RollbackUtxoStoreSupport.SecureDirectory secure =
+        RollbackUtxoStoreSupport.SecureDirectory.open(dir)) {
+      assertThrows(StorageException.class, () -> manifest.write(secure));
+    }
+    assertEquals("sentinel", Files.readString(target));
+    assertFalse(Files.exists(dir.resolve(Manifest.FILE)));
+  }
+
+  @Test
+  void providerManifestRoundTripsThroughStableDirectoryHandle(@TempDir Path dir) throws Exception {
+    Manifest manifest =
+        new Manifest(9, 88, List.of(new Manifest.Entry("run-00000008", 1, 1, 88, 12)));
+    try (RollbackUtxoStoreSupport.SecureDirectory secure =
+        RollbackUtxoStoreSupport.SecureDirectory.open(dir)) {
+      manifest.write(secure);
+      assertEquals(manifest, Manifest.read(secure));
+    }
+  }
 }

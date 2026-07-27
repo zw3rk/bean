@@ -244,6 +244,56 @@ final class RollbackUtxoStoreSupportTest {
     assertTrue(Files.isDirectory(displaced));
   }
 
+  @Test
+  void cleanupRaceAfterFinalCheckPreservesReplacement() throws Exception {
+    RollbackUtxoStore.BootstrapLimits limits =
+        new RollbackUtxoStore.BootstrapLimits(20, 2, 2, 1_000_000);
+    RollbackUtxoStore.CreatedOutput output =
+        new RollbackUtxoStore.CreatedOutput(
+            new RollbackUtxoStore.OutputRef(filled(32, 0x51), 0), filled(4, 0x52));
+    RollbackUtxoStoreSupport.PreparedBootstrap prepared =
+        RollbackUtxoStoreSupport.prepareBootstrap(
+            temporaryDirectory, "cleanup-race", List.of(output).iterator(), 1, limits);
+    Path owned = prepared.stagingRootForTest();
+    Path displaced = temporaryDirectory.resolve("cleanup-race-displaced");
+    Path sentinel = owned.resolve("sentinel");
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.STAGING_CLEANUP_AFTER_FINAL_CHECK,
+            () -> {
+              try {
+                Files.move(owned, displaced, StandardCopyOption.ATOMIC_MOVE);
+                Files.createDirectory(owned);
+                Files.writeString(sentinel, "replacement");
+              } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            })) {
+      assertThrows(RollbackUtxoStore.UnsafeCleanupException.class, prepared::close);
+    }
+    assertEquals("replacement", Files.readString(sentinel));
+  }
+
+  @Test
+  void bootstrapParentCooperativeLockRejectsConcurrentPreparation() throws Exception {
+    RollbackUtxoStore.BootstrapLimits limits =
+        new RollbackUtxoStore.BootstrapLimits(20, 2, 2, 1_000_000);
+    try (RollbackUtxoStoreSupport.PreparedBootstrap first =
+        RollbackUtxoStoreSupport.prepareBootstrap(
+            temporaryDirectory, "first", List.<RollbackUtxoStore.CreatedOutput>of().iterator(), 0,
+            limits)) {
+      assertThrows(
+          RollbackUtxoStore.InvalidBootstrapException.class,
+          () ->
+              RollbackUtxoStoreSupport.prepareBootstrap(
+                  temporaryDirectory,
+                  "second",
+                  List.<RollbackUtxoStore.CreatedOutput>of().iterator(),
+                  0,
+                  limits));
+    }
+  }
+
   private static byte[] filled(int size, int marker) {
     byte[] bytes = new byte[size];
     Arrays.fill(bytes, (byte) marker);

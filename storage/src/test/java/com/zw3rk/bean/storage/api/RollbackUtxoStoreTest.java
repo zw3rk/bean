@@ -308,6 +308,99 @@ final class RollbackUtxoStoreTest {
   }
 
   @Test
+  void metadataPublicationFaultsReconcileThroughTheTransition() throws Exception {
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        List.of(
+            RollbackUtxoStoreSupport.FaultPoint.METADATA_TEMP_FSYNC,
+            RollbackUtxoStoreSupport.FaultPoint.METADATA_PUBLISH,
+            RollbackUtxoStoreSupport.FaultPoint.METADATA_DIRECTORY_FSYNC)) {
+      Path root = temporaryDirectory.resolve("metadata-recovery-" + fault.name().toLowerCase());
+      RollbackUtxoStore.Point point1 = point(10, 0x55);
+      RollbackUtxoStore.Point point2 = point(20, 0x56);
+      RollbackUtxoStore store =
+          RollbackUtxoStore.createOrOpen(
+              root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      try (AutoCloseable ignored =
+          RollbackUtxoStoreSupport.runAtForTest(
+              fault,
+              () -> {
+                throw new RollbackUtxoStoreSupport.InjectedFailure(fault.name());
+              })) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class,
+            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+      }
+      store.close();
+      try (RollbackUtxoStore recovered =
+          RollbackUtxoStore.createOrOpen(root, openSettings(point1, 1))) {
+        assertEquals(point1, recovered.settledPoint(), fault.name());
+      }
+      assertFalse(Files.exists(root.resolve(RollbackUtxoStoreSupport.METADATA_TEMP_FILE)));
+      assertFalse(Files.exists(root.resolve(RollbackUtxoStoreSupport.TRANSITION_FILE)));
+    }
+  }
+
+  @Test
+  void simulatedNamespaceCrashRecoversEverySettlementStage() throws Exception {
+    Set<RollbackUtxoStoreSupport.FaultPoint> oldFrontier =
+        Set.of(
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_TEMP_FSYNC,
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_PUBLISH,
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_DIRECTORY_FSYNC,
+            RollbackUtxoStoreSupport.FaultPoint.BEFORE_LSM,
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        RollbackUtxoStoreSupport.FaultPoint.settlementPoints()) {
+      Path root = temporaryDirectory.resolve("durability-" + fault.name().toLowerCase());
+      RollbackUtxoStore.Point point1 = point(10, 0x65);
+      RollbackUtxoStore.Point point2 = point(20, 0x66);
+      RollbackUtxoStore store =
+          RollbackUtxoStore.createOrOpen(
+              root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      try (AutoCloseable ignored =
+          RollbackUtxoStoreSupport.crashAtForTest(fault)) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class,
+            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+      }
+      store.close();
+      RollbackUtxoStore.ChainPoint expected =
+          oldFrontier.contains(fault) ? RollbackUtxoStore.Origin.INSTANCE : point1;
+      try (RollbackUtxoStore recovered =
+          RollbackUtxoStore.createOrOpen(root, openSettings(expected, 1))) {
+        assertEquals(expected, recovered.settledPoint(), fault.name());
+      }
+    }
+  }
+
+  @Test
+  void corruptControlFilesAreInspectedBeforeLsmPrunesOrphans() throws Exception {
+    for (String corruptName :
+        List.of(
+            RollbackUtxoStoreSupport.METADATA_FILE,
+            RollbackUtxoStoreSupport.TRANSITION_FILE)) {
+      Path root = temporaryDirectory.resolve("inspect-first-" + corruptName.toLowerCase());
+      try (RollbackUtxoStore ignored =
+          RollbackUtxoStore.createOrOpen(
+              root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {}
+      for (String suffix : List.of(".idx", ".dat", ".bloom")) {
+        Files.writeString(root.resolve("run-deadbeef" + suffix), "orphan");
+      }
+      Files.write(root.resolve(corruptName), new byte[] {1, 2, 3});
+      assertThrows(
+          RollbackUtxoStore.CorruptStoreException.class,
+          () ->
+              RollbackUtxoStore.createOrOpen(
+                  root, openSettings(RollbackUtxoStore.Origin.INSTANCE, 1)));
+      for (String suffix : List.of(".idx", ".dat", ".bloom")) {
+        assertTrue(Files.exists(root.resolve("run-deadbeef" + suffix)), corruptName);
+      }
+    }
+  }
+
+  @Test
   void recoveryCoversAnActualCompactionCommit() throws Exception {
     for (RollbackUtxoStoreSupport.FaultPoint fault :
         List.of(
@@ -387,6 +480,70 @@ final class RollbackUtxoStoreTest {
       assertEquals(List.of(sentinel), replacement.sorted().toList());
     }
     assertTrue(Files.isDirectory(displaced));
+  }
+
+  @Test
+  void rootRenameAfterFinalWriteCheckNeverTouchesReplacement() throws Exception {
+    Path root = temporaryDirectory.resolve("rename-after-check");
+    RollbackUtxoStore.Point point1 = point(10, 0x57);
+    RollbackUtxoStore.Point point2 = point(20, 0x58);
+    RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+    store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+    Path displaced = temporaryDirectory.resolve("rename-after-check-displaced");
+    Path sentinel = root.resolve("sentinel");
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.SECURE_WRITE_AFTER_FINAL_CHECK,
+            () -> {
+              try {
+                Files.move(root, displaced);
+                Files.createDirectory(root);
+                Files.writeString(sentinel, "replacement");
+              } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            })) {
+      assertThrows(
+          RollbackUtxoStore.CorruptStoreException.class,
+          () -> store.apply(changes(point2, point1, List.of(), List.of())));
+    }
+    store.close();
+    assertEquals("replacement", Files.readString(sentinel));
+    try (var replacement = Files.list(root)) {
+      assertEquals(List.of(sentinel), replacement.sorted().toList());
+    }
+  }
+
+  @Test
+  void survivingRunReplacementBeforeRefreshIsRejected() throws Exception {
+    Path root = temporaryDirectory.resolve("surviving-run-replacement");
+    RollbackUtxoStore.Point point1 = point(10, 0x67);
+    RollbackUtxoStore.Point point2 = point(20, 0x68);
+    RollbackUtxoStore.Point point3 = point(30, 0x69);
+    RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+    store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+    store.apply(changes(point2, point1, List.of(), List.of()));
+    String surviving = Manifest.read(root).runs().getFirst().name() + ".dat";
+    Path file = root.resolve(surviving);
+    byte[] contents = Files.readAllBytes(file);
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_PROMOTION,
+            () -> {
+              try {
+                Files.delete(file);
+                Files.write(file, contents);
+              } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            })) {
+      assertThrows(
+          RollbackUtxoStore.CorruptStoreException.class,
+          () -> store.apply(changes(point3, point2, List.of(), List.of())));
+    }
+    store.close();
   }
 
   @Test
