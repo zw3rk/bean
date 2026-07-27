@@ -26,6 +26,7 @@ done < <(compgen -e)
 unset BASH_ENV ENV BASH_COMPAT BASH_XTRACEFD CDPATH GLOBIGNORE POSIXLY_CORRECT PS4
 unset PERL5LIB PERL5OPT PERLLIB PERLIO PERLIO_DEBUG PERL_LOCAL_LIB_ROOT
 unset PERL_MB_OPT PERL_MM_OPT PERL_UNICODE HARNESS_PERL_SWITCHES
+unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS
 
 SYSTEM_PATH=/usr/bin:/bin
 export PATH="$SYSTEM_PATH"
@@ -141,7 +142,7 @@ canonical_immutable_executable() {
   [[ ! "$path" =~ [[:cntrl:]=] ]] || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -f "$path" && -x "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute executable non-symlink regular file"
-  local parent name physical mode links
+  local parent name physical mode links owner
   parent=${path%/*}
   name=${path##*/}
   parent=$(canonical_directory "$parent" "$label parent")
@@ -153,10 +154,53 @@ canonical_immutable_executable() {
   else
     mode=$(stat -f '%Lp' "$path")
     links=$(stat -f '%l' "$path")
+    owner=$(stat -f '%u' "$path")
   fi
-  (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
+  if stat -c '%u' "$path" >/dev/null 2>&1; then
+    owner=$(stat -c '%u' "$path")
+  fi
+  if [[ "$owner" == 0 ]]; then
+    (( (8#$mode & 8#022) == 0 )) || fail "$label must be immutable"
+  else
+    (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
+  fi
   [[ "$links" == 1 ]] || fail "$label must not be a hard link"
+  assert_immutable_executable_ancestry "$parent" "$label"
   printf '%s\n' "$path"
+}
+
+assert_immutable_executable_ancestry() {
+  local directory=$1
+  local label=$2
+  local mode owner physical sealed=0
+  while :; do
+    [[ -d "$directory" && ! -L "$directory" ]] \
+      || fail "$label ancestor must be an existing non-symlink directory: $directory"
+    physical=$(cd "$directory" && pwd -P)
+    [[ "$physical" == "$directory" ]] \
+      || fail "$label ancestor must be canonical: $directory"
+    if stat -c '%a' "$directory" >/dev/null 2>&1; then
+      mode=$(stat -c '%a' "$directory")
+      owner=$(stat -c '%u' "$directory")
+    else
+      mode=$(stat -f '%Lp' "$directory")
+      owner=$(stat -f '%u' "$directory")
+    fi
+    if [[ "$owner" == 0 ]] && (( (8#$mode & 8#022) == 0 )); then
+      :
+    elif ((allow_fixture)) && (( (8#$mode & 8#222) == 0 )); then
+      :
+    elif ((allow_fixture)) && ((sealed > 0)); then
+      break
+    else
+      fail "$label ancestor must be immutable: $directory"
+    fi
+    ((sealed += 1))
+    [[ "$directory" == / ]] && break
+    directory=${directory%/*}
+    [[ -n "$directory" ]] || directory=/
+  done
+  ((sealed > 0)) || fail "$label has no immutable executable ancestor"
 }
 
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
@@ -264,6 +308,45 @@ sub file_identity {
   return "$stat[0]:$stat[1]";
 }
 
+sub assert_runtime_executable {
+  my ($path, $label) = @_;
+  safe_absolute($path, $label);
+  my $canonical = abs_path($path);
+  die "$label path is not canonical\n"
+    unless defined($canonical) && $canonical eq $path;
+  my @stat = lstat($path);
+  die "$label is absent or not a regular executable\n"
+    unless @stat && -f _ && !-l _ && -x _;
+  die "$label is mutable\n"
+    if ($stat[4] == 0 ? ($stat[2] & 0022) : ($stat[2] & 0222));
+  die "$label is a hard link\n" unless $stat[3] == 1;
+  (my $directory = $path) =~ s{/[^/]+\z}{};
+  $directory = "/" unless length($directory);
+  my $sealed = 0;
+  while (1) {
+    my @directory_stat = lstat($directory);
+    die "$label ancestor is absent, a symlink, or not a directory\n"
+      unless @directory_stat && -d _ && !-l _;
+    my $physical = abs_path($directory);
+    die "$label ancestor is not canonical\n"
+      unless defined($physical) && $physical eq $directory;
+    if ($directory_stat[4] == 0 && !($directory_stat[2] & 0022)) {
+      # A root-owned ancestor may retain owner write permission.
+    } elsif ($allow_fixture && !($directory_stat[2] & 0222)) {
+      # Fixture tools may use a sealed user-owned leaf hierarchy.
+    } elsif ($allow_fixture && $sealed > 0) {
+      last;
+    } else {
+      die "$label ancestor must be immutable\n";
+    }
+    ++$sealed;
+    last if $directory eq "/";
+    $directory =~ s{/[^/]+\z}{};
+    $directory = "/" unless length($directory);
+  }
+  die "$label has no immutable executable ancestor\n" unless $sealed > 0;
+}
+
 sub path_contains {
   my ($parent, $child) = @_;
   return $child eq $parent || index($child, "$parent/") == 0;
@@ -314,6 +397,23 @@ sub assert_no_git_alternates {
   my $common = git_common_directory($git, $path);
   my %directory = ($git_dir => 1, $common => 1);
   for my $directory (keys %directory) {
+    my $objects = "$directory/objects";
+    if (-e $objects || -l $objects) {
+      die "$label has a symlink or special entry in Git object storage\n"
+        unless -d $objects && !-l $objects;
+      find(
+        {
+          no_chdir => 1,
+          follow => 0,
+          wanted => sub {
+            my @stat = lstat($File::Find::name);
+            die "$label has a symlink or special entry in Git object storage\n"
+              unless @stat && (-d _ || -f _) && !-l _;
+          },
+        },
+        $objects,
+      );
+    }
     die "$label has legacy Git grafts\n"
       if -e "$directory/info/grafts" || -l "$directory/info/grafts";
     die "$label is shallow\n"
@@ -428,6 +528,7 @@ sub git_optional_output {
 
 sub command_output {
   my ($environment, $executable, @argument) = @_;
+  assert_runtime_executable($executable, "bound runtime tool");
   pipe(my $reader, my $writer) or die "cannot create tool-version pipe: $!\n";
   my $pid = fork();
   die "cannot fork tool-version command: $!\n" unless defined $pid;
@@ -438,6 +539,9 @@ sub command_output {
     close $writer;
     my %child_environment =
       $executable eq $expected_git ? bound_git_environment() : %ENV;
+    delete @child_environment{
+      qw(JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS)
+    };
     @child_environment{keys %{$environment}} = values %{$environment};
     local %ENV = %child_environment;
     exec {$executable} $executable, @argument;
@@ -449,6 +553,7 @@ sub command_output {
   close $reader or die "cannot close tool-version pipe\n";
   waitpid($pid, 0);
   die "bound runtime tool version command failed\n" unless $? == 0;
+  assert_runtime_executable($executable, "bound runtime tool");
   return $output // "";
 }
 
@@ -737,7 +842,7 @@ die "execution environment child Git authority mismatch\n"
     && $environment->{perl_environment}
       eq "EXPLICIT_IMMUTABLE_PERL_ALL_AMBIENT_PERL_VARIABLES_REJECTED"
     && $environment->{java_environment}
-      eq "JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET"
+      eq "JAVA_HOME_AND_JDK25_BOUND_ALL_JVM_LAUNCHER_INJECTION_UNSET"
     && $environment->{rust_environment}
       eq "PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET";
 for my $line (@expected_argument_line) {
@@ -948,6 +1053,14 @@ my %expected_tool_path = (
 );
 die "tool ledger inventory mismatch\n" unless @tool_line == @tool_name;
 my %tool;
+my %tool_display = (
+  gradle => "Gradle",
+  java => "Java",
+  cargo => "Cargo",
+  rustc => "Rustc",
+  git => "Git",
+  perl => "Perl",
+);
 for my $index (0 .. $#tool_name) {
   my ($name, $path, $mode, $identity, $sha, $one_sha, $two_sha, @extra) =
     split /\t/, $tool_line[$index], -1;
@@ -963,10 +1076,12 @@ for my $index (0 .. $#tool_name) {
   safe_absolute($path, "tool ledger");
   die "bound runtime tool path differs from explicit verifier argument: $name\n"
     unless $path eq $expected_tool_path{$name};
+  assert_runtime_executable($path, "$tool_display{$name} executable");
   my @stat = lstat($path);
   die "bound runtime tool is absent or not a regular executable: $name\n"
     unless @stat && -f _ && !-l _ && -x _;
-  die "bound runtime tool is mutable: $name\n" if $stat[2] & 0222;
+  die "bound runtime tool is mutable: $name\n"
+    if ($stat[4] == 0 ? ($stat[2] & 0022) : ($stat[2] & 0222));
   die "bound runtime tool is a hard link: $name\n" unless $stat[3] == 1;
   die "bound runtime tool mode changed: $name\n"
     unless file_mode($path) eq $mode;
@@ -1084,25 +1199,40 @@ for my $path ($root, $repository) {
     . 'diff[.].*[.](command|textconv)|merge[.].*[.]driver|'
     . 'remote[.].*[.]uploadpack|core[.]sshcommand|protocol[.].*[.]allow)$';
   my $unsafe_config = git_optional_output(
-    $tool{git}, "-C", $path, "config", "--local", "--get-regexp", $unsafe_pattern,
+    $tool{git}, "-C", $path, "config", "--includes", "--local", "--get-regexp",
+    $unsafe_pattern,
   );
   die "proof authority repository has unsafe repository-local Git configuration\n"
     if length($unsafe_config);
+  my $include_config = git_optional_output(
+    $tool{git}, "-C", $path, "config", "--local", "--get-regexp",
+    '^(include[.]path|includeif[.].*[.]path)$',
+  );
+  die "proof authority repository has unsafe repository-local Git configuration includes\n"
+    if length($include_config);
   my $worktree_config = "$git_dir/config.worktree";
   if (-e $worktree_config || -l $worktree_config) {
     die "proof authority repository has unsafe worktree Git configuration storage\n"
       unless -f $worktree_config && !-l $worktree_config;
     $unsafe_config = git_optional_output(
-      $tool{git}, "config", "--file", $worktree_config, "--get-regexp", $unsafe_pattern,
+      $tool{git}, "config", "--includes", "--file", $worktree_config, "--get-regexp",
+      $unsafe_pattern,
     );
     die "proof authority repository has unsafe repository-local Git configuration\n"
       if length($unsafe_config);
+    $include_config = git_optional_output(
+      $tool{git}, "config", "--file", $worktree_config, "--get-regexp",
+      '^(include[.]path|includeif[.].*[.]path)$',
+    );
+    die "proof authority repository has unsafe repository-local Git configuration includes\n"
+      if length($include_config);
   }
   my $partial_config = git_optional_output(
     $tool{git},
     "-C",
     $path,
     "config",
+    "--includes",
     "--get-regexp",
     '^(extensions[.]partialclone|remote[.].*[.]promisor)$',
   );

@@ -387,7 +387,7 @@ verify_without_fixture_opt_in() {
     --cargo "$fake_cargo" \
     --rustc "$fake_rustc" \
     --git "$fake_git" \
-    --perl "$fake_perl"
+    --perl "$system_perl"
 }
 verify_fixture_repository() {
   local candidate_repository=$1
@@ -729,8 +729,15 @@ done
 [[ "$(grep -Rhc 'NODE_DISTRIBUTION_NATIVE_OK .*secp256k1=' \
   "$bundle"/runs/*/logs/node-smoke.log | awk '{s+=$1} END{print s}')" == 2 ]] \
   || fail "proof did not retain both exact secp loadability markers"
-[[ "$(find "$output_parent" -maxdepth 1 -type d -name '.native-proof.work.*' -print -quit)" == "" ]] \
-  || fail "coordinator retained private build work"
+cleanup_anchor_count=0
+while IFS= read -r cleanup_anchor; do
+  [[ -n "$cleanup_anchor" ]] || continue
+  ((cleanup_anchor_count += 1))
+  [[ -z "$(find -P "$cleanup_anchor" -mindepth 1 -print -quit)" ]] \
+    || fail "coordinator retained content in its safe empty cleanup anchor"
+done < <(find "$output_parent" -maxdepth 1 -type d -name '.native-proof.work.*' -print)
+[[ "$cleanup_anchor_count" == 1 ]] \
+  || fail "coordinator did not retain exactly one safe empty cleanup anchor"
 
 expect_failure "fixture proof needs opt-in" "fixture proof requires --allow-fixture" \
   verify_without_fixture_opt_in "$bundle"

@@ -26,6 +26,7 @@ done < <(compgen -e)
 unset BASH_ENV ENV BASH_COMPAT BASH_XTRACEFD CDPATH GLOBIGNORE POSIXLY_CORRECT PS4
 unset PERL5LIB PERL5OPT PERLLIB PERLIO PERLIO_DEBUG PERL_LOCAL_LIB_ROOT
 unset PERL_MB_OPT PERL_MM_OPT PERL_UNICODE HARNESS_PERL_SWITCHES
+unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS
 
 SYSTEM_PATH=/usr/bin:/bin
 export PATH="$SYSTEM_PATH"
@@ -178,6 +179,14 @@ entry_links() {
   fi
 }
 
+entry_owner() {
+  if stat -c '%u' "$1" >/dev/null 2>&1; then
+    stat -c '%u' "$1"
+  else
+    stat -f '%u' "$1"
+  fi
+}
+
 sha256_file() {
   "$perl_tool" -MDigest::SHA=sha256_hex -e '
     open my $fh, "<:raw", $ARGV[0] or die "cannot hash file: $!\n";
@@ -218,16 +227,51 @@ canonical_immutable_executable() {
   ! forbidden_path_bytes "$path" || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -f "$path" && -x "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute executable non-symlink regular file"
-  local parent name physical mode
+  local parent name physical mode owner
   parent=${path%/*}
   name=${path##*/}
   parent=$(canonical_directory "$parent" "$label parent")
   physical="$parent/$name"
   [[ "$physical" == "$path" ]] || fail "$label must be canonical"
   mode=$(entry_mode "$path")
-  (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
+  owner=$(entry_owner "$path")
+  if [[ "$owner" == 0 ]]; then
+    (( (8#$mode & 8#022) == 0 )) || fail "$label must be immutable"
+  else
+    (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
+  fi
   [[ $(entry_links "$path") == 1 ]] || fail "$label must not be a hard link"
+  assert_immutable_executable_ancestry "$parent" "$label"
   printf '%s\n' "$path"
+}
+
+assert_immutable_executable_ancestry() {
+  local directory=$1
+  local label=$2
+  local mode owner physical sealed=0
+  while :; do
+    [[ -d "$directory" && ! -L "$directory" ]] \
+      || fail "$label ancestor must be an existing non-symlink directory: $directory"
+    physical=$(cd "$directory" && pwd -P)
+    [[ "$physical" == "$directory" ]] \
+      || fail "$label ancestor must be canonical: $directory"
+    mode=$(entry_mode "$directory")
+    owner=$(entry_owner "$directory")
+    if [[ "$owner" == 0 ]] && (( (8#$mode & 8#022) == 0 )); then
+      :
+    elif ((fixture_mode)) && (( (8#$mode & 8#222) == 0 )); then
+      :
+    elif ((fixture_mode)) && ((sealed > 0)); then
+      break
+    else
+      fail "$label ancestor must be immutable: $directory"
+    fi
+    ((sealed += 1))
+    [[ "$directory" == / ]] && break
+    directory=${directory%/*}
+    [[ -n "$directory" ]] || directory=/
+  done
+  ((sealed > 0)) || fail "$label has no immutable executable ancestor"
 }
 
 canonical_absent_directory() {
@@ -321,24 +365,32 @@ assert_clean_exact_repository() {
   [[ -z $(bound_git -C "$path" replace -l) ]] \
     || fail "$label has Git replacement objects"
   local unsafe_config
-  unsafe_config=$(bound_git -C "$path" config --local --get-regexp \
+  unsafe_config=$(bound_git -C "$path" config --includes --local --get-regexp \
     '^(core\.fsmonitor|core\.hookspath|core\.attributesfile|core\.autocrlf|core\.eol|core\.safecrlf|core\.ignorestat|filter\..*|diff\..*\.(command|textconv)|merge\..*\.driver|remote\..*\.uploadpack|core\.sshcommand|protocol\..*\.allow)$' \
     2>/dev/null || true)
   [[ -z "$unsafe_config" ]] \
     || fail "$label has unsafe repository-local Git configuration"
+  unsafe_config=$(bound_git -C "$path" config --local --get-regexp \
+    '^(include\.path|includeif\..*\.path)$' 2>/dev/null || true)
+  [[ -z "$unsafe_config" ]] \
+    || fail "$label has unsafe repository-local Git configuration includes"
   local git_dir worktree_config
   git_dir=$(bound_git -C "$path" rev-parse --absolute-git-dir)
   worktree_config="$git_dir/config.worktree"
   if [[ -e "$worktree_config" || -L "$worktree_config" ]]; then
     [[ -f "$worktree_config" && ! -L "$worktree_config" ]] \
       || fail "$label has unsafe worktree Git configuration storage"
-    unsafe_config=$(bound_git config --file "$worktree_config" --get-regexp \
+    unsafe_config=$(bound_git config --includes --file "$worktree_config" --get-regexp \
       '^(core\.fsmonitor|core\.hookspath|core\.attributesfile|core\.autocrlf|core\.eol|core\.safecrlf|core\.ignorestat|filter\..*|diff\..*\.(command|textconv)|merge\..*\.driver|remote\..*\.uploadpack|core\.sshcommand|protocol\..*\.allow)$' \
       2>/dev/null || true)
     [[ -z "$unsafe_config" ]] \
       || fail "$label has unsafe repository-local Git configuration"
+    unsafe_config=$(bound_git config --file "$worktree_config" --get-regexp \
+      '^(include\.path|includeif\..*\.path)$' 2>/dev/null || true)
+    [[ -z "$unsafe_config" ]] \
+      || fail "$label has unsafe repository-local Git configuration includes"
   fi
-  [[ -z $(bound_git -C "$path" config --get-regexp \
+  [[ -z $(bound_git -C "$path" config --includes --get-regexp \
     '^(extensions\.partialclone|remote\..*\.promisor)$' 2>/dev/null || true) ]] \
     || fail "$label has partial-clone or promisor semantics"
   assert_git_storage_closed "$path" "$label"
@@ -371,6 +423,13 @@ assert_git_storage_closed() {
   git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
   common_dir=$(git_common_directory "$clone")
   for directory in "$git_dir" "$common_dir"; do
+    if [[ -e "$directory/objects" || -L "$directory/objects" ]]; then
+      [[ -d "$directory/objects" && ! -L "$directory/objects" ]] \
+        || fail "$label has a symlink or special entry in Git object storage"
+      [[ -z $(find -P "$directory/objects" \
+        \( -type l -o \( ! -type d ! -type f \) \) -print -quit) ]] \
+        || fail "$label has a symlink or special entry in Git object storage"
+    fi
     [[ ! -e "$directory/info/grafts" && ! -L "$directory/info/grafts" ]] \
       || fail "$label has legacy Git grafts"
     [[ ! -e "$directory/shallow" && ! -L "$directory/shallow" ]] \
@@ -595,6 +654,14 @@ assert_tool_unchanged() {
     || fail "runtime tool changed after execution: $label"
 }
 
+assert_runtime_tool_unchanged() {
+  local label=$1
+  local path=$2
+  local expected=$3
+  canonical_immutable_executable "$path" "$label" >/dev/null
+  assert_tool_unchanged "$label" "$path" "$expected"
+}
+
 native_record() {
   local path=$1
   printf '%s\t%s\t%s\t%s\t%s\n' \
@@ -678,6 +745,7 @@ parent_identity=$(entry_identity "$parent")
 work_identity=$(entry_identity "$work")
 cleanup() {
   local incoming=$?
+  local cleanup_status
   trap - EXIT
   if [[ ! -d "$parent" || -L "$parent" \
     || "$(entry_identity "$parent" 2>/dev/null || true)" != "$parent_identity" ]]; then
@@ -693,8 +761,39 @@ cleanup() {
       >&2
     exit 1
   fi
-  find -P "$work" -type d -exec chmod u+rwx {} + 2>/dev/null || true
-  rm -rf -- "$work"
+  (
+    cd "$work" || exit 91
+    [[ "$(entry_identity . 2>/dev/null || true)" == "$work_identity" ]] || exit 92
+    if ((fixture_mode)) \
+      && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_WORK_ROOT_AFTER_CHECK-0}" == 1 ]]; then
+      replacement_original="$work.after-check-original"
+      mv "$work" "$replacement_original"
+      mkdir "$work"
+      printf 'preserve this after-check replacement\n' \
+        >"$work/after-check-replacement-sentinel"
+    fi
+    find -P . -xdev -type d -exec chmod u+rwx {} + 2>/dev/null || exit 93
+    find -P . -xdev ! -type d -exec rm -f -- {} + || exit 94
+    find -P . -xdev -depth -mindepth 1 -type d -exec rmdir -- {} + || exit 95
+    chmod 0500 . || exit 96
+  )
+  cleanup_status=$?
+  [[ "$cleanup_status" == 0 ]] \
+    || {
+      printf '%s\n' \
+        "run-local-split-native-proof: descriptor-bound cleanup failed; preserving work root: $work" \
+        >&2
+      exit 1
+    }
+  if [[ ! -d "$work" || -L "$work" \
+    || "$(entry_identity "$work" 2>/dev/null || true)" != "$work_identity" ]]; then
+    printf '%s\n' \
+      "run-local-split-native-proof: work root identity changed; refusing pathname removal: $work" \
+      >&2
+    exit 1
+  fi
+  # Keep the empty, mode-0500 anchor. Removing it by pathname would reopen the exact
+  # check/remove race this cleanup is designed to avoid.
   exit "$incoming"
 }
 trap cleanup EXIT
@@ -873,11 +972,27 @@ blst_original=$(native_record "$blst_source")
 secp_original=$(native_record "$secp_source")
 
 tool_names=(gradle java cargo rustc git perl)
+tool_labels=(
+  "Gradle executable"
+  "Java executable"
+  "Cargo executable"
+  "Rustc executable"
+  "Git executable"
+  "Perl executable"
+)
 tool_paths=("$gradle" "$java" "$cargo" "$rustc" "$git_tool" "$perl_tool")
 tool_originals=()
 for tool_path in "${tool_paths[@]}"; do
   tool_originals+=("$(tool_record "$tool_path")")
 done
+assert_all_runtime_tools_unchanged() {
+  local tool_index
+  for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
+    assert_runtime_tool_unchanged \
+      "${tool_labels[$tool_index]}" "${tool_paths[$tool_index]}" \
+      "${tool_originals[$tool_index]}"
+  done
+}
 
 bundle="$work/bundle"
 mkdir -p "$bundle/runs"
@@ -1025,11 +1140,15 @@ run_logged() {
       >>"$actual_arguments"
     ((index += 1))
   done
+  assert_all_runtime_tools_unchanged
+  assert_system_tools_unchanged
   write_log_header "$destination" "$run" "$command_id"
   if ! "$@" >>"$destination" 2>&1; then
     sed -n '1,240p' "$destination" >&2
     fail "$command_id failed for run $run"
   fi
+  assert_all_runtime_tools_unchanged
+  assert_system_tools_unchanged
   printf 'terminal=%s\n' "$terminal" >>"$destination"
 }
 
@@ -1356,17 +1475,15 @@ if ((fixture_mode)) && [[ "${BEAN_NATIVE_PROOF_FIXTURE_MUTATE_TOOL-0}" == 1 ]]; 
   printf '\n' >>"$replacement"
   chmod 0555 "$replacement"
   chmod u+w "$gradle"
+  chmod u+w "${gradle%/*}"
   mv "$replacement" "$gradle"
+  chmod u-w "${gradle%/*}"
 fi
 
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
-for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
-  assert_tool_unchanged \
-    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
-    "${tool_originals[$tool_index]}"
-done
+assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
 assert_clean_exact_repository "$ROOT" "tool root after execution"
 assert_clean_exact_repository "$repository" "source repository after execution"
@@ -1397,7 +1514,7 @@ assert_clean_exact_repository "$repository" "source repository after execution"
   printf 'system_path=FIXED_ROOT_OWNED_USR_BIN_AND_BIN_ONLY\n'
   printf 'git_environment=ALL_AMBIENT_GIT_VARIABLES_REJECTED_CONFIG_AND_REPOSITORY_STATE_BOUND\n'
   printf 'perl_environment=EXPLICIT_IMMUTABLE_PERL_ALL_AMBIENT_PERL_VARIABLES_REJECTED\n'
-  printf 'java_environment=JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET\n'
+  printf 'java_environment=JAVA_HOME_AND_JDK25_BOUND_ALL_JVM_LAUNCHER_INJECTION_UNSET\n'
   printf 'rust_environment=PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET\n'
 } >"$bundle/execution-environment.properties"
 
@@ -1439,11 +1556,7 @@ if ((fixture_mode)); then
 fi
 run_without_git_environment "$root_verifier" "${verifier_args[@]}" >/dev/null
 
-for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
-  assert_tool_unchanged \
-    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
-    "${tool_originals[$tool_index]}"
-done
+assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
@@ -1462,11 +1575,7 @@ mv "$bundle" "$output"
 chmod 0555 "$output"
 run_without_git_environment "$root_verifier" \
   "${verifier_args[@]/$bundle/$output}" >/dev/null
-for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
-  assert_tool_unchanged \
-    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
-    "${tool_originals[$tool_index]}"
-done
+assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
