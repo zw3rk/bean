@@ -27,20 +27,20 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ScriptEntry;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Properties;
-import java.util.HexFormat;
 
 public final class SundaeSwapV3FixtureSupport {
 
@@ -89,7 +89,11 @@ public final class SundaeSwapV3FixtureSupport {
     QueryIndex index =
         new FixedQueryIndex(
             Map.of(pool.ref(), pool.match(), order.ref(), order.match()),
-            Map.of(pool.datumHashHex(), pool.inlineDatum(), order.datumHashHex(), order.inlineDatum()));
+            Map.of(
+                pool.datumHashHex(),
+                pool.inlineDatum(),
+                order.datumHashHex(),
+                order.inlineDatum()));
     return new Case(pool, order, scoop, tx, block, index);
   }
 
@@ -166,8 +170,7 @@ public final class SundaeSwapV3FixtureSupport {
   private static MultiAsset poolValue(
       Properties p, Optional<AssetId> assetA, Optional<AssetId> assetB) {
     Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
-    quantities.put(
-        new AssetId(SundaeSwapV3.POOL_POLICY, hex(p, "pool_nft_name")), BigInteger.ONE);
+    quantities.put(new AssetId(SundaeSwapV3.POOL_POLICY, hex(p, "pool_nft_name")), BigInteger.ONE);
     assetA.ifPresent(asset -> quantities.put(asset, bigInt(p, "asset_a_quantity")));
     assetB.ifPresent(asset -> quantities.put(asset, bigInt(p, "asset_b_quantity")));
     return new MultiAsset(quantities);
@@ -249,7 +252,8 @@ public final class SundaeSwapV3FixtureSupport {
           Map.of(
               pool.ref(), hashOnly(pool.match(), pool.datumHashHex()),
               order.ref(), hashOnly(order.match(), order.datumHashHex())),
-          Map.of(pool.datumHashHex(), pool.inlineDatum(), order.datumHashHex(), order.inlineDatum()));
+          Map.of(
+              pool.datumHashHex(), pool.inlineDatum(), order.datumHashHex(), order.inlineDatum()));
     }
   }
 

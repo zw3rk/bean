@@ -56,10 +56,10 @@ public final class ScanAssetApi {
 
   /**
    * The hard ceiling on rows a single list response emits (INDEX-5 / finding C5). Bounds hostile
-   * heap growth from a widely-held token whose full holder set would otherwise fold into one in-heap
-   * JSON string. Kept equal to {@code Page.MAX_LIMIT} (1000; that package-private type is not
-   * visible from this sub-package). Over the cap the response carries {@code "truncated":true} while
-   * {@code holderCount} still reports the true total.
+   * heap growth from a widely-held token whose full holder set would otherwise fold into one
+   * in-heap JSON string. Kept equal to {@code Page.MAX_LIMIT} (1000; that package-private type is
+   * not visible from this sub-package). Over the cap the response carries {@code "truncated":true}
+   * while {@code holderCount} still reports the true total.
    */
   private static final int MAX_LIST_ITEMS = 1000;
 

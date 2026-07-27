@@ -380,8 +380,7 @@ final class OffHeapIndexTest {
     byte[] legacyKey =
         HexFormat.of()
             .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
-    com.zw3rk.bean.kalxas.model.AssetId legacyAsset =
-        IndexCodecs.assetIdFromKey(legacyKey);
+    com.zw3rk.bean.kalxas.model.AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
     AssetId rawLegacyAsset = new AssetId(legacyAsset.policyId(), legacyAsset.assetName());
     assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
     IngestBlock block =
@@ -486,10 +485,8 @@ final class OffHeapIndexTest {
         new AssetId(
             policy,
             Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, "Absent".getBytes(StandardCharsets.UTF_8)));
-    com.zw3rk.bean.kalxas.model.AssetId indexedSpentRef =
-        KalxasFixtures.asset(spentRef);
-    com.zw3rk.bean.kalxas.model.AssetId indexedAbsentRef =
-        KalxasFixtures.asset(absentRef);
+    com.zw3rk.bean.kalxas.model.AssetId indexedSpentRef = KalxasFixtures.asset(spentRef);
+    com.zw3rk.bean.kalxas.model.AssetId indexedAbsentRef = KalxasFixtures.asset(absentRef);
     Transaction mint =
         Fixtures.txMint(
             0x60,

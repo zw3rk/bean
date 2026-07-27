@@ -71,7 +71,9 @@ final class IngestTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
 
     AssetId bean = Fixtures.asset(0x0A, "BEAN");
     MultiAsset mint = Fixtures.oneAsset(bean, 5);
@@ -91,8 +93,7 @@ final class IngestTest {
     assertEquals(0, s.inputIndex());
 
     assertEquals(BigInteger.valueOf(5), idx.assetSupply(KalxasFixtures.asset(bean)));
-    assertEquals(
-        200L, idx.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
+    assertEquals(200L, idx.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
     OutputRef refB = new OutputRef(Fixtures.txId(0x20), 0);
     assertTrue(
         idx.matchesByAsset(KalxasFixtures.asset(bean)).stream()
@@ -109,18 +110,31 @@ final class IngestTest {
     byte[] witnessDatum = {0x01};
     WitnessSet.PlutusScript script = Fixtures.plutusScript(Language.V2, 0x42);
     WitnessSet wits =
-        new WitnessSet(List.of(), List.of(), List.of(), List.of(script), List.of(), List.of(witnessDatum), List.of());
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(script),
+            List.of(),
+            List.of(witnessDatum),
+            List.of());
     byte[] aux = {(byte) 0xa1, 0x00, 0x01};
 
     Transaction tx =
         Fixtures.tx(
             0x30,
             List.of(),
-            List.of(Fixtures.datumOut(addrA, 1_000_000L, new Transaction.Output.OutputDatum(null, inline))));
-    idx.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(tx, wits, aux, true))));
+            List.of(
+                Fixtures.datumOut(
+                    addrA, 1_000_000L, new Transaction.Output.OutputDatum(null, inline))));
+    idx.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(tx, wits, aux, true))));
 
     assertArrayEquals(witnessDatum, idx.datum(Blake2b.hash256(witnessDatum)).orElseThrow());
-    assertArrayEquals(inline, idx.datum(Blake2b.hash256(inline)).orElseThrow(), "inline datum resolvable by hash");
+    assertArrayEquals(
+        inline,
+        idx.datum(Blake2b.hash256(inline)).orElseThrow(),
+        "inline datum resolvable by hash");
     assertEquals(ScriptEntry.PLUTUS_V2, idx.script(script.scriptHash()).orElseThrow().language());
 
     Match m = idx.getMatch(new OutputRef(Fixtures.txId(0x30), 0)).orElseThrow();
@@ -138,7 +152,9 @@ final class IngestTest {
     // Block 1 creates a regular output (refA) and a collateral-eligible output (refColl).
     Transaction funding =
         Fixtures.tx(
-            0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.adaOut(addrC, 5_000_000L)));
+            0x10,
+            List.of(),
+            List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.adaOut(addrC, 5_000_000L)));
     idx.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(funding))));
 
     // Block 2: a phase-2-FAILED tx. Regular output must NOT be created; collateral input must be
@@ -146,15 +162,26 @@ final class IngestTest {
     Transaction.Collateral coll =
         new Transaction.Collateral(
             List.of(Fixtures.input(0x10, 1)), Fixtures.adaOut(addrC, 3_000_000L), 2_000_000L);
-    Transaction failed = Fixtures.txWithCollateral(0x20, List.of(Fixtures.adaOut(addrB, 9_000_000L)), coll);
-    idx.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(failed, Fixtures.emptyWits(), null, false))));
+    Transaction failed =
+        Fixtures.txWithCollateral(0x20, List.of(Fixtures.adaOut(addrB, 9_000_000L)), coll);
+    idx.apply(
+        new IngestBlock(
+            Fixtures.point(200, 0xB2),
+            2,
+            List.of(Fixtures.btx(failed, Fixtures.emptyWits(), null, false))));
 
-    assertTrue(idx.getMatch(new OutputRef(Fixtures.txId(0x20), 0)).isEmpty(), "regular output not created");
+    assertTrue(
+        idx.getMatch(new OutputRef(Fixtures.txId(0x20), 0)).isEmpty(),
+        "regular output not created");
     Match collReturn = idx.getMatch(new OutputRef(Fixtures.txId(0x20), 1)).orElseThrow();
     assertEquals(3_000_000L, collReturn.coin(), "collateral return at index past regular outputs");
 
-    assertFalse(idx.getMatch(new OutputRef(Fixtures.txId(0x10), 1)).orElseThrow().isUnspent(), "collateral spent");
-    assertTrue(idx.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent(), "regular input untouched");
+    assertFalse(
+        idx.getMatch(new OutputRef(Fixtures.txId(0x10), 1)).orElseThrow().isUnspent(),
+        "collateral spent");
+    assertTrue(
+        idx.getMatch(new OutputRef(Fixtures.txId(0x10), 0)).orElseThrow().isUnspent(),
+        "regular input untouched");
   }
 
   // ---- negative --------------------------------------------------------------------------------
@@ -175,7 +202,8 @@ final class IngestTest {
   @Test
   void spendingUnknownOutputIsNoop() {
     InMemoryIndex idx = new InMemoryIndex();
-    Transaction tx = Fixtures.tx(0x20, List.of(Fixtures.input(0x99, 0)), List.of(Fixtures.adaOut(addrA, 1L)));
+    Transaction tx =
+        Fixtures.tx(0x20, List.of(Fixtures.input(0x99, 0)), List.of(Fixtures.adaOut(addrA, 1L)));
     idx.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx))));
     assertTrue(idx.getMatch(new OutputRef(Fixtures.txId(0x99), 0)).isEmpty());
     assertEquals(1, idx.matchCount(), "only the created output is indexed");

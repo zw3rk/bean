@@ -228,7 +228,8 @@ final class SplashCfmmDatumDecoderTest {
 
     MultiAsset value() {
       return new MultiAsset(
-          java.util.Map.of(poolNft, BigInteger.ONE, assetY, BigInteger.ONE, lqToken, BigInteger.ONE));
+          java.util.Map.of(
+              poolNft, BigInteger.ONE, assetY, BigInteger.ONE, lqToken, BigInteger.ONE));
     }
   }
 }

@@ -225,8 +225,7 @@ final class SundaeSwapV3PoolAuditTest {
         0,
         scriptAddress(SundaeSwapV3.POOL_POLICY),
         2_000_000L,
-        KalxasFixtures.multiAsset(
-            new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE))),
+        KalxasFixtures.multiAsset(new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE))),
         Match.DatumRef.NONE,
         null,
         point(n));

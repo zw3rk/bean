@@ -98,7 +98,6 @@ final class MinswapV2PendingOrderContextTest {
     assertEquals(order.offerAmount(), intent.offer().amount());
     assertEquals(order.minimumReceiveAsset(), assetLabel(intent.minimumReceive()));
     assertEquals(order.minimumReceiveAmount(), intent.minimumReceive().amount());
-
   }
 
   @Test
@@ -298,8 +297,7 @@ final class MinswapV2PendingOrderContextTest {
       OrderFixture fixture, Transaction.Output.OutputDatum datum) {
     return new Transaction.Output(
         addressBytes(fixture.address()),
-        new Transaction.Value(
-            fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
+        new Transaction.Value(fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
         0,
         0,
         null,
@@ -322,8 +320,7 @@ final class MinswapV2PendingOrderContextTest {
     address[1] = (byte) (0x40 + n);
     return new Transaction.Output(
         address,
-        new Transaction.Value(
-            1_000_000L, KalxasFixtures.toLedger(MultiAsset.EMPTY)),
+        new Transaction.Value(1_000_000L, KalxasFixtures.toLedger(MultiAsset.EMPTY)),
         0,
         0,
         null,

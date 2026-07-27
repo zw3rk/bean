@@ -66,8 +66,7 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
     assertEquals(POOL.apiPoolId(), DEF.poolIdOf(POOL.value()).orElseThrow());
     assertTrue(DexRegistry.mainnet().poolDexOf(POOL.value()).isEmpty());
     assertTrue(
-        DexRegistry.mainnet().defs().stream()
-            .noneMatch(d -> d.dex() == Dex.SPECTRUM_LEGACY_CFMM));
+        DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == Dex.SPECTRUM_LEGACY_CFMM));
   }
 
   @Test
@@ -80,7 +79,9 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
 
     Map<AssetId, BigInteger> extraAsset = new LinkedHashMap<>(POOL.value().quantities());
     extraAsset.put(
-        new AssetId(HEX.parseHex("11111111111111111111111111111111111111111111111111111111"), HEX.parseHex("58")),
+        new AssetId(
+            HEX.parseHex("11111111111111111111111111111111111111111111111111111111"),
+            HEX.parseHex("58")),
         BigInteger.ONE);
 
     assertTrue(
@@ -150,9 +151,7 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
 
   @Test
   void localCfmmV1RejectsNonPositiveBoundaryQuantities() {
-    assertTrue(
-        decodeWith(POOL.value(), 0L).isEmpty(),
-        "zero ADA reserve must fail closed");
+    assertTrue(decodeWith(POOL.value(), 0L).isEmpty(), "zero ADA reserve must fail closed");
 
     for (BigInteger quantity : List.of(BigInteger.ZERO, NEGATIVE)) {
       Map<AssetId, BigInteger> tradedAssetReserve = mutableValue();
@@ -254,7 +253,8 @@ final class SpectrumLegacyCfmmPoolDecoderTest {
   }
 
   private static AssetId asset(Properties p, String prefix) {
-    return new AssetId(HEX.parseHex(required(p, prefix + "_policy")), HEX.parseHex(required(p, prefix + "_name")));
+    return new AssetId(
+        HEX.parseHex(required(p, prefix + "_policy")), HEX.parseHex(required(p, prefix + "_name")));
   }
 
   private static BigInteger bigInt(Properties p, String key) {

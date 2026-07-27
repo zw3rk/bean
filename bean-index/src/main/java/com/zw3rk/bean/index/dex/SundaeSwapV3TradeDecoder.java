@@ -31,8 +31,8 @@ import java.util.Optional;
  * Bounded SundaeSwap V3 scoop decoder.
  *
  * <p>SundaeSwap V3 is registered separately as a {@link DexDef}. This decoder provides the
- * transaction context needed beyond reserve-delta-only reconstruction: a current pool output and one
- * consumed swap-order datum must agree before the aggregate {@link DexTrade} is emitted.
+ * transaction context needed beyond reserve-delta-only reconstruction: a current pool output and
+ * one consumed swap-order datum must agree before the aggregate {@link DexTrade} is emitted.
  */
 public final class SundaeSwapV3TradeDecoder {
 
@@ -47,9 +47,9 @@ public final class SundaeSwapV3TradeDecoder {
   }
 
   /**
-   * Decode one aggregate pool-delta trade only when the consumed order datum validates the direction
-   * and minimum receive side. Multiple matching order datums are ambiguous under the current
-   * aggregate {@link DexTrade} shape and fail closed.
+   * Decode one aggregate pool-delta trade only when the consumed order datum validates the
+   * direction and minimum receive side. Multiple matching order datums are ambiguous under the
+   * current aggregate {@link DexTrade} shape and fail closed.
    */
   public Optional<DexTrade> decode(
       long slot,
@@ -80,8 +80,7 @@ public final class SundaeSwapV3TradeDecoder {
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {
       return Optional.empty();
     }
-    Optional<PoolState> current =
-        currentPool(slot, blockNo, tx, projected, previousPool.poolId());
+    Optional<PoolState> current = currentPool(slot, blockNo, tx, projected, previousPool.poolId());
     if (current.isEmpty() || !sameAssetPair(previousPool, current.get())) {
       return Optional.empty();
     }

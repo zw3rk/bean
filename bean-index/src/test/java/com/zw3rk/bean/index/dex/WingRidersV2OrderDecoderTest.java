@@ -30,8 +30,8 @@ import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -106,7 +106,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(null, WRT_TO_ADA.inlineDatum()))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders");
 
     assertEquals(1, orders.size());
     assertEquals(Dex.WINGRIDERS_V2, orders.get(0).dex());
@@ -128,7 +129,8 @@ final class WingRidersV2OrderDecoderTest {
                     ADA_TO_WRT.value(),
                     new Transaction.Output.OutputDatum(null, ADA_TO_WRT.inlineDatum()))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-ada");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-ada");
 
     assertEquals(1, orders.size());
     DexOrderIntent intent = orders.get(0).intent().orElseThrow();
@@ -168,7 +170,8 @@ final class WingRidersV2OrderDecoderTest {
                     ADA_TO_DJED.value(),
                     new Transaction.Output.OutputDatum(null, ADA_TO_DJED.inlineDatum()))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-djed");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-djed");
 
     assertEquals(1, orders.size());
     DexOrderIntent intent = orders.getFirst().intent().orElseThrow();
@@ -275,7 +278,8 @@ final class WingRidersV2OrderDecoderTest {
                     ADD_LIQUIDITY.value(),
                     new Transaction.Output.OutputDatum(null, ADD_LIQUIDITY.inlineDatum()))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-add");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-add");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().intent().isEmpty(), "non-swap request has no swap intent");
@@ -303,7 +307,8 @@ final class WingRidersV2OrderDecoderTest {
                     WITHDRAW_LIQUIDITY.value(),
                     new Transaction.Output.OutputDatum(null, WITHDRAW_LIQUIDITY.inlineDatum()))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-withdraw");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-withdraw");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().intent().isEmpty(), "non-swap request has no swap intent");
@@ -423,7 +428,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(null, inlineDatum))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-action");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-action");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().intent().isEmpty(), "unsupported action has no swap intent");
@@ -452,7 +458,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(null, inlineDatum))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-direction");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-direction");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().intent().isEmpty(), "unsupported direction has no swap intent");
@@ -480,7 +487,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(null, inlineDatum))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-minimum");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-minimum");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().intent().isEmpty(), "non-positive minimum has no swap intent");
@@ -517,7 +525,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(null, duplicateNativeDatum))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-duplicate");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-duplicate");
 
     assertEquals(2, orders.size(), "known request address outputs are still visible");
     assertArrayEquals(duplicateAdaDatum, orders.get(0).datum().orElseThrow());
@@ -539,7 +548,8 @@ final class WingRidersV2OrderDecoderTest {
                     WRT_TO_ADA.value(),
                     new Transaction.Output.OutputDatum(new byte[32], null))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-hash-only");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector().detect(tx, "tx-wingriders-hash-only");
 
     assertEquals(1, orders.size(), "known request address is still detected");
     assertTrue(orders.getFirst().datum().isEmpty(), "hash-only datum is not an inline datum");

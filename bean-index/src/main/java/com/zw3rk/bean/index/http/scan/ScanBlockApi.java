@@ -31,9 +31,9 @@ import java.util.OptionalLong;
 
 /**
  * Reshapes a decoded block into cardanoscan.io's {@code /block} JSON. A <b>pure</b> function over
- * the already-decoded {@link BlockHeader} + the block's owner-neutral transaction projections —
- * the server owns the bytes→{@code BlockView}→header/body decode and hands the pieces here, so this stays
- * synthetic- testable (construct the records, assert the JSON) with no CBOR in the loop.
+ * the already-decoded {@link BlockHeader} + the block's owner-neutral transaction projections — the
+ * server owns the bytes→{@code BlockView}→header/body decode and hands the pieces here, so this
+ * stays synthetic- testable (construct the records, assert the JSON) with no CBOR in the loop.
  *
  * <p>Real fields come from the network-protocols {@code BlockHeader} (hash, previous-block hash,
  * height, slot, body size, protocol version, the block producer's pool id from {@code

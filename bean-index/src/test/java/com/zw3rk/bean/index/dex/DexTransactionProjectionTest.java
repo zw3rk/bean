@@ -49,8 +49,7 @@ final class DexTransactionProjectionTest {
     Arrays.fill(txId, (byte) txIdByte);
     Transaction.Output output =
         new Transaction.Output(
-            new byte[] {0x61},
-            new Transaction.Value(2_000_000, MultiAsset.EMPTY));
+            new byte[] {0x61}, new Transaction.Value(2_000_000, MultiAsset.EMPTY));
     return new Transaction(
         txId, List.of(), java.util.Collections.nCopies(outputCount, output), 170_000);
   }

@@ -45,8 +45,8 @@ public final class Pools {
   }
 
   /**
-   * Like {@link #latestPerPool(IngestBlock, DexRegistry)}, but also resolves datum-hash pool outputs
-   * through {@code datumIndex} when the backend has already indexed the datum witness.
+   * Like {@link #latestPerPool(IngestBlock, DexRegistry)}, but also resolves datum-hash pool
+   * outputs through {@code datumIndex} when the backend has already indexed the datum witness.
    */
   public static Map<String, PoolState> latestPerPool(
       IngestBlock block, DexRegistry registry, QueryIndex datumIndex) {

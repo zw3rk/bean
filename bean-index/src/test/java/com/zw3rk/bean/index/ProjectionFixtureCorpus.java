@@ -124,8 +124,7 @@ final class ProjectionFixtureCorpus {
     Transaction.Output referenceOut =
         new Transaction.Output(
             Fixtures.baseAddress(0x05, 0x06),
-            new Transaction.Value(
-                2_000_000L, new MultiAsset(Map.of(referenceNft, BigInteger.ONE))),
+            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(referenceNft, BigInteger.ONE))),
             0,
             0,
             null,
@@ -135,9 +134,7 @@ final class ProjectionFixtureCorpus {
         Fixtures.txMint(
             0x20, List.of(), List.of(userOut, referenceOut), Fixtures.oneAsset(userToken, 3));
     return new IngestBlock(
-        Fixtures.point(200, 0xA2),
-        2,
-        List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true)));
+        Fixtures.point(200, 0xA2), 2, List.of(Fixtures.btx(tx, Fixtures.emptyWits(), null, true)));
   }
 
   private static IngestBlock burnedBlock(AssetId asset) {
@@ -156,16 +153,14 @@ final class ProjectionFixtureCorpus {
                                 2_000_000L,
                                 Fixtures.oneAsset(asset, 5))),
                         Fixtures.oneAsset(asset, 5)))));
-    Transaction burnTx =
-        Fixtures.txMint(0x31, List.of(), List.of(), Fixtures.oneAsset(asset, -5));
+    Transaction burnTx = Fixtures.txMint(0x31, List.of(), List.of(), Fixtures.oneAsset(asset, -5));
     return new IngestBlock(
         Fixtures.point(400, 0xA4),
         4,
         List.of(mint.transactions().getFirst(), Fixtures.btx(burnTx)));
   }
 
-  private static byte[] aux721(
-      AssetId id, String name, String ticker, int decimals, String image) {
+  private static byte[] aux721(AssetId id, String name, String ticker, int decimals, String image) {
     return new CborWriter()
         .writeTag(259)
         .writeMapHeader(1)

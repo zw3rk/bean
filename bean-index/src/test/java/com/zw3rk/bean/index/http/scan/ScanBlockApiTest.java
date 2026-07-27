@@ -61,8 +61,7 @@ final class ScanBlockApiTest {
       List<Transaction> txs,
       OptionalLong epoch,
       SlotTime slotTime) {
-    return ScanBlockApi.block(
-        blockHash, header, ScanTestProjection.all(txs), epoch, slotTime);
+    return ScanBlockApi.block(blockHash, header, ScanTestProjection.all(txs), epoch, slotTime);
   }
 
   private BlockHeader header(byte[] prevHash) {
@@ -234,8 +233,7 @@ final class ScanBlockApiTest {
   void undecodableHeaderKeepsCryptoNullAndTimestampAlwaysStubbed() {
     // An empty raw header (e.g. a synthetic BlockHeader) can't be decoded → crypto falls back to
     // null; timestamp is always stubbed (needs the genesis system-start).
-    String json =
-        block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1));
+    String json = block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1));
     assertTrue(json.contains("\"timestamp\":null"), json);
     assertTrue(json.contains("\"vrfVKey\":null"), json);
     assertTrue(json.contains("\"leaderVrf\":null"), json);
@@ -254,8 +252,7 @@ final class ScanBlockApiTest {
     long previewSystemStartMs = 1_666_656_000_000L; // 2022-10-25T00:00:00Z
     SlotTime uniform = SlotTime.of(previewSystemStartMs, 0L); // shelleyFirstSlot = 0 ⇒ 1s slots
     String json =
-        block(
-            BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), uniform);
+        block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), uniform);
     assertTrue(json.contains("\"timestamp\":\"2022-10-25T00:16:40Z\""), json);
     assertFalse(json.contains("\"timestamp\":null"), json);
   }
@@ -264,8 +261,7 @@ final class ScanBlockApiTest {
   void blockTimestampNullWhenNoGenesisClockWired() {
     // No SlotTime wired (null) → timestamp stays null-stubbed (registered in ScanStubs).
     String json =
-        block(
-            BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotTime) null);
+        block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotTime) null);
     assertTrue(json.contains("\"timestamp\":null"), json);
   }
 
@@ -285,8 +281,7 @@ final class ScanBlockApiTest {
   @Test
   void absentEpochAndGenesisPrevHashRenderNull() {
     // Empty prev-hash (genesis successor) → null; empty epoch (no epoch map) → null.
-    String json =
-        block(BLOCK_HASH, header(new byte[0]), List.of(), OptionalLong.empty());
+    String json = block(BLOCK_HASH, header(new byte[0]), List.of(), OptionalLong.empty());
     assertTrue(json.contains("\"previousBlockHash\":null"), json);
     assertTrue(json.contains("\"epoch\":null"), json);
     assertTrue(json.contains("\"txCount\":0"), json);

@@ -32,7 +32,6 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
@@ -50,8 +49,7 @@ final class GeniusYieldConfigDecoderTest {
             "/dex/geniusyield/config/config-v1_1-c8ad.properties")) {
       ConfigFixture fixture = loadConfig(resource);
 
-      GeniusYieldConfigDecoder.Config config =
-          DECODER.decode(fixture.inlineDatum()).orElseThrow();
+      GeniusYieldConfigDecoder.Config config = DECODER.decode(fixture.inlineDatum()).orElseThrow();
 
       assertEquals(fixture.expectedSignatoryCount(), config.signatories().size(), resource);
       for (int i = 0; i < fixture.signatories().size(); i++) {
@@ -88,29 +86,29 @@ final class GeniusYieldConfigDecoderTest {
     AssetId expected = fixture.refNft();
 
     assertTrue(
-        DECODER.decode(fixture.inlineDatum(), new MultiAsset(Map.of(expected, BigInteger.ONE)), expected)
+        DECODER
+            .decode(
+                fixture.inlineDatum(), new MultiAsset(Map.of(expected, BigInteger.ONE)), expected)
             .isPresent());
     assertTrue(DECODER.decode(fixture.inlineDatum(), MultiAsset.EMPTY, expected).isEmpty());
     assertTrue(
         DECODER
             .decode(
-                fixture.inlineDatum(),
-                new MultiAsset(Map.of(expected, BigInteger.TWO)),
-                expected)
+                fixture.inlineDatum(), new MultiAsset(Map.of(expected, BigInteger.TWO)), expected)
             .isEmpty());
     assertTrue(
         DECODER
             .decode(
                 fixture.inlineDatum(),
-                new MultiAsset(
-                    Map.of(expected, BigInteger.ONE, wrongAsset(0x44), BigInteger.ONE)),
+                new MultiAsset(Map.of(expected, BigInteger.ONE, wrongAsset(0x44), BigInteger.ONE)),
                 expected)
             .isEmpty());
 
     AssetId wrongName = new AssetId(expected.policyId(), mutated(expected.assetName()));
     assertTrue(
         DECODER
-            .decode(fixture.inlineDatum(), new MultiAsset(Map.of(wrongName, BigInteger.ONE)), expected)
+            .decode(
+                fixture.inlineDatum(), new MultiAsset(Map.of(wrongName, BigInteger.ONE)), expected)
             .isEmpty());
   }
 
@@ -123,156 +121,44 @@ final class GeniusYieldConfigDecoderTest {
     assertTrue(DECODER.decode(new byte[] {0x01, 0x02}).isEmpty());
     assertTrue(
         DECODER
-            .decode(
-                configDatum(
-                    1,
-                    8,
-                    List.of(signer),
-                    1,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+            .decode(configDatum(1, 8, List.of(signer), 1, nft, feePayment, 1, 1, 3, 1000, 1, 2))
+            .isEmpty());
+    assertTrue(
+        DECODER
+            .decode(configDatum(0, 7, List.of(signer), 1, nft, feePayment, 1, 1, 3, 1000, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
             .decode(
                 configDatum(
-                    0,
-                    7,
-                    List.of(signer),
-                    1,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+                    0, 8, List.of(repeated(0x11, 27)), 1, nft, feePayment, 1, 1, 3, 1000, 1, 2))
+            .isEmpty());
+    assertTrue(
+        DECODER
+            .decode(configDatum(0, 8, List.of(signer), 2, nft, feePayment, 1, 1, 3, 1000, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
             .decode(
                 configDatum(
-                    0,
-                    8,
-                    List.of(repeated(0x11, 27)),
-                    1,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+                    0, 8, List.of(signer), 1, repeated(0x22, 27), feePayment, 1, 1, 3, 1000, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
             .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    2,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+                configDatum(0, 8, List.of(signer), 1, nft, repeated(0x33, 27), 1, 1, 3, 1000, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
-            .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    1,
-                    repeated(0x22, 27),
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+            .decode(configDatum(0, 8, List.of(signer), 1, nft, feePayment, -1, 1, 3, 1000, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
-            .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    1,
-                    nft,
-                    repeated(0x33, 27),
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
+            .decode(configDatum(0, 8, List.of(signer), 1, nft, feePayment, 1, 1, 3, 0, 1, 2))
             .isEmpty());
     assertTrue(
         DECODER
-            .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    1,
-                    nft,
-                    feePayment,
-                    -1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    2))
-            .isEmpty());
-    assertTrue(
-        DECODER
-            .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    1,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    0,
-                    1,
-                    2))
-            .isEmpty());
-    assertTrue(
-        DECODER
-            .decode(
-                configDatum(
-                    0,
-                    8,
-                    List.of(signer),
-                    1,
-                    nft,
-                    feePayment,
-                    1,
-                    1,
-                    3,
-                    1000,
-                    1,
-                    0))
+            .decode(configDatum(0, 8, List.of(signer), 1, nft, feePayment, 1, 1, 3, 1000, 1, 0))
             .isEmpty());
   }
 

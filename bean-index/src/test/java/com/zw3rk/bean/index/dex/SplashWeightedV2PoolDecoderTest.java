@@ -70,8 +70,7 @@ final class SplashWeightedV2PoolDecoderTest {
     assertEquals(fixture.poolId(), DEF.poolIdOf(fixture.value()).orElseThrow());
     assertTrue(DexRegistry.mainnet().poolDexOf(fixture.value()).isEmpty());
     assertTrue(
-        DexRegistry.mainnet().defs().stream()
-            .noneMatch(d -> d.dex() == Dex.SPLASH_WEIGHTED_V2));
+        DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == Dex.SPLASH_WEIGHTED_V2));
   }
 
   @Test

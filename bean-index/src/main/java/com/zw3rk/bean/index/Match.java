@@ -24,9 +24,9 @@ import java.util.Optional;
 
 /**
  * A matched transaction output, with its full create/spend lifecycle — the unit the index stores
- * and the Kupo {@code /matches} object serialises (ADR-0011, Tier&nbsp;1). A match is created when a
- * block produces the output ({@link #createdAt}) and is completed in place when a later block spends
- * it ({@link #spentAt}); an unspent output has a {@code null} {@link #spentAt}.
+ * and the Kupo {@code /matches} object serialises (ADR-0011, Tier&nbsp;1). A match is created when
+ * a block produces the output ({@link #createdAt}) and is completed in place when a later block
+ * spends it ({@link #spentAt}); an unspent output has a {@code null} {@link #spentAt}.
  *
  * <p>Immutable value: byte[] components are defensively copied and {@code equals}/{@code hashCode}
  * are by value. {@link #withSpend} returns a new, spent match (the rollback-aware index keeps the
@@ -77,7 +77,8 @@ public record Match(
       DatumRef datum,
       byte[] scriptHash,
       IndexPoint createdAt) {
-    return new Match(ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt, null);
+    return new Match(
+        ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt, null);
   }
 
   /** The raw address bytes. <b>Returns a copy.</b> */
@@ -116,7 +117,8 @@ public record Match(
     if (spentAt != null) {
       throw new IllegalStateException("output " + ref + " already spent at " + spentAt.point());
     }
-    return new Match(ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt, spend);
+    return new Match(
+        ref, transactionIndex, address, coin, assets, datum, scriptHash, createdAt, spend);
   }
 
   @Override
@@ -208,7 +210,9 @@ public record Match(
       return new DatumRef(Kind.INLINE, hash, inline);
     }
 
-    /** The datum hash (present for HASH and INLINE; {@code null} for NONE). <b>Returns a copy.</b> */
+    /**
+     * The datum hash (present for HASH and INLINE; {@code null} for NONE). <b>Returns a copy.</b>
+     */
     @Override
     public byte[] hash() {
       return hash == null ? null : hash.clone();

@@ -81,8 +81,7 @@ final class PendingOrderDetectorTest {
                     new Transaction.Value(
                         5_000_000L,
                         KalxasFixtures.toLedger(
-                            new MultiAsset(
-                                Map.of(tradedAsset(), BigInteger.valueOf(99_000L))))),
+                            new MultiAsset(Map.of(tradedAsset(), BigInteger.valueOf(99_000L))))),
                     0,
                     0,
                     null,

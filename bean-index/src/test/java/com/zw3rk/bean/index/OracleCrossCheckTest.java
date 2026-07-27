@@ -46,7 +46,9 @@ final class OracleCrossCheckTest {
                     Fixtures.tx(
                         0x10,
                         List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.adaOut(addrB, 2_000_000L)))))));
+                        List.of(
+                            Fixtures.adaOut(addrA, 1_000_000L),
+                            Fixtures.adaOut(addrB, 2_000_000L)))))));
     return idx;
   }
 
@@ -68,7 +70,8 @@ final class OracleCrossCheckTest {
     OutputRef phantom = new OutputRef(Fixtures.txId(0x99), 0);
     Map<OutputRef, OracleUtxo> oracle = new LinkedHashMap<>();
     oracle.put(refA, new OracleUtxo(999L, MultiAsset.EMPTY)); // wrong coin -> mismatched
-    oracle.put(phantom, new OracleUtxo(5L, MultiAsset.EMPTY)); // oracle has it, bean doesn't -> missing
+    oracle.put(
+        phantom, new OracleUtxo(5L, MultiAsset.EMPTY)); // oracle has it, bean doesn't -> missing
     // refB is in bean but not in the oracle -> extraInBean
 
     OracleCrossCheck.Report report = OracleCrossCheck.compareUtxo(idx, oracle);
@@ -86,13 +89,19 @@ final class OracleCrossCheckTest {
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
-            List.of(Fixtures.btx(Fixtures.tx(0x20, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.adaOut(addrB, 900_000L)))))));
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(
+                        0x20,
+                        List.of(Fixtures.input(0x10, 0)),
+                        List.of(Fixtures.adaOut(addrB, 900_000L)))))));
 
     // Oracle (post-spend) has refB (original) + the new (tx20,0); refA is gone.
     Map<OutputRef, OracleUtxo> oracle = new LinkedHashMap<>();
     oracle.put(refB, new OracleUtxo(2_000_000L, MultiAsset.EMPTY));
     oracle.put(new OutputRef(Fixtures.txId(0x20), 0), new OracleUtxo(900_000L, MultiAsset.EMPTY));
 
-    assertTrue(OracleCrossCheck.compareUtxo(idx, oracle).isClean(), "spent refA excluded from both");
+    assertTrue(
+        OracleCrossCheck.compareUtxo(idx, oracle).isClean(), "spent refA excluded from both");
   }
 }

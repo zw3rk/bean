@@ -113,8 +113,7 @@ final class RocksDbIndexTest {
     byte[] legacyKey =
         HexFormat.of()
             .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
-    com.zw3rk.bean.kalxas.model.AssetId legacyAsset =
-        IndexCodecs.assetIdFromKey(legacyKey);
+    com.zw3rk.bean.kalxas.model.AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
     assertEquals(KalxasFixtures.asset(BEAN), legacyAsset);
     assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
 

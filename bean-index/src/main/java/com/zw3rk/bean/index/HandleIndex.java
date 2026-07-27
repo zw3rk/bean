@@ -70,8 +70,7 @@ public final class HandleIndex {
       Objects.requireNonNull(history, "history");
       policies = policies.stream().map(byte[]::clone).toList();
       Map<String, List<Move>> copy = new LinkedHashMap<>();
-      history.forEach(
-          (handle, moves) -> copy.put(AdaHandle.normalize(handle), List.copyOf(moves)));
+      history.forEach((handle, moves) -> copy.put(AdaHandle.normalize(handle), List.copyOf(moves)));
       history = Collections.unmodifiableMap(copy);
     }
 
@@ -174,11 +173,9 @@ public final class HandleIndex {
       if (!projected.transaction().phase2Valid()) {
         continue; // phase-2-failed txs create only collateral
       }
-      for (LedgerIndexingProjection.CreatedOutput created :
-          projected.effects().createdOutputs()) {
+      for (LedgerIndexingProjection.CreatedOutput created : projected.effects().createdOutputs()) {
         LedgerIndexingProjection.Output output = created.output();
-        for (AssetId asset :
-            LedgerValueAdapter.multiAsset(output.value()).quantities().keySet()) {
+        for (AssetId asset : LedgerValueAdapter.multiAsset(output.value()).quantities().keySet()) {
           if (isHandleAsset(asset)) {
             blockHolder.put(AdaHandle.handleName(asset.assetName()), output.address());
           }

@@ -19,8 +19,8 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
-import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -81,9 +81,12 @@ public final class InMemoryIndex implements LiveIndex {
   private final Map<Long, List<MetadataEntry>> metadataBySlot = new HashMap<>();
   private final Map<AssetId, BigInteger> assetSupply = new HashMap<>();
   private final Map<AssetId, Long> assetFirstMint = new HashMap<>();
-  private final Map<AssetId, List<MintEvent>> mintHistory = new HashMap<>(); // asset -> events, oldest first
-  private final Map<Credential, List<AccountUpdate>> accountUpdates = new HashMap<>(); // stake -> updates
-  private final java.util.TreeMap<Long, int[]> blockProto = new java.util.TreeMap<>(); // slot -> [maj,min]
+  private final Map<AssetId, List<MintEvent>> mintHistory =
+      new HashMap<>(); // asset -> events, oldest first
+  private final Map<Credential, List<AccountUpdate>> accountUpdates =
+      new HashMap<>(); // stake -> updates
+  private final java.util.TreeMap<Long, int[]> blockProto =
+      new java.util.TreeMap<>(); // slot -> [maj,min]
 
   // --- rollback journal -------------------------------------------------------------------------
   private final Deque<BlockUndo> undoLog = new ArrayDeque<>();
@@ -147,13 +150,14 @@ public final class InMemoryIndex implements LiveIndex {
       case IndexMutation.PutScript m -> putScript(undo, m.hash(), m.entry());
       case IndexMutation.CreateOutput m -> createOutput(undo, m.match());
       case IndexMutation.SpendOutput m ->
-          spendOutput(
-              undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
-      case IndexMutation.ApplyMint m -> applyMint(undo, m.asset(), m.quantity(), m.slot(), m.txId());
+          spendOutput(undo, m.ref(), m.point(), m.spendingTxId(), m.inputIndex(), m.redeemer());
+      case IndexMutation.ApplyMint m ->
+          applyMint(undo, m.asset(), m.quantity(), m.slot(), m.txId());
       case IndexMutation.PutAccountUpdate m ->
           applyAccountUpdate(
               undo, m.stake(), new AccountUpdate(m.type(), m.slot(), m.txId(), m.target()));
-      case IndexMutation.PutBlockProtocol m -> applyBlockProtocol(undo, m.slot(), m.major(), m.minor());
+      case IndexMutation.PutBlockProtocol m ->
+          applyBlockProtocol(undo, m.slot(), m.major(), m.minor());
     }
   }
 
@@ -545,8 +549,9 @@ public final class InMemoryIndex implements LiveIndex {
         .values()
         .forEach(
             v ->
-                counts.computeIfAbsent(
-                    (((long) v[0]) << 32) | (v[1] & 0xffffffffL), k -> new long[1])[0]++);
+                counts
+                    .computeIfAbsent(
+                        (((long) v[0]) << 32) | (v[1] & 0xffffffffL), k -> new long[1])[0]++);
     List<BlockProtoCount> out = new ArrayList<>();
     counts.forEach(
         (packed, cnt) ->
@@ -571,7 +576,8 @@ public final class InMemoryIndex implements LiveIndex {
                         > 0)
         .sorted(
             Comparator.comparing(
-                m -> IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref()), Arrays::compareUnsigned))
+                m -> IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref()),
+                Arrays::compareUnsigned))
         .limit(limit)
         .toList();
   }

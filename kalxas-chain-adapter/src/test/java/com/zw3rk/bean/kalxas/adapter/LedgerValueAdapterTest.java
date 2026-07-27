@@ -69,8 +69,7 @@ final class LedgerValueAdapterTest {
     BigInteger beyondLong = BigInteger.ONE.shiftLeft(80).add(BigInteger.valueOf(17));
     LedgerTransactionProjection.Asset burned =
         asset(new byte[] {1}, new byte[] {2}, BigInteger.valueOf(-7));
-    LedgerTransactionProjection.Asset minted =
-        asset(new byte[] {3}, new byte[] {4}, beyondLong);
+    LedgerTransactionProjection.Asset minted = asset(new byte[] {3}, new byte[] {4}, beyondLong);
 
     MultiAsset converted =
         LedgerValueAdapter.multiAsset(
@@ -78,8 +77,10 @@ final class LedgerValueAdapterTest {
 
     assertEquals(
         Map.of(
-            new AssetId(new byte[] {1}, new byte[] {2}), BigInteger.valueOf(-7),
-            new AssetId(new byte[] {3}, new byte[] {4}), beyondLong),
+            new AssetId(new byte[] {1}, new byte[] {2}),
+            BigInteger.valueOf(-7),
+            new AssetId(new byte[] {3}, new byte[] {4}),
+            beyondLong),
         converted.quantities());
   }
 

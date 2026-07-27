@@ -66,8 +66,7 @@ public sealed interface IndexMutation
   static ApplyMint applyProjectedMint(
       LedgerTransactionProjection.Asset asset, long slot, byte[] transactionId) {
     Objects.requireNonNull(asset, "asset");
-    return new ApplyMint(
-        LedgerValueAdapter.assetId(asset), asset.quantity(), slot, transactionId);
+    return new ApplyMint(LedgerValueAdapter.assetId(asset), asset.quantity(), slot, transactionId);
   }
 
   /** Adapt one supported stake-account change into the index's historical mutation value. */

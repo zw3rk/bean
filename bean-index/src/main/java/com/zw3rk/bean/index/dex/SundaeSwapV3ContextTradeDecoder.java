@@ -28,7 +28,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-/** Opt-in SundaeSwap V3 tx-context decoder for registered pools that require spent-output context. */
+/**
+ * Opt-in SundaeSwap V3 tx-context decoder for registered pools that require spent-output context.
+ */
 final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTradeDecoder {
 
   private final SundaeSwapV3 def;

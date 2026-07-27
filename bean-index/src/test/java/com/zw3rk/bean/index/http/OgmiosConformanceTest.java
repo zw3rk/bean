@@ -333,8 +333,7 @@ final class OgmiosConformanceTest {
                 + name
                 + "\":7}}"),
         mismatch);
-    assertTrue(
-        mismatch.contains("\"valueProduced\":{\"ada\":{\"lovelace\":4000000}}"), mismatch);
+    assertTrue(mismatch.contains("\"valueProduced\":{\"ada\":{\"lovelace\":4000000}}"), mismatch);
     assertTrue(
         collateral.contains(
             "\"unsuitableCollateralValue\":{\"ada\":{\"lovelace\":2000000},\""

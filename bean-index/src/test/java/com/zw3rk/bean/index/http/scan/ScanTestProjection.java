@@ -23,7 +23,9 @@ import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.List;
 
-/** Matching owner-neutral views for synthetic Scan API tests that construct decoded transactions. */
+/**
+ * Matching owner-neutral views for synthetic Scan API tests that construct decoded transactions.
+ */
 public final class ScanTestProjection {
 
   private static final byte[] EMPTY_MAP = {(byte) 0xa0};

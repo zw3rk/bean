@@ -67,8 +67,7 @@ final class AssetAnalyticsTest {
 
     assertEquals(
         BigInteger.valueOf(100), AssetAnalytics.totalSupply(idx, KalxasFixtures.asset(foo)));
-    assertEquals(
-        100L, AssetAnalytics.firstMintSlot(idx, KalxasFixtures.asset(foo)).orElseThrow());
+    assertEquals(100L, AssetAnalytics.firstMintSlot(idx, KalxasFixtures.asset(foo)).orElseThrow());
     Map<String, BigInteger> h1 = AssetAnalytics.holders(idx, KalxasFixtures.asset(foo));
     assertEquals(2, h1.size());
     assertEquals(BigInteger.valueOf(60), h1.get(hex(addrA)));
@@ -168,36 +167,24 @@ final class AssetAnalyticsTest {
                         Fixtures.oneAsset(baz, 10))))));
 
     assertEquals(
-        Set.of(
-            KalxasFixtures.asset(foo),
-            KalxasFixtures.asset(bar),
-            KalxasFixtures.asset(baz)),
+        Set.of(KalxasFixtures.asset(foo), KalxasFixtures.asset(bar), KalxasFixtures.asset(baz)),
         Set.copyOf(idx.mintedAssets()),
         "minted-asset registry");
 
     assertEquals(
-        List.of(
-            KalxasFixtures.asset(foo),
-            KalxasFixtures.asset(bar),
-            KalxasFixtures.asset(baz)),
+        List.of(KalxasFixtures.asset(foo), KalxasFixtures.asset(bar), KalxasFixtures.asset(baz)),
         AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.TOP_SUPPLY, 10).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
         "by supply: FOO 100 > BAR 60 > BAZ 10");
     assertEquals(
-        List.of(
-            KalxasFixtures.asset(bar),
-            KalxasFixtures.asset(foo),
-            KalxasFixtures.asset(baz)),
+        List.of(KalxasFixtures.asset(bar), KalxasFixtures.asset(foo), KalxasFixtures.asset(baz)),
         AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.MOST_HOLDERS, 10).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
         "by holders: BAR 3 > FOO 2 > BAZ 1");
     assertEquals(
-        List.of(
-            KalxasFixtures.asset(baz),
-            KalxasFixtures.asset(bar),
-            KalxasFixtures.asset(foo)),
+        List.of(KalxasFixtures.asset(baz), KalxasFixtures.asset(bar), KalxasFixtures.asset(foo)),
         AssetAnalytics.leaderboard(idx, AssetAnalytics.Ranking.NEWEST, 10).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
@@ -381,9 +368,7 @@ final class AssetAnalyticsTest {
                     Fixtures.txMint(
                         0x40,
                         List.of(),
-                        List.of(
-                            Fixtures.assetOut(
-                                addrC, 1_000_000L, Fixtures.oneAsset(burned, 5))),
+                        List.of(Fixtures.assetOut(addrC, 1_000_000L, Fixtures.oneAsset(burned, 5))),
                         Fixtures.oneAsset(burned, 5))))));
     idx.apply(
         new IngestBlock(

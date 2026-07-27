@@ -251,11 +251,9 @@ final class WingRidersV2PoolDecoderTest {
 
     assertEquals(before.poolId(), after.poolId());
     assertEquals(
-        STAKING_REWARD_SCOOP.expectedDeltaReserveA(),
-        after.reserveA().subtract(before.reserveA()));
+        STAKING_REWARD_SCOOP.expectedDeltaReserveA(), after.reserveA().subtract(before.reserveA()));
     assertEquals(
-        STAKING_REWARD_SCOOP.expectedDeltaReserveB(),
-        after.reserveB().subtract(before.reserveB()));
+        STAKING_REWARD_SCOOP.expectedDeltaReserveB(), after.reserveB().subtract(before.reserveB()));
     assertTrue(STAKING_REWARD_SCOOP.expectedDeltaReserveA().signum() > 0);
     assertEquals(BigInteger.ZERO, STAKING_REWARD_SCOOP.expectedDeltaReserveB());
     assertEquals(BEFORE_STAKING_REWARD.treasuryA(), AFTER_STAKING_REWARD.treasuryA());
@@ -370,7 +368,8 @@ final class WingRidersV2PoolDecoderTest {
         DEF.decodePool(
                 AFTER.value(),
                 AFTER.coin(),
-                compactPoolDatum(requestCredentialHash(), Optional.empty(), Optional.of(missingAsset)),
+                compactPoolDatum(
+                    requestCredentialHash(), Optional.empty(), Optional.of(missingAsset)),
                 poolAddress(),
                 1,
                 1,

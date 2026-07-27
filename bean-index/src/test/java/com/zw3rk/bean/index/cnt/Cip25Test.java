@@ -25,7 +25,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
-/** CIP-25 metadata extraction across aux-data shapes + v1/v2 key encodings (ADR-0011; rules 4/8). */
+/**
+ * CIP-25 metadata extraction across aux-data shapes + v1/v2 key encodings (ADR-0011; rules 4/8).
+ */
 final class Cip25Test {
 
   private static final byte[] POLICY =
@@ -156,7 +158,9 @@ final class Cip25Test {
   void nullEmptyAndMalformedYieldEmpty() {
     assertTrue(Cip25.extractAll(null).isEmpty());
     assertTrue(Cip25.extractAll(new byte[0]).isEmpty());
-    assertTrue(Cip25.extractAll(new byte[] {(byte) 0x9f, (byte) 0xff, 0x00, 0x42}).isEmpty(), "garbage: no crash");
+    assertTrue(
+        Cip25.extractAll(new byte[] {(byte) 0x9f, (byte) 0xff, 0x00, 0x42}).isEmpty(),
+        "garbage: no crash");
     assertEquals(
         AssetId.class,
         new AssetId(POLICY, "x".getBytes(StandardCharsets.UTF_8)).getClass()); // sanity

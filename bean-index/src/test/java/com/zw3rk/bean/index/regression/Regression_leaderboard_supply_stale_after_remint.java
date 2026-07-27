@@ -61,8 +61,7 @@ final class Regression_leaderboard_supply_stale_after_remint {
           BigInteger.valueOf(15),
           rocks.assetSupply(KalxasFixtures.asset(FOO)),
           "persisted supply projection");
-      assertEquals(
-          1, AssetAnalytics.holderCount(rocks, KalxasFixtures.asset(FOO)), "same holder");
+      assertEquals(1, AssetAnalytics.holderCount(rocks, KalxasFixtures.asset(FOO)), "same holder");
 
       assertAll(
           () ->

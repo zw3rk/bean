@@ -28,8 +28,8 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -85,9 +85,11 @@ final class MuesliSwapOrderBookTest {
             List.of(),
             List.of(
                 output(V1, null),
-                output(V11, new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null))));
+                output(
+                    V11, new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null))));
 
-    List<PendingDexOrder> orders = new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli");
+    List<PendingDexOrder> orders =
+        new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli");
 
     assertEquals(2, orders.size());
     assertEquals(Dex.MUESLISWAP_ORDERBOOK, orders.get(0).dex());
@@ -123,8 +125,10 @@ final class MuesliSwapOrderBookTest {
                     new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null),
                     wrongV11)));
 
-    assertTrue(new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli-wrong").isEmpty());
-    assertTrue(new PendingOrderTransactionDetector().detect(tx, "tx-muesli-wrong-mainnet").isEmpty());
+    assertTrue(
+        new PendingOrderTransactionDetector(localRegistry).detect(tx, "tx-muesli-wrong").isEmpty());
+    assertTrue(
+        new PendingOrderTransactionDetector().detect(tx, "tx-muesli-wrong-mainnet").isEmpty());
 
     IngestBlock block = new IngestBlock(Fixtures.point(901, 0x70), 45, List.of(Fixtures.btx(tx)));
     DexCntEnricher.BlockDexRows rows = new DexCntEnricher(localRegistry).enrich(block);
@@ -155,7 +159,8 @@ final class MuesliSwapOrderBookTest {
             List.of(),
             List.of(
                 output(V1, null),
-                output(V11, new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null))));
+                output(
+                    V11, new Transaction.Output.OutputDatum(V11.datumHash().orElseThrow(), null))));
     IngestBlock block = new IngestBlock(Fixtures.point(900, 0x6F), 44, List.of(Fixtures.btx(tx)));
 
     DexCntEnricher.BlockDexRows rows = new DexCntEnricher(localRegistry).enrich(block);
@@ -168,10 +173,12 @@ final class MuesliSwapOrderBookTest {
   @Test
   void fixtureCredentialsMatchRecognizerConstants() {
     assertArrayEquals(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_CRED_HEX), V1.paymentCredential());
-    assertArrayEquals(HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_1_CRED_HEX), V11.paymentCredential());
+    assertArrayEquals(
+        HEX.parseHex(MuesliSwapOrderBook.ORDER_V1_1_CRED_HEX), V11.paymentCredential());
   }
 
-  private static Transaction.Output output(OrderFixture fixture, Transaction.Output.OutputDatum datum) {
+  private static Transaction.Output output(
+      OrderFixture fixture, Transaction.Output.OutputDatum datum) {
     return outputAt(fixture, datum, fixture.paymentCredential());
   }
 

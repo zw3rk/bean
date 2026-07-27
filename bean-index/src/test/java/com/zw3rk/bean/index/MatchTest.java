@@ -70,7 +70,9 @@ final class MatchTest {
 
   @Test
   void doubleSpendRejected() {
-    Match spent = unspentAdaOutput().withSpend(new Spend(Fixtures.point(200, 0xBB), Fixtures.txId(0x22), 0, null));
+    Match spent =
+        unspentAdaOutput()
+            .withSpend(new Spend(Fixtures.point(200, 0xBB), Fixtures.txId(0x22), 0, null));
     assertThrows(
         IllegalStateException.class,
         () -> spent.withSpend(new Spend(Fixtures.point(201, 0xCC), Fixtures.txId(0x33), 0, null)));
@@ -166,7 +168,8 @@ final class MatchTest {
     assertThrows(IllegalArgumentException.class, () -> DatumRef.ofHash(new byte[31]));
     assertThrows(NullPointerException.class, () -> DatumRef.ofInline(Fixtures.hash32(1), null));
     assertThrows(
-        IllegalArgumentException.class, () -> new DatumRef(DatumRef.Kind.NONE, Fixtures.hash32(1), null));
+        IllegalArgumentException.class,
+        () -> new DatumRef(DatumRef.Kind.NONE, Fixtures.hash32(1), null));
   }
 
   // ---- Spend -----------------------------------------------------------------------------------
@@ -187,7 +190,11 @@ final class MatchTest {
 
   @Test
   void spendRejectsBadFields() {
-    assertThrows(IllegalArgumentException.class, () -> new Spend(Fixtures.point(1, 1), new byte[31], 0, null));
-    assertThrows(IllegalArgumentException.class, () -> new Spend(Fixtures.point(1, 1), Fixtures.txId(1), -1, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Spend(Fixtures.point(1, 1), new byte[31], 0, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new Spend(Fixtures.point(1, 1), Fixtures.txId(1), -1, null));
   }
 }

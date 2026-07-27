@@ -28,12 +28,10 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /** Source/provenance policy for merged Cardano token metadata. */
@@ -300,9 +298,7 @@ final class TokenMetadataResolverTest {
             List.of(),
             List.of(
                 Fixtures.assetOut(
-                    addr,
-                    2_000_000L,
-                    KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
+                    addr, 2_000_000L, KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
             KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)));
     BlockTransaction btx =
         Fixtures.btx(tx, Fixtures.emptyWits(), aux721(asset, name, ticker, decimals, image), true);

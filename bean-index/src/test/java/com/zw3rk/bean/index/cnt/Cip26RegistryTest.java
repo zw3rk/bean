@@ -39,7 +39,9 @@ final class Cip26RegistryTest {
 
   private String mappingJson() {
     return "{"
-        + "\"subject\":\"" + Cip26Registry.subjectOf(bean) + "\","
+        + "\"subject\":\""
+        + Cip26Registry.subjectOf(bean)
+        + "\","
         + "\"name\":{\"value\":\"Bean Token\",\"sequenceNumber\":0,\"signatures\":[]},"
         + "\"ticker\":{\"value\":\"BEAN\",\"sequenceNumber\":0,\"signatures\":[]},"
         + "\"decimals\":{\"value\":6,\"sequenceNumber\":0,\"signatures\":[]},"
@@ -74,7 +76,9 @@ final class Cip26RegistryTest {
 
   @Test
   void subjectIsPolicyConcatAssetNameHex() {
-    assertEquals(HEX.formatHex(bean.policyId()) + HEX.formatHex(bean.assetName()), Cip26Registry.subjectOf(bean));
+    assertEquals(
+        HEX.formatHex(bean.policyId()) + HEX.formatHex(bean.assetName()),
+        Cip26Registry.subjectOf(bean));
   }
 
   @Test
@@ -82,7 +86,9 @@ final class Cip26RegistryTest {
     Cip26Entry bare = Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"ticker\":\"X\"}");
     assertEquals("X", bare.ticker());
     assertThrows(IllegalArgumentException.class, () -> Cip26Registry.parseEntry("[]"));
-    assertThrows(IllegalArgumentException.class, () -> Cip26Registry.parseEntry("{\"name\":{\"value\":\"x\"}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Cip26Registry.parseEntry("{\"name\":{\"value\":\"x\"}}"));
   }
 
   @Test
@@ -98,7 +104,8 @@ final class Cip26RegistryTest {
         () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":-1}}"));
     assertThrows(
         IllegalArgumentException.class,
-        () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":2147483648}}"));
+        () ->
+            Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":2147483648}}"));
     assertThrows(
         IllegalArgumentException.class,
         () -> Cip26Registry.parseEntry("{\"subject\":\"abcd\",\"decimals\":{\"value\":\"6\"}}"));

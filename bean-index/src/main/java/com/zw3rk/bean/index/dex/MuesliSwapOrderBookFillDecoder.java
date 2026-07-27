@@ -281,8 +281,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return false;
   }
 
-  private static boolean exactValue(
-      LedgerTransactionProjection.Value value, AssetAmount expected) {
+  private static boolean exactValue(LedgerTransactionProjection.Value value, AssetAmount expected) {
     MultiAsset assets = LedgerValueAdapter.multiAsset(value);
     if (!allAssetQuantitiesPositive(assets)) {
       return false;

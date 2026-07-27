@@ -88,8 +88,7 @@ final class IndexSnapshotTest {
     assertEquals(original.matchCount(), loaded.matchCount());
     assertEquals(original.allMatches(), loaded.allMatches(), "match set survives the round-trip");
     assertEquals(BigInteger.valueOf(7), loaded.assetSupply(KalxasFixtures.asset(bean)));
-    assertEquals(
-        100L, loaded.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
+    assertEquals(100L, loaded.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
 
     // Secondary keys were rebuilt from the matches.
     assertEquals(
@@ -141,8 +140,7 @@ final class IndexSnapshotTest {
     assertEquals(List.of(decodedMatch), loaded.allMatches());
     assertArrayEquals(legacyMatch, MatchCodec.encode(loaded.allMatches().getFirst()));
     assertEquals(BigInteger.valueOf(7), loaded.assetSupply(KalxasFixtures.asset(bean)));
-    assertEquals(
-        100L, loaded.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
+    assertEquals(100L, loaded.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
 
     Path rewritten = dir.resolve("rewritten");
     IndexSnapshot.save(loaded, rewritten);

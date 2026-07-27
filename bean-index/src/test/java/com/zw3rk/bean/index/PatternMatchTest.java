@@ -19,8 +19,8 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import org.junit.jupiter.api.Test;
 
 /** The per-match {@link Pattern#matches} predicate, per variant (ADR-0011; rules 4/8). */

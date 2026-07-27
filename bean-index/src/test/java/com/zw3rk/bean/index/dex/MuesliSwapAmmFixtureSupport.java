@@ -50,7 +50,8 @@ public final class MuesliSwapAmmFixtureSupport {
         loadPool("/dex/muesliswap/amm/pool-worldmobile-withdraw-before-1750.properties");
     PoolFixture after =
         loadPool("/dex/muesliswap/amm/pool-worldmobile-withdraw-after-1750.properties");
-    NonSwapFixture nonSwap = loadNonSwap("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
+    NonSwapFixture nonSwap =
+        loadNonSwap("/dex/muesliswap/amm/withdraw-worldmobile-1750.properties");
     return new NonSwapCase(before, after, nonSwap);
   }
 
@@ -104,8 +105,7 @@ public final class MuesliSwapAmmFixtureSupport {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
-            new Transaction.Value(
-                pool.coin(), KalxasFixtures.toLedger(pool.value())),
+            new Transaction.Value(pool.coin(), KalxasFixtures.toLedger(pool.value())),
             0,
             0,
             null,

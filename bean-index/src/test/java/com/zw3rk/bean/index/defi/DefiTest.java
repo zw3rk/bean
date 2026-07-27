@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
@@ -36,7 +36,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -62,7 +61,9 @@ final class DefiTest {
 
     AdapterRegistry registry =
         new AdapterRegistry()
-            .register(new ConstantProductAdapter("test-dex", Set.of(HEX.formatHex(poolAddr)), token, 2_000_000L));
+            .register(
+                new ConstantProductAdapter(
+                    "test-dex", Set.of(HEX.formatHex(poolAddr)), token, 2_000_000L));
 
     DexPool dp = registry.price(pool).orElseThrow();
     assertEquals(BigInteger.valueOf(998_000_000L), dp.adaReserve(), "ada padding subtracted");
@@ -101,7 +102,8 @@ final class DefiTest {
     InMemoryIndex idx = new InMemoryIndex();
     idx.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(blockTx(list))));
 
-    assertEquals(7_000_000L, NftMarketplace.floor(idx, policy, markets, decoder).orElseThrow(), "min ask");
+    assertEquals(
+        7_000_000L, NftMarketplace.floor(idx, policy, markets, decoder).orElseThrow(), "min ask");
 
     // Sell the cheaper listing (tx20#1) — the floor rises to the remaining ask.
     Transaction sale =
@@ -113,16 +115,18 @@ final class DefiTest {
     idx.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(blockTx(sale))));
 
     assertEquals(10_000_000L, NftMarketplace.floor(idx, policy, markets, decoder).orElseThrow());
-    assertTrue(NftMarketplace.floor(idx, Fixtures.hash28(0xEE), markets, decoder).isEmpty(), "no listings");
+    assertTrue(
+        NftMarketplace.floor(idx, Fixtures.hash28(0xEE), markets, decoder).isEmpty(),
+        "no listings");
   }
 
   private static Transaction.Output listing(byte[] market, AssetId nft, long askLovelace) {
-    byte[] datum = new CborWriter().writeTag(121).writeArrayHeader(1).writeUInt(askLovelace).toByteArray();
+    byte[] datum =
+        new CborWriter().writeTag(121).writeArrayHeader(1).writeUInt(askLovelace).toByteArray();
     return new Transaction.Output(
         market,
         new Transaction.Value(
-            2_000_000L,
-            KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
+            2_000_000L, KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
         0,
         0,
         null,

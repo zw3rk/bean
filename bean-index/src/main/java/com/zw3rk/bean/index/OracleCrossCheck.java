@@ -85,6 +85,7 @@ public final class OracleCrossCheck {
         extraInBean.add(ref);
       }
     }
-    return new Report(List.copyOf(missingInBean), List.copyOf(extraInBean), List.copyOf(mismatched));
+    return new Report(
+        List.copyOf(missingInBean), List.copyOf(extraInBean), List.copyOf(mismatched));
   }
 }

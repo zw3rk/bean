@@ -41,13 +41,13 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * The DEX pool golden-vector harness (ADR-0028, P2.T2.4 / rule 3): each vector is a pool UTxO
  * (value + coin + inline datum) with its expected decode, run through the relevant {@link
- * DexRegistry}. This is the extensible table — <b>append real on-chain captures here</b> (see {@code
- * lode/research/dex/differential-harness.md} for the capture + the gated differential-vs-oracle
- * procedure the operator runs live). Public vectors use {@link DexRegistry#mainnet()} so registry
- * drift is caught by the same fixtures as the decoder.
- * The seed vectors below are <em>schema-derived</em> (built to the documented Minswap layouts),
- * exercising the V1 (constant-fee, ADA pair) and V2 (fee-from-datum) paths end-to-end through
- * registry identification + reserve/fee decode.
+ * DexRegistry}. This is the extensible table — <b>append real on-chain captures here</b> (see
+ * {@code lode/research/dex/differential-harness.md} for the capture + the gated
+ * differential-vs-oracle procedure the operator runs live). Public vectors use {@link
+ * DexRegistry#mainnet()} so registry drift is caught by the same fixtures as the decoder. The seed
+ * vectors below are <em>schema-derived</em> (built to the documented Minswap layouts), exercising
+ * the V1 (constant-fee, ADA pair) and V2 (fee-from-datum) paths end-to-end through registry
+ * identification + reserve/fee decode.
  */
 final class DexGoldenVectorsTest {
 
@@ -160,8 +160,7 @@ final class DexGoldenVectorsTest {
         .map(
             c ->
                 DynamicTest.dynamicTest(
-                    "sundae-v3-" + c.pool().poolId(),
-                    () -> assertSundaePoolVector(registry, c)));
+                    "sundae-v3-" + c.pool().poolId(), () -> assertSundaePoolVector(registry, c)));
   }
 
   @TestFactory
@@ -179,7 +178,8 @@ final class DexGoldenVectorsTest {
 
   @Test
   void wingRidersV2LiveAdaWrtPoolVector() {
-    Properties p = loadProperties("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
+    Properties p =
+        loadProperties("/dex/wingriders-v2/pools/constant-product-ada-wrt-8c09.properties");
     Optional<AssetId> assetB = assetRef(p, "asset_b");
     Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
     quantities.put(asset(p, "validity_token"), BigInteger.ONE);
@@ -209,7 +209,8 @@ final class DexGoldenVectorsTest {
     assertEquals(10_000, pool.feeDenominator());
   }
 
-  private static void assertSundaePoolVector(DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
+  private static void assertSundaePoolVector(
+      DexRegistry registry, SundaeSwapV3FixtureSupport.Case c) {
     Match m = c.pool().match();
     DexDef def = registry.poolDexOf(m.assets()).orElseThrow();
     assertEquals(Dex.SUNDAESWAP_V3, def.dex(), "identified DEX");

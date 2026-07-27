@@ -232,8 +232,7 @@ final class CachedMinswapV2PoolPairResolverTest {
 
   @Test
   void missingPairResolvesNonCurrent() {
-    AssetId unknown =
-        new AssetId(HEX.parseHex(AUTHEN_POLICY), HEX.parseHex("0102030405060708"));
+    AssetId unknown = new AssetId(HEX.parseHex(AUTHEN_POLICY), HEX.parseHex("0102030405060708"));
 
     try (CachedMinswapV2PoolPairResolver resolver = resolver()) {
       assertTrue(resolver.refreshNow(), "snapshot refresh");

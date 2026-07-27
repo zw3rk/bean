@@ -59,7 +59,8 @@ final class GeniusYieldConfigDecoder {
           || makerFeeRatio.isEmpty()
           || takerFee.isEmpty()
           || minDeposit.isEmpty()
-          || requiredSignatories.get().compareTo(BigInteger.valueOf(signatories.get().size())) > 0) {
+          || requiredSignatories.get().compareTo(BigInteger.valueOf(signatories.get().size()))
+              > 0) {
         return Optional.empty();
       }
       return Optional.of(
@@ -123,9 +124,7 @@ final class GeniusYieldConfigDecoder {
   }
 
   private static Optional<Ratio> ratio(PlutusData data) {
-    if (!(data instanceof PlutusData.Constr c)
-        || c.alternative() != 0
-        || c.fields().size() != 2) {
+    if (!(data instanceof PlutusData.Constr c) || c.alternative() != 0 || c.fields().size() != 2) {
       return Optional.empty();
     }
     Optional<BigInteger> numerator = nonNegativeInt(c.fields().get(0));
@@ -165,10 +164,7 @@ final class GeniusYieldConfigDecoder {
       BigInteger takerFee,
       BigInteger minDeposit) {
     Config {
-      signatories =
-          signatories.stream()
-              .map(bytes -> Arrays.copyOf(bytes, bytes.length))
-              .toList();
+      signatories = signatories.stream().map(bytes -> Arrays.copyOf(bytes, bytes.length)).toList();
       nftSymbol = nftSymbol.clone();
     }
 

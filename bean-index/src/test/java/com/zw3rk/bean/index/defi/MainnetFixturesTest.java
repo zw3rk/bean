@@ -155,8 +155,7 @@ final class MainnetFixturesTest {
                     scriptAddress(askCred),
                     new Transaction.Value(
                         1_392_130L,
-                        KalxasFixtures.toLedger(
-                            new MultiAsset(Map.of(nft, BigInteger.ONE)))),
+                        KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
                     0,
                     0,
                     null,

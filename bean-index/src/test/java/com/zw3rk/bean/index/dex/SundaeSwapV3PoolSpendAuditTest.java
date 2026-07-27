@@ -45,7 +45,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -81,8 +80,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
         poolMatch(3, SECOND_POOL_ID, 400_000_000L, BigInteger.valueOf(300))
             .withSpend(new Match.Spend(point(30), txId(30), 0, null));
     Match recordOrder =
-        orderMatchHash(4, recordDatum)
-            .withSpend(new Match.Spend(point(30), txId(30), 1, null));
+        orderMatchHash(4, recordDatum).withSpend(new Match.Spend(point(30), txId(30), 1, null));
     FixedQueryIndex index =
         new FixedQueryIndex(
             Map.of(
@@ -195,8 +193,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
           new Transaction(
               txId(0x20),
               List.of(
-                  new Transaction.Input(create.txId(), 0),
-                  new Transaction.Input(create.txId(), 1)),
+                  new Transaction.Input(create.txId(), 0), new Transaction.Input(create.txId(), 1)),
               List.of(poolOutput(POOL_ID, 300_000_000L, BigInteger.valueOf(200))),
               0L);
 
@@ -206,7 +203,8 @@ final class SundaeSwapV3PoolSpendAuditTest {
     }
   }
 
-  private static Transaction.Output poolOutput(byte[] poolId, long coin, BigInteger assetBQuantity) {
+  private static Transaction.Output poolOutput(
+      byte[] poolId, long coin, BigInteger assetBQuantity) {
     byte[] datum = poolDatum(poolId);
     return new Transaction.Output(
         scriptAddress(SundaeSwapV3.POOL_POLICY),

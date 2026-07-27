@@ -30,8 +30,8 @@ import com.zw3rk.bean.index.cnt.Cip25;
 import com.zw3rk.bean.index.cnt.Cip25Metadata;
 import com.zw3rk.bean.index.cnt.Cip26Cache;
 import com.zw3rk.bean.index.cnt.Cip68;
-import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -61,8 +61,10 @@ public final class EntityApi {
   private final HandleResolver handles;
   private final HandleIndex handleIndex; // nullable: historical $handle resolution (Workstream F)
   private final Cip26Cache cip26; // nullable: off-chain CIP-26 registry overlay (ticker/decimals)
-  private final int networkId; // 1 = mainnet, 0 = testnet — the nibble for account_list stake bech32
-  private final java.util.function.LongUnaryOperator epochToFirstSlot; // nullable: epoch→first-slot map
+  private final int
+      networkId; // 1 = mainnet, 0 = testnet — the nibble for account_list stake bech32
+  private final java.util.function.LongUnaryOperator
+      epochToFirstSlot; // nullable: epoch→first-slot map
 
   public EntityApi(QueryIndex index) {
     this(index, null, null);
@@ -307,8 +309,9 @@ public final class EntityApi {
   }
 
   /**
-   * Asset mint/burn history (Koios {@code asset_history}), oldest first — each event's slot, minting
-   * tx, signed quantity, and a mint/burn action label. Empty for an asset the index never saw minted.
+   * Asset mint/burn history (Koios {@code asset_history}), oldest first — each event's slot,
+   * minting tx, signed quantity, and a mint/burn action label. Empty for an asset the index never
+   * saw minted.
    */
   public String assetHistory(AssetId id) {
     Json.Arr arr = Json.arr();
@@ -325,8 +328,8 @@ public final class EntityApi {
   }
 
   /**
-   * Per-asset mint/burn counts under a policy (Koios {@code policy_asset_mints}): one row per minted
-   * asset with its mint and burn event counts.
+   * Per-asset mint/burn counts under a policy (Koios {@code policy_asset_mints}): one row per
+   * minted asset with its mint and burn event counts.
    */
   public String policyMints(byte[] policyId) {
     Json.Arr arr = Json.arr();
@@ -367,8 +370,8 @@ public final class EntityApi {
   }
 
   /**
-   * Tx hashes whose metadata carries a given label (Koios {@code tx_by_metalabel}). Scans the indexed
-   * aux-data and returns the distinct minting/carrying tx ids, in first-seen order.
+   * Tx hashes whose metadata carries a given label (Koios {@code tx_by_metalabel}). Scans the
+   * indexed aux-data and returns the distinct minting/carrying tx ids, in first-seen order.
    */
   public String txByMetalabel(long label) {
     java.util.LinkedHashSet<String> txs = new java.util.LinkedHashSet<>();
@@ -385,8 +388,8 @@ public final class EntityApi {
 
   /**
    * One page of used addresses (Koios {@code address_list}) — the {@link Page} cursor envelope of
-   * distinct bech32 addresses. {@code after} is the previous page's {@code next_cursor} (raw address
-   * bytes); {@code null} starts from the beginning.
+   * distinct bech32 addresses. {@code after} is the previous page's {@code next_cursor} (raw
+   * address bytes); {@code null} starts from the beginning.
    */
   public String addressList(byte[] after, int limit) {
     List<byte[]> keys = index.pageDistinctAddresses(after, limit);
@@ -400,8 +403,8 @@ public final class EntityApi {
 
   /**
    * One page of stake accounts (Koios {@code account_list}) — distinct stake credentials as bech32
-   * reward addresses (using the wired network nibble) + the raw credential. Cursor = the raw
-   * {@code credKey} ({@code isScript ‖ hash28}).
+   * reward addresses (using the wired network nibble) + the raw credential. Cursor = the raw {@code
+   * credKey} ({@code isScript ‖ hash28}).
    */
   public String accountList(byte[] after, int limit) {
     List<byte[]> keys = index.pageDistinctStakeCredKeys(after, limit);

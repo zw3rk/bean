@@ -128,8 +128,7 @@ final class SundaeSwapV3TradeDecoderTest {
   @Test
   void matchesOfficialHistoricalGrossOutputOracleForAdaRobertKennedyScoop() {
     DexTrade trade =
-        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum()))
-            .orElseThrow();
+        decode(ADA_ROBERT_KENNEDY, List.of(ADA_ROBERT_KENNEDY.order().inlineDatum())).orElseThrow();
     DexTrade.OrderDetail detail = trade.orderDetail().orElseThrow();
     ScoopFixture oracle = ADA_ROBERT_KENNEDY.scoop();
 
@@ -196,7 +195,8 @@ final class SundaeSwapV3TradeDecoderTest {
         "official gross received amount is the lovelace above the returned payout min-ADA");
     assertEquals(
         returnedOfferRemainder,
-        payout.value()
+        payout
+            .value()
             .multiAsset()
             .quantities()
             .get(ADA_ROBERT_KENNEDY.order().offerAsset().orElseThrow()),

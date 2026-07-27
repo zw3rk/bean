@@ -106,8 +106,7 @@ final class AssetMetadataProjectionTest {
   @Test
   void phaseTwoInvalidTransactionRetainsPriorDeclaredMintMetadataSemantics() {
     AssetMetadataProjection meta = new AssetMetadataProjection();
-    Transaction tx =
-        Fixtures.txMint(0x10, List.of(), List.of(), Fixtures.oneAsset(bean, 1));
+    Transaction tx = Fixtures.txMint(0x10, List.of(), List.of(), Fixtures.oneAsset(bean, 1));
     BlockTransaction invalid =
         Fixtures.btx(tx, Fixtures.emptyWits(), aux721(bean, "declared", "ipfs://declared"), false);
 

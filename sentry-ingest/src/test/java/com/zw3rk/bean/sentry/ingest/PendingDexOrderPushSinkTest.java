@@ -162,12 +162,7 @@ final class PendingDexOrderPushSinkTest {
         "light-body",
         "v",
         new SentryPayload.TxBodySeen(
-            txId,
-            new byte[32],
-            3,
-            SentryPayload.VerifyStatus.UNKNOWN,
-            rawObjectKey,
-            "ok"));
+            txId, new byte[32], 3, SentryPayload.VerifyStatus.UNKNOWN, rawObjectKey, "ok"));
   }
 
   @Test
@@ -218,8 +213,7 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
-  void fetchedBodyWithMismatchedAnnouncedTxIdDoesNotPostPendingOrder()
-      throws InterruptedException {
+  void fetchedBodyWithMismatchedAnnouncedTxIdDoesNotPostPendingOrder() throws InterruptedException {
     coordinatorBody = minswapV1OrderTransaction();
     String announcedTxId = HEX.formatHex(filled(32, 0x7e));
 
@@ -260,8 +254,7 @@ final class PendingDexOrderPushSinkTest {
     assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
     assertTrue(post.body().contains("\"output_index\":0"), post.body());
     assertTrue(
-        post.body().contains("\"last_seen\":\"2026-06-29T00:00:00.123456789Z\""),
-        post.body());
+        post.body().contains("\"last_seen\":\"2026-06-29T00:00:00.123456789Z\""), post.body());
     assertTrue(post.body().contains("\"intent\":{"), post.body());
     assertTrue(
         post.body().contains("\"offer\":{\"asset\":\"lovelace\",\"amount\":\"5000000\"}"),
@@ -332,10 +325,7 @@ final class PendingDexOrderPushSinkTest {
     try (PendingDexOrderPushSink sink = sink()) {
       sink.accept(
           txBodyEvent(
-              "mainnet",
-              pendingTxId,
-              "raw/mainnet/tx/" + pendingTxId,
-              1_782_691_200_000_000_000L));
+              "mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId, 1_782_691_200_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending-order push happened");
@@ -371,8 +361,7 @@ final class PendingDexOrderPushSinkTest {
     assertTrue(filled.body().contains("\"status\":\"filled\""), filled.body());
     assertTrue(filled.body().contains("\"tx_id\":\"" + pendingTxId + "\""), filled.body());
     assertTrue(filled.body().contains("\"output_index\":0"), filled.body());
-    assertTrue(
-        filled.body().contains("\"last_seen\":\"2026-06-29T00:00:01Z\""), filled.body());
+    assertTrue(filled.body().contains("\"last_seen\":\"2026-06-29T00:00:01Z\""), filled.body());
     assertTrue(
         filled.body().contains("\"minimum_receive\":{\"asset\":\"" + HEX.formatHex(TOKEN_POLICY)),
         filled.body());
@@ -441,10 +430,7 @@ final class PendingDexOrderPushSinkTest {
       coordinatorBody = pendingTx;
       sink.accept(
           txBodyEvent(
-              "mainnet",
-              pendingTxId,
-              "raw/mainnet/tx/" + pendingTxId,
-              1_782_691_203_000_000_000L));
+              "mainnet", pendingTxId, "raw/mainnet/tx/" + pendingTxId, 1_782_691_203_000_000_000L));
 
       assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator fetch for pending tx");
       assertTrue(hubHit.await(5, TimeUnit.SECONDS), "pending and filled pushes happened");
@@ -463,8 +449,7 @@ final class PendingDexOrderPushSinkTest {
             .filter(p -> p.body().contains("\"status\":\"filled\""))
             .findFirst()
             .orElseThrow();
-    assertTrue(
-        pending.body().contains("\"last_seen\":\"2026-06-29T00:00:03Z\""), pending.body());
+    assertTrue(pending.body().contains("\"last_seen\":\"2026-06-29T00:00:03Z\""), pending.body());
     assertTrue(filled.body().contains("\"last_seen\":\"2026-06-29T00:00:02Z\""), filled.body());
     for (Recorded post : posts) {
       assertEquals("network=mainnet", post.rawQuery());
@@ -515,9 +500,7 @@ final class PendingDexOrderPushSinkTest {
     String url = "http://127.0.0.1:" + server.getAddress().getPort();
     CachedMinswapV2PoolPairResolver resolver =
         new CachedMinswapV2PoolPairResolver(
-            url + "/dex/minswap-v2/pool-pairs",
-            Duration.ofMinutes(1),
-            Duration.ofMinutes(5));
+            url + "/dex/minswap-v2/pool-pairs", Duration.ofMinutes(1), Duration.ofMinutes(5));
     assertTrue(resolver.refreshNow(), "pool-pairs cache refresh");
 
     try (PendingDexOrderPushSink sink =
@@ -568,9 +551,7 @@ final class PendingDexOrderPushSinkTest {
     String url = "http://127.0.0.1:" + server.getAddress().getPort();
     CachedMinswapV2PoolPairResolver resolver =
         new CachedMinswapV2PoolPairResolver(
-            url + "/dex/minswap-v2/pool-pairs",
-            Duration.ofMinutes(1),
-            Duration.ofMinutes(5));
+            url + "/dex/minswap-v2/pool-pairs", Duration.ofMinutes(1), Duration.ofMinutes(5));
     assertTrue(resolver.refreshNow(), "duplicate pool-pairs snapshot parses as ambiguous");
 
     try (PendingDexOrderPushSink sink =

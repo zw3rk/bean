@@ -44,8 +44,7 @@ final class RocksDbCip25BackfillTest {
   private static IngestBlock mint(long slot, int hash, long blockNo, String name) {
     MultiAsset one = Fixtures.oneAsset(BEAN, 1);
     Transaction tx =
-        Fixtures.txMint(
-            hash, List.of(), List.of(Fixtures.assetOut(ADDR, 2_000_000L, one)), one);
+        Fixtures.txMint(hash, List.of(), List.of(Fixtures.assetOut(ADDR, 2_000_000L, one)), one);
     BlockTransaction btx =
         Fixtures.btx(tx, Fixtures.emptyWits(), Fixtures.aux721(BEAN, name, "ipfs://" + name), true);
     return new IngestBlock(Fixtures.point(slot, hash), blockNo, List.of(btx));
@@ -65,8 +64,7 @@ final class RocksDbCip25BackfillTest {
       }
       // Latest positive mint wins, exactly like the ingest capture.
       assertEquals(
-          "v2",
-          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "v2", rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
       rocks.markCip25ProjectionCurrent();
 
       // Idempotent: a second fold over the same blocks changes nothing.
@@ -74,15 +72,13 @@ final class RocksDbCip25BackfillTest {
         rocks.backfillCip25(b);
       }
       assertEquals(
-          "v2",
-          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "v2", rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
 
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "backfill stamped the projection current");
       assertEquals(
-          "v2",
-          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "v2", view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 

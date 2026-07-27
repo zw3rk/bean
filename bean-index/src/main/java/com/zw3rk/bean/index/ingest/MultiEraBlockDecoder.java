@@ -255,10 +255,7 @@ public final class MultiEraBlockDecoder {
           bt.inputs().stream().map(i -> new Transaction.Input(i.txId(), i.index())).toList();
       List<Transaction.Output> outputs =
           bt.outputs().stream()
-              .map(
-                  o ->
-                      new Transaction.Output(
-                          o.address(), Transaction.Value.ada(o.coin())))
+              .map(o -> new Transaction.Output(o.address(), Transaction.Value.ada(o.coin())))
               .toList();
       Transaction tx = new Transaction(bt.txId(), inputs, outputs, 0L);
       out.add(

@@ -46,8 +46,7 @@ final class CntValueModelClosureTest {
   }
 
   private static Path productionSources() {
-    Path relative =
-        Path.of("bean-index/src/main/java/com/zw3rk/bean/index/cnt");
+    Path relative = Path.of("bean-index/src/main/java/com/zw3rk/bean/index/cnt");
     for (Path candidate : new Path[] {relative, Path.of("..").resolve(relative)}) {
       if (Files.isDirectory(candidate)) {
         return candidate;

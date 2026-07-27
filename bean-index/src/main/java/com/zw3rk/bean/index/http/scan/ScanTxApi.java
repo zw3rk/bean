@@ -222,8 +222,7 @@ public final class ScanTxApi {
             .str("address", ScanJson.addressBech32(out.address()))
             .raw(
                 "value",
-                ScanJson.value(
-                    out.value().lovelace(), LedgerValueAdapter.multiAsset(out.value())));
+                ScanJson.value(out.value().lovelace(), LedgerValueAdapter.multiAsset(out.value())));
     if (out.datum().isEmpty()) {
       o.nul("datumHash").nul("inlineDatum");
     } else {

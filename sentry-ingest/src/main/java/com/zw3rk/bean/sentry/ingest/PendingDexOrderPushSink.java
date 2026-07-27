@@ -130,7 +130,8 @@ public final class PendingDexOrderPushSink implements MetadataSink {
             req ->
                 http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray())
                     .thenAccept(
-                        resp -> handleFetched(event.network(), event.observedAtUnixNanos(), tx, resp))
+                        resp ->
+                            handleFetched(event.network(), event.observedAtUnixNanos(), tx, resp))
                     .exceptionally(t -> null));
   }
 
@@ -153,9 +154,7 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       reconcileConsumed(network, decoded.body(), observedAtUnixNanos);
       for (var order :
           new PendingOrderDetector(registryFactory.apply(network))
-              .detect(
-                  pendingOutputs(decoded.body(), projected),
-                  txId)) {
+              .detect(pendingOutputs(decoded.body(), projected), txId)) {
         String key = network + ":" + PendingOrders.key(order);
         synchronized (seen) {
           if (seen.putIfAbsent(key, Boolean.TRUE) != null) {

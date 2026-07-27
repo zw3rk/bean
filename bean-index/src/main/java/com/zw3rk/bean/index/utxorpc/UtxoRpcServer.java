@@ -150,10 +150,13 @@ public final class UtxoRpcServer implements AutoCloseable {
     }
   }
 
-  /** Backstop for a truly uncaught failure (handlers map their own RuntimeExceptions to 400/404). */
+  /**
+   * Backstop for a truly uncaught failure (handlers map their own RuntimeExceptions to 400/404).
+   */
   private static HttpReply error(Throwable t) {
     return HttpReply.json(
-        500, Json.obj().str("code", "internal").str("message", String.valueOf(t.getMessage())).build());
+        500,
+        Json.obj().str("code", "internal").str("message", String.valueOf(t.getMessage())).build());
   }
 
   private List<byte[]> fetchBlocks(byte[] req) {

@@ -205,9 +205,7 @@ final class LedgerTransactionProjectionTest {
 
     assertThrows(
         RuntimeException.class,
-        () ->
-            LedgerTransactionProjection.fromStandalone(
-                dijkstraStandalone(body, witnesses, null)),
+        () -> LedgerTransactionProjection.fromStandalone(dijkstraStandalone(body, witnesses, null)),
         "this Conway projection must reject the three-element Dijkstra envelope");
     assertThrows(
         RuntimeException.class, () -> LedgerTransactionProjection.fromStandalone(new byte[0]));

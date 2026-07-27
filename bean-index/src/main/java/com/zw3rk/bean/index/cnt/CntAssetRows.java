@@ -20,8 +20,8 @@ import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import java.util.HexFormat;
 import java.math.BigInteger;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -36,12 +36,7 @@ public final class CntAssetRows {
   public static String row(String network, QueryIndex index, AssetId asset, Cip26Registry cip26) {
     AssetAnalytics.AssetStats stats = AssetAnalytics.stats(index, asset);
     return row(
-        network,
-        asset,
-        stats.totalSupply(),
-        stats.holderCount(),
-        stats.firstMintSlot(),
-        cip26);
+        network, asset, stats.totalSupply(), stats.holderCount(), stats.firstMintSlot(), cip26);
   }
 
   public static String row(

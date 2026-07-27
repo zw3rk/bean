@@ -115,8 +115,8 @@ public final class AssetAnalytics {
   /**
    * The top {@code limit} tokens by {@code ranking}, over the index's minted-asset registry. {@code
    * TOP_SUPPLY}/{@code NEWEST} materialize each asset's sort keys once, then compute holder counts
-   * only for the surviving top-{@code limit}; {@code MOST_HOLDERS} needs a single pass over the UTxO
-   * set to tally distinct holders per asset, then ranks. Fully-burned (supply 0) assets are
+   * only for the surviving top-{@code limit}; {@code MOST_HOLDERS} needs a single pass over the
+   * UTxO set to tally distinct holders per asset, then ranks. Fully-burned (supply 0) assets are
    * excluded.
    */
   public static List<RankedToken> leaderboard(QueryIndex index, Ranking ranking, int limit) {

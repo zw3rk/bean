@@ -25,8 +25,8 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.KalxasFixtures;
@@ -829,8 +829,7 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
-            new Transaction.Value(
-                POOL.coin(), KalxasFixtures.toLedger(POOL.value())),
+            new Transaction.Value(POOL.coin(), KalxasFixtures.toLedger(POOL.value())),
             0,
             0,
             null,
@@ -850,8 +849,7 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             address,
-            new Transaction.Value(
-                fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
+            new Transaction.Value(fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
             0,
             0,
             null,
@@ -864,8 +862,7 @@ final class MuesliSwapAmmPoolDecoderTest {
   private static Transaction.Output batchOrderOutput(BatchOrderFixture order) {
     return new Transaction.Output(
         batchOrderAddress(),
-        new Transaction.Value(
-            order.coin(), KalxasFixtures.toLedger(order.value())),
+        new Transaction.Value(order.coin(), KalxasFixtures.toLedger(order.value())),
         0,
         0,
         null,
@@ -883,9 +880,7 @@ final class MuesliSwapAmmPoolDecoderTest {
         new Transaction.Output(
             poolAddress(),
             new Transaction.Value(
-                coin,
-                KalxasFixtures.toLedger(
-                    valueWithPoolTokenQuantity(poolTokenQuantity))),
+                coin, KalxasFixtures.toLedger(valueWithPoolTokenQuantity(poolTokenQuantity))),
             0,
             0,
             null,

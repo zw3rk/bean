@@ -26,8 +26,8 @@ import java.util.Optional;
 /**
  * Unregistered MuesliSwap legacy order-book recognizer.
  *
- * <p>This deliberately identifies only V1/V1.1 order script outputs. It does not decode pending swap
- * intent from open-order UTxOs and does not emit fills; proven fills require full spent-order
+ * <p>This deliberately identifies only V1/V1.1 order script outputs. It does not decode pending
+ * swap intent from open-order UTxOs and does not emit fills; proven fills require full spent-order
  * transaction context via {@link DexTransactionContextOrderBookFillDecoder}.
  */
 public final class MuesliSwapOrderBook implements DexDef {

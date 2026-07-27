@@ -46,13 +46,10 @@ final class LedgerApplyTxErrorProjectionTest {
     ConwayApplyTxErr.ValueNotConserved mismatch =
         new ConwayApplyTxErr.ValueNotConserved(5, assets, 4, MultiAsset.EMPTY);
 
-    LedgerTransactionProjection.Value consumed =
-        LedgerApplyTxErrorProjection.consumed(mismatch);
-    LedgerTransactionProjection.Value produced =
-        LedgerApplyTxErrorProjection.produced(mismatch);
+    LedgerTransactionProjection.Value consumed = LedgerApplyTxErrorProjection.consumed(mismatch);
+    LedgerTransactionProjection.Value produced = LedgerApplyTxErrorProjection.produced(mismatch);
     LedgerTransactionProjection.Value collateral =
-        LedgerApplyTxErrorProjection.collateral(
-            new ConwayApplyTxErr.NonAdaCollateral(3, assets));
+        LedgerApplyTxErrorProjection.collateral(new ConwayApplyTxErr.NonAdaCollateral(3, assets));
 
     assertEquals(5, consumed.lovelace());
     assertEquals(4, produced.lovelace());
@@ -69,13 +66,11 @@ final class LedgerApplyTxErrorProjectionTest {
   void projectsOffendingOutputsAndDefensivelyCopiesEveryArrayAndCollection() {
     byte[] address = filled(29, 0x33);
     MultiAsset assets =
-        new MultiAsset(
-            Map.of(new AssetId(POLICY_A, NAME_A), BigInteger.valueOf(7)));
+        new MultiAsset(Map.of(new AssetId(POLICY_A, NAME_A), BigInteger.valueOf(7)));
     ConwayApplyTxErr.OutputTooBig.Output privateOutput =
         new ConwayApplyTxErr.OutputTooBig.Output(address, 2_000_000, assets);
 
-    LedgerApplyTxErrorProjection.Output output =
-        LedgerApplyTxErrorProjection.output(privateOutput);
+    LedgerApplyTxErrorProjection.Output output = LedgerApplyTxErrorProjection.output(privateOutput);
     address[0] ^= 1;
     mutate(output.address());
     mutate(output.value().assets().getFirst().policyId());

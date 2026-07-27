@@ -110,7 +110,8 @@ final class IndexCodecs {
 
   static byte[] encodeTxRecord(TxRecord r) {
     byte[] hash = r.point().hash();
-    return ByteBuffer.allocate(Long.BYTES + Integer.BYTES + hash.length + Long.BYTES + Integer.BYTES)
+    return ByteBuffer.allocate(
+            Long.BYTES + Integer.BYTES + hash.length + Long.BYTES + Integer.BYTES)
         .putLong(r.point().slot())
         .putInt(hash.length)
         .put(hash)
@@ -173,7 +174,8 @@ final class IndexCodecs {
   static byte[] encodeAccountUpdate(QueryIndex.AccountUpdate e) {
     byte[] tx = e.txId();
     byte[] target = e.target();
-    return ByteBuffer.allocate(1 + Long.BYTES + Integer.BYTES + tx.length + Integer.BYTES + target.length)
+    return ByteBuffer.allocate(
+            1 + Long.BYTES + Integer.BYTES + tx.length + Integer.BYTES + target.length)
         .put(e.type())
         .putLong(e.slot())
         .putInt(tx.length)

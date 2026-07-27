@@ -109,8 +109,7 @@ final class CntAssetSnapshotProjectionTest {
 
     try (OffHeapIndex index = oneAssetOffHeapIndex(dir.resolve("index"), bean)) {
       int emitted =
-          CntAssetSnapshotProjection.emitFromOffHeap(
-              "mainnet", index, cip26, rows::add, workDir);
+          CntAssetSnapshotProjection.emitFromOffHeap("mainnet", index, cip26, rows::add, workDir);
 
       assertEquals(1, emitted);
       assertEquals(1, rows.size());

@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.util.Arrays;
 import java.util.Objects;
@@ -62,8 +62,8 @@ public sealed interface Pattern {
 
   /**
    * Every output holding a native asset under {@code policyId}; if {@code assetName} is {@code
-   * null} the pattern matches the <em>whole policy</em> (Kupo's {@code policy.*}), otherwise the one
-   * asset.
+   * null} the pattern matches the <em>whole policy</em> (Kupo's {@code policy.*}), otherwise the
+   * one asset.
    */
   record Asset(byte[] policyId, byte[] assetName) implements Pattern {
     public Asset {
@@ -99,8 +99,8 @@ public sealed interface Pattern {
   }
 
   /**
-   * Whether {@code match} satisfies this selector — the per-match predicate (e.g. for UtxoRPC {@code
-   * WatchTx}, which filters a stream rather than resolving via the index's secondary keys).
+   * Whether {@code match} satisfies this selector — the per-match predicate (e.g. for UtxoRPC
+   * {@code WatchTx}, which filters a stream rather than resolving via the index's secondary keys).
    */
   default boolean matches(Match match) {
     return switch (this) {

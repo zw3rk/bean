@@ -83,17 +83,13 @@ public final class KalxasFixtures {
       return MultiAsset.EMPTY;
     }
     Map<AssetId, BigInteger> quantities = new LinkedHashMap<>();
-    value.quantities()
-        .forEach(
-            (asset, quantity) ->
-                quantities.put(fromLedger(asset), quantity));
+    value.quantities().forEach((asset, quantity) -> quantities.put(fromLedger(asset), quantity));
     return multiAsset(quantities);
   }
 
   /** A raw Conway fixture copy of an index-domain asset. */
   public static com.zw3rk.bean.ledger.conway.AssetId toLedger(AssetId asset) {
-    return new com.zw3rk.bean.ledger.conway.AssetId(
-        asset.policyId(), asset.assetName());
+    return new com.zw3rk.bean.ledger.conway.AssetId(asset.policyId(), asset.assetName());
   }
 
   /** A raw Conway fixture copy of an index-domain value. */
@@ -101,10 +97,8 @@ public final class KalxasFixtures {
     if (value.isEmpty()) {
       return com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY;
     }
-    Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> quantities =
-        new LinkedHashMap<>();
-    value.quantities()
-        .forEach((asset, quantity) -> quantities.put(toLedger(asset), quantity));
+    Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> quantities = new LinkedHashMap<>();
+    value.quantities().forEach((asset, quantity) -> quantities.put(toLedger(asset), quantity));
     return new com.zw3rk.bean.ledger.conway.MultiAsset(quantities);
   }
 

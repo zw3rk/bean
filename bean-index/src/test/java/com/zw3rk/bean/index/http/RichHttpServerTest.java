@@ -134,16 +134,14 @@ final class RichHttpServerTest {
   void cntTokenLeaderboardRoute() throws Exception {
     HttpResponse<String> r = get("/cnt/tokens?ranking=top_supply&limit=10");
     assertEquals(200, r.statusCode());
-    assertTrue(
-        r.body().contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), r.body());
+    assertTrue(r.body().contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), r.body());
     assertTrue(r.body().contains("\"supply\":7"), r.body());
 
     String newest = get("/tokens?ranking=newest&limit=10").body();
     assertTrue(newest.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), newest);
 
     String mostHolders = get("/tokens?ranking=most_holders&limit=10").body();
-    assertTrue(
-        mostHolders.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), mostHolders);
+    assertTrue(mostHolders.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), mostHolders);
     assertTrue(mostHolders.contains("\"holder_count\":1"), mostHolders);
   }
 
@@ -248,10 +246,7 @@ final class RichHttpServerTest {
             1,
             List.of(
                 Fixtures.btx(
-                    Fixtures.tx(
-                        0x42,
-                        List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+                    Fixtures.tx(0x42, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
     RichHttpServer s =
         new RichHttpServer(
             idx,
@@ -397,8 +392,8 @@ final class RichHttpServerTest {
   }
 
   /**
-   * #32 crosscheck: the rich entity surface returns a byte-identical status + body whether served by
-   * the default Helidon transport or the legacy JDK transport ({@code --legacy-http}).
+   * #32 crosscheck: the rich entity surface returns a byte-identical status + body whether served
+   * by the default Helidon transport or the legacy JDK transport ({@code --legacy-http}).
    */
   @Test
   void respondsIdenticallyOnBothTransports() throws Exception {

@@ -28,7 +28,6 @@ import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionRow;
 import com.zw3rk.bean.index.projection.ProjectionRunners;
-import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.RollbackSupport;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -52,7 +51,8 @@ final class DexBlockFoldProjectionTest {
     long applied =
         ProjectionRunners.runBlockFold(
             ProjectionContext.of("mainnet"),
-            List.of(poolBlock(100, 0xA1, 1, 0x10, 1000, 100), poolBlock(200, 0xB2, 2, 0x20, 1100, 91)),
+            List.of(
+                poolBlock(100, 0xA1, 1, 0x10, 1000, 100), poolBlock(200, 0xB2, 2, 0x20, 1100, 91)),
             rows::add,
             projection);
 
@@ -73,17 +73,21 @@ final class DexBlockFoldProjectionTest {
   @Test
   void exportAndLivePathsDedupeTheSameContextTradeKey() {
     SundaeSwapV3FixtureSupport.Case c = SundaeSwapV3FixtureSupport.nightUsdm();
-    DexRegistry registry = new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
+    DexRegistry registry =
+        new DexRegistry(List.of(new MinswapV1(), new MinswapV2(), new SundaeSwapV3()));
     IngestBlock previous = previousSundaePoolBlock(c);
-    List<DexTransactionContextTradeDecoder> decoders = DexTransactionContextTradeDecoders.sundaeSwapV3();
+    List<DexTransactionContextTradeDecoder> decoders =
+        DexTransactionContextTradeDecoders.sundaeSwapV3();
 
     DexCntEnricher export =
-        new DexCntEnricher(registry, c.index(), decoders, DexTransactionContextOrderBookFillDecoders.none());
+        new DexCntEnricher(
+            registry, c.index(), decoders, DexTransactionContextOrderBookFillDecoders.none());
     export.enrich(previous);
     DexTrade exportTrade = export.enrich(c.block()).swaps().getFirst();
 
     DexTradeTracker live =
-        new DexTradeTracker(registry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, c.index(), decoders);
+        new DexTradeTracker(
+            registry, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, c.index(), decoders);
     live.apply(previous);
     live.apply(c.block());
     String pair = live.pairs().iterator().next();

@@ -36,8 +36,8 @@ public interface QueryIndex {
   /**
    * Run {@code read} under this index's shared read lock so it runs concurrently with other reads
    * but never overlaps a writer or {@code close()} (see {@link IndexLock}; bean-index 100k-scaling,
-   * step 1). The default is a pass-through for read-only / single-threaded-test indexes that have no
-   * concurrent writer; the live backends (snapshot / lsm / rocksdb) override it.
+   * step 1). The default is a pass-through for read-only / single-threaded-test indexes that have
+   * no concurrent writer; the live backends (snapshot / lsm / rocksdb) override it.
    */
   default <T> T read(java.util.function.Supplier<T> read) {
     return read.get();
@@ -71,9 +71,9 @@ public interface QueryIndex {
 
   /**
    * Stream every indexed transaction-metadata entry (its slot-keyed aux-data bytes + tx id). Backs
-   * the Koios {@code tx_metalabels} / {@code tx_by_metalabel} label views, which decode each entry's
-   * top-level labels at query time. Defaults to a no-op for minimal test stubs; the four real
-   * backends override it.
+   * the Koios {@code tx_metalabels} / {@code tx_by_metalabel} label views, which decode each
+   * entry's top-level labels at query time. Defaults to a no-op for minimal test stubs; the four
+   * real backends override it.
    */
   default void forEachMetadata(java.util.function.Consumer<MetadataEntry> consumer) {}
 
@@ -123,7 +123,10 @@ public interface QueryIndex {
       return target.clone();
     }
 
-    /** The Koios action name for the {@code type} byte (0 registration, 1 deregistration, 2 delegation). */
+    /**
+     * The Koios action name for the {@code type} byte (0 registration, 1 deregistration, 2
+     * delegation).
+     */
     public String typeName() {
       return switch (type) {
         case 0 -> "registration";
@@ -145,10 +148,10 @@ public interface QueryIndex {
 
   /**
    * One page of outputs created within the half-open slot range {@code [fromSlot, toSlot)} (Koios
-   * {@code tx_outs_epoch} via the route's epoch→slot mapping), sorted by {@code (slot, output ref)},
-   * strictly after the {@code after} composite cursor ({@code slotRefKey}; {@code null} = from
-   * {@code fromSlot}), up to {@code limit}. Defaults to empty; the four backends override it. The
-   * next-page cursor is {@code slotRefKey(last.createdAt().slot(), last.ref())}.
+   * {@code tx_outs_epoch} via the route's epoch→slot mapping), sorted by {@code (slot, output
+   * ref)}, strictly after the {@code after} composite cursor ({@code slotRefKey}; {@code null} =
+   * from {@code fromSlot}), up to {@code limit}. Defaults to empty; the four backends override it.
+   * The next-page cursor is {@code slotRefKey(last.createdAt().slot(), last.ref())}.
    */
   default List<Match> outputsBySlotRange(long fromSlot, long toSlot, byte[] after, int limit) {
     return List.of();
@@ -159,9 +162,9 @@ public interface QueryIndex {
 
   /**
    * Block counts per protocol version within the half-open slot range {@code [fromSlot, toSlot)}
-   * (Koios {@code epoch_block_protocols} via the route's epoch→slot mapping). Defaults to empty; the
-   * four backends override it. (Populated only for blocks whose header proto version was captured at
-   * ingest — the live-follow path; from-genesis blocks have no recorded version.)
+   * (Koios {@code epoch_block_protocols} via the route's epoch→slot mapping). Defaults to empty;
+   * the four backends override it. (Populated only for blocks whose header proto version was
+   * captured at ingest — the live-follow path; from-genesis blocks have no recorded version.)
    */
   default List<BlockProtoCount> blockProtocols(long fromSlot, long toSlot) {
     return List.of();
@@ -169,8 +172,8 @@ public interface QueryIndex {
 
   /**
    * The opaque pagination cursor for an output in {@link #outputsBySlotRange} — its {@code (slot,
-   * ref)} composite key. Public so the HTTP layer (a sub-package that cannot see the internal codec)
-   * can render the {@code next_cursor}.
+   * ref)} composite key. Public so the HTTP layer (a sub-package that cannot see the internal
+   * codec) can render the {@code next_cursor}.
    */
   static byte[] outputCursor(Match m) {
     return IndexCodecs.slotRefKey(m.createdAt().slot(), m.ref());
@@ -185,10 +188,10 @@ public interface QueryIndex {
 
   /**
    * One page of distinct used addresses (Koios {@code address_list}) — up to {@code limit} address
-   * byte-strings, in unsigned-ascending key order, strictly greater than {@code after} ({@code null}
-   * ⇒ from the start). Defaults to empty for minimal test stubs; the four backends override it.
-   * Cursor = the last returned key. (The OffHeap path streams; the optional RocksDb path sorts in
-   * memory and is not mainnet-scale.)
+   * byte-strings, in unsigned-ascending key order, strictly greater than {@code after} ({@code
+   * null} ⇒ from the start). Defaults to empty for minimal test stubs; the four backends override
+   * it. Cursor = the last returned key. (The OffHeap path streams; the optional RocksDb path sorts
+   * in memory and is not mainnet-scale.)
    */
   default List<byte[]> pageDistinctAddresses(byte[] after, int limit) {
     return List.of();

@@ -94,7 +94,8 @@ public final class Cip26Registry {
       return null;
     }
     if (!(v instanceof Long n) || n < 0 || n > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException("CIP-26 property '" + key + "' must be a non-negative integer");
+      throw new IllegalArgumentException(
+          "CIP-26 property '" + key + "' must be a non-negative integer");
     }
     return n.intValue();
   }

@@ -221,8 +221,7 @@ final class ProductionAdaptersTest {
     return new Transaction.Output(
         scriptAddress(askCred, 0x33),
         new Transaction.Value(
-            2_000_000L,
-            KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
+            2_000_000L, KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
         0,
         0,
         null,

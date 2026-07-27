@@ -57,13 +57,7 @@ final class CntAssetRowsTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(bean),
-                    "Bean \"Token\"",
-                    "BEAN",
-                    6,
-                    null,
-                    null,
-                    null));
+                    Cip26Registry.subjectOf(bean), "Bean \"Token\"", "BEAN", 6, null, null, null));
 
     String row = CntAssetRows.row("mainnet", index, bean, cip26);
     assertTrue(row.contains("\"network\":\"mainnet\""), row);

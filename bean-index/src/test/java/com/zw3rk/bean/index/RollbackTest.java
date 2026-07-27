@@ -27,7 +27,9 @@ import java.math.BigInteger;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** Rollback-aware index: precise reorg reversal via the inverse-op journal (ADR-0011; rules 4/8). */
+/**
+ * Rollback-aware index: precise reorg reversal via the inverse-op journal (ADR-0011; rules 4/8).
+ */
 final class RollbackTest {
 
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
@@ -45,7 +47,13 @@ final class RollbackTest {
 
   /** Apply the canonical 3-block chain A→B→C. */
   private void applyChain(InMemoryIndex idx) {
-    idx.apply(new IngestBlock(A, 1, List.of(Fixtures.btx(Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
+    idx.apply(
+        new IngestBlock(
+            A,
+            1,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addrA, 1_000_000L)))))));
     MultiAsset mint = Fixtures.oneAsset(bean, 5);
     idx.apply(
         new IngestBlock(
@@ -53,8 +61,18 @@ final class RollbackTest {
             2,
             List.of(
                 Fixtures.btx(
-                    Fixtures.txMint(0x20, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.assetOut(addrB, 2_000_000L, mint)), mint)))));
-    idx.apply(new IngestBlock(C, 3, List.of(Fixtures.btx(Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(addrC, 3_000_000L)))))));
+                    Fixtures.txMint(
+                        0x20,
+                        List.of(Fixtures.input(0x10, 0)),
+                        List.of(Fixtures.assetOut(addrB, 2_000_000L, mint)),
+                        mint)))));
+    idx.apply(
+        new IngestBlock(
+            C,
+            3,
+            List.of(
+                Fixtures.btx(
+                    Fixtures.tx(0x30, List.of(), List.of(Fixtures.adaOut(addrC, 3_000_000L)))))));
   }
 
   @Test
@@ -75,8 +93,7 @@ final class RollbackTest {
     assertEquals(A, idx.tip().orElseThrow());
     assertTrue(idx.getMatch(refA).orElseThrow().isUnspent(), "spend reversed");
     assertTrue(idx.getMatch(refB).isEmpty());
-    assertEquals(
-        BigInteger.ZERO, idx.assetSupply(KalxasFixtures.asset(bean)), "mint reversed");
+    assertEquals(BigInteger.ZERO, idx.assetSupply(KalxasFixtures.asset(bean)), "mint reversed");
     assertTrue(idx.assetFirstMintSlot(KalxasFixtures.asset(bean)).isEmpty());
     assertEquals(0, idx.matchesByAddress(addrB).size());
     assertEquals(1, idx.matchCount());
@@ -99,7 +116,12 @@ final class RollbackTest {
     idx.rollbackTo(A);
     // A competing block at slot 150 (> A) is now acceptable (monotonic from the new tip).
     IndexPoint bPrime = Fixtures.point(150, 0xBB);
-    idx.apply(new IngestBlock(bPrime, 2, List.of(Fixtures.btx(Fixtures.tx(0x21, List.of(), List.of(Fixtures.adaOut(addrB, 7L)))))));
+    idx.apply(
+        new IngestBlock(
+            bPrime,
+            2,
+            List.of(
+                Fixtures.btx(Fixtures.tx(0x21, List.of(), List.of(Fixtures.adaOut(addrB, 7L)))))));
     assertEquals(bPrime, idx.tip().orElseThrow());
     assertTrue(idx.getMatch(new OutputRef(Fixtures.txId(0x21), 0)).isPresent());
   }

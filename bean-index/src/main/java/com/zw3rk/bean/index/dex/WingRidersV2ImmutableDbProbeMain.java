@@ -31,8 +31,8 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -424,7 +424,8 @@ public final class WingRidersV2ImmutableDbProbeMain {
     if (datum.hash() == null) {
       return null;
     }
-    return index.datum(datum.hash())
+    return index
+        .datum(datum.hash())
         .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), datum.hash()))
         .orElse(null);
   }
@@ -434,7 +435,10 @@ public final class WingRidersV2ImmutableDbProbeMain {
       return "none";
     }
     if (datum.inline() != null) {
-      return "inline:" + datum.inline().length + ":" + HEX.formatHex(Blake2b.hash256(datum.inline()));
+      return "inline:"
+          + datum.inline().length
+          + ":"
+          + HEX.formatHex(Blake2b.hash256(datum.inline()));
     }
     if (datum.hash() != null) {
       return "hash:" + HEX.formatHex(datum.hash());

@@ -31,7 +31,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** Shared per-block DEX derivation step for forward-only export and rollback-aware live trackers. */
+/**
+ * Shared per-block DEX derivation step for forward-only export and rollback-aware live trackers.
+ */
 public final class DexBlockStep {
 
   private final DexRegistry registry;
@@ -122,8 +124,7 @@ public final class DexBlockStep {
       for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
         try {
           trades.addAll(
-              decoder.decode(
-                  block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
+              decoder.decode(block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }
@@ -131,8 +132,7 @@ public final class DexBlockStep {
       for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
         try {
           fills.addAll(
-              decoder.decode(
-                  block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
+              decoder.decode(block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }

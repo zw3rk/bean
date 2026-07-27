@@ -61,8 +61,7 @@ final class DexTradeTrackerTest {
                 new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
                 BigInteger.valueOf(min)));
     Transaction.Output out =
-        Fixtures.assetOut(
-            Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
+        Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
     return new IngestBlock(
         Fixtures.point(slot, hashFill),
         blockNo,
@@ -78,8 +77,7 @@ final class DexTradeTrackerTest {
     Transaction.Output out =
         new Transaction.Output(
             match.address(),
-            new Transaction.Value(
-                match.coin(), KalxasFixtures.toLedger(match.assets())),
+            new Transaction.Value(match.coin(), KalxasFixtures.toLedger(match.assets())),
             0,
             0,
             null,
@@ -254,7 +252,9 @@ final class DexTradeTrackerTest {
       assertSundaeTradeMatchesFixture(c, trade);
       assertEquals(1, tracker.volume(key).orElseThrow().tradeCount(), c.pool().poolId());
       assertEquals(
-          expectedAdaVolume(trade), tracker.volume(key).orElseThrow().adaVolume(), c.pool().poolId());
+          expectedAdaVolume(trade),
+          tracker.volume(key).orElseThrow().adaVolume(),
+          c.pool().poolId());
     }
   }
 
@@ -422,8 +422,6 @@ final class DexTradeTrackerTest {
     assertEquals(BigInteger.ZERO, c.scoop().expectedDeltaReserveB());
     assertEquals(c.before().expectedReserveA(), c.after().expectedReserveA());
     assertEquals(c.before().expectedReserveB(), c.after().expectedReserveB());
-    assertTrue(
-        tracker.pairs().isEmpty(),
-        "treasury reward accrual must not create a swap trade");
+    assertTrue(tracker.pairs().isEmpty(), "treasury reward accrual must not create a swap trade");
   }
 }

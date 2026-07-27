@@ -30,8 +30,7 @@ import java.util.Optional;
 /** Unregistered Spectrum legacy CFMM v1 pool decoder. */
 public final class SpectrumLegacyCfmm implements DexDef {
 
-  static final String POOL_CRED_HEX =
-      "e628bfd68c07a7a38fcd7d8df650812a9dfdbee54b1ed4c25c87ffbf";
+  static final String POOL_CRED_HEX = "e628bfd68c07a7a38fcd7d8df650812a9dfdbee54b1ed4c25c87ffbf";
   private static final int FEE_DENOMINATOR = 1000;
   private static final byte[] NFT_SUFFIX = HexFormat.of().parseHex("5f4e4654");
   private static final byte[] LQ_SUFFIX = HexFormat.of().parseHex("5f4c51");
@@ -90,7 +89,8 @@ public final class SpectrumLegacyCfmm implements DexDef {
     Optional<SpectrumPoolDatum> datum = parsePoolDatum(inlineDatum);
     if (datum.isEmpty()
         || datum.get().assetA().equals(datum.get().assetB())
-        || !BigInteger.ONE.equals(value.quantities().get(datum.get().poolNft().asset().orElseThrow()))
+        || !BigInteger.ONE.equals(
+            value.quantities().get(datum.get().poolNft().asset().orElseThrow()))
         || reserve(value, coin, datum.get().assetA()).isEmpty()
         || reserve(value, coin, datum.get().assetB()).isEmpty()
         || !hasPositive(value, datum.get().lqToken().asset().orElseThrow())

@@ -317,8 +317,7 @@ final class RocksDbRollbackEquivalenceTest {
       // but its ASSET_FIRST_MINT row still exists — the recompute agrees.
       rocks.rollbackTo(P3);
       assertEquivalent(prefix(chain, 3), rocks);
-      assertEquals(
-          BigInteger.ZERO, rocks.assetSupply(KalxasFixtures.asset(FOO)), "fully burned");
+      assertEquals(BigInteger.ZERO, rocks.assetSupply(KalxasFixtures.asset(FOO)), "fully burned");
       assertTrue(holderCount(rocks, FOO).isEmpty(), "no holders while burned");
       assertEquals(
           firstMintSlot,

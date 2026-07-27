@@ -85,8 +85,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
           continue;
         }
         Optional<DexOrderBookFill> row =
-            decodeOrder(
-                slot, blockNo, tx, projected, fillIndex, ref, match.get(), config.get());
+            decodeOrder(slot, blockNo, tx, projected, fillIndex, ref, match.get(), config.get());
         if (row.isPresent()) {
           out.add(row.get());
           fillIndex++;
@@ -115,8 +114,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
         || !offerMatches(match, datum.get(), config.config())) {
       return Optional.empty();
     }
-    Optional<Integer> payoutIndex =
-        exactPayoutIndex(projected, datum.get(), config.config());
+    Optional<Integer> payoutIndex = exactPayoutIndex(projected, datum.get(), config.config());
     if (payoutIndex.isEmpty()) {
       return Optional.empty();
     }
@@ -305,7 +303,8 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     List<AssetAmount> tradeAssets = positiveTradeAssets(match, datum);
     if (datum.offer().asset().isEmpty()) {
       return tradeAssets.isEmpty()
-          && BigInteger.valueOf(match.coin()).equals(datum.offer().amount().add(config.minDeposit()));
+          && BigInteger.valueOf(match.coin())
+              .equals(datum.offer().amount().add(config.minDeposit()));
     }
     return BigInteger.valueOf(match.coin()).equals(config.minDeposit())
         && tradeAssets.size() == 1
@@ -407,16 +406,20 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
 
   private static Optional<AssetId> expectedConfigRefNft(Match match) {
     if (hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX)) {
-      return Optional.of(GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_NAME));
+      return Optional.of(
+          GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_NAME));
     }
     if (hasCredential(match, GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX)) {
-      return Optional.of(GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_1_NAME));
+      return Optional.of(
+          GeniusYieldOrderBookAudit.refNft(GeniusYieldOrderBookAudit.REF_NFT_V1_1_NAME));
     }
     return Optional.empty();
   }
 
   private static boolean hasCredential(Match match, String credential) {
-    return CardanoAddress.paymentCredentialHex(match.address()).map(credential::equals).orElse(false);
+    return CardanoAddress.paymentCredentialHex(match.address())
+        .map(credential::equals)
+        .orElse(false);
   }
 
   private static boolean sameAsset(Optional<AssetId> a, Optional<AssetId> b) {

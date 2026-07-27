@@ -44,8 +44,7 @@ final class LayeredLsmIndexTest {
               1,
               List.of(
                   Fixtures.btx(
-                      Fixtures.tx(
-                          0x10, List.of(), List.of(Fixtures.adaOut(addr, 1_000_000L)))))));
+                      Fixtures.tx(0x10, List.of(), List.of(Fixtures.adaOut(addr, 1_000_000L)))))));
       LayeredLsmIndex layered = new LayeredLsmIndex(base);
 
       layered.apply(
@@ -91,8 +90,7 @@ final class LayeredLsmIndexTest {
                           0x10,
                           List.of(),
                           List.of(
-                              Fixtures.assetOut(
-                                  baseAddr, 1_000_000L, Fixtures.oneAsset(asset, 5))),
+                              Fixtures.assetOut(baseAddr, 1_000_000L, Fixtures.oneAsset(asset, 5))),
                           Fixtures.oneAsset(asset, 5))))));
       LayeredLsmIndex layered = new LayeredLsmIndex(base);
 
@@ -106,8 +104,7 @@ final class LayeredLsmIndexTest {
                           0x20,
                           List.of(),
                           List.of(
-                              Fixtures.assetOut(
-                                  liveAddr, 2_000_000L, Fixtures.oneAsset(asset, 7))),
+                              Fixtures.assetOut(liveAddr, 2_000_000L, Fixtures.oneAsset(asset, 7))),
                           Fixtures.oneAsset(asset, 7))))));
 
       assertEquals(2, layered.matchesByAsset(indexedAsset).size());

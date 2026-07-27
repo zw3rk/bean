@@ -56,8 +56,7 @@ final class DexCntEnricherTest {
                 new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
                 BigInteger.valueOf(min)));
     Transaction.Output out =
-        Fixtures.assetOut(
-            Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
+        Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
     return new IngestBlock(
         Fixtures.point(slot, hashFill),
         blockNo,
@@ -73,8 +72,7 @@ final class DexCntEnricherTest {
     Transaction.Output out =
         new Transaction.Output(
             match.address(),
-            new Transaction.Value(
-                match.coin(), KalxasFixtures.toLedger(match.assets())),
+            new Transaction.Value(match.coin(), KalxasFixtures.toLedger(match.assets())),
             0,
             0,
             null,

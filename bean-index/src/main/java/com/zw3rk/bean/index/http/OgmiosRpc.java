@@ -290,8 +290,7 @@ final class OgmiosRpc {
   }
 
   private static String rejectionValue(LedgerTransactionProjection.Value value) {
-    Json.Obj rendered =
-        Json.obj().raw("ada", Json.obj().num("lovelace", value.lovelace()).build());
+    Json.Obj rendered = Json.obj().raw("ada", Json.obj().num("lovelace", value.lovelace()).build());
     Map<String, Json.Obj> byPolicy = new LinkedHashMap<>();
     for (LedgerTransactionProjection.Asset asset : value.assets()) {
       byPolicy
@@ -565,12 +564,8 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.ValueNotConserved f) {
       String data =
           Json.obj()
-              .raw(
-                  "valueConsumed",
-                  rejectionValue(LedgerApplyTxErrorProjection.consumed(f)))
-              .raw(
-                  "valueProduced",
-                  rejectionValue(LedgerApplyTxErrorProjection.produced(f)))
+              .raw("valueConsumed", rejectionValue(LedgerApplyTxErrorProjection.consumed(f)))
+              .raw("valueProduced", rejectionValue(LedgerApplyTxErrorProjection.produced(f)))
               .build();
       return new JsonRpcError(
           3123,
@@ -691,8 +686,7 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.BootstrapAddrAttrsTooBig f) {
       Json.Arr outputs = Json.arr();
       for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
-        LedgerApplyTxErrorProjection.Output projected =
-            LedgerApplyTxErrorProjection.output(o);
+        LedgerApplyTxErrorProjection.Output projected = LedgerApplyTxErrorProjection.output(o);
         outputs.raw(
             Json.obj()
                 .str("address", CardanoAddress.toBech32(projected.address()))
@@ -706,8 +700,7 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.OutputTooBig f) {
       Json.Arr outputs = Json.arr();
       for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
-        LedgerApplyTxErrorProjection.Output projected =
-            LedgerApplyTxErrorProjection.output(o);
+        LedgerApplyTxErrorProjection.Output projected = LedgerApplyTxErrorProjection.output(o);
         outputs.raw(
             Json.obj()
                 .str("address", CardanoAddress.toBech32(projected.address()))

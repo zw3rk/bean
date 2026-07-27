@@ -38,10 +38,8 @@ import org.junit.jupiter.api.Test;
 /** Guards the exact public/source closure of the Kalxas-owned ledger adapter. */
 final class KalxasChainAdapterClosureTest {
 
-  private static final String PRIVATE_ASSET_ID =
-      "com.zw3rk.bean.ledger.conway.AssetId";
-  private static final String PRIVATE_MULTI_ASSET =
-      "com.zw3rk.bean.ledger.conway.MultiAsset";
+  private static final String PRIVATE_ASSET_ID = "com.zw3rk.bean.ledger.conway.AssetId";
+  private static final String PRIVATE_MULTI_ASSET = "com.zw3rk.bean.ledger.conway.MultiAsset";
 
   @Test
   void ownsExactlyOneProductionAdapter() throws IOException {
@@ -79,11 +77,9 @@ final class KalxasChainAdapterClosureTest {
   @Test
   void publicSurfaceIsExactlyTheTwoOwnerNeutralConversions() throws NoSuchMethodException {
     Method assetId =
-        LedgerValueAdapter.class.getMethod(
-            "assetId", LedgerTransactionProjection.Asset.class);
+        LedgerValueAdapter.class.getMethod("assetId", LedgerTransactionProjection.Asset.class);
     Method multiAsset =
-        LedgerValueAdapter.class.getMethod(
-            "multiAsset", LedgerTransactionProjection.Value.class);
+        LedgerValueAdapter.class.getMethod("multiAsset", LedgerTransactionProjection.Value.class);
     Set<Method> publicMethods =
         Arrays.stream(LedgerValueAdapter.class.getDeclaredMethods())
             .filter(method -> Modifier.isPublic(method.getModifiers()))

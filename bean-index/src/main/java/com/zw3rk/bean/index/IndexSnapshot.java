@@ -33,7 +33,8 @@ import java.util.Map;
  * Persist + resume the index (ADR-0011) so it survives a restart without re-following from the
  * origin. A snapshot is the {@link SegmentMatchStore} (the matches, off-heap) plus a small CBOR
  * {@code meta.cbor} (the hash-bearing tip + per-asset supply/first-mint); {@link #load} rebuilds
- * the secondary keys from the matches and restores the tip/supply via {@link InMemoryIndex#restore}.
+ * the secondary keys from the matches and restores the tip/supply via {@link
+ * InMemoryIndex#restore}.
  *
  * <p>Baseline scope: the core history (matches) + tip + supply persist. The auxiliary by-hash side
  * tables (datum/script/metadata/tx-by-id) are <b>not</b> in this snapshot — they repopulate as the
@@ -97,19 +98,27 @@ public final class IndexSnapshot {
     return index;
   }
 
-  /** Write either a BigInteger-valued ({@code supplies}) or long-valued ({@code firstMints}) map. */
+  /**
+   * Write either a BigInteger-valued ({@code supplies}) or long-valued ({@code firstMints}) map.
+   */
   private static void writeAssetMap(
       CborWriter w, Map<AssetId, BigInteger> supplies, Map<AssetId, Long> firstMints) {
     if (supplies != null) {
       w.writeArrayHeader(supplies.size());
       supplies.forEach(
           (id, qty) ->
-              w.writeArrayHeader(3).writeBytes(id.policyId()).writeBytes(id.assetName()).writeInteger(qty));
+              w.writeArrayHeader(3)
+                  .writeBytes(id.policyId())
+                  .writeBytes(id.assetName())
+                  .writeInteger(qty));
     } else {
       w.writeArrayHeader(firstMints.size());
       firstMints.forEach(
           (id, slot) ->
-              w.writeArrayHeader(3).writeBytes(id.policyId()).writeBytes(id.assetName()).writeUInt(slot));
+              w.writeArrayHeader(3)
+                  .writeBytes(id.policyId())
+                  .writeBytes(id.assetName())
+                  .writeUInt(slot));
     }
   }
 

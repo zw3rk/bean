@@ -481,7 +481,9 @@ public final class LedgerIndexingProjection {
     return snapshot;
   }
 
-  /** One trusted transaction, its declared body, applied effects, and retained witness artifacts. */
+  /**
+   * One trusted transaction, its declared body, applied effects, and retained witness artifacts.
+   */
   public record IndexingView(
       LedgerTransactionProjection.TransactionView transaction,
       DeclaredBody declared,

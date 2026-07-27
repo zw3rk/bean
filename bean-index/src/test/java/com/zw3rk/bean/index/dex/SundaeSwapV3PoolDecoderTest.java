@@ -62,7 +62,8 @@ final class SundaeSwapV3PoolDecoderTest {
   private static final byte[] LIVE_DATUM = LIVE.inlineDatum();
   private static final AssetId POOL_NFT = LIVE.poolNft();
   private static final AssetId CHAIRMAN_MEOW = LIVE.token();
-  private static final AssetId EXTRA = asset("01010101010101010101010101010101010101010101010101010101", "58");
+  private static final AssetId EXTRA =
+      asset("01010101010101010101010101010101010101010101010101010101", "58");
 
   @Test
   void liveAdaChairmanMeowPoolDecodesValueReservesAndProtocolFees() {
@@ -153,7 +154,8 @@ final class SundaeSwapV3PoolDecoderTest {
                 BigInteger.valueOf(222)));
 
     PoolState p =
-        DEF.decodePool(value, 9_999_999L, datum, scriptAddress(SundaeSwapV3.POOL_POLICY), 1, 1, "tx")
+        DEF.decodePool(
+                value, 9_999_999L, datum, scriptAddress(SundaeSwapV3.POOL_POLICY), 1, 1, "tx")
             .orElseThrow();
 
     assertFalse(p.isAdaA());
@@ -179,7 +181,8 @@ final class SundaeSwapV3PoolDecoderTest {
 
   @Test
   void mainnetRegistryExposesSundaeAfterContextOnlyTradeGuard() {
-    assertEquals(Dex.SUNDAESWAP_V3, DexRegistry.mainnet().poolDexOf(liveValue()).orElseThrow().dex());
+    assertEquals(
+        Dex.SUNDAESWAP_V3, DexRegistry.mainnet().poolDexOf(liveValue()).orElseThrow().dex());
     assertTrue(DexRegistry.mainnet().defs().stream().anyMatch(d -> d.dex() == Dex.SUNDAESWAP_V3));
   }
 
@@ -206,7 +209,8 @@ final class SundaeSwapV3PoolDecoderTest {
 
   @Test
   void poolIdRequiresPoolPolicyAndLabel222PoolNft() {
-    AssetId wrongPolicy = asset("04040404040404040404040404040404040404040404040404040404", POOL_NFT.assetName());
+    AssetId wrongPolicy =
+        asset("04040404040404040404040404040404040404040404040404040404", POOL_NFT.assetName());
     AssetId referenceLabel =
         asset(SundaeSwapV3.POOL_POLICY, poolNftName(HEX.parseHex("000643b0"), POOL_ID));
 
@@ -317,7 +321,13 @@ final class SundaeSwapV3PoolDecoderTest {
 
     PoolState p =
         DEF.decodePool(
-                liveValue(), 738_123_299L, directionalFee, scriptAddress(SundaeSwapV3.POOL_POLICY), 1, 1, "tx")
+                liveValue(),
+                738_123_299L,
+                directionalFee,
+                scriptAddress(SundaeSwapV3.POOL_POLICY),
+                1,
+                1,
+                "tx")
             .orElseThrow();
 
     assertEquals(30, p.feeNumerator(), "legacy fee keeps the bid side for old consumers");

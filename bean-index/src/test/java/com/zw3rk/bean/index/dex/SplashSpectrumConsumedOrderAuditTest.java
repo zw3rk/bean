@@ -177,7 +177,8 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(artifact.contains("\"before\":1"), artifact);
     assertTrue(artifact.contains("\"after\":1"), artifact);
     assertTrue(artifact.contains("\"requirements_satisfied\":true"), artifact);
-    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
+    assertTrue(
+        artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
     assertTrue(artifact.contains("\"requirements_satisfied_tx_id\":\""), artifact);
     assertTrue(artifact.contains("\"before_pool_contexts\":[{"), artifact);
     assertTrue(artifact.contains("\"after_pool_contexts\":[{"), artifact);
@@ -213,7 +214,8 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(artifact.contains("\"before\":1"), artifact);
     assertTrue(artifact.contains("\"after\":1"), artifact);
     assertTrue(artifact.contains("\"requirements_satisfied\":true"), artifact);
-    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
+    assertTrue(
+        artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":1"), artifact);
   }
 
   @Test
@@ -244,7 +246,8 @@ final class SplashSpectrumConsumedOrderAuditTest {
     assertTrue(artifact.contains("\"requirements_satisfied\":false"), artifact);
     assertTrue(artifact.contains("\"before\":1"), artifact);
     assertTrue(artifact.contains("\"after\":1"), artifact);
-    assertTrue(artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":0"), artifact);
+    assertTrue(
+        artifact.contains("\"consumed_txs_with_before_and_after_pool_context\":0"), artifact);
   }
 
   @Test
@@ -333,7 +336,8 @@ final class SplashSpectrumConsumedOrderAuditTest {
               Fixtures.point(201, 0x41),
               11,
               List.of(
-                  Fixtures.btx(beforeOnlyTx, withSpendRedeemer(0, constrRedeemer(1)), null, true))));
+                  Fixtures.btx(
+                      beforeOnlyTx, withSpendRedeemer(0, constrRedeemer(1)), null, true))));
 
       Transaction afterOnlyTx =
           Fixtures.tx(
@@ -386,12 +390,7 @@ final class SplashSpectrumConsumedOrderAuditTest {
 
   private static Transaction.Output nonPoolOutput() {
     return new Transaction.Output(
-        scriptAddress(Fixtures.hash28(0x55)),
-        Transaction.Value.ada(2_000_000L),
-        0,
-        0,
-        null,
-        null);
+        scriptAddress(Fixtures.hash28(0x55)), Transaction.Value.ada(2_000_000L), 0, 0, null, null);
   }
 
   private static Match orderMatch(int n) {

@@ -26,12 +26,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Fetch off-chain Cardano Token Registry (CIP-26) entries over HTTPS (ADR-0011, Tier&nbsp;1.5 CNT) —
- * the live half of the registry overlay (the parse + {@link Cip26Registry} model are already built).
- * Resolves the {@code mappings/<subject>.json} file (subject = base16 {@code policyId ‖ assetName})
- * from the {@code cardano-foundation/cardano-token-registry} raw GitHub tree by default, and feeds
- * it through {@link Cip26Registry#parseEntry}. A 404 means "no registry entry" (empty); other
- * non-200s throw. Property-signature verification is a documented follow-up.
+ * Fetch off-chain Cardano Token Registry (CIP-26) entries over HTTPS (ADR-0011, Tier&nbsp;1.5 CNT)
+ * — the live half of the registry overlay (the parse + {@link Cip26Registry} model are already
+ * built). Resolves the {@code mappings/<subject>.json} file (subject = base16 {@code policyId ‖
+ * assetName}) from the {@code cardano-foundation/cardano-token-registry} raw GitHub tree by
+ * default, and feeds it through {@link Cip26Registry#parseEntry}. A 404 means "no registry entry"
+ * (empty); other non-200s throw. Property-signature verification is a documented follow-up.
  */
 public final class Cip26Fetcher {
 
@@ -63,7 +63,8 @@ public final class Cip26Fetcher {
     if (response.statusCode() == 404) {
       return Optional.empty();
     }
-    throw new IOException("CIP-26 registry fetch failed for " + subject + ": HTTP " + response.statusCode());
+    throw new IOException(
+        "CIP-26 registry fetch failed for " + subject + ": HTTP " + response.statusCode());
   }
 
   /** Fetch the registry entry for an asset. */

@@ -85,14 +85,17 @@ public final class WingRidersV2FixtureSupport {
     BigInteger extractedAda = BigInteger.valueOf(1_000_000L);
     BigInteger extractedWrt = BigInteger.valueOf(50_000_000L);
     if (treasuryA.compareTo(extractedAda) <= 0 || treasuryB.compareTo(extractedWrt) <= 0) {
-      throw new IllegalStateException("WingRiders treasury fixture lacks synthetic extraction headroom");
+      throw new IllegalStateException(
+          "WingRiders treasury fixture lacks synthetic extraction headroom");
     }
     PoolFixture after =
         new PoolFixture(
             before.txId() + "-treasury",
             BigInteger.valueOf(before.coin()).subtract(extractedAda).longValueExact(),
             compactPoolDatum(
-                before.assetB(), treasuryA.subtract(extractedAda), treasuryB.subtract(extractedWrt)),
+                before.assetB(),
+                treasuryA.subtract(extractedAda),
+                treasuryB.subtract(extractedWrt)),
             before.blockNo() + 1,
             before.validityToken(),
             before.lpToken(),
@@ -171,8 +174,7 @@ public final class WingRidersV2FixtureSupport {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
-            new Transaction.Value(
-                pool.coin(), KalxasFixtures.toLedger(pool.value())),
+            new Transaction.Value(pool.coin(), KalxasFixtures.toLedger(pool.value())),
             0,
             0,
             null,

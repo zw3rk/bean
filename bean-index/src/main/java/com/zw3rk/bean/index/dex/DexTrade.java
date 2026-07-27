@@ -59,16 +59,7 @@ public record DexTrade(
       long blockNo,
       String txId) {
     this(
-        dex,
-        poolId,
-        assetIn,
-        amountIn,
-        assetOut,
-        amountOut,
-        slot,
-        blockNo,
-        txId,
-        Optional.empty());
+        dex, poolId, assetIn, amountIn, assetOut, amountOut, slot, blockNo, txId, Optional.empty());
   }
 
   /** The ADA-side amount of this trade (the natural volume denominator), if either side is ADA. */
@@ -98,9 +89,9 @@ public record DexTrade(
   }
 
   /**
-   * Per-order fields layered on top of the aggregate pool-delta row. For AMMs that only expose a net
-   * reserve delta this is absent; transaction-context decoders can fill it when one consumed order is
-   * proven to explain the pool movement.
+   * Per-order fields layered on top of the aggregate pool-delta row. For AMMs that only expose a
+   * net reserve delta this is absent; transaction-context decoders can fill it when one consumed
+   * order is proven to explain the pool movement.
    */
   public record OrderDetail(
       String orderRef,

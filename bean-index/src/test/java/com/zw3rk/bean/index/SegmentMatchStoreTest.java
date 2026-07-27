@@ -110,10 +110,8 @@ final class SegmentMatchStoreTest {
     // randomized between JVM starts. KVM1 preserves that legacy normalization: both persisted
     // orders remain readable, while re-encoding follows this JVM's decoded entrySet order.
     boolean aFirst = match.assets().quantities().keySet().iterator().next().equals(assetA);
-    String currentOrderHex =
-        aFirst ? TWO_ASSET_AB_LEGACY_HEX : TWO_ASSET_BA_LEGACY_HEX;
-    String alternateOrderHex =
-        aFirst ? TWO_ASSET_BA_LEGACY_HEX : TWO_ASSET_AB_LEGACY_HEX;
+    String currentOrderHex = aFirst ? TWO_ASSET_AB_LEGACY_HEX : TWO_ASSET_BA_LEGACY_HEX;
+    String alternateOrderHex = aFirst ? TWO_ASSET_BA_LEGACY_HEX : TWO_ASSET_AB_LEGACY_HEX;
 
     assertLegacyBytes(match, currentOrderHex);
     Match alternate = MatchCodec.decode(HEX.parseHex(alternateOrderHex));

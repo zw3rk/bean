@@ -205,8 +205,7 @@ final class ScanAssetMetadataTest {
                         "Bean Token", "BEAN", null, 6, "https://bean.io", "iVBORw0"))
                 : Optional.empty();
 
-    String asset =
-        new ScanAssetApi(index, meta, registry).asset(KalxasFixtures.asset(bean));
+    String asset = new ScanAssetApi(index, meta, registry).asset(KalxasFixtures.asset(bean));
     assertTrue(asset.contains("\"name\":\"Bean\""), asset); // on-chain name wins over off-chain
     assertTrue(asset.contains("\"ticker\":\"BEAN\""), asset); // off-chain fills ticker
     assertTrue(asset.contains("\"decimals\":6"), asset); // off-chain fills decimals (a number)
@@ -279,8 +278,6 @@ final class ScanAssetMetadataTest {
     IngestBlock block = beanMintBlock(100, 0xA1, 0x10, "Bean", "ipfs://x");
     index.apply(block);
     assertTrue(
-        new ScanAssetApi(index)
-            .asset(KalxasFixtures.asset(bean))
-            .contains("\"metadata\":null"));
+        new ScanAssetApi(index).asset(KalxasFixtures.asset(bean)).contains("\"metadata\":null"));
   }
 }

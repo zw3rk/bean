@@ -64,12 +64,12 @@ final class SplashCurrentCfmmPoolDecoderTest {
   @Test
   void localDecoderIdentifiesFixturesButMainnetRegistryStaysSilent() {
     for (SpectrumLegacyCfmmFixtureSupport.PoolFixture fixture : currentCfmmFixtures()) {
-      assertEquals(fixture.poolId(), DEF.poolIdOf(fixture.value()).orElseThrow(), fixture.surface());
+      assertEquals(
+          fixture.poolId(), DEF.poolIdOf(fixture.value()).orElseThrow(), fixture.surface());
       assertTrue(DexRegistry.mainnet().poolDexOf(fixture.value()).isEmpty(), fixture.surface());
     }
     assertTrue(
-        DexRegistry.mainnet().defs().stream()
-            .noneMatch(d -> d.dex() == Dex.SPLASH_CURRENT_CFMM));
+        DexRegistry.mainnet().defs().stream().noneMatch(d -> d.dex() == Dex.SPLASH_CURRENT_CFMM));
   }
 
   @Test
@@ -106,8 +106,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
                   fixture.blockNo())));
 
       DexCntEnricher completeBoundary = new DexCntEnricher(localRegistry);
-      DexCntEnricher.BlockDexRows rows =
-          completeBoundary.enrich(fixture.block(0x53, 0x53));
+      DexCntEnricher.BlockDexRows rows = completeBoundary.enrich(fixture.block(0x53, 0x53));
       assertEquals(1, rows.pools().size(), fixture.surface());
       assertTrue(rows.swaps().isEmpty(), fixture.surface());
       assertTrue(rows.orderBookFills().isEmpty(), fixture.surface());
@@ -331,8 +330,7 @@ final class SplashCurrentCfmmPoolDecoderTest {
     String pools = api.pools();
     assertTrue(pools.contains("\"dex\":\"SPLASH_CURRENT_CFMM\""), pools);
     assertTrue(pools.contains("\"pool_id\":\"" + fixture.poolId() + "\""), pools);
-    assertTrue(
-        pools.contains("\"fee_numerator\":" + (100_000 - fixture.apiPoolFeeNumX())), pools);
+    assertTrue(pools.contains("\"fee_numerator\":" + (100_000 - fixture.apiPoolFeeNumX())), pools);
     assertEquals("[]", api.volumes(), "current Splash CFMM local rows do not imply swap rows");
 
     SpectrumLegacyCfmmFixtureSupport.PoolFixture changed =
@@ -341,7 +339,8 @@ final class SplashCurrentCfmmPoolDecoderTest {
     DexCntEnricher.BlockDexRows secondRows =
         enricher.enrich(changed.block(hashBase + 2, hashBase + 2));
     assertEquals(1, secondRows.pools().size());
-    assertTrue(secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for Splash current");
+    assertTrue(
+        secondRows.swaps().isEmpty(), "reserve-delta trades are disabled for Splash current");
   }
 
   @Test

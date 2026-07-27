@@ -150,8 +150,7 @@ final class RocksDbCip25CaptureTest {
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertEquals(
-          "new",
-          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "new", view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 
@@ -170,8 +169,7 @@ final class RocksDbCip25CaptureTest {
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "settled-backfilled store is CIP-25 ready");
       assertEquals(
-          "Bean",
-          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "Bean", view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 
@@ -252,8 +250,7 @@ final class RocksDbCip25CaptureTest {
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "reopened store stays CIP-25 ready");
       assertEquals(
-          "Bean",
-          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "Bean", view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 }

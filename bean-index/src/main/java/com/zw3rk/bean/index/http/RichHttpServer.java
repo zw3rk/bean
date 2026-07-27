@@ -40,8 +40,8 @@ import java.util.function.Supplier;
  * ({@code addr…}/{@code stake…}) or raw hex; assets are {@code policyHex.assetNameHex}; an {@code
  * /address} response also lists the {@code handles} held there. Reads run under the index read lock
  * ({@code index.read(...)}, concurrent with other reads, excluded only by ingest/close). Served via
- * {@link QueryHttpTransport}: Helidon by default (HTTP/1.1 + h2c HTTP/2), the legacy JDK server under
- * {@code --legacy-http}.
+ * {@link QueryHttpTransport}: Helidon by default (HTTP/1.1 + h2c HTTP/2), the legacy JDK server
+ * under {@code --legacy-http}.
  */
 public final class RichHttpServer implements AutoCloseable {
 
@@ -265,7 +265,8 @@ public final class RichHttpServer implements AutoCloseable {
           readIndex(
               () ->
                   requireDex()
-                      .ohlc(segment(path, "/dex/ohlc/"), longQuery(req, "interval_slots", 3_600L))));
+                      .ohlc(
+                          segment(path, "/dex/ohlc/"), longQuery(req, "interval_slots", 3_600L))));
     } else if ("/tx/metalabels".equals(path)) {
       return HttpReply.json(200, readIndex(api::txMetalabels));
     } else if (path.startsWith("/tx/by-metalabel/")) {

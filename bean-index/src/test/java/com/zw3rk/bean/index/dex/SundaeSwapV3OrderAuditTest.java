@@ -41,7 +41,6 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -60,16 +59,31 @@ final class SundaeSwapV3OrderAuditTest {
     byte[] withdrawalHash = Blake2b.hash256(withdrawalDatum);
     byte[] donationDatum = orderDatum(4);
     byte[] donationHash = Blake2b.hash256(donationDatum);
-    Match swap = orderMatch(0, enterpriseOrderAddress(), Match.DatumRef.ofInline(Fixtures.hash32(1), orderDatum(1)));
-    Match deposit = orderMatch(1, baseOrderAddress(STAKE_A), Match.DatumRef.ofInline(Fixtures.hash32(2), orderDatum(2)));
-    Match withdrawal = orderMatch(2, baseOrderAddress(STAKE_A), Match.DatumRef.ofHash(withdrawalHash));
+    Match swap =
+        orderMatch(
+            0,
+            enterpriseOrderAddress(),
+            Match.DatumRef.ofInline(Fixtures.hash32(1), orderDatum(1)));
+    Match deposit =
+        orderMatch(
+            1,
+            baseOrderAddress(STAKE_A),
+            Match.DatumRef.ofInline(Fixtures.hash32(2), orderDatum(2)));
+    Match withdrawal =
+        orderMatch(2, baseOrderAddress(STAKE_A), Match.DatumRef.ofHash(withdrawalHash));
     Match donationUnresolved =
         orderMatch(3, enterpriseOrderAddress(), Match.DatumRef.ofHash(donationHash));
     Match record =
-        orderMatch(4, baseOrderAddress(STAKE_B), Match.DatumRef.ofInline(Fixtures.hash32(4), orderDatum(5)))
+        orderMatch(
+                4,
+                baseOrderAddress(STAKE_B),
+                Match.DatumRef.ofInline(Fixtures.hash32(4), orderDatum(5)))
             .withSpend(new Match.Spend(Fixtures.point(20, 0x20), txId(99), 0, redeemer(1)));
     Match malformed =
-        orderMatch(5, enterpriseOrderAddress(), Match.DatumRef.ofInline(Fixtures.hash32(5), new byte[] {0x01}));
+        orderMatch(
+            5,
+            enterpriseOrderAddress(),
+            Match.DatumRef.ofInline(Fixtures.hash32(5), new byte[] {0x01}));
     Match wrongAddress =
         Match.created(
             new OutputRef(txId(6), 0),
@@ -84,7 +98,10 @@ final class SundaeSwapV3OrderAuditTest {
     SundaeSwapV3OrderAudit.Summary summary =
         SundaeSwapV3OrderAudit.scan(
             List.of(swap, deposit, withdrawal, donationUnresolved, record, malformed, wrongAddress),
-            hash -> Arrays.equals(hash, withdrawalHash) ? Optional.of(withdrawalDatum) : Optional.empty());
+            hash ->
+                Arrays.equals(hash, withdrawalHash)
+                    ? Optional.of(withdrawalDatum)
+                    : Optional.empty());
 
     assertEquals(7, summary.credentialMatches());
     assertEquals(1, summary.wrongAddress());
@@ -117,7 +134,8 @@ final class SundaeSwapV3OrderAuditTest {
     assertTrue(json.contains("\"record_orders\":[{\"ref\":\"" + record.ref() + "\""), json);
     assertTrue(json.contains("\"spent_with_redeemer\":[{\"ref\":\"" + record.ref() + "\""), json);
     assertTrue(json.contains("\"malformed_datums\":[{\"ref\":\"" + malformed.ref() + "\""), json);
-    assertTrue(json.contains("\"hash_unresolved\":[{\"ref\":\"" + donationUnresolved.ref() + "\""), json);
+    assertTrue(
+        json.contains("\"hash_unresolved\":[{\"ref\":\"" + donationUnresolved.ref() + "\""), json);
     assertTrue(json.contains("\"wrong_addresses\":[{\"ref\":\"" + wrongAddress.ref() + "\""), json);
   }
 
@@ -182,7 +200,8 @@ final class SundaeSwapV3OrderAuditTest {
     assertTrue(ex.getMessage().contains("unknown argument"), ex.getMessage());
   }
 
-  private static void writeAuditFixtureIndex(Path indexDir, boolean includeRecord) throws Exception {
+  private static void writeAuditFixtureIndex(Path indexDir, boolean includeRecord)
+      throws Exception {
     try (OffHeapIndex index = new OffHeapIndex(indexDir, 4096, 10)) {
       Transaction tx1 =
           Fixtures.tx(

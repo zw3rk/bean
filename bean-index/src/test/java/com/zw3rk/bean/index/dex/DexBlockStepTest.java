@@ -54,7 +54,8 @@ final class DexBlockStepTest {
     assertEquals(1, result.poolTransitions().size());
     assertNull(result.poolTransitions().getFirst().previous());
     assertEquals(result.pools().getFirst(), result.poolTransitions().getFirst().current());
-    assertEquals(result.pools().getFirst(), prevPool.get(result.poolTransitions().getFirst().poolId()));
+    assertEquals(
+        result.pools().getFirst(), prevPool.get(result.poolTransitions().getFirst().poolId()));
   }
 
   @Test

@@ -70,12 +70,10 @@ final class HolderCountThreeWayAgreementTest {
   private static final AssetId GAMMA = KalxasFixtures.asset(0x0E, "GAMMA"); // two-address holder
   private static final AssetId FOO = KalxasFixtures.asset(0x10, "FOO"); // multi-asset UTxO
   private static final AssetId BAR = KalxasFixtures.asset(0x11, "BAR"); // multi-asset UTxO
-  private static final AssetId SPENDY =
-      KalxasFixtures.asset(0x12, "SPENDY"); // supply>0, 0 holders
+  private static final AssetId SPENDY = KalxasFixtures.asset(0x12, "SPENDY"); // supply>0, 0 holders
   private static final AssetId HOT =
       KalxasFixtures.asset(0x13, "HOT"); // decremented then rolled back
-  private static final AssetId COLD =
-      KalxasFixtures.asset(0x14, "COLD"); // minted then rolled back
+  private static final AssetId COLD = KalxasFixtures.asset(0x14, "COLD"); // minted then rolled back
 
   private static final byte[] ADDR_A = Fixtures.baseAddress(0x01, 0x02);
   private static final byte[] ADDR_B = Fixtures.baseAddress(0x03, 0x04);

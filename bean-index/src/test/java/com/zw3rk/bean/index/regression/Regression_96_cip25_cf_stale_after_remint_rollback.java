@@ -66,14 +66,12 @@ final class Regression_96_cip25_cf_stale_after_remint_rollback {
       // Block A: mint BEAN with metadata M1.
       rocks.apply(new IngestBlock(a, 1, List.of(mint(0x10, "M1", "ipfs://1"))));
       assertEquals(
-          "M1",
-          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "M1", rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
 
       // Block B (volatile window): re-mint BEAN with metadata M2 (overwrites the CF value).
       rocks.apply(new IngestBlock(b, 2, List.of(mint(0x11, "M2", "ipfs://2"))));
       assertEquals(
-          "M2",
-          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
+          "M2", rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
 
       // Roll back block B: the generic value-restoring journal must restore M1 (not M2, not empty).
       rocks.rollbackTo(a);

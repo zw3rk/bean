@@ -187,7 +187,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
                     new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
                 new Transaction.Output(
                     CREATOR_TWO,
-                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    new Transaction.Value(
+                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         firstOrderRef,
@@ -263,7 +264,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
                     new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT)))),
                 new Transaction.Output(
                     CREATOR_TWO,
-                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    new Transaction.Value(
+                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         firstNoiseRef,
@@ -374,7 +376,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
     List<DexOrderBookFill> fills = decode(s.slot(), s.blockNo(), s.tx(), s.index());
 
     assertEquals(1, fills.size());
-    assertEquals(s.configRef().txIdHex() + "#" + s.configRef().index(), fills.getFirst().configRef());
+    assertEquals(
+        s.configRef().txIdHex() + "#" + s.configRef().index(), fills.getFirst().configRef());
   }
 
   @Test
@@ -389,7 +392,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario s = scenario(OrderDatumMode.HASH, Redeemer.FILL, 0, true, true, false);
     FixedIndex index =
         new FixedIndex(
-            s.index().matches(), Map.of(HEX.formatHex(ORDER_DATUM_HASH), withTrailingByte(ORDER_DATUM)));
+            s.index().matches(),
+            Map.of(HEX.formatHex(ORDER_DATUM_HASH), withTrailingByte(ORDER_DATUM)));
 
     assertTrue(
         decode(s.slot(), s.blockNo(), s.tx(), index).isEmpty(),
@@ -408,7 +412,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario malformed = scenario(OrderDatumMode.MALFORMED, Redeemer.FILL, 0, true, true, false);
     Scenario missing = scenario(OrderDatumMode.NONE, Redeemer.FILL, 0, true, true, false);
 
-    assertTrue(decode(malformed.slot(), malformed.blockNo(), malformed.tx(), malformed.index()).isEmpty());
+    assertTrue(
+        decode(malformed.slot(), malformed.blockNo(), malformed.tx(), malformed.index()).isEmpty());
     assertTrue(decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
   }
 
@@ -456,7 +461,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
                 TX_SLOT - 1));
 
     assertEquals(1, decode(valid.slot(), valid.blockNo(), valid.tx(), valid.index()).size());
-    assertTrue(decode(notYetValid.slot(), notYetValid.blockNo(), notYetValid.tx(), notYetValid.index()).isEmpty());
+    assertTrue(
+        decode(notYetValid.slot(), notYetValid.blockNo(), notYetValid.tx(), notYetValid.index())
+            .isEmpty());
     assertTrue(decode(expired.slot(), expired.blockNo(), expired.tx(), expired.index()).isEmpty());
   }
 
@@ -488,9 +495,19 @@ final class GeniusYieldOrderBookFillDecoderTest {
 
     assertTrue(decode(missing.slot(), missing.blockNo(), missing.tx(), missing.index()).isEmpty());
     assertTrue(
-        decode(negativeStart.slot(), negativeStart.blockNo(), negativeStart.tx(), negativeStart.index()).isEmpty());
+        decode(
+                negativeStart.slot(),
+                negativeStart.blockNo(),
+                negativeStart.tx(),
+                negativeStart.index())
+            .isEmpty());
     assertTrue(
-        decode(startAfterEnd.slot(), startAfterEnd.blockNo(), startAfterEnd.tx(), startAfterEnd.index()).isEmpty());
+        decode(
+                startAfterEnd.slot(),
+                startAfterEnd.blockNo(),
+                startAfterEnd.tx(),
+                startAfterEnd.index())
+            .isEmpty());
   }
 
   @Test
@@ -545,8 +562,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
     duplicatePolicy.put(NIGHT, NIGHT_AMOUNT);
     duplicatePolicy.put(correctOrderNft, BigInteger.ONE);
     duplicatePolicy.put(wrongNameOrderNft, BigInteger.ONE);
-    assertNoFillWithOrderValue(
-        s, new MultiAsset(duplicatePolicy), "extra order-mint-policy asset");
+    assertNoFillWithOrderValue(s, new MultiAsset(duplicatePolicy), "extra order-mint-policy asset");
 
     for (BigInteger quantity : List.of(BigInteger.ZERO, BigInteger.valueOf(-1))) {
       Map<AssetId, BigInteger> nonPositive = new LinkedHashMap<>();
@@ -562,9 +578,11 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario noConfig = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, false, true, false);
     Scenario noReference = scenario(OrderDatumMode.INLINE, Redeemer.FILL, 0, true, false, false);
 
-    assertTrue(decode(noConfig.slot(), noConfig.blockNo(), noConfig.tx(), noConfig.index()).isEmpty());
     assertTrue(
-        decode(noReference.slot(), noReference.blockNo(), noReference.tx(), noReference.index()).isEmpty());
+        decode(noConfig.slot(), noConfig.blockNo(), noConfig.tx(), noConfig.index()).isEmpty());
+    assertTrue(
+        decode(noReference.slot(), noReference.blockNo(), noReference.tx(), noReference.index())
+            .isEmpty());
   }
 
   @Test
@@ -603,8 +621,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Map<AssetId, BigInteger> pollutedConfig = new LinkedHashMap<>();
     pollutedConfig.put(CONFIG_REF_NFT_V1, BigInteger.ONE);
     pollutedConfig.put(EXTRA, BigInteger.ONE);
-    assertNoFillWithConfigValue(
-        s, new MultiAsset(pollutedConfig), "extra config reference asset");
+    assertNoFillWithConfigValue(s, new MultiAsset(pollutedConfig), "extra config reference asset");
 
     Scenario v11WithV1Nft =
         withConfig(
@@ -612,11 +629,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             GeniusYieldOrderBookAudit.CONFIG_V1_1_CRED_HEX,
             configValue(CONFIG_REF_NFT_V1, BigInteger.ONE));
     assertTrue(
-        decode(
-                v11WithV1Nft.slot(),
-                v11WithV1Nft.blockNo(),
-                v11WithV1Nft.tx(),
-                v11WithV1Nft.index())
+        decode(v11WithV1Nft.slot(), v11WithV1Nft.blockNo(), v11WithV1Nft.tx(), v11WithV1Nft.index())
             .isEmpty(),
         "V1.1 config credential must require the V1.1 ref NFT name");
   }
@@ -752,7 +765,10 @@ final class GeniusYieldOrderBookFillDecoderTest {
     Scenario partialAdaOffer =
         scenario(
             orderDatum(CREATOR, Optional.empty(), ADA_AMOUNT, Optional.of(USDA), USDA_AMOUNT, 0),
-            ADA_AMOUNT.add(BigInteger.valueOf(MIN_DEPOSIT)).subtract(BigInteger.ONE).longValueExact(),
+            ADA_AMOUNT
+                .add(BigInteger.valueOf(MIN_DEPOSIT))
+                .subtract(BigInteger.ONE)
+                .longValueExact(),
             MultiAsset.EMPTY,
             MIN_DEPOSIT,
             new MultiAsset(Map.of(USDA, USDA_AMOUNT)));
@@ -768,7 +784,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
         List.of(partialNativeOffer, partialNativePayout, partialAdaOffer, partialAdaPayout)) {
       assertTrue(
           decode(s.slot(), s.blockNo(), s.tx(), s.index()).isEmpty(),
-          "partial-fill-shaped synthetic values must stay fail-closed until real vectors define them");
+          "partial-fill-shaped synthetic values must stay fail-closed until real vectors define"
+              + " them");
     }
   }
 
@@ -833,10 +850,12 @@ final class GeniusYieldOrderBookFillDecoderTest {
 
   @Test
   void adaPayoutWithWrongCoinOrAssetClutterFailsClosed() {
-    for (long payoutCoin : List.of(ADA_AMOUNT.longValueExact() - 1, ADA_AMOUNT.longValueExact() + MIN_DEPOSIT)) {
+    for (long payoutCoin :
+        List.of(ADA_AMOUNT.longValueExact() - 1, ADA_AMOUNT.longValueExact() + MIN_DEPOSIT)) {
       Scenario s =
           scenario(
-              orderDatum(CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
+              orderDatum(
+                  CREATOR, Optional.of(NIGHT), NIGHT_AMOUNT, Optional.empty(), ADA_AMOUNT, 0),
               MIN_DEPOSIT,
               new MultiAsset(Map.of(NIGHT, NIGHT_AMOUNT)),
               payoutCoin,
@@ -855,7 +874,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ADA_AMOUNT.longValueExact(),
             new MultiAsset(Map.of(EXTRA, BigInteger.ONE)));
 
-    assertTrue(decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
+    assertTrue(
+        decode(cluttered.slot(), cluttered.blockNo(), cluttered.tx(), cluttered.index()).isEmpty());
   }
 
   private static void assertNoFillWithOrderValue(Scenario s, MultiAsset orderValue, String reason) {
@@ -879,13 +899,12 @@ final class GeniusYieldOrderBookFillDecoderTest {
         reason);
   }
 
-  private static void assertNoFillWithConfigValue(Scenario s, MultiAsset configValue, String reason) {
-    Scenario changed =
-        withConfig(s, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX, configValue);
+  private static void assertNoFillWithConfigValue(
+      Scenario s, MultiAsset configValue, String reason) {
+    Scenario changed = withConfig(s, GeniusYieldOrderBookAudit.CONFIG_V1_CRED_HEX, configValue);
 
     assertTrue(
-        decode(changed.slot(), changed.blockNo(), changed.tx(), changed.index()).isEmpty(),
-        reason);
+        decode(changed.slot(), changed.blockNo(), changed.tx(), changed.index()).isEmpty(), reason);
   }
 
   private static Scenario withConfig(Scenario s, String credentialHex, MultiAsset configValue) {
@@ -930,7 +949,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
     OutputRef orderRef = new OutputRef(Fixtures.txId(0xA1), 0);
     OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
     OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
-    List<Transaction.Input> inputs = List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
+    List<Transaction.Input> inputs =
+        List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
     List<Transaction.Input> referenceInputs =
         List.of(
             new Transaction.Input(configRef.txId(), configRef.index()),
@@ -939,7 +959,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
         tx(
             inputs,
             referenceInputs,
-            List.of(new Transaction.Output(CREATOR, new Transaction.Value(payoutCoin, payoutAssets))));
+            List.of(
+                new Transaction.Output(CREATOR, new Transaction.Value(payoutCoin, payoutAssets))));
     Map<OutputRef, Match> matches = new LinkedHashMap<>();
     matches.put(
         orderRef,
@@ -970,7 +991,13 @@ final class GeniusYieldOrderBookFillDecoderTest {
             MultiAsset.EMPTY,
             0));
     return new Scenario(
-        TX_SLOT, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, Map.of()));
+        TX_SLOT,
+        11_223_344L,
+        orderRef,
+        configRef,
+        referenceRef,
+        tx,
+        new FixedIndex(matches, Map.of()));
   }
 
   private static Scenario scenario(
@@ -983,7 +1010,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
     OutputRef orderRef = new OutputRef(Fixtures.txId(0xA1), 0);
     OutputRef configRef = new OutputRef(Fixtures.txId(0xC1), 0);
     OutputRef referenceRef = new OutputRef(Fixtures.txId(0xC2), 1);
-    List<Transaction.Input> inputs = List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
+    List<Transaction.Input> inputs =
+        List.of(new Transaction.Input(orderRef.txId(), orderRef.index()));
     List<Transaction.Input> referenceInputs = new ArrayList<>();
     if (includeConfig) {
       referenceInputs.add(new Transaction.Input(configRef.txId(), configRef.index()));
@@ -998,7 +1026,8 @@ final class GeniusYieldOrderBookFillDecoderTest {
             List.of(
                 new Transaction.Output(
                     CREATOR,
-                    new Transaction.Value(MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
+                    new Transaction.Value(
+                        MIN_DEPOSIT, new MultiAsset(Map.of(USDA, USDA_AMOUNT))))));
     Match order =
         spentOrder(
             orderRef,
@@ -1037,7 +1066,13 @@ final class GeniusYieldOrderBookFillDecoderTest {
             ? Map.of(HEX.formatHex(ORDER_DATUM_HASH), ORDER_DATUM)
             : Map.of();
     return new Scenario(
-        TX_SLOT, 11_223_344L, orderRef, configRef, referenceRef, tx, new FixedIndex(matches, datums));
+        TX_SLOT,
+        11_223_344L,
+        orderRef,
+        configRef,
+        referenceRef,
+        tx,
+        new FixedIndex(matches, datums));
   }
 
   private static void addConfigAndReference(
@@ -1061,7 +1096,9 @@ final class GeniusYieldOrderBookFillDecoderTest {
   }
 
   private static Transaction tx(
-      List<Transaction.Input> inputs, List<Transaction.Input> referenceInputs, List<Transaction.Output> outputs) {
+      List<Transaction.Input> inputs,
+      List<Transaction.Input> referenceInputs,
+      List<Transaction.Output> outputs) {
     return tx(Fixtures.txId(0xD1), inputs, referenceInputs, outputs);
   }
 
@@ -1221,10 +1258,7 @@ final class GeniusYieldOrderBookFillDecoderTest {
             Fixtures.point(100 + ref.index(), 0xA0 + (int) ref.index()))
         .withSpend(
             new Match.Spend(
-                Fixtures.point(13_598_080L, 0xD1),
-                spendingTx.txId(),
-                0,
-                redeemerDatum(redeemer)));
+                Fixtures.point(13_598_080L, 0xD1), spendingTx.txId(), 0, redeemerDatum(redeemer)));
   }
 
   private static Match unspent(

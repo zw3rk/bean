@@ -25,10 +25,11 @@ import java.util.Objects;
  * reserves, from which the spot price follows. The reserves are the tradable amounts (the
  * non-tradable min-UTxO/batching ADA padding has already been subtracted by the adapter, per the
  * Minswap-style {@code DEFAULT_POOL_ADA} caveat). Spot price of one token = {@code adaReserve /
- * tokenReserve} lovelace (constant product: the price of an asset is the ratio of the other
- * reserve to its own).
+ * tokenReserve} lovelace (constant product: the price of an asset is the ratio of the other reserve
+ * to its own).
  */
-public record DexPool(String protocol, BigInteger adaReserve, AssetId token, BigInteger tokenReserve) {
+public record DexPool(
+    String protocol, BigInteger adaReserve, AssetId token, BigInteger tokenReserve) {
 
   public DexPool {
     Objects.requireNonNull(protocol, "protocol");

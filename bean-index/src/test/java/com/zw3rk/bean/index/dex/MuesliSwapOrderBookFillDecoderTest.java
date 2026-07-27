@@ -695,8 +695,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
             Redeemer.FULL_MATCH));
 
     List<DexOrderBookFill> fills =
-        decode(
-            base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()));
+        decode(base.slot(), base.blockNo(), tx, new FixedIndex(matches, base.index().datums()));
 
     assertEquals(2, fills.size());
     assertEquals(base.orderA().txIdHex() + "#" + base.orderA().index(), fills.get(0).orderRef());
