@@ -20,16 +20,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.List;
+import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -42,7 +41,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class Phase2DryRunTest {
 
   private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
-  private static final byte[] PP_RAW = {1, 2, 3, 4};
+  private static final byte[] PP_RAW = protocolParamsCbor();
   private static final byte[] BOOTSTRAP_ADDR = filled(29, 0x80);
 
   private static byte[] filled(int n, int b) {
@@ -59,6 +58,15 @@ final class Phase2DryRunTest {
         .toByteArray();
   }
 
+  private static byte[] protocolParamsCbor() {
+    CborWriter writer = new CborWriter().writeArrayHeader(15);
+    long[] fields = {44, 155_381, 0, 16_384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (long field : fields) {
+      writer.writeUInt(field);
+    }
+    return writer.toByteArray();
+  }
+
   private static byte[] txBody(byte[] inTxId, long outCoin, long fee) {
     CborWriter w = new CborWriter();
     w.writeMapHeader(3);
@@ -72,12 +80,39 @@ final class Phase2DryRunTest {
     return w.toByteArray();
   }
 
-  private static CapturedTxFeed.CapturedTx captured(byte[] body, WitnessSet ws) {
-    ConwayTx.DecodedTransaction decoded =
-        new ConwayTx.DecodedTransaction(
-            ConwayTx.decodeBody(body), ws, body, new byte[0], null, true);
+  private static CapturedTxFeed.CapturedTx captured(byte[] body, byte[] witnesses) {
+    byte[] standalone =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromStandalone(standalone);
     return new CapturedTxFeed.CapturedTx(
-        "preview", java.util.HexFormat.of().formatHex(ConwayTx.txId(body)), decoded);
+        "preview", HexFormat.of().formatHex(projected.txId()), standalone);
+  }
+
+  private static byte[] noWitnesses() {
+    return new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  private static byte[] unresolvedSpendRedeemer() {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeUInt(1)
+        .toByteArray();
   }
 
   private static LiveLedgerState seeded(Path dir, byte[] inTxId, long coin) throws IOException {
@@ -92,7 +127,7 @@ final class Phase2DryRunTest {
     byte[] body = txBody(inTxId, 1_000_000, 170_000);
     try (LiveLedgerState state = seeded(dir, inTxId, 1_170_000)) {
       DryRunValidator.Verdict v =
-          new DryRunValidator(0).validate(captured(body, new WitnessSet(List.of())), state);
+          new DryRunValidator(0).validate(captured(body, noWitnesses()), state);
       assertEquals(
           DryRunValidator.Result.ACCEPT,
           v.result(),
@@ -107,20 +142,11 @@ final class Phase2DryRunTest {
     // A spend redeemer pointing at input 0 — which is a bootstrap (no-script) output, so no Plutus
     // script resolves for it. Phase-1 passes (null-credential input, conservation holds); phase-2
     // then has a redeemer it cannot satisfy → reject.
-    WitnessSet ws =
-        new WitnessSet(
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(
-                new WitnessSet.Redeemer(
-                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[] {0}, new byte[] {0}, 1, 1)));
     try (LiveLedgerState state = seeded(dir, inTxId, 1_170_000)) {
-      DryRunValidator.Verdict v = new DryRunValidator(0).validate(captured(body, ws), state);
+      DryRunValidator.Verdict v =
+          new DryRunValidator(0).validate(captured(body, unresolvedSpendRedeemer()), state);
       assertEquals(DryRunValidator.Result.REJECT, v.result());
+      assertEquals(DryRunValidator.REJECT_GENUINE, v.rejectClass());
       assertTrue(
           v.rejectReason().contains("phase-2"),
           () -> "an unsatisfiable redeemer is a phase-2 reject: " + v.rejectReason());

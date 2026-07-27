@@ -21,12 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
@@ -49,7 +47,7 @@ final class OracleReplayTest {
   // / maxCollateralInputs) are no-ops, so an ada-only no-credential conservation-balanced tx is a
   // clean accept.
   private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
-  private static final byte[] PP_RAW = {1, 2, 3, 4};
+  private static final byte[] PP_RAW = protocolParamsCbor();
   private static final byte[] BOOTSTRAP_ADDR = filled(29, 0x80); // type-8 ⇒ null payment credential
 
   private static byte[] filled(int n, int b) {
@@ -69,6 +67,15 @@ final class OracleReplayTest {
         .toByteArray();
   }
 
+  private static byte[] protocolParamsCbor() {
+    CborWriter writer = new CborWriter().writeArrayHeader(15);
+    long[] fields = {44, 155_381, 0, 16_384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (long field : fields) {
+      writer.writeUInt(field);
+    }
+    return writer.toByteArray();
+  }
+
   /** A minimal tx body {@code {0:[[inTxId,inIx]], 1:[[addr,outCoin]], 2:fee}} (ada-only). */
   private static byte[] txBody(byte[] inTxId, long inIx, long outCoin, long fee) {
     CborWriter w = new CborWriter();
@@ -83,9 +90,17 @@ final class OracleReplayTest {
     return w.toByteArray();
   }
 
-  private static ConwayBlockBody.BlockTransaction blockTx(byte[] body, boolean valid) {
-    return new ConwayBlockBody.BlockTransaction(
-        ConwayTx.decodeBody(body), body, new WitnessSet(List.of()), new byte[0], null, valid);
+  private static LedgerTransactionProjection.TransactionView blockTx(
+      byte[] body, boolean phase2Valid) {
+    byte[] standalone =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeMapHeader(0)
+            .writeBool(phase2Valid)
+            .writeNull()
+            .toByteArray();
+    return LedgerTransactionProjection.fromStandalone(standalone);
   }
 
   private static LsmUtxoStore freshStore(Path dir) throws IOException {
@@ -112,9 +127,11 @@ final class OracleReplayTest {
       assertEquals(1, r.validated());
       assertEquals(0, r.rejected(), () -> "a settled tx must accept; rejects=" + r.rejects());
       assertTrue(r.clean());
-      assertTrue(state.resolve(new Transaction.Input(inTxId, 0)).isEmpty(), "input spent by apply");
       assertTrue(
-          state.resolve(new Transaction.Input(ConwayTx.txId(body), 0)).isPresent(),
+          state.resolveRaw(new LedgerDryRun.InputRef(inTxId, 0)).isEmpty(), "input spent by apply");
+      byte[] createdTxId = blockTx(body, true).txId();
+      assertTrue(
+          state.resolveRaw(new LedgerDryRun.InputRef(createdTxId, 0)).isPresent(),
           "the tx's output is created by apply");
       assertEquals(11, state.tip().orElseThrow().slot(), "the tip advances once per block");
     }
@@ -149,7 +166,7 @@ final class OracleReplayTest {
     LsmUtxoStore store = freshStore(dir);
     store.put(inTxId, 0, bootstrapTxOut(1_170_000), 0);
     byte[] body1 = txBody(inTxId, 0, 1_000_000, 170_000); // creates (txid1, 0) = 1_000_000
-    byte[] body2 = txBody(ConwayTx.txId(body1), 0, 900_000, 100_000); // spends it: 1_000_000 ok
+    byte[] body2 = txBody(blockTx(body1, true).txId(), 0, 900_000, 100_000);
 
     try (LiveLedgerState state =
         new LiveLedgerState(store, PP, PP_RAW, new LedgerPoint(20, filled(32, 0)))) {

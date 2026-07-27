@@ -16,13 +16,11 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
@@ -44,9 +42,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Captured-tx ingestion (#87): replay {@code tx_body_seen} events, fetch the standalone tx body
- * from the coordinator, decode it, and hand it to the sink — with multi-sensor dedup,
- * skip-on-unavailable, present-but-undecodable marking, and processed-set persistence across
- * restarts. Drives the feed with a standalone tx reassembled from a real captured Conway block.
+ * from the coordinator, prevalidate it through the ledger projection, and hand its exact bytes to
+ * the sink — with multi-sensor dedup, skip-on-unavailable, present-but-undecodable marking, and
+ * processed-set persistence across restarts. Drives the feed with a standalone tx reassembled from
+ * a real captured Conway block.
  */
 final class CapturedTxFeedTest {
 
@@ -59,22 +58,14 @@ final class CapturedTxFeedTest {
         CapturedTxFeedTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
       raw = in.readAllBytes();
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(BlockView.decode(raw).bodySegments());
-    ConwayBlockBody.BlockTransaction bt = body.transactions().get(0);
-    CborWriter w = new CborWriter();
-    w.writeArrayHeader(4).writeEncoded(bt.bodyBytes()).writeEncoded(bt.witnessBytes());
-    w.writeBool(bt.valid());
-    if (bt.auxBytes() == null) {
-      w.writeNull();
-    } else {
-      w.writeEncoded(bt.auxBytes());
-    }
-    return w.toByteArray();
+    return LedgerTransactionProjection.fromBlockSegments(BlockView.decode(raw).bodySegments())
+        .get(0)
+        .standaloneCbor();
   }
 
   private static String txIdOf(byte[] standaloneTx) {
     return HexFormat.of()
-        .formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(standaloneTx).rawBody()));
+        .formatHex(LedgerTransactionProjection.fromStandalone(standaloneTx).txId());
   }
 
   private static SentryEvent txEvent(String network, String txIdHex, String rawObjectKey, int seq) {
@@ -113,7 +104,7 @@ final class CapturedTxFeedTest {
   }
 
   @Test
-  void decodesAndYieldsACapturedTx(@TempDir Path tmp) throws Exception {
+  void prevalidatesAndYieldsTheExactStandaloneBytes(@TempDir Path tmp) throws Exception {
     Path data = Files.createDirectories(tmp.resolve("data"));
     byte[] tx = standaloneTx();
     String txId = txIdOf(tx);
@@ -129,7 +120,15 @@ final class CapturedTxFeedTest {
     assertEquals(1, got.size());
     assertEquals("preview", got.get(0).network());
     assertEquals(txId, got.get(0).txId());
-    assertFalse(got.get(0).decoded().body().inputs().isEmpty(), "the decoded tx must carry inputs");
+    assertArrayEquals(tx, got.get(0).standaloneCbor());
+
+    byte[] exposed = got.get(0).standaloneCbor();
+    exposed[0] ^= 0x7F;
+    tx[0] ^= 0x7F;
+    assertArrayEquals(
+        standaloneTx(),
+        got.get(0).standaloneCbor(),
+        "the feed and captured value must own the exact standalone envelope");
   }
 
   @Test

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.validator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.sentry.validator.DryRunValidator.Result;
@@ -78,6 +79,41 @@ final class VerdictWriterTest {
     String json = VerdictWriter.toJson(v, "n");
     assertTrue(json.contains("\"settled\":0"), json);
     assertTrue(json.contains("\"reject_class\":\"genuine\""), json);
+  }
+
+  @Test
+  void internalAndMalformedRejectsKeepTheirNonGenuineClasses() {
+    Verdict internal =
+        new Verdict(
+            "preview",
+            "abcd",
+            "ff00",
+            42,
+            "pph",
+            Result.REJECT,
+            "resolver offline",
+            true,
+            DryRunValidator.REJECT_INTERNAL_ERROR);
+    String internalJson = VerdictWriter.toJson(internal, "n");
+    assertTrue(internalJson.contains("\"reject_class\":\"internal_error\""), internalJson);
+    assertFalse(
+        internalJson.contains("\"reject_class\":\"genuine\""),
+        "a settled internal failure must not trigger genuine-reject alerting");
+
+    Verdict malformed =
+        new Verdict(
+            "preview",
+            "ef01",
+            "ff00",
+            42,
+            "pph",
+            Result.REJECT,
+            "bad envelope",
+            false,
+            DryRunValidator.REJECT_MALFORMED_TRANSACTION);
+    assertTrue(
+        VerdictWriter.toJson(malformed, "n")
+            .contains("\"reject_class\":\"malformed_transaction\""));
   }
 
   @Test

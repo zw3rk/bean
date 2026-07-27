@@ -16,10 +16,12 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -27,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -49,7 +52,16 @@ import org.junit.jupiter.api.io.TempDir;
 final class LiveLedgerStateTest {
 
   private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
-  private static final byte[] PP_RAW = {1, 2, 3, 4};
+  private static final byte[] PP_RAW = protocolParamsCbor();
+
+  private static byte[] protocolParamsCbor() {
+    CborWriter writer = new CborWriter().writeArrayHeader(15);
+    long[] fields = {44, 155_381, 0, 16_384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (long field : fields) {
+      writer.writeUInt(field);
+    }
+    return writer.toByteArray();
+  }
 
   private static byte[] block() throws IOException {
     try (var in =
@@ -161,18 +173,63 @@ final class LiveLedgerStateTest {
   }
 
   @Test
+  void rawLookupAndProtocolParameterSnapshotOwnTheirBytes(@TempDir Path dir) throws Exception {
+    byte[] txId = new byte[32];
+    txId[0] = 0x35;
+    byte[] txOut =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(new byte[29])
+            .writeUInt(1_000_000)
+            .toByteArray();
+    byte[] expectedTxOut = txOut.clone();
+    byte[] suppliedPparams = PP_RAW.clone();
+    LsmUtxoStore store = freshStore(dir);
+    store.put(txId, 2, txOut, 0);
+
+    try (LiveLedgerState state = new LiveLedgerState(store, PP, suppliedPparams, null)) {
+      txOut[0] ^= 0x7F;
+      suppliedPparams[0] ^= 0x7F;
+      LedgerDryRun.InputRef input = new LedgerDryRun.InputRef(txId, 2);
+      byte[] raw = state.resolveRaw(input).orElseThrow();
+      assertArrayEquals(expectedTxOut, raw);
+      raw[0] ^= 0x7F;
+      assertArrayEquals(
+          expectedTxOut, state.resolveRaw(input).orElseThrow(), "raw TxOut lookup must copy");
+
+      LiveLedgerState.ProtocolParamsSnapshot snapshot = state.protocolParamsSnapshot();
+      assertArrayEquals(PP_RAW, snapshot.cbor());
+      assertEquals(
+          HexFormat.of().formatHex(Blake2b.hash256(snapshot.cbor())),
+          snapshot.hash(),
+          "the raw bytes and hash must come from one paired snapshot");
+      snapshot.cbor()[0] ^= 0x7F;
+      assertArrayEquals(
+          PP_RAW,
+          state.protocolParamsSnapshot().cbor(),
+          "the active protocol-parameter CBOR must be retained and copied");
+    }
+  }
+
+  @Test
   void repinUpdatesProtocolParamsAndHash(@TempDir Path dir) throws Exception {
     ProtocolParams pp2 = new ProtocolParams(100, 200);
-    byte[] raw2 = {9, 8, 7};
+    byte[] raw2 = PP_RAW.clone();
+    raw2[raw2.length - 1] = 1;
     try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
       String before = state.protocolParamsHash();
       state.repin(pp2, raw2); // a governance ParameterChange re-pins the params
+      raw2[0] ^= 0x7F;
       assertEquals(pp2, state.protocolParams(), "repin swaps the deployed params");
       assertNotEquals(before, state.protocolParamsHash(), "the verdict's pparams hash follows");
       assertEquals(
-          HexFormat.of().formatHex(Blake2b.hash256(raw2)),
+          state.protocolParamsSnapshot().hash(),
           state.protocolParamsHash(),
-          "the hash is Blake2b-256 of the new pparams CBOR");
+          "decoded parameters, raw CBOR, and hash are swapped as one snapshot");
+      assertEquals(
+          HexFormat.of().formatHex(Blake2b.hash256(state.protocolParamsSnapshot().cbor())),
+          state.protocolParamsHash(),
+          "the hash is Blake2b-256 of the retained new pparams CBOR");
     }
   }
 

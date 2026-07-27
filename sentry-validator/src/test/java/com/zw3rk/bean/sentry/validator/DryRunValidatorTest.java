@@ -18,13 +18,16 @@ package com.zw3rk.bean.sentry.validator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -44,28 +47,28 @@ import org.junit.jupiter.api.io.TempDir;
 final class DryRunValidatorTest {
 
   private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
-  private static final byte[] PP_RAW = {1, 2, 3, 4};
+  private static final byte[] PP_RAW = protocolParamsCbor();
 
-  /** A captured tx (decoded) reassembled from the first tx of a real captured Conway block. */
+  private static byte[] protocolParamsCbor() {
+    CborWriter writer = new CborWriter().writeArrayHeader(15);
+    long[] fields = {44, 155_381, 0, 16_384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (long field : fields) {
+      writer.writeUInt(field);
+    }
+    return writer.toByteArray();
+  }
+
+  /** A captured tx (exact standalone bytes) from the first tx of a real Conway block. */
   private static CapturedTxFeed.CapturedTx capturedTx() throws IOException {
     byte[] raw;
     try (var in =
         DryRunValidatorTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
       raw = in.readAllBytes();
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(BlockView.decode(raw).bodySegments());
-    ConwayBlockBody.BlockTransaction bt = body.transactions().get(0);
-    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
-    w.writeArrayHeader(4).writeEncoded(bt.bodyBytes()).writeEncoded(bt.witnessBytes());
-    w.writeBool(bt.valid());
-    if (bt.auxBytes() == null) {
-      w.writeNull();
-    } else {
-      w.writeEncoded(bt.auxBytes());
-    }
-    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(w.toByteArray());
-    String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
-    return new CapturedTxFeed.CapturedTx("preview", txId, decoded);
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromBlockSegments(BlockView.decode(raw).bodySegments()).get(0);
+    return new CapturedTxFeed.CapturedTx(
+        "preview", HexFormat.of().formatHex(projected.txId()), projected.standaloneCbor());
   }
 
   private static byte[] block() throws IOException {
@@ -126,7 +129,7 @@ final class DryRunValidatorTest {
             .writeBytes(bootstrapAddr)
             .writeUInt(1_000_000)
             .toByteArray();
-    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    CborWriter w = new CborWriter();
     w.writeMapHeader(3);
     w.writeUInt(0).writeArrayHeader(1).writeArrayHeader(2).writeBytes(inTxId).writeUInt(0);
     w.writeUInt(1)
@@ -136,10 +139,12 @@ final class DryRunValidatorTest {
         .writeUInt(2_000_000);
     w.writeUInt(2).writeUInt(0);
     byte[] body = w.toByteArray();
-    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone(body));
+    byte[] standalone = standalone(body);
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromStandalone(standalone);
     var captured =
         new CapturedTxFeed.CapturedTx(
-            "preview", HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody())), decoded);
+            "preview", HexFormat.of().formatHex(projected.txId()), standalone);
 
     LsmUtxoStore store = freshStore(dir);
     store.put(inTxId, 0, seedOut, 0);
@@ -158,7 +163,7 @@ final class DryRunValidatorTest {
    * Wrap a tx body in the standalone {@code [body, wits, valid, aux]} envelope (empty witnesses).
    */
   private static byte[] standalone(byte[] body) {
-    return new com.zw3rk.bean.cbor.CborWriter()
+    return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
         .writeMapHeader(0) // empty witness_set (a Conway witness set is a map)
@@ -184,9 +189,12 @@ final class DryRunValidatorTest {
   @Test
   void validationDoesNotMutateTheLiveUtxo(@TempDir Path dir) throws Exception {
     CapturedTxFeed.CapturedTx captured = capturedTx();
-    Transaction.Input firstInput = captured.decoded().body().inputs().get(0);
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromStandalone(captured.standaloneCbor());
+    LedgerTransactionProjection.Input input = projected.inputs().get(0);
+    Transaction.Input firstInput = new Transaction.Input(input.txId(), input.index());
     // Seed exactly the first input as a known unspent output (a real Conway TxOut from the tx).
-    byte[] aTxOut = ConwayTx.rawOutputs(captured.decoded().rawBody()).get(0);
+    byte[] aTxOut = ConwayTx.rawOutputs(projected.components().bodyCbor()).get(0);
 
     LsmUtxoStore store = freshStore(dir);
     store.put(firstInput.txId(), firstInput.index(), aTxOut, 0);
@@ -200,6 +208,46 @@ final class DryRunValidatorTest {
           state.resolve(firstInput).isPresent(),
           "the live UTxO is read-only — validation must never spend a live output (quarantine)");
       assertEquals(100L, state.tip().orElseThrow().slot(), "the live tip must not move");
+    }
+  }
+
+  @Test
+  void mapsMalformedAndInternalFacadeOutcomesToNonGenuineClasses(@TempDir Path dir)
+      throws Exception {
+    CapturedTxFeed.CapturedTx malformed =
+        new CapturedTxFeed.CapturedTx("preview", "captured-id", new byte[] {0x01});
+    try (LiveLedgerState state =
+        new LiveLedgerState(freshStore(dir.resolve("malformed")), PP, PP_RAW, null)) {
+      DryRunValidator.Verdict verdict = new DryRunValidator(0).validate(malformed, state);
+      assertEquals(DryRunValidator.Result.REJECT, verdict.result());
+      assertEquals(DryRunValidator.REJECT_MALFORMED_TRANSACTION, verdict.rejectClass());
+      assertNotEquals(DryRunValidator.REJECT_GENUINE, verdict.rejectClass());
+    }
+
+    CapturedTxFeed.CapturedTx captured = capturedTx();
+    try (LiveLedgerState state =
+        new LiveLedgerState(
+            freshStore(dir.resolve("internal")),
+            PP,
+            new byte[] {0x01},
+            new LedgerPoint(7, new byte[32]))) {
+      DryRunValidator.Verdict verdict = new DryRunValidator(0).validate(captured, state);
+      assertEquals(DryRunValidator.Result.REJECT, verdict.result());
+      assertEquals(DryRunValidator.REJECT_INTERNAL_ERROR, verdict.rejectClass());
+      assertTrue(verdict.settled(), "the base-point verdict is settled");
+      assertNotEquals(
+          DryRunValidator.REJECT_GENUINE,
+          verdict.rejectClass(),
+          "an internal failure must never enter settled-genuine alerting");
+    }
+  }
+
+  @Test
+  void acceptsTheFacadeOwnedSlotClock(@TempDir Path dir) throws Exception {
+    LedgerDryRun.SlotClock clock = new LedgerDryRun.SlotClock(0, 100, 20_000, 1_000);
+    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+      DryRunValidator.Verdict verdict = new DryRunValidator(0, clock).validate(capturedTx(), state);
+      assertEquals(DryRunValidator.REJECT_UNRESOLVED_INPUT, verdict.rejectClass());
     }
   }
 }
