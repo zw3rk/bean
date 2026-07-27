@@ -31,6 +31,12 @@ date: 2026-07-27
   - RED `9cd7e4f7b` — complete final-candidate influence matrix;
   - GREEN `ef6b07414` — committer-timezone, environment isolation, final fingerprint, and
     pre-mutation recovery validation.
+- Third independent-review runtime-tool repair candidate:
+  - reviewed predecessor `bad3fecc7f5a3bef58bb0e5a2c9c1875736bcbc2`;
+  - RED `23bb060f5` — PATH-shadow Git/Make/CC and hidden packed-direct `origin/HEAD`;
+  - RED `da162fa88` — exact external tool authority and publish/recovery recheck contract;
+  - GREEN `d9577cfc9` — immutable physical tool binding, sealed execution environment, and raw
+    packed-ref rejection.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -61,6 +67,13 @@ date: 2026-07-27
   a new state or moving either one.
 - Ambient Git configuration is isolated, and inherited make dry-run/include/recursive flags are
   removed from cold checks so required recipes cannot be skipped.
+- Git, Make, and the C compiler are exact physical non-symlink, caller-immutable tools whose
+  path+mode+device/inode+SHA-256+version tuple is repeated in the CLI and external authority.
+  Prepare, publish, and recovery recheck the tuple; all semantic calls use the absolute paths;
+  child PATH excludes writable directories; and tool shadow/function plus loader/language-runtime
+  injection fails before a journal write or rename.
+- Any raw packed direct `refs/remotes/origin/HEAD` row is rejected even when a safe loose symbolic
+  ref hides it.
 - The original repository is moved, never copied or deleted, to an external exact same-device
   backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
   bundle, and compiled no-replace helper.
@@ -101,13 +114,20 @@ The full synthetic suite passed on Darwin with:
 - unexpected replacement preservation;
 - authority, bound runner-plan/state/downstream-validation/artifact-tuple, archive evidence,
   rehearsal, downstream, source and final Git graft/promisor/alternates/shallow/replace/origin/
-  hook/config, ambient environment, dirty same-inode recovery, and protected-tree tamper negatives;
+  hook/config, external runtime-tool tuple, PATH-shadow Git/Make/CC, ambient environment, dirty
+  same-inode recovery, and protected-tree tamper negatives;
   and
 - independent clone, bundle, final ancestry/tree, origin/upstream, fsync journal ordering, and
   backup identity checks.
 
 Static ShellCheck, Bash syntax, C warning/error compilation, placement fixtures, documentation
 index, and diff gates are recorded in the final feature commit handoff once complete.
+
+The round-3 candidate repeated the complete synthetic suite successfully after the final source
+edit. Bash syntax, diff, shared-placement fixtures, and the lode-index check are green. Its exact C
+helper is warning/error compiled throughout the synthetic suite. The changed-shell-file ShellCheck
+repeat remains deferred while the scheduled forge-PDF regeneration process is active; do not start
+a competing Nix process to force that diagnostic.
 
 ## Next safe move
 

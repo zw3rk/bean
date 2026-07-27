@@ -95,6 +95,21 @@ failed_final_repository=<archive>/finalization/failed/zw3rk-final
 expected_final_tree=<full 40-hex Git tree>
 expected_final_commit=<full 40-hex deterministic commit>
 origin_url=<exact audited origin>
+git_tool_path=<exact physical non-symlink Git executable>
+git_tool_mode=<four octal digits>
+git_tool_identity=<device:inode>
+git_tool_sha256=<lowercase SHA-256>
+git_tool_version=<exact first --version line>
+make_tool_path=<exact physical non-symlink Make executable>
+make_tool_mode=<four octal digits>
+make_tool_identity=<device:inode>
+make_tool_sha256=<lowercase SHA-256>
+make_tool_version=<exact first --version line>
+cc_tool_path=<exact physical non-symlink C compiler executable>
+cc_tool_mode=<four octal digits>
+cc_tool_identity=<device:inode>
+cc_tool_sha256=<lowercase SHA-256>
+cc_tool_version=<exact first --version line>
 protected_www_repository=<exact protected www>
 protected_profile_tree=<exact protected profile tree>
 ```
@@ -102,11 +117,13 @@ protected_profile_tree=<exact protected profile tree>
 Every command receives every path and `CUT_SHA` again. The prepare plan binds the authority path,
 device/inode, SHA-256, all explicit inputs, source/rehearsal/final root inodes, expected Git
 identities, the exact runner plan/state/downstream-validation/artifact-tuple file identities and
-hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash, compiler
-identity, compiled rename-helper hash, and a full no-follow fingerprint of the prepared final
-repository including its Git metadata. The fsynced state journal repeats the runner bindings and
-the exact CUT committer epoch/timezone used to derive the final commit. Publish and recovery require
-those bindings again.
+hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash, the exact
+external Git/Make/compiler path+mode+device/inode+bytes+version tuple, compiled rename-helper hash,
+and a full no-follow fingerprint of the prepared final repository including its Git metadata. The
+fsynced state journal repeats the runtime-tool and runner bindings and the exact CUT committer
+epoch/timezone used to derive the final commit. Prepare rechecks the tools after compilation;
+publish and recovery require the same external-authority tuple again before Git, Make, a journal
+write, or a rename.
 
 ## Preconditions
 
@@ -126,9 +143,12 @@ The source must:
 The finalizer disables hooks and user-controlled Git transport for all plumbing. It deliberately
 reconstructs the accepted final config, origin/master tracking, refs, and three regular hook files.
 The exact original config and regular/symlink hook representation remain unchanged in the backup.
-It also isolates Git from ambient `GIT_CONFIG_*`, global, and system configuration, and invokes
-every cold-check `make` with dry-run/include/recursive flag variables removed so caller environment
-cannot turn a required recipe into a no-op.
+It rejects a direct `origin/HEAD` in either loose or raw packed form, including a packed direct row
+hidden by a safe loose symbolic ref. It also isolates all `GIT_*`, loader, Perl, and AWK injection
+variables; filters child `PATH` to immutable physical directories; rejects ambient Git/Make/CC
+resolution or shell-function drift; invokes Git, Make, and CC only by their external-authority
+physical paths; and invokes every cold-check Make with dry-run/include/recursive flag variables
+removed so caller environment cannot turn a required recipe into a no-op.
 
 The coordinator archive must remain caller-owned mode `0700`, recursively symlink/special-free, and
 bound to `ZW3RK_PRUNE_REHEARSAL_STAGED`. zw3rk, Kalxas, and Bitgongjakso tree ledgers are recomputed
@@ -211,8 +231,11 @@ The synthetic suite covers:
 - coherent post-prepare runner-plan/downstream-validation/artifact-tuple mutation and runner-state
   inode replacement;
 - clean/sterile source, detached/wrong branch, linked worktree, extra/stash refs, operation state,
-  legacy graft, duplicate origin URL, loose and packed-direct unsafe `origin/HEAD`, unsafe config,
-  ambient Git/make flag injection, and mutated tracked hook rejection;
+  legacy graft, duplicate origin URL, loose, packed-direct, and loose-over-packed-direct unsafe
+  `origin/HEAD`, unsafe config, ambient Git/make flag injection, and mutated tracked hook rejection;
+- external Git/Make/CC mode, device/inode, byte, and version binding; delegating PATH-shadow Git,
+  no-op PATH-shadow Make, malicious-helper PATH-shadow CC; and repeated shadow rejection before
+  publish and recovery without a journal write or rename;
 - staged/final/failed graft, promisor, alternates, shallow, replacement-ref, dirty-worktree, and
   complete no-follow fingerprint rejection before publication or recovery mutation;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
