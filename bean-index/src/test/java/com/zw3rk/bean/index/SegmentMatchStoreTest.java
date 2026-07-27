@@ -17,8 +17,10 @@
 package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.index.Match.DatumRef;
 import com.zw3rk.bean.index.Match.Spend;
 import com.zw3rk.bean.kalxas.model.AssetId;
@@ -141,6 +143,17 @@ final class SegmentMatchStoreTest {
             .withSpend(new Spend(Fixtures.point(250, 0xC3), Fixtures.txId(0x33), 7, null));
 
     assertLegacyBytes(match, NEGATIVE_LEGACY_HEX);
+  }
+
+  @Test
+  void matchCodecRejectsUnknownTaggedAssetQuantities() {
+    // The quantity in this pinned match is tag 3 (negative bignum). Replacing only that tag with
+    // tag 4 must not silently reinterpret a future or unrelated tagged value as an asset quantity.
+    String unsupportedTagHex =
+        NEGATIVE_LEGACY_HEX.replace(
+            "c349010000000000000000", "c449010000000000000000");
+
+    assertThrows(CborException.class, () -> MatchCodec.decode(HEX.parseHex(unsupportedTagHex)));
   }
 
   @Test
