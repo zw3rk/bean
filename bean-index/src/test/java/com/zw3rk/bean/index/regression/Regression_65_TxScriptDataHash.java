@@ -25,6 +25,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
+import com.zw3rk.bean.index.http.scan.ScanTestProjection;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -80,8 +81,8 @@ final class Regression_65_TxScriptDataHash {
     String json =
         ScanTxApi.transaction(
             tx(),
+            ScanTestProjection.of(tx(), true),
             null,
-            true,
             "cc".repeat(32),
             10,
             500,
@@ -108,8 +109,8 @@ final class Regression_65_TxScriptDataHash {
     String json =
         ScanTxApi.transaction(
             tx(),
+            ScanTestProjection.of(tx(), true),
             null,
-            true,
             "cc".repeat(32),
             10,
             500,

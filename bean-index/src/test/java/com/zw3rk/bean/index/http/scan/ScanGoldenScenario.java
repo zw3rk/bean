@@ -137,7 +137,8 @@ final class ScanGoldenScenario {
     for (Object o : list(in, "txs")) {
       txs.add(blockTx(asObj(o)));
     }
-    return ScanBlockApi.block(blockHash, header, txs, optLong(in, "epoch"));
+    return ScanBlockApi.block(
+        blockHash, header, ScanTestProjection.all(txs), optLong(in, "epoch"));
   }
 
   /** A transaction carrying only the fields the block reshaper folds: fee, output values, mint. */
@@ -215,8 +216,8 @@ final class ScanGoldenScenario {
     Map<String, Object> b = obj(in, "block");
     return ScanTxApi.transaction(
         tx,
+        ScanTestProjection.of(tx, bool(in, "valid", true)),
         wits,
-        bool(in, "valid", true),
         HEX.formatHex(bytesReq(b, "hash", 32)),
         longVal(b, "height", 0),
         longVal(b, "slot", 0),

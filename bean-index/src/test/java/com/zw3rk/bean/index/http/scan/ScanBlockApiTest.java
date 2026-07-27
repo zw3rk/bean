@@ -50,6 +50,21 @@ final class ScanBlockApiTest {
   private static final byte[] BLOCK_HASH = filled(32, 0xBB);
   private static final byte[] ISSUER = filled(28, 0x11); // pool operator key hash → slotLeader
 
+  private static String block(
+      byte[] blockHash, BlockHeader header, List<Transaction> txs, OptionalLong epoch) {
+    return ScanBlockApi.block(blockHash, header, ScanTestProjection.all(txs), epoch);
+  }
+
+  private static String block(
+      byte[] blockHash,
+      BlockHeader header,
+      List<Transaction> txs,
+      OptionalLong epoch,
+      SlotTime slotTime) {
+    return ScanBlockApi.block(
+        blockHash, header, ScanTestProjection.all(txs), epoch, slotTime);
+  }
+
   private BlockHeader header(byte[] prevHash) {
     return new BlockHeader(
         7, // eraIndex (Conway block arm)
@@ -110,7 +125,7 @@ final class ScanBlockApiTest {
   void blockAggregatesFeesOutputsAndTxIds() {
     List<Transaction> txs =
         List.of(adaTx(0x10, 170_000L, 1_000_000L, 500_000L), mintTx(0x20, 200_000L, 2_000_000L));
-    String json = ScanBlockApi.block(BLOCK_HASH, header(filled(32, 0xAA)), txs, OptionalLong.of(3));
+    String json = block(BLOCK_HASH, header(filled(32, 0xAA)), txs, OptionalLong.of(3));
 
     assertTrue(json.contains("\"hash\":\"" + "bb".repeat(32) + "\""), json);
     assertTrue(json.contains("\"previousBlockHash\":\"" + "aa".repeat(32) + "\""), json);
@@ -190,7 +205,7 @@ final class ScanBlockApiTest {
             9,
             0,
             rawHeader);
-    String json = ScanBlockApi.block(BLOCK_HASH, h, List.of(), OptionalLong.of(3));
+    String json = block(BLOCK_HASH, h, List.of(), OptionalLong.of(3));
     HexFormat hex = HexFormat.of();
 
     // Direct byte/scalar fields decoded from the Praos header.
@@ -220,7 +235,7 @@ final class ScanBlockApiTest {
     // An empty raw header (e.g. a synthetic BlockHeader) can't be decoded → crypto falls back to
     // null; timestamp is always stubbed (needs the genesis system-start).
     String json =
-        ScanBlockApi.block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1));
+        block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1));
     assertTrue(json.contains("\"timestamp\":null"), json);
     assertTrue(json.contains("\"vrfVKey\":null"), json);
     assertTrue(json.contains("\"leaderVrf\":null"), json);
@@ -239,7 +254,7 @@ final class ScanBlockApiTest {
     long previewSystemStartMs = 1_666_656_000_000L; // 2022-10-25T00:00:00Z
     SlotTime uniform = SlotTime.of(previewSystemStartMs, 0L); // shelleyFirstSlot = 0 ⇒ 1s slots
     String json =
-        ScanBlockApi.block(
+        block(
             BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), uniform);
     assertTrue(json.contains("\"timestamp\":\"2022-10-25T00:16:40Z\""), json);
     assertFalse(json.contains("\"timestamp\":null"), json);
@@ -249,7 +264,7 @@ final class ScanBlockApiTest {
   void blockTimestampNullWhenNoGenesisClockWired() {
     // No SlotTime wired (null) → timestamp stays null-stubbed (registered in ScanStubs).
     String json =
-        ScanBlockApi.block(
+        block(
             BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotTime) null);
     assertTrue(json.contains("\"timestamp\":null"), json);
   }
@@ -261,7 +276,7 @@ final class ScanBlockApiTest {
             adaTx(0x10, 1L, 1_000_000L), // ada-only → not an asset tx
             transferTx(0x20, 1L, 2_000_000L), // transfer of a native asset (no mint) → counted
             mintTx(0x30, 1L, 3_000_000L)); // mint → counted
-    String json = ScanBlockApi.block(BLOCK_HASH, header(filled(32, 0xAA)), txs, OptionalLong.of(1));
+    String json = block(BLOCK_HASH, header(filled(32, 0xAA)), txs, OptionalLong.of(1));
     assertTrue(json.contains("\"txCount\":3"), json);
     assertTrue(
         json.contains("\"assetTxCount\":2"), json); // the transfer + the mint, not the ada tx
@@ -271,7 +286,7 @@ final class ScanBlockApiTest {
   void absentEpochAndGenesisPrevHashRenderNull() {
     // Empty prev-hash (genesis successor) → null; empty epoch (no epoch map) → null.
     String json =
-        ScanBlockApi.block(BLOCK_HASH, header(new byte[0]), List.of(), OptionalLong.empty());
+        block(BLOCK_HASH, header(new byte[0]), List.of(), OptionalLong.empty());
     assertTrue(json.contains("\"previousBlockHash\":null"), json);
     assertTrue(json.contains("\"epoch\":null"), json);
     assertTrue(json.contains("\"txCount\":0"), json);

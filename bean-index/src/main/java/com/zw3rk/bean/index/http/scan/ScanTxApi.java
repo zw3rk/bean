@@ -18,10 +18,13 @@ package com.zw3rk.bean.index.http.scan;
 
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.http.Json;
+import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
@@ -58,8 +61,8 @@ public final class ScanTxApi {
    * The cardanoscan transaction object.
    *
    * @param tx the decoded transaction body
+   * @param projected the matching owner-neutral transaction and declared-body value projection
    * @param wits the transaction's witness set (for redeemers), or {@code null}
-   * @param valid the phase-2 validity flag (a false ⇒ collateral was consumed)
    * @param blockHashHex the containing block's hash, hex
    * @param blockHeight the containing block's height
    * @param slot the containing block's slot
@@ -72,8 +75,8 @@ public final class ScanTxApi {
    */
   public static String transaction(
       Transaction tx,
+      LedgerIndexingProjection.IndexingView projected,
       WitnessSet wits,
-      boolean valid,
       String blockHashHex,
       long blockHeight,
       long slot,
@@ -84,8 +87,8 @@ public final class ScanTxApi {
       Function<Transaction.Input, Optional<Match>> resolveInput) {
     return transaction(
         tx,
+        projected,
         wits,
-        valid,
         blockHashHex,
         blockHeight,
         slot,
@@ -107,8 +110,8 @@ public final class ScanTxApi {
    */
   public static String transaction(
       Transaction tx,
+      LedgerIndexingProjection.IndexingView projected,
       WitnessSet wits,
-      boolean valid,
       String blockHashHex,
       long blockHeight,
       long slot,
@@ -118,6 +121,8 @@ public final class ScanTxApi {
       String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput,
       SlotTime slotTime) {
+    LedgerTransactionProjection.TransactionView transaction = projected.transaction();
+    LedgerIndexingProjection.DeclaredBody declared = projected.declared();
 
     Json.Obj block =
         Json.obj()
@@ -130,10 +135,10 @@ public final class ScanTxApi {
 
     Json.Obj o =
         Json.obj()
-            .str("hash", HEX.formatHex(tx.txId()))
+            .str("hash", HEX.formatHex(transaction.txId()))
             .raw("block", block.build())
-            .bool("status", valid)
-            .num("fees", tx.fee());
+            .bool("status", transaction.phase2Valid())
+            .num("fees", transaction.fee());
     // Wall-clock timestamp = the containing block slot's begin-of-slot instant via the era-aware
     // clock (task #64); null-stubbed when no genesis wall-clock is wired.
     if (slotTime != null) {
@@ -155,14 +160,17 @@ public final class ScanTxApi {
     o.raw("inputs", inputs(tx.inputs(), resolveInput))
         .raw("referenceInputs", inputs(tx.referenceInputs(), resolveInput))
         .raw("collateral", inputs(tx.collateral().inputs(), resolveInput));
-    Transaction.Output collReturn = tx.collateral().returnOutput();
     o =
-        (collReturn == null
+        (declared.collateralReturn().isEmpty()
             ? o.nul("collateralOutput")
-            : o.raw("collateralOutput", output(collReturn)));
+            : o.raw("collateralOutput", output(declared.collateralReturn().orElseThrow())));
 
-    o.raw("outputs", outputs(tx.outputs()))
-        .raw("mint", ScanJson.tokens(tx.mint()))
+    o.raw("outputs", outputs(declared.outputs()))
+        .raw(
+            "mint",
+            ScanJson.tokens(
+                LedgerValueAdapter.multiAsset(
+                    new LedgerTransactionProjection.Value(0, declared.mint()))))
         .raw("withdrawals", withdrawals(tx.withdrawalEntries()))
         .raw("certificates", certificates(tx.certificates().certs()))
         .raw("redeemers", redeemers(wits))
@@ -202,23 +210,30 @@ public final class ScanTxApi {
     return o.build();
   }
 
-  private static String outputs(List<Transaction.Output> outputs) {
+  private static String outputs(List<LedgerIndexingProjection.Output> outputs) {
     Json.Arr arr = Json.arr();
     outputs.forEach(out -> arr.raw(output(out)));
     return arr.build();
   }
 
-  private static String output(Transaction.Output out) {
+  private static String output(LedgerIndexingProjection.Output out) {
     Json.Obj o =
         Json.obj()
             .str("address", ScanJson.addressBech32(out.address()))
-            .raw("value", ScanJson.value(out.value().coin(), out.value().multiAsset()));
-    Transaction.Output.OutputDatum d = out.datum();
-    if (d == null) {
+            .raw(
+                "value",
+                ScanJson.value(
+                    out.value().lovelace(), LedgerValueAdapter.multiAsset(out.value())));
+    if (out.datum().isEmpty()) {
       o.nul("datumHash").nul("inlineDatum");
     } else {
-      o.str("datumHash", ScanJson.hexOrNull(d.hash()))
-          .str("inlineDatum", ScanJson.hexOrNull(d.inline()));
+      LedgerIndexingProjection.OutputDatum datum = out.datum().orElseThrow();
+      switch (datum) {
+        case LedgerIndexingProjection.InlineDatum inline ->
+            o.nul("datumHash").str("inlineDatum", ScanJson.hexOrNull(inline.cbor()));
+        case LedgerIndexingProjection.DatumHash hash ->
+            o.str("datumHash", ScanJson.hexOrNull(hash.hash())).nul("inlineDatum");
+      }
     }
     return o.str("referenceScriptHash", ScanJson.hexOrNull(out.referenceScriptHash())).build();
   }

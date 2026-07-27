@@ -19,7 +19,8 @@ package com.zw3rk.bean.index.http.scan;
 import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.SlotTime;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.math.BigInteger;
 import java.time.Instant;
@@ -30,8 +31,8 @@ import java.util.OptionalLong;
 
 /**
  * Reshapes a decoded block into cardanoscan.io's {@code /block} JSON. A <b>pure</b> function over
- * the already-decoded {@link BlockHeader} + the block's {@link Transaction} list — the server owns
- * the bytes→{@code BlockView}→header/body decode and hands the pieces here, so this stays
+ * the already-decoded {@link BlockHeader} + the block's owner-neutral transaction projections —
+ * the server owns the bytes→{@code BlockView}→header/body decode and hands the pieces here, so this stays
  * synthetic- testable (construct the records, assert the JSON) with no CBOR in the loop.
  *
  * <p>Real fields come from the network-protocols {@code BlockHeader} (hash, previous-block hash,
@@ -66,7 +67,10 @@ public final class ScanBlockApi {
    * OptionalLong, SlotTime)}.
    */
   public static String block(
-      byte[] blockHash, BlockHeader h, List<Transaction> txs, OptionalLong epoch) {
+      byte[] blockHash,
+      BlockHeader h,
+      List<LedgerIndexingProjection.IndexingView> txs,
+      OptionalLong epoch) {
     return block(blockHash, h, txs, epoch, null);
   }
 
@@ -83,23 +87,24 @@ public final class ScanBlockApi {
   public static String block(
       byte[] blockHash,
       BlockHeader h,
-      List<Transaction> txs,
+      List<LedgerIndexingProjection.IndexingView> txs,
       OptionalLong epoch,
       SlotTime slotTime) {
     long totalOutput = 0;
     long totalFees = 0;
     int assetTxCount = 0;
     Json.Arr txIds = Json.arr();
-    for (Transaction tx : txs) {
+    for (LedgerIndexingProjection.IndexingView view : txs) {
+      LedgerTransactionProjection.TransactionView tx = view.transaction();
       totalFees += tx.fee();
       // cardanoscan's assetTxCount counts every tx that MOVES a native asset — a mint/burn OR a
       // transfer (an output carrying a multi-asset bundle) — not only txs that mint. Fold the
       // outputs (for totalOutput) and, in the same pass, note whether any output holds native
       // tokens.
-      boolean movesAsset = !tx.mint().isEmpty();
-      for (Transaction.Output out : tx.outputs()) {
-        totalOutput += out.value().coin();
-        if (out.value().hasMultiAsset()) {
+      boolean movesAsset = !view.declared().mint().isEmpty();
+      for (LedgerIndexingProjection.Output out : view.declared().outputs()) {
+        totalOutput += out.value().lovelace();
+        if (!out.value().assets().isEmpty()) {
           movesAsset = true;
         }
       }

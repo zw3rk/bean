@@ -146,13 +146,17 @@ final class OgmiosConformanceTest {
 
   /** Submit a tx the (fake) node rejects with {@code reason}; assert the response is conformant. */
   private void assertRejectConforms(byte[] reason) {
+    OgmiosSchema.assertConforms("SubmitTransactionResponse", rejectResponse(reason));
+  }
+
+  private String rejectResponse(byte[] reason) {
     TxSubmitter reject = genTx -> Optional.of(reason);
     OgmiosRpc rpc = new OgmiosRpc(new InMemoryIndex(), null, reject);
     String body =
         "{\"jsonrpc\":\"2.0\",\"method\":\"submitTransaction\",\"params\":{\"transaction\":{\"cbor\":\""
             + HEX.formatHex(minimalTx())
             + "\"}},\"id\":8}";
-    OgmiosSchema.assertConforms("SubmitTransactionResponse", rpc.handleRequest(body));
+    return rpc.handleRequest(body);
   }
 
   @Test
@@ -303,6 +307,42 @@ final class OgmiosConformanceTest {
         new MultiAsset(Map.of(new AssetId(hash(28, 0x02), hash(4, 0x55)), BigInteger.valueOf(7)));
     assertRejectConforms(
         HardForkApplyTxErrCodec.encode(new ConwayApplyTxErr.NonAdaCollateral(2_000_000, value)));
+  }
+
+  @Test
+  void neutralErrorValueProjectionPreservesTypedOgmiosJson() {
+    AssetId asset = new AssetId(hash(28, 0x02), hash(4, 0x55));
+    MultiAsset value = new MultiAsset(Map.of(asset, BigInteger.valueOf(7)));
+    String mismatch =
+        rejectResponse(
+            HardForkApplyTxErrCodec.encode(
+                new ConwayApplyTxErr.ValueNotConserved(
+                    5_000_000, value, 4_000_000, MultiAsset.EMPTY)));
+    String collateral =
+        rejectResponse(
+            HardForkApplyTxErrCodec.encode(
+                new ConwayApplyTxErr.NonAdaCollateral(2_000_000, value)));
+
+    String policy = HEX.formatHex(asset.policyId());
+    String name = HEX.formatHex(asset.assetName());
+    assertTrue(
+        mismatch.contains(
+            "\"valueConsumed\":{\"ada\":{\"lovelace\":5000000},\""
+                + policy
+                + "\":{\""
+                + name
+                + "\":7}}"),
+        mismatch);
+    assertTrue(
+        mismatch.contains("\"valueProduced\":{\"ada\":{\"lovelace\":4000000}}"), mismatch);
+    assertTrue(
+        collateral.contains(
+            "\"unsuitableCollateralValue\":{\"ada\":{\"lovelace\":2000000},\""
+                + policy
+                + "\":{\""
+                + name
+                + "\":7}}"),
+        collateral);
   }
 
   @Test

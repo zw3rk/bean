@@ -25,10 +25,12 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerApplyTxErrorProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -285,6 +287,19 @@ final class OgmiosRpc {
     }
     byPolicy.forEach((policy, obj) -> v.raw(policy, obj.build()));
     return v.build();
+  }
+
+  private static String rejectionValue(LedgerTransactionProjection.Value value) {
+    Json.Obj rendered =
+        Json.obj().raw("ada", Json.obj().num("lovelace", value.lovelace()).build());
+    Map<String, Json.Obj> byPolicy = new LinkedHashMap<>();
+    for (LedgerTransactionProjection.Asset asset : value.assets()) {
+      byPolicy
+          .computeIfAbsent(HEX.formatHex(asset.policyId()), ignored -> Json.obj())
+          .num(HEX.formatHex(asset.assetName()), asset.quantity());
+    }
+    byPolicy.forEach((policy, assets) -> rendered.raw(policy, assets.build()));
+    return rendered.build();
   }
 
   /**
@@ -550,8 +565,12 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.ValueNotConserved f) {
       String data =
           Json.obj()
-              .raw("valueConsumed", value(f.consumedCoin(), f.consumed().quantities()))
-              .raw("valueProduced", value(f.producedCoin(), f.produced().quantities()))
+              .raw(
+                  "valueConsumed",
+                  rejectionValue(LedgerApplyTxErrorProjection.consumed(f)))
+              .raw(
+                  "valueProduced",
+                  rejectionValue(LedgerApplyTxErrorProjection.produced(f)))
               .build();
       return new JsonRpcError(
           3123,
@@ -561,7 +580,9 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.NonAdaCollateral f) {
       String data =
           Json.obj()
-              .raw("unsuitableCollateralValue", value(f.coin(), f.assets().quantities()))
+              .raw(
+                  "unsuitableCollateralValue",
+                  rejectionValue(LedgerApplyTxErrorProjection.collateral(f)))
               .build();
       return new JsonRpcError(3133, "The collateral contains non-ada assets.", data);
     }
@@ -670,10 +691,12 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.BootstrapAddrAttrsTooBig f) {
       Json.Arr outputs = Json.arr();
       for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
+        LedgerApplyTxErrorProjection.Output projected =
+            LedgerApplyTxErrorProjection.output(o);
         outputs.raw(
             Json.obj()
-                .str("address", CardanoAddress.toBech32(o.address()))
-                .raw("value", value(o.coin(), o.assets().quantities()))
+                .str("address", CardanoAddress.toBech32(projected.address()))
+                .raw("value", rejectionValue(projected.value()))
                 .build());
       }
       String data = Json.obj().raw("bootstrapOutputs", outputs.build()).build();
@@ -683,10 +706,12 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.OutputTooBig f) {
       Json.Arr outputs = Json.arr();
       for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
+        LedgerApplyTxErrorProjection.Output projected =
+            LedgerApplyTxErrorProjection.output(o);
         outputs.raw(
             Json.obj()
-                .str("address", CardanoAddress.toBech32(o.address()))
-                .raw("value", value(o.coin(), o.assets().quantities()))
+                .str("address", CardanoAddress.toBech32(projected.address()))
+                .raw("value", rejectionValue(projected.value()))
                 .build());
       }
       String data = Json.obj().raw("excessivelyLargeOutputs", outputs.build()).build();
@@ -695,13 +720,15 @@ final class OgmiosRpc {
     if (decoded instanceof ConwayApplyTxErr.BabbageOutputTooSmall f) {
       Json.Arr arr = Json.arr();
       for (ConwayApplyTxErr.BabbageOutputTooSmall.Entry e : f.entries()) {
+        LedgerApplyTxErrorProjection.Output projected =
+            LedgerApplyTxErrorProjection.output(e.output());
         arr.raw(
             Json.obj()
                 .raw(
                     "output",
                     Json.obj()
-                        .str("address", CardanoAddress.toBech32(e.output().address()))
-                        .raw("value", value(e.output().coin(), e.output().assets().quantities()))
+                        .str("address", CardanoAddress.toBech32(projected.address()))
+                        .raw("value", rejectionValue(projected.value()))
                         .build())
                 .raw("minimumRequiredValue", ada(e.minimumRequired()))
                 .build());

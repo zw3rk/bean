@@ -89,6 +89,60 @@ final class ScanTxApiTest {
                       new IndexPoint(1, filled(32, 0x01))))
               : Optional.empty();
 
+  private static String transaction(
+      Transaction tx,
+      WitnessSet witnesses,
+      boolean valid,
+      String blockHashHex,
+      long blockHeight,
+      long slot,
+      int index,
+      OptionalLong epoch,
+      byte[] scriptDataHash,
+      String metadataJson,
+      Function<Transaction.Input, Optional<Match>> resolveInput) {
+    return ScanTxApi.transaction(
+        tx,
+        ScanTestProjection.of(tx, valid),
+        witnesses,
+        blockHashHex,
+        blockHeight,
+        slot,
+        index,
+        epoch,
+        scriptDataHash,
+        metadataJson,
+        resolveInput);
+  }
+
+  private static String transaction(
+      Transaction tx,
+      WitnessSet witnesses,
+      boolean valid,
+      String blockHashHex,
+      long blockHeight,
+      long slot,
+      int index,
+      OptionalLong epoch,
+      byte[] scriptDataHash,
+      String metadataJson,
+      Function<Transaction.Input, Optional<Match>> resolveInput,
+      SlotTime slotTime) {
+    return ScanTxApi.transaction(
+        tx,
+        ScanTestProjection.of(tx, valid),
+        witnesses,
+        blockHashHex,
+        blockHeight,
+        slot,
+        index,
+        epoch,
+        scriptDataHash,
+        metadataJson,
+        resolveInput,
+        slotTime);
+  }
+
   private Transaction richTx() {
     MultiAsset mint =
         new MultiAsset(
@@ -124,7 +178,7 @@ final class ScanTxApiTest {
   @Test
   void resolvesInputsAndRendersCardanoscanShape() {
     String json =
-        ScanTxApi.transaction(
+        transaction(
             richTx(),
             witsWithRedeemer(),
             true,
@@ -174,7 +228,7 @@ final class ScanTxApiTest {
     // 2022-10-25T00:00:00Z) ⇒ timestamp = systemStart + 500·1s = 2022-10-25T00:08:20Z.
     SlotTime uniform = SlotTime.of(1_666_656_000_000L, 0L); // 2022-10-25T00:00:00Z, 1s slots
     String json =
-        ScanTxApi.transaction(
+        transaction(
             richTx(),
             witsWithRedeemer(),
             true,
@@ -195,7 +249,7 @@ final class ScanTxApiTest {
     // A tx that declares no script-data hash and carries no metadata → both null (the "without"
     // case for task #65), plus the still-stubbed timestamp and the absent treasury/epoch.
     String json =
-        ScanTxApi.transaction(
+        transaction(
             richTx(),
             null,
             false,
@@ -214,6 +268,10 @@ final class ScanTxApiTest {
     assertTrue(json.contains("\"metadata\":null"), json);
     assertTrue(json.contains("\"epoch\":null"), json);
     assertTrue(json.contains("\"redeemers\":[]"), json); // null witness set → no redeemers
+    assertTrue(json.contains("\"coin\":6000000"), json);
+    assertTrue(
+        json.contains("\"quantity\":3"),
+        "declared outputs and mint remain visible for an invalid transaction: " + json);
   }
 
   /**
@@ -234,7 +292,7 @@ final class ScanTxApiTest {
     byte[] extracted = ConwayTx.scriptDataHash(bodyWithHash);
 
     String json =
-        ScanTxApi.transaction(
+        transaction(
             richTx(),
             null,
             true,
@@ -253,7 +311,7 @@ final class ScanTxApiTest {
         new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
     assertNull(ConwayTx.scriptDataHash(bodyNoHash));
     String jsonNone =
-        ScanTxApi.transaction(
+        transaction(
             richTx(),
             null,
             true,
@@ -286,7 +344,7 @@ final class ScanTxApiTest {
     String metadataJson = meta.metadataJson(tx.txId()).orElse(null);
     assertNotNull(metadataJson, "the tx with aux data should be indexed");
     String json =
-        ScanTxApi.transaction(
+        transaction(
             tx,
             null,
             true,
@@ -304,7 +362,7 @@ final class ScanTxApiTest {
     String noMeta = meta.metadataJson(filled(32, 0x20)).orElse(null);
     assertNull(noMeta);
     String jsonNone =
-        ScanTxApi.transaction(
+        transaction(
             txWithId(filled(32, 0x20)),
             null,
             true,

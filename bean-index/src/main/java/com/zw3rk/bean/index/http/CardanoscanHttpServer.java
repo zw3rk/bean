@@ -49,6 +49,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.net.URLDecoder;
@@ -692,9 +693,9 @@ public final class CardanoscanHttpServer implements AutoCloseable {
           .build();
     }
     BlockHeader h = view.header();
-    List<Transaction> txs =
+    List<LedgerIndexingProjection.IndexingView> txs =
         ConwayBlockBody.decode(view.bodySegments()).transactions().stream()
-            .map(ConwayBlockBody.BlockTransaction::tx)
+            .map(LedgerIndexingProjection::fromBlockTransaction)
             .toList();
     return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()), slotTimeOrNull());
   }
@@ -750,8 +751,8 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     return Optional.of(
         ScanTxApi.transaction(
             bt.tx(),
+            LedgerIndexingProjection.fromBlockTransaction(bt),
             bt.witnessSet(),
-            bt.valid(),
             loc.point().hashHex(),
             loc.blockNo(),
             loc.slot(),
