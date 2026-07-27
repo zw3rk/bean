@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;

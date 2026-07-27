@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.Optional;

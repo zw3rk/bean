@@ -10,6 +10,7 @@ plugins {
 // The node (node-app) never depends on it — it stays a pure leaf consumer.
 dependencies {
     implementation(project(":dex-pending"))
+    implementation(project(":kalxas-chain-model"))
     implementation(project(":cbor"))
     implementation(project(":crypto"))
     implementation(project(":ledger-byron"))

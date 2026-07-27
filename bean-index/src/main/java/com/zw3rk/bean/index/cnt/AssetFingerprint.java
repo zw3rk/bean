@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.util.Objects;
 
 /**

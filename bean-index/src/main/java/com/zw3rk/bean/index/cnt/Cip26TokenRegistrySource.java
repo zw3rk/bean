@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.index.cnt.Cip26Attestation.Attestor;
 import com.zw3rk.bean.index.http.JsonParser;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Base64;
