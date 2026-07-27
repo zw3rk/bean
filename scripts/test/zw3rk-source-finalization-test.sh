@@ -92,6 +92,17 @@ cut-cold-check:
 MAKE
 }
 
+new_downstream_repository() {
+  local path=$1
+  local owner=$2
+  git -C "$path" init -q -b master
+  git -C "$path" config user.name "Fixture"
+  git -C "$path" config user.email "fixture@example.invalid"
+  printf '%s accepted downstream\n' "$owner" >"$path/owner.txt"
+  write_fixture_makefile "$path/Makefile"
+  git_commit_all "$path" "fixture: accepted $owner downstream"
+}
+
 git_commit_all() {
   local repository=$1
   local message=$2
@@ -166,7 +177,9 @@ new_fixture() {
   mkdir -p \
     "$source" "$rehearsal" "$archive/evidence/zw3rk" "$archive/inputs" \
     "$base/backup" "$base/protected/www" "$base/protected/profile" \
-    "$base/artifacts"
+    "$base/artifacts" "$base/kalxas/cardano-bean" \
+    "$base/bitgongjakso/cardano-bean" "$archive/evidence/kalxas" \
+    "$archive/evidence/bitgongjakso"
   chmod 0700 "$archive"
   printf 'bean-zw3rk-finalization-fixture-v1\n' >"$base/.bean-zw3rk-finalization-fixture"
 
@@ -217,6 +230,33 @@ new_fixture() {
   git_commit_all "$base/protected/www" "fixture: protected www"
   printf 'protected profile\n' >"$base/protected/profile/profile.jfr"
 
+  new_downstream_repository "$base/kalxas/cardano-bean" kalxas
+  new_downstream_repository "$base/bitgongjakso/cardano-bean" bitgongjakso
+  local kalxas_head bitgong_head kalxas_tree_sha bitgong_tree_sha
+  kalxas_head=$(git -C "$base/kalxas/cardano-bean" rev-parse HEAD)
+  bitgong_head=$(git -C "$base/bitgongjakso/cardano-bean" rev-parse HEAD)
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" git-tree-ledger \
+    --repository "$base/kalxas/cardano-bean" --commit HEAD \
+    --output "$archive/evidence/kalxas/final-tree.tsv"
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" git-tree-ledger \
+    --repository "$base/bitgongjakso/cardano-bean" --commit HEAD \
+    --output "$archive/evidence/bitgongjakso/final-tree.tsv"
+  kalxas_tree_sha=$(sha256_file "$archive/evidence/kalxas/final-tree.tsv")
+  bitgong_tree_sha=$(sha256_file \
+    "$archive/evidence/bitgongjakso/final-tree.tsv")
+  {
+    printf 'format=bean-local-split-owner-final-v1\n'
+    printf 'owner=kalxas\n'
+    printf 'head=%s\n' "$kalxas_head"
+    printf 'tree_sha256=%s\n' "$kalxas_tree_sha"
+  } >"$archive/evidence/kalxas/final.properties"
+  {
+    printf 'format=bean-local-split-owner-final-v1\n'
+    printf 'owner=bitgongjakso\n'
+    printf 'head=%s\n' "$bitgong_head"
+    printf 'tree_sha256=%s\n' "$bitgong_tree_sha"
+  } >"$archive/evidence/bitgongjakso/final.properties"
+
   printf 'path\tsha256\n' >"$base/artifacts/ledger.tsv"
   {
     printf 'format=bean-local-split-artifact-tuple-v1\n'
@@ -239,8 +279,8 @@ new_fixture() {
     printf 'format=bean-split-downstream-validation-v1\n'
     printf 'cut_sha=%s\n' "$cut_sha"
     printf 'status=ACCEPTED\n'
-    printf 'kalxas_tree_sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n'
-    printf 'bitgongjakso_tree_sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n'
+    printf 'kalxas_tree_sha256=%s\n' "$kalxas_tree_sha"
+    printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree_sha"
   } >"$archive/evidence/downstream-validation.properties"
   {
     printf 'downstream_validation_sha256=%s\n' \
@@ -253,6 +293,12 @@ new_fixture() {
     printf 'source_repository=%s\n' "$source"
     printf 'artifact_repository=%s\n' "$base/artifacts"
     printf 'artifact_version=0.1.0-cut.%s\n' "${cut_sha:0:12}"
+    printf 'kalxas_target=%s\n' "$base/kalxas/cardano-bean"
+    printf 'kalxas_head=%s\n' "$kalxas_head"
+    printf 'kalxas_tree_sha256=%s\n' "$kalxas_tree_sha"
+    printf 'bitgongjakso_target=%s\n' "$base/bitgongjakso/cardano-bean"
+    printf 'bitgongjakso_head=%s\n' "$bitgong_head"
+    printf 'bitgongjakso_tree_sha256=%s\n' "$bitgong_tree_sha"
     printf 'zw3rk_prune_staging=%s\n' "$rehearsal"
     printf 'zw3rk_rehearsal_inode=%s\n' "$(path_identity "$rehearsal")"
     printf 'zw3rk_rehearsal_head=%s\n' "$rehearsal_head"
@@ -267,9 +313,10 @@ new_fixture() {
   printf '%s\n' "$base"
 }
 
-finalizer_args() {
+FINALIZER_ARGS=()
+set_finalizer_args() {
   local base=$1
-  printf '%s\n' \
+  FINALIZER_ARGS=( \
     --fixture-mode \
     --fixture-root "$base" \
     --source-repository "$base/source/cardano-bean" \
@@ -283,18 +330,16 @@ finalizer_args() {
       "$base/coordinator/transaction/finalization/failed/zw3rk-final" \
     --authority "$base/zw3rk-source-finalization-authority.properties" \
     --protected-www-repository "$base/protected/www" \
-    --protected-profile-tree "$base/protected/profile"
+    --protected-profile-tree "$base/protected/profile" \
+  )
 }
 
 run_finalizer() {
   local command=$1
   local base=$2
   shift 2
-  local args=()
-  while IFS= read -r arg; do
-    args+=("$arg")
-  done < <(finalizer_args "$base")
-  "$FINALIZER" "$command" "${args[@]}" "$@"
+  set_finalizer_args "$base"
+  "$FINALIZER" "$command" "${FINALIZER_ARGS[@]}" "$@"
 }
 
 assert_prepared() {
@@ -346,6 +391,10 @@ wait_for_barrier() {
 positive=$(new_fixture positive)
 www_before=$(git -C "$positive/protected/www" rev-parse HEAD)
 profile_before=$(sha256_file "$positive/protected/profile/profile.jfr")
+source_inode_before=$(path_identity "$positive/source/cardano-bean")
+source_config_before=$(sha256_file "$positive/source/cardano-bean/.git/config")
+pre_commit_before=$(sha256_file \
+  "$positive/source/cardano-bean/.git/hooks/pre-commit")
 run_finalizer prepare "$positive" >/dev/null
 assert_prepared "$positive"
 run_finalizer publish "$positive" >/dev/null
@@ -355,6 +404,27 @@ run_finalizer publish "$positive" >/dev/null
 [[ $(git -C "$positive/backup/cardano-bean-original" rev-parse HEAD) == \
   "$(<"$positive/cut-sha")" ]] \
   || fail "retained original backup does not have CUT HEAD"
+[[ $(path_identity "$positive/backup/cardano-bean-original") == \
+  "$source_inode_before" ]] \
+  || fail "retained original backup does not preserve the source root inode"
+[[ $(sha256_file "$positive/backup/cardano-bean-original/.git/config") == \
+  "$source_config_before" ]] \
+  || fail "retained original backup does not preserve source config"
+[[ $(sha256_file \
+  "$positive/backup/cardano-bean-original/.git/hooks/pre-commit") == \
+  "$pre_commit_before" ]] \
+  || fail "retained original backup does not preserve source hooks"
+[[ $(git -C "$positive/source/cardano-bean" symbolic-ref HEAD) == \
+  refs/heads/master ]] \
+  || fail "published source HEAD is not symbolic master"
+[[ $(git -C "$positive/source/cardano-bean" remote) == origin \
+  && $(git -C "$positive/source/cardano-bean" remote get-url origin) == \
+    https://example.invalid/zw3rk/cardano-bean.git \
+  && $(git -C "$positive/source/cardano-bean" config branch.master.remote) == \
+    origin \
+  && $(git -C "$positive/source/cardano-bean" config branch.master.merge) == \
+    refs/heads/master ]] \
+  || fail "published source did not preserve audited origin/master semantics"
 [[ $(awk -F= '$1 == "state" { print $2 }' \
   "$positive/coordinator/transaction/finalization/state.properties") == \
   ZW3RK_SOURCE_FINALIZED ]] \
@@ -370,11 +440,22 @@ write_authority "$wrong_tree" dddddddddddddddddddddddddddddddddddddddddddddddddd
 expect_failure "wrong expected tree" "rehearsal tree differs from authority" \
   run_finalizer prepare "$wrong_tree"
 
+wrong_commit=$(new_fixture wrong-commit)
+write_authority "$wrong_commit" "$(<"$wrong_commit/expected-tree")" \
+  eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+expect_failure "wrong expected commit" "derived final commit differs from authority" \
+  run_finalizer prepare "$wrong_commit"
+
 smuggled_authority=$(new_fixture smuggled-authority)
 printf 'unexpected=smuggled\n' \
   >>"$smuggled_authority/zw3rk-source-finalization-authority.properties"
 expect_failure "authority schema smuggling" "authority must use the exact v1 schema" \
   run_finalizer prepare "$smuggled_authority"
+
+permissive_authority=$(new_fixture permissive-authority)
+chmod 0644 "$permissive_authority/zw3rk-source-finalization-authority.properties"
+expect_failure "permissive authority" "authority must be caller-owned mode 0600" \
+  run_finalizer prepare "$permissive_authority"
 
 unaccepted=$(new_fixture unaccepted)
 sed -i.bak 's/status=ACCEPTED/status=REJECTED/' \
@@ -416,6 +497,24 @@ git -C "$linked/source/cardano-bean" worktree add -q -b linked \
 expect_failure "linked worktree" "source has linked Git worktrees" \
   run_finalizer prepare "$linked"
 
+detached=$(new_fixture detached)
+git -C "$detached/source/cardano-bean" checkout -q --detach
+expect_failure "detached source" "source HEAD must be symbolic master" \
+  run_finalizer prepare "$detached"
+
+operation=$(new_fixture operation-state)
+printf '%s\n' "$(<"$operation/cut-sha")" \
+  >"$operation/source/cardano-bean/.git/MERGE_HEAD"
+expect_failure "Git operation state" "source has an active Git operation or lock" \
+  run_finalizer prepare "$operation"
+
+stash_ref=$(new_fixture stash-ref)
+printf 'stash fixture\n' >"$stash_ref/source/cardano-bean/stash.txt"
+git -C "$stash_ref/source/cardano-bean" add stash.txt
+git -C "$stash_ref/source/cardano-bean" stash push -q
+expect_failure "stash ref" "source contains a forbidden ref" \
+  run_finalizer prepare "$stash_ref"
+
 authority_swap=$(new_fixture authority-swap)
 run_finalizer prepare "$authority_swap" >/dev/null
 mv "$authority_swap/zw3rk-source-finalization-authority.properties" \
@@ -426,12 +525,38 @@ chmod 0600 "$authority_swap/zw3rk-source-finalization-authority.properties"
 expect_failure "authority identity swap" "authority identity changed after prepare" \
   run_finalizer publish "$authority_swap"
 
+authority_mutation=$(new_fixture authority-mutation)
+run_finalizer prepare "$authority_mutation" >/dev/null
+printf '\n' >>"$authority_mutation/zw3rk-source-finalization-authority.properties"
+expect_failure "authority in-place mutation" "authority bytes changed after prepare" \
+  run_finalizer publish "$authority_mutation"
+
+rehearsal_mutation=$(new_fixture rehearsal-mutation)
+run_finalizer prepare "$rehearsal_mutation" >/dev/null
+printf 'mutated rehearsal\n' \
+  >>"$rehearsal_mutation/zw3rk-prune-rehearsal/node.txt"
+expect_failure "rehearsal mutation" "zw3rk rehearsal repository is not clean" \
+  run_finalizer publish "$rehearsal_mutation"
+
 rollback_source=$(new_fixture rollback-source)
 run_finalizer prepare "$rollback_source" >/dev/null
 expect_failure "failure after source move" "fixture failpoint after-source-move" \
   env BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT=after-source-move \
-    bash -c 'exec "$0" "$@"' "$FINALIZER" publish \
-      $(finalizer_args "$rollback_source")
+    "$FINALIZER" publish \
+      --fixture-mode --fixture-root "$rollback_source" \
+      --source-repository "$rollback_source/source/cardano-bean" \
+      --cut-sha "$(<"$rollback_source/cut-sha")" \
+      --coordinator-archive "$rollback_source/coordinator/transaction" \
+      --zw3rk-rehearsal-repository "$rollback_source/zw3rk-prune-rehearsal" \
+      --final-stage-repository \
+        "$rollback_source/coordinator/transaction/finalization/staged/zw3rk-final" \
+      --backup-repository "$rollback_source/backup/cardano-bean-original" \
+      --failed-final-repository \
+        "$rollback_source/coordinator/transaction/finalization/failed/zw3rk-final" \
+      --authority \
+        "$rollback_source/zw3rk-source-finalization-authority.properties" \
+      --protected-www-repository "$rollback_source/protected/www" \
+      --protected-profile-tree "$rollback_source/protected/profile"
 assert_prepared "$rollback_source"
 [[ -d "$rollback_source/source/cardano-bean/.git" \
   && ! -e "$rollback_source/backup/cardano-bean-original" ]] \
@@ -441,8 +566,21 @@ rollback_final=$(new_fixture rollback-final)
 run_finalizer prepare "$rollback_final" >/dev/null
 expect_failure "failure after final move" "fixture failpoint after-final-move" \
   env BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT=after-final-move \
-    bash -c 'exec "$0" "$@"' "$FINALIZER" publish \
-      $(finalizer_args "$rollback_final")
+    "$FINALIZER" publish \
+      --fixture-mode --fixture-root "$rollback_final" \
+      --source-repository "$rollback_final/source/cardano-bean" \
+      --cut-sha "$(<"$rollback_final/cut-sha")" \
+      --coordinator-archive "$rollback_final/coordinator/transaction" \
+      --zw3rk-rehearsal-repository "$rollback_final/zw3rk-prune-rehearsal" \
+      --final-stage-repository \
+        "$rollback_final/coordinator/transaction/finalization/staged/zw3rk-final" \
+      --backup-repository "$rollback_final/backup/cardano-bean-original" \
+      --failed-final-repository \
+        "$rollback_final/coordinator/transaction/finalization/failed/zw3rk-final" \
+      --authority \
+        "$rollback_final/zw3rk-source-finalization-authority.properties" \
+      --protected-www-repository "$rollback_final/protected/www" \
+      --protected-profile-tree "$rollback_final/protected/profile"
 assert_prepared "$rollback_final"
 [[ -d "$rollback_final/source/cardano-bean/.git" \
   && ! -e "$rollback_final/backup/cardano-bean-original" ]] \
@@ -451,9 +589,10 @@ assert_prepared "$rollback_final"
 killed_source=$(new_fixture killed-source)
 run_finalizer prepare "$killed_source" >/dev/null
 ready="$killed_source/after-source.ready"
+set_finalizer_args "$killed_source"
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-source-move \
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
-  run_finalizer publish "$killed_source" >/dev/null 2>&1 &
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
 pid=$!
 wait_for_barrier "$ready" "$pid"
 kill -KILL "$pid"
@@ -467,9 +606,10 @@ assert_prepared "$killed_source"
 killed_final=$(new_fixture killed-final)
 run_finalizer prepare "$killed_final" >/dev/null
 ready="$killed_final/after-final.ready"
+set_finalizer_args "$killed_final"
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-final-move \
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
-  run_finalizer publish "$killed_final" >/dev/null 2>&1 &
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
 pid=$!
 wait_for_barrier "$ready" "$pid"
 kill -KILL "$pid"
@@ -487,9 +627,10 @@ run_finalizer recover "$killed_final" --action complete >/dev/null
 replacement=$(new_fixture replacement)
 run_finalizer prepare "$replacement" >/dev/null
 ready="$replacement/replacement.ready"
+set_finalizer_args "$replacement"
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER=after-source-move \
 BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
-  run_finalizer publish "$replacement" >/dev/null 2>&1 &
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
 pid=$!
 wait_for_barrier "$ready" "$pid"
 kill -KILL "$pid"
