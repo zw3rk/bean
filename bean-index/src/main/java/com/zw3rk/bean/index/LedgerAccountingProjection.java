@@ -36,6 +36,8 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1346,6 +1348,17 @@ public final class LedgerAccountingProjection {
    */
   public OptionalLong circulation() {
     return ledger.circulation(maxLovelaceSupply).map(OptionalLong::of).orElse(OptionalLong.empty());
+  }
+
+  /** Immutable owner-neutral accounting data for one staking credential. */
+  public AccountView account(CredentialRef stakeCredential) {
+    Objects.requireNonNull(stakeCredential, "stakeCredential");
+    Credential internal = new Credential(stakeCredential.script(), stakeCredential.hash());
+    return new AccountView(
+        stakeCredential,
+        ledger.isRegistered(internal),
+        ledger.utxoStakeOf(internal),
+        ledger.rewardBalanceOf(internal));
   }
 
   /** The reward-account balance of a stake credential. */

@@ -19,6 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -166,6 +167,12 @@ public final class WithdrawalTracker {
   public long withdrawnBy(Credential cred) {
     Long total = withdrawnByAccount.get(cred);
     return total == null ? 0L : total;
+  }
+
+  /** The cumulative lovelace an owner-neutral staking credential has withdrawn. */
+  public long withdrawnBy(CredentialRef cred) {
+    Objects.requireNonNull(cred, "cred");
+    return withdrawnBy(new Credential(cred.script(), cred.hash()));
   }
 
   /** The number of distinct reward accounts that have withdrawn at least once. */

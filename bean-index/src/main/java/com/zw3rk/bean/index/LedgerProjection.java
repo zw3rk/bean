@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -500,6 +501,12 @@ public final class LedgerProjection {
   public Optional<byte[]> delegationOf(Credential stake) {
     byte[] poolId = delegations.get(stake);
     return poolId == null ? Optional.empty() : Optional.of(poolId.clone());
+  }
+
+  /** The pool an owner-neutral stake credential currently delegates to, if any. Returns a copy. */
+  public Optional<byte[]> delegationOf(CredentialRef stake) {
+    Objects.requireNonNull(stake, "stake");
+    return delegationOf(new Credential(stake.script(), stake.hash()));
   }
 
   /** All stake-pool delegations. Returns copied credentials and cloned pool ids. */

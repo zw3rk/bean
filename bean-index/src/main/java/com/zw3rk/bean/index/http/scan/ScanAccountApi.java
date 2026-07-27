@@ -23,7 +23,8 @@ import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -85,19 +86,20 @@ public final class ScanAccountApi {
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
   public String account(byte[] rewardAccount) {
-    Credential cred = credentialOf(rewardAccount);
+    CredentialRef cred = credentialOf(rewardAccount);
     Optional<byte[]> pool = ledger.delegationOf(cred);
+    AccountView account = accounting == null ? null : accounting.account(cred);
 
     Json.Obj o =
         Json.obj()
             .str("rewardAddress", CardanoAddress.toBech32(rewardAccount))
             .str("stakeCredential", HEX.formatHex(cred.hash()))
-            .bool("isScript", cred.isScript());
+            .bool("isScript", cred.script());
     pool.ifPresentOrElse(
         p -> o.str("delegatedPool", Bech32.encode("pool", p)), () -> o.nul("delegatedPool"));
 
-    long rewards = accounting == null ? 0 : accounting.rewardBalanceOf(cred);
-    long utxoStake = accounting == null ? 0 : accounting.utxoStakeOf(cred);
+    long rewards = account == null ? 0 : account.rewards();
+    long utxoStake = account == null ? 0 : account.utxoStake();
     // status = whether the stake credential is *registered*. The accounting projection's
     // LedgerState
     // folds the reg_cert/unreg_cert certs (cardano-ledger: registered ⇔ cred ∈ dom(rewards) in the
@@ -106,8 +108,8 @@ public final class ScanAccountApi {
     // absent (LedgerProjection alone cannot answer it). A snapshot-bootstrapped index may
     // under-report a pre-snapshot registration that never delegated (only delegating credentials
     // are seeded into the registered-stake set); a from-genesis fold tracks every cert exactly.
-    if (accounting != null) {
-      o.str("status", accounting.ledger().isRegistered(cred) ? "registered" : "deregistered");
+    if (account != null) {
+      o.str("status", account.registered() ? "registered" : "deregistered");
     } else {
       ScanStubs.REWARD_ACCOUNT.stub(o, "status");
     }
@@ -138,12 +140,13 @@ public final class ScanAccountApi {
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
   public String rewardHistory(byte[] rewardAccount) {
-    Credential cred = credentialOf(rewardAccount);
+    CredentialRef cred = credentialOf(rewardAccount);
+    AccountView account = accounting == null ? null : accounting.account(cred);
     Json.Obj o =
         Json.obj()
             .str("rewardAddress", CardanoAddress.toBech32(rewardAccount))
             .str("stakeCredential", HEX.formatHex(cred.hash()))
-            .bool("isScript", cred.isScript());
+            .bool("isScript", cred.script());
 
     Json.Arr items = Json.arr();
     long cumulative = 0;
@@ -163,7 +166,7 @@ public final class ScanAccountApi {
       }
     }
     o.raw("history", items.build());
-    o.num("rewardsAvailable", accounting == null ? 0 : accounting.rewardBalanceOf(cred));
+    o.num("rewardsAvailable", account == null ? 0 : account.rewards());
     emitRewardsWithdrawn(o, cred);
     // rewardsAvailable + the retained history are as-of the accounting tip; flag a frozen tip.
     ScanJson.accountingStaleness(o, accounting);
@@ -177,7 +180,7 @@ public final class ScanAccountApi {
    * snapshot-bootstrapped index this counts only post-snapshot withdrawals; a from-genesis fold
    * counts them all.
    */
-  private void emitRewardsWithdrawn(Json.Obj o, Credential cred) {
+  private void emitRewardsWithdrawn(Json.Obj o, CredentialRef cred) {
     if (withdrawals == null) {
       ScanStubs.REWARD_ACCOUNT.stub(o, "rewardsWithdrawn"); // no withdrawal tracker on this index
     } else {
@@ -189,13 +192,11 @@ public final class ScanAccountApi {
    * The stake credential of a 29-byte reward account (header {@code 0xE_} key / {@code 0xF_}
    * script).
    */
-  private static Credential credentialOf(byte[] rewardAccount) {
+  private static CredentialRef credentialOf(byte[] rewardAccount) {
     if (rewardAccount.length < 29) {
       throw new IllegalArgumentException("not a 29-byte reward account");
     }
     byte[] hash = Arrays.copyOfRange(rewardAccount, 1, 29);
-    return (rewardAccount[0] & 0xF0) == 0xF0
-        ? Credential.scriptHash(hash)
-        : Credential.keyHash(hash);
+    return new CredentialRef((rewardAccount[0] & 0xF0) == 0xF0, hash);
   }
 }
