@@ -14,12 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage.api;
+package com.zw3rk.bean.storage;
 
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
-import com.zw3rk.bean.storage.StorageException;
-import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -49,6 +45,7 @@ public final class RollbackUtxoStore implements AutoCloseable {
   private static final byte[] NO_DELTA_FINGERPRINT = new byte[32];
 
   private final Path root;
+  private final RollbackUtxoStoreSupport.RootGuard rootGuard;
   private final Settings settings;
   private final ChainPoint basePoint;
   private final Deque<AppliedDelta> volatileHistory = new ArrayDeque<>();
@@ -63,12 +60,14 @@ public final class RollbackUtxoStore implements AutoCloseable {
 
   private RollbackUtxoStore(
       Path root,
+      RollbackUtxoStoreSupport.RootGuard rootGuard,
       LsmUtxoStore durable,
       Settings settings,
       ChainPoint basePoint,
       ChainPoint settledPoint,
       byte[] settledFingerprint) {
     this.root = Objects.requireNonNull(root, "root");
+    this.rootGuard = Objects.requireNonNull(rootGuard, "rootGuard");
     this.durable = Objects.requireNonNull(durable, "durable");
     this.settings = Objects.requireNonNull(settings, "settings");
     this.basePoint = Objects.requireNonNull(basePoint, "basePoint");
@@ -249,29 +248,50 @@ public final class RollbackUtxoStore implements AutoCloseable {
       throw new InvalidStoreRootException(
           "OPEN_EXISTING requires a non-symbolic-link store directory");
     }
-    Path manifest = root.resolve("MANIFEST");
-    if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
-      throw new CorruptStoreException("existing UTxO store has no regular provider manifest");
-    }
-    RollbackUtxoStoreSupport.ChainMetadata metadata = RollbackUtxoStoreSupport.readMetadata(root);
-    if (!metadata.chainIdentity().equals(settings.chainIdentity())) {
-      throw new CorruptStoreException("provider metadata belongs to another chain");
-    }
-    if (!metadata.settledPoint().equals(settings.restorePoint())) {
-      throw new CorruptStoreException("requested restore point does not match provider metadata");
-    }
-
+    Path absolute = root.toAbsolutePath().normalize();
+    RollbackUtxoStoreSupport.RootGuard guard = null;
     LsmUtxoStore opened = null;
     try {
-      opened = LsmUtxoStore.open(root, BloomFilter.DEFAULT_BITS_PER_KEY);
+      guard = RollbackUtxoStoreSupport.openRoot(absolute);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.OPEN_AFTER_ROOT_CHECK);
+      guard.requireOwned();
+      guard.requireRegular(LsmUtxoStore.LOCK_FILE);
+      guard.requireRegular(Manifest.FILE);
+      guard.requireRegular(RollbackUtxoStoreSupport.METADATA_FILE);
+      if (Files.exists(
+          absolute.resolve(RollbackUtxoStoreSupport.TRANSITION_FILE), LinkOption.NOFOLLOW_LINKS)) {
+        guard.requireRegular(RollbackUtxoStoreSupport.TRANSITION_FILE);
+      }
+      if (Files.exists(
+          absolute.resolve(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE),
+          LinkOption.NOFOLLOW_LINKS)) {
+        guard.requireRegular(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE);
+      }
+      Manifest providerManifest = Manifest.read(absolute);
+      guard.validateManifestFiles(providerManifest);
+      opened = LsmUtxoStore.open(absolute, BloomFilter.DEFAULT_BITS_PER_KEY);
+      guard.requireOwned();
+      guard.validateManifestFiles(providerManifest);
+      RollbackUtxoStoreSupport.ChainMetadata metadata =
+          RollbackUtxoStoreSupport.recoverTransition(
+              guard, settings.chainIdentity(), opened.highestFlushedSlot());
+      if (!metadata.chainIdentity().equals(settings.chainIdentity())) {
+        throw new CorruptStoreException("provider metadata belongs to another chain");
+      }
+      if (!metadata.settledPoint().equals(settings.restorePoint())) {
+        throw new CorruptStoreException("requested restore point does not match provider metadata");
+      }
+      guard.requireOwned();
       long expectedSlot = slotOf(metadata.settledPoint());
       if (opened.highestFlushedSlot() != expectedSlot) {
         opened.close();
         throw new CorruptStoreException(
             "provider manifest does not match exact durable metadata frontier");
       }
+      guard.refreshManifestFiles(Manifest.read(absolute));
       return new RollbackUtxoStore(
-          root.toAbsolutePath().normalize(),
+          absolute,
+          guard,
           opened,
           settings,
           metadata.basePoint(),
@@ -281,12 +301,24 @@ public final class RollbackUtxoStore implements AutoCloseable {
       if (opened != null) {
         opened.close();
       }
+      if (guard != null) {
+        guard.close();
+      }
       throw new CorruptStoreException("opening UTxO store failed", failure);
     } catch (CorruptStoreException failure) {
+      if (opened != null) {
+        opened.close();
+      }
+      if (guard != null) {
+        guard.close();
+      }
       throw failure;
     } catch (IllegalStateException busy) {
       if (opened != null) {
         opened.close();
+      }
+      if (guard != null) {
+        guard.close();
       }
       throw classifyOpenFailure("opening UTxO store failed", busy);
     }
@@ -479,6 +511,8 @@ public final class RollbackUtxoStore implements AutoCloseable {
         closing.close();
       } catch (StorageException failure) {
         throw new CorruptStoreException("closing UTxO store failed", failure);
+      } finally {
+        rootGuard.close();
       }
     } finally {
       lifecycle.writeLock().unlock();
@@ -540,23 +574,52 @@ public final class RollbackUtxoStore implements AutoCloseable {
     if (!changes.predecessor().equals(settledPoint)) {
       throw new CorruptStoreException("volatile history is discontinuous at durable frontier");
     }
-    for (OutputRef spent : changes.spentOutputs()) {
-      current.delete(spent.transactionId(), spent.index(), changes.point().slot());
-    }
-    for (CreatedOutput created : changes.createdOutputs()) {
-      current.put(
-          created.reference().transactionId(),
-          created.reference().index(),
-          created.txOutCbor(),
-          changes.point().slot());
-    }
+    RollbackUtxoStoreSupport.Transition transition =
+        new RollbackUtxoStoreSupport.Transition(
+            settings.chainIdentity(),
+            basePoint,
+            settledPoint,
+            settledFingerprint,
+            changes.point(),
+            delta.fingerprint());
     try {
+      rootGuard.requireOwned();
+      rootGuard.validateManifestFiles(Manifest.read(root));
+      rootGuard.requireAbsent(Manifest.FILE + ".tmp");
+      RollbackUtxoStoreSupport.writeTransition(rootGuard, transition);
+      rootGuard.requireOwned();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.BEFORE_LSM);
+      rootGuard.requireOwned();
+      for (OutputRef spent : changes.spentOutputs()) {
+        current.delete(spent.transactionId(), spent.index(), changes.point().slot());
+      }
+      for (CreatedOutput created : changes.createdOutputs()) {
+        current.put(
+            created.reference().transactionId(),
+            created.reference().index(),
+            created.txOutCbor(),
+            changes.point().slot());
+      }
       current.flush(changes.point().slot());
+      rootGuard.requireOwned();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.BEFORE_COMPACTION);
       current.compactOnce();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_COMPACTION);
+      rootGuard.requireOwned();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.BEFORE_PROMOTION);
       RollbackUtxoStoreSupport.writeMetadata(
-          root,
+          rootGuard,
           new RollbackUtxoStoreSupport.ChainMetadata(
               settings.chainIdentity(), basePoint, changes.point(), delta.fingerprint()));
+      rootGuard.requireOwned();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_PROMOTION);
+      RollbackUtxoStoreSupport.completeTransition(rootGuard);
+      rootGuard.requireOwned();
+      Manifest committedManifest = Manifest.read(root);
+      if (committedManifest.highestFlushedSlot() != changes.point().slot()) {
+        throw new CorruptStoreException("settlement manifest does not identify the promoted point");
+      }
+      rootGuard.refreshManifestFiles(committedManifest);
     } catch (IOException | StorageException failure) {
       throw new CorruptStoreException("settling UTxO delta failed", failure);
     }
@@ -582,6 +645,7 @@ public final class RollbackUtxoStore implements AutoCloseable {
       throw new CorruptStoreException(
           "UTxO store is unusable after a failed durable frontier transition");
     }
+    rootGuard.requireOwned();
     return durable;
   }
 

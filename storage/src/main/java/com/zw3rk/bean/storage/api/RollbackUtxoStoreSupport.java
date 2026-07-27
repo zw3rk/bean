@@ -14,9 +14,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage.api;
+package com.zw3rk.bean.storage;
 
-import com.zw3rk.bean.storage.UtxoRun;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -27,22 +26,31 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32C;
 
 /** Package-private durable metadata and bounded-bootstrap implementation for the public facade. */
@@ -50,13 +58,357 @@ final class RollbackUtxoStoreSupport {
 
   static final String METADATA_FILE = "PROVIDER-METADATA";
   static final String METADATA_TEMP_FILE = "PROVIDER-METADATA.tmp";
+  static final String TRANSITION_FILE = "PROVIDER-TRANSITION";
+  static final String TRANSITION_TEMP_FILE = "PROVIDER-TRANSITION.tmp";
 
   private static final int METADATA_MAGIC = 0x42555458; // "BUTX"
   private static final int METADATA_VERSION = 1;
+  private static final int TRANSITION_MAGIC = 0x42555452; // "BUTR"
+  private static final int TRANSITION_VERSION = 1;
   private static final int CHECKSUM_BYTES = Integer.BYTES;
   private static final int KEY_BYTES = 40;
+  private static final long MAXIMUM_METADATA_BYTES =
+      8L + 32 + 2L * (1 + Long.BYTES + 32) + 32 + CHECKSUM_BYTES;
+  private static final long MAXIMUM_TRANSITION_BYTES =
+      8L + 32 + 3L * (1 + Long.BYTES + 32) + 2L * 32 + CHECKSUM_BYTES;
+
+  private static final ThreadLocal<AtomicReference<TestHook>> TEST_HOOK =
+      ThreadLocal.withInitial(() -> new AtomicReference<>());
 
   private RollbackUtxoStoreSupport() {}
+
+  enum FaultPoint {
+    TRANSITION_TEMP_FSYNC,
+    TRANSITION_PUBLISH,
+    TRANSITION_DIRECTORY_FSYNC,
+    BEFORE_LSM,
+    AFTER_RUN_WRITE,
+    AFTER_MANIFEST_WRITE,
+    BEFORE_COMPACTION,
+    AFTER_COMPACTION,
+    BEFORE_PROMOTION,
+    AFTER_PROMOTION,
+    AFTER_TRANSITION_DELETE,
+    FINAL_DIRECTORY_FSYNC,
+    BEFORE_BOOTSTRAP_RECORD_WRITE,
+    OPEN_AFTER_ROOT_CHECK;
+
+    static List<FaultPoint> settlementPoints() {
+      return List.of(
+          TRANSITION_TEMP_FSYNC,
+          TRANSITION_PUBLISH,
+          TRANSITION_DIRECTORY_FSYNC,
+          BEFORE_LSM,
+          AFTER_RUN_WRITE,
+          AFTER_MANIFEST_WRITE,
+          BEFORE_COMPACTION,
+          AFTER_COMPACTION,
+          BEFORE_PROMOTION,
+          AFTER_PROMOTION,
+          AFTER_TRANSITION_DELETE,
+          FINAL_DIRECTORY_FSYNC);
+    }
+  }
+
+  static final class InjectedFailure extends RuntimeException {
+    InjectedFailure(String message) {
+      super(message);
+    }
+  }
+
+  private record TestHook(FaultPoint point, Runnable action) {}
+
+  static AutoCloseable runAtForTest(FaultPoint point, Runnable action) {
+    Objects.requireNonNull(point, "point");
+    Objects.requireNonNull(action, "action");
+    AtomicReference<TestHook> slot = TEST_HOOK.get();
+    TestHook previous = slot.getAndSet(new TestHook(point, action));
+    return () -> slot.set(previous);
+  }
+
+  static void fault(FaultPoint point) {
+    TestHook hook = TEST_HOOK.get().get();
+    if (hook != null && hook.point() == point) {
+      hook.action().run();
+    }
+  }
+
+  static long maximumMetadataBytesForTest() {
+    return MAXIMUM_METADATA_BYTES;
+  }
+
+  static RootGuard openRoot(Path root) {
+    return new RootGuard(root);
+  }
+
+  static final class RootGuard implements AutoCloseable {
+    private final Path root;
+    private final Object fileKey;
+    private final SecureDirectoryStream<Path> directory;
+    private final FileChannel directoryChannel;
+    private final Map<String, Object> liveFileKeys = new HashMap<>();
+    private boolean closed;
+
+    @SuppressWarnings("unchecked")
+    private RootGuard(Path root) {
+      this.root = root.toAbsolutePath().normalize();
+      DirectoryStream<Path> opened = null;
+      FileChannel openedChannel = null;
+      try {
+        BasicFileAttributes before =
+            Files.readAttributes(this.root, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isDirectory() || before.isSymbolicLink() || before.fileKey() == null) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider root has no stable non-symbolic-link identity");
+        }
+        opened = Files.newDirectoryStream(this.root);
+        if (!(opened instanceof SecureDirectoryStream<?> secure)) {
+          opened.close();
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider filesystem has no secure handle-relative directory operations");
+        }
+        directory = (SecureDirectoryStream<Path>) secure;
+        openedChannel = FileChannel.open(this.root, StandardOpenOption.READ);
+        directoryChannel = openedChannel;
+        fileKey = before.fileKey();
+        requireOwned();
+      } catch (IOException | RuntimeException failure) {
+        if (opened != null) {
+          try {
+            opened.close();
+          } catch (IOException ignored) {
+            // best effort while rejecting an incomplete root handle
+          }
+        }
+        if (openedChannel != null) {
+          try {
+            openedChannel.close();
+          } catch (IOException ignored) {
+            // best effort while rejecting an incomplete root handle
+          }
+        }
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "opening stable provider root failed", failure);
+      }
+    }
+
+    void requireOwned() {
+      if (closed) {
+        throw new RollbackUtxoStore.CorruptStoreException("provider root handle is closed");
+      }
+      try {
+        BasicFileAttributes attributes =
+            Files.readAttributes(root, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory()
+            || attributes.isSymbolicLink()
+            || !fileKey.equals(attributes.fileKey())) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider root path was renamed or replaced");
+        }
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider root identity cannot be revalidated", failure);
+      }
+    }
+
+    void requireRegular(String name) {
+      if (!Path.of(name).equals(Path.of(name).getFileName())) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider live-file name is not a basename");
+      }
+      try {
+        BasicFileAttributeView view =
+            directory.getFileAttributeView(
+                Path.of(name), BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        BasicFileAttributes attributes = view == null ? null : view.readAttributes();
+        if (attributes == null
+            || !attributes.isRegularFile()
+            || attributes.isSymbolicLink()
+            || attributes.fileKey() == null) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider live file has no stable regular-file identity: " + name);
+        }
+        Object previous = liveFileKeys.putIfAbsent(name, attributes.fileKey());
+        if (previous != null && !previous.equals(attributes.fileKey())) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider live file was replaced while opening: " + name);
+        }
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider live file cannot be inspected: " + name, failure);
+      }
+    }
+
+    void validateManifestFiles(Manifest manifest) {
+      requireRegular(LsmUtxoStore.LOCK_FILE);
+      requireRegular(Manifest.FILE);
+      requireRegular(METADATA_FILE);
+      for (Manifest.Entry run : manifest.runs()) {
+        requireRegular(run.name() + ".idx");
+        requireRegular(run.name() + ".dat");
+        requireRegular(run.name() + ".bloom");
+      }
+      requireOwned();
+    }
+
+    void refreshManifestFiles(Manifest manifest) {
+      liveFileKeys.clear();
+      validateManifestFiles(manifest);
+    }
+
+    void forceDirectory() {
+      try {
+        directoryChannel.force(true);
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "fsyncing provider directory handle failed", failure);
+      }
+    }
+
+    boolean exists(String name) {
+      try {
+        BasicFileAttributeView view =
+            directory.getFileAttributeView(
+                Path.of(name), BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (view == null) {
+          return false;
+        }
+        view.readAttributes();
+        return true;
+      } catch (java.nio.file.NoSuchFileException absent) {
+        return false;
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider file existence cannot be inspected: " + name, failure);
+      }
+    }
+
+    void requireAbsent(String name) {
+      requireOwned();
+      if (exists(name)) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "unexpected provider temporary file is present: " + name);
+      }
+    }
+
+    byte[] readRegular(String name, long maximumBytes, String label) {
+      requireOwned();
+      requireRegular(name);
+      Set<OpenOption> options = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+      try (SeekableByteChannel channel = directory.newByteChannel(Path.of(name), options)) {
+        long size = channel.size();
+        if (size < CHECKSUM_BYTES || size > maximumBytes) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              label + " violates its fixed size bound");
+        }
+        java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(Math.toIntExact(size));
+        while (bytes.hasRemaining()) {
+          if (channel.read(bytes) < 0) {
+            throw new RollbackUtxoStore.CorruptStoreException(
+                label + " was truncated while being read");
+          }
+        }
+        if (channel.read(java.nio.ByteBuffer.allocate(1)) != -1) {
+          throw new RollbackUtxoStore.CorruptStoreException(label + " grew while being read");
+        }
+        requireRegular(name);
+        requireOwned();
+        return bytes.array();
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "reading " + label + " through its directory handle failed", failure);
+      }
+    }
+
+    void writeAtomic(
+        String targetName,
+        String temporaryName,
+        byte[] body,
+        FaultPoint afterTemporaryFsync,
+        FaultPoint beforePublish,
+        FaultPoint beforeDirectoryFsync,
+        String label) {
+      requireOwned();
+      if (exists(temporaryName)) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "torn " + label + " temporary file is present");
+      }
+      CRC32C checksum = new CRC32C();
+      checksum.update(body, 0, body.length);
+      java.nio.ByteBuffer output =
+          java.nio.ByteBuffer.allocate(body.length + CHECKSUM_BYTES)
+              .put(body)
+              .putInt((int) checksum.getValue())
+              .flip();
+      Set<OpenOption> options =
+          Set.of(
+              StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+      try (SeekableByteChannel opened = directory.newByteChannel(Path.of(temporaryName), options)) {
+        if (!(opened instanceof FileChannel channel)) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider filesystem cannot fsync handle-relative temporary files");
+        }
+        while (output.hasRemaining()) {
+          channel.write(output);
+        }
+        channel.force(true);
+        fault(afterTemporaryFsync);
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "writing " + label + " through its directory handle failed", failure);
+      }
+      fault(beforePublish);
+      try {
+        directory.move(Path.of(temporaryName), directory, Path.of(targetName));
+        liveFileKeys.remove(targetName);
+        requireRegular(targetName);
+        fault(beforeDirectoryFsync);
+        forceDirectory();
+        requireOwned();
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "publishing " + label + " through its directory handle failed", failure);
+      }
+    }
+
+    void deleteRegular(String name, boolean injectFault) {
+      requireOwned();
+      requireRegular(name);
+      try {
+        directory.deleteFile(Path.of(name));
+        liveFileKeys.remove(name);
+        if (injectFault) {
+          fault(FaultPoint.AFTER_TRANSITION_DELETE);
+        }
+        forceDirectory();
+        if (injectFault) {
+          fault(FaultPoint.FINAL_DIRECTORY_FSYNC);
+        }
+        requireOwned();
+      } catch (IOException failure) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "deleting provider transition through its directory handle failed", failure);
+      }
+    }
+
+    @Override
+    public void close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      try {
+        directoryChannel.close();
+      } catch (IOException ignored) {
+        // release every held handle best effort
+      }
+      try {
+        directory.close();
+      } catch (IOException ignored) {
+        // release every held handle best effort
+      }
+    }
+  }
 
   record ChainMetadata(
       RollbackUtxoStore.ChainIdentity chainIdentity,
@@ -101,48 +453,81 @@ final class RollbackUtxoStoreSupport {
     }
   }
 
+  record Transition(
+      RollbackUtxoStore.ChainIdentity chainIdentity,
+      RollbackUtxoStore.ChainPoint basePoint,
+      RollbackUtxoStore.ChainPoint oldPoint,
+      byte[] oldDeltaFingerprint,
+      RollbackUtxoStore.Point newPoint,
+      byte[] newDeltaFingerprint) {
+    Transition {
+      Objects.requireNonNull(chainIdentity, "chainIdentity");
+      Objects.requireNonNull(basePoint, "basePoint");
+      Objects.requireNonNull(oldPoint, "oldPoint");
+      Objects.requireNonNull(newPoint, "newPoint");
+      oldDeltaFingerprint = fixedBytes(oldDeltaFingerprint, 32, "oldDeltaFingerprint");
+      newDeltaFingerprint = fixedBytes(newDeltaFingerprint, 32, "newDeltaFingerprint");
+      if (newPoint.slot() <= slotOf(oldPoint)) {
+        throw new IllegalArgumentException("transition new point must follow old point");
+      }
+    }
+
+    @Override
+    public byte[] oldDeltaFingerprint() {
+      return oldDeltaFingerprint.clone();
+    }
+
+    @Override
+    public byte[] newDeltaFingerprint() {
+      return newDeltaFingerprint.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Transition transition
+          && chainIdentity.equals(transition.chainIdentity)
+          && basePoint.equals(transition.basePoint)
+          && oldPoint.equals(transition.oldPoint)
+          && Arrays.equals(oldDeltaFingerprint, transition.oldDeltaFingerprint)
+          && newPoint.equals(transition.newPoint)
+          && Arrays.equals(newDeltaFingerprint, transition.newDeltaFingerprint);
+    }
+
+    @Override
+    public int hashCode() {
+      int result = 31 * chainIdentity.hashCode() + basePoint.hashCode();
+      result = 31 * result + oldPoint.hashCode();
+      result = 31 * result + Arrays.hashCode(oldDeltaFingerprint);
+      result = 31 * result + newPoint.hashCode();
+      return 31 * result + Arrays.hashCode(newDeltaFingerprint);
+    }
+  }
+
   static void writeMetadata(Path root, ChainMetadata metadata) {
     Objects.requireNonNull(root, "root");
     Objects.requireNonNull(metadata, "metadata");
-    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "metadata root is not a non-symbolic-link directory");
-    }
-    Path target = root.resolve(METADATA_FILE);
-    Path temporary = root.resolve(METADATA_TEMP_FILE);
-    if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "torn provider metadata temporary file is present");
-    }
-    byte[] body = encodeMetadata(metadata);
-    CRC32C checksum = new CRC32C();
-    checksum.update(body, 0, body.length);
-    try (FileChannel channel =
-        FileChannel.open(
-            temporary,
-            StandardOpenOption.CREATE_NEW,
-            StandardOpenOption.WRITE,
-            LinkOption.NOFOLLOW_LINKS)) {
-      java.nio.ByteBuffer output =
-          java.nio.ByteBuffer.allocate(body.length + CHECKSUM_BYTES)
-              .put(body)
-              .putInt((int) checksum.getValue())
-              .flip();
-      while (output.hasRemaining()) {
-        channel.write(output);
-      }
-      channel.force(true);
-    } catch (IOException failure) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "writing provider metadata failed", failure);
-    }
-    try {
-      Files.move(
-          temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-    } catch (IOException failure) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "publishing provider metadata failed", failure);
-    }
+    writeAtomic(
+        root,
+        METADATA_FILE,
+        METADATA_TEMP_FILE,
+        encodeMetadata(metadata),
+        null,
+        null,
+        null,
+        "provider metadata");
+  }
+
+  static void writeMetadata(RootGuard root, ChainMetadata metadata) {
+    Objects.requireNonNull(root, "root");
+    Objects.requireNonNull(metadata, "metadata");
+    root.writeAtomic(
+        METADATA_FILE,
+        METADATA_TEMP_FILE,
+        encodeMetadata(metadata),
+        null,
+        null,
+        null,
+        "provider metadata");
   }
 
   static ChainMetadata readMetadata(Path root) {
@@ -158,6 +543,10 @@ final class RollbackUtxoStoreSupport {
           "provider metadata is missing, symbolic, or not regular");
     }
     try {
+      if (Files.size(file) > MAXIMUM_METADATA_BYTES) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider metadata exceeds its fixed size bound");
+      }
       byte[] encoded = Files.readAllBytes(file);
       if (encoded.length < 8 + 32 + 1 + 1 + 32 + CHECKSUM_BYTES) {
         throw new RollbackUtxoStore.CorruptStoreException("provider metadata is truncated");
@@ -197,6 +586,168 @@ final class RollbackUtxoStoreSupport {
       throw new RollbackUtxoStore.CorruptStoreException(
           "reading provider metadata failed", failure);
     }
+  }
+
+  static ChainMetadata readMetadata(RootGuard root) {
+    Objects.requireNonNull(root, "root");
+    if (root.exists(METADATA_TEMP_FILE)) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "torn provider metadata temporary file is present");
+    }
+    return decodeMetadata(
+        root.readRegular(METADATA_FILE, MAXIMUM_METADATA_BYTES, "provider metadata"));
+  }
+
+  static void writeTransitionForTest(Path root, Transition transition) {
+    writeTransition(root, transition);
+  }
+
+  static Transition readTransitionForTest(Path root) {
+    return readTransition(root);
+  }
+
+  static void writeTransition(Path root, Transition transition) {
+    Objects.requireNonNull(root, "root");
+    Objects.requireNonNull(transition, "transition");
+    writeAtomic(
+        root,
+        TRANSITION_FILE,
+        TRANSITION_TEMP_FILE,
+        encodeTransition(transition),
+        FaultPoint.TRANSITION_TEMP_FSYNC,
+        FaultPoint.TRANSITION_PUBLISH,
+        FaultPoint.TRANSITION_DIRECTORY_FSYNC,
+        "provider transition");
+  }
+
+  static void writeTransition(RootGuard root, Transition transition) {
+    Objects.requireNonNull(root, "root");
+    Objects.requireNonNull(transition, "transition");
+    root.writeAtomic(
+        TRANSITION_FILE,
+        TRANSITION_TEMP_FILE,
+        encodeTransition(transition),
+        FaultPoint.TRANSITION_TEMP_FSYNC,
+        FaultPoint.TRANSITION_PUBLISH,
+        FaultPoint.TRANSITION_DIRECTORY_FSYNC,
+        "provider transition");
+  }
+
+  static Transition readTransition(Path root) {
+    Path file = root.resolve(TRANSITION_FILE);
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition is missing, symbolic, or not regular");
+    }
+    try {
+      byte[] encoded = readBounded(file, MAXIMUM_TRANSITION_BYTES, "provider transition");
+      int bodyLength = verifyChecksum(encoded, "provider transition");
+      try (DataInputStream input =
+          new DataInputStream(new ByteArrayInputStream(encoded, 0, bodyLength))) {
+        if (input.readInt() != TRANSITION_MAGIC || input.readInt() != TRANSITION_VERSION) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider transition magic/version mismatch");
+        }
+        byte[] chain = input.readNBytes(32);
+        RollbackUtxoStore.ChainPoint base = readPoint(input);
+        RollbackUtxoStore.ChainPoint old = readPoint(input);
+        byte[] oldFingerprint = input.readNBytes(32);
+        RollbackUtxoStore.ChainPoint next = readPoint(input);
+        byte[] newFingerprint = input.readNBytes(32);
+        if (chain.length != 32
+            || oldFingerprint.length != 32
+            || !(next instanceof RollbackUtxoStore.Point block)
+            || newFingerprint.length != 32
+            || input.read() != -1) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider transition has a truncated or trailing body");
+        }
+        return new Transition(
+            new RollbackUtxoStore.ChainIdentity(chain),
+            base,
+            old,
+            oldFingerprint,
+            block,
+            newFingerprint);
+      }
+    } catch (EOFException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition is truncated", failure);
+    } catch (IllegalArgumentException malformed) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition contains malformed identity", malformed);
+    } catch (IOException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "reading provider transition failed", failure);
+    }
+  }
+
+  static Transition readTransition(RootGuard root) {
+    Objects.requireNonNull(root, "root");
+    return decodeTransition(
+        root.readRegular(TRANSITION_FILE, MAXIMUM_TRANSITION_BYTES, "provider transition"));
+  }
+
+  static ChainMetadata recoverTransition(
+      RootGuard root, RollbackUtxoStore.ChainIdentity expectedChain, long manifestSlot) {
+    Objects.requireNonNull(root, "root");
+    Objects.requireNonNull(expectedChain, "expectedChain");
+    ChainMetadata metadata = readMetadata(root);
+    boolean hasTransition = root.exists(TRANSITION_FILE);
+    boolean hasTemporary = root.exists(TRANSITION_TEMP_FILE);
+    if (hasTemporary) {
+      if (hasTransition || manifestSlot != slotOf(metadata.settledPoint())) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "torn provider transition cannot be reconciled with the durable frontier");
+      }
+      root.deleteRegular(TRANSITION_TEMP_FILE, false);
+    }
+    if (!hasTransition) {
+      if (manifestSlot != slotOf(metadata.settledPoint())) {
+        throw new RollbackUtxoStore.CorruptStoreException(
+            "provider manifest advanced without a published transition");
+      }
+      return metadata;
+    }
+
+    Transition transition = readTransition(root);
+    if (!transition.chainIdentity().equals(expectedChain)
+        || !transition.chainIdentity().equals(metadata.chainIdentity())
+        || !transition.basePoint().equals(metadata.basePoint())) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition belongs to a foreign chain or snapshot base");
+    }
+    boolean metadataOld =
+        metadata.settledPoint().equals(transition.oldPoint())
+            && Arrays.equals(metadata.settledDeltaFingerprint(), transition.oldDeltaFingerprint());
+    boolean metadataNew =
+        metadata.settledPoint().equals(transition.newPoint())
+            && Arrays.equals(metadata.settledDeltaFingerprint(), transition.newDeltaFingerprint());
+    if (metadataOld && manifestSlot == slotOf(transition.oldPoint())) {
+      root.deleteRegular(TRANSITION_FILE, true);
+      return metadata;
+    }
+    if (metadataOld && manifestSlot == transition.newPoint().slot()) {
+      ChainMetadata promoted =
+          new ChainMetadata(
+              transition.chainIdentity(),
+              transition.basePoint(),
+              transition.newPoint(),
+              transition.newDeltaFingerprint());
+      writeMetadata(root, promoted);
+      root.deleteRegular(TRANSITION_FILE, true);
+      return promoted;
+    }
+    if (metadataNew && manifestSlot == transition.newPoint().slot()) {
+      root.deleteRegular(TRANSITION_FILE, true);
+      return metadata;
+    }
+    throw new RollbackUtxoStore.CorruptStoreException(
+        "provider transition, metadata, and manifest identify incompatible frontiers");
+  }
+
+  static void completeTransition(RootGuard root) {
+    root.deleteRegular(TRANSITION_FILE, true);
   }
 
   static byte[] fingerprint(RollbackUtxoStore.BlockChanges changes) {
@@ -375,6 +926,7 @@ final class RollbackUtxoStoreSupport {
       sorted.sort(Comparator.comparing(output -> key(output.reference()), Arrays::compareUnsigned));
       byte[] previous = null;
       Path file = stagingRoot.resolve("spool-" + currentFiles.size() + ".bin");
+      long outputBytes = 0;
       try (DataOutputStream output =
           new DataOutputStream(
               new BufferedOutputStream(
@@ -388,9 +940,14 @@ final class RollbackUtxoStoreSupport {
           }
           previous = key;
           byte[] value = entry.txOutCbor();
+          long recordBytes = KEY_BYTES + Integer.BYTES + (long) value.length;
+          observeTemporaryBytes(
+              Math.addExact(currentTemporaryBytes, Math.addExact(outputBytes, recordBytes)));
+          fault(FaultPoint.BEFORE_BOOTSTRAP_RECORD_WRITE);
           output.write(key);
           output.writeInt(value.length);
           output.write(value);
+          outputBytes = Math.addExact(outputBytes, recordBytes);
         }
       } catch (IOException failure) {
         throw new RollbackUtxoStore.InvalidBootstrapException(
@@ -453,12 +1010,13 @@ final class RollbackUtxoStoreSupport {
                   "duplicate bootstrap output reference");
             }
             previous = entry.key();
+            long recordBytes = KEY_BYTES + Integer.BYTES + (long) entry.value().length;
+            long projectedOutputBytes = Math.addExact(outputBytes, recordBytes);
+            observeTemporaryBytes(Math.addExact(currentTemporaryBytes, projectedOutputBytes));
             output.write(entry.key());
             output.writeInt(entry.value().length);
             output.write(entry.value());
-            outputBytes =
-                Math.addExact(outputBytes, KEY_BYTES + Integer.BYTES + (long) entry.value().length);
-            observeTemporaryBytes(Math.addExact(currentTemporaryBytes, outputBytes));
+            outputBytes = projectedOutputBytes;
             if (cursor.reader.hasNextRaw()) {
               queue.add(new MergeCursor(cursor.reader, cursor.reader.nextRaw()));
             }
@@ -646,6 +1204,182 @@ final class RollbackUtxoStoreSupport {
     }
   }
 
+  private static ChainMetadata decodeMetadata(byte[] encoded) {
+    try {
+      if (encoded.length < 8 + 32 + 1 + 1 + 32 + CHECKSUM_BYTES) {
+        throw new RollbackUtxoStore.CorruptStoreException("provider metadata is truncated");
+      }
+      int bodyLength = verifyChecksum(encoded, "provider metadata");
+      try (DataInputStream input =
+          new DataInputStream(new ByteArrayInputStream(encoded, 0, bodyLength))) {
+        if (input.readInt() != METADATA_MAGIC || input.readInt() != METADATA_VERSION) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider metadata magic/version mismatch");
+        }
+        byte[] chain = input.readNBytes(32);
+        RollbackUtxoStore.ChainPoint base = readPoint(input);
+        RollbackUtxoStore.ChainPoint settled = readPoint(input);
+        byte[] fingerprint = input.readNBytes(32);
+        if (chain.length != 32 || fingerprint.length != 32 || input.read() != -1) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider metadata has a truncated or trailing body");
+        }
+        return new ChainMetadata(
+            new RollbackUtxoStore.ChainIdentity(chain), base, settled, fingerprint);
+      }
+    } catch (EOFException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException("provider metadata is truncated", failure);
+    } catch (IllegalArgumentException malformed) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider metadata contains a malformed identity", malformed);
+    } catch (IOException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "reading provider metadata failed", failure);
+    }
+  }
+
+  private static byte[] encodeTransition(Transition transition) {
+    try {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      try (DataOutputStream output = new DataOutputStream(bytes)) {
+        output.writeInt(TRANSITION_MAGIC);
+        output.writeInt(TRANSITION_VERSION);
+        output.write(transition.chainIdentity().identifier());
+        writePoint(output, transition.basePoint());
+        writePoint(output, transition.oldPoint());
+        output.write(transition.oldDeltaFingerprint());
+        writePoint(output, transition.newPoint());
+        output.write(transition.newDeltaFingerprint());
+      }
+      return bytes.toByteArray();
+    } catch (IOException impossible) {
+      throw new UncheckedIOException(impossible);
+    }
+  }
+
+  private static Transition decodeTransition(byte[] encoded) {
+    try {
+      int bodyLength = verifyChecksum(encoded, "provider transition");
+      try (DataInputStream input =
+          new DataInputStream(new ByteArrayInputStream(encoded, 0, bodyLength))) {
+        if (input.readInt() != TRANSITION_MAGIC || input.readInt() != TRANSITION_VERSION) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider transition magic/version mismatch");
+        }
+        byte[] chain = input.readNBytes(32);
+        RollbackUtxoStore.ChainPoint base = readPoint(input);
+        RollbackUtxoStore.ChainPoint old = readPoint(input);
+        byte[] oldFingerprint = input.readNBytes(32);
+        RollbackUtxoStore.ChainPoint next = readPoint(input);
+        byte[] newFingerprint = input.readNBytes(32);
+        if (chain.length != 32
+            || oldFingerprint.length != 32
+            || !(next instanceof RollbackUtxoStore.Point block)
+            || newFingerprint.length != 32
+            || input.read() != -1) {
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider transition has a truncated or trailing body");
+        }
+        return new Transition(
+            new RollbackUtxoStore.ChainIdentity(chain),
+            base,
+            old,
+            oldFingerprint,
+            block,
+            newFingerprint);
+      }
+    } catch (EOFException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition is truncated", failure);
+    } catch (IllegalArgumentException malformed) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "provider transition contains malformed identity", malformed);
+    } catch (IOException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "reading provider transition failed", failure);
+    }
+  }
+
+  private static void writeAtomic(
+      Path root,
+      String targetName,
+      String temporaryName,
+      byte[] body,
+      FaultPoint afterTemporaryFsync,
+      FaultPoint beforePublish,
+      FaultPoint beforeDirectoryFsync,
+      String label) {
+    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          label + " root is not a non-symbolic-link directory");
+    }
+    Path target = root.resolve(targetName);
+    Path temporary = root.resolve(temporaryName);
+    if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+      throw new RollbackUtxoStore.CorruptStoreException(
+          "torn " + label + " temporary file is present");
+    }
+    CRC32C checksum = new CRC32C();
+    checksum.update(body, 0, body.length);
+    try (FileChannel channel =
+        FileChannel.open(
+            temporary,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS)) {
+      java.nio.ByteBuffer output =
+          java.nio.ByteBuffer.allocate(body.length + CHECKSUM_BYTES)
+              .put(body)
+              .putInt((int) checksum.getValue())
+              .flip();
+      while (output.hasRemaining()) {
+        channel.write(output);
+      }
+      channel.force(true);
+      fault(afterTemporaryFsync);
+    } catch (IOException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException("writing " + label + " failed", failure);
+    }
+    fault(beforePublish);
+    try {
+      Files.move(
+          temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      fault(beforeDirectoryFsync);
+      fsyncDirectory(root);
+    } catch (IOException failure) {
+      throw new RollbackUtxoStore.CorruptStoreException("publishing " + label + " failed", failure);
+    }
+  }
+
+  private static byte[] readBounded(Path file, long maximumBytes, String label) throws IOException {
+    long size = Files.size(file);
+    if (size < CHECKSUM_BYTES || size > maximumBytes) {
+      throw new RollbackUtxoStore.CorruptStoreException(label + " violates its fixed size bound");
+    }
+    byte[] encoded = Files.readAllBytes(file);
+    if (encoded.length != size) {
+      throw new RollbackUtxoStore.CorruptStoreException(label + " changed while being read");
+    }
+    return encoded;
+  }
+
+  private static int verifyChecksum(byte[] encoded, String label) {
+    int bodyLength = encoded.length - CHECKSUM_BYTES;
+    CRC32C checksum = new CRC32C();
+    checksum.update(encoded, 0, bodyLength);
+    int stored = java.nio.ByteBuffer.wrap(encoded, bodyLength, CHECKSUM_BYTES).getInt();
+    if ((int) checksum.getValue() != stored) {
+      throw new RollbackUtxoStore.CorruptStoreException(label + " checksum mismatch");
+    }
+    return bodyLength;
+  }
+
+  private static void fsyncDirectory(Path root) throws IOException {
+    try (FileChannel directory = FileChannel.open(root, StandardOpenOption.READ)) {
+      directory.force(true);
+    }
+  }
+
   private static void writePoint(DataOutputStream output, RollbackUtxoStore.ChainPoint point)
       throws IOException {
     switch (point) {
@@ -706,7 +1440,11 @@ final class RollbackUtxoStoreSupport {
             "bootstrap staging is not an owned directory");
       }
       Object key = attributes.fileKey();
-      return key != null ? key : attributes.creationTime() + ":" + attributes.lastModifiedTime();
+      if (key == null) {
+        throw new RollbackUtxoStore.UnsafeCleanupException(
+            "bootstrap filesystem exposes no stable inode identity");
+      }
+      return key;
     } catch (IOException failure) {
       throw new RollbackUtxoStore.UnsafeCleanupException(
           "cannot identify bootstrap staging root", failure);
@@ -715,6 +1453,10 @@ final class RollbackUtxoStoreSupport {
 
   private static byte[] longBytes(long value) {
     return java.nio.ByteBuffer.allocate(Long.BYTES).putLong(value).array();
+  }
+
+  private static long slotOf(RollbackUtxoStore.ChainPoint point) {
+    return point instanceof RollbackUtxoStore.Point block ? block.slot() : -1;
   }
 
   private static byte[] fixedBytes(byte[] bytes, int expected, String label) {

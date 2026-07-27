@@ -195,7 +195,8 @@ public final class SettledBlockReader implements AutoCloseable {
   }
 
   /** Explicit result of a cursor read. */
-  public sealed interface CursorRead permits Next, EndOfStream {}
+  public sealed interface CursorRead
+      permits Next, TerminalBlock, BeforeRetainedFloor, EndOfStream {}
 
   /** A cursor read produced one block and the immutable cursor following it. */
   public record Next(Block block, Cursor nextCursor) implements CursorRead {
@@ -204,6 +205,28 @@ public final class SettledBlockReader implements AutoCloseable {
       Objects.requireNonNull(nextCursor, "nextCursor");
       if (nextCursor.nextBlockNumber() != block.blockNumber() + 1) {
         throw new IllegalArgumentException("nextCursor must immediately follow block");
+      }
+    }
+  }
+
+  /** The final representable block-number value; no following cursor exists. */
+  public record TerminalBlock(Block block) implements CursorRead {
+    public TerminalBlock {
+      Objects.requireNonNull(block, "block");
+      if (block.blockNumber() != Long.MAX_VALUE) {
+        throw new IllegalArgumentException("terminal block must have block number Long.MAX_VALUE");
+      }
+    }
+  }
+
+  /** The cursor precedes the first retained block rather than identifying missing history. */
+  public record BeforeRetainedFloor(Cursor cursor, Cursor firstRetainedCursor)
+      implements CursorRead {
+    public BeforeRetainedFloor {
+      Objects.requireNonNull(cursor, "cursor");
+      Objects.requireNonNull(firstRetainedCursor, "firstRetainedCursor");
+      if (cursor.nextBlockNumber() >= firstRetainedCursor.nextBlockNumber()) {
+        throw new IllegalArgumentException("cursor must precede the retained floor");
       }
     }
   }
@@ -280,7 +303,7 @@ public final class SettledBlockReader implements AutoCloseable {
           OptionalLong tip = db.tipNumber();
           return tip.isEmpty()
               ? new Cursor(0)
-              : new Cursor(Math.subtractExact(Math.addExact(tip.getAsLong(), 1), db.size()));
+              : new Cursor(Math.subtractExact(tip.getAsLong(), Math.subtractExact(db.size(), 1)));
         });
   }
 
@@ -317,6 +340,10 @@ public final class SettledBlockReader implements AutoCloseable {
           if (tip.isEmpty() || cursor.nextBlockNumber() > tip.getAsLong()) {
             return new EndOfStream(cursor);
           }
+          long first = Math.subtractExact(tip.getAsLong(), Math.subtractExact(db.size(), 1));
+          if (cursor.nextBlockNumber() < first) {
+            return new BeforeRetainedFloor(cursor, new Cursor(first));
+          }
           ImmutableDb.StoredBlock block =
               db.atNumber(cursor.nextBlockNumber())
                   .orElseThrow(
@@ -324,6 +351,9 @@ public final class SettledBlockReader implements AutoCloseable {
                           new CorruptStoreException(
                               "cursor points inside retained range but block is absent"));
           Block copied = copyBlock(block);
+          if (copied.blockNumber() == Long.MAX_VALUE) {
+            return new TerminalBlock(copied);
+          }
           return new Next(copied, new Cursor(Math.addExact(copied.blockNumber(), 1)));
         });
   }

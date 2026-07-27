@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -142,55 +143,97 @@ public final class UtxoRun implements AutoCloseable {
     Path datPath = dir.resolve(name + ".dat");
     Path idxPath = dir.resolve(name + ".idx");
     Path bloomPath = dir.resolve(name + ".bloom");
+    if (Files.exists(datPath, LinkOption.NOFOLLOW_LINKS)
+        || Files.exists(idxPath, LinkOption.NOFOLLOW_LINKS)
+        || Files.exists(bloomPath, LinkOption.NOFOLLOW_LINKS)) {
+      throw new StorageException("refusing to replace existing run files for " + name);
+    }
 
     // Hold only fixed-size index records on the heap (40-byte key + offset/len); present values
     // stream straight to .dat so build heap does not scale with the value bytes.
     List<Rec> recs = new ArrayList<>();
     long offset = 0;
-    try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(datPath))) {
-      while (entries.hasNext()) {
-        Entry e = entries.next();
-        byte[] key = key(e.txId(), e.ix());
-        if (e.tombstone()) {
-          recs.add(new Rec(key, 0, TOMBSTONE_LEN));
-        } else {
-          byte[] value = e.value();
-          out.write(value);
-          recs.add(new Rec(key, offset, value.length));
-          offset += value.length;
+    boolean datCreated = false;
+    boolean idxCreated = false;
+    boolean bloomCreated = false;
+    try {
+      try (OutputStream out =
+          new BufferedOutputStream(
+              Files.newOutputStream(
+                  datPath,
+                  StandardOpenOption.CREATE_NEW,
+                  StandardOpenOption.WRITE,
+                  LinkOption.NOFOLLOW_LINKS))) {
+        datCreated = true;
+        while (entries.hasNext()) {
+          Entry e = entries.next();
+          byte[] key = key(e.txId(), e.ix());
+          if (e.tombstone()) {
+            recs.add(new Rec(key, 0, TOMBSTONE_LEN));
+          } else {
+            byte[] value = e.value();
+            out.write(value);
+            recs.add(new Rec(key, offset, value.length));
+            offset += value.length;
+          }
         }
       }
-    }
 
-    recs.sort((a, b) -> compareKey(a.key, b.key));
+      recs.sort((a, b) -> compareKey(a.key, b.key));
 
-    BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
-    for (Rec r : recs) {
-      bloom.add(h1(r.key), h2(r.key));
-    }
-
-    try (DataOutputStream out =
-        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(idxPath)))) {
-      out.writeInt(MAGIC);
-      out.writeInt(VERSION);
-      out.writeLong(recs.size());
+      BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
       for (Rec r : recs) {
-        out.write(r.key);
-        out.writeLong(r.offset);
-        out.writeInt(r.len);
+        bloom.add(h1(r.key), h2(r.key));
       }
-    }
 
-    try (DataOutputStream out =
-        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(bloomPath)))) {
-      bloom.writeTo(out);
-    }
+      try (DataOutputStream out =
+          new DataOutputStream(
+              new BufferedOutputStream(
+                  Files.newOutputStream(
+                      idxPath,
+                      StandardOpenOption.CREATE_NEW,
+                      StandardOpenOption.WRITE,
+                      LinkOption.NOFOLLOW_LINKS)))) {
+        idxCreated = true;
+        out.writeInt(MAGIC);
+        out.writeInt(VERSION);
+        out.writeLong(recs.size());
+        for (Rec r : recs) {
+          out.write(r.key);
+          out.writeLong(r.offset);
+          out.writeInt(r.len);
+        }
+      }
 
-    // Durability: the run files must be on disk before a manifest commits to them (Stage 3).
-    fsync(datPath);
-    fsync(idxPath);
-    fsync(bloomPath);
-    return open(dir, name);
+      try (DataOutputStream out =
+          new DataOutputStream(
+              new BufferedOutputStream(
+                  Files.newOutputStream(
+                      bloomPath,
+                      StandardOpenOption.CREATE_NEW,
+                      StandardOpenOption.WRITE,
+                      LinkOption.NOFOLLOW_LINKS)))) {
+        bloomCreated = true;
+        bloom.writeTo(out);
+      }
+
+      // Durability: the run files must be on disk before a manifest commits to them (Stage 3).
+      fsync(datPath);
+      fsync(idxPath);
+      fsync(bloomPath);
+      return open(dir, name);
+    } catch (IOException | RuntimeException | Error failure) {
+      if (datCreated) {
+        deleteBuildFile(datPath);
+      }
+      if (idxCreated) {
+        deleteBuildFile(idxPath);
+      }
+      if (bloomCreated) {
+        deleteBuildFile(bloomPath);
+      }
+      throw failure;
+    }
   }
 
   /**
@@ -351,8 +394,8 @@ public final class UtxoRun implements AutoCloseable {
         throw new StorageException(
             "run index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
       }
-      MemorySegment dat =
-          Files.size(datPath) == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
+      long dataSize = regularFileSize(datPath);
+      MemorySegment dat = dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
       BloomFilter bloom = BloomFilter.open(mapReadOnly(arena, bloomPath));
       return new UtxoRun(name, arena, idx, dat, bloom, count);
     } catch (IOException | RuntimeException e) {
@@ -362,9 +405,20 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   private static MemorySegment mapReadOnly(Arena arena, Path file) throws IOException {
-    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
+    regularFileSize(file);
+    try (FileChannel ch =
+        FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size(), arena);
     }
+  }
+
+  private static long regularFileSize(Path file) throws IOException {
+    BasicFileAttributes attributes =
+        Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+      throw new StorageException("run file is missing, symbolic, or not regular: " + file);
+    }
+    return attributes.size();
   }
 
   // ----------------------------------------------------------------- reading

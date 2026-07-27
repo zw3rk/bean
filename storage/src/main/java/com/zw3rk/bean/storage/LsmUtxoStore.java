@@ -156,6 +156,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   public static LsmUtxoStore create(Path dir, int bitsPerKey, int fanout) throws IOException {
     DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
     try {
+      discardManifestTemporary(dir);
       Files.deleteIfExists(dir.resolve(Manifest.FILE));
       deleteRunFilesNotIn(dir, Set.of()); // wipe any stray run files
       LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(), 0, -1, lock);
@@ -178,6 +179,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   public static LsmUtxoStore open(Path dir, int bitsPerKey, int fanout) throws IOException {
     DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE reading/pruning any run
     try {
+      discardManifestTemporary(dir);
       Manifest m = Manifest.read(dir);
       List<RunRef> opened = new ArrayList<>(m.runs().size());
       Set<String> live = new HashSet<>();
@@ -213,6 +215,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       throws IOException {
     DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
     try {
+      discardManifestTemporary(dir);
       Files.deleteIfExists(dir.resolve(Manifest.FILE));
       deleteRunFilesNotIn(dir, Set.of());
       UtxoRun run0 = UtxoRun.build(dir, runName(0), base, bitsPerKey);
@@ -233,11 +236,12 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * <p>The supported facade performs the bounded external sort and owns the staging root; this
    * adapter preserves that boundedness through the final run build.
    */
-  public static LsmUtxoStore bootstrapSorted(
+  static LsmUtxoStore bootstrapSorted(
       Path dir, int bitsPerKey, Iterator<UtxoRun.Entry> sortedBase, long entryCount, long baseSlot)
       throws IOException {
     DirLock lock = acquireDirLock(dir);
     try {
+      discardManifestTemporary(dir);
       Files.deleteIfExists(dir.resolve(Manifest.FILE));
       deleteRunFilesNotIn(dir, Set.of());
       UtxoRun run0 = UtxoRun.buildSorted(dir, runName(0), sortedBase, entryCount, bitsPerKey);
@@ -479,16 +483,24 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     if (settled.isEmpty()) {
       highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
       persistManifest();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
       return null;
     }
     long minSlot = highestFlushedSlot + 1;
     UtxoRun run = UtxoRun.build(dir, runName(nextRunSeq), settled.iterator(), bitsPerKey);
+    try {
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
+    } catch (RuntimeException failure) {
+      closeQuietly(run);
+      throw failure;
+    }
     nextRunSeq++;
     RunRef ref = new RunRef(run, 0, minSlot, settledSlot, run.size());
     runs.updateAndGet(
         old -> prepend(ref, old)); // newest-first, published before the keys are dropped
     highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
     persistManifest();
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
     memtable.removeSettled(settledSlot);
     return run;
   }
@@ -717,6 +729,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   // ----------------------------------------------------------------- internals
 
   private void persistManifest() throws IOException {
+    requireManifestTemporaryAbsent(dir);
     List<Manifest.Entry> entries =
         runs.get().stream()
             .map(
@@ -725,6 +738,24 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
                         r.name(), r.level(), r.minSlot(), r.maxSlot(), r.entryCount()))
             .toList();
     new Manifest(nextRunSeq, highestFlushedSlot, entries).write(dir);
+  }
+
+  private static void discardManifestTemporary(Path dir) throws IOException {
+    Path temporary = dir.resolve(Manifest.FILE + ".tmp");
+    if (!Files.exists(temporary, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      return;
+    }
+    if (!Files.isRegularFile(temporary, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      throw new StorageException("manifest temporary file is symbolic or not regular");
+    }
+    Files.delete(temporary);
+  }
+
+  private static void requireManifestTemporaryAbsent(Path dir) {
+    if (Files.exists(
+        dir.resolve(Manifest.FILE + ".tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      throw new StorageException("manifest temporary file appeared while the store was open");
+    }
   }
 
   private static List<RunRef> prepend(RunRef ref, List<RunRef> old) {
@@ -794,8 +825,22 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   private static DirLock acquireDirLock(Path dir) throws IOException {
     Files.createDirectories(dir);
     Path lockPath = dir.resolve(LOCK_FILE);
-    FileChannel channel =
-        FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+    FileChannel channel;
+    if (Files.exists(lockPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      if (!Files.isRegularFile(lockPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        throw new StorageException("UTxO lock file is symbolic or not regular");
+      }
+      channel =
+          FileChannel.open(
+              lockPath, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    } else {
+      channel =
+          FileChannel.open(
+              lockPath,
+              StandardOpenOption.CREATE_NEW,
+              StandardOpenOption.WRITE,
+              java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    }
     FileLock lock;
     try {
       lock = channel.tryLock(); // null ⇒ another JVM holds it

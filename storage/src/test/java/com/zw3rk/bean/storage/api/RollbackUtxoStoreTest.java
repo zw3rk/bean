@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.storage.api;
+package com.zw3rk.bean.storage;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -308,6 +308,54 @@ final class RollbackUtxoStoreTest {
   }
 
   @Test
+  void recoveryCoversAnActualCompactionCommit() throws Exception {
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        List.of(
+            RollbackUtxoStoreSupport.FaultPoint.BEFORE_COMPACTION,
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_COMPACTION)) {
+      Path root = temporaryDirectory.resolve("actual-compaction-" + fault.name().toLowerCase());
+      RollbackUtxoStore.Point previous = point(10, 0x31);
+      RollbackUtxoStore store =
+          RollbackUtxoStore.createOrOpen(
+              root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+      store.apply(
+          changes(
+              previous,
+              RollbackUtxoStore.Origin.INSTANCE,
+              List.of(),
+              List.of(created(ref(0x31, 0), 0x31))));
+      for (int index = 2; index <= 4; index++) {
+        RollbackUtxoStore.Point next = point(index * 10L, 0x30 + index);
+        store.apply(
+            changes(
+                next, previous, List.of(), List.of(created(ref(0x30 + index, 0), 0x30 + index))));
+        previous = next;
+      }
+      RollbackUtxoStore.Point expected = previous;
+      RollbackUtxoStore.Point point5 = point(50, 0x35);
+      try (AutoCloseable ignored =
+          RollbackUtxoStoreSupport.runAtForTest(
+              fault,
+              () -> {
+                throw new RollbackUtxoStoreSupport.InjectedFailure(fault.name());
+              })) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class,
+            () ->
+                store.apply(
+                    changes(point5, expected, List.of(), List.of(created(ref(0x35, 0), 0x35)))));
+      }
+      store.close();
+      try (RollbackUtxoStore recovered =
+          RollbackUtxoStore.createOrOpen(root, openSettings(expected, 1))) {
+        assertEquals(expected, recovered.settledPoint());
+      }
+      int expectedRuns = fault == RollbackUtxoStoreSupport.FaultPoint.BEFORE_COMPACTION ? 4 : 1;
+      assertEquals(expectedRuns, Manifest.read(root).runs().size());
+    }
+  }
+
+  @Test
   void rootRenameBetweenGuardAndMutationNeverTouchesReplacement() throws Exception {
     Path root = temporaryDirectory.resolve("rename-root");
     RollbackUtxoStore.Point point1 = point(10, 0x51);
@@ -372,6 +420,26 @@ final class RollbackUtxoStoreTest {
     assertThrows(
         RollbackUtxoStore.CorruptStoreException.class,
         () -> RollbackUtxoStore.createOrOpen(staleRoot, openSettings(point1, 1)));
+
+    Path mismatchRoot = temporaryDirectory.resolve("manifest-transition-mismatch");
+    try (RollbackUtxoStore ignored =
+        RollbackUtxoStore.createOrOpen(
+            mismatchRoot, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {}
+    var mismatch =
+        new RollbackUtxoStoreSupport.Transition(
+            CHAIN,
+            RollbackUtxoStore.Origin.INSTANCE,
+            RollbackUtxoStore.Origin.INSTANCE,
+            new byte[32],
+            point2,
+            filled(32, 0x65));
+    RollbackUtxoStoreSupport.writeTransitionForTest(mismatchRoot, mismatch);
+    new Manifest(0, point1.slot(), List.of()).write(mismatchRoot);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () ->
+            RollbackUtxoStore.createOrOpen(
+                mismatchRoot, openSettings(RollbackUtxoStore.Origin.INSTANCE, 1)));
   }
 
   @Test
@@ -394,8 +462,20 @@ final class RollbackUtxoStoreTest {
 
     RollbackUtxoStore.Point point1 = point(10, 0x71);
     RollbackUtxoStore.Point point2 = point(20, 0x72);
-    Path runRoot = settledRoot("symlink-run", point1, point2);
-    Path index = runRoot.resolve("run-00000000.idx");
+    Path runRoot = temporaryDirectory.resolve("symlink-run");
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            runRoot, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {
+      store.apply(
+          changes(
+              point1,
+              RollbackUtxoStore.Origin.INSTANCE,
+              List.of(),
+              List.of(created(ref(0x73, 0), 0x74))));
+      store.apply(changes(point2, point1, List.of(), List.of()));
+    }
+    String runName = Manifest.read(runRoot).runs().getFirst().name();
+    Path index = runRoot.resolve(runName + ".idx");
     Path indexTarget = temporaryDirectory.resolve("run-index-target");
     Files.move(index, indexTarget);
     Files.createSymbolicLink(index, indexTarget);
@@ -659,7 +739,7 @@ final class RollbackUtxoStoreTest {
           () -> "forbidden public type " + clazz.getName());
       if (clazz.isArray()) {
         assertAllowed(clazz.getComponentType(), visited);
-      } else if (clazz.getName().startsWith("com.zw3rk.bean.storage.api.")) {
+      } else if (clazz.getName().startsWith(RollbackUtxoStore.class.getName() + "$")) {
         assertPublicSurfaceHasNoForbiddenTypes(clazz, visited);
       }
     } else if (type instanceof ParameterizedType parameterized) {
