@@ -9,8 +9,8 @@ date: 2026-07-27
 ## Landing state
 
 - Worktree:
-  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-final-hardening`
-- Branch: `split/local-distribution-proof-final-hardening-79c4f5f00`
+  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-round3-repair`
+- Branch: `split/local-distribution-proof-round3-repair-4274cae20`
 - Reviewed predecessor: `49c1acb657855ad307b264bccfa9084f014c2322`
 - Rejected review tip: `79c4f5f00da4d1d184f49a751d3b8040f2992fa4`
 - Repair-base backup: `backup/local-distribution-proof-hardening-reviewed-79c4f5f00`
@@ -19,6 +19,10 @@ date: 2026-07-27
 - Review-hardening GREEN: `c2007732c`
 - Final-hardening RED: `293e16891`
 - Final-hardening GREEN: `842ec7179`
+- Rejected round-three review tip: `4274cae2019f18c1137553616811431969886025`
+- Round-three RED: `f90a72d8a`
+- Round-three GREEN: `ed9a26fd7`
+- Rejected-tip backup: `backup/local-distribution-proof-round3-rejected-4274cae20`
 - Merge/push state: not merged and not pushed.
 
 ## Read first
@@ -50,21 +54,36 @@ records local-only evidence for:
 
 The final hardening closes the independent-review gaps rather than relying on asserted properties:
 
-- the executing coordinator checkout and candidate checkout must be independent, non-containing
-  clean exact-SHA roots with no shared regular-file inodes;
+- the executing coordinator checkout, candidate checkout, and both run clones must be independent,
+  non-containing clean exact-SHA roots. Their canonical Git common directories and object stores
+  are pairwise disjoint, have distinct identities, and have no shared regular-file inodes; linked
+  worktrees sharing one common object store are rejected;
 - the accepted artifact repository is copied without hard links into a private
   `artifact-repository-snapshot`, reverified against the exact tuple, sealed read-only, checked
   after every phase, and is the only repository URI any Gradle consumer receives;
 - Git, Gradle, the JDK executable/release file, and the three selected native-library files are
-  bound by canonical path, device/inode identity, immutable mode, SHA-256, and version. The runner
-  rechecks the authority throughout; the verifier requires the same tools explicitly and
-  recomputes it;
+  bound by canonical path, device/inode identity, immutable mode, SHA-256, and a deliberately
+  narrow observation. Git and Gradle carry observed versions, the Java executable is tied to the
+  adjacent JDK release's `JAVA_VERSION`, and native inputs are only claimed as
+  `content-addressed-packaged-input` rather than assigned an unobserved version;
+- every transitive source tool sees a sealed private `git` PATH shim whose exact bytes, identity,
+  mode, target path, and target hash are bound into the proof. Git environment overrides are
+  cleared, global/system configuration is disabled, PATH-shadow Git executables are never used,
+  and the verifier recreates and rechecks the same authority independently;
 - `census-rows.tsv` proves exactly `DIST-BITGONG` and `DIST-KALXAS`, while explicitly leaving
   `NATIVE-CRYPTO`, `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE` open under D-06/D-08;
 - `identities.tsv` binds live coordinator, candidate, artifact-input, and proof-output roots and
-  derives every deleted private role from one exact work root; and
+  derives every deleted private role from the exact output-parent/name work-root pattern. The
+  standalone verifier repeats the runner's pairwise external-root disjointness checks, rejects
+  coherently nested bundle/artifact layouts, and validates `git-stores.tsv` plus
+  `git-path-authority.tsv`;
 - `runs.tsv`, full tree ledgers, exact provenance/checksum schemas, and the semantic CycloneDX
   component inventory replace free-form `PASS` substring evidence.
+
+All transitive temporary work is confined beneath the runner's guarded private temp root. The
+standalone verifier records both its canonical temp parent and root identities, uses no-follow
+permission repair, refuses to delete a replacement root, and rechecks the complete runtime and Git
+PATH authorities at exit with a second distinct initially absent Gradle version cache.
 
 The packaged-native smoke is deliberately narrower than a native-census acceptance gate: on the
 one recorded host it executes the node distribution's packaged libsodium and blst bindings and
@@ -115,13 +134,17 @@ durable-publication, deployment, credential-transfer, or live-system authority.
   authority, forged exact census/run ledgers, marker-only logs, semantically forged provenance,
   reordered checksums, a forged SBOM, mutation of the live artifact input after snapshot, and a
   runtime executable changing during the proof.
+- Round-three negatives cover linked worktrees sharing one Git common/object store, a logging
+  PATH-shadow Git executable, coherently nested proof/artifact roots, a forged work-root layout,
+  replacement of the verifier temp root without deleting the replacement, a coherently forged
+  native runtime observation, and distinct initial/final runtime rechecks.
 
 The real two-build node distribution, native/consumer executions, and real 13-application Gradle
 proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently re-review the final-hardening range `79c4f5f00..842ec7179` plus this handoff.
+1. Independently review the round-three repair range `4274cae20..ed9a26fd7` plus this handoff.
 2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
 3. Classify the three new paths in the final extraction/shared-placement manifests.
 4. When the Forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
