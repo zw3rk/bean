@@ -480,7 +480,8 @@ mkdir -p "$work/private" "$work/proof/inputs/owner-proofs" \
   "$work/proof/owners"
 published=0
 cleanup() {
-  local status=$?
+  local status=$1
+  trap - EXIT INT TERM HUP
   if [[ -d "$work" ]]; then
     chmod -R u+w "$work" 2>/dev/null || true
     rm -rf "$work"
@@ -492,7 +493,10 @@ cleanup() {
   fi
   exit "$status"
 }
-trap cleanup EXIT INT TERM HUP
+trap 'cleanup $?' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
+trap 'cleanup 129' HUP
 
 cp "$artifact_tuple" "$work/proof/inputs/artifact-tuple.properties"
 chmod 0600 "$work/proof/inputs/artifact-tuple.properties"
