@@ -45,6 +45,19 @@ make_mutable_copy() {
   rehash_manifest_entry "$destination" identities.tsv
 }
 
+update_identity_role() {
+  local ledger=$1
+  local role=$2
+  local replacement_path=$3
+  local replacement_identity=$4
+  ROLE="$role" REPLACEMENT_PATH="$replacement_path" \
+    REPLACEMENT_IDENTITY="$replacement_identity" perl -0pi -e '
+      s{^\Q$ENV{ROLE}\E\t[^\t]+\t[0-9]+:[0-9]+$}
+        {"$ENV{ROLE}\t$ENV{REPLACEMENT_PATH}\t$ENV{REPLACEMENT_IDENTITY}"}me
+        or die "identity role not found: $ENV{ROLE}\n";
+    ' "$ledger"
+}
+
 rehash_manifest_entry() {
   local bundle=$1
   local relative=$2
@@ -116,6 +129,14 @@ seal_tree() {
 
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
+}
+
+path_identity() {
+  if stat -c '%d:%i' "$1" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$1"
+  else
+    stat -f '%d:%i' "$1"
+  fi
 }
 
 [[ -x "$COORDINATOR_SOURCE" ]] \
@@ -529,6 +550,12 @@ printf '%s\t%s\t%s\t%s\n' \
   "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
   >>"$BEAN_TEST_GRADLE_CAPTURE"
 if [[ "${1-}" == --version ]]; then
+  if [[ -n "${BEAN_TEST_SWAP_VERIFIER_TMP_WITH:-}" ]]; then
+    runtime_root=${GRADLE_USER_HOME%/*}
+    rm -rf "$runtime_root"
+    mv "$BEAN_TEST_SWAP_VERIFIER_TMP_WITH" "$runtime_root"
+    printf '%s\n' "$runtime_root" >"$BEAN_TEST_SWAPPED_RUNTIME_CAPTURE"
+  fi
   printf 'Gradle 9.4.1\n'
   exit 0
 fi
@@ -666,8 +693,8 @@ grep -F -- '--rerun-tasks' "$gradle_capture" >/dev/null \
   || fail "Gradle proof omitted --rerun-tasks"
 grep -F -- '--dependency-verification strict' "$gradle_capture" >/dev/null \
   || fail "owner distribution proof omitted strict dependency verification"
-test "$(cut -f1 "$gradle_capture" | LC_ALL=C sort -u | wc -l | tr -d ' ')" = 9 \
-  || fail "runner and verifier Gradle calls must use distinct initially absent caches"
+test "$(cut -f1 "$gradle_capture" | LC_ALL=C sort -u | wc -l | tr -d ' ')" = 11 \
+  || fail "runner and verifier must perform distinct initial/final runtime rechecks"
 grep -F -- "-PnodeDistribution=$proof_output-does-not-exist" \
   "$gradle_capture" >/dev/null 2>&1 \
   && fail "consumer capture unexpectedly used a forged distribution"
@@ -836,6 +863,95 @@ expect_failure "coherently forged identity path" \
   "identity source repository differs from verifier argument" \
   "$verifier" "${verify_common[@]}" --bundle "$wrong_identity_path"
 
+linked_tool="$TMP/linked-tool"
+linked_candidate="$TMP/linked-candidate"
+git -C "$seed_repository" worktree add -q --detach "$linked_tool" "$source_sha"
+git -C "$seed_repository" worktree add -q --detach "$linked_candidate" "$source_sha"
+linked_args=("${common[@]}")
+for index in "${!linked_args[@]}"; do
+  if [[ "${linked_args[$index]}" == "$source_repository" ]]; then
+    linked_args[index]="$linked_candidate"
+  fi
+done
+expect_failure "shared linked-worktree Git common store" \
+  "coordinator and candidate Git common directories must be disjoint" \
+  "$linked_tool/scripts/architecture/run-local-split-distribution-proof.sh" \
+    "${linked_args[@]}" --output "$TMP/linked-common-store-proof"
+
+shadow_bin="$TMP/shadow-bin"
+shadow_capture="$TMP/shadow-git.capture"
+mkdir "$shadow_bin"
+cat >"$shadow_bin/git" <<'SHADOW'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$BEAN_TEST_GIT_SHADOW_CAPTURE"
+exec "$BEAN_TEST_REAL_GIT" "$@"
+SHADOW
+chmod 0555 "$shadow_bin/git"
+BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
+  BEAN_TEST_REAL_GIT="$test_git" \
+  PATH="$shadow_bin:$PATH" \
+  "$coordinator" "${common[@]}" --output "$TMP/shadow-path-proof" >/dev/null
+[[ ! -e "$shadow_capture" ]] \
+  || fail "PATH-shadow Git executed despite explicit Git authority"
+BEAN_TEST_GIT_SHADOW_CAPTURE="$shadow_capture" \
+  BEAN_TEST_REAL_GIT="$test_git" \
+  PATH="$shadow_bin:$PATH" \
+  "$verifier" "${verify_common[@]}" --bundle "$proof_output" >/dev/null
+[[ ! -e "$shadow_capture" ]] \
+  || fail "PATH-shadow Git executed during standalone verification"
+
+nested_artifact="$source_repository/.git/nested-artifacts"
+nested_bundle="$source_repository/.git/nested-proof"
+cp -R "$artifact_repository" "$nested_artifact"
+make_mutable_copy "$proof_output" "$nested_bundle"
+update_identity_role \
+  "$nested_bundle/identities.tsv" artifact_repository_input \
+  "$nested_artifact" "$(path_identity "$nested_artifact")"
+rehash_manifest_entry "$nested_bundle" identities.tsv
+seal_tree "$nested_bundle"
+nested_verify_args=("${verify_common[@]}")
+for index in "${!nested_verify_args[@]}"; do
+  if [[ "${nested_verify_args[$index]}" == "$artifact_repository" ]]; then
+    nested_verify_args[index]="$nested_artifact"
+  fi
+done
+expect_failure "coherently nested bundle and artifact roots" \
+  "proof roots must be pairwise disjoint" \
+  "$verifier" "${nested_verify_args[@]}" --bundle "$nested_bundle"
+
+wrong_work_layout="$TMP/wrong-work-layout"
+make_mutable_copy "$proof_output" "$wrong_work_layout"
+recorded_work_root=$(
+  awk -F '\t' '$1 == "work_root" { print $2 }' \
+    "$wrong_work_layout/identities.tsv"
+)
+forged_work_root="$TMP/unrelated-work-root.ABCDEF"
+RECORDED="$recorded_work_root" FORGED="$forged_work_root" perl -0pi -e '
+  s{\Q$ENV{RECORDED}\E}{$ENV{FORGED}}g;
+' "$wrong_work_layout/identities.tsv"
+rehash_manifest_entry "$wrong_work_layout" identities.tsv
+seal_tree "$wrong_work_layout"
+expect_failure "coherently forged work-root layout" \
+  "recorded work root does not match the exact output-derived layout" \
+  "$verifier" "${verify_common[@]}" --bundle "$wrong_work_layout"
+
+cleanup_victim="$TMP/verifier-cleanup-victim"
+cleanup_capture="$TMP/verifier-cleanup.capture"
+mkdir "$cleanup_victim"
+printf 'must survive unsafe cleanup\n' >"$cleanup_victim/sentinel"
+expect_failure "replaced verifier temporary root" \
+  "runtime verification root identity changed" \
+  env \
+    BEAN_TEST_SWAP_VERIFIER_TMP_WITH="$cleanup_victim" \
+    BEAN_TEST_SWAPPED_RUNTIME_CAPTURE="$cleanup_capture" \
+    "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+swapped_runtime_root=$(<"$cleanup_capture")
+[[ -f "$swapped_runtime_root/sentinel" ]] \
+  || fail "verifier deleted a replacement temporary root"
+chmod -R u+rwX "$swapped_runtime_root"
+rm -rf "$swapped_runtime_root"
+
 wrong_runtime="$TMP/wrong-runtime"
 make_mutable_copy "$proof_output" "$wrong_runtime"
 zero_sha=$(printf '%064d' 0)
@@ -852,6 +968,13 @@ seal_tree "$wrong_runtime"
 expect_failure "coherently forged runtime authority" \
   "runtime tool authority differs from explicit expected tools" \
   "$verifier" "${verify_common[@]}" --bundle "$wrong_runtime"
+
+grep -Fxq $'role\tpath\tidentity\tmode\tsha256\tobservation' \
+  "$proof_output/runtime-tools.tsv" \
+  || fail "runtime authority schema must record observations, not claimed versions"
+grep -Fq $'\tcontent-addressed-packaged-input' \
+  "$proof_output/runtime-tools.tsv" \
+  || fail "native runtime authority must narrow its observation claim"
 
 wrong_census="$TMP/wrong-census"
 make_mutable_copy "$proof_output" "$wrong_census"
