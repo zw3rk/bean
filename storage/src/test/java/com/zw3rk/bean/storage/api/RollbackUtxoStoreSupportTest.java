@@ -29,6 +29,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -96,6 +97,53 @@ final class RollbackUtxoStoreSupportTest {
   }
 
   @Test
+  void transitionRoundTripsBindingAndRejectsTamperMalformedAndForeignState() throws Exception {
+    Path root = temporaryDirectory.resolve("transition");
+    Files.createDirectories(root);
+    RollbackUtxoStoreSupport.Transition transition =
+        new RollbackUtxoStoreSupport.Transition(
+            new RollbackUtxoStore.ChainIdentity(filled(32, 0x61)),
+            RollbackUtxoStore.Origin.INSTANCE,
+            RollbackUtxoStore.Origin.INSTANCE,
+            new byte[32],
+            new RollbackUtxoStore.Point(42, filled(32, 0x62)),
+            filled(32, 0x63));
+    RollbackUtxoStoreSupport.writeTransitionForTest(root, transition);
+    assertEquals(transition, RollbackUtxoStoreSupport.readTransitionForTest(root));
+
+    Path file = root.resolve(RollbackUtxoStoreSupport.TRANSITION_FILE);
+    byte[] encoded = Files.readAllBytes(file);
+    encoded[encoded.length / 2] ^= 0x7F;
+    Files.write(file, encoded);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStoreSupport.readTransitionForTest(root));
+
+    Files.write(file, new byte[] {1, 2, 3});
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStoreSupport.readTransitionForTest(root));
+  }
+
+  @Test
+  void metadataRejectsOversizeBeforeAllocatingItsBody() throws Exception {
+    Path root = temporaryDirectory.resolve("oversize-metadata");
+    Files.createDirectories(root);
+    long maximum = RollbackUtxoStoreSupport.maximumMetadataBytesForTest();
+    try (var channel =
+        java.nio.channels.FileChannel.open(
+            root.resolve(RollbackUtxoStoreSupport.METADATA_FILE),
+            java.nio.file.StandardOpenOption.CREATE_NEW,
+            java.nio.file.StandardOpenOption.WRITE)) {
+      channel.position(maximum);
+      channel.write(java.nio.ByteBuffer.wrap(new byte[] {1}));
+    }
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStoreSupport.readMetadata(root));
+  }
+
+  @Test
   void externalBootstrapSortIsBoundedMultiPassAndByteExact() throws Exception {
     RollbackUtxoStore.BootstrapLimits limits =
         new RollbackUtxoStore.BootstrapLimits(20, 2, 2, 1_000_000);
@@ -150,6 +198,29 @@ final class RollbackUtxoStoreSupportTest {
         () ->
             RollbackUtxoStoreSupport.prepareBootstrap(
                 temporaryDirectory, "long", List.of(output).iterator(), 0, limits));
+  }
+
+  @Test
+  void externalBootstrapChecksProjectedBytesBeforeWritingTheNextRecord() throws Exception {
+    RollbackUtxoStore.BootstrapLimits limits = new RollbackUtxoStore.BootstrapLimits(2, 2, 2, 64);
+    var first =
+        new RollbackUtxoStore.CreatedOutput(
+            new RollbackUtxoStore.OutputRef(filled(32, 0x71), 0), new byte[0]);
+    var second =
+        new RollbackUtxoStore.CreatedOutput(
+            new RollbackUtxoStore.OutputRef(filled(32, 0x72), 0), new byte[0]);
+    AtomicInteger writes = new AtomicInteger();
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.BEFORE_BOOTSTRAP_RECORD_WRITE,
+            writes::incrementAndGet)) {
+      assertThrows(
+          RollbackUtxoStore.InvalidBootstrapException.class,
+          () ->
+              RollbackUtxoStoreSupport.prepareBootstrap(
+                  temporaryDirectory, "projected", List.of(first, second).iterator(), 2, limits));
+    }
+    assertEquals(1, writes.get(), "the over-bound second record must never be written");
   }
 
   @Test

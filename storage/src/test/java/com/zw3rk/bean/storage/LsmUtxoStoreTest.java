@@ -238,4 +238,15 @@ class LsmUtxoStoreTest {
       assertArrayEquals(new byte[] {3, 4}, store.get(txId(2), 3).orElseThrow());
     }
   }
+
+  @Test
+  void providerBootstrapAddsNoPublicEngineEntryPoint() {
+    assertFalse(
+        java.util.Arrays.stream(LsmUtxoStore.class.getDeclaredMethods())
+            .anyMatch(
+                method ->
+                    method.getName().equals("bootstrapSorted")
+                        && java.lang.reflect.Modifier.isPublic(method.getModifiers())),
+        "the supported facade must not publish UtxoRun.Entry through a new engine method");
+  }
 }

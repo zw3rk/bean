@@ -143,6 +143,28 @@ final class SettledBlockReaderTest {
   }
 
   @Test
+  void cursorBeforeRetainedFloorAndLongMaxTipAreExplicit() {
+    Path root = temporaryDirectory.resolve("cursor-boundaries");
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(Long.MAX_VALUE, 100, filled(32, 0x25), new byte[] {1}, new byte[] {2});
+    }
+
+    try (SettledBlockReader reader = SettledBlockReader.open(root)) {
+      SettledBlockReader.BeforeRetainedFloor before =
+          assertInstanceOf(
+              SettledBlockReader.BeforeRetainedFloor.class,
+              reader.read(new SettledBlockReader.Cursor(Long.MAX_VALUE - 1)));
+      assertEquals(new SettledBlockReader.Cursor(Long.MAX_VALUE), before.firstRetainedCursor());
+
+      SettledBlockReader.TerminalBlock terminal =
+          assertInstanceOf(
+              SettledBlockReader.TerminalBlock.class,
+              reader.read(new SettledBlockReader.Cursor(Long.MAX_VALUE)));
+      assertEquals(Long.MAX_VALUE, terminal.block().blockNumber());
+    }
+  }
+
+  @Test
   void openingIsReadOnlyBoundedAndFailClosed() throws IOException {
     Path missing = temporaryDirectory.resolve("missing");
     assertThrows(

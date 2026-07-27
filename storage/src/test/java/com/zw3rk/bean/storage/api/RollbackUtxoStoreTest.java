@@ -257,6 +257,186 @@ final class RollbackUtxoStoreTest {
   }
 
   @Test
+  void everySettlementCrashPointRecoversExactlyOldOrNew() throws Exception {
+    Set<RollbackUtxoStoreSupport.FaultPoint> oldFrontier =
+        Set.of(
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_TEMP_FSYNC,
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_PUBLISH,
+            RollbackUtxoStoreSupport.FaultPoint.TRANSITION_DIRECTORY_FSYNC,
+            RollbackUtxoStoreSupport.FaultPoint.BEFORE_LSM,
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        RollbackUtxoStoreSupport.FaultPoint.settlementPoints()) {
+      Path root = temporaryDirectory.resolve("crash-" + fault.name().toLowerCase());
+      RollbackUtxoStore.Point point1 = point(10, 0x45);
+      RollbackUtxoStore.Point point2 = point(20, 0x46);
+      RollbackUtxoStore.OutputRef output = ref(0x47, 0);
+      RollbackUtxoStore store =
+          RollbackUtxoStore.createOrOpen(
+              root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+      store.apply(
+          changes(
+              point1,
+              RollbackUtxoStore.Origin.INSTANCE,
+              List.of(),
+              List.of(created(output, 0x48))));
+      try (AutoCloseable ignored =
+          RollbackUtxoStoreSupport.runAtForTest(
+              fault,
+              () -> {
+                throw new RollbackUtxoStoreSupport.InjectedFailure(fault.name());
+              })) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class,
+            () -> store.apply(changes(point2, point1, List.of(), List.of())));
+      }
+      store.close();
+
+      RollbackUtxoStore.ChainPoint expected =
+          oldFrontier.contains(fault) ? RollbackUtxoStore.Origin.INSTANCE : point1;
+      try (RollbackUtxoStore recovered =
+          RollbackUtxoStore.createOrOpen(root, openSettings(expected, 1))) {
+        assertEquals(expected, recovered.settledPoint(), fault.name());
+        assertEquals(
+            expected.equals(point1),
+            recovered.lookup(output).isPresent(),
+            "UTxO frontier " + fault.name());
+      }
+      assertFalse(Files.exists(root.resolve(RollbackUtxoStoreSupport.TRANSITION_FILE)));
+      assertFalse(Files.exists(root.resolve(RollbackUtxoStoreSupport.TRANSITION_TEMP_FILE)));
+    }
+  }
+
+  @Test
+  void rootRenameBetweenGuardAndMutationNeverTouchesReplacement() throws Exception {
+    Path root = temporaryDirectory.resolve("rename-root");
+    RollbackUtxoStore.Point point1 = point(10, 0x51);
+    RollbackUtxoStore.Point point2 = point(20, 0x52);
+    RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1));
+    store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+    Path displaced = temporaryDirectory.resolve("displaced-live-root");
+    Path sentinel = root.resolve("sentinel");
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.BEFORE_LSM,
+            () -> {
+              try {
+                Files.move(root, displaced);
+                Files.createDirectory(root);
+                Files.writeString(sentinel, "replacement");
+              } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            })) {
+      assertThrows(
+          RollbackUtxoStore.CorruptStoreException.class,
+          () -> store.apply(changes(point2, point1, List.of(), List.of())));
+    }
+    store.close();
+    assertEquals("replacement", Files.readString(sentinel));
+    try (var replacement = Files.list(root)) {
+      assertEquals(List.of(sentinel), replacement.sorted().toList());
+    }
+    assertTrue(Files.isDirectory(displaced));
+  }
+
+  @Test
+  void recoveryRejectsForeignAndStaleTransitionBindings() throws Exception {
+    RollbackUtxoStore.Point point1 = point(10, 0x61);
+    RollbackUtxoStore.Point point2 = point(20, 0x62);
+    Path foreignRoot = settledRoot("foreign-transition", point1, point2);
+    var foreign =
+        new RollbackUtxoStoreSupport.Transition(
+            new RollbackUtxoStore.ChainIdentity(filled(32, 0x7E)),
+            RollbackUtxoStore.Origin.INSTANCE,
+            point1,
+            new byte[32],
+            point2,
+            filled(32, 0x63));
+    RollbackUtxoStoreSupport.writeTransitionForTest(foreignRoot, foreign);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStore.createOrOpen(foreignRoot, openSettings(point1, 1)));
+
+    Path staleRoot = settledRoot("stale-transition", point1, point2);
+    var stale =
+        new RollbackUtxoStoreSupport.Transition(
+            CHAIN,
+            RollbackUtxoStore.Origin.INSTANCE,
+            new RollbackUtxoStore.Point(point1.slot(), filled(32, 0x7D)),
+            new byte[32],
+            point2,
+            filled(32, 0x64));
+    RollbackUtxoStoreSupport.writeTransitionForTest(staleRoot, stale);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStore.createOrOpen(staleRoot, openSettings(point1, 1)));
+  }
+
+  @Test
+  void openRejectsSymlinkedLockAndRunFiles() throws Exception {
+    Path lockRoot = temporaryDirectory.resolve("symlink-lock");
+    try (RollbackUtxoStore ignored =
+        RollbackUtxoStore.createOrOpen(
+            lockRoot, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {}
+    Path lock = lockRoot.resolve("LOCK");
+    Path lockTarget = temporaryDirectory.resolve("lock-target");
+    Files.delete(lock);
+    Files.writeString(lockTarget, "sentinel");
+    Files.createSymbolicLink(lock, lockTarget);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () ->
+            RollbackUtxoStore.createOrOpen(
+                lockRoot, openSettings(RollbackUtxoStore.Origin.INSTANCE, 1)));
+    assertEquals("sentinel", Files.readString(lockTarget));
+
+    RollbackUtxoStore.Point point1 = point(10, 0x71);
+    RollbackUtxoStore.Point point2 = point(20, 0x72);
+    Path runRoot = settledRoot("symlink-run", point1, point2);
+    Path index = runRoot.resolve("run-00000000.idx");
+    Path indexTarget = temporaryDirectory.resolve("run-index-target");
+    Files.move(index, indexTarget);
+    Files.createSymbolicLink(index, indexTarget);
+    assertThrows(
+        RollbackUtxoStore.CorruptStoreException.class,
+        () -> RollbackUtxoStore.createOrOpen(runRoot, openSettings(point1, 1)));
+  }
+
+  @Test
+  void openRootRenameRaceLeavesReplacementSentinelUntouched() throws Exception {
+    Path root = temporaryDirectory.resolve("open-rename");
+    try (RollbackUtxoStore ignored =
+        RollbackUtxoStore.createOrOpen(
+            root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {}
+    Path displaced = temporaryDirectory.resolve("open-displaced");
+    Path sentinel = root.resolve("sentinel");
+    try (AutoCloseable ignored =
+        RollbackUtxoStoreSupport.runAtForTest(
+            RollbackUtxoStoreSupport.FaultPoint.OPEN_AFTER_ROOT_CHECK,
+            () -> {
+              try {
+                Files.move(root, displaced);
+                Files.createDirectory(root);
+                Files.writeString(sentinel, "replacement");
+              } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+              }
+            })) {
+      assertThrows(
+          RollbackUtxoStore.CorruptStoreException.class,
+          () ->
+              RollbackUtxoStore.createOrOpen(
+                  root, openSettings(RollbackUtxoStore.Origin.INSTANCE, 1)));
+    }
+    assertEquals("replacement", Files.readString(sentinel));
+    try (var replacement = Files.list(root)) {
+      assertEquals(List.of(sentinel), replacement.sorted().toList());
+    }
+  }
+
+  @Test
   void bootstrapRejectsCountDuplicatesBoundsAndCleansOwnedPartialState() {
     RollbackUtxoStore.Point base = point(90, 0x29);
     RollbackUtxoStore.OutputRef a = ref(0x2A, 0);
@@ -366,6 +546,18 @@ final class RollbackUtxoStoreTest {
         expected,
         () -> RollbackUtxoStore.bootstrap(root, createSettings(base, 1), base, declared, outputs));
     assertFalse(Files.exists(root));
+  }
+
+  private Path settledRoot(
+      String name, RollbackUtxoStore.Point point1, RollbackUtxoStore.Point point2) {
+    Path root = temporaryDirectory.resolve(name);
+    try (RollbackUtxoStore store =
+        RollbackUtxoStore.createOrOpen(
+            root, createSettings(RollbackUtxoStore.Origin.INSTANCE, 1))) {
+      store.apply(changes(point1, RollbackUtxoStore.Origin.INSTANCE, List.of(), List.of()));
+      store.apply(changes(point2, point1, List.of(), List.of()));
+    }
+    return root;
   }
 
   private static RollbackUtxoStore.Settings createSettings(
