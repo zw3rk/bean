@@ -961,12 +961,15 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   private static void assertOptionalAssetEquals(
-      Optional<AssetId> expected, Optional<AssetId> actual) {
+      Optional<com.zw3rk.bean.kalxas.model.AssetId> expected,
+      Optional<com.zw3rk.bean.kalxas.model.AssetId> actual) {
     assertEquals(expected.isPresent(), actual.isPresent());
     expected.ifPresent(asset -> assertAssetEquals(asset, actual.orElseThrow()));
   }
 
-  private static void assertAssetEquals(AssetId expected, AssetId actual) {
+  private static void assertAssetEquals(
+      com.zw3rk.bean.kalxas.model.AssetId expected,
+      com.zw3rk.bean.kalxas.model.AssetId actual) {
     assertArrayEquals(expected.policyId(), actual.policyId());
     assertArrayEquals(expected.assetName(), actual.assetName());
   }

@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.AssetAnalytics.Ranking;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.projection.ProjectionRow;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
@@ -67,12 +67,15 @@ final class HolderCountThreeWayAgreementTest {
           "\"policy_id\":\"(?<policy>[0-9a-f]*)\".*?\"asset_name\":\"(?<name>[0-9a-f]*)\".*?"
               + "\"holder_count\":(?<count>\\d+)");
 
-  private static final AssetId GAMMA = Fixtures.asset(0x0E, "GAMMA"); // two-address holder
-  private static final AssetId FOO = Fixtures.asset(0x10, "FOO"); // multi-asset UTxO
-  private static final AssetId BAR = Fixtures.asset(0x11, "BAR"); // multi-asset UTxO
-  private static final AssetId SPENDY = Fixtures.asset(0x12, "SPENDY"); // supply>0, 0 holders
-  private static final AssetId HOT = Fixtures.asset(0x13, "HOT"); // decremented then rolled back
-  private static final AssetId COLD = Fixtures.asset(0x14, "COLD"); // minted then rolled back
+  private static final AssetId GAMMA = KalxasFixtures.asset(0x0E, "GAMMA"); // two-address holder
+  private static final AssetId FOO = KalxasFixtures.asset(0x10, "FOO"); // multi-asset UTxO
+  private static final AssetId BAR = KalxasFixtures.asset(0x11, "BAR"); // multi-asset UTxO
+  private static final AssetId SPENDY =
+      KalxasFixtures.asset(0x12, "SPENDY"); // supply>0, 0 holders
+  private static final AssetId HOT =
+      KalxasFixtures.asset(0x13, "HOT"); // decremented then rolled back
+  private static final AssetId COLD =
+      KalxasFixtures.asset(0x14, "COLD"); // minted then rolled back
 
   private static final byte[] ADDR_A = Fixtures.baseAddress(0x01, 0x02);
   private static final byte[] ADDR_B = Fixtures.baseAddress(0x03, 0x04);
@@ -171,17 +174,17 @@ final class HolderCountThreeWayAgreementTest {
             0x60,
             List.of(),
             List.of(
-                Fixtures.assetOut(ADDR_G1, 2_000_000L, Fixtures.oneAsset(GAMMA, 5)),
-                Fixtures.assetOut(ADDR_G2, 2_000_000L, Fixtures.oneAsset(GAMMA, 5))),
-            Fixtures.oneAsset(GAMMA, 10));
+                Fixtures.assetOut(ADDR_G1, 2_000_000L, rawOneAsset(GAMMA, 5)),
+                Fixtures.assetOut(ADDR_G2, 2_000_000L, rawOneAsset(GAMMA, 5))),
+            rawOneAsset(GAMMA, 10));
     return new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx)));
   }
 
   /** Mint FOO(5) and BAR(9) into ONE output at addr A -> one holder each. */
   private static IngestBlock multiAssetBlock() {
-    Map<AssetId, BigInteger> bundle = new LinkedHashMap<>();
-    bundle.put(FOO, BigInteger.valueOf(5));
-    bundle.put(BAR, BigInteger.valueOf(9));
+    Map<com.zw3rk.bean.ledger.conway.AssetId, BigInteger> bundle = new LinkedHashMap<>();
+    bundle.put(KalxasFixtures.toLedger(FOO), BigInteger.valueOf(5));
+    bundle.put(KalxasFixtures.toLedger(BAR), BigInteger.valueOf(9));
     MultiAsset multi = new MultiAsset(bundle);
     Transaction tx =
         Fixtures.txMint(
@@ -195,8 +198,8 @@ final class HolderCountThreeWayAgreementTest {
         Fixtures.txMint(
             0x62,
             List.of(),
-            List.of(Fixtures.assetOut(ADDR_B, 2_000_000L, Fixtures.oneAsset(SPENDY, 1))),
-            Fixtures.oneAsset(SPENDY, 1));
+            List.of(Fixtures.assetOut(ADDR_B, 2_000_000L, rawOneAsset(SPENDY, 1))),
+            rawOneAsset(SPENDY, 1));
     Transaction spend =
         Fixtures.tx(
             0x63, List.of(Fixtures.input(0x62, 0)), List.of(Fixtures.adaOut(ADDR_C, 1_900_000L)));
@@ -210,8 +213,8 @@ final class HolderCountThreeWayAgreementTest {
         Fixtures.txMint(
             0x64,
             List.of(),
-            List.of(Fixtures.assetOut(ADDR_A, 2_000_000L, Fixtures.oneAsset(HOT, 100))),
-            Fixtures.oneAsset(HOT, 100));
+            List.of(Fixtures.assetOut(ADDR_A, 2_000_000L, rawOneAsset(HOT, 100))),
+            rawOneAsset(HOT, 100));
     return new IngestBlock(Fixtures.point(400, 0xA4), 4, List.of(Fixtures.btx(tx)));
   }
 
@@ -229,8 +232,8 @@ final class HolderCountThreeWayAgreementTest {
         Fixtures.txMint(
             0x66,
             List.of(),
-            List.of(Fixtures.assetOut(ADDR_C, 2_000_000L, Fixtures.oneAsset(COLD, 3))),
-            Fixtures.oneAsset(COLD, 3));
+            List.of(Fixtures.assetOut(ADDR_C, 2_000_000L, rawOneAsset(COLD, 3))),
+            rawOneAsset(COLD, 3));
     return new IngestBlock(Fixtures.point(600, 0xA6), 6, List.of(Fixtures.btx(tx)));
   }
 
@@ -259,6 +262,10 @@ final class HolderCountThreeWayAgreementTest {
       out.put(asset, Long.parseLong(m.group("count")));
     }
     return out;
+  }
+
+  private static MultiAsset rawOneAsset(AssetId asset, long quantity) {
+    return KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, quantity));
   }
 
   private static final java.util.Comparator<AssetId> ASSET_ORDER =

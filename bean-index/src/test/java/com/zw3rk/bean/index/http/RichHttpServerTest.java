@@ -24,6 +24,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
@@ -122,7 +123,7 @@ final class RichHttpServerTest {
     String asset =
         get("/asset/" + HEX.formatHex(bean.policyId()) + "." + HEX.formatHex(bean.assetName()))
             .body();
-    assertTrue(asset.contains(AssetFingerprint.of(bean)), asset);
+    assertTrue(asset.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), asset);
     assertTrue(asset.contains("\"total_supply\":7"));
 
     String policy = get("/policy/" + HEX.formatHex(bean.policyId())).body();
@@ -133,14 +134,16 @@ final class RichHttpServerTest {
   void cntTokenLeaderboardRoute() throws Exception {
     HttpResponse<String> r = get("/cnt/tokens?ranking=top_supply&limit=10");
     assertEquals(200, r.statusCode());
-    assertTrue(r.body().contains(AssetFingerprint.of(bean)), r.body());
+    assertTrue(
+        r.body().contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), r.body());
     assertTrue(r.body().contains("\"supply\":7"), r.body());
 
     String newest = get("/tokens?ranking=newest&limit=10").body();
-    assertTrue(newest.contains(AssetFingerprint.of(bean)), newest);
+    assertTrue(newest.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), newest);
 
     String mostHolders = get("/tokens?ranking=most_holders&limit=10").body();
-    assertTrue(mostHolders.contains(AssetFingerprint.of(bean)), mostHolders);
+    assertTrue(
+        mostHolders.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), mostHolders);
     assertTrue(mostHolders.contains("\"holder_count\":1"), mostHolders);
   }
 

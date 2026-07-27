@@ -26,9 +26,10 @@ import com.zw3rk.bean.dex.pending.DexOrderIntent;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.dex.pending.WingRidersV2OrderDef;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
@@ -630,7 +631,8 @@ final class WingRidersV2OrderDecoderTest {
 
   private static Transaction.Output datumOut(
       byte[] address, long coin, MultiAsset assets, Transaction.Output.OutputDatum datum) {
-    return new Transaction.Output(address, new Value(coin, assets), 0, 0, null, datum);
+    return new Transaction.Output(
+        address, new Value(coin, KalxasFixtures.toLedger(assets)), 0, 0, null, datum);
   }
 
   private static void writeIgnoredAddress(CborWriter w) {

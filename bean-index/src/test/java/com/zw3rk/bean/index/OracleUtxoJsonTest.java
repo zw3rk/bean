@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.List;

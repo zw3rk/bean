@@ -26,8 +26,9 @@ import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.dex.pending.PendingOrderDetector;
 import com.zw3rk.bean.dex.pending.PendingOrderOutput;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.index.KalxasFixtures;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.HexFormat;
@@ -79,7 +80,9 @@ final class PendingOrderDetectorTest {
                     orderAddr,
                     new Transaction.Value(
                         5_000_000L,
-                        new MultiAsset(Map.of(tradedAsset(), BigInteger.valueOf(99_000L)))),
+                        KalxasFixtures.toLedger(
+                            new MultiAsset(
+                                Map.of(tradedAsset(), BigInteger.valueOf(99_000L))))),
                     0,
                     0,
                     null,

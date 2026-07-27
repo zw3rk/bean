@@ -380,7 +380,9 @@ final class OffHeapIndexTest {
     byte[] legacyKey =
         HexFormat.of()
             .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
-    AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
+    com.zw3rk.bean.kalxas.model.AssetId legacyAsset =
+        IndexCodecs.assetIdFromKey(legacyKey);
+    AssetId rawLegacyAsset = new AssetId(legacyAsset.policyId(), legacyAsset.assetName());
     assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
     IngestBlock block =
         new IngestBlock(
@@ -395,8 +397,8 @@ final class OffHeapIndexTest {
                             Fixtures.assetOut(
                                 Fixtures.baseAddress(0x01, 0x02),
                                 2_000_000L,
-                                Fixtures.oneAsset(legacyAsset, 7))),
-                        Fixtures.oneAsset(legacyAsset, 7)))));
+                                Fixtures.oneAsset(rawLegacyAsset, 7))),
+                        Fixtures.oneAsset(rawLegacyAsset, 7)))));
 
     try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
       off.apply(block);
@@ -432,6 +434,7 @@ final class OffHeapIndexTest {
     byte[] policy = fill28(0xAB);
     byte[] inner = "Bean".getBytes(StandardCharsets.UTF_8);
     AssetId refNft = new AssetId(policy, Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, inner));
+    com.zw3rk.bean.kalxas.model.AssetId indexedRefNft = KalxasFixtures.asset(refNft);
     Transaction tx =
         Fixtures.txMint(
             0x50,
@@ -447,7 +450,7 @@ final class OffHeapIndexTest {
 
       // Oracle: matchesByAsset (ascending refKey) → first Cip68.resolvedFrom that is present.
       Cip68.Resolved oracle =
-          off.matchesByAsset(refNft).stream()
+          off.matchesByAsset(indexedRefNft).stream()
               .map(Cip68::resolvedFrom)
               .filter(java.util.Optional::isPresent)
               .map(java.util.Optional::get)
@@ -457,15 +460,15 @@ final class OffHeapIndexTest {
       assertEquals(1L, oracle.referenceIndex(), "output 1 (higher refKey, parseable) wins");
 
       // Sort-merge join must produce the identical winner + provenance.
-      Map<AssetId, Cip68.Resolved> table = new HashMap<>();
+      Map<com.zw3rk.bean.kalxas.model.AssetId, Cip68.Resolved> table = new HashMap<>();
       off.forEachCip68ReferenceMatch(
-          List.of(refNft),
+          List.of(indexedRefNft),
           m -> Cip68.resolvedFrom(m).isPresent(),
           (ref, match) -> table.put(ref, Cip68.resolvedFrom(match).orElseThrow()));
       assertEquals(1, table.size(), "one reference resolved");
-      assertEquals("Bean Real", table.get(refNft).metadata().name());
-      assertEquals(oracle.referenceIndex(), table.get(refNft).referenceIndex());
-      assertArrayEquals(oracle.referenceTxId(), table.get(refNft).referenceTxId());
+      assertEquals("Bean Real", table.get(indexedRefNft).metadata().name());
+      assertEquals(oracle.referenceIndex(), table.get(indexedRefNft).referenceIndex());
+      assertArrayEquals(oracle.referenceTxId(), table.get(indexedRefNft).referenceTxId());
     }
   }
 
@@ -483,6 +486,10 @@ final class OffHeapIndexTest {
         new AssetId(
             policy,
             Cip67.withLabel(Cip67.LABEL_REFERENCE_NFT, "Absent".getBytes(StandardCharsets.UTF_8)));
+    com.zw3rk.bean.kalxas.model.AssetId indexedSpentRef =
+        KalxasFixtures.asset(spentRef);
+    com.zw3rk.bean.kalxas.model.AssetId indexedAbsentRef =
+        KalxasFixtures.asset(absentRef);
     Transaction mint =
         Fixtures.txMint(
             0x60,
@@ -499,12 +506,14 @@ final class OffHeapIndexTest {
 
       // Oracle: matchesByAsset(spentRef) is now spent ⇒ no resolvable metadata.
       assertTrue(
-          off.matchesByAsset(spentRef).stream().noneMatch(m -> Cip68.resolvedFrom(m).isPresent()),
+          off.matchesByAsset(indexedSpentRef).stream()
+              .noneMatch(m -> Cip68.resolvedFrom(m).isPresent()),
           "the only holder is spent");
 
-      Map<AssetId, Cip68.Resolved> table = new HashMap<>();
+      Map<com.zw3rk.bean.kalxas.model.AssetId, Cip68.Resolved> table = new HashMap<>();
       off.forEachCip68ReferenceMatch(
-          List.of(absentRef, spentRef), // deliberately unsorted — the method sorts internally
+          List.of(indexedAbsentRef, indexedSpentRef),
+          // Deliberately unsorted — the method sorts internally.
           m -> Cip68.resolvedFrom(m).isPresent(),
           (ref, match) -> table.put(ref, Cip68.resolvedFrom(match).orElseThrow()));
       assertTrue(table.isEmpty(), "spent-only + absent references resolve to nothing");

@@ -49,7 +49,7 @@ final class CntAssetSnapshotProjectionTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(bean),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(bean)),
                     "Bean Token",
                     "BEAN",
                     6,
@@ -65,7 +65,9 @@ final class CntAssetSnapshotProjectionTest {
     assertEquals(1, emitted);
     assertEquals(1, rows.size());
     assertEquals(ProjectionTableSpecs.CNT_ASSET, rows.getFirst().table());
-    assertEquals(CntAssetRows.row("mainnet", index, bean, cip26), rows.getFirst().jsonLine());
+    assertEquals(
+        CntAssetRows.row("mainnet", index, KalxasFixtures.asset(bean), cip26),
+        rows.getFirst().jsonLine());
     assertTrue(rows.getFirst().jsonLine().contains("\"ticker\":\"BEAN\""));
     assertTrue(rows.getFirst().jsonLine().contains("\"holder_count\":1"));
   }
@@ -95,7 +97,7 @@ final class CntAssetSnapshotProjectionTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(bean),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(bean)),
                     "Bean Token",
                     "BEAN",
                     6,
@@ -113,7 +115,9 @@ final class CntAssetSnapshotProjectionTest {
       assertEquals(1, emitted);
       assertEquals(1, rows.size());
       assertEquals(ProjectionTableSpecs.CNT_ASSET, rows.getFirst().table());
-      assertEquals(CntAssetRows.row("mainnet", index, bean, cip26), rows.getFirst().jsonLine());
+      assertEquals(
+          CntAssetRows.row("mainnet", index, KalxasFixtures.asset(bean), cip26),
+          rows.getFirst().jsonLine());
     }
     assertTrue(Files.notExists(workDir), "holder work dir is removed after success");
   }

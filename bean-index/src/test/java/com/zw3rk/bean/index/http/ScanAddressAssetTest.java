@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.scan.ScanAddressApi;
@@ -80,15 +81,15 @@ final class ScanAddressAssetTest {
     String utxos = api.utxoList(addrB);
     assertTrue(utxos.contains("\"coin\":2000000"), utxos);
     assertTrue(utxos.contains("\"quantity\":7"), utxos); // the BEAN token in the value
-    assertTrue(utxos.contains(AssetFingerprint.of(bean)), utxos);
+    assertTrue(utxos.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), utxos);
   }
 
   @Test
   void assetSupplyHoldersAndPolicy() {
     ScanAssetApi api = new ScanAssetApi(sampleIndex());
 
-    String asset = api.asset(bean);
-    assertTrue(asset.contains(AssetFingerprint.of(bean)), asset);
+    String asset = api.asset(KalxasFixtures.asset(bean));
+    assertTrue(asset.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))), asset);
     assertTrue(asset.contains("\"totalSupply\":7"), asset);
     assertTrue(asset.contains("\"holderCount\":1"), asset);
     assertTrue(asset.contains("\"metadata\":null"), asset); // stubbed enrichment
@@ -117,7 +118,7 @@ final class ScanAddressAssetTest {
       String assetId = HEX.formatHex(bean.policyId()) + HEX.formatHex(bean.assetName());
       assertTrue(
           get(client, base, "/api/v1/asset?assetId=" + assetId)
-              .contains(AssetFingerprint.of(bean)));
+              .contains(AssetFingerprint.of(KalxasFixtures.asset(bean))));
       // REST balance + utxo list.
       assertTrue(
           get(client, base, "/api/v1/address/balance?address=" + CardanoAddress.toBech32(addrA))

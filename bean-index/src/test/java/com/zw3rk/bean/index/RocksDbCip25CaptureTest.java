@@ -70,13 +70,15 @@ final class RocksDbCip25CaptureTest {
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(
           view.cip25ProjectionReady(), "a live-applied store has a current CIP-25 projection");
-      Cip25Record record = view.cip25Record(BEAN).orElseThrow();
+      Cip25Record record = view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow();
       assertEquals("Bean #1", record.metadata().name());
       assertEquals("ipfs://Q", record.metadata().image());
       assertEquals(100L, record.slotNo());
       assertEquals(7L, record.blockNo());
       assertArrayEquals(mint.tx().txId(), record.txId());
-      assertTrue(view.cip25Record(GHOST).isEmpty(), "an asset never minted has no metadata");
+      assertTrue(
+          view.cip25Record(KalxasFixtures.asset(GHOST)).isEmpty(),
+          "an asset never minted has no metadata");
     }
   }
 
@@ -110,8 +112,8 @@ final class RocksDbCip25CaptureTest {
       rocks.apply(b);
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
-      Cip25Record fromCf = view.cip25Record(BEAN).orElseThrow();
-      Cip25Record fromOracle = oracle.cip25Record(BEAN).orElseThrow();
+      Cip25Record fromCf = view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow();
+      Cip25Record fromOracle = oracle.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow();
       assertEquals(fromOracle.metadata().name(), fromCf.metadata().name());
       assertEquals(fromOracle.metadata().image(), fromCf.metadata().image());
       assertEquals(fromOracle.metadata().mediaType(), fromCf.metadata().mediaType());
@@ -147,7 +149,9 @@ final class RocksDbCip25CaptureTest {
                   0x11, Fixtures.oneAsset(BEAN, 1), Fixtures.aux721(BEAN, "new", "ipfs://new"))));
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
-      assertEquals("new", view.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "new",
+          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 
@@ -165,7 +169,9 @@ final class RocksDbCip25CaptureTest {
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "settled-backfilled store is CIP-25 ready");
-      assertEquals("Bean", view.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "Bean",
+          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 
@@ -179,7 +185,9 @@ final class RocksDbCip25CaptureTest {
       rocks.apply(block(100, 0xA1, 1, mintTx(0x10, burn, Fixtures.aux721(BEAN, "no", "ipfs://x"))));
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
-      assertTrue(view.cip25Record(BEAN).isEmpty(), "a burn (negative qty) never updates metadata");
+      assertTrue(
+          view.cip25Record(KalxasFixtures.asset(BEAN)).isEmpty(),
+          "a burn (negative qty) never updates metadata");
     }
   }
 
@@ -197,8 +205,12 @@ final class RocksDbCip25CaptureTest {
                   0x10, Fixtures.oneAsset(BEAN, 1), Fixtures.aux721(GHOST, "spoof", "ipfs://e"))));
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
-      assertTrue(view.cip25Record(GHOST).isEmpty(), "no metadata injected for an un-minted asset");
-      assertTrue(view.cip25Record(BEAN).isEmpty(), "the minted asset carried no 721 entry");
+      assertTrue(
+          view.cip25Record(KalxasFixtures.asset(GHOST)).isEmpty(),
+          "no metadata injected for an un-minted asset");
+      assertTrue(
+          view.cip25Record(KalxasFixtures.asset(BEAN)).isEmpty(),
+          "the minted asset carried no 721 entry");
     }
   }
 
@@ -213,7 +225,9 @@ final class RocksDbCip25CaptureTest {
           block(200, 0xA2, 2, mintTx(0x11, Fixtures.oneAsset(BEAN, 1), new byte[] {(byte) 0x9f})));
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
-      assertTrue(view.cip25Record(BEAN).isEmpty(), "no aux / malformed aux writes no metadata");
+      assertTrue(
+          view.cip25Record(KalxasFixtures.asset(BEAN)).isEmpty(),
+          "no aux / malformed aux writes no metadata");
     }
   }
 
@@ -237,7 +251,9 @@ final class RocksDbCip25CaptureTest {
     }
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "reopened store stays CIP-25 ready");
-      assertEquals("Bean", view.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "Bean",
+          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 }

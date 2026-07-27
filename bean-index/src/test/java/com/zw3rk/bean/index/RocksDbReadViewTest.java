@@ -89,7 +89,7 @@ final class RocksDbReadViewTest {
       // The precomputed projection the CNT emit reads: BEAN is held by ADDR_A + ADDR_B ⇒ 2.
       assertEquals(2L, view.assetHolderCount(BEAN), "precomputed holder count");
       assertEquals(
-          AssetAnalytics.holderCount(heap, BEAN),
+          AssetAnalytics.holderCount(heap, KalxasFixtures.asset(BEAN)),
           Math.toIntExact(view.assetHolderCount(BEAN)),
           "precomputed holder count equals the derived count");
     }
@@ -175,7 +175,10 @@ final class RocksDbReadViewTest {
         assertEquals(RocksDbReadView.Mode.SECONDARY, view.mode());
         view.catchUp(); // replays the primary's committed MANIFEST; must not throw
         assertEquals(Optional.of(B), view.tip(), "secondary reads the committed writer tip");
-        assertEquals(BigInteger.valueOf(5), view.assetSupply(BEAN), "secondary sees the mint");
+        assertEquals(
+            BigInteger.valueOf(5),
+            view.assetSupply(KalxasFixtures.asset(BEAN)),
+            "secondary sees the mint");
         assertEquals(2L, view.assetHolderCount(BEAN), "secondary sees the holder projection");
       }
     }
@@ -195,7 +198,7 @@ final class RocksDbReadViewTest {
       assertFalse(
           view.holderProjectionReady(), "no finishSettledBackfill ⇒ projection not current");
       // Scalar reads that do not need the holder projection still work.
-      assertEquals(BigInteger.valueOf(5), view.assetSupply(BEAN));
+      assertEquals(BigInteger.valueOf(5), view.assetSupply(KalxasFixtures.asset(BEAN)));
       // But the CNT co-scan must refuse rather than emit zero holders.
       IllegalStateException ex =
           assertThrows(
@@ -271,7 +274,9 @@ final class RocksDbReadViewTest {
         asSet(actual.matchesByStakeCredential(Credential.keyHash(Fixtures.hash28(0x04)))),
         "byStakeCredential");
     assertEquals(
-        asSet(expected.matchesByAsset(BEAN)), asSet(actual.matchesByAsset(BEAN)), "byAsset");
+        asSet(expected.matchesByAsset(KalxasFixtures.asset(BEAN))),
+        asSet(actual.matchesByAsset(KalxasFixtures.asset(BEAN))),
+        "byAsset");
     assertEquals(
         asSet(expected.matchesByPolicy(BEAN.policyId())),
         asSet(actual.matchesByPolicy(BEAN.policyId())),
@@ -294,11 +299,18 @@ final class RocksDbReadViewTest {
         Fixtures.plutusScript(WitnessSet.PlutusScript.Language.V2, 0x55);
     assertEquals(
         expected.script(script.scriptHash()), actual.script(script.scriptHash()), "script");
-    assertEquals(expected.assetSupply(BEAN), actual.assetSupply(BEAN), "assetSupply");
     assertEquals(
-        expected.assetFirstMintSlot(BEAN), actual.assetFirstMintSlot(BEAN), "assetFirstMintSlot");
+        expected.assetSupply(KalxasFixtures.asset(BEAN)),
+        actual.assetSupply(KalxasFixtures.asset(BEAN)),
+        "assetSupply");
     assertEquals(
-        OptionalLong.of(B.slot()), actual.assetFirstMintSlot(BEAN), "firstMint is block B");
+        expected.assetFirstMintSlot(KalxasFixtures.asset(BEAN)),
+        actual.assetFirstMintSlot(KalxasFixtures.asset(BEAN)),
+        "assetFirstMintSlot");
+    assertEquals(
+        OptionalLong.of(B.slot()),
+        actual.assetFirstMintSlot(KalxasFixtures.asset(BEAN)),
+        "firstMint is block B");
   }
 
   // ---- canonical chain (mirrors RocksDbIndexTest: mint, holders, spend, datum, script) ----------

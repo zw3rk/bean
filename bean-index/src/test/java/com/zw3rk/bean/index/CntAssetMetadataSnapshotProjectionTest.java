@@ -91,7 +91,7 @@ final class CntAssetMetadataSnapshotProjectionTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(bean),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(bean)),
                     "Registry Bean",
                     "BEAN",
                     6,

@@ -27,10 +27,11 @@ import com.zw3rk.bean.dex.pending.DexOrderRegistry;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPair;
 import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.PlutusData;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;
@@ -297,7 +298,8 @@ final class MinswapV2PendingOrderContextTest {
       OrderFixture fixture, Transaction.Output.OutputDatum datum) {
     return new Transaction.Output(
         addressBytes(fixture.address()),
-        new Transaction.Value(fixture.coin(), fixture.value()),
+        new Transaction.Value(
+            fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
         0,
         0,
         null,
@@ -319,7 +321,13 @@ final class MinswapV2PendingOrderContextTest {
     address[0] = 0x71;
     address[1] = (byte) (0x40 + n);
     return new Transaction.Output(
-        address, new Transaction.Value(1_000_000L, MultiAsset.EMPTY), 0, 0, null, null);
+        address,
+        new Transaction.Value(
+            1_000_000L, KalxasFixtures.toLedger(MultiAsset.EMPTY)),
+        0,
+        0,
+        null,
+        null);
   }
 
   private static byte[] addressBytes(String bech32) {

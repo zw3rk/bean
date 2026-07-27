@@ -23,9 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -54,7 +55,9 @@ final class DexCntEnricherTest {
                 BigInteger.ONE,
                 new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
                 BigInteger.valueOf(min)));
-    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    Transaction.Output out =
+        Fixtures.assetOut(
+            Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
     return new IngestBlock(
         Fixtures.point(slot, hashFill),
         blockNo,
@@ -70,7 +73,8 @@ final class DexCntEnricherTest {
     Transaction.Output out =
         new Transaction.Output(
             match.address(),
-            new Transaction.Value(match.coin(), match.assets()),
+            new Transaction.Value(
+                match.coin(), KalxasFixtures.toLedger(match.assets())),
             0,
             0,
             null,
@@ -87,24 +91,26 @@ final class DexCntEnricherTest {
         Fixtures.assetOut(
             Fixtures.baseAddress(0x09, 0x09),
             1_000_000L,
-            new MultiAsset(
-                Map.of(
-                    new AssetId(MinswapV1.POOL_NFT_POLICY, poolId),
-                    BigInteger.ONE,
-                    new AssetId(TOKEN, "X".getBytes(UTF_8)),
-                    BigInteger.valueOf(100))));
+            KalxasFixtures.toLedger(
+                new MultiAsset(
+                    Map.of(
+                        new AssetId(MinswapV1.POOL_NFT_POLICY, poolId),
+                        BigInteger.ONE,
+                        new AssetId(TOKEN, "X".getBytes(UTF_8)),
+                        BigInteger.valueOf(100)))));
     Transaction.Output v2 =
         Fixtures.assetOut(
             minswapV2PoolAddress(),
             2_000_000L,
-            new MultiAsset(
-                Map.of(
-                    new AssetId(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
-                    BigInteger.ONE,
-                    new AssetId(MinswapV2.AUTHEN_POLICY, poolId),
-                    BigInteger.valueOf(500),
-                    new AssetId(TOKEN, "Y".getBytes(UTF_8)),
-                    BigInteger.valueOf(200))));
+            KalxasFixtures.toLedger(
+                new MultiAsset(
+                    Map.of(
+                        new AssetId(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
+                        BigInteger.ONE,
+                        new AssetId(MinswapV2.AUTHEN_POLICY, poolId),
+                        BigInteger.valueOf(500),
+                        new AssetId(TOKEN, "Y".getBytes(UTF_8)),
+                        BigInteger.valueOf(200)))));
     return new IngestBlock(
         Fixtures.point(100, 0xA1),
         1,

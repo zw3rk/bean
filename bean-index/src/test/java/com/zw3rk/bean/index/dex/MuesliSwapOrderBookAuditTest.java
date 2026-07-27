@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
@@ -90,7 +91,7 @@ final class MuesliSwapOrderBookAuditTest {
             0,
             orderAddressForCredential(Fixtures.hash28(0x33)),
             4_000_000L,
-            MultiAsset.EMPTY,
+            KalxasFixtures.multiAsset(MultiAsset.EMPTY),
             Match.DatumRef.ofHash(Fixtures.hash32(6)),
             null,
             Fixtures.point(6, 6));
@@ -336,7 +337,7 @@ final class MuesliSwapOrderBookAuditTest {
         0,
         orderAddress(version),
         4_000_000L,
-        assets,
+        KalxasFixtures.multiAsset(assets),
         datum,
         null,
         Fixtures.point(n, n));

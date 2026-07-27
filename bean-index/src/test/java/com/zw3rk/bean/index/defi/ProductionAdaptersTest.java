@@ -23,11 +23,12 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
@@ -219,7 +220,9 @@ final class ProductionAdaptersTest {
     byte[] datum = w.toByteArray();
     return new Transaction.Output(
         scriptAddress(askCred, 0x33),
-        new Transaction.Value(2_000_000L, new MultiAsset(Map.of(nft, BigInteger.ONE))),
+        new Transaction.Value(
+            2_000_000L,
+            KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
         0,
         0,
         null,

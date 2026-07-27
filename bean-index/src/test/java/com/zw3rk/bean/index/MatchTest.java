@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Match.DatumRef;
 import com.zw3rk.bean.index.Match.Spend;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import org.junit.jupiter.api.Test;
 
 /** Positive + negative coverage for {@link Match}, {@link DatumRef}, {@link Spend} (rules 4/8). */

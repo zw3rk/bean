@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
@@ -411,7 +412,7 @@ final class GeniusYieldOrderBookAuditTest {
         0,
         address(credential),
         4_000_000L,
-        assets,
+        KalxasFixtures.multiAsset(assets),
         datum,
         null,
         Fixtures.point(n, n));

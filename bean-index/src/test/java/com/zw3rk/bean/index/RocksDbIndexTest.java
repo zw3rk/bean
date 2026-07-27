@@ -113,8 +113,9 @@ final class RocksDbIndexTest {
     byte[] legacyKey =
         HexFormat.of()
             .parseHex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" + "4245414e");
-    AssetId legacyAsset = IndexCodecs.assetIdFromKey(legacyKey);
-    assertEquals(BEAN, legacyAsset);
+    com.zw3rk.bean.kalxas.model.AssetId legacyAsset =
+        IndexCodecs.assetIdFromKey(legacyKey);
+    assertEquals(KalxasFixtures.asset(BEAN), legacyAsset);
     assertArrayEquals(legacyKey, IndexCodecs.assetKey(legacyAsset));
 
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
@@ -140,7 +141,10 @@ final class RocksDbIndexTest {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
       rocks.apply(block);
       assertSameIndex(expected, rocks);
-      assertEquals(BigInteger.valueOf(12), rocks.assetSupply(BEAN), "same-block mints sum");
+      assertEquals(
+          BigInteger.valueOf(12),
+          rocks.assetSupply(KalxasFixtures.asset(BEAN)),
+          "same-block mints sum");
       assertEquals(
           2,
           AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 1)
@@ -165,7 +169,10 @@ final class RocksDbIndexTest {
       rocks.apply(block);
       rocks.rollbackToOrigin();
       assertSameIndex(expected, rocks);
-      assertEquals(BigInteger.ZERO, rocks.assetSupply(BEAN), "same-block supply rollback");
+      assertEquals(
+          BigInteger.ZERO,
+          rocks.assetSupply(KalxasFixtures.asset(BEAN)),
+          "same-block supply rollback");
       assertTrue(
           AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 10).isEmpty(),
           "same-block holder-count rollback");
@@ -182,10 +189,13 @@ final class RocksDbIndexTest {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
       rocks.apply(block);
       assertSameIndex(expected, rocks);
-      assertEquals(BigInteger.valueOf(12), rocks.assetSupply(BEAN), "same-block mints sum");
+      assertEquals(
+          BigInteger.valueOf(12),
+          rocks.assetSupply(KalxasFixtures.asset(BEAN)),
+          "same-block mints sum");
       assertEquals(
           Map.of(hex(ADDR_A), BigInteger.valueOf(12)),
-          AssetAnalytics.holders(rocks, BEAN),
+          AssetAnalytics.holders(rocks, KalxasFixtures.asset(BEAN)),
           "same-address quantities sum before holder-count projection update");
       assertEquals(
           1,
@@ -198,7 +208,8 @@ final class RocksDbIndexTest {
     try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
       assertSameIndex(expected, reopened);
       assertEquals(
-          Map.of(hex(ADDR_A), BigInteger.valueOf(12)), AssetAnalytics.holders(reopened, BEAN));
+          Map.of(hex(ADDR_A), BigInteger.valueOf(12)),
+          AssetAnalytics.holders(reopened, KalxasFixtures.asset(BEAN)));
     }
   }
 
@@ -314,12 +325,12 @@ final class RocksDbIndexTest {
     try (RocksDbIndex rocks = RocksDbIndex.open(dir)) {
       blocks.forEach(rocks::apply);
       assertSameIndex(expected, rocks);
-      assertEquals(List.of(BEAN), newestAssets(rocks));
+      assertEquals(List.of(KalxasFixtures.asset(BEAN)), newestAssets(rocks));
     }
 
     try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
       assertSameIndex(expected, reopened);
-      assertEquals(List.of(BEAN), newestAssets(reopened));
+      assertEquals(List.of(KalxasFixtures.asset(BEAN)), newestAssets(reopened));
     }
   }
 
@@ -434,15 +445,15 @@ final class RocksDbIndexTest {
         (db, cf) -> {
           db.put(
               cf.get("assetSupply"),
-              IndexCodecs.assetKey(BEAN),
+              IndexCodecs.assetKey(KalxasFixtures.asset(BEAN)),
               BigInteger.valueOf(7).toByteArray());
           db.delete(cf.get("meta"), utf8("supplyProjectionVersion"));
         });
 
     try (RocksDbIndex reopened = RocksDbIndex.open(dir)) {
-      assertEquals(BigInteger.valueOf(12), reopened.assetSupply(BEAN));
+      assertEquals(BigInteger.valueOf(12), reopened.assetSupply(KalxasFixtures.asset(BEAN)));
       reopened.rollbackToOrigin();
-      assertEquals(BigInteger.ZERO, reopened.assetSupply(BEAN));
+      assertEquals(BigInteger.ZERO, reopened.assetSupply(KalxasFixtures.asset(BEAN)));
       assertTrue(
           AssetAnalytics.leaderboard(reopened, AssetAnalytics.Ranking.TOP_SUPPLY, 10).isEmpty());
     }
@@ -458,7 +469,10 @@ final class RocksDbIndexTest {
     mutateDb(
         dir,
         (db, cf) -> {
-          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.put(
+              cf.get("assetHolderCount"),
+              IndexCodecs.assetKey(KalxasFixtures.asset(BEAN)),
+              longBytes(99));
           db.delete(cf.get("meta"), utf8("holderProjectionVersion"));
         });
 
@@ -502,7 +516,10 @@ final class RocksDbIndexTest {
     mutateDb(
         dir,
         (db, cf) -> {
-          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.put(
+              cf.get("assetHolderCount"),
+              IndexCodecs.assetKey(KalxasFixtures.asset(BEAN)),
+              longBytes(99));
           db.put(cf.get("meta"), utf8("holderProjectionTip"), new byte[] {0});
         });
 
@@ -528,7 +545,10 @@ final class RocksDbIndexTest {
     mutateDb(
         dir,
         (db, cf) -> {
-          db.put(cf.get("assetHolderCount"), IndexCodecs.assetKey(BEAN), longBytes(99));
+          db.put(
+              cf.get("assetHolderCount"),
+              IndexCodecs.assetKey(KalxasFixtures.asset(BEAN)),
+              longBytes(99));
           db.put(cf.get("meta"), utf8("holderProjectionMatchCount"), longBytes(0));
         });
 
@@ -875,26 +895,26 @@ final class RocksDbIndexTest {
 
   private static void assertTieAtLimitOrder(QueryIndex index, AssetId high, AssetId mid) {
     assertEquals(
-        List.of(high, mid),
+        List.of(KalxasFixtures.asset(high), KalxasFixtures.asset(mid)),
         AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.TOP_SUPPLY, 2).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
         "top supply tie at limit");
     assertEquals(
-        List.of(high, mid),
+        List.of(KalxasFixtures.asset(high), KalxasFixtures.asset(mid)),
         AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.NEWEST, 2).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
         "newest tie at limit");
     assertEquals(
-        List.of(high, mid),
+        List.of(KalxasFixtures.asset(high), KalxasFixtures.asset(mid)),
         AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.MOST_HOLDERS, 2).stream()
             .map(AssetAnalytics.RankedToken::asset)
             .toList(),
         "holder-count tie at limit");
   }
 
-  private static List<AssetId> newestAssets(QueryIndex index) {
+  private static List<com.zw3rk.bean.kalxas.model.AssetId> newestAssets(QueryIndex index) {
     return AssetAnalytics.leaderboard(index, AssetAnalytics.Ranking.NEWEST, 10).stream()
         .map(AssetAnalytics.RankedToken::asset)
         .toList();
@@ -908,7 +928,7 @@ final class RocksDbIndexTest {
       case 3 -> rocks.matchesByAddress(ADDR_A);
       case 4 -> rocks.matchesByPolicy(BEAN.policyId());
       case 5 -> rocks.metadata(400);
-      case 6 -> rocks.assetSupply(BEAN);
+      case 6 -> rocks.assetSupply(KalxasFixtures.asset(BEAN));
       case 7 -> rocks.outputsBySlotRange(0, 1_000, null, 10);
       case 8 -> rocks.allMatches();
       default -> AssetAnalytics.leaderboard(rocks, AssetAnalytics.Ranking.MOST_HOLDERS, 10);
@@ -972,7 +992,9 @@ final class RocksDbIndexTest {
     }
 
     assertEquals(
-        asSet(expected.matchesByAsset(BEAN)), asSet(actual.matchesByAsset(BEAN)), "byAsset");
+        asSet(expected.matchesByAsset(KalxasFixtures.asset(BEAN))),
+        asSet(actual.matchesByAsset(KalxasFixtures.asset(BEAN))),
+        "byAsset");
     assertEquals(
         asSet(expected.matchesByPolicy(BEAN.policyId())),
         asSet(actual.matchesByPolicy(BEAN.policyId())),
@@ -1000,9 +1022,14 @@ final class RocksDbIndexTest {
     assertEquals(
         expected.script(script.scriptHash()), actual.script(script.scriptHash()), "script");
 
-    assertEquals(expected.assetSupply(BEAN), actual.assetSupply(BEAN), "assetSupply");
     assertEquals(
-        expected.assetFirstMintSlot(BEAN), actual.assetFirstMintSlot(BEAN), "assetFirstMintSlot");
+        expected.assetSupply(KalxasFixtures.asset(BEAN)),
+        actual.assetSupply(KalxasFixtures.asset(BEAN)),
+        "assetSupply");
+    assertEquals(
+        expected.assetFirstMintSlot(KalxasFixtures.asset(BEAN)),
+        actual.assetFirstMintSlot(KalxasFixtures.asset(BEAN)),
+        "assetFirstMintSlot");
 
     for (MetadataEntry entry : expected.metadata(A.slot())) {
       assertTrue(actual.metadata(A.slot()).contains(entry));

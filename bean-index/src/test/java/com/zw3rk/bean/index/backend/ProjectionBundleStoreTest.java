@@ -33,7 +33,7 @@ import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.PoolState;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;

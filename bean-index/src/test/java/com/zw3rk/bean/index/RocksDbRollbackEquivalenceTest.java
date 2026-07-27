@@ -106,7 +106,10 @@ final class RocksDbRollbackEquivalenceTest {
       // Intermediate: at tip=b2 the holder count is 0 (supply is still 100 — a spend is not a
       // burn).
       assertEquivalent(prefix(chain, 2), rocks);
-      assertEquals(BigInteger.valueOf(100), rocks.assetSupply(FOO), "spend is not a burn");
+      assertEquals(
+          BigInteger.valueOf(100),
+          rocks.assetSupply(KalxasFixtures.asset(FOO)),
+          "spend is not a burn");
       assertTrue(
           holderCount(rocks, FOO).isEmpty(), "FOO has no holders while the only UTxO is spent");
 
@@ -116,7 +119,7 @@ final class RocksDbRollbackEquivalenceTest {
       assertEquivalent(prefix(chain, 1), rocks);
       assertEquals(
           1, holderCount(rocks, FOO).orElseThrow().holderCount(), "spend rollback re-holds");
-      assertEquals(BigInteger.valueOf(100), rocks.assetSupply(FOO));
+      assertEquals(BigInteger.valueOf(100), rocks.assetSupply(KalxasFixtures.asset(FOO)));
 
       // Re-apply a DIFFERENT spend after the rollback (a reorg replay) and roll it back again.
       IndexPoint p2b = Fixtures.point(250, 0xBB);
@@ -175,14 +178,14 @@ final class RocksDbRollbackEquivalenceTest {
       // The remaining holdings (the 70 UTxO) are the InMemory oracle's single-holder tally.
       assertEquals(
           Map.of(HEX.formatHex(ADDR_A), BigInteger.valueOf(70)),
-          AssetAnalytics.holders(prefix(chain, 2), FOO),
+          AssetAnalytics.holders(prefix(chain, 2), KalxasFixtures.asset(FOO)),
           "residual quantity after partial spend");
 
       rocks.rollbackTo(P1);
       assertEquivalent(prefix(chain, 1), rocks);
       assertEquals(
           Map.of(HEX.formatHex(ADDR_A), BigInteger.valueOf(100)),
-          AssetAnalytics.holders(prefix(chain, 1), FOO),
+          AssetAnalytics.holders(prefix(chain, 1), KalxasFixtures.asset(FOO)),
           "rollback restores the full quantity");
       assertEquals(1, holderCount(rocks, FOO).orElseThrow().holderCount());
     }
@@ -227,8 +230,8 @@ final class RocksDbRollbackEquivalenceTest {
       assertTrue(holderCount(rocks, FOO).isEmpty(), "multi-asset spend drops FOO holder");
       assertTrue(holderCount(rocks, BAR).isEmpty(), "multi-asset spend drops BAR holder");
       // Supplies are unchanged by a spend.
-      assertEquals(BigInteger.valueOf(5), rocks.assetSupply(FOO));
-      assertEquals(BigInteger.valueOf(9), rocks.assetSupply(BAR));
+      assertEquals(BigInteger.valueOf(5), rocks.assetSupply(KalxasFixtures.asset(FOO)));
+      assertEquals(BigInteger.valueOf(9), rocks.assetSupply(KalxasFixtures.asset(BAR)));
 
       rocks.rollbackTo(P1);
       assertEquivalent(prefix(chain, 1), rocks);
@@ -290,30 +293,36 @@ final class RocksDbRollbackEquivalenceTest {
       apply(rocks, chain, 4);
       assertEquivalent(prefix(chain, 4), rocks);
       assertEquals(
-          BigInteger.valueOf(4), rocks.assetSupply(FOO), "supply recovered by the re-mint");
+          BigInteger.valueOf(4),
+          rocks.assetSupply(KalxasFixtures.asset(FOO)),
+          "supply recovered by the re-mint");
       assertEquals(
           firstMintSlot,
-          rocks.assetFirstMintSlot(FOO).orElseThrow(),
+          rocks.assetFirstMintSlot(KalxasFixtures.asset(FOO)).orElseThrow(),
           "first-mint slot retained across burn+re-mint");
       assertEquals(1, holderCount(rocks, FOO).orElseThrow().holderCount(), "re-mint re-holds");
       // NEWEST orders by first-mint slot desc: BAR (P2) is newer than FOO (P1) despite FOO's
       // re-mint.
-      List<AssetId> newest =
+      List<com.zw3rk.bean.kalxas.model.AssetId> newest =
           AssetAnalytics.leaderboard(rocks, Ranking.NEWEST, LB).stream()
               .map(AssetAnalytics.RankedToken::asset)
               .toList();
-      assertEquals(List.of(BAR, FOO), newest, "NEWEST uses the retained first-mint slot");
+      assertEquals(
+          List.of(KalxasFixtures.asset(BAR), KalxasFixtures.asset(FOO)),
+          newest,
+          "NEWEST uses the retained first-mint slot");
 
       // While fully burned (roll back the re-mint): FOO is dropped from every leaderboard (supply
       // 0)
       // but its ASSET_FIRST_MINT row still exists — the recompute agrees.
       rocks.rollbackTo(P3);
       assertEquivalent(prefix(chain, 3), rocks);
-      assertEquals(BigInteger.ZERO, rocks.assetSupply(FOO), "fully burned");
+      assertEquals(
+          BigInteger.ZERO, rocks.assetSupply(KalxasFixtures.asset(FOO)), "fully burned");
       assertTrue(holderCount(rocks, FOO).isEmpty(), "no holders while burned");
       assertEquals(
           firstMintSlot,
-          rocks.assetFirstMintSlot(FOO).orElseThrow(),
+          rocks.assetFirstMintSlot(KalxasFixtures.asset(FOO)).orElseThrow(),
           "first-mint slot survives the burn (only a mint sets it, no op clears it)");
 
       // Roll all the way back through the original mint: ASSET_FIRST_MINT is removed.
@@ -322,8 +331,10 @@ final class RocksDbRollbackEquivalenceTest {
       rocks.rollbackTo(P1);
       assertEquivalent(prefix(chain, 1), rocks);
       assertTrue(
-          rocks.assetFirstMintSlot(BAR).isEmpty(), "BAR's first-mint undone with its mint block");
-      assertEquals(firstMintSlot, rocks.assetFirstMintSlot(FOO).orElseThrow());
+          rocks.assetFirstMintSlot(KalxasFixtures.asset(BAR)).isEmpty(),
+          "BAR's first-mint undone with its mint block");
+      assertEquals(
+          firstMintSlot, rocks.assetFirstMintSlot(KalxasFixtures.asset(FOO)).orElseThrow());
     }
   }
 
@@ -401,7 +412,7 @@ final class RocksDbRollbackEquivalenceTest {
   private static java.util.Optional<AssetAnalytics.RankedToken> holderCount(
       RocksDbIndex rocks, AssetId asset) {
     return AssetAnalytics.leaderboard(rocks, Ranking.MOST_HOLDERS, LB).stream()
-        .filter(t -> t.asset().equals(asset))
+        .filter(t -> t.asset().equals(KalxasFixtures.asset(asset)))
         .findFirst();
   }
 
@@ -449,7 +460,7 @@ final class RocksDbRollbackEquivalenceTest {
           "leaderboard " + ranking + " (ASSET_HOLDER_COUNT/ASSET_SUPPLY/ASSET_FIRST_MINT)");
     }
 
-    for (AssetId asset : expected.mintedAssets()) {
+    for (com.zw3rk.bean.kalxas.model.AssetId asset : expected.mintedAssets()) {
       assertEquals(expected.assetSupply(asset), actual.assetSupply(asset), "ASSET_SUPPLY " + asset);
       assertEquals(
           expected.assetFirstMintSlot(asset),

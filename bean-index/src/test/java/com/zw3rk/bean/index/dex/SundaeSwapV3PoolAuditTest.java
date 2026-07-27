@@ -24,6 +24,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
@@ -208,7 +209,14 @@ final class SundaeSwapV3PoolAuditTest {
     Match.DatumRef datumRef =
         datum == null ? Match.DatumRef.NONE : Match.DatumRef.ofInline(new byte[32], datum);
     return Match.created(
-        new OutputRef(txId(n), 0), 0, address, 738_123_299L, poolValue(), datumRef, null, point(n));
+        new OutputRef(txId(n), 0),
+        0,
+        address,
+        738_123_299L,
+        KalxasFixtures.multiAsset(poolValue()),
+        datumRef,
+        null,
+        point(n));
   }
 
   private static Match referenceTokenMatch(int n) {
@@ -217,7 +225,8 @@ final class SundaeSwapV3PoolAuditTest {
         0,
         scriptAddress(SundaeSwapV3.POOL_POLICY),
         2_000_000L,
-        new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE)),
+        KalxasFixtures.multiAsset(
+            new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE))),
         Match.DatumRef.NONE,
         null,
         point(n));

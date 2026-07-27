@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.OracleCrossCheck.OracleUtxo;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;

@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -43,7 +43,7 @@ final class RestoreFromSnapshotTest {
   void restoresMatchesSecondaryKeysScriptsDatumsAndTip() {
     byte[] addrA = Fixtures.baseAddress(0x11, 0x22);
     byte[] addrB = Fixtures.baseAddress(0x33, 0x44);
-    AssetId bean = Fixtures.asset(0x55, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x55, "BEAN");
     byte[] scriptHash = Fixtures.hash28(0x66);
     byte[] datumHash = Fixtures.hash32(0x77);
     byte[] datumBytes = Fixtures.bytes(12, 0x88);
@@ -66,7 +66,7 @@ final class RestoreFromSnapshotTest {
             0,
             addrB,
             2_000,
-            Fixtures.oneAsset(bean, 7),
+            KalxasFixtures.oneAsset(bean, 7),
             Match.DatumRef.ofInline(datumHash, datumBytes),
             scriptHash,
             Fixtures.point(4_950, 0x02));

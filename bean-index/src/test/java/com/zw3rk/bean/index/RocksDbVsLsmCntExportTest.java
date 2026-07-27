@@ -267,7 +267,7 @@ final class RocksDbVsLsmCntExportTest {
     return new Cip26Registry()
         .register(
             new Cip26Entry(
-                Cip26Registry.subjectOf(DELTA),
+                Cip26Registry.subjectOf(KalxasFixtures.asset(DELTA)),
                 "Registry Delta",
                 "DLT",
                 4,

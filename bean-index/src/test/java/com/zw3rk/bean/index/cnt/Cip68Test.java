@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -88,7 +89,9 @@ final class Cip68Test {
     Transaction.Output out =
         new Transaction.Output(
             fill(57, 0x10),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,
@@ -114,7 +117,9 @@ final class Cip68Test {
     Transaction.Output out =
         new Transaction.Output(
             fill(57, 0x10),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,
@@ -143,7 +148,9 @@ final class Cip68Test {
     Transaction.Output out =
         new Transaction.Output(
             fill(57, 0x10),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,
@@ -187,7 +194,9 @@ final class Cip68Test {
     Transaction.Output parseable =
         new Transaction.Output(
             fill(57, 0x10),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,

@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Match.DatumRef;
 import com.zw3rk.bean.index.Match.Spend;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -93,8 +93,8 @@ final class SegmentMatchStoreTest {
 
   @Test
   void matchCodecReadsBothLegacyMultiAssetOrdersAndUsesTheCurrentMapIterationOrder() {
-    AssetId assetA = Fixtures.asset(0x0A, "A");
-    AssetId assetB = Fixtures.asset(0x0B, "BB");
+    AssetId assetA = KalxasFixtures.asset(0x0A, "A");
+    AssetId assetB = KalxasFixtures.asset(0x0B, "BB");
     Match match =
         Match.created(
             new OutputRef(Fixtures.txId(0x66), 2),
@@ -129,7 +129,7 @@ final class SegmentMatchStoreTest {
     // The legacy spend arm declares five entries but carries four. Pin that byte-level contract so
     // any future correction requires an explicit, readable persistence migration.
     BigInteger quantity = BigInteger.ONE.shiftLeft(64).negate().subtract(BigInteger.ONE);
-    AssetId asset = Fixtures.asset(0x0A, "BEAN");
+    AssetId asset = KalxasFixtures.asset(0x0A, "BEAN");
     Match match =
         Match.created(
                 new OutputRef(Fixtures.txId(0x22), 5),
@@ -171,7 +171,7 @@ final class SegmentMatchStoreTest {
                 2,
                 addrA,
                 1_000_000L,
-                Fixtures.oneAsset(Fixtures.asset(0x0A, "BEAN"), 5),
+                KalxasFixtures.oneAsset(KalxasFixtures.asset(0x0A, "BEAN"), 5),
                 DatumRef.ofInline(Fixtures.hash32(0x01), new byte[] {(byte) 0x80}),
                 Fixtures.hash28(0x44),
                 Fixtures.point(100, 0xA1))

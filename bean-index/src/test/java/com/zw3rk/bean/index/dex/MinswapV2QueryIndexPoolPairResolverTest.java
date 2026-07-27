@@ -24,8 +24,9 @@ import com.zw3rk.bean.dex.pending.MinswapV2PoolPairContext;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.index.KalxasFixtures;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -183,14 +184,15 @@ final class MinswapV2QueryIndexPoolPairResolverTest {
         address,
         new Transaction.Value(
             2_000_000L,
-            new MultiAsset(
-                Map.of(
-                    new AssetId(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
-                    BigInteger.ONE,
-                    lp,
-                    BigInteger.valueOf(500),
-                    TOKEN,
-                    BigInteger.valueOf(200)))),
+            KalxasFixtures.toLedger(
+                new MultiAsset(
+                    Map.of(
+                        new AssetId(MinswapV2.AUTHEN_POLICY, MinswapV2.MSP),
+                        BigInteger.ONE,
+                        lp,
+                        BigInteger.valueOf(500),
+                        TOKEN,
+                        BigInteger.valueOf(200))))),
         0,
         0,
         null,

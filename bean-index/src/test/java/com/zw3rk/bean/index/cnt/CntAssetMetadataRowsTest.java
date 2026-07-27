@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.cnt;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.Optional;
@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 /** CNT ClickHouse row rendering for {@code sentry.cnt_asset_metadata}. */
 final class CntAssetMetadataRowsTest {
 
-  private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
+  private final AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
 
   @Test
   void rendersNullableMetadataFieldsWithExplicitSources() {

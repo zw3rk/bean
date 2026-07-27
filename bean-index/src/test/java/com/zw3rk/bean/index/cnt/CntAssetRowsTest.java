@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import java.math.BigInteger;
 import java.util.HexFormat;
@@ -34,7 +35,7 @@ final class CntAssetRowsTest {
 
   @Test
   void rendersCntAssetJsonEachRowWithRegistryMetadata() {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
@@ -49,8 +50,8 @@ final class CntAssetRowsTest {
                             Fixtures.assetOut(
                                 Fixtures.baseAddress(0x01, 0x02),
                                 2_000_000L,
-                                Fixtures.oneAsset(bean, 7))),
-                        Fixtures.oneAsset(bean, 7))))));
+                                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(bean, 7)))),
+                        KalxasFixtures.toLedger(KalxasFixtures.oneAsset(bean, 7)))))));
 
     Cip26Registry cip26 =
         new Cip26Registry()
@@ -79,7 +80,7 @@ final class CntAssetRowsTest {
 
   @Test
   void doesNotOverloadCntAssetWithUnmodeledMetadataPayloads() {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     Cip26Registry cip26 =
         new Cip26Registry()
             .register(
@@ -105,7 +106,7 @@ final class CntAssetRowsTest {
 
   @Test
   void rendersClickHouseSafeDefaultsWhenRegistryMetadataIsMissing() {
-    AssetId bean = Fixtures.asset(0x0A, "BEAN");
+    AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
     InMemoryIndex index = new InMemoryIndex();
     index.apply(
         new IngestBlock(
@@ -120,8 +121,8 @@ final class CntAssetRowsTest {
                             Fixtures.assetOut(
                                 Fixtures.baseAddress(0x01, 0x02),
                                 2_000_000L,
-                                Fixtures.oneAsset(bean, 7))),
-                        Fixtures.oneAsset(bean, 7))))));
+                                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(bean, 7)))),
+                        KalxasFixtures.toLedger(KalxasFixtures.oneAsset(bean, 7)))))));
 
     String row = CntAssetRows.row("mainnet", index, bean, new Cip26Registry());
     assertTrue(row.contains("\"first_mint_slot\":100"), row);

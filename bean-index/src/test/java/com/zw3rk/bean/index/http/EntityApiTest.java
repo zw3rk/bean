@@ -23,6 +23,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.cnt.AssetFingerprint;
@@ -105,8 +106,10 @@ final class EntityApiTest {
 
   @Test
   void assetEntity() {
-    String json = api.asset(bean);
-    assertTrue(json.contains("\"fingerprint\":\"" + AssetFingerprint.of(bean) + "\""));
+    String json = api.asset(KalxasFixtures.asset(bean));
+    assertTrue(
+        json.contains(
+            "\"fingerprint\":\"" + AssetFingerprint.of(KalxasFixtures.asset(bean)) + "\""));
     assertTrue(json.contains("\"total_supply\":7"));
     assertTrue(json.contains("\"holder_count\":1"));
     assertTrue(json.contains("\"first_mint_slot\":100"));
@@ -119,14 +122,14 @@ final class EntityApiTest {
     cip26.put(
         bean,
         new Cip26Entry(
-            Cip26Registry.subjectOf(bean),
+            Cip26Registry.subjectOf(KalxasFixtures.asset(bean)),
             "Bean Token",
             "BEAN",
             6,
             "https://bean",
             "the bean",
             null));
-    String json = new EntityApi(index, null, cip26).asset(bean);
+    String json = new EntityApi(index, null, cip26).asset(KalxasFixtures.asset(bean));
     assertTrue(json.contains("\"registry\""), "CIP-26 registry block present");
     assertTrue(json.contains("\"ticker\":\"BEAN\""));
     assertTrue(json.contains("\"decimals\":6"), "decimals come from the off-chain registry");
@@ -137,7 +140,7 @@ final class EntityApiTest {
   void assetWithoutAnyMetadataIsEmpty() {
     // No CIP-26 cache, and the fixture mint carries no aux/datum ⇒ metadata is an empty object,
     // but the endpoint still serves the on-chain stats.
-    String json = api.asset(bean);
+    String json = api.asset(KalxasFixtures.asset(bean));
     assertTrue(json.contains("\"metadata\":{}"), "no sources ⇒ empty metadata");
     assertTrue(json.contains("\"total_supply\":7"), "stats still present");
   }
@@ -181,7 +184,7 @@ final class EntityApiTest {
                     Fixtures.emptyWits(),
                     aux,
                     true))));
-    String json = new EntityApi(idx).asset(nft);
+    String json = new EntityApi(idx).asset(KalxasFixtures.asset(nft));
     assertTrue(json.contains("\"cip25\""), "on-chain CIP-25 block present");
     assertTrue(json.contains("BeanNFT #1"), "CIP-25 name surfaced");
     assertTrue(json.contains("ipfs://QmHash"), "CIP-25 image surfaced");
@@ -190,7 +193,9 @@ final class EntityApiTest {
   @Test
   void tokensLeaderboard() {
     String json = api.tokens(com.zw3rk.bean.index.AssetAnalytics.Ranking.TOP_SUPPLY, 10);
-    assertTrue(json.contains("\"fingerprint\":\"" + AssetFingerprint.of(bean) + "\""));
+    assertTrue(
+        json.contains(
+            "\"fingerprint\":\"" + AssetFingerprint.of(KalxasFixtures.asset(bean)) + "\""));
     assertTrue(json.contains("\"supply\":7"));
     assertTrue(json.contains("\"holder_count\":1"));
   }
@@ -199,7 +204,7 @@ final class EntityApiTest {
   void policyEntity() {
     String json = api.policy(bean.policyId());
     assertTrue(json.contains("\"asset_count\":1"));
-    assertTrue(json.contains(AssetFingerprint.of(bean)));
+    assertTrue(json.contains(AssetFingerprint.of(KalxasFixtures.asset(bean))));
   }
 
   @Test

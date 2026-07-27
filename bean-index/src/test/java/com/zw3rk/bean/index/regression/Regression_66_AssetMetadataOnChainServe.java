@@ -23,6 +23,7 @@ import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
 import com.zw3rk.bean.index.http.scan.ScanAssetApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
@@ -88,7 +89,9 @@ final class Regression_66_AssetMetadataOnChainServe {
     index.apply(block);
     meta.apply(block);
 
-    String asset = new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE).asset(bean);
+    String asset =
+        new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(bean));
     // Old behavior: always "metadata":null. New: the parsed CIP-25 object.
     assertTrue(asset.contains("\"metadata\":{"), asset);
     assertTrue(asset.contains("\"name\":\"BeanNFT #1\""), asset);
@@ -105,7 +108,9 @@ final class Regression_66_AssetMetadataOnChainServe {
     index.apply(block);
     meta.apply(block);
 
-    String asset = new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE).asset(ghost);
+    String asset =
+        new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(ghost));
     assertTrue(asset.contains("\"metadata\":null"), asset);
   }
 

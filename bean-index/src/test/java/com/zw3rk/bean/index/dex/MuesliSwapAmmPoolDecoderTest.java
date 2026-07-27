@@ -29,6 +29,7 @@ import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
@@ -37,9 +38,9 @@ import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
@@ -828,7 +829,8 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
-            new Transaction.Value(POOL.coin(), POOL.value()),
+            new Transaction.Value(
+                POOL.coin(), KalxasFixtures.toLedger(POOL.value())),
             0,
             0,
             null,
@@ -848,7 +850,8 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             address,
-            new Transaction.Value(fixture.coin(), fixture.value()),
+            new Transaction.Value(
+                fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
             0,
             0,
             null,
@@ -861,7 +864,8 @@ final class MuesliSwapAmmPoolDecoderTest {
   private static Transaction.Output batchOrderOutput(BatchOrderFixture order) {
     return new Transaction.Output(
         batchOrderAddress(),
-        new Transaction.Value(order.coin(), order.value()),
+        new Transaction.Value(
+            order.coin(), KalxasFixtures.toLedger(order.value())),
         0,
         0,
         null,
@@ -878,7 +882,10 @@ final class MuesliSwapAmmPoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             poolAddress(),
-            new Transaction.Value(coin, valueWithPoolTokenQuantity(poolTokenQuantity)),
+            new Transaction.Value(
+                coin,
+                KalxasFixtures.toLedger(
+                    valueWithPoolTokenQuantity(poolTokenQuantity))),
             0,
             0,
             null,
@@ -1129,7 +1136,7 @@ final class MuesliSwapAmmPoolDecoderTest {
     }
 
     @Override
-    public List<Match> matchesByAsset(AssetId asset) {
+    public List<Match> matchesByAsset(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return List.of();
     }
 
@@ -1169,17 +1176,17 @@ final class MuesliSwapAmmPoolDecoderTest {
     }
 
     @Override
-    public BigInteger assetSupply(AssetId asset) {
+    public BigInteger assetSupply(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return BigInteger.ZERO;
     }
 
     @Override
-    public OptionalLong assetFirstMintSlot(AssetId asset) {
+    public OptionalLong assetFirstMintSlot(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return OptionalLong.empty();
     }
 
     @Override
-    public List<AssetId> mintedAssets() {
+    public List<com.zw3rk.bean.kalxas.model.AssetId> mintedAssets() {
       return List.of();
     }
 

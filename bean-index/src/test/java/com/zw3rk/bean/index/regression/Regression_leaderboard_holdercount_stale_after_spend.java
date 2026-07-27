@@ -22,6 +22,7 @@ import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.AssetAnalytics.RankedToken;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.RocksDbIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.nio.file.Path;
@@ -106,7 +107,7 @@ final class Regression_leaderboard_holdercount_stale_after_spend {
   /** The holderCount of FOO's row on {@code ranking} (FOO is the only asset in the corpus). */
   private static int holderCount(RocksDbIndex rocks, AssetAnalytics.Ranking ranking) {
     return AssetAnalytics.leaderboard(rocks, ranking, 10).stream()
-        .filter(t -> t.asset().equals(FOO))
+        .filter(t -> t.asset().equals(KalxasFixtures.asset(FOO)))
         .map(RankedToken::holderCount)
         .findFirst()
         .orElseThrow();

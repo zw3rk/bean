@@ -23,11 +23,12 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.math.BigInteger;
@@ -46,7 +47,7 @@ final class DefiTest {
 
   @Test
   void constantProductPoolPricing() {
-    AssetId token = Fixtures.asset(0x0A, "TKN");
+    AssetId token = KalxasFixtures.asset(0x0A, "TKN");
     byte[] poolAddr = Fixtures.baseAddress(0x0F, 0x0F);
     Match pool =
         Match.created(
@@ -54,7 +55,7 @@ final class DefiTest {
             0,
             poolAddr,
             1_000_000_000L,
-            Fixtures.oneAsset(token, 500_000),
+            KalxasFixtures.oneAsset(token, 500_000),
             Match.DatumRef.NONE,
             null,
             Fixtures.point(100, 0xA1));
@@ -75,7 +76,7 @@ final class DefiTest {
             0,
             Fixtures.baseAddress(0x01, 0x02),
             5_000_000L,
-            Fixtures.oneAsset(token, 10),
+            KalxasFixtures.oneAsset(token, 10),
             Match.DatumRef.NONE,
             null,
             Fixtures.point(100, 0xA1));
@@ -119,7 +120,9 @@ final class DefiTest {
     byte[] datum = new CborWriter().writeTag(121).writeArrayHeader(1).writeUInt(askLovelace).toByteArray();
     return new Transaction.Output(
         market,
-        new Transaction.Value(2_000_000L, new MultiAsset(Map.of(nft, BigInteger.ONE))),
+        new Transaction.Value(
+            2_000_000L,
+            KalxasFixtures.toLedger(new MultiAsset(Map.of(nft, BigInteger.ONE)))),
         0,
         0,
         null,

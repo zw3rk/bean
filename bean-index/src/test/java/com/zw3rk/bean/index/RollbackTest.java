@@ -75,8 +75,9 @@ final class RollbackTest {
     assertEquals(A, idx.tip().orElseThrow());
     assertTrue(idx.getMatch(refA).orElseThrow().isUnspent(), "spend reversed");
     assertTrue(idx.getMatch(refB).isEmpty());
-    assertEquals(BigInteger.ZERO, idx.assetSupply(bean), "mint reversed");
-    assertTrue(idx.assetFirstMintSlot(bean).isEmpty());
+    assertEquals(
+        BigInteger.ZERO, idx.assetSupply(KalxasFixtures.asset(bean)), "mint reversed");
+    assertTrue(idx.assetFirstMintSlot(KalxasFixtures.asset(bean)).isEmpty());
     assertEquals(0, idx.matchesByAddress(addrB).size());
     assertEquals(1, idx.matchCount());
   }
@@ -88,7 +89,7 @@ final class RollbackTest {
     idx.rollbackToOrigin();
     assertTrue(idx.tip().isEmpty());
     assertEquals(0, idx.matchCount());
-    assertEquals(BigInteger.ZERO, idx.assetSupply(bean));
+    assertEquals(BigInteger.ZERO, idx.assetSupply(KalxasFixtures.asset(bean)));
   }
 
   @Test

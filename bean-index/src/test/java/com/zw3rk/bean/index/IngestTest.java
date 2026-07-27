@@ -90,10 +90,13 @@ final class IngestTest {
     assertArrayEquals(Fixtures.txId(0x20), s.spendingTxId());
     assertEquals(0, s.inputIndex());
 
-    assertEquals(BigInteger.valueOf(5), idx.assetSupply(bean));
-    assertEquals(200L, idx.assetFirstMintSlot(bean).orElseThrow());
+    assertEquals(BigInteger.valueOf(5), idx.assetSupply(KalxasFixtures.asset(bean)));
+    assertEquals(
+        200L, idx.assetFirstMintSlot(KalxasFixtures.asset(bean)).orElseThrow());
     OutputRef refB = new OutputRef(Fixtures.txId(0x20), 0);
-    assertTrue(idx.matchesByAsset(bean).stream().anyMatch(m -> m.ref().equals(refB)));
+    assertTrue(
+        idx.matchesByAsset(KalxasFixtures.asset(bean)).stream()
+            .anyMatch(m -> m.ref().equals(refB)));
     assertTrue(idx.matchesByPolicy(bean.policyId()).stream().anyMatch(m -> m.ref().equals(refB)));
     assertEquals(1, idx.matchesByAddress(addrA).size(), "spent match kept for history");
     assertEquals(2, idx.matchCount());

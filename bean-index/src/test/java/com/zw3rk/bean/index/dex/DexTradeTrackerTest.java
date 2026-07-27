@@ -26,9 +26,10 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.List;
@@ -59,7 +60,9 @@ final class DexTradeTrackerTest {
                 BigInteger.ONE,
                 new AssetId(TOKEN, "MIN".getBytes(UTF_8)),
                 BigInteger.valueOf(min)));
-    Transaction.Output out = Fixtures.assetOut(Fixtures.baseAddress(0x09, 0x09), ada, value);
+    Transaction.Output out =
+        Fixtures.assetOut(
+            Fixtures.baseAddress(0x09, 0x09), ada, KalxasFixtures.toLedger(value));
     return new IngestBlock(
         Fixtures.point(slot, hashFill),
         blockNo,
@@ -75,7 +78,8 @@ final class DexTradeTrackerTest {
     Transaction.Output out =
         new Transaction.Output(
             match.address(),
-            new Transaction.Value(match.coin(), match.assets()),
+            new Transaction.Value(
+                match.coin(), KalxasFixtures.toLedger(match.assets())),
             0,
             0,
             null,

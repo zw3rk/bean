@@ -64,19 +64,25 @@ final class RocksDbCip25BackfillTest {
         rocks.backfillCip25(b);
       }
       // Latest positive mint wins, exactly like the ingest capture.
-      assertEquals("v2", rocks.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "v2",
+          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
       rocks.markCip25ProjectionCurrent();
 
       // Idempotent: a second fold over the same blocks changes nothing.
       for (IngestBlock b : blocks) {
         rocks.backfillCip25(b);
       }
-      assertEquals("v2", rocks.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "v2",
+          rocks.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
 
     try (RocksDbReadView view = RocksDbReadView.openReadOnly(store)) {
       assertTrue(view.cip25ProjectionReady(), "backfill stamped the projection current");
-      assertEquals("v2", view.cip25Record(BEAN).orElseThrow().metadata().name());
+      assertEquals(
+          "v2",
+          view.cip25Record(KalxasFixtures.asset(BEAN)).orElseThrow().metadata().name());
     }
   }
 

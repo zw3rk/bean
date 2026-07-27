@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -39,7 +40,7 @@ import org.junit.jupiter.api.Test;
 final class TokenMetadataResolverTest {
 
   private final byte[] addr = Fixtures.baseAddress(0x03, 0x04);
-  private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
+  private final AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
 
   @Test
   void cip25WinsOverCip26ForOverlappingFields() {
@@ -143,7 +144,9 @@ final class TokenMetadataResolverTest {
     Transaction.Output out =
         new Transaction.Output(
             Fixtures.baseAddress(0x10, 0x11),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,
@@ -295,8 +298,12 @@ final class TokenMetadataResolverTest {
         Fixtures.txMint(
             0x10,
             List.of(),
-            List.of(Fixtures.assetOut(addr, 2_000_000L, Fixtures.oneAsset(asset, 7))),
-            Fixtures.oneAsset(asset, 7));
+            List.of(
+                Fixtures.assetOut(
+                    addr,
+                    2_000_000L,
+                    KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)))),
+            KalxasFixtures.toLedger(KalxasFixtures.oneAsset(asset, 7)));
     BlockTransaction btx =
         Fixtures.btx(tx, Fixtures.emptyWits(), aux721(asset, name, ticker, decimals, image), true);
     return new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(btx));
@@ -311,7 +318,9 @@ final class TokenMetadataResolverTest {
     Transaction.Output out =
         new Transaction.Output(
             Fixtures.baseAddress(0x10, 0x11),
-            new Transaction.Value(2_000_000L, new MultiAsset(Map.of(refNft, BigInteger.ONE))),
+            new Transaction.Value(
+                2_000_000L,
+                KalxasFixtures.toLedger(KalxasFixtures.oneAsset(refNft, BigInteger.ONE))),
             0,
             0,
             null,

@@ -135,8 +135,9 @@ final class Cip25CfVsFoldEquivalenceTest {
 
       // (1) Per-asset record equality: the CF and the fold return identical Cip25Records.
       for (AssetId asset : ALL) {
-        Optional<Cip25Record> cf = view.cip25Record(asset);
-        Optional<Cip25Record> fold = onDisk.cip25Record(asset);
+        var indexedAsset = KalxasFixtures.asset(asset);
+        Optional<Cip25Record> cf = view.cip25Record(indexedAsset);
+        Optional<Cip25Record> fold = onDisk.cip25Record(indexedAsset);
         assertEquals(fold.isPresent(), cf.isPresent(), "presence for " + hex(asset));
         if (fold.isPresent()) {
           assertEquals(

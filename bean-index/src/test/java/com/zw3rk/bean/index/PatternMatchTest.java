@@ -20,21 +20,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import org.junit.jupiter.api.Test;
 
 /** The per-match {@link Pattern#matches} predicate, per variant (ADR-0011; rules 4/8). */
 final class PatternMatchTest {
 
   private final byte[] addrA = Fixtures.baseAddress(0x01, 0x02);
-  private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
+  private final AssetId bean = KalxasFixtures.asset(0x0A, "BEAN");
   private final Match m =
       Match.created(
           new OutputRef(Fixtures.txId(0x10), 0),
           0,
           addrA,
           1_000_000L,
-          Fixtures.oneAsset(bean, 5),
+          KalxasFixtures.oneAsset(bean, 5),
           Match.DatumRef.NONE,
           null,
           Fixtures.point(100, 0xA1));

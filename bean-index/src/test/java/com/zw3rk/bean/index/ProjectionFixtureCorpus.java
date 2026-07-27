@@ -66,7 +66,7 @@ final class ProjectionFixtureCorpus {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(cip25),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(cip25)),
                     "Registry CIP-25",
                     "C25",
                     6,
@@ -75,7 +75,7 @@ final class ProjectionFixtureCorpus {
                     null))
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(cip68User),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(cip68User)),
                     "Registry CIP-68",
                     "C68",
                     0,

@@ -26,7 +26,7 @@ import com.zw3rk.bean.dex.pending.DexOrderIntent;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;

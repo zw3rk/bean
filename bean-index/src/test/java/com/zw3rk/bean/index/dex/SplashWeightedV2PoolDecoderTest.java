@@ -25,9 +25,10 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.http.DexApi;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
@@ -355,7 +356,7 @@ final class SplashWeightedV2PoolDecoderTest {
     Transaction.Output out =
         new Transaction.Output(
             address,
-            new Transaction.Value(coin, value),
+            new Transaction.Value(coin, KalxasFixtures.toLedger(value)),
             0,
             0,
             null,

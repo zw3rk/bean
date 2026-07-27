@@ -72,7 +72,7 @@ final class CntAssetMetadataSpillEquivalenceTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(BETA),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(BETA)),
                     "Registry Beta",
                     "BREG",
                     2,

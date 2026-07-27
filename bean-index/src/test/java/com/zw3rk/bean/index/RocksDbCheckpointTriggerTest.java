@@ -126,10 +126,12 @@ final class RocksDbCheckpointTriggerTest {
       }
       try (RocksDbReadView view = RocksDbReadView.openCheckpoint(secondaryCheckpoint)) {
         assertEquals(
-            BigInteger.valueOf(7), view.assetSupply(BEAN), "secondary sees the flushed mint");
+            BigInteger.valueOf(7),
+            view.assetSupply(KalxasFixtures.asset(BEAN)),
+            "secondary sees the flushed mint");
         assertEquals(
             BigInteger.ZERO,
-            view.assetSupply(SECOND),
+            view.assetSupply(KalxasFixtures.asset(SECOND)),
             "a secondary checkpoint is FLUSH-BOUNDED: the primary's unflushed tip is invisible");
       }
 
@@ -138,10 +140,10 @@ final class RocksDbCheckpointTriggerTest {
       Path fromPrimary = dir.resolve("ckpt-from-primary");
       assertEquals(fromPrimary, live.checkpoint(fromPrimary));
       try (RocksDbReadView view = RocksDbReadView.openCheckpoint(fromPrimary)) {
-        assertEquals(BigInteger.valueOf(7), view.assetSupply(BEAN));
+        assertEquals(BigInteger.valueOf(7), view.assetSupply(KalxasFixtures.asset(BEAN)));
         assertEquals(
             BigInteger.valueOf(3),
-            view.assetSupply(SECOND),
+            view.assetSupply(KalxasFixtures.asset(SECOND)),
             "the primary checkpoint captures the current, flushed tip");
       }
     }
@@ -169,10 +171,11 @@ final class RocksDbCheckpointTriggerTest {
       assertEquals(RocksDbReadView.Mode.CHECKPOINT, view.mode());
       assertTrue(view.holderProjectionReady(), "frozen store carries the holder projection");
       assertEquals(tipAtFreeze, view.tip(), "checkpoint holds the frozen tip");
-      assertEquals(BigInteger.valueOf(7), view.assetSupply(BEAN), "frozen supply");
+      assertEquals(
+          BigInteger.valueOf(7), view.assetSupply(KalxasFixtures.asset(BEAN)), "frozen supply");
       assertEquals(
           BigInteger.ZERO,
-          view.assetSupply(SECOND),
+          view.assetSupply(KalxasFixtures.asset(SECOND)),
           "post-freeze mint is NOT in the frozen snapshot");
     }
   }
@@ -215,7 +218,7 @@ final class RocksDbCheckpointTriggerTest {
       assertEquals(2, checkpoints.size(), "two dedicated checkpoint dirs");
       for (Path ckpt : checkpoints) {
         try (RocksDbReadView view = RocksDbReadView.openCheckpoint(ckpt)) {
-          assertEquals(BigInteger.valueOf(7), view.assetSupply(BEAN));
+          assertEquals(BigInteger.valueOf(7), view.assetSupply(KalxasFixtures.asset(BEAN)));
         }
       }
     }

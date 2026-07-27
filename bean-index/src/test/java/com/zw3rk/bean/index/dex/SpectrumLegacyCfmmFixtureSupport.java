@@ -18,9 +18,10 @@ package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
 import java.io.InputStream;
@@ -184,7 +185,7 @@ public final class SpectrumLegacyCfmmFixtureSupport {
       Transaction.Output out =
           new Transaction.Output(
               addressBytes(),
-              new Transaction.Value(coin, value()),
+              new Transaction.Value(coin, KalxasFixtures.toLedger(value())),
               0,
               0,
               null,

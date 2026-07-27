@@ -26,6 +26,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
@@ -233,7 +234,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
         0,
         scriptAddress(SundaeSwapV3.POOL_POLICY),
         coin,
-        poolValue(poolId, assetBQuantity),
+        KalxasFixtures.multiAsset(poolValue(poolId, assetBQuantity)),
         Match.DatumRef.ofInline(Blake2b.hash256(datum), datum),
         null,
         point(n));
@@ -245,7 +246,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
         0,
         scriptAddress(SundaeSwapV3.orderCredentialHash()),
         4_000_000L,
-        MultiAsset.EMPTY,
+        KalxasFixtures.multiAsset(MultiAsset.EMPTY),
         Match.DatumRef.ofInline(Blake2b.hash256(datum), datum),
         null,
         point(n));
@@ -257,7 +258,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
         0,
         scriptAddress(SundaeSwapV3.orderCredentialHash()),
         4_000_000L,
-        MultiAsset.EMPTY,
+        KalxasFixtures.multiAsset(MultiAsset.EMPTY),
         Match.DatumRef.ofHash(Blake2b.hash256(datum)),
         null,
         point(n));
@@ -399,7 +400,7 @@ final class SundaeSwapV3PoolSpendAuditTest {
     }
 
     @Override
-    public List<Match> matchesByAsset(AssetId asset) {
+    public List<Match> matchesByAsset(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return List.of();
     }
 
@@ -441,17 +442,17 @@ final class SundaeSwapV3PoolSpendAuditTest {
     }
 
     @Override
-    public BigInteger assetSupply(AssetId asset) {
+    public BigInteger assetSupply(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return BigInteger.ZERO;
     }
 
     @Override
-    public OptionalLong assetFirstMintSlot(AssetId asset) {
+    public OptionalLong assetFirstMintSlot(com.zw3rk.bean.kalxas.model.AssetId asset) {
       return OptionalLong.empty();
     }
 
     @Override
-    public List<AssetId> mintedAssets() {
+    public List<com.zw3rk.bean.kalxas.model.AssetId> mintedAssets() {
       return List.of();
     }
 

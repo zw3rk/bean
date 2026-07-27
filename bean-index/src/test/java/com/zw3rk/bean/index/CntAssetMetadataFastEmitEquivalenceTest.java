@@ -109,7 +109,7 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
         new Cip26Registry()
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(DELTA),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(DELTA)),
                     "Registry Delta",
                     "DLT",
                     4,
@@ -118,7 +118,7 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
                     null))
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(GHOST_USER),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(GHOST_USER)),
                     "Registry Ghost",
                     "GHT",
                     2,
@@ -127,7 +127,7 @@ final class CntAssetMetadataFastEmitEquivalenceTest {
                     null))
             .register(
                 new Cip26Entry(
-                    Cip26Registry.subjectOf(SPENT_USER),
+                    Cip26Registry.subjectOf(KalxasFixtures.asset(SPENT_USER)),
                     "Registry Spent",
                     "SPT",
                     3,

@@ -118,7 +118,7 @@ final class HandleIndexTest {
             0,
             addrA,
             2_000_000L,
-            Fixtures.oneAsset(cardano, 1),
+            KalxasFixtures.multiAsset(Fixtures.oneAsset(cardano, 1)),
             Match.DatumRef.NONE,
             null,
             snap);
@@ -128,7 +128,7 @@ final class HandleIndexTest {
             0,
             addrB,
             1_500L,
-            Fixtures.oneAsset(token, 5),
+            KalxasFixtures.multiAsset(Fixtures.oneAsset(token, 5)),
             Match.DatumRef.NONE,
             null,
             snap);
@@ -154,7 +154,7 @@ final class HandleIndexTest {
             0,
             addrA,
             2_000_000L,
-            Fixtures.oneAsset(cardano, 1),
+            KalxasFixtures.multiAsset(Fixtures.oneAsset(cardano, 1)),
             Match.DatumRef.NONE,
             null,
             snap);

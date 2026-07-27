@@ -24,6 +24,7 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.cnt.Cip26Registry;
 import com.zw3rk.bean.index.cnt.Cip26SignedMappings;
 import com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource;
@@ -116,7 +117,9 @@ final class ScanAssetMetadataTest {
     index.apply(block);
     meta.apply(block);
 
-    String asset = new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE).asset(bean);
+    String asset =
+        new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(bean));
     assertTrue(asset.contains("\"metadata\":{"), asset); // no longer null-stubbed
     assertTrue(asset.contains("\"name\":\"BeanNFT #1\""), asset);
     assertTrue(asset.contains("\"image\":\"ipfs://QmHash\""), asset);
@@ -136,13 +139,15 @@ final class ScanAssetMetadataTest {
     meta.apply(mint);
     assertTrue(
         new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
-            .asset(bean)
+            .asset(KalxasFixtures.asset(bean))
             .contains("\"name\":\"BeanNFT #1\""));
 
     // Roll back the mint: the metadata is gone, the field falls back to its null stub.
     index.rollbackTo(settled);
     meta.rollbackTo(settled);
-    String after = new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE).asset(bean);
+    String after =
+        new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(bean));
     assertTrue(after.contains("\"metadata\":null"), after);
   }
 
@@ -172,7 +177,9 @@ final class ScanAssetMetadataTest {
 
     // Query the user token — the metadata resolves live via its reference NFT (no projection
     // needed).
-    String asset = new ScanAssetApi(index, null, OffChainTokenMetadataSource.NONE).asset(userToken);
+    String asset =
+        new ScanAssetApi(index, null, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(userToken));
     assertTrue(asset.contains("\"name\":\"Bean #1\""), asset);
     assertTrue(asset.contains("\"image\":\"ipfs://QmRef\""), asset);
     assertTrue(asset.contains("\"source\":\"cip68\""), asset);
@@ -198,7 +205,8 @@ final class ScanAssetMetadataTest {
                         "Bean Token", "BEAN", null, 6, "https://bean.io", "iVBORw0"))
                 : Optional.empty();
 
-    String asset = new ScanAssetApi(index, meta, registry).asset(bean);
+    String asset =
+        new ScanAssetApi(index, meta, registry).asset(KalxasFixtures.asset(bean));
     assertTrue(asset.contains("\"name\":\"Bean\""), asset); // on-chain name wins over off-chain
     assertTrue(asset.contains("\"ticker\":\"BEAN\""), asset); // off-chain fills ticker
     assertTrue(asset.contains("\"decimals\":6"), asset); // off-chain fills decimals (a number)
@@ -221,7 +229,7 @@ final class ScanAssetMetadataTest {
     // mapping's
     // signatures verify over the ported canonicalization.
     byte[] sk = Cip26SignedMappings.seed(0x5C);
-    String subject = Cip26Registry.subjectOf(bean);
+    String subject = Cip26Registry.subjectOf(KalxasFixtures.asset(bean));
     String json =
         Cip26SignedMappings.mapping(
             subject,
@@ -233,7 +241,8 @@ final class ScanAssetMetadataTest {
     Files.writeString(mirror.resolve("mappings").resolve(subject + ".json"), json);
 
     String asset =
-        new ScanAssetApi(index, meta, Cip26TokenRegistrySource.forMirrorDir(mirror)).asset(bean);
+        new ScanAssetApi(index, meta, Cip26TokenRegistrySource.forMirrorDir(mirror))
+            .asset(KalxasFixtures.asset(bean));
     assertTrue(asset.contains("\"name\":\"Bean\""), asset); // on-chain name wins over off-chain
     assertTrue(asset.contains("\"ticker\":\"BEAN\""), asset); // off-chain fills ticker
     assertTrue(asset.contains("\"decimals\":6"), asset); // off-chain fills decimals
@@ -257,7 +266,9 @@ final class ScanAssetMetadataTest {
     index.apply(block);
     meta.apply(block);
 
-    String asset = new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE).asset(bean);
+    String asset =
+        new ScanAssetApi(index, meta, OffChainTokenMetadataSource.NONE)
+            .asset(KalxasFixtures.asset(bean));
     assertTrue(asset.contains("\"metadata\":null"), asset);
   }
 
@@ -267,6 +278,9 @@ final class ScanAssetMetadataTest {
     InMemoryIndex index = new InMemoryIndex();
     IngestBlock block = beanMintBlock(100, 0xA1, 0x10, "Bean", "ipfs://x");
     index.apply(block);
-    assertTrue(new ScanAssetApi(index).asset(bean).contains("\"metadata\":null"));
+    assertTrue(
+        new ScanAssetApi(index)
+            .asset(KalxasFixtures.asset(bean))
+            .contains("\"metadata\":null"));
   }
 }

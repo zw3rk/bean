@@ -23,6 +23,7 @@ import com.zw3rk.bean.index.AssetAnalytics;
 import com.zw3rk.bean.index.AssetAnalytics.RankedToken;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.RocksDbIndex;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import java.math.BigInteger;
@@ -56,8 +57,12 @@ final class Regression_leaderboard_supply_stale_after_remint {
 
       // The same address receives another FOO output: supply changes 5 -> 15, holders stay at 1.
       rocks.apply(mint(2, 10));
-      assertEquals(BigInteger.valueOf(15), rocks.assetSupply(FOO), "persisted supply projection");
-      assertEquals(1, AssetAnalytics.holderCount(rocks, FOO), "same holder");
+      assertEquals(
+          BigInteger.valueOf(15),
+          rocks.assetSupply(KalxasFixtures.asset(FOO)),
+          "persisted supply projection");
+      assertEquals(
+          1, AssetAnalytics.holderCount(rocks, KalxasFixtures.asset(FOO)), "same holder");
 
       assertAll(
           () ->
@@ -91,7 +96,7 @@ final class Regression_leaderboard_supply_stale_after_remint {
 
   private static BigInteger supply(RocksDbIndex rocks, AssetAnalytics.Ranking ranking) {
     return AssetAnalytics.leaderboard(rocks, ranking, 10).stream()
-        .filter(row -> row.asset().equals(FOO))
+        .filter(row -> row.asset().equals(KalxasFixtures.asset(FOO)))
         .map(RankedToken::supply)
         .findFirst()
         .orElseThrow();

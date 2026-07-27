@@ -25,8 +25,9 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.index.KalxasFixtures;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction.Value;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.IOException;
@@ -178,7 +179,7 @@ final class MuesliSwapOrderBookTest {
       OrderFixture fixture, Transaction.Output.OutputDatum datum, byte[] paymentCredential) {
     return new Transaction.Output(
         scriptAddress(paymentCredential),
-        new Value(fixture.coin(), fixture.value()),
+        new Value(fixture.coin(), KalxasFixtures.toLedger(fixture.value())),
         0,
         0,
         null,

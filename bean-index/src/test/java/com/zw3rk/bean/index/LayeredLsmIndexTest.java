@@ -77,6 +77,7 @@ final class LayeredLsmIndexTest {
     byte[] baseAddr = Fixtures.baseAddress(0x01, 0x02);
     byte[] liveAddr = Fixtures.baseAddress(0x03, 0x04);
     AssetId asset = Fixtures.asset(0xAA, "TOK");
+    var indexedAsset = KalxasFixtures.asset(asset);
     IndexPoint baseTip = Fixtures.point(100, 0xA1);
 
     try (OffHeapIndex base = new OffHeapIndex(dir, 4096)) {
@@ -109,15 +110,15 @@ final class LayeredLsmIndexTest {
                                   liveAddr, 2_000_000L, Fixtures.oneAsset(asset, 7))),
                           Fixtures.oneAsset(asset, 7))))));
 
-      assertEquals(2, layered.matchesByAsset(asset).size());
-      assertEquals(BigInteger.valueOf(12), layered.assetSupply(asset));
-      assertEquals(100, layered.assetFirstMintSlot(asset).orElseThrow());
-      assertTrue(layered.mintedAssets().contains(asset));
+      assertEquals(2, layered.matchesByAsset(indexedAsset).size());
+      assertEquals(BigInteger.valueOf(12), layered.assetSupply(indexedAsset));
+      assertEquals(100, layered.assetFirstMintSlot(indexedAsset).orElseThrow());
+      assertTrue(layered.mintedAssets().contains(indexedAsset));
 
       layered.rollbackTo(baseTip);
 
-      assertEquals(1, layered.matchesByAsset(asset).size());
-      assertEquals(BigInteger.valueOf(5), layered.assetSupply(asset));
+      assertEquals(1, layered.matchesByAsset(indexedAsset).size());
+      assertEquals(BigInteger.valueOf(5), layered.assetSupply(indexedAsset));
       assertEquals(baseTip, layered.tip().orElseThrow());
     }
   }
