@@ -55,8 +55,53 @@ done
 for required in repository gradle java cargo rustc git_tool output; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
-[[ -z "${GIT_ALTERNATE_OBJECT_DIRECTORIES-}" ]] \
-  || fail "Git alternate-object environment is forbidden"
+
+reject_ambient_git_environment() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_ATTR_NOSYSTEM|GIT_CEILING_DIRECTORIES|\
+      GIT_COMMON_DIR|GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_GLOBAL|GIT_CONFIG_KEY_*|\
+      GIT_CONFIG_NOSYSTEM|GIT_CONFIG_PARAMETERS|GIT_CONFIG_SYSTEM|GIT_CONFIG_VALUE_*|\
+      GIT_DIR|GIT_DISCOVERY_ACROSS_FILESYSTEM|GIT_EXEC_PATH|GIT_GRAFT_FILE|\
+      GIT_IMPLICIT_WORK_TREE|GIT_INDEX_FILE|GIT_INTERNAL_SUPER_PREFIX|GIT_NAMESPACE|\
+      GIT_NO_REPLACE_OBJECTS|GIT_OBJECT_DIRECTORY|GIT_PREFIX|GIT_QUARANTINE_PATH|\
+      GIT_REPLACE_REF_BASE|GIT_SHALLOW_FILE|GIT_TEMPLATE_DIR|GIT_WORK_TREE)
+        fail "ambient Git repository/config environment is forbidden: $name"
+        ;;
+    esac
+  done < <(compgen -e GIT_)
+}
+
+clear_git_environment() {
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && unset "$name"
+  done < <(compgen -A variable GIT_)
+}
+
+bind_git_environment() {
+  clear_git_environment
+  export GIT_ATTR_NOSYSTEM=1
+  export GIT_CONFIG_COUNT=0
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_SYSTEM=/dev/null
+  export GIT_NO_REPLACE_OBJECTS=1
+}
+
+reject_ambient_git_environment
+bind_git_environment
+
+bound_git() (
+  bind_git_environment
+  "$git_tool" "$@"
+)
+
+run_without_git_environment() (
+  clear_git_environment
+  "$@"
+)
 
 forbidden_path_bytes() {
   LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 0 : 1)' "$1"
@@ -119,7 +164,7 @@ canonical_git_top() {
   local label=$2
   path=$(canonical_directory "$path" "$label")
   local top
-  top=$("$git_tool" -C "$path" rev-parse --show-toplevel 2>/dev/null) \
+  top=$(bound_git -C "$path" rev-parse --show-toplevel 2>/dev/null) \
     || fail "$label is not a readable Git worktree"
   top=$(cd "$top" && pwd -P)
   [[ "$path" == "$top" ]] || fail "$label must name its true Git top-level"
@@ -230,19 +275,19 @@ PERL
 assert_clean_exact_repository() {
   local path=$1
   local label=$2
-  [[ $("$git_tool" -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
+  [[ $(bound_git -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
     "$source_sha" ]] || fail "$label HEAD differs from source SHA"
-  [[ -z $("$git_tool" -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
+  [[ -z $(bound_git -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "$label must be clean"
-  [[ -z $("$git_tool" -C "$path" replace -l) ]] \
+  [[ -z $(bound_git -C "$path" replace -l) ]] \
     || fail "$label has Git replacement objects"
   local git_dir
-  git_dir=$("$git_tool" -C "$path" rev-parse --absolute-git-dir)
+  git_dir=$(bound_git -C "$path" rev-parse --absolute-git-dir)
   [[ ! -e "$git_dir/info/grafts" && ! -L "$git_dir/info/grafts" ]] \
     || fail "$label has legacy Git grafts"
   [[ ! -e "$git_dir/shallow" && ! -L "$git_dir/shallow" ]] \
     || fail "$label is shallow"
-  [[ -z $("$git_tool" -C "$path" config --get-regexp \
+  [[ -z $(bound_git -C "$path" config --get-regexp \
     '^(extensions\\.partialClone|remote\\..*\\.promisor)$' 2>/dev/null || true) ]] \
     || fail "$label has partial-clone or promisor semantics"
 }
@@ -250,18 +295,28 @@ assert_clean_exact_repository() {
 git_common_directory() {
   local repository_path=$1
   local common
-  common=$("$git_tool" -C "$repository_path" rev-parse \
+  common=$(bound_git -C "$repository_path" rev-parse \
     --path-format=absolute --git-common-dir 2>/dev/null) \
     || fail "cannot resolve Git common directory: $repository_path"
   common=$(canonical_directory "$common" "Git common directory")
   printf '%s\n' "$common"
 }
 
+git_object_directory() {
+  local repository_path=$1
+  local objects
+  objects=$(bound_git -C "$repository_path" rev-parse \
+    --path-format=absolute --git-path objects 2>/dev/null) \
+    || fail "cannot resolve Git object directory: $repository_path"
+  objects=$(canonical_directory "$objects" "Git object directory")
+  printf '%s\n' "$objects"
+}
+
 assert_no_alternates() {
   local clone=$1
   local label=${2:-fresh source clone retained Git alternates}
   local git_dir
-  git_dir=$("$git_tool" -C "$clone" rev-parse --absolute-git-dir)
+  git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
   [[ ! -e "$git_dir/objects/info/alternates" && ! -L "$git_dir/objects/info/alternates" ]] \
     || fail "$label has Git alternates"
   [[ ! -e "$git_dir/objects/info/http-alternates" \
@@ -285,6 +340,67 @@ assert_distinct_git_common_directories() {
   local label=$3
   [[ "$(git_common_directory "$left")" != "$(git_common_directory "$right")" ]] \
     || fail "$label"
+  local left_objects right_objects
+  left_objects=$(git_object_directory "$left")
+  right_objects=$(git_object_directory "$right")
+  [[ "$left_objects" != "$right_objects" ]] || fail "$label"
+  ! path_contains "$left_objects" "$right_objects" \
+    && ! path_contains "$right_objects" "$left_objects" \
+    || fail "$label"
+}
+
+assert_checkout_matches_commit() {
+  local checkout=$1
+  local destination=$2
+  local label=$3
+  local git_tree="$work/private/${label//[^A-Za-z0-9._-]/-}.ls-tree"
+  bound_git -C "$checkout" ls-tree -r -z --full-tree "$source_sha" >"$git_tree"
+  LC_ALL=C perl -MDigest::SHA=sha1_hex,sha256_hex \
+    - "$checkout" "$git_tree" "$destination" "$source_sha" "$source_tree" <<'PERL' \
+    || fail "$label tracked bytes differ from the exact source commit"
+use strict;
+use warnings;
+use Digest::SHA qw(sha1_hex sha256_hex);
+my ($root, $tree_path, $destination, $source_sha, $source_tree) = @ARGV;
+open my $tree_fh, "<:raw", $tree_path or die "cannot read Git tree: $!\n";
+local $/;
+my $tree = <$tree_fh>;
+close $tree_fh or die "cannot close Git tree: $!\n";
+open my $out, ">:raw", $destination or die "cannot write checkout ledger: $!\n";
+print {$out} "format=bean-local-split-native-checkout-v1\n";
+print {$out} "source_sha=$source_sha\n";
+print {$out} "source_tree=$source_tree\n";
+print {$out} "path\tmode\tblob\tsha256\tsize\n";
+my %seen;
+for my $entry (split /\0/, $tree // "") {
+  next unless length $entry;
+  my ($mode, $kind, $blob, $path) =
+    $entry =~ /\A(100644|100755) (blob) ([0-9a-f]{40})\t(.+)\z/s;
+  die "Git tree contains an unsupported or malformed entry\n"
+    unless defined($path)
+      && $path =~ /\A[A-Za-z0-9._\/-]+\z/
+      && $path !~ m{(?:\A|/)\.\.(?:/|\z)}
+      && $path !~ m{\A/|//|/\z}
+      && !$seen{$path}++;
+  my $absolute = "$root/$path";
+  my @stat = lstat($absolute);
+  die "tracked checkout entry is absent or not a regular file\n"
+    unless @stat && -f _ && !-l _;
+  my $executable = ($stat[2] & 0111) ? 1 : 0;
+  die "tracked checkout mode differs\n"
+    unless ($mode eq "100755") == $executable;
+  open my $fh, "<:raw", $absolute or die "cannot read tracked checkout entry: $!\n";
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or die "cannot close tracked checkout entry: $!\n";
+  $bytes //= "";
+  my $actual_blob = sha1_hex("blob " . length($bytes) . "\0" . $bytes);
+  die "tracked checkout blob bytes differ\n" unless $actual_blob eq $blob;
+  print {$out} join("\t", $path, $mode, $blob, sha256_hex($bytes), length($bytes)), "\n";
+}
+close $out or die "cannot close checkout ledger: $!\n";
+PERL
+  rm -f "$git_tree"
 }
 
 assert_native_row_contract() {
@@ -521,8 +637,8 @@ assert_no_shared_regular_inodes \
   "$ROOT" "$repository" \
   "tool root and source repository share regular-file identities" "$work/private"
 
-root_tree=$("$git_tool" -C "$ROOT" rev-parse "HEAD^{tree}")
-source_tree=$("$git_tool" -C "$repository" rev-parse "HEAD^{tree}")
+root_tree=$(bound_git -C "$ROOT" rev-parse "HEAD^{tree}")
+source_tree=$(bound_git -C "$repository" rev-parse "HEAD^{tree}")
 [[ "$root_tree" == "$source_tree" ]] \
   || fail "tool root and source repository trees differ"
 
@@ -841,12 +957,12 @@ for run in one two; do
       || fail "proof work path was not initially absent: $absent"
   done
 
-  "$git_tool" clone --quiet --no-local --no-hardlinks "$repository" "$clone"
-  "$git_tool" -C "$clone" checkout --quiet --detach "$source_sha"
+  bound_git clone --quiet --no-local --no-hardlinks --no-checkout "$repository" "$clone"
+  bound_git -C "$clone" checkout --quiet --detach "$source_sha"
   assert_clean_exact_repository "$clone" "fresh source clone $run"
   if ((fixture_mode)) && [[ "${BEAN_NATIVE_PROOF_FIXTURE_ADD_ALTERNATE-0}" == 1 ]] \
     && [[ "$run" == one ]]; then
-    git_dir=$("$git_tool" -C "$clone" rev-parse --absolute-git-dir)
+    git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
     printf '%s\n' "$repository/.git/objects" >"$git_dir/objects/info/alternates"
   fi
   assert_no_alternates "$clone"
@@ -885,6 +1001,9 @@ for run in one two; do
       "$work/clone-one" "$clone" "fresh source clones share Git common object store"
   fi
   assert_child_git_shim
+
+  checkout_ledger="$run_bundle/source-checkout.tsv"
+  assert_checkout_matches_commit "$clone" "$checkout_ledger" "fresh-source-clone-$run"
 
   snapshot_native "$libsodium_source" "$run_bundle/native/libsodium.$extension"
   snapshot_native "$blst_source" "$run_bundle/native/libblst.$extension"
@@ -1049,9 +1168,15 @@ for run in one two; do
   tree_ledger "$run_bundle" "$run_bundle/tree.tsv"
   chmod 0444 "$run_bundle/tree.tsv"
   assert_clean_exact_repository "$clone" "completed source clone $run"
+  completed_checkout_ledger="$work/private/completed-source-checkout-$run.tsv"
+  assert_checkout_matches_commit \
+    "$clone" "$completed_checkout_ledger" "completed-source-clone-$run"
+  cmp -s "$checkout_ledger" "$completed_checkout_ledger" \
+    || fail "fresh source clone tracked bytes changed during run $run"
+  rm -f "$completed_checkout_ledger"
   if ((fixture_mode)) && [[ "${BEAN_NATIVE_PROOF_FIXTURE_ADD_LATE_ALTERNATE-0}" == 1 ]] \
     && [[ "$run" == two ]]; then
-    git_dir=$("$git_tool" -C "$clone" rev-parse --absolute-git-dir)
+    git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
     printf '%s\n' "$repository/.git/objects" >"$git_dir/objects/info/alternates"
   fi
   assert_no_alternates "$clone" "fresh source clone retained Git alternates after execution"
@@ -1124,6 +1249,7 @@ assert_clean_exact_repository "$repository" "source repository after execution"
   printf 'git_sha256=%s\n' "$(sha256_file "$git_tool")"
   printf 'child_git=SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT\n'
   printf 'path=BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH\n'
+  printf 'git_environment=ALL_AMBIENT_GIT_VARIABLES_REJECTED_CONFIG_AND_REPOSITORY_STATE_BOUND\n'
   printf 'java_environment=JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET\n'
   printf 'rust_environment=PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET\n'
 } >"$bundle/execution-environment.properties"
@@ -1163,7 +1289,7 @@ verifier_args=(
 if ((fixture_mode)); then
   verifier_args=(--allow-fixture "${verifier_args[@]}")
 fi
-"$root_verifier" "${verifier_args[@]}" >/dev/null
+run_without_git_environment "$root_verifier" "${verifier_args[@]}" >/dev/null
 
 for tool_name in gradle java cargo rustc git; do
   assert_tool_unchanged \
@@ -1181,7 +1307,7 @@ assert_child_git_shim
 chmod 0755 "$bundle"
 mv "$bundle" "$output"
 chmod 0555 "$output"
-"$root_verifier" \
+run_without_git_environment "$root_verifier" \
   "${verifier_args[@]/$bundle/$output}" >/dev/null
 for tool_name in gradle java cargo rustc git; do
   assert_tool_unchanged \

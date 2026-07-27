@@ -51,6 +51,43 @@ for required in gradle java cargo rustc git_tool; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
 
+reject_ambient_git_environment() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_ATTR_NOSYSTEM|GIT_CEILING_DIRECTORIES|\
+      GIT_COMMON_DIR|GIT_CONFIG|GIT_CONFIG_COUNT|GIT_CONFIG_GLOBAL|GIT_CONFIG_KEY_*|\
+      GIT_CONFIG_NOSYSTEM|GIT_CONFIG_PARAMETERS|GIT_CONFIG_SYSTEM|GIT_CONFIG_VALUE_*|\
+      GIT_DIR|GIT_DISCOVERY_ACROSS_FILESYSTEM|GIT_EXEC_PATH|GIT_GRAFT_FILE|\
+      GIT_IMPLICIT_WORK_TREE|GIT_INDEX_FILE|GIT_INTERNAL_SUPER_PREFIX|GIT_NAMESPACE|\
+      GIT_NO_REPLACE_OBJECTS|GIT_OBJECT_DIRECTORY|GIT_PREFIX|GIT_QUARANTINE_PATH|\
+      GIT_REPLACE_REF_BASE|GIT_SHALLOW_FILE|GIT_TEMPLATE_DIR|GIT_WORK_TREE)
+        fail "ambient Git repository/config environment is forbidden: $name"
+        ;;
+    esac
+  done < <(compgen -e GIT_)
+}
+
+clear_git_environment() {
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" ]] && unset "$name"
+  done < <(compgen -A variable GIT_)
+}
+
+bind_git_environment() {
+  clear_git_environment
+  export GIT_ATTR_NOSYSTEM=1
+  export GIT_CONFIG_COUNT=0
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_SYSTEM=/dev/null
+  export GIT_NO_REPLACE_OBJECTS=1
+}
+
+reject_ambient_git_environment
+bind_git_environment
+
 canonical_directory() {
   local path=$1
   local label=$2
@@ -85,9 +122,6 @@ my (
   $root, $repository, $bundle, $allow_fixture,
   $expected_gradle, $expected_java, $expected_cargo, $expected_rustc, $expected_git,
 ) = @ARGV;
-
-die "Git alternate-object environment is forbidden\n"
-  if length($ENV{GIT_ALTERNATE_OBJECT_DIRECTORIES} // "");
 
 sub slurp {
   my ($path, $label) = @_;
@@ -173,14 +207,43 @@ sub path_contains {
   return $child eq $parent || index($child, "$parent/") == 0;
 }
 
+sub bound_git_environment {
+  my %environment = %ENV;
+  delete @environment{grep { /\AGIT_/ } keys %environment};
+  $environment{GIT_ATTR_NOSYSTEM} = "1";
+  $environment{GIT_CONFIG_COUNT} = "0";
+  $environment{GIT_CONFIG_GLOBAL} = "/dev/null";
+  $environment{GIT_CONFIG_NOSYSTEM} = "1";
+  $environment{GIT_CONFIG_SYSTEM} = "/dev/null";
+  $environment{GIT_NO_REPLACE_OBJECTS} = "1";
+  return %environment;
+}
+
+sub canonical_git_directory {
+  my ($path, $label) = @_;
+  my @stat = lstat($path);
+  die "$label is absent, a symlink, or not a directory\n"
+    unless @stat && -d _ && !-l _;
+  my $canonical = abs_path($path);
+  die "cannot canonicalize $label\n"
+    unless defined($canonical) && $canonical eq $path;
+  return $canonical;
+}
+
 sub git_common_directory {
   my ($git, $path) = @_;
   my $common = git_output(
     $git, "-C", $path, "rev-parse", "--path-format=absolute", "--git-common-dir"
   );
-  my $canonical = abs_path($common);
-  die "cannot canonicalize Git common directory\n" unless defined $canonical;
-  return $canonical;
+  return canonical_git_directory($common, "Git common directory");
+}
+
+sub git_object_directory {
+  my ($git, $path) = @_;
+  my $objects = git_output(
+    $git, "-C", $path, "rev-parse", "--path-format=absolute", "--git-path", "objects"
+  );
+  return canonical_git_directory($objects, "Git object directory");
 }
 
 sub assert_no_git_alternates {
@@ -257,6 +320,7 @@ sub parse_junit_suite {
 
 sub git_output {
   my ($git, @argument) = @_;
+  local %ENV = bound_git_environment();
   open my $fh, "-|", $git, @argument or die "cannot execute bound Git\n";
   local $/;
   my $output = <$fh>;
@@ -268,6 +332,7 @@ sub git_output {
 
 sub git_optional_output {
   my ($git, @argument) = @_;
+  local %ENV = bound_git_environment();
   open my $fh, "-|", $git, @argument or die "cannot execute bound Git\n";
   local $/;
   my $output = <$fh>;
@@ -290,7 +355,10 @@ sub command_output {
     open STDOUT, ">&", $writer or die "cannot redirect tool stdout: $!\n";
     open STDERR, ">&", $writer or die "cannot redirect tool stderr: $!\n";
     close $writer;
-    local %ENV = (%ENV, %{$environment});
+    my %child_environment =
+      $executable eq $expected_git ? bound_git_environment() : %ENV;
+    @child_environment{keys %{$environment}} = values %{$environment};
+    local %ENV = %child_environment;
     exec {$executable} $executable, @argument;
     die "cannot execute bound runtime tool: $!\n";
   }
@@ -431,6 +499,7 @@ for my $run (qw(one two)) {
   $expected_payload{"runs/$run/native-libraries.tsv"} = 1;
   $expected_payload{"runs/$run/java-runtime.tsv"} = 1;
   $expected_payload{"runs/$run/result.properties"} = 1;
+  $expected_payload{"runs/$run/source-checkout.tsv"} = 1;
   $expected_payload{"runs/$run/tree.tsv"} = 1;
 }
 die "manifest payload inventory mismatch\n"
@@ -553,7 +622,7 @@ my ($environment, $environment_bytes) = parse_properties(
   "execution environment",
   qw(
     format java_home java_executable git_executable git_sha256 child_git path
-    java_environment rust_environment
+    git_environment java_environment rust_environment
   ),
 );
 die "execution environment format mismatch\n"
@@ -574,6 +643,8 @@ die "execution environment child Git authority mismatch\n"
   unless $environment->{child_git} eq "SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT"
     && $environment->{path}
       eq "BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH"
+    && $environment->{git_environment}
+      eq "ALL_AMBIENT_GIT_VARIABLES_REJECTED_CONFIG_AND_REPOSITORY_STATE_BOUND"
     && $environment->{java_environment}
       eq "JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET"
     && $environment->{rust_environment}
@@ -898,6 +969,36 @@ for my $path ($root, $repository) {
 die "tool root and source repository share Git common object store\n"
   if git_common_directory($tool{git}, $root)
     eq git_common_directory($tool{git}, $repository);
+my $root_objects = git_object_directory($tool{git}, $root);
+my $source_objects = git_object_directory($tool{git}, $repository);
+die "tool root and source repository share Git common object store\n"
+  if $root_objects eq $source_objects
+    || path_contains($root_objects, $source_objects)
+    || path_contains($source_objects, $root_objects);
+
+my $source_tree_listing =
+  git_output($tool{git}, "-C", $repository, "ls-tree", "-r", "-z", "--full-tree",
+    $manifest{source_sha});
+my (%source_tree_entry, @source_tree_order, %source_worktree_sha);
+for my $entry (split /\0/, $source_tree_listing) {
+  next unless length($entry);
+  my ($mode, $kind, $blob, $path) =
+    $entry =~ /\A(100644|100755) (blob) ([0-9a-f]{40})\t(.+)\z/s;
+  die "source commit contains an unsupported or malformed tracked entry\n"
+    unless defined($path);
+  safe_relative($path, "source commit tree");
+  die "source commit tree repeats a path\n" if exists $source_tree_entry{$path};
+  my $absolute = "$repository/$path";
+  my @stat = lstat($absolute);
+  die "source repository tracked entry is absent or not a regular file\n"
+    unless @stat && -f _ && !-l _;
+  my $executable = ($stat[2] & 0111) ? 1 : 0;
+  die "source repository tracked mode differs from commit\n"
+    unless ($mode eq "100755") == $executable;
+  $source_tree_entry{$path} = [$mode, $blob, $stat[7]];
+  $source_worktree_sha{$path} = file_sha($absolute);
+  push @source_tree_order, $path;
+}
 
 my %root_identity;
 find(
@@ -1014,6 +1115,37 @@ for my $run (qw(one two)) {
         eq $properties->{$hash_key};
   }
   $result{$run} = $properties;
+
+  my $checkout_bytes = slurp(
+    "$bundle/runs/$run/source-checkout.tsv",
+    "$run source checkout ledger",
+  );
+  safe_text($checkout_bytes, "$run source checkout ledger");
+  my @checkout_line = split /\n/, $checkout_bytes;
+  die "$run source checkout ledger metadata mismatch\n"
+    unless shift(@checkout_line) eq "format=bean-local-split-native-checkout-v1"
+      && shift(@checkout_line) eq "source_sha=$manifest{source_sha}"
+      && shift(@checkout_line) eq "source_tree=$manifest{source_tree}"
+      && shift(@checkout_line) eq "path\tmode\tblob\tsha256\tsize";
+  die "$run source checkout ledger inventory mismatch\n"
+    unless @checkout_line == @source_tree_order;
+  for my $index (0 .. $#source_tree_order) {
+    my ($path, $mode, $blob, $sha, $size, @extra) =
+      split /\t/, $checkout_line[$index], -1;
+    my $expected_path = $source_tree_order[$index];
+    my ($expected_mode, $expected_blob, $expected_size) =
+      @{$source_tree_entry{$expected_path}};
+    die "$run source checkout ledger row mismatch\n"
+      unless !@extra
+        && defined($size)
+        && $path eq $expected_path
+        && $mode eq $expected_mode
+        && $blob eq $expected_blob
+        && $sha =~ /\A[0-9a-f]{64}\z/
+        && $sha eq $source_worktree_sha{$path}
+        && $size =~ /\A(?:0|[1-9][0-9]*)\z/
+        && $size == $expected_size;
+  }
 
   my %log_terminal = (
     "cargo-build" => "CARGO_BUILD_OK",
