@@ -37,20 +37,36 @@ expect_failure() {
   assert_contains "$label" "$output" "$expected"
 }
 
+SOURCE_BINDING_ACCEPTANCES=0
+
+record_source_binding_failure() {
+  local label=$1
+  local expected=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    printf 'RED: %s unexpectedly passed\n' "$label" >&2
+    SOURCE_BINDING_ACCEPTANCES=$((SOURCE_BINDING_ACCEPTANCES + 1))
+    return
+  fi
+  assert_contains "$label" "$output" "$expected"
+}
+
 write_pom() {
   local path=$1
   local artifact=$2
   local platform=$3
+  local version=${4:-$VERSION}
   {
     printf '<project><modelVersion>4.0.0</modelVersion>'
     printf '<groupId>com.zw3rk.bean</groupId>'
-    printf '<artifactId>%s</artifactId><version>%s</version>' "$artifact" "$VERSION"
+    printf '<artifactId>%s</artifactId><version>%s</version>' "$artifact" "$version"
     if [[ "$platform" == 1 ]]; then
       printf '<dependencyManagement><dependencies>'
       while IFS=$'\t' read -r _ dependency dependency_kind _; do
         [[ "$dependency_kind" == "library" ]] || continue
         printf '<dependency><groupId>com.zw3rk.bean</groupId>'
-        printf '<artifactId>%s</artifactId><version>%s</version>' "$dependency" "$VERSION"
+        printf '<artifactId>%s</artifactId><version>%s</version>' "$dependency" "$version"
         printf '<scope>runtime</scope></dependency>'
       done < <(tail -n +2 "$TABLE")
       printf '</dependencies></dependencyManagement>'
@@ -63,17 +79,18 @@ write_module_metadata() {
   local path=$1
   local artifact=$2
   local platform=$3
+  local version=${4:-$VERSION}
   {
     printf '{"formatVersion":"1.1","component":'
     printf '{"group":"com.zw3rk.bean","module":"%s","version":"%s"}' \
-      "$artifact" "$VERSION"
+      "$artifact" "$version"
     if [[ "$platform" == 1 ]]; then
       printf ',"variants":[{"name":"apiElements","dependencyConstraints":['
       local comma=
       while IFS=$'\t' read -r _ dependency dependency_kind _; do
         [[ "$dependency_kind" == "library" ]] || continue
         printf '%s{"group":"com.zw3rk.bean","module":"%s","version":{"requires":"%s"}}' \
-          "$comma" "$dependency" "$VERSION"
+          "$comma" "$dependency" "$version"
         comma=,
       done < <(tail -n +2 "$TABLE")
       printf ']}]'
@@ -86,21 +103,22 @@ write_module_metadata() {
 
 fresh_repository() {
   local name=$1
+  local version=${2:-$VERSION}
   local repository="$TMP/$name"
   mkdir -p "$repository/$GROUP_PATH"
   while IFS=$'\t' read -r _ artifact kind _; do
-    local coordinate="$repository/$GROUP_PATH/$artifact/$VERSION"
+    local coordinate="$repository/$GROUP_PATH/$artifact/$version"
     mkdir -p "$coordinate"
-    write_pom "$coordinate/$artifact-$VERSION.pom" "$artifact" \
-      "$([[ "$kind" == "platform" ]] && printf 1 || printf 0)"
-    write_module_metadata "$coordinate/$artifact-$VERSION.module" "$artifact" \
-      "$([[ "$kind" == "platform" ]] && printf 1 || printf 0)"
+    write_pom "$coordinate/$artifact-$version.pom" "$artifact" \
+      "$([[ "$kind" == "platform" ]] && printf 1 || printf 0)" "$version"
+    write_module_metadata "$coordinate/$artifact-$version.module" "$artifact" \
+      "$([[ "$kind" == "platform" ]] && printf 1 || printf 0)" "$version"
     if [[ "$kind" == "library" ]]; then
-      printf 'jar:%s:%s\n' "$artifact" "$VERSION" >"$coordinate/$artifact-$VERSION.jar"
-      printf 'sources:%s:%s\n' "$artifact" "$VERSION" \
-        >"$coordinate/$artifact-$VERSION-sources.jar"
-      printf 'javadoc:%s:%s\n' "$artifact" "$VERSION" \
-        >"$coordinate/$artifact-$VERSION-javadoc.jar"
+      printf 'jar:%s:%s\n' "$artifact" "$version" >"$coordinate/$artifact-$version.jar"
+      printf 'sources:%s:%s\n' "$artifact" "$version" \
+        >"$coordinate/$artifact-$version-sources.jar"
+      printf 'javadoc:%s:%s\n' "$artifact" "$version" \
+        >"$coordinate/$artifact-$version-javadoc.jar"
     fi
   done < <(tail -n +2 "$TABLE")
   printf '%s\n' "$repository"
@@ -209,6 +227,27 @@ expect_failure "wrong verifier source HEAD" \
   --source-sha "$SOURCE_SHA" "$positive"
 git -C "$source_identity" checkout -q --detach "$SOURCE_SHA"
 
+unrelated_source="$TMP/unrelated-source"
+git init -q "$unrelated_source"
+git -C "$unrelated_source" config user.name "Artifact proof fixture"
+git -C "$unrelated_source" config user.email "artifact-proof@example.invalid"
+printf 'this commit deliberately lacks the verifier, table, and checker\n' \
+  >"$unrelated_source/README"
+git -C "$unrelated_source" add README
+git -C "$unrelated_source" -c commit.gpgsign=false commit -qm \
+  "fixture: unrelated source repository"
+unrelated_sha=$(git -C "$unrelated_source" rev-parse HEAD)
+unrelated_version="0.1.0-cut.${unrelated_sha:0:12}"
+unrelated_repository=$(fresh_repository unrelated-artifacts "$unrelated_version")
+"$GENERATOR" --write --source-sha "$unrelated_sha" \
+  --repository "$unrelated_repository"
+[[ ! -e "$unrelated_source/scripts/verify-local-artifact-repository.sh" ]] \
+  || fail "unrelated source fixture unexpectedly contains the verifier"
+record_source_binding_failure "unrelated verifier source repository" \
+  "verifier script root HEAD does not equal source SHA" \
+  "$VERIFIER" --source-repository "$unrelated_source" \
+  --source-sha "$unrelated_sha" "$unrelated_repository"
+
 symlink_repository="$TMP/symlink-repository"
 ln -s "$positive" "$symlink_repository"
 expect_failure "repository symlink" "repository path must not be a symlink" \
@@ -231,6 +270,19 @@ tuple="$TMP/artifact-tuple.properties"
 "$VERIFIER" --source-sha "$SOURCE_SHA" \
   --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat" \
   >/dev/null
+
+source_subdirectory_tuple="$source_identity/artifact-tuple.properties"
+record_source_binding_failure "verifier source repository subdirectory" \
+  "verifier source repository must name its Git top-level" \
+  "$VERIFIER" --source-repository "$source_identity/scripts" \
+  --source-sha "$SOURCE_SHA" --compare-repository "$second_repeat" \
+  --tuple-output "$source_subdirectory_tuple" "$first_repeat"
+rm -f "$source_subdirectory_tuple"
+[[ -z "$(git -C "$source_identity" status --porcelain=v1 --untracked-files=all)" ]] \
+  || fail "source-subdirectory negative left its source fixture dirty"
+((SOURCE_BINDING_ACCEPTANCES == 0)) \
+  || fail "$SOURCE_BINDING_ACCEPTANCES source-binding negatives unexpectedly passed"
+
 grep -Fxq 'format=bean-local-split-artifact-tuple-v1' "$tuple" \
   || fail "reproducibility comparison omitted tuple format"
 grep -Fxq "cut_sha=$SOURCE_SHA" "$tuple" \
