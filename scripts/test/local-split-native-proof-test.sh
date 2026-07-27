@@ -416,6 +416,25 @@ common=(
   --output "$bundle"
 )
 
+if [[ -n "${BEAN_NATIVE_PROOF_REAL_NIX_GIT-}" ]]; then
+  [[ "$BEAN_NATIVE_PROOF_REAL_NIX_GIT" == /nix/store/*/bin/git \
+    && -x "$BEAN_NATIVE_PROOF_REAL_NIX_GIT" ]] \
+    || fail "BEAN_NATIVE_PROOF_REAL_NIX_GIT must name a pinned Nix-store Git"
+  nix_git_preflight_common=("${common[@]/$fake_git/$BEAN_NATIVE_PROOF_REAL_NIX_GIT}")
+  nix_git_preflight_common=("${nix_git_preflight_common[@]/$fake_perl/$system_perl}")
+  nix_git_preflight_common=("${nix_git_preflight_common[@]:1}")
+  nix_git_preflight_common=(
+    "${nix_git_preflight_common[@]/$source_sha/0000000000000000000000000000000000000000}"
+  )
+  nix_git_preflight_common=(
+    "${nix_git_preflight_common[@]:0:${#nix_git_preflight_common[@]}-2}"
+    --output "$output_parent/nix-git-preflight"
+  )
+  expect_failure "actual pinned Nix Git passes executable-authority preflight" \
+    "tool root HEAD differs from source SHA" \
+    "$coordinator" "${nix_git_preflight_common[@]}"
+fi
+
 git_environment_names=(
   GIT_ALTERNATE_OBJECT_DIRECTORIES
   GIT_ATTR_NOSYSTEM
@@ -617,8 +636,51 @@ printf '%s\n' '[core]' "fsmonitor = $TMP/included-hostile-fsmonitor" \
 git -C "$source_repository" config include.path "$included_config"
 expect_failure "included repository-local executable config is rejected" \
   "unsafe repository-local Git configuration" \
-  verify_fixture "$bundle"
+verify_fixture "$bundle"
 git -C "$source_repository" config --unset include.path
+
+symlink_config_source="$TMP/symlink-config-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$symlink_config_source"
+find "$symlink_config_source/fixture-native" -type f -exec chmod 0444 {} +
+symlink_config_git_dir=$(git -C "$symlink_config_source" rev-parse --absolute-git-dir)
+mv "$symlink_config_git_dir/config" "$TMP/symlink-config-external"
+ln -s "$TMP/symlink-config-external" "$symlink_config_git_dir/config"
+expect_failure "repository config symlink is rejected" \
+  "unsafe repository-local Git configuration storage" \
+  verify_fixture_repository "$symlink_config_source" "$bundle"
+
+hardlink_config_source="$TMP/hardlink-config-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$hardlink_config_source"
+find "$hardlink_config_source/fixture-native" -type f -exec chmod 0444 {} +
+hardlink_config_git_dir=$(git -C "$hardlink_config_source" rev-parse --absolute-git-dir)
+ln "$hardlink_config_git_dir/config" "$TMP/hardlink-config-external"
+expect_failure "repository config external hardlink is rejected" \
+  "repository-local Git configuration must not be a hard link" \
+  verify_fixture_repository "$hardlink_config_source" "$bundle"
+
+config_swap_source="$TMP/config-swap-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$config_swap_source"
+find "$config_swap_source/fixture-native" -type f -exec chmod 0444 {} +
+config_swap_git_dir=$(git -C "$config_swap_source" rev-parse --absolute-git-dir)
+expect_failure "repository config replacement during verification" \
+  "Git configuration storage changed during verification" \
+  env \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_CONFIG_AFTER_CHECK="$config_swap_git_dir/config" \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$config_swap_source" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl"
+[[ -f "$config_swap_git_dir/config" \
+  && -f "$config_swap_git_dir/config.pre-swap-original" ]] \
+  || fail "config replacement test did not preserve both storage versions"
+rm "$config_swap_git_dir/config"
+mv "$config_swap_git_dir/config.pre-swap-original" "$config_swap_git_dir/config"
 
 mv "$git_tools" "$git_tools.original"
 ln -s "$git_tools.original" "$git_tools"
@@ -816,6 +878,41 @@ expect_failure "verifier rejects symlinked Git loose-object fanout" \
   "symlink or special entry in Git object storage" \
   verify_fixture_repository "$symlink_fanout_source" "$bundle"
 
+loose_hardlink_source="$TMP/loose-hardlink-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$loose_hardlink_source"
+find "$loose_hardlink_source/fixture-native" -type f -exec chmod 0444 {} +
+loose_object=$(
+  printf 'external loose-object authority\n' \
+    | git -C "$loose_hardlink_source" hash-object -w --stdin
+)
+loose_hardlink_git_dir=$(git -C "$loose_hardlink_source" rev-parse --absolute-git-dir)
+loose_object_path="$loose_hardlink_git_dir/objects/${loose_object:0:2}/${loose_object:2}"
+ln "$loose_object_path" "$TMP/loose-object-external-hardlink"
+expect_failure "Git loose object external hardlink is rejected" \
+  "Git object file must not be a hard link" \
+  verify_fixture_repository "$loose_hardlink_source" "$bundle"
+
+pack_hardlink_source="$TMP/pack-hardlink-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$pack_hardlink_source"
+find "$pack_hardlink_source/fixture-native" -type f -exec chmod 0444 {} +
+git -C "$pack_hardlink_source" -c gc.auto=0 gc --quiet
+pack_hardlink_git_dir=$(git -C "$pack_hardlink_source" rev-parse --absolute-git-dir)
+pack_object_path=$(find "$pack_hardlink_git_dir/objects/pack" -type f -name '*.pack' -print -quit)
+[[ -n "$pack_object_path" ]] || fail "pack hardlink fixture did not create a pack file"
+ln "$pack_object_path" "$TMP/pack-object-external-hardlink"
+expect_failure "Git pack object external hardlink is rejected" \
+  "Git object file must not be a hard link" \
+  verify_fixture_repository "$pack_hardlink_source" "$bundle"
+
+tracked_hardlink_source="$TMP/tracked-hardlink-source"
+git clone -q --no-local --no-hardlinks "$seed_repository" "$tracked_hardlink_source"
+find "$tracked_hardlink_source/fixture-native" -type f -exec chmod 0444 {} +
+ln "$tracked_hardlink_source/settings.gradle.kts" \
+  "$TMP/tracked-authority-external-hardlink"
+expect_failure "tracked authority external hardlink is rejected" \
+  "tracked authority file must not be a hard link" \
+  verify_fixture_repository "$tracked_hardlink_source" "$bundle"
+
 shared_tool_repository="$TMP/shared-tool-repository"
 shared_source_repository="$TMP/shared-source-repository"
 git -C "$seed_repository" worktree add -q --detach "$shared_tool_repository" "$source_sha"
@@ -887,6 +984,67 @@ expect_failure "work-root replacement after cleanup identity check" \
 [[ -n "$(find -P "$output_parent" -maxdepth 2 \
   -name after-check-replacement-sentinel -print -quit)" ]] \
   || fail "cleanup deleted the after-check replacement root"
+
+validation_swap_parent="$TMP/validation-swap"
+mkdir "$validation_swap_parent"
+expect_failure "validation output directory replacement" \
+  "validation output directory identity changed; preserving replacement" \
+  env \
+    TMPDIR="$validation_swap_parent" \
+    BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_AFTER_CHECK=1 \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl"
+[[ -n "$(find -P "$validation_swap_parent" -maxdepth 2 \
+  -name validation-replacement-sentinel -print -quit)" ]] \
+  || fail "validation output replacement was not preserved"
+[[ -n "$(find -P "$validation_swap_parent" -maxdepth 1 \
+  -type d -name '*.pre-swap-original' -print -quit)" ]] \
+  || fail "original validation output directory was not preserved"
+
+verifier_swap_marker="$TMP/verifier-swap-executed"
+expect_failure "source-bound verifier replacement after final check" \
+  "executing verifier differs from candidate verifier" \
+  env \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_AFTER_CHECK=1 \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_MARKER="$verifier_swap_marker" \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/verifier-swap"
+[[ ! -e "$verifier_swap_marker" ]] \
+  || fail "replacement verifier executed instead of the private byte-captured verifier"
+[[ -f "$verifier" && -f "$verifier.pre-swap-original" ]] \
+  || fail "verifier replacement test did not preserve both verifier versions"
+rm "$verifier"
+mv "$verifier.pre-swap-original" "$verifier"
+
+bundle_swap_output="$output_parent/bundle-source-swap"
+expect_failure "verified bundle source replacement before publication" \
+  "verified bundle source identity changed; preserving work root" \
+  env BEAN_NATIVE_PROOF_FIXTURE_SWAP_BUNDLE_AFTER_CHECK=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$bundle_swap_output"
+[[ -n "$(find -P "$output_parent" -maxdepth 3 \
+  -name bundle-replacement-sentinel -print -quit)" ]] \
+  || fail "bundle source replacement was not preserved"
+[[ -n "$(find -P "$output_parent" -maxdepth 2 \
+  -type d -name 'bundle.pre-swap-original' -print -quit)" ]] \
+  || fail "original verified bundle was not preserved"
+
+publication_collision_output="$output_parent/publication-collision"
+expect_failure "late output collision is preserved by exact no-replace publication" \
+  "atomic no-replace publication refused occupied output" \
+  env BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_OUTPUT_BEFORE_PUBLICATION=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$publication_collision_output"
+[[ "$(cat "$publication_collision_output")" == "preserve this output collision" ]] \
+  || fail "exact no-replace publication modified the colliding output"
 
 wrong_row_seed="$TMP/wrong-row-seed"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
