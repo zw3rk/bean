@@ -246,9 +246,9 @@ cmp -s "$expected_payload" "$manifest_paths" \
   || fail "bundle file inventory differs from the exact $owner owner inventory"
 
 metadata="$bundle/gradle/verification-metadata.xml"
-metadata_error=$(
-  LC_ALL=C perl - "$metadata" "$bundle" "$expected_payload" "$version" \
-    <<'PERL' 2>&1
+metadata_error_file="$tmp/metadata-error"
+if ! LC_ALL=C perl - "$metadata" "$bundle" "$expected_payload" "$version" \
+  >"$metadata_error_file" 2>&1 <<'PERL'
 use strict;
 use warnings;
 
@@ -449,6 +449,9 @@ $top_level =~ s{<!--.*?-->}{}sg;
 die "verification metadata contains an unsupported top-level policy\n"
   unless $top_level =~ /^\s*$/;
 PERL
-) || fail "bundle verification metadata policy or lock completeness failure: $metadata_error"
+then
+  metadata_error=$(<"$metadata_error_file")
+  fail "bundle verification metadata policy or lock completeness failure: $metadata_error"
+fi
 
 printf 'bundle_sha256=%s\n' "$(sha256_file "$manifest")"
