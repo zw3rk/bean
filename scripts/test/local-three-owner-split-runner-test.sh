@@ -71,6 +71,7 @@ set -euo pipefail
 epoch=
 require_remediated=0
 acceptance_bundle=
+machine_authority_count=0
 repository=
 while (($#)); do
   case "$1" in
@@ -84,6 +85,16 @@ while (($#)); do
     --local-split-acceptance-bundle)
       shift
       acceptance_bundle=${1-}
+      ;;
+    --local-split-proof-tool-root|--local-split-artifact-repository|\
+--local-split-expected-git|--local-split-expected-gradle|\
+--local-split-expected-java|--local-split-expected-cargo|\
+--local-split-expected-rustc|--local-split-expected-java-home|\
+--local-split-expected-libsodium|--local-split-expected-libblst|\
+--local-split-expected-libsecp256k1)
+      shift
+      [[ -n "${1-}" ]] || exit 1
+      machine_authority_count=$((machine_authority_count + 1))
       ;;
     -*)
       printf 'fixture API gate: unknown option: %s\n' "$1" >&2
@@ -119,6 +130,10 @@ if [[ -n "$acceptance_bundle" ]]; then
   }
   [[ -f "$repository/build/r12-classes.marker" ]] || {
     printf 'fixture API gate: R12 classes were not built before the checker\n' >&2
+    exit 1
+  }
+  [[ "$machine_authority_count" -eq 11 ]] || {
+    printf 'fixture API gate: full machine authority is required\n' >&2
     exit 1
   }
 fi
@@ -175,6 +190,9 @@ repository=
 bundle=
 accepted_table=
 tuple=
+proof_tool_root=
+artifact_repository=
+authority_count=0
 zw3rk=
 bitgong=
 kalxas=
@@ -183,6 +201,15 @@ while (($#)); do
     --repository) shift; repository=${1-} ;;
     --bundle) shift; bundle=${1-} ;;
     --accepted-table) shift; accepted_table=${1-} ;;
+    --proof-tool-root) shift; proof_tool_root=${1-} ;;
+    --artifact-repository) shift; artifact_repository=${1-} ;;
+    --expected-git|--expected-gradle|--expected-java|--expected-cargo|\
+--expected-rustc|--expected-java-home|--expected-libsodium|\
+--expected-libblst|--expected-libsecp256k1)
+      shift
+      [[ -n "${1-}" ]] || exit 1
+      authority_count=$((authority_count + 1))
+      ;;
     --artifact-tuple) shift; tuple=${1-} ;;
     --zw3rk-owner-proof-bundle) shift; zw3rk=${1-} ;;
     --bitgongjakso-owner-proof-bundle) shift; bitgong=${1-} ;;
@@ -192,13 +219,17 @@ while (($#)); do
   shift
 done
 [[ -d "$repository" && -d "$bundle" && -f "$bundle/manifest.tsv" ]] || exit 1
+[[ -d "$proof_tool_root" && -d "$artifact_repository" \
+  && "$authority_count" -eq 9 ]] || exit 1
 [[ -f "$accepted_table" && -f "$tuple" ]] || exit 1
 [[ -f "$zw3rk/manifest.tsv" && -f "$bitgong/manifest.tsv" \
   && -f "$kalxas/manifest.tsv" ]] || exit 1
 grep -Fxq 'format=bean-local-split-acceptance-bundle-v1-fixture' \
   "$bundle/manifest.tsv"
 printf 'source_sha=%s\n' "$(git -C "$repository" rev-parse HEAD)"
-printf 'machine_proof_scope=artifact+configuration+global-closure\n'
+printf 'machine_proof_scope=artifact+configuration+native+distribution+global-closure\n'
+printf 'native_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE\n'
+printf 'distribution_rows=DIST-BITGONG,DIST-KALXAS\n'
 printf 'acceptance_bundle_sha256=%s\n' \
   "$(shasum -a 256 "$bundle/manifest.tsv" | awk '{print $1}')"
 VERIFIER
@@ -288,6 +319,18 @@ write_external_inputs() {
   local cut_sha=$2
   local fixture=$3
   mkdir -p "$base/inputs" "$base/artifacts/.bean-evidence"
+  git clone -q --no-local "$fixture" "$base/inputs/proof-tool-root"
+  mkdir -p "$base/inputs/runtime/tools" "$base/inputs/runtime/java-home" \
+    "$base/inputs/runtime/libsodium" "$base/inputs/runtime/libblst" \
+    "$base/inputs/runtime/libsecp256k1"
+  cp "$TMP/tool-real/gradle" "$base/inputs/runtime/tools/gradle"
+  for tool in git java cargo rustc; do
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'printf "fixture %s\\\\n"\n' "$tool"
+    } >"$base/inputs/runtime/tools/$tool"
+  done
+  chmod 0555 "$base/inputs/runtime/tools/"*
   write_archive_authority \
     "$base/inputs/coordinator-archive-authority.properties" \
     "$base/coordinator/transaction"
@@ -479,6 +522,16 @@ runner_prepare() {
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
+    --proof-tool-root "$base/inputs/proof-tool-root" \
+    --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-gradle "$base/inputs/runtime/tools/gradle" \
+    --expected-java "$base/inputs/runtime/tools/java" \
+    --expected-cargo "$base/inputs/runtime/tools/cargo" \
+    --expected-rustc "$base/inputs/runtime/tools/rustc" \
+    --expected-java-home "$base/inputs/runtime/java-home" \
+    --expected-libsodium "$base/inputs/runtime/libsodium" \
+    --expected-libblst "$base/inputs/runtime/libblst" \
+    --expected-libsecp256k1 "$base/inputs/runtime/libsecp256k1" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -505,6 +558,16 @@ runner_prepare_without_archive_authority() {
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
+    --proof-tool-root "$base/inputs/proof-tool-root" \
+    --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-gradle "$base/inputs/runtime/tools/gradle" \
+    --expected-java "$base/inputs/runtime/tools/java" \
+    --expected-cargo "$base/inputs/runtime/tools/cargo" \
+    --expected-rustc "$base/inputs/runtime/tools/rustc" \
+    --expected-java-home "$base/inputs/runtime/java-home" \
+    --expected-libsodium "$base/inputs/runtime/libsodium" \
+    --expected-libblst "$base/inputs/runtime/libblst" \
+    --expected-libsecp256k1 "$base/inputs/runtime/libsecp256k1" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -534,6 +597,16 @@ runner_publish() {
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
+    --proof-tool-root "$base/inputs/proof-tool-root" \
+    --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-gradle "$base/inputs/runtime/tools/gradle" \
+    --expected-java "$base/inputs/runtime/tools/java" \
+    --expected-cargo "$base/inputs/runtime/tools/cargo" \
+    --expected-rustc "$base/inputs/runtime/tools/rustc" \
+    --expected-java-home "$base/inputs/runtime/java-home" \
+    --expected-libsodium "$base/inputs/runtime/libsodium" \
+    --expected-libblst "$base/inputs/runtime/libblst" \
+    --expected-libsecp256k1 "$base/inputs/runtime/libsecp256k1" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -560,6 +633,16 @@ runner_stage_zw3rk() {
     --artifact-repository "$base/artifacts" \
     --artifact-tuple "$base/inputs/artifact-tuple.properties" \
     --local-split-acceptance-bundle "$base/inputs/local-split-acceptance" \
+    --proof-tool-root "$base/inputs/proof-tool-root" \
+    --expected-git "$base/inputs/runtime/tools/git" \
+    --expected-gradle "$base/inputs/runtime/tools/gradle" \
+    --expected-java "$base/inputs/runtime/tools/java" \
+    --expected-cargo "$base/inputs/runtime/tools/cargo" \
+    --expected-rustc "$base/inputs/runtime/tools/rustc" \
+    --expected-java-home "$base/inputs/runtime/java-home" \
+    --expected-libsodium "$base/inputs/runtime/libsodium" \
+    --expected-libblst "$base/inputs/runtime/libblst" \
+    --expected-libsecp256k1 "$base/inputs/runtime/libsecp256k1" \
     --zw3rk-notice "$base/inputs/zw3rk.NOTICE" \
     --bitgongjakso-notice "$base/inputs/bitgongjakso.NOTICE" \
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
@@ -654,6 +737,20 @@ grep -Fxq "local_split_acceptance_bundle=$acceptance_canonical" "$plan" \
   || fail "prepare plan did not bind the external local split acceptance path"
 grep -Fxq "local_split_acceptance_manifest_sha256=$acceptance_sha" "$plan" \
   || fail "prepare plan did not bind the local split acceptance manifest"
+for binding in \
+  "proof_tool_root=$base/inputs/proof-tool-root" \
+  "expected_git=$base/inputs/runtime/tools/git" \
+  "expected_gradle=$base/inputs/runtime/tools/gradle" \
+  "expected_java=$base/inputs/runtime/tools/java" \
+  "expected_cargo=$base/inputs/runtime/tools/cargo" \
+  "expected_rustc=$base/inputs/runtime/tools/rustc" \
+  "expected_java_home=$base/inputs/runtime/java-home" \
+  "expected_libsodium=$base/inputs/runtime/libsodium" \
+  "expected_libblst=$base/inputs/runtime/libblst" \
+  "expected_libsecp256k1=$base/inputs/runtime/libsecp256k1"; do
+  grep -Fxq "$binding" "$plan" \
+    || fail "prepare plan omitted machine authority: $binding"
+done
 [[ "$(shasum -a 256 \
     "$base/coordinator/transaction/inputs/local-split-acceptance/manifest.tsv" \
     | awk '{print $1}')" == "$acceptance_sha" ]] \
