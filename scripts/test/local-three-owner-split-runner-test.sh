@@ -17,8 +17,17 @@ REAL_GIT=$(
     print $path;
   ' "$REAL_GIT"
 )
+REAL_PERL=$(command -v perl)
+REAL_PERL=$(
+  perl -MCwd=realpath -e '
+    my $path = realpath($ARGV[0]);
+    die "cannot resolve fixture Perl\n" unless defined $path;
+    print $path;
+  ' "$REAL_PERL"
+)
 mkdir "$TMP/bin"
 mkdir "$TMP/tool-real"
+mkdir "$TMP/path-shadow"
 cat >"$TMP/bin/gitleaks" <<'GITLEAKS'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -34,6 +43,15 @@ chmod +x "$TMP/bin/gitleaks"
   printf 'exec %q "$@"\n' "$REAL_GIT"
 } >"$TMP/bin/git"
 chmod +x "$TMP/bin/git"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf 'if [[ -n "${BEAN_SPLIT_RUNNER_TEST_PERL_SHADOW_LOG:-}" ]]; then\n'
+  printf '  printf "shadow perl invoked\\\\n" >>"$BEAN_SPLIT_RUNNER_TEST_PERL_SHADOW_LOG"\n'
+  printf 'fi\n'
+  printf 'exec %q "$@"\n' "$REAL_PERL"
+} >"$TMP/path-shadow/perl"
+chmod +x "$TMP/path-shadow/perl"
 cat >"$TMP/tool-real/gradle" <<'GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -715,15 +733,20 @@ expect_failure "API gate rejects the wrong epoch" \
 cache_audit="$base/inputs/owner-cold-cache-audit.tsv"
 expected_git_log="$base/inputs/expected-git.log"
 shadow_git_log="$base/inputs/shadow-git.log"
-rm -f "$expected_git_log" "$shadow_git_log"
+shadow_perl_log="$base/inputs/shadow-perl.log"
+rm -f "$expected_git_log" "$shadow_git_log" "$shadow_perl_log"
 BEAN_OWNER_COLD_CACHE_AUDIT_LOG="$cache_audit" \
 BEAN_SPLIT_RUNNER_TEST_EXPECTED_GIT_LOG="$expected_git_log" \
 BEAN_SPLIT_RUNNER_TEST_GIT_SHADOW_LOG="$shadow_git_log" \
+BEAN_SPLIT_RUNNER_TEST_PERL_SHADOW_LOG="$shadow_perl_log" \
+PATH="$TMP/path-shadow:$PATH" \
   runner_prepare "$fixture" "$cut_sha" "$base"
 [[ -s "$expected_git_log" ]] \
   || fail "runner did not exercise caller-authoritative Git"
 [[ ! -e "$shadow_git_log" ]] \
   || fail "runner used PATH-shadow Git instead of caller authority"
+[[ ! -e "$shadow_perl_log" ]] \
+  || fail "runner used a caller-controlled PATH tool"
 [[ -d "$base/coordinator/transaction" ]] || fail "prepare did not publish coordinator archive"
 [[ $(wc -l <"$cache_audit" | tr -d ' ') == 3 ]] \
   || fail "prepare did not run exactly three owner cold caches"
