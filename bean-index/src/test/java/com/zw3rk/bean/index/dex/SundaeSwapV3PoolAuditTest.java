@@ -29,8 +29,8 @@ import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.dex.SundaeSwapV3.PoolDecodeStatus;
-import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -198,7 +198,7 @@ final class SundaeSwapV3PoolAuditTest {
   private static Transaction.Output poolOutput(byte[] datum, byte[] address) {
     return new Transaction.Output(
         address,
-        new Transaction.Value(738_123_299L, poolValue()),
+        new Transaction.Value(738_123_299L, KalxasFixtures.toLedger(poolValue())),
         0,
         0,
         null,
@@ -209,14 +209,7 @@ final class SundaeSwapV3PoolAuditTest {
     Match.DatumRef datumRef =
         datum == null ? Match.DatumRef.NONE : Match.DatumRef.ofInline(new byte[32], datum);
     return Match.created(
-        new OutputRef(txId(n), 0),
-        0,
-        address,
-        738_123_299L,
-        KalxasFixtures.multiAsset(poolValue()),
-        datumRef,
-        null,
-        point(n));
+        new OutputRef(txId(n), 0), 0, address, 738_123_299L, poolValue(), datumRef, null, point(n));
   }
 
   private static Match referenceTokenMatch(int n) {
@@ -225,7 +218,7 @@ final class SundaeSwapV3PoolAuditTest {
         0,
         scriptAddress(SundaeSwapV3.POOL_POLICY),
         2_000_000L,
-        KalxasFixtures.multiAsset(new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE))),
+        new MultiAsset(Map.of(REFERENCE_TOKEN, BigInteger.ONE)),
         Match.DatumRef.NONE,
         null,
         point(n));

@@ -21,9 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.dex.pending.Dex;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.index.KalxasFixtures;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
@@ -199,7 +200,7 @@ final class SundaeSwapV3TradeDecoderTest {
             .value()
             .multiAsset()
             .quantities()
-            .get(ADA_ROBERT_KENNEDY.order().offerAsset().orElseThrow()),
+            .get(KalxasFixtures.toLedger(ADA_ROBERT_KENNEDY.order().offerAsset().orElseThrow())),
         "payout output returns the offer remainder not consumed by the pool");
     assertEquals(1, payout.value().multiAsset().quantities().size(), "no other payout assets");
     assertEquals(trade.amountOut(), oracle.oracleReceivedAmount().orElseThrow());

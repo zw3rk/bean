@@ -20,6 +20,7 @@ import com.zw3rk.bean.dex.pending.DexOrderLookup;
 import com.zw3rk.bean.dex.pending.PendingDexOrder;
 import com.zw3rk.bean.dex.pending.PendingOrderDetector;
 import com.zw3rk.bean.dex.pending.PendingOrderOutput;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.List;
 import java.util.Optional;
@@ -46,7 +47,7 @@ final class PendingOrderTransactionDetector {
                 output ->
                     new PendingOrderOutput(
                         output.address(),
-                        output.value().multiAsset(),
+                        KalxasFixtures.fromLedger(output.value().multiAsset()),
                         output.value().coin(),
                         Optional.ofNullable(
                             output.datum() == null ? null : output.datum().inline())))

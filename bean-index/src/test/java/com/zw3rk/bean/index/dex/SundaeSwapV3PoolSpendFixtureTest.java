@@ -28,16 +28,17 @@ import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.KalxasFixtures;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ScriptEntry;
 import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
@@ -94,7 +95,11 @@ final class SundaeSwapV3PoolSpendFixtureTest {
       assertArrayEquals(f.newPoolDatum(), newPool.datum().inline(), resource);
       assertArrayEquals(HEX.parseHex(f.newPoolDatumHash()), Blake2b.hash256(f.newPoolDatum()));
       assertTrue(
-          newPool.value().multiAsset().quantities().containsKey(f.poolNft()),
+          newPool
+              .value()
+              .multiAsset()
+              .quantities()
+              .containsKey(KalxasFixtures.toLedger(f.poolNft())),
           "new pool output carries the pool NFT: " + resource);
 
       List<WitnessSet.Redeemer> spendRedeemers =
@@ -376,7 +381,7 @@ final class SundaeSwapV3PoolSpendFixtureTest {
       Transaction.Output out = tx.outputs().get(0);
       PoolState p =
           DEF.decodePool(
-                  out.value().multiAsset(),
+                  KalxasFixtures.fromLedger(out.value().multiAsset()),
                   out.value().coin(),
                   out.datum().inline(),
                   out.address(),
