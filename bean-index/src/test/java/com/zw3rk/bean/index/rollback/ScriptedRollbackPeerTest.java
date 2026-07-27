@@ -18,11 +18,13 @@ package com.zw3rk.bean.index.rollback;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.backend.LsmBackendFactory;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -31,11 +33,18 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 final class ScriptedRollbackPeerTest {
 
@@ -117,6 +126,123 @@ final class ScriptedRollbackPeerTest {
         () ->
             new ScriptedRollbackChainSyncServer(
                 null, reader, reader.firstPoint(), 2, 0, ignored -> {}));
+  }
+
+  @Test
+  void convertsSettledBlocksIntoAnOwnedRollbackWindow() {
+    byte[] firstHash = hash(7);
+    byte[] firstHeader = header(7);
+    byte[] firstBody = body(7);
+    List<SettledBlockReader.Block> settled =
+        List.of(
+            settledBlock(7, 700, firstHash, firstHeader, firstBody),
+            settledBlock(8, 800, hash(8), header(8), body(8)));
+
+    RollbackWindowChainReader reader = RollbackWindowChainReader.fromSettledBlocks(settled);
+    firstHash[0] = 1;
+    firstHeader[0] = 1;
+    firstBody[0] = 1;
+
+    Point firstPoint = reader.firstPoint();
+    assertEquals(7, reader.firstBlockNo());
+    assertEquals(2, reader.windowSize());
+    assertArrayEquals(hash(7), firstPoint.hash());
+    assertArrayEquals(header(7), reader.nextHeader(Point.ORIGIN).orElseThrow().header());
+    assertArrayEquals(body(7), reader.block(firstPoint).orElseThrow());
+
+    byte[] exposedHash = reader.blockByHash(hash(7)).orElseThrow().hash();
+    byte[] exposedHeader = reader.nextHeader(Point.ORIGIN).orElseThrow().header();
+    byte[] exposedBody = reader.block(firstPoint).orElseThrow();
+    exposedHash[0] = 2;
+    exposedHeader[0] = 2;
+    exposedBody[0] = 2;
+
+    assertArrayEquals(hash(7), reader.firstPoint().hash());
+    assertArrayEquals(header(7), reader.nextHeader(Point.ORIGIN).orElseThrow().header());
+    assertArrayEquals(body(7), reader.block(firstPoint).orElseThrow());
+  }
+
+  @Test
+  void rejectsMissingSettledStoreWithoutCreatingItOrTheEventLog(@TempDir Path temporaryDirectory)
+      throws Exception {
+    Path lsmDir = writeManifest(temporaryDirectory, 700, hash(7));
+    Path missingStore = temporaryDirectory.resolve("missing-immutable");
+    Path eventLog = temporaryDirectory.resolve("events/rollback.log");
+
+    assertThrows(
+        SettledBlockReader.InvalidStoreRootException.class,
+        () -> runDriver(lsmDir, missingStore, eventLog, 1));
+
+    assertFalse(Files.exists(missingStore));
+    assertFalse(Files.exists(eventLog));
+  }
+
+  @Test
+  void validatesManifestTipBeforeCreatingTheEventLog(@TempDir Path temporaryDirectory)
+      throws Exception {
+    Path immutable = writeImmutable(temporaryDirectory, 1);
+    Path lsmDir = writeManifest(temporaryDirectory, 701, hash(0));
+    Path eventLog = temporaryDirectory.resolve("events/rollback.log");
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> runDriver(lsmDir, immutable, eventLog, 1));
+
+    assertTrue(failure.getMessage().contains("does not match ImmutableDB block slot"));
+    assertFalse(Files.exists(eventLog));
+  }
+
+  @Test
+  void validatesForwardWindowBeforeCreatingTheEventLog(@TempDir Path temporaryDirectory)
+      throws Exception {
+    Path immutable = writeImmutable(temporaryDirectory, 1);
+    Path lsmDir = writeManifest(temporaryDirectory, 0, hash(0));
+    Path eventLog = temporaryDirectory.resolve("events/rollback.log");
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> runDriver(lsmDir, immutable, eventLog, 1));
+
+    assertTrue(failure.getMessage().contains("required by --forward-count=1"));
+    assertFalse(Files.exists(eventLog));
+  }
+
+  private static SettledBlockReader.Block settledBlock(
+      long blockNumber, long slot, byte[] hash, byte[] header, byte[] body) {
+    return new SettledBlockReader.Block(
+        blockNumber, new SettledBlockReader.Point(slot, hash), header, body);
+  }
+
+  private static Path writeImmutable(Path temporaryDirectory, int count) {
+    Path immutable = temporaryDirectory.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(immutable)) {
+      for (int i = 0; i < count; i++) {
+        db.append(i, 100L * i, hash(i), header(i), body(i));
+      }
+    }
+    return immutable;
+  }
+
+  private static Path writeManifest(Path temporaryDirectory, long slot, byte[] hash)
+      throws IOException {
+    Path lsmDir = temporaryDirectory.resolve("lsm");
+    Files.createDirectories(lsmDir);
+    Properties manifest = new Properties();
+    manifest.setProperty("tipSlot", Long.toString(slot));
+    manifest.setProperty("tipHash", HexFormat.of().formatHex(hash));
+    try (var output = Files.newOutputStream(lsmDir.resolve(LsmBackendFactory.MANIFEST))) {
+      manifest.store(output, "test");
+    }
+    return lsmDir;
+  }
+
+  private static void runDriver(Path lsmDir, Path immutable, Path eventLog, int forwardCount)
+      throws Exception {
+    PreviewLsmRollbackDriverMain.main(
+        new String[] {
+          "--lsm-dir=" + lsmDir,
+          "--immutabledb=" + immutable,
+          "--forward-count=" + forwardCount,
+          "--event-log=" + eventLog
+        });
   }
 
   private static List<RollbackWindowChainReader.Block> blocks(int count) {
