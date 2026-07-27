@@ -77,6 +77,7 @@ lode/handoff/2026-07-23-repository-boundary-coordination.md	split-coordinator-on
 lode/handoff/2026-07-26-cut04-local-artifact-production.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-cut04-node-distribution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-26-three-owner-full-local-split.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/handoff/2026-07-27-zw3rk-source-finalization.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-27-owner-root-cold-check-red.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-27-transactional-local-split-runner.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
@@ -112,6 +113,7 @@ lode/reports/2026-07-26-pkg-07r9-supported-zw3rk-api-census-5272650c8.md	split-c
 lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-cut05b-owner-root-overlays.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/reports/2026-07-27-zw3rk-source-finalization.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md	split-coordinator-only	-	-	-	split-coordinator	-	READY

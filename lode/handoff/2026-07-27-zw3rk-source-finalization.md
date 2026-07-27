@@ -1,0 +1,99 @@
+---
+type: Report
+title: "zw3rk source finalization handoff"
+date: 2026-07-27
+---
+
+# zw3rk source finalization handoff
+
+## Landing state
+
+- Feature branch: `codex/zw3rk-source-finalization`.
+- Feature worktree:
+  `/Users/angerman/Projects/iohk/cardano-bean-zw3rk-finalization-codex`.
+- Requested base: `52dcf2188fc5f487c3ad6477d82e6e7f62d574cb`.
+- RED commits:
+  - `bf7be596d` — initial recoverable finalization contract;
+  - `6157f14dc` — independent no-hardlink clone and exact authority schema;
+  - `a9fbc0856` — production-like audited Git config/hooks;
+  - `cdc385503` — runner-faithful evidence and additional authority/recovery negatives;
+  - `c105a679b` — no-replace/fsync/downstream/protected/recovery P0 closure.
+- Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
+  removal, and protected-tree mutation: not performed.
+
+## Read first
+
+- [Recoverable zw3rk source finalization](../reports/2026-07-27-zw3rk-source-finalization.md)
+- [Transactional local split runner](2026-07-27-transactional-local-split-runner.md)
+- [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md)
+- `scripts/architecture/finalize-zw3rk-source.sh`
+- `scripts/architecture/rename-no-replace.c`
+- `scripts/test/zw3rk-source-finalization-test.sh`
+
+## Accepted implementation boundary
+
+- The existing runner still stops at `ZW3RK_PRUNE_REHEARSAL_STAGED`.
+- The new companion tool requires separate actual-source-replacement authority. Rehearsal
+  authority cannot be reused.
+- The final repository is a no-local/no-hardlink clone with a deterministic child of exact
+  `CUT_SHA`; its tree is exact accepted zw3rk rehearsal tree.
+- The original repository is moved, never copied or deleted, to an external exact same-device
+  backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
+  bundle, and compiled no-replace helper.
+- Normal source publication uses two no-replace rename syscalls with fsynced state and containing
+  directories. Catchable failures restore `FINAL_PREPARED`. Abrupt stops require explicit
+  rollback/complete.
+- The original backup remains until separately reviewed authority permits removal.
+- The protected Bitgongjakso `www` and zw3rk profile trees are path-excluded and full-fingerprint
+  bound.
+
+## Current real-source blockers
+
+The synthetic tool is ready for review, not for immediate normal execution. The current live source
+must first meet all finalizer preconditions:
+
+- exact terminal cut and completed runner archive/rehearsal/downstream evidence;
+- one primary worktree only;
+- master as the only local branch;
+- no stale backup or unsupported ref namespace;
+- clean and sterile filesystem state;
+- exact audited config, origin, master upstream, and tracked-safe hooks; and
+- operator-created external `0600` actual-finalization authority with expected final tree/commit
+  and exact absent backup/stage/failed paths.
+
+Do not weaken those gates to make current state pass. Clean the slate, produce terminal evidence,
+derive the deterministic identities, and create the separate authority.
+
+## Verification
+
+The full synthetic suite passed on Darwin with:
+
+- successful prepare/publish and retained exact original;
+- no-replace destination-race preservation;
+- both catchable-failure and `TERM` rollback positions;
+- `SIGKILL` rollback and complete recovery from both rename positions;
+- unexpected replacement preservation;
+- authority, archive evidence, rehearsal, downstream, source Git, hook/config, and protected-tree
+  tamper negatives; and
+- independent clone, bundle, final ancestry/tree, origin/upstream, fsync journal ordering, and
+  backup identity checks.
+
+Static ShellCheck, Bash syntax, C warning/error compilation, placement fixtures, documentation
+index, and diff gates are recorded in the final feature commit handoff once complete.
+
+## Next safe move
+
+Independently review the feature tip. If accepted:
+
+1. back it up;
+2. rebase it onto the then-current master;
+3. resolve only coordinator manifest/index conflicts;
+4. repeat the focused synthetic/static/documentation gates;
+5. fast-forward merge and remove this worktree/branch;
+6. clean the real worktree/ref slate and generate the terminal runner artifacts;
+7. review the final tree/commit, paths, origin, protected identities, and backup-retention location;
+8. create the separate immutable actual-finalization authority; and only then
+9. run `prepare`, independently inspect/cold-check the stage, and explicitly run `publish`.
+
+If any normal phase stops after a rename, do not move directories manually. Reinvoke the exact
+committed tool and all original arguments with `recover --action rollback|complete`.

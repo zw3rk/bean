@@ -40,11 +40,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=193\tsha256=282eeb23912d3cec36f2d4c2b1f28b2d41e17a1c2feeec4003d935f159877a3d'
+  $'BASE_SHARED_SET\tpaths=195\tsha256=7ddf79d8873f0a1908155c329cad4805470157459f4d1dfdfd8c439e4bb7d5ae'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=196\tsha256=39517b5d6d9ae54a65a865bc5116c914270a7a6294f7340f8e25cb65f707acb7'
+  $'SHARED_SET\tpaths=198\tsha256=5e994f23cce64ca680bf63367341a970a093d87b52ea4c85a25d0713f5b55e8f'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=964d177b472f3a75bdbefeccb9e1e6ff5f69d901b0d8f0b53686eb6b6c51fe83\trows=196'
+  $'PLACEMENT_CATALOG\tsha256=943c0c565207f5a9d63d7d91bea86f63493c7af12b493233c5e51840ef898d7d\trows=198'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -66,6 +66,8 @@ cp "$ROOT/$MANIFEST_REL" "$manifest"
 cp "$ROOT/scripts/check-shared-path-placement.sh" \
   "$fixture/scripts/check-shared-path-placement.sh"
 for path in \
+  lode/handoff/2026-07-27-zw3rk-source-finalization.md \
+  lode/reports/2026-07-27-zw3rk-source-finalization.md \
   scripts/architecture/finalize-zw3rk-source.sh \
   scripts/architecture/rename-no-replace.c \
   scripts/test/zw3rk-source-finalization-test.sh; do
@@ -85,6 +87,8 @@ git -C "$fixture" add \
   "$CATALOG_REL" \
   "$MANIFEST_REL" \
   scripts/check-shared-path-placement.sh \
+  lode/handoff/2026-07-27-zw3rk-source-finalization.md \
+  lode/reports/2026-07-27-zw3rk-source-finalization.md \
   scripts/architecture/finalize-zw3rk-source.sh \
   scripts/architecture/rename-no-replace.c \
   scripts/test/zw3rk-source-finalization-test.sh \

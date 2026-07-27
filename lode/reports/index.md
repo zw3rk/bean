@@ -171,6 +171,7 @@ title: "reports/ index"
 - [Accepted placeholder retirement rebased onto the R4 parent](2026-07-26-placeholder-retirement-9196949a6.md)
 - [ARTIFACT-BOM-V0 accepted family readiness](2026-07-27-artifact-bom-v0-readiness.md)
 - [CUT-05B complete owner root overlays](2026-07-27-cut05b-owner-root-overlays.md)
+- [Recoverable zw3rk source finalization](2026-07-27-zw3rk-source-finalization.md)
 - [P3 ledger-accounting provider exact R12 frontier](2026-07-27-p3-ledger-accounting-provider-r12-frontier.md)
 - [PKG-06B repository boundary contract catalog](2026-07-27-pkg-06b-repository-boundary-contracts.md)
 - [PKG-07B-R12 API-remediation fan-out at `c7a7927b1`](2026-07-27-pkg-07b-api-remediation-fanout-r12.md)

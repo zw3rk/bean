@@ -1,0 +1,215 @@
+---
+type: Report
+title: "Recoverable zw3rk source finalization"
+date: 2026-07-27
+---
+
+# Recoverable zw3rk source finalization
+
+## Outcome
+
+`scripts/architecture/finalize-zw3rk-source.sh` supplies the deliberately separate actual zw3rk
+source-finalization phase that the three-owner runner stops short of performing. The tool is local
+only. It does not run `git-filter-repo`, rewrite the accepted pre-cut history, contact a remote,
+push, deploy, delete the original repository, or infer authority from the coordinator archive.
+
+The selected mechanism is:
+
+1. require the accepted `ZW3RK_PRUNE_REHEARSAL_STAGED` coordinator state and exact downstream
+   `ACCEPTED` evidence;
+2. build a fully independent `git clone --no-local --no-hardlinks` repository;
+3. create one deterministic commit whose parent is exactly `CUT_SHA` and whose tree is exactly the
+   accepted zw3rk rehearsal tree;
+4. cold-check that repository and all accepted downstream roots before source mutation;
+5. fsync the plan, journal, repository, bundle, and containing directories;
+6. no-replace rename the original source to a separately authority-bound same-device backup;
+7. no-replace rename the prepared zw3rk repository to the exact source path;
+8. verify the published repository and retained original again; and
+9. retain the original backup and verified `git bundle --all` until a separate future authority
+   releases them.
+
+No normal-mode execution was performed by this package. All move, signal, collision, and recovery
+tests use uniquely created synthetic repositories below `mktemp`.
+
+## Why this mechanism
+
+### Rejected: in-place history filtering
+
+An in-place filter would rewrite accepted commit/tag identities, invalidate artifact and authority
+bindings, remove or rewrite remote state, and strand linked worktrees. Its rollback boundary would
+be a collection of reflogs and backups rather than the exact original repository. It also solves
+the wrong problem: the zw3rk master worktree must become owner-only, while the accepted pre-cut
+history should remain available.
+
+### Insufficient alone: ordinary fast-forward in the live source
+
+A prepared child commit could be fast-forwarded into the source repository, but checkout would
+edit thousands of paths in place. A signal or filesystem failure could leave a partially updated
+index/worktree, and the exact original administrative state would no longer be a one-rename
+rollback object.
+
+### Selected: independent prepared repository plus journaled swap
+
+The independent repository is completely inspectable before the first source rename. The original
+directory inode and all of its Git metadata remain byte-for-byte in the authority-bound backup
+after success. Catchable failures return to the prepared layout. Abrupt stops leave two exact
+objects whose locations are resolved only by explicit `recover --action rollback|complete`.
+
+The transaction is implemented as a companion command rather than another large runner function.
+It consumes the runner archive and accepted rehearsal state, but has a separate immutable authority
+and separate fsynced journal. This keeps rehearsal authority incapable of granting source
+replacement.
+
+## History shape
+
+The final commit is deterministic:
+
+```text
+FINAL_ZW3RK
+├── parent: CUT_SHA
+├── tree: accepted zw3rk rehearsal HEAD^{tree}
+├── author/committer: Cardano Bean Split Coordinator
+├── timestamp: CUT_SHA committer timestamp
+└── message: cut: finalize zw3rk retained source at CUT_SHA
+```
+
+Therefore the new master preserves every ancestor reachable from `CUT_SHA`, while its checked-out
+tree contains only the accepted zw3rk retained root.
+
+## Separate authority
+
+The authority must be a caller-owned, non-symlink, single-link regular file with mode `0600`,
+outside the source, rehearsal, archive, backup, and protected trees. It has exactly these lines,
+in this order, with one final LF and no duplicates or extra blank lines:
+
+```properties
+format=bean-zw3rk-source-finalization-authority-v1
+scope=REPLACE_SOURCE_WITH_ZW3RK_ONLY_MASTER
+cut_sha=<full 40-hex CUT>
+source_repository=<exact canonical source>
+coordinator_archive=<exact canonical archive>
+zw3rk_rehearsal_repository=<exact canonical rehearsal>
+final_stage_repository=<archive>/finalization/staged/zw3rk-final
+backup_repository=<exact absent same-device path outside archive>
+failed_final_repository=<archive>/finalization/failed/zw3rk-final
+expected_final_tree=<full 40-hex Git tree>
+expected_final_commit=<full 40-hex deterministic commit>
+origin_url=<exact audited origin>
+protected_www_repository=<exact protected www>
+protected_profile_tree=<exact protected profile tree>
+```
+
+Every command receives every path and `CUT_SHA` again. The prepare plan binds the authority path,
+device/inode, SHA-256, all explicit inputs, source/rehearsal/final root inodes, expected Git
+identities, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash,
+compiler identity, and compiled rename-helper hash. Publish and recovery require those bindings
+again.
+
+## Preconditions
+
+The source must:
+
+- be a canonical, clean and sterile non-bare Git repository on symbolic `master` at exact
+  `CUT_SHA`;
+- have one primary worktree and no linked worktrees, shallow state, alternates, active operation,
+  lock, stash, replacement, backup, or non-master local branch;
+- contain only tags and remote refs already absorbed by `CUT_SHA`;
+- have exactly one audited `origin`, exact master upstream, and a restricted local-config schema;
+- have only the exact tracked-safe `pre-commit`, `commit-msg`, and `pre-push` hooks, with active
+  bytes and executable modes equal to `scripts/hooks/<name>` at `CUT_SHA`; and
+- pass full Git object closure verification.
+
+The finalizer disables hooks and user-controlled Git transport for all plumbing. It deliberately
+reconstructs the accepted final config, origin/master tracking, refs, and three regular hook files.
+The exact original config and regular/symlink hook representation remain unchanged in the backup.
+
+The coordinator archive must remain caller-owned mode `0700`, recursively symlink/special-free, and
+bound to `ZW3RK_PRUNE_REHEARSAL_STAGED`. zw3rk, Kalxas, and Bitgongjakso tree ledgers are recomputed
+against the accepted evidence. All three owner roots repeat clean policy and fresh-cache cold
+checks before publication.
+
+## Protected and recovery state
+
+The existing coordinator archive can contain:
+
+- the finalization plan and fsynced state journal;
+- the independent symlink-free final repository;
+- source config/ref/hook evidence;
+- a verified `git bundle --all`; and
+- the compiled, hash-bound no-replace rename helper.
+
+It must not contain the opaque original repository directory. The accepted archive contract is
+recursively symlink-free, while the source legitimately contains tracked repository-local hook
+symlinks. The original backup is therefore a separately authority-bound same-device path outside
+the archive.
+
+Protected `www` and profile paths are hard exclusions from every source, stage, backup, failed, and
+archive target. Prepare binds their root identities and full recursive no-follow fingerprints,
+including extended attributes on Darwin. Every later phase recomputes them.
+
+## Journal and recovery DAG
+
+```text
+FINAL_PREPARED
+    │
+    ├─ fsynced SOURCE_MOVE_PENDING
+    │        └─ source ──no-replace──> backup
+    │
+    ├─ fsynced SOURCE_BACKED_UP / FINAL_MOVE_PENDING
+    │        └─ stage ───no-replace──> source
+    │
+    └─ FINAL_PUBLISHED_UNVERIFIED
+             ├─ verify + cold check ──> ZW3RK_SOURCE_FINALIZED
+             └─ catchable failure ───> quarantine final
+                                         ─> restore original
+                                         ─> restore final stage
+                                         ─> FINAL_PREPARED
+
+SIGKILL/power loss ──> recover --action rollback|complete
+                       (exact object identities only; never guess/overwrite)
+```
+
+The state file is written to a private temporary file, fsynced, atomically replaced, and its
+directory fsynced before each namespace rename. The source/stage and both source/backup parents
+must be on the same device. A small committed C helper invokes Darwin `renameatx_np(RENAME_EXCL)`
+or Linux `renameat2(RENAME_NOREPLACE)`; unsupported kernels fail closed. The helper is compiled
+from the exact `CUT_SHA` blob with caller compiler flags removed, then stored and hash-bound inside
+the finalization evidence. No compiled binary is committed.
+
+Recovery classifies only the recorded original and final root inodes with their accepted Git
+identities. Unexpected source, backup, stage, failed-final, authority, or evidence replacements
+remain in place. `rollback` restores original-at-source plus final-at-stage. `complete` produces
+final-at-source plus original-at-backup. Neither action deletes the backup.
+
+## TDD and verification
+
+The synthetic suite covers:
+
+- deterministic parent/tree/commit identity and final symbolic master;
+- exact authority schema, owner/mode/link/identity/byte binding and expected-ID tampering;
+- accepted runner state, downstream evidence, and zw3rk final-tree-ledger tampering;
+- clean/sterile source, detached/wrong branch, linked worktree, extra/stash refs, operation state,
+  unsafe config, and mutated tracked hook rejection;
+- independent clone with no alternates or shared/hardlinked regular-file inode;
+- exact origin, upstream, config, refs, hook, source inode, no-follow tree, and bundle preservation;
+- downstream and rehearsal changes after prepare;
+- protected repository/profile changes;
+- journal/fsync/parent-directory ordering around both renames;
+- no-replace destination races;
+- catchable failure and `TERM` rollback after each source mutation;
+- `SIGKILL` recovery in both rollback and complete directions; and
+- unexpected replacement preservation.
+
+Focused commands:
+
+```text
+bash scripts/test/zw3rk-source-finalization-test.sh
+nix develop -c shellcheck -x \
+  scripts/architecture/finalize-zw3rk-source.sh \
+  scripts/test/zw3rk-source-finalization-test.sh
+bash scripts/test/shared-path-placement-test.sh
+bash scripts/check-shared-path-placement.sh
+bash -n scripts/architecture/finalize-zw3rk-source.sh \
+  scripts/test/zw3rk-source-finalization-test.sh
+git diff --check
+```
