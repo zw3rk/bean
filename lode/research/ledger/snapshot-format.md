@@ -28,6 +28,35 @@ Tarball contents:
 directory but with more setup + an uncertified ancillary key; use only for an
 arbitrary recent point.)
 
+## Supported owner-external reader contract
+
+`ledger-conway` exposes
+`com.zw3rk.bean.ledger.conway.api.LedgerSnapshotReader` as the narrow
+snapshot boundary for split consumers. `open(snapshotDir, networkId, limits)`
+requires regular non-symlink `meta` and `state` files plus either
+`tables/tvar` or the legacy flat `tables`; it checks `utxohd-mem`, table codec
+1, the state CRC, and configured state/table/allocation bounds before
+publishing values.
+
+The byte contract is deliberately asymmetric:
+
+- `Header.rawProtocolParametersCbor` is an owned copy of the **exact source
+  item** from `state`. It is retained byte-for-byte because N2C consumers can
+  need the snapshot's deployed positional-array representation.
+- `Output.canonicalTxOutCbor` is **not** a captured or verbatim table value.
+  MemPack is decoded to copied address/value/datum/reference-script semantics,
+  nested datum/native-script CBOR is decoded and canonicalized, assets are
+  sorted deterministically, and a fresh Conway TxOut map is encoded. Plutus
+  program bytes remain the opaque payload of their semantic byte string.
+
+Outputs are read through one active, forward-only, creator-thread-confined
+cursor. The cursor reports a declared count for definite maps and a consumed
+count for both map forms, validates complete EOF at exhaustion, and releases
+its channel and mapping arena on close or decode failure. The reader does not
+retain every TxIn merely to prove global uniqueness—that would violate the
+bounded-heap purpose—so an importing keyed store must reject duplicate
+references.
+
 ## Decode path — `state` → PParams (CBOR; our codec handles it)
 
 ```
