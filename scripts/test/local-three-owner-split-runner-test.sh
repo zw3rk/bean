@@ -142,6 +142,9 @@ write_external_inputs() {
   local cut_sha=$2
   local fixture=$3
   mkdir -p "$base/inputs" "$base/artifacts/.bean-evidence"
+  write_archive_authority \
+    "$base/inputs/coordinator-archive-authority.properties" \
+    "$base/coordinator/transaction"
   printf 'zw3rk owner-specific notice\n' >"$base/inputs/zw3rk.NOTICE"
   printf 'Bitgongjakso owner-specific notice\n' >"$base/inputs/bitgongjakso.NOTICE"
   printf 'Kalxas owner-specific notice\n' >"$base/inputs/kalxas.NOTICE"
@@ -173,6 +176,16 @@ write_external_inputs() {
   } >"$base/inputs/artifact-tuple.properties"
 }
 
+write_archive_authority() {
+  local path=$1
+  local approved_archive=$2
+  {
+    printf 'format=bean-coordinator-archive-authority-v1\n'
+    printf 'approved_archive=%s\n' "$approved_archive"
+  } >"$path"
+  chmod 0600 "$path"
+}
+
 runner_prepare() {
   local fixture=$1
   local cut_sha=$2
@@ -188,6 +201,8 @@ runner_prepare() {
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -196,6 +211,7 @@ runner_publish() {
   local fixture=$1
   local cut_sha=$2
   local base=$3
+  local archive=${4:-"$base/coordinator/transaction"}
   "$RUNNER" publish-downstream --fixture-mode \
     --source-repository "$fixture" \
     --cut-sha "$cut_sha" \
@@ -206,7 +222,9 @@ runner_publish() {
     --kalxas-notice "$base/inputs/kalxas.NOTICE" \
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
-    --coordinator-archive "$base/coordinator/transaction" \
+    --coordinator-archive "$archive" \
+    --coordinator-archive-authority \
+      "$base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties"
 }
@@ -226,6 +244,8 @@ runner_stage_zw3rk() {
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -254,10 +274,34 @@ runner_prepare "$fixture" "$cut_sha" "$base"
   || fail "prepare published final downstream paths"
 grep -Fxq 'state=PREPARED' "$base/coordinator/transaction/state.properties" \
   || fail "prepare state is not PREPARED"
+authority="$base/inputs/coordinator-archive-authority.properties"
+authority_sha=$(shasum -a 256 "$authority" | awk '{print $1}')
+plan="$base/coordinator/transaction/plan.properties"
+state="$base/coordinator/transaction/state.properties"
+grep -Fxq "coordinator_archive_authority=$authority" "$plan" \
+  || fail "prepare plan did not bind the external archive authority path"
+grep -Fxq "coordinator_archive_authority_sha256=$authority_sha" "$plan" \
+  || fail "prepare plan did not bind the external archive authority hash"
+grep -Fxq "coordinator_archive_approved_path=$base/coordinator/transaction" "$plan" \
+  || fail "prepare plan did not bind the approved archive path"
+grep -Fxq "coordinator_archive_authority=$authority" "$state" \
+  || fail "prepare state did not bind the external archive authority path"
+grep -Fxq "coordinator_archive_authority_sha256=$authority_sha" "$state" \
+  || fail "prepare state did not bind the external archive authority hash"
+grep -Fxq "coordinator_archive_approved_path=$base/coordinator/transaction" "$state" \
+  || fail "prepare state did not bind the approved archive path"
 [[ $(<"$base/coordinator/transaction/staged/kalxas/NOTICE") == \
   "Kalxas owner-specific notice" ]] || fail "Kalxas NOTICE bytes changed"
 [[ $(<"$base/coordinator/transaction/staged/bitgongjakso/NOTICE") == \
   "Bitgongjakso owner-specific notice" ]] || fail "Bitgongjakso NOTICE bytes changed"
+
+mv "$authority" "$authority.accepted"
+write_archive_authority "$authority" "$base/coordinator/transaction"
+expect_failure "archive authority swap" \
+  "coordinator archive authority caller identity changed after prepare" \
+  runner_publish "$fixture" "$cut_sha" "$base"
+rm "$authority"
+mv "$authority.accepted" "$authority"
 
 mv "$base/inputs/kalxas.NOTICE" "$base/inputs/kalxas.NOTICE.accepted"
 printf 'swapped notice\n' >"$base/inputs/kalxas.NOTICE"
@@ -270,6 +314,12 @@ runner_publish "$fixture" "$cut_sha" "$base"
   || fail "publish-downstream did not publish both repositories"
 grep -Fxq 'state=DOWNSTREAM_PUBLISHED' "$base/coordinator/transaction/state.properties" \
   || fail "publish state is not DOWNSTREAM_PUBLISHED"
+
+printf 'tampered=1\n' >>"$authority"
+expect_failure "archive authority bytes before zw3rk stage" \
+  "coordinator archive authority caller bytes changed after prepare" \
+  runner_stage_zw3rk "$fixture" "$cut_sha" "$base"
+write_archive_authority "$authority" "$base/coordinator/transaction"
 
 kalxas_tree=$(sed -n 's/^tree_sha256=//p' \
   "$base/coordinator/transaction/evidence/kalxas/final.properties")
@@ -328,6 +378,8 @@ expect_failure "validation evidence promotion interruption" \
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -396,6 +448,8 @@ expect_failure "zw3rk staging interruption" \
     --kalxas-target "$base/kalxas/cardano-bean" \
     --bitgongjakso-target "$base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$base/inputs/zw3rk-prune-authority.properties" \
     --downstream-validation "$base/inputs/downstream-validation.properties"
@@ -423,6 +477,43 @@ expect_failure "stale SHA" "source HEAD does not equal CUT_SHA" \
 [[ ! -e "$stale_base/coordinator/transaction" ]] \
   || fail "stale SHA left a coordinator archive"
 
+authority_fixture=$(prepare_fixture archive-authority)
+authority_sha_cut=$(git -C "$authority_fixture" rev-parse HEAD)
+authority_base="$TMP/archive-authority/run"
+mkdir -p "$authority_base/kalxas" "$authority_base/bitgongjakso" \
+  "$authority_base/coordinator"
+write_external_inputs "$authority_base" "$authority_sha_cut" "$authority_fixture"
+authority_file="$authority_base/inputs/coordinator-archive-authority.properties"
+chmod 0644 "$authority_file"
+expect_failure "permissive archive authority" \
+  "coordinator archive authority must be owned by the current caller with mode 0600" \
+  runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "permissive archive authority rejection created the archive"
+chmod 0600 "$authority_file"
+mv "$authority_file" "$authority_file.accepted"
+ln -s "$authority_file.accepted" "$authority_file"
+expect_failure "symlink archive authority" \
+  "coordinator archive authority must not be a symlink" \
+  runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "symlink archive authority rejection created the archive"
+rm "$authority_file"
+mv "$authority_file.accepted" "$authority_file"
+write_archive_authority "$authority_file" "$authority_base/coordinator/alternate"
+expect_failure "unapproved coordinator archive" \
+  "coordinator archive differs from approved external authority" \
+  runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "unapproved archive rejection created the archive"
+write_archive_authority "$authority_file" "$authority_base/coordinator/transaction"
+printf 'unexpected=property\n' >>"$authority_file"
+expect_failure "extended archive authority format" \
+  "coordinator archive authority must contain exactly the version and approved path" \
+  runner_prepare "$authority_fixture" "$authority_sha_cut" "$authority_base"
+[[ ! -e "$authority_base/coordinator/transaction" ]] \
+  || fail "malformed archive authority rejection created the archive"
+
 symlink_fixture=$(prepare_fixture symlink)
 symlink_sha=$(git -C "$symlink_fixture" rev-parse HEAD)
 symlink_base="$TMP/symlink/run"
@@ -448,6 +539,8 @@ expect_failure "path collision" "split output paths collide" \
     --kalxas-target "$collision_base/kalxas/cardano-bean" \
     --bitgongjakso-target "$collision_base/kalxas/cardano-bean" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$collision_base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 protected_www=/Users/angerman/Projects/bitgongjakso/www
@@ -469,6 +562,8 @@ expect_failure "protected Bitgongjakso www target" \
     --kalxas-target "$collision_base/kalxas/cardano-bean" \
     --bitgongjakso-target "$protected_www" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$collision_base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 if [[ -n "$protected_www_head" ]]; then
@@ -488,6 +583,8 @@ expect_failure "vertical-tab path" "contains a C0 or DEL byte" \
     --kalxas-target "$collision_base/kalxas/cardano"$'\v'"bean" \
     --bitgongjakso-target "$collision_base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$collision_base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 expect_failure "DEL path" "contains a C0 or DEL byte" \
@@ -501,6 +598,8 @@ expect_failure "DEL path" "contains a C0 or DEL byte" \
     --kalxas-target "$collision_base/kalxas/cardano"$'\177'"bean" \
     --bitgongjakso-target "$collision_base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$collision_base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$collision_base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$collision_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority "$collision_base/inputs/zw3rk-prune-authority.properties"
 
@@ -522,6 +621,8 @@ expect_failure "prepare interruption" "injected fixture interruption after Kalxa
   --kalxas-target "$interrupt_base/kalxas/cardano-bean" \
   --bitgongjakso-target "$interrupt_base/bitgongjakso/cardano-bean" \
   --coordinator-archive "$interrupt_base/coordinator/transaction" \
+  --coordinator-archive-authority \
+    "$interrupt_base/inputs/coordinator-archive-authority.properties" \
   --zw3rk-prune-staging "$interrupt_base/zw3rk-prune-rehearsal" \
   --zw3rk-prune-authority "$interrupt_base/inputs/zw3rk-prune-authority.properties"
 [[ ! -e "$interrupt_base/coordinator/transaction" \
@@ -535,6 +636,31 @@ publish_base="$TMP/publish/run"
 mkdir -p "$publish_base/kalxas" "$publish_base/bitgongjakso" "$publish_base/coordinator"
 write_external_inputs "$publish_base" "$publish_sha" "$publish_fixture"
 runner_prepare "$publish_fixture" "$publish_sha" "$publish_base"
+alternate_archive="$publish_base/coordinator/alternate-transaction"
+cp -R "$publish_base/coordinator/transaction" "$alternate_archive"
+chmod 0700 "$alternate_archive"
+alternate_plan="$alternate_archive/plan.properties"
+alternate_state="$alternate_archive/state.properties"
+perl -pi -e \
+  "s#^coordinator_archive=.*#coordinator_archive=$alternate_archive#;" \
+  "$alternate_plan"
+perl -pi -e \
+  "s#^coordinator_archive_approved_path=.*#coordinator_archive_approved_path=$alternate_archive#;" \
+  "$alternate_plan" "$alternate_state"
+alternate_plan_sha=$(shasum -a 256 "$alternate_plan" | awk '{print $1}')
+perl -pi -e "s/^plan_sha256=.*/plan_sha256=$alternate_plan_sha/" \
+  "$alternate_state"
+alternate_state_sha=$(shasum -a 256 "$alternate_state" | awk '{print $1}')
+expect_failure "coherently rewritten alternate archive" \
+  "coordinator archive differs from approved external authority" \
+  runner_publish "$publish_fixture" "$publish_sha" "$publish_base" \
+    "$alternate_archive"
+[[ $(shasum -a 256 "$alternate_state" | awk '{print $1}') == \
+  "$alternate_state_sha" ]] \
+  || fail "alternate archive rejection mutated state"
+[[ ! -e "$publish_base/kalxas/cardano-bean" \
+  && ! -e "$publish_base/bitgongjakso/cardano-bean" ]] \
+  || fail "alternate archive rejection published a downstream target"
 
 mode_fixture=$(prepare_fixture archive-mode)
 mode_sha=$(git -C "$mode_fixture" rev-parse HEAD)
@@ -598,6 +724,8 @@ expect_failure "publish interruption" "injected fixture interruption after Kalxa
     --kalxas-target "$publish_base/kalxas/cardano-bean" \
     --bitgongjakso-target "$publish_base/bitgongjakso/cardano-bean" \
     --coordinator-archive "$publish_base/coordinator/transaction" \
+    --coordinator-archive-authority \
+      "$publish_base/inputs/coordinator-archive-authority.properties" \
     --zw3rk-prune-staging "$publish_base/zw3rk-prune-rehearsal" \
     --zw3rk-prune-authority \
       "$publish_base/inputs/zw3rk-prune-authority.properties"
