@@ -40,11 +40,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=170\tsha256=93c858591187744b599e207a26afc3f89169d8ffe3afdbbcbdca3d8815b13e79'
+  $'BASE_SHARED_SET\tpaths=173\tsha256=a4773a45c3e54157eeee202afb60495266fc14d58a96cbb2f5bf6453c2d0cc58'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=173\tsha256=aa17b38e6be72be10df5fb4310fb6956843dc17e5fbd0cc2209e94987791ae2d'
+  $'SHARED_SET\tpaths=176\tsha256=b38f620262807fc0176332de7cc3e9a69e8718b8640bd7dd57812c49fb020cce'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=10e279644dccb68bf58b4715814279da3f3945adb938c4f8a753733ba5d68548\trows=173'
+  $'PLACEMENT_CATALOG\tsha256=8045ddd5ef4c19f760009e474b27640b301431a79b423eb9695f9747748e32fa\trows=176'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -141,11 +141,17 @@ expect_failure "owner destinations are injective" \
   "$CHECKER" "$fixture"
 restore_fixture
 
+perl -ni -e 'print unless m{^config/architecture/kalxas-root-template/NOTICE\t}' "$catalog"
+expect_failure "owner NOTICE delivery cannot be dropped" \
+  "missing placement row for config/architecture/kalxas-root-template/NOTICE" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
 perl -pi -e \
-  's/^NOTICE\towner-root-generated\tbitgongjakso,zw3rk,kalxas\tNOTICE\towner-specific\tall-owners\towner-specific-notice-granted\tREADY$/NOTICE\towner-root-copy\tbitgongjakso,zw3rk,kalxas\tNOTICE\t-\tsplit-coordinator\t-\tREADY/' \
+  's{^NOTICE\tsplit-coordinator-only\t-\t-\t-\tsplit-coordinator\t-\tREADY$}{NOTICE\towner-root-copy\tbitgongjakso,zw3rk,kalxas\tNOTICE\t-\tsplit-coordinator\t-\tREADY}' \
   "$catalog"
-expect_failure "notice cannot become a byte-exact shared copy" \
-  "NOTICE must stay owner-generated under granted owner-specific wording" \
+expect_failure "source notice cannot claim owner roots" \
+  "duplicate owner-root destination bitgongjakso:NOTICE" \
   "$CHECKER" "$fixture"
 restore_fixture
 

@@ -10,9 +10,10 @@ This is root policy, not a materialized destination repository. Readiness:
 `STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`. It defines no release coordinate, artifact location,
 remote, credential, or live action.
 
-The shared `LICENSE`, source `NOTICE`, and license header remain materializer inputs. Owner-specific
-NOTICE assembly is separately blocked and is not guessed by this overlay.
-Legal readiness: `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
+The shared `LICENSE` and license header remain byte-exact materializer inputs. This overlay
+carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the
+upstream zw3rk pte. ltd. attribution required by Apache-2.0 section 4(d).
+Legal readiness: `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 The manual CI workflow is read-only and policy-only. All build, check, publish, release, deploy,
 and materialize Make targets fail closed.

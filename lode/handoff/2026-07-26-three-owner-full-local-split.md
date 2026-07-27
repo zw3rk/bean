@@ -324,9 +324,16 @@ transfer, or live-infrastructure mutation is authorized by this local split.
   replacements, and 49 exclusions. The resolved-set SHA-256 is
   `5fefbbc9dec26bfa3ff8d3387847b2a030504d17cdab9f9ed92c3e5af0dfbd3c`; all 14 root-template
   paths are present. The 173-row shared-placement catalog, SHA-256
-  `42a575836ff6cb563dccc1402c9cb15b5cd5c95817401f7a6100b3e9dea5f590`, has only two explicit
-  authority blockers: owner-specific `NOTICE` wording and the durable split-coordinator archive
-  path.
+  `42a575836ff6cb563dccc1402c9cb15b5cd5c95817401f7a6100b3e9dea5f590`, had two explicit authority
+  blockers. **Owner-specific `NOTICE` wording was granted by the owner on 2026-07-27**: each root
+  template now carries its own `NOTICE`, the placement row is
+  `owner-specific-notice-granted`/`READY`, and `--require-cut-ready` rejects one blocker instead of
+  two. The zw3rk overlay `NOTICE` is byte-identical to the repository-root `NOTICE`; the
+  Bitgongjakso and Kalxas overlays reproduce the upstream zw3rk pte. ltd. attribution in full
+  per Apache-2.0 section 4(d), and add
+  `비공작소 (Bit Workshop co., ltd.), bitgongjakso.co.kr, a subsidiary of zw3rk pte. ltd.` with
+  `moritz@bitgongjakso.co.kr`. **The durable split-coordinator archive path remains ungranted and
+  is now the only blocked placement row.**
 - The 48-row repository-boundary catalog is exact: 39 `SOURCE-READY`, three `SOURCE-BLOCKED`, and
   six `DEPLOY-BLOCKED`. The source blockers are `API-JAVA-BITGONG-V0`,
   `API-JAVA-KALXAS-V0`, and `ARTIFACT-BOM-V0`. Neither the R12 census nor the complete manifest
@@ -362,7 +369,7 @@ transfer, or live-infrastructure mutation is authorized by this local split.
 | CUT-03K | Resolve Kalxas module/API/build boundary | PENDING | zero Kalxas-to-zw3rk source project edges |
 | CUT-03B | Resolve Bitgongjakso relay/tool/wallet/API/build boundary | PENDING | zero Bitgongjakso-to-zw3rk source project edges |
 | CUT-04 | Build aligned immutable local zw3rk artifact family, BOM, and node distribution | IMPLEMENTED; POST-REBASE RUNTIME RERUN PENDING | producer ledger and cold owner consumers exist; the pinned zw3rk node archive plus separate Bitgong external-N2C consumer are rebased, with actual `installDist`/producer proofs still pending |
-| CUT-05 | Final zero-conditional manifests and root templates | IMPLEMENTED; TWO AUTHORITY INPUTS BLOCK CUT-READY | `--require-final` passes at `f39e0ca10` with 8,599 exact paths, zero conditionals, and all 14 root-template paths; owner-specific `NOTICE` wording and the durable coordinator archive path remain ungranted |
+| CUT-05 | Final zero-conditional manifests and root templates | IMPLEMENTED; ONE AUTHORITY INPUT BLOCKS CUT-READY | `--require-final` passes at `f39e0ca10` with 8,599 exact paths, zero conditionals, and all 14 root-template paths; owner-specific `NOTICE` wording granted 2026-07-27 (15 root-template paths), durable coordinator archive path still ungranted |
 | CUT-06 | Deterministic history materializers and transactional local runner | RUNNER IMPLEMENTED; NORMAL PREPARE BLOCKED BY FINAL CUT INPUTS | repeated fixture output/path/history hashes match; tested three-phase journal/rollback runner exists; final committed tuple, NOTICE files, archive path, and cold owner roots still required |
 | CUT-07K | Create and validate final local Kalxas repository | PENDING | clean independent build/test/policy closure |
 | CUT-07B | Create and validate final local Bitgongjakso repository | PENDING | clean independent build/test/policy closure |
@@ -379,10 +386,11 @@ the boundary catalog still has the three source blockers `API-JAVA-BITGONG-V0`,
 `API-JAVA-KALXAS-V0`, and `ARTIFACT-BOM-V0`. CUT-03K and CUT-03B must close that remaining
 cross-owner source/API/artifact graph before D-02B can be sought.
 
-CUT-05's exact row set and all 14 root-template paths are implemented. It cannot become cut-ready
-until two authority inputs are supplied: owner-specific `NOTICE` wording and a durable
-split-coordinator archive path. Those values must not be inferred. A live CUT-06 materialization
-also still requires the final accepted cut tuple and cold owner-root proofs.
+CUT-05's exact row set and all 15 root-template paths are implemented. Owner-specific `NOTICE`
+wording was granted on 2026-07-27 and is no longer a blocker. It cannot become cut-ready until the
+remaining authority input is supplied: a durable split-coordinator archive path. That value must
+not be inferred. A live CUT-06 materialization also still requires the final accepted cut tuple and
+cold owner-root proofs.
 
 The CUT-04 artifact family now includes the explicit `node-observability-api` local-publication
 plugin and platform constraint. The Bitgongjakso external consumer compiles and tests the staged
@@ -464,6 +472,8 @@ accepting any returned branch.
 | 2026-07-27 | R12 default checker and `--require-remediated` | default PASS at exact structural base `c7a7927b1`; strict mode EXPECTED RED at exactly 860 remediation/blocked/overapproximation rows; no D-02B/publication authority |
 | 2026-07-27 | lode classifier/resolver and documentation gates | PASS: 1,860 exact assignments, zero lode conditionals, canonical set `ebde5be6…`; links, anchors, ADR numbering, and OKF frontmatter green |
 | 2026-07-27 | three-owner `--require-final`; shared-placement checker | manifest PASS: 8,599 tracked paths, zero conditionals, 14 root-template paths; placement PASS as an explicit inventory with only `NOTICE` wording and durable coordinator archive authority blocked |
+| 2026-07-27 | owner `NOTICE` grant: `scripts/test/owner-root-templates-test.sh`; `scripts/test/shared-path-placement-test.sh`; both checkers; `nix develop -c shellcheck` on the four changed scripts | PASS: 15 root-template paths per owner, `LEGAL readiness=READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`, `--require-cut-ready` rejects 1 blocker (was 2); new negatives cover dropped upstream attribution, missing owner attribution, absent/diverged/bare-copy NOTICE, and legal-marker regression |
+| 2026-07-27 | `scripts/check-three-owner-extraction-manifests.sh` | PRE-EXISTING RED, not from the NOTICE grant: `lode/reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md` (added by `be8756523`) is an unclassified tracked path; reproduced on unmodified `master` |
 | 2026-07-27 | boundary-contract, dependency-direction, and generated-inventory gates | PASS: contracts `39 SOURCE-READY / 3 SOURCE-BLOCKED / 6 DEPLOY-BLOCKED`; graph `38 projects / 113 main / 18 test / 0 exceptions`; 13 application distributions |
 
 ## Next safe move
@@ -471,8 +481,8 @@ accepting any returned branch.
 Close the R12 remediation/API/artifact work before any source cut: resolve the exact 860-row
 non-`PROPOSED` domain, accept replacements for the three source-blocked boundary contracts, and
 seek D-02B only from that regenerated, strict-green evidence. Separately obtain the owner-specific
-`NOTICE` wording and durable coordinator archive path, then pin the final cut tuple and rerun the
-immutable producer plus both cold owner consumers.
+durable coordinator archive path (owner-specific `NOTICE` wording was granted 2026-07-27), then
+pin the final cut tuple and rerun the immutable producer plus both cold owner consumers.
 
 Do not create or materialize either final repository yet. The transactional runner may be used
 only after those authority inputs and exact source/artifact gates are accepted.

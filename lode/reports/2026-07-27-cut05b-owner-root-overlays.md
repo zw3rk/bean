@@ -39,7 +39,8 @@ The checker rejects missing or extra root paths, wrong or foreign projects, cond
 stale two-project claims, local/composite/sibling/file dependency fallbacks, snapshots or dynamic
 versions, actionable publish/deploy/live targets, and absent shared legal inputs. Every owner
 README, `AGENTS.md`, `CLAUDE.md`, Makefile, and CI policy must contain exactly that owner's
-readiness marker plus `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`; explicit READY prose or another
+readiness marker plus `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`; a regression to the former
+`BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY` marker, or another
 owner's marker is rejected. The four prose/Make policy roots are also pinned to their approved
 byte-content SHA-256 identities, so an unrecognized continuation, rewording, or appended authority
 claim fails even when it evades semantic phrase matching.
@@ -61,7 +62,11 @@ The overlays are structural contracts, not destination repositories.
 - Bitgongjakso and Kalxas are
   `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`.
 - Shared `LICENSE`, source `NOTICE`, and `config/license-header.txt` are required inputs.
-  Owner-specific NOTICE assembly remains `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
+  Owner-specific NOTICE assembly is now `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`: the owner
+  granted the wording on 2026-07-27 and each root template carries its own `NOTICE`. The
+  zw3rk overlay NOTICE is byte-identical to the repository-root `NOTICE`; the Bitgongjakso and
+  Kalxas overlays reproduce the upstream zw3rk pte. ltd. attribution in full, as
+  Apache-2.0 section 4(d) requires of a derivative distribution.
 
 No project build file was changed. Cross-owner `project(...)` relationships have not been converted
 to immutable coordinates, and no coordinate, artifact URI, publication repository, release SHA, or
@@ -80,8 +85,9 @@ The rebase onto the landed CUT-05A and PKG-06B work extends placement as follows
 - `scripts/check-owner-root-templates.sh`,
   `scripts/test/owner-root-templates-test.sh`, and this report remain split-coordinator-only;
 - the existing 14 Bitgongjakso template rows remain owner-root-template placements;
-- shared legal-file and module-layer placements retain their existing semantics; NOTICE must not
-  be promoted while its wording authority is unresolved.
+- shared legal-file and module-layer placements retain their existing semantics; the NOTICE row
+  is `owner-specific-notice-granted`/`READY` and must stay owner-generated — it may not be
+  demoted to a byte-exact shared copy.
 
 The reconciled ledger is exact:
 
@@ -92,8 +98,8 @@ The reconciled ledger is exact:
 - placement catalog: 167 rows,
   SHA-256 `b4fb0ce0125e6ab7beb1ce2956541167cc32bc75aad6b96ae69110febdf91fa6`.
 
-The only blocked placement rows remain owner-specific NOTICE wording and the durable coordinator
-archive path.
+The durable coordinator archive path is now the only blocked placement row; owner-specific NOTICE
+wording was granted on 2026-07-27.
 
 ## Verification
 
@@ -109,7 +115,11 @@ archive path.
 No Gradle execution is appropriate: downstream builds are intentionally blocked pending exact
 coordinate conversion and artifact lock.
 
-Negative fixtures include NOTICE/readiness promotion in policy prose, alternate legal-authorization
+Negative fixtures include a downstream NOTICE that drops the upstream zw3rk pte. ltd.
+attribution, a downstream NOTICE missing its owner attribution, an absent overlay NOTICE, an zw3rk
+overlay NOTICE that diverges from the repository root, a bare upstream copy used as a downstream
+NOTICE, a legal-marker regression to the blocked form, readiness promotion in policy prose,
+alternate legal-authorization
 language, wrong owner and legal markers, `pull_request_target`, `actions: write`, an unpinned
 action, an extra command, plain-scalar continuation, quoted `run` and permission keys, a flow-map
 step, a fully quoted attacker reusable workflow with `secrets: inherit`, and direct secret

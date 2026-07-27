@@ -14,7 +14,7 @@ This is the structural root policy for the Bean node product described by ADR-00
 `NOT_D01B_NOT_CUT_AUTHORITY` applies. This overlay is
 `STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`; no source cut, artifact publication, remote creation,
 credential access, or deployment is authorized.
-Legal readiness is `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
+Legal readiness is `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 ## Verification
 

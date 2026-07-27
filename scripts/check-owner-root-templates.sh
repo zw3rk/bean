@@ -38,7 +38,7 @@ $| = 1;
 my ($root) = @ARGV;
 my $layers_path = "config/architecture/module-layers.tsv";
 my $sentinel = "NOT_D01B_NOT_CUT_AUTHORITY";
-my $legal_readiness = "BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY";
+my $legal_readiness = "READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY";
 my @policy_paths = qw(
   .github/workflows/ci.yml
   AGENTS.md
@@ -52,6 +52,7 @@ my @template_paths = (
   "AGENTS.md",
   "CLAUDE.md",
   "Makefile",
+  "NOTICE",
   "README.md",
   "build.gradle.kts",
   "buildSrc/build.gradle.kts",
@@ -95,33 +96,33 @@ my %group = (
 my %approved_policy_sha256 = (
   zw3rk => {
     "README.md" =>
-      "4f1251276017d74b51ffd1944e57c046bbc63bc157255dd58394a812784723e8",
+      "97bae0fa210d14f4acd431bb0cf7fd382c911f874331875d79137c806d0e6e29",
     "AGENTS.md" =>
-      "707812783720a1e90e8a9da717ae6d8497ce7088909a640e756c83f2e93655a2",
+      "7349af6c900d1adbca5e41f693cd44b0d4c1a6cb8ec5243e6491c9d4e796de12",
     "CLAUDE.md" =>
-      "4bcbb72be02d21861589c5d2a4ed0c897d72a393cbd3f484b0e679483664a26a",
+      "c63e59be0ffce51db097c79c787646efce653e2c7a10197981f2a8534436e944",
     "Makefile" =>
-      "07f1a413d88cfa5efe91db54c7ac6cea557e1141796965b26e6f6e90c47a3985",
+      "b57a50d7d3de51d840c1629f5eddadd7ad2ab224dcdc1e93943b0d403e7c76a8",
   },
   bitgongjakso => {
     "README.md" =>
-      "08d899cac9b530dee1a0ec21f269fb2c2d7ac6e05250018274ef47fab33ba013",
+      "a0a81f9e41c19b9030045d9fbf095885be4f095d0638beb06cbbc5a6ee6aa74b",
     "AGENTS.md" =>
-      "d705e52b01a98b4793e622e105718ff3671555f0a230f9fd66885e5c94431399",
+      "4f5d6948b93ecdb4732ef8ec7a17ec04e9d3401a5e254db6285bc35657a01e06",
     "CLAUDE.md" =>
-      "399f27c8b71d5e86bd15b800fac8a6f992135989fdda1f831682bdace064ca90",
+      "c2057644fa25dc785188ccd0f4a258ce59faefacf38197ad8f06d972ce13e7e3",
     "Makefile" =>
-      "fcbf963436c9b1d842a8cea9a23785482ecf66386673d081eb5479f883eaeca4",
+      "eb9bde8ccf667dbd36639f1ffb3f6998df7c2758453518068fe130b1b3051699",
   },
   kalxas => {
     "README.md" =>
-      "75973c3dd538215b1a46170b01ec216582f2918930e52da006053a597c2629d9",
+      "193785359a1a34ed3db9ef1465a061fb4e77c6314dd2c80d4a7d20f8bc0c43fb",
     "AGENTS.md" =>
-      "6076893cbd371e7688b03ce9e2bbfdb27851c9b69fd6fb11672c3dc8c8b266af",
+      "f17a56fb54c384c59f8c25bb4bdce050a1e0a31ddf1b3070cace56dbfedc4e25",
     "CLAUDE.md" =>
-      "9467990c3a4f068630156b79769b2d420e48bd4d8ef230cd3a91702318612a95",
+      "8b0c6e5a24678ab9743df038ab607cd81a897eae2ecf2bc6fc751028f28a9183",
     "Makefile" =>
-      "fcbf963436c9b1d842a8cea9a23785482ecf66386673d081eb5479f883eaeca4",
+      "eb9bde8ccf667dbd36639f1ffb3f6998df7c2758453518068fe130b1b3051699",
   },
 );
 my $canonical_workflow_template = <<'WORKFLOW';
@@ -153,7 +154,7 @@ jobs:
 # NOT_D01B_NOT_CUT_AUTHORITY. This manual structural workflow has no secrets, write permission,
 # artifact publication, deployment, product build, or live-system job.
 # Readiness: __OWNER_READINESS__.
-# Legal readiness: BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
+# Legal readiness: READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
 WORKFLOW
 
 sub fail {
@@ -288,6 +289,30 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       "\t", "100644", $relative, sha256_hex($bytes)) . "\n";
   }
 
+  my $owner_notice = $content{"NOTICE"};
+  fail("$owner NOTICE does not open with the owner root identity $root_name{$owner}")
+    unless $owner_notice =~ /\A\Q$root_name{$owner}\E\n/;
+  fail("$owner NOTICE does not retain the upstream zw3rk pte. ltd. attribution")
+    unless index($owner_notice, "Copyright 2026 zw3rk pte. ltd.") >= 0
+      && index($owner_notice, "software developed at zw3rk pte. ltd.") >= 0;
+  fail("$owner NOTICE does not reference the Apache License, Version 2.0")
+    unless index($owner_notice, "Apache License, Version 2.0") >= 0
+      && index($owner_notice, "http://www.apache.org/licenses/LICENSE-2.0") >= 0;
+  my $root_notice = read_file("NOTICE");
+  my $notice_identical = ($owner_notice eq $root_notice) ? "yes" : "no";
+  if ($owner eq "zw3rk") {
+    fail("$owner NOTICE differs from the repository-root NOTICE")
+      unless $notice_identical eq "yes";
+  } else {
+    fail("$owner NOTICE does not carry the owner attribution")
+      unless index($owner_notice, "bitgongjakso.co.kr") >= 0
+        && index($owner_notice, "zw3rk pte. ltd.") >= 0;
+    fail("$owner NOTICE must not be a byte-exact copy of the upstream NOTICE")
+      if $notice_identical eq "yes";
+  }
+  print "NOTICE\t$owner\tupstream-attribution=retained"
+    . "\troot-identical=$notice_identical\n";
+
   for my $relative (@policy_paths) {
     fail("$owner policy root lacks $sentinel: $relative")
       unless index($content{$relative}, $sentinel) >= 0;
@@ -297,7 +322,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       unless $owner_readiness_count == 1;
     my $legal_readiness_count =
       () = $content{$relative} =~ /\Q$legal_readiness\E/g;
-    fail("$owner $relative lacks exact legal blocker $legal_readiness")
+    fail("$owner $relative lacks exact legal marker $legal_readiness")
       unless $legal_readiness_count == 1;
     for my $known_readiness (
       "STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED",
@@ -307,12 +332,12 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
       fail("$owner $relative contradicts exact readiness marker $readiness{$owner}")
         if index($content{$relative}, $known_readiness) >= 0;
     }
-    fail("$owner $relative contradicts exact legal blocker $legal_readiness")
-      if $content{$relative} =~ /READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY/
+    fail("$owner $relative contradicts exact legal marker $legal_readiness")
+      if $content{$relative} =~ /BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY/
         || $content{$relative} =~
-          /\bNOTICE(?:\s+[A-Za-z-]+){0,4}\s*:\s*READY\b/i
+          /\bNOTICE(?:\s+[A-Za-z-]+){0,4}\s*:\s*BLOCKED\b/i
         || $content{$relative} =~
-          /\bowner-specific\s+NOTICE\s+assembly\s+(?:is\s+)?(?:ready|resolved|complete|accepted)\b/i;
+          /\bowner-specific\s+NOTICE\s+assembly\s+(?:is\s+)?(?:blocked|pending|ungranted)\b/i;
     fail("$owner $relative contradicts exact readiness marker $readiness{$owner}")
       if $content{$relative} =~ /\breadiness\s*:\s*READY\b/i
         || $content{$relative} =~ /\b(?:is|now)\s+build-ready\b/i
@@ -452,7 +477,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
 print "INVENTORY\tsha256=" . sha256_hex($layers)
   . "\tprojects=" . scalar(keys %seen_project) . "\n";
 print "LEGAL\tshared-inputs=" . scalar(@shared_legal)
-  . "\treadiness=BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY\n";
+  . "\treadiness=$legal_readiness\n";
 print "AUTHORITY\t$sentinel\n";
 print "PASS\tOwner root overlays are structurally complete"
   . " (no coordinate conversion, materialization, publication, deploy, or cut authority)\n";

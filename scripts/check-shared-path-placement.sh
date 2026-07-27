@@ -387,18 +387,24 @@ require_exact(
 require_exact(
   "config/license-header.txt", "destination", "config/license-header.txt",
   "config/license-header.txt must be copied byte-exactly to all three owner roots");
-for my $field_value (
-  ["disposition", "owner-root-generated"],
-  ["roots", "bitgongjakso,zw3rk,kalxas"],
-  ["destination", "NOTICE"],
-  ["generator", "owner-specific"],
-  ["authority", "all-owners"],
-  ["gate", "owner-specific-notice-wording"],
-  ["status", "BLOCKED"],
-) {
-  require_exact(
-    "NOTICE", $field_value->[0], $field_value->[1],
-    "NOTICE must remain BLOCKED on owner-specific-notice-wording");
+require_exact(
+  "NOTICE", "disposition", "split-coordinator-only",
+  "the source NOTICE is a coordinator input; each owner root is served by its own template");
+for my $owner (qw(bitgongjakso zw3rk kalxas)) {
+  my $template_notice = "config/architecture/$owner-root-template/NOTICE";
+  for my $field_value (
+    ["disposition", "owner-root-template"],
+    ["roots", $owner],
+    ["destination", "NOTICE"],
+    ["generator", "$owner-root-template"],
+    ["authority", $owner],
+    ["gate", "before-$owner-materialization"],
+    ["status", "READY"],
+  ) {
+    require_exact(
+      $template_notice, $field_value->[0], $field_value->[1],
+      "$owner NOTICE must be delivered by its own owner root template");
+  }
 }
 for my $field_value (
   ["disposition", "split-coordinator-only"],

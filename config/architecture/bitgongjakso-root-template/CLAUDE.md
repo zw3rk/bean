@@ -18,7 +18,7 @@ operations product described by ADR-0040. Its exact projects are `bean-commons`,
 artifact lock, standalone builds, compatibility rehearsals, and owner approval are still required.
 Readiness is `BLOCKED_COORDINATE_CONVERSION_AND_ARTIFACT_LOCK`. The workflow may check policy only;
 it may not publish or deploy.
-Legal readiness is `BLOCKED_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
+Legal readiness is `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 ## Verification
 
