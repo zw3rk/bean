@@ -173,6 +173,25 @@ write_reviewed_metadata() {
 XML
 }
 
+write_review_attestation() {
+  local owner=$1
+  local candidate=$2
+  local metadata=$3
+  local path=$4
+  {
+    printf 'format=bean-owner-cold-proof-review-attestation-v1\n'
+    printf 'owner=%s\n' "$owner"
+    printf 'cut_sha=%s\n' "$CUT_SHA"
+    printf 'version=%s\n' "$VERSION"
+    printf 'candidate_manifest_sha256=%s\n' \
+      "$(sha256_file "$candidate/candidate-manifest.tsv")"
+    printf 'reviewed_metadata_sha256=%s\n' "$(sha256_file "$metadata")"
+    printf 'reviewer=independent-owner-review-fixture\n'
+    printf 'reviewed_at=2026-07-27T12:00:00Z\n'
+  } >"$path"
+  chmod 0444 "$path"
+}
+
 [[ -x "$PACKAGER_SOURCE" ]] || fail "owner proof packager is absent or non-executable"
 [[ -x "$VERIFIER_SOURCE" ]] || fail "owner proof verifier is absent or non-executable"
 
@@ -207,6 +226,8 @@ run_packager() {
   local candidate=$2
   local metadata=$3
   local output=$4
+  local attestation="$TMP/review-attestation-${output##*/}.properties"
+  write_review_attestation "$owner" "$candidate" "$metadata" "$attestation"
   "$PACKAGER" \
     --repository "$SOURCE" \
     --cut-sha "$CUT_SHA" \
@@ -214,6 +235,7 @@ run_packager() {
     --owner "$owner" \
     --candidate "$candidate" \
     --reviewed-metadata "$metadata" \
+    --review-attestation "$attestation" \
     --output "$output"
 }
 
@@ -246,6 +268,9 @@ done
 SOURCE_CLONE="$TMP/source-clone"
 git clone -q "$SOURCE" "$SOURCE_CLONE"
 candidate=$(make_candidate zw3rk candidate-distinct-clean)
+DIRECT_ATTESTATION="$TMP/direct-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$DIRECT_ATTESTATION"
 run_packager zw3rk "$candidate" "$REVIEWED_METADATA" \
   "$TMP/distinct-clean-checkout" >/dev/null \
   || fail "baseline source packaging failed"
@@ -256,6 +281,7 @@ run_packager zw3rk "$candidate" "$REVIEWED_METADATA" \
   --owner zw3rk \
   --candidate "$candidate" \
   --reviewed-metadata "$REVIEWED_METADATA" \
+  --review-attestation "$DIRECT_ATTESTATION" \
   --output "$TMP/distinct-source-bundle" >/dev/null \
   || fail "distinct clean checkout at the exact CUT_SHA was rejected"
 
@@ -277,6 +303,7 @@ expect_failure "different-HEAD packager root" \
   "$FOREIGN_PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
     --version "$VERSION" --owner zw3rk --candidate "$candidate" \
     --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$TMP/foreign-packager-output"
 
 printf 'dirty packager root\n' >"$SOURCE/packager-root-dirty"
@@ -285,6 +312,7 @@ expect_failure "dirty packager root" \
   "$PACKAGER" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
     --version "$VERSION" --owner zw3rk --candidate "$candidate" \
     --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$TMP/dirty-packager-root"
 rm "$SOURCE/packager-root-dirty"
 
@@ -292,6 +320,7 @@ expect_failure "repository subdirectory" "repository must be its true Git top-le
   "$PACKAGER" --repository "$SOURCE/scripts" --cut-sha "$CUT_SHA" \
     --version "$VERSION" --owner zw3rk --candidate "$candidate" \
     --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$TMP/repository-subdirectory"
 
 expect_failure "inside-packager-root output" \
@@ -299,6 +328,7 @@ expect_failure "inside-packager-root output" \
   "$PACKAGER" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
     --version "$VERSION" --owner zw3rk --candidate "$candidate" \
     --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$SOURCE/inside-packager-root"
 
 late_output="$TMP/late-packager-output"
@@ -311,6 +341,41 @@ FIXTURE_LATE_OUTPUT="$late_output" expect_failure \
   || fail "late bundle output claimant was modified or nested into"
 
 candidate=$(make_candidate zw3rk candidate-generated-review)
+expect_failure "origin string without review attestation" \
+  "--review-attestation is required" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --output "$TMP/origin-only-review"
+
+WRONG_ATTESTATION="$TMP/wrong-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$WRONG_ATTESTATION"
+chmod u+w "$WRONG_ATTESTATION"
+perl -pi -e \
+  's/^candidate_manifest_sha256=.*/candidate_manifest_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+  "$WRONG_ATTESTATION"
+chmod a-w "$WRONG_ATTESTATION"
+expect_failure "wrong attested candidate" \
+  "review attestation candidate manifest SHA-256 mismatch" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$WRONG_ATTESTATION" \
+    --output "$TMP/wrong-attested-candidate"
+
+WRITABLE_ATTESTATION="$TMP/writable-review-attestation.properties"
+write_review_attestation \
+  zw3rk "$candidate" "$REVIEWED_METADATA" "$WRITABLE_ATTESTATION"
+chmod u+w "$WRITABLE_ATTESTATION"
+expect_failure "writable review attestation" \
+  "review attestation must be immutable" \
+  "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
+    --version "$VERSION" --owner zw3rk --candidate "$candidate" \
+    --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$WRITABLE_ATTESTATION" \
+    --output "$TMP/writable-attestation"
+
 write_reviewed_metadata "$TMP/generated-metadata.xml" "Generated by Gradle"
 expect_failure "generated metadata" "reviewed metadata contains Generated by Gradle" \
   run_packager zw3rk "$candidate" "$TMP/generated-metadata.xml" "$TMP/generated-review"
@@ -393,6 +458,7 @@ expect_failure "dirty source" "repository must be clean at CUT_SHA" \
   "$PACKAGER" --repository "$SOURCE_CLONE" --cut-sha "$CUT_SHA" \
     --version "$VERSION" --owner zw3rk --candidate "$candidate" \
     --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$TMP/dirty-source"
 rm "$SOURCE_CLONE/untracked"
 
@@ -400,6 +466,7 @@ expect_failure "wrong version" "version must be derived from the full CUT_SHA" \
   "$PACKAGER" --repository "$SOURCE" --cut-sha "$CUT_SHA" \
     --version 0.1.0-cut.aaaaaaaaaaaa --owner zw3rk \
     --candidate "$candidate" --reviewed-metadata "$REVIEWED_METADATA" \
+    --review-attestation "$DIRECT_ATTESTATION" \
     --output "$TMP/wrong-version"
 
 printf '%s\n' "PASS: reviewed owner cold-proof bundle packager"
