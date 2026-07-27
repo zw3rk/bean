@@ -1,8 +1,40 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Verify immutable current-platform native evidence for the local three-owner split.
+
+bootstrap_fail() {
+  printf 'verify-local-split-native-proof: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ "$-" == *p* ]] \
+  || bootstrap_fail "must be executed directly by its privileged shell"
+while IFS= read -r bootstrap_name; do
+  case "$bootstrap_name" in
+    BASH_FUNC_*)
+      bootstrap_fail "ambient shell function environment is forbidden: $bootstrap_name"
+      ;;
+    BASH_ENV|ENV|BASHOPTS|SHELLOPTS|BASH_COMPAT|BASH_XTRACEFD|CDPATH|GLOBIGNORE|\
+    POSIXLY_CORRECT|PS4)
+      bootstrap_fail \
+        "must be executed directly by its privileged shell; ambient shell startup environment is forbidden: $bootstrap_name"
+      ;;
+    PERL*|HARNESS_PERL_SWITCHES)
+      bootstrap_fail "ambient Perl environment is forbidden: $bootstrap_name"
+      ;;
+  esac
+done < <(compgen -e)
+unset BASH_ENV ENV BASH_COMPAT BASH_XTRACEFD CDPATH GLOBIGNORE POSIXLY_CORRECT PS4
+unset PERL5LIB PERL5OPT PERLLIB PERLIO PERLIO_DEBUG PERL_LOCAL_LIB_ROOT
+unset PERL_MB_OPT PERL_MM_OPT PERL_UNICODE HARNESS_PERL_SWITCHES
+
+SYSTEM_PATH=/usr/bin:/bin
+export PATH="$SYSTEM_PATH"
+readonly SYSTEM_PATH
+
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+script_directory=${BASH_SOURCE[0]%/*}
+ROOT=$(cd "$script_directory/../.." && pwd -P)
 repository=
 bundle=
 allow_fixture=0
@@ -11,6 +43,7 @@ java=
 cargo=
 rustc=
 git_tool=
+perl_tool=
 
 usage() {
   cat <<'USAGE'
@@ -18,6 +51,7 @@ Usage: verify-local-split-native-proof.sh [--allow-fixture] \
   --repository CLEAN_EXACT_SHA_NO_LOCAL_CLONE --bundle IMMUTABLE_NATIVE_PROOF \
   --gradle ABSOLUTE_EXECUTABLE --java ABSOLUTE_EXECUTABLE \
   --cargo ABSOLUTE_EXECUTABLE --rustc ABSOLUTE_EXECUTABLE --git ABSOLUTE_EXECUTABLE
+  --perl ABSOLUTE_IMMUTABLE_EXECUTABLE
 
 Fixture evidence is test-only. Production evidence is current-platform local evidence and grants
 no D08, remote publication, deployment, credential, or live-system authority.
@@ -39,6 +73,7 @@ while (($#)); do
     --cargo) shift; cargo=${1-} ;;
     --rustc) shift; rustc=${1-} ;;
     --git) shift; git_tool=${1-} ;;
+    --perl) shift; perl_tool=${1-} ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
@@ -47,7 +82,7 @@ done
 
 [[ -n "$repository" ]] || fail "--repository is required"
 [[ -n "$bundle" ]] || fail "--bundle is required"
-for required in gradle java cargo rustc git_tool; do
+for required in gradle java cargo rustc git_tool perl_tool; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
 
@@ -91,8 +126,7 @@ bind_git_environment
 canonical_directory() {
   local path=$1
   local label=$2
-  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 1 : 0)' "$path" \
-    || fail "$label path contains a forbidden byte"
+  [[ ! "$path" =~ [[:cntrl:]=] ]] || fail "$label path contains a forbidden byte"
   [[ "$path" == /* && -d "$path" && ! -L "$path" ]] \
     || fail "$label must be an absolute existing non-symlink directory"
   local physical
@@ -101,26 +135,54 @@ canonical_directory() {
   printf '%s\n' "$physical"
 }
 
+canonical_immutable_executable() {
+  local path=$1
+  local label=$2
+  [[ ! "$path" =~ [[:cntrl:]=] ]] || fail "$label path contains a forbidden byte"
+  [[ "$path" == /* && -f "$path" && -x "$path" && ! -L "$path" ]] \
+    || fail "$label must be an absolute executable non-symlink regular file"
+  local parent name physical mode links
+  parent=${path%/*}
+  name=${path##*/}
+  parent=$(canonical_directory "$parent" "$label parent")
+  physical="$parent/$name"
+  [[ "$physical" == "$path" ]] || fail "$label must be canonical"
+  if stat -c '%a' "$path" >/dev/null 2>&1; then
+    mode=$(stat -c '%a' "$path")
+    links=$(stat -c '%h' "$path")
+  else
+    mode=$(stat -f '%Lp' "$path")
+    links=$(stat -f '%l' "$path")
+  fi
+  (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
+  [[ "$links" == 1 ]] || fail "$label must not be a hard link"
+  printf '%s\n' "$path"
+}
+
+perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
 ROOT=$(canonical_directory "$ROOT" "tool root")
 repository=$(canonical_directory "$repository" "source repository")
 bundle=$(canonical_directory "$bundle" "native proof bundle")
 
-validation=$(
-  LC_ALL=C perl -MCwd=abs_path -MDigest::SHA=sha256_hex -MFile::Find \
+validation_file=$(mktemp "${TMPDIR:-/tmp}/bean-native-proof-validation.XXXXXX")
+if ! LC_ALL=C "$perl_tool" -MCwd=abs_path -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
     -MXML::Parser \
-    -MFile::Temp=tempdir - \
+    -MFile::Temp=tempdir -MPOSIX=uname - \
     "$ROOT" "$repository" "$bundle" "$allow_fixture" \
-    "$gradle" "$java" "$cargo" "$rustc" "$git_tool" <<'PERL'
+    "$gradle" "$java" "$cargo" "$rustc" "$git_tool" "$perl_tool" \
+    >"$validation_file" 2>&1 <<'PERL'
 use strict;
 use warnings;
 use Cwd qw(abs_path);
-use Digest::SHA qw(sha256_hex);
+use Digest::SHA qw(sha1_hex sha256_hex);
 use File::Find;
 use File::Temp qw(tempdir);
+use POSIX qw(uname);
 
 my (
   $root, $repository, $bundle, $allow_fixture,
   $expected_gradle, $expected_java, $expected_cargo, $expected_rustc, $expected_git,
+  $expected_perl,
 ) = @ARGV;
 
 sub slurp {
@@ -252,12 +314,23 @@ sub assert_no_git_alternates {
   my $common = git_common_directory($git, $path);
   my %directory = ($git_dir => 1, $common => 1);
   for my $directory (keys %directory) {
+    die "$label has legacy Git grafts\n"
+      if -e "$directory/info/grafts" || -l "$directory/info/grafts";
+    die "$label is shallow\n"
+      if -e "$directory/shallow" || -l "$directory/shallow";
     die "$label has Git alternates\n"
       if -e "$directory/objects/info/alternates"
         || -l "$directory/objects/info/alternates";
     die "$label has Git HTTP alternates\n"
       if -e "$directory/objects/info/http-alternates"
         || -l "$directory/objects/info/http-alternates";
+    if (-d "$directory/objects/pack" && !-l "$directory/objects/pack") {
+      opendir my $pack, "$directory/objects/pack"
+        or die "cannot inspect $label Git pack directory: $!\n";
+      my @promisor = grep { /[.]promisor\z/ } readdir $pack;
+      closedir $pack or die "cannot close $label Git pack directory: $!\n";
+      die "$label has promisor object state\n" if @promisor;
+    }
   }
 }
 
@@ -321,7 +394,11 @@ sub parse_junit_suite {
 sub git_output {
   my ($git, @argument) = @_;
   local %ENV = bound_git_environment();
-  open my $fh, "-|", $git, @argument or die "cannot execute bound Git\n";
+  open my $fh, "-|", $git,
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.attributesFile=/dev/null",
+    @argument or die "cannot execute bound Git\n";
   local $/;
   my $output = <$fh>;
   close $fh or die "bound Git command failed: @argument\n";
@@ -333,7 +410,11 @@ sub git_output {
 sub git_optional_output {
   my ($git, @argument) = @_;
   local %ENV = bound_git_environment();
-  open my $fh, "-|", $git, @argument or die "cannot execute bound Git\n";
+  open my $fh, "-|", $git,
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.attributesFile=/dev/null",
+    @argument or die "cannot execute bound Git\n";
   local $/;
   my $output = <$fh>;
   close $fh;
@@ -438,8 +519,7 @@ if ($allow_fixture) {
   die "native proof platform is unsupported\n"
     unless $manifest{platform} =~ /\A(?:darwin|linux)\/(?:aarch64|x86_64)\z/;
   my $actual_os = $^O eq "darwin" ? "darwin" : $^O eq "linux" ? "linux" : "";
-  my $machine = `uname -m`;
-  chomp $machine;
+  my (undef, undef, undef, undef, $machine) = uname();
   my $actual_arch =
     $machine =~ /\A(?:arm64|aarch64)\z/ ? "aarch64"
     : $machine =~ /\A(?:x86_64|amd64)\z/ ? "x86_64"
@@ -476,7 +556,7 @@ my @junit = (
   "TEST-com.zw3rk.bean.storage.RawUtxoStoreTest.xml",
 );
 my @log = qw(cargo-build crypto diffusion storage node-classes node-smoke);
-my @version = qw(cargo child-git git gradle java rustc);
+my @version = qw(cargo child-git git gradle java perl rustc);
 my @native = (
   "libblst.$extension",
   "libed25519batch.$extension",
@@ -489,6 +569,7 @@ my %expected_payload = map { $_ => 1 } qw(
   expected-arguments.tsv
   gradle-native-proof.init.gradle
   source-inputs.tsv
+  system-tools.tsv
   tools.tsv
 );
 for my $run (qw(one two)) {
@@ -566,6 +647,7 @@ java-version	-version
 cargo-version	--version
 rustc-version	--version
 git-version	--version
+perl-version	-V:version
 child-git-version	--version
 cargo-build	build --release --locked --manifest-path crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
 crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
@@ -621,8 +703,9 @@ my ($environment, $environment_bytes) = parse_properties(
   "$bundle/execution-environment.properties",
   "execution environment",
   qw(
-    format java_home java_executable git_executable git_sha256 child_git path
-    git_environment java_environment rust_environment
+    format java_home java_executable git_executable git_sha256 perl_executable
+    perl_sha256 child_git path system_path git_environment perl_environment
+    java_environment rust_environment
   ),
 );
 die "execution environment format mismatch\n"
@@ -639,12 +722,20 @@ die "execution environment Git path mismatch\n"
   unless $environment->{git_executable} eq $expected_git
     && $environment->{git_sha256} =~ /\A[0-9a-f]{64}\z/
     && file_sha($expected_git) eq $environment->{git_sha256};
+die "execution environment Perl path mismatch\n"
+  unless $environment->{perl_executable} eq $expected_perl
+    && $environment->{perl_sha256} =~ /\A[0-9a-f]{64}\z/
+    && file_sha($expected_perl) eq $environment->{perl_sha256};
 die "execution environment child Git authority mismatch\n"
   unless $environment->{child_git} eq "SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT"
     && $environment->{path}
-      eq "BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH"
+      eq "BOUND_CHILD_GIT_SHIM_PREPENDED_TO_FIXED_ROOT_OWNED_SYSTEM_PATH"
+    && $environment->{system_path}
+      eq "FIXED_ROOT_OWNED_USR_BIN_AND_BIN_ONLY"
     && $environment->{git_environment}
       eq "ALL_AMBIENT_GIT_VARIABLES_REJECTED_CONFIG_AND_REPOSITORY_STATE_BOUND"
+    && $environment->{perl_environment}
+      eq "EXPLICIT_IMMUTABLE_PERL_ALL_AMBIENT_PERL_VARIABLES_REJECTED"
     && $environment->{java_environment}
       eq "JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET"
     && $environment->{rust_environment}
@@ -663,7 +754,7 @@ my @actual_argument_line = split /\n/, $actual_argument_bytes;
 die "actual argument ledger header mismatch\n"
   unless shift(@actual_argument_line) eq "run\tcommand\tindex\targument";
 my @command_order = qw(
-  gradle-version java-version cargo-version rustc-version git-version
+  gradle-version java-version cargo-version rustc-version git-version perl-version
   child-git-version cargo-build crypto-tests diffusion-test storage-test node-classes node-smoke
 );
 my %actual_argument;
@@ -693,6 +784,7 @@ for my $run (qw(one two)) {
       "cargo-version" => "TOOL:cargo",
       "rustc-version" => "TOOL:rustc",
       "git-version" => "TOOL:git",
+      "perl-version" => "TOOL:perl",
       "child-git-version" => "CHILD:git",
       "cargo-build" => "TOOL:cargo",
       "crypto-tests" => "TOOL:gradle",
@@ -800,19 +892,59 @@ for my $id (sort keys %expected_census) {
       eq join("\0", @{$expected_census{$id}});
 }
 
+my @system_tool_name = qw(
+  cat chmod cmp cp find grep install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+);
+my $system_tool_bytes = slurp("$bundle/system-tools.tsv", "fixed system tool ledger");
+safe_text($system_tool_bytes, "fixed system tool ledger");
+my @system_tool_line = split /\n/, $system_tool_bytes;
+die "fixed system tool ledger header mismatch\n"
+  unless shift(@system_tool_line) eq "tool\tpath\tmode\tidentity\tsha256";
+die "fixed system tool ledger inventory mismatch\n"
+  unless @system_tool_line == @system_tool_name;
+for my $index (0 .. $#system_tool_name) {
+  my ($name, $path, $mode, $identity, $sha, @extra) =
+    split /\t/, $system_tool_line[$index], -1;
+  die "fixed system tool ledger row is malformed\n"
+    unless !@extra
+      && defined($sha)
+      && $name eq $system_tool_name[$index]
+      && $mode =~ /\A[0-7]+\z/
+      && $identity =~ /\A[0-9]+:[0-9]+\z/
+      && $sha =~ /\A[0-9a-f]{64}\z/;
+  safe_absolute($path, "fixed system tool ledger");
+  my $resolved;
+  for my $candidate ("/usr/bin/$name", "/bin/$name") {
+    next unless -f $candidate && -x $candidate;
+    $resolved = abs_path($candidate);
+    last if defined $resolved;
+  }
+  die "fixed system tool escaped /usr/bin:/bin: $name\n"
+    unless defined($resolved) && $resolved eq $path;
+  my @stat = lstat($path);
+  die "fixed system tool is not a root-owned regular executable: $name\n"
+    unless @stat && -f _ && !-l _ && -x _ && $stat[4] == 0;
+  die "fixed system tool is group/world writable: $name\n" if $stat[2] & 0022;
+  die "fixed system tool mode changed: $name\n" unless file_mode($path) eq $mode;
+  die "fixed system tool identity changed: $name\n"
+    unless file_identity($path) eq $identity;
+  die "fixed system tool bytes changed: $name\n" unless file_sha($path) eq $sha;
+}
+
 my $tools_bytes = slurp("$bundle/tools.tsv", "tool ledger");
 safe_text($tools_bytes, "tool ledger");
 my @tool_line = split /\n/, $tools_bytes;
 die "tool ledger header mismatch\n"
   unless shift(@tool_line)
     eq "tool\tpath\tmode\tidentity\tsha256\tversion_log_one_sha256\tversion_log_two_sha256";
-my @tool_name = qw(gradle java cargo rustc git);
+my @tool_name = qw(gradle java cargo rustc git perl);
 my %expected_tool_path = (
   gradle => $expected_gradle,
   java => $expected_java,
   cargo => $expected_cargo,
   rustc => $expected_rustc,
   git => $expected_git,
+  perl => $expected_perl,
 );
 die "tool ledger inventory mismatch\n" unless @tool_line == @tool_name;
 my %tool;
@@ -865,6 +997,7 @@ my %version_argument = (
   cargo => ["--version"],
   rustc => ["--version"],
   git => ["--version"],
+  perl => ["-V:version"],
 );
 my %version_environment = (
   gradle => {
@@ -879,6 +1012,7 @@ my %version_environment = (
   cargo => {},
   rustc => {},
   git => {},
+  perl => {},
 );
 for my $name (@tool_name) {
   my $observed = command_output(
@@ -892,6 +1026,7 @@ for my $name (@tool_name) {
     cargo => "CARGO_VERSION_OK",
     rustc => "RUSTC_VERSION_OK",
     git => "GIT_VERSION_OK",
+    perl => "PERL_VERSION_OK",
   );
   my $one = execution_log_body(
     "$bundle/runs/one/versions/$name.log",
@@ -939,18 +1074,31 @@ die "bundle source tree differs from repository HEAD tree\n"
 die "tool root tree differs from bundle source tree\n"
   unless $root_tree eq $manifest{source_tree};
 for my $path ($root, $repository) {
-  die "proof authority repository must be clean\n"
-    if length(git_output($tool{git}, "-C", $path, "status", "--porcelain=v1",
-      "--untracked-files=all"));
   die "proof authority repository has replacement objects\n"
     if length(git_output($tool{git}, "-C", $path, "replace", "-l"));
   my $git_dir =
     git_output($tool{git}, "-C", $path, "rev-parse", "--absolute-git-dir");
-  die "proof authority repository has legacy grafts\n"
-    if -e "$git_dir/info/grafts" || -l "$git_dir/info/grafts";
-  die "proof authority repository is shallow\n"
-    if -e "$git_dir/shallow" || -l "$git_dir/shallow";
+  my $unsafe_pattern =
+    '^(core[.]fsmonitor|core[.]hookspath|core[.]attributesfile|core[.]autocrlf|'
+    . 'core[.]eol|core[.]safecrlf|core[.]ignorestat|filter[.].*|'
+    . 'diff[.].*[.](command|textconv)|merge[.].*[.]driver|'
+    . 'remote[.].*[.]uploadpack|core[.]sshcommand|protocol[.].*[.]allow)$';
   my $unsafe_config = git_optional_output(
+    $tool{git}, "-C", $path, "config", "--local", "--get-regexp", $unsafe_pattern,
+  );
+  die "proof authority repository has unsafe repository-local Git configuration\n"
+    if length($unsafe_config);
+  my $worktree_config = "$git_dir/config.worktree";
+  if (-e $worktree_config || -l $worktree_config) {
+    die "proof authority repository has unsafe worktree Git configuration storage\n"
+      unless -f $worktree_config && !-l $worktree_config;
+    $unsafe_config = git_optional_output(
+      $tool{git}, "config", "--file", $worktree_config, "--get-regexp", $unsafe_pattern,
+    );
+    die "proof authority repository has unsafe repository-local Git configuration\n"
+      if length($unsafe_config);
+  }
+  my $partial_config = git_optional_output(
     $tool{git},
     "-C",
     $path,
@@ -959,7 +1107,7 @@ for my $path ($root, $repository) {
     '^(extensions\.partialClone|remote\..*\.promisor)$',
   );
   die "proof authority repository has partial-clone or promisor semantics\n"
-    if length($unsafe_config);
+    if length($partial_config);
   assert_no_git_alternates(
     $tool{git},
     $path,
@@ -990,14 +1138,52 @@ for my $entry (split /\0/, $source_tree_listing) {
   die "source commit tree repeats a path\n" if exists $source_tree_entry{$path};
   my $absolute = "$repository/$path";
   my @stat = lstat($absolute);
-  die "source repository tracked entry is absent or not a regular file\n"
+  die "source repository tracked bytes differ from the exact source commit\n"
     unless @stat && -f _ && !-l _;
+  my $bytes = slurp($absolute, "source repository tracked entry");
+  my $actual_blob = sha1_hex("blob " . length($bytes) . "\0" . $bytes);
   my $executable = ($stat[2] & 0111) ? 1 : 0;
-  die "source repository tracked mode differs from commit\n"
-    unless ($mode eq "100755") == $executable;
-  $source_tree_entry{$path} = [$mode, $blob, $stat[7]];
-  $source_worktree_sha{$path} = file_sha($absolute);
+  die "source repository tracked bytes differ from the exact source commit\n"
+    unless ($mode eq "100755") == $executable && $actual_blob eq $blob;
+  my $root_absolute = "$root/$path";
+  my @root_stat = lstat($root_absolute);
+  die "tool root tracked bytes differ from the exact source commit\n"
+    unless @root_stat && -f _ && !-l _;
+  my $root_bytes = slurp($root_absolute, "tool root tracked entry");
+  my $root_blob = sha1_hex("blob " . length($root_bytes) . "\0" . $root_bytes);
+  my $root_executable = ($root_stat[2] & 0111) ? 1 : 0;
+  die "tool root tracked bytes differ from the exact source commit\n"
+    unless ($mode eq "100755") == $root_executable && $root_blob eq $blob;
+  $source_tree_entry{$path} = [$mode, $blob, length($bytes)];
+  $source_worktree_sha{$path} = sha256_hex($bytes);
   push @source_tree_order, $path;
+}
+for my $authority_root (
+  [$root, "tool root"],
+  [$repository, "source repository"],
+) {
+  my ($checkout, $label) = @{$authority_root};
+  find(
+    {
+      no_chdir => 1,
+      follow => 0,
+      wanted => sub {
+        my $absolute = $File::Find::name;
+        return if $absolute eq $checkout;
+        (my $relative = $absolute) =~ s{\A\Q$checkout/\E}{};
+        if ($relative eq ".git") {
+          $File::Find::prune = 1 if -d $absolute;
+          return;
+        }
+        my @stat = lstat($absolute);
+        die "$label inventory cannot be inspected\n" unless @stat;
+        return if -d _;
+        die "$label tracked bytes differ from the exact source commit\n"
+          unless -f _ && !-l _ && exists $source_tree_entry{$relative};
+      },
+    },
+    $checkout,
+  );
 }
 
 my %root_identity;
@@ -1204,6 +1390,7 @@ for my $run (qw(one two)) {
     git => "GIT_VERSION_OK",
     gradle => "GRADLE_VERSION_OK",
     java => "JAVA_VERSION_OK",
+    perl => "PERL_VERSION_OK",
     rustc => "RUSTC_VERSION_OK",
   );
   for my $name (@version) {
@@ -1223,6 +1410,8 @@ for my $run (qw(one two)) {
       if $name eq "rustc" && $bytes !~ /^rustc [^\n]+$/m;
     die "Git version evidence mismatch\n"
       if $name eq "git" && $bytes !~ /^git version [^\n]+$/m;
+    die "Perl version evidence mismatch\n"
+      if $name eq "perl" && $bytes !~ /^version='[^'\n]+';$/m;
   }
   die "child Git version differs from explicit Git\n"
     unless execution_log_body(
@@ -1368,7 +1557,13 @@ print "platform=$manifest{platform}\n";
 print "verified_rows=$manifest{rows}\n";
 print "authority=$manifest{authority}\n";
 PERL
-) || fail "$validation"
+then
+  validation=$(<"$validation_file")
+  rm -f -- "$validation_file"
+  fail "$validation"
+fi
 
+validation=$(<"$validation_file")
+rm -f -- "$validation_file"
 printf '%s\n' "$validation"
 printf 'PASS: verified immutable local native proof: %s\n' "$bundle"

@@ -170,6 +170,10 @@ system_git=$(command -v git)
 [[ "$system_git" == /* ]] || fail "test requires an absolute git executable"
 fake_git="$tools/git"
 cp "$system_git" "$fake_git"
+system_perl=$(command -v perl)
+[[ "$system_perl" == /* ]] || fail "test requires an absolute perl executable"
+fake_perl="$tools/perl"
+cp "$system_perl" "$fake_perl"
 
 cat >"$fake_gradle" <<'FAKE_GRADLE'
 #!/usr/bin/env bash
@@ -320,7 +324,8 @@ set -euo pipefail
 [[ "${1-}" == "--version" ]] || exit 1
 printf '%s\n' 'rustc 1.93.0 (fixture)'
 FAKE_RUSTC
-chmod 0555 "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc" "$fake_git"
+chmod 0555 \
+  "$fake_gradle" "$fake_java" "$fake_cargo" "$fake_rustc" "$fake_git" "$fake_perl"
 
 path_shadow="$TMP/path-shadow"
 mkdir "$path_shadow"
@@ -330,6 +335,17 @@ printf 'PATH-shadow git was executed\n' >&2
 exit 97
 SHADOW_GIT
 chmod 0555 "$path_shadow/git"
+path_shadow_markers="$TMP/path-shadow-markers"
+mkdir "$path_shadow_markers"
+for shadowed_system_tool in shasum stat find; do
+  cat >"$path_shadow/$shadowed_system_tool" <<'SHADOW_SYSTEM_TOOL'
+#!/bin/sh
+printf 'PATH-shadow system tool was executed\n' \
+  >"$PATH_SHADOW_MARKER_DIR/${0##*/}"
+exit 96
+SHADOW_SYSTEM_TOOL
+  chmod 0555 "$path_shadow/$shadowed_system_tool"
+done
 
 output_parent="$TMP/output"
 mkdir "$output_parent"
@@ -345,7 +361,8 @@ verify_fixture() {
     --java "$fake_java" \
     --cargo "$fake_cargo" \
     --rustc "$fake_rustc" \
-    --git "$fake_git"
+    --git "$fake_git" \
+    --perl "$fake_perl"
 }
 verify_without_fixture_opt_in() {
   "$verifier" \
@@ -355,7 +372,8 @@ verify_without_fixture_opt_in() {
     --java "$fake_java" \
     --cargo "$fake_cargo" \
     --rustc "$fake_rustc" \
-    --git "$fake_git"
+    --git "$fake_git" \
+    --perl "$fake_perl"
 }
 verify_fixture_repository() {
   local candidate_repository=$1
@@ -368,7 +386,8 @@ verify_fixture_repository() {
     --java "$fake_java" \
     --cargo "$fake_cargo" \
     --rustc "$fake_rustc" \
-    --git "$fake_git"
+    --git "$fake_git" \
+    --perl "$fake_perl"
 }
 common=(
   --fixture-mode
@@ -379,6 +398,7 @@ common=(
   --cargo "$fake_cargo"
   --rustc "$fake_rustc"
   --git "$fake_git"
+  --perl "$fake_perl"
   --output "$bundle"
 )
 
@@ -433,6 +453,7 @@ expect_failure "ambient Git config can rewrite clone checkout bytes" \
 
 env \
   PATH="$path_shadow:$PATH" \
+  PATH_SHADOW_MARKER_DIR="$path_shadow_markers" \
   JAVA_HOME=/poison/java-home \
   JDK25=/poison/jdk25 \
   JAVA_TOOL_OPTIONS=-javaagent:/poison/java-agent.jar \
@@ -444,11 +465,29 @@ env \
   CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=/poison/cargo-workspace-wrapper \
   CARGO_ENCODED_RUSTFLAGS=poison \
   "$coordinator" "${common[@]}" >"$TMP/positive.out"
+[[ -z "$(find -P "$path_shadow_markers" -type f -print -quit)" ]] \
+  || fail "coordinator executed a caller PATH-shadowed system tool"
 grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
   || fail "coordinator omitted its terminal marker"
 verify_fixture "$bundle" >"$TMP/verify.out"
 grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   "$TMP/verify.out" || fail "verifier omitted exact native rows"
+env \
+  PATH="$path_shadow:$PATH" \
+  PATH_SHADOW_MARKER_DIR="$path_shadow_markers" \
+  "$verifier" \
+    --allow-fixture \
+    --repository "$source_repository" \
+    --bundle "$bundle" \
+    --gradle "$fake_gradle" \
+    --java "$fake_java" \
+    --cargo "$fake_cargo" \
+    --rustc "$fake_rustc" \
+    --git "$fake_git" \
+    --perl "$fake_perl" \
+    >"$TMP/verify-path-shadow.out"
+[[ -z "$(find -P "$path_shadow_markers" -type f -print -quit)" ]] \
+  || fail "verifier executed a caller PATH-shadowed system tool"
 
 shell_startup_marker="$TMP/shell-startup-marker"
 printf '%s\n' 'printf "startup injection ran\n" >>"$SHELL_STARTUP_MARKER"' \
@@ -483,7 +522,8 @@ expect_failure "exported perl function cannot replace verifier authority" \
       --java "$fake_java" \
       --cargo "$fake_cargo" \
       --rustc "$fake_rustc" \
-      --git "$fake_git"
+      --git "$fake_git" \
+      --perl "$fake_perl"
 [[ ! -e "$perl_function_marker" ]] \
   || fail "verifier executed the exported perl function"
 expect_failure "Perl module injection is forbidden" \
@@ -497,7 +537,8 @@ expect_failure "Perl module injection is forbidden" \
       --java "$fake_java" \
       --cargo "$fake_cargo" \
       --rustc "$fake_rustc" \
-      --git "$fake_git"
+      --git "$fake_git" \
+      --perl "$fake_perl"
 
 fsmonitor_marker="$TMP/fsmonitor-executed"
 cat >"$TMP/hostile-fsmonitor" <<'HOSTILE_FSMONITOR'
@@ -518,7 +559,8 @@ expect_failure "repository-local fsmonitor is rejected without execution" \
       --java "$fake_java" \
       --cargo "$fake_cargo" \
       --rustc "$fake_rustc" \
-      --git "$fake_git"
+      --git "$fake_git" \
+      --perl "$fake_perl"
 [[ ! -e "$fsmonitor_marker" ]] \
   || fail "repository-local fsmonitor executed during verification"
 git -C "$source_repository" config --unset core.fsmonitor
@@ -558,12 +600,14 @@ expect_failure "assume-unchanged cannot hide modified tool-root bytes" \
 git -C "$tool_repository" update-index --no-assume-unchanged settings.gradle.kts
 git -C "$tool_repository" checkout -- settings.gradle.kts
 
-for hidden_git_state in grafts shallow promisor; do
+for hidden_git_state in \
+  grafts shallow promisor grafts-worktree shallow-worktree promisor-worktree; do
   linked_seed="$TMP/linked-$hidden_git_state-seed"
   linked_source="$TMP/linked-$hidden_git_state-source"
   git clone -q --no-local --no-hardlinks "$seed_repository" "$linked_seed"
   git -C "$linked_seed" worktree add -q --detach "$linked_source" "$source_sha"
   linked_common=$(git -C "$linked_source" rev-parse --path-format=absolute --git-common-dir)
+  linked_git_dir=$(git -C "$linked_source" rev-parse --absolute-git-dir)
   case "$hidden_git_state" in
     grafts)
       mkdir -p "$linked_common/info"
@@ -577,6 +621,20 @@ for hidden_git_state in grafts shallow promisor; do
     promisor)
       mkdir -p "$linked_common/objects/pack"
       : >"$linked_common/objects/pack/fixture.promisor"
+      expected_hidden_state="promisor object state"
+      ;;
+    grafts-worktree)
+      mkdir -p "$linked_git_dir/info"
+      : >"$linked_git_dir/info/grafts"
+      expected_hidden_state="legacy Git grafts"
+      ;;
+    shallow-worktree)
+      : >"$linked_git_dir/shallow"
+      expected_hidden_state="shallow"
+      ;;
+    promisor-worktree)
+      mkdir -p "$linked_git_dir/objects/pack"
+      : >"$linked_git_dir/objects/pack/fixture.promisor"
       expected_hidden_state="promisor object state"
       ;;
   esac
@@ -597,7 +655,8 @@ for git_environment_name in "${git_environment_names[@]}"; do
         --java "$fake_java" \
         --cargo "$fake_cargo" \
         --rustc "$fake_rustc" \
-        --git "$fake_git"
+        --git "$fake_git" \
+        --perl "$fake_perl"
 done
 [[ -z "$(find -P "$bundle" -perm -0222 -print -quit)" ]] \
   || fail "coordinator left writable proof entries"
@@ -648,6 +707,7 @@ nested_root_common=("${nested_root_common[@]:0:${#nested_root_common[@]}-2}" \
   --output "$output_parent/nested-root")
 expect_failure "nested tool and source roots" "tool root and source repository must be disjoint" \
   "$coordinator" "${nested_root_common[@]}"
+rm -rf -- "$tool_repository/nested"
 
 alternate_source="$TMP/alternate-source"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$alternate_source"
@@ -691,6 +751,7 @@ shared_common=(
   --cargo "$fake_cargo"
   --rustc "$fake_rustc"
   --git "$fake_git"
+  --perl "$fake_perl"
   --output "$output_parent/shared-common-object-store"
 )
 expect_failure "authority roots share Git common object store" \
@@ -763,6 +824,7 @@ wrong_row_common=(
   --cargo "$fake_cargo"
   --rustc "$fake_rustc"
   --git "$fake_git"
+  --perl "$fake_perl"
   --output "$output_parent/wrong-row-contract"
 )
 expect_failure "semantic native row contract" "native row contract mismatch" \
@@ -781,6 +843,7 @@ native_mutation_common=(
   --cargo "$fake_cargo"
   --rustc "$fake_rustc"
   --git "$fake_git"
+  --perl "$fake_perl"
   --output "$output_parent/native-swap"
 )
 expect_failure "native input coherent swap" "native input changed after snapshot" \
@@ -798,6 +861,7 @@ tool_mutation_common=(
   --cargo "$mutated_tools/cargo"
   --rustc "$mutated_tools/rustc"
   --git "$mutated_tools/git"
+  --perl "$mutated_tools/perl"
   --output "$output_parent/tool-swap"
 )
 expect_failure "runtime tool coherent swap" "runtime tool changed after execution" \

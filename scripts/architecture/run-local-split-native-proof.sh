@@ -1,8 +1,40 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Produce immutable, source-bound current-platform native evidence for the local repository split.
+
+bootstrap_fail() {
+  printf 'run-local-split-native-proof: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ "$-" == *p* ]] \
+  || bootstrap_fail "must be executed directly by its privileged shell"
+while IFS= read -r bootstrap_name; do
+  case "$bootstrap_name" in
+    BASH_FUNC_*)
+      bootstrap_fail "ambient shell function environment is forbidden: $bootstrap_name"
+      ;;
+    BASH_ENV|ENV|BASHOPTS|SHELLOPTS|BASH_COMPAT|BASH_XTRACEFD|CDPATH|GLOBIGNORE|\
+    POSIXLY_CORRECT|PS4)
+      bootstrap_fail \
+        "must be executed directly by its privileged shell; ambient shell startup environment is forbidden: $bootstrap_name"
+      ;;
+    PERL*|HARNESS_PERL_SWITCHES)
+      bootstrap_fail "ambient Perl environment is forbidden: $bootstrap_name"
+      ;;
+  esac
+done < <(compgen -e)
+unset BASH_ENV ENV BASH_COMPAT BASH_XTRACEFD CDPATH GLOBIGNORE POSIXLY_CORRECT PS4
+unset PERL5LIB PERL5OPT PERLLIB PERLIO PERLIO_DEBUG PERL_LOCAL_LIB_ROOT
+unset PERL_MB_OPT PERL_MM_OPT PERL_UNICODE HARNESS_PERL_SWITCHES
+
+SYSTEM_PATH=/usr/bin:/bin
+export PATH="$SYSTEM_PATH"
+readonly SYSTEM_PATH
+
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+script_directory=${BASH_SOURCE[0]%/*}
+ROOT=$(cd "$script_directory/../.." && pwd -P)
 fixture_mode=0
 repository=
 source_sha=
@@ -11,6 +43,7 @@ java=
 cargo=
 rustc=
 git_tool=
+perl_tool=
 output=
 
 usage() {
@@ -19,7 +52,8 @@ Usage: run-local-split-native-proof.sh [--fixture-mode] \
   --repository CLEAN_EXACT_SHA_NO_LOCAL_CLONE --source-sha FULL_COMMIT \
   --gradle ABSOLUTE_IMMUTABLE_EXECUTABLE --java ABSOLUTE_IMMUTABLE_EXECUTABLE \
   --cargo ABSOLUTE_IMMUTABLE_EXECUTABLE --rustc ABSOLUTE_IMMUTABLE_EXECUTABLE \
-  --git ABSOLUTE_IMMUTABLE_EXECUTABLE --output ABSENT_ABSOLUTE_DIRECTORY
+  --git ABSOLUTE_IMMUTABLE_EXECUTABLE --perl ABSOLUTE_IMMUTABLE_EXECUTABLE \
+  --output ABSENT_ABSOLUTE_DIRECTORY
 
 The executing tool checkout and candidate source checkout must be separate, non-containing,
 clean exact-SHA clones with no shared regular-file identities. Production mode supports only
@@ -43,6 +77,7 @@ while (($#)); do
     --cargo) shift; cargo=${1-} ;;
     --rustc) shift; rustc=${1-} ;;
     --git) shift; git_tool=${1-} ;;
+    --perl) shift; perl_tool=${1-} ;;
     --output) shift; output=${1-} ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
@@ -52,7 +87,7 @@ done
 
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one lowercase 40-hex commit"
-for required in repository gradle java cargo rustc git_tool output; do
+for required in repository gradle java cargo rustc git_tool perl_tool output; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
 
@@ -95,7 +130,11 @@ bind_git_environment
 
 bound_git() (
   bind_git_environment
-  "$git_tool" "$@"
+  "$git_tool" \
+    -c core.fsmonitor=false \
+    -c core.hooksPath=/dev/null \
+    -c core.attributesFile=/dev/null \
+    "$@"
 )
 
 run_without_git_environment() (
@@ -104,7 +143,7 @@ run_without_git_environment() (
 )
 
 forbidden_path_bytes() {
-  LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f=]/ ? 0 : 1)' "$1"
+  [[ "$1" =~ [[:cntrl:]=] ]]
 }
 
 entry_mode() {
@@ -140,11 +179,13 @@ entry_links() {
 }
 
 sha256_file() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    sha256sum "$1" | awk '{print $1}'
-  fi
+  "$perl_tool" -MDigest::SHA=sha256_hex -e '
+    open my $fh, "<:raw", $ARGV[0] or die "cannot hash file: $!\n";
+    local $/;
+    my $bytes = <$fh>;
+    close $fh or die "cannot close hashed file: $!\n";
+    print sha256_hex($bytes // ""), "\n";
+  ' "$1"
 }
 
 canonical_directory() {
@@ -248,7 +289,7 @@ assert_no_shared_regular_inodes() {
   local status
   file_identity_ledger "$left" "$left_ids"
   file_identity_ledger "$right" "$right_ids"
-  if LC_ALL=C perl - "$left_ids" "$right_ids" <<'PERL'
+  if LC_ALL=C "$perl_tool" - "$left_ids" "$right_ids" <<'PERL'
 use strict;
 use warnings;
 my ($left_path, $right_path) = @ARGV;
@@ -277,19 +318,30 @@ assert_clean_exact_repository() {
   local label=$2
   [[ $(bound_git -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
     "$source_sha" ]] || fail "$label HEAD differs from source SHA"
-  [[ -z $(bound_git -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
-    || fail "$label must be clean"
   [[ -z $(bound_git -C "$path" replace -l) ]] \
     || fail "$label has Git replacement objects"
-  local git_dir
+  local unsafe_config
+  unsafe_config=$(bound_git -C "$path" config --local --get-regexp \
+    '^(core\.fsmonitor|core\.hookspath|core\.attributesfile|core\.autocrlf|core\.eol|core\.safecrlf|core\.ignorestat|filter\..*|diff\..*\.(command|textconv)|merge\..*\.driver|remote\..*\.uploadpack|core\.sshcommand|protocol\..*\.allow)$' \
+    2>/dev/null || true)
+  [[ -z "$unsafe_config" ]] \
+    || fail "$label has unsafe repository-local Git configuration"
+  local git_dir worktree_config
   git_dir=$(bound_git -C "$path" rev-parse --absolute-git-dir)
-  [[ ! -e "$git_dir/info/grafts" && ! -L "$git_dir/info/grafts" ]] \
-    || fail "$label has legacy Git grafts"
-  [[ ! -e "$git_dir/shallow" && ! -L "$git_dir/shallow" ]] \
-    || fail "$label is shallow"
+  worktree_config="$git_dir/config.worktree"
+  if [[ -e "$worktree_config" || -L "$worktree_config" ]]; then
+    [[ -f "$worktree_config" && ! -L "$worktree_config" ]] \
+      || fail "$label has unsafe worktree Git configuration storage"
+    unsafe_config=$(bound_git config --file "$worktree_config" --get-regexp \
+      '^(core\.fsmonitor|core\.hookspath|core\.attributesfile|core\.autocrlf|core\.eol|core\.safecrlf|core\.ignorestat|filter\..*|diff\..*\.(command|textconv)|merge\..*\.driver|remote\..*\.uploadpack|core\.sshcommand|protocol\..*\.allow)$' \
+      2>/dev/null || true)
+    [[ -z "$unsafe_config" ]] \
+      || fail "$label has unsafe repository-local Git configuration"
+  fi
   [[ -z $(bound_git -C "$path" config --get-regexp \
-    '^(extensions\\.partialClone|remote\\..*\\.promisor)$' 2>/dev/null || true) ]] \
+    '^(extensions\.partialClone|remote\..*\.promisor)$' 2>/dev/null || true) ]] \
     || fail "$label has partial-clone or promisor semantics"
+  assert_git_storage_closed "$path" "$label"
 }
 
 git_common_directory() {
@@ -312,26 +364,35 @@ git_object_directory() {
   printf '%s\n' "$objects"
 }
 
+assert_git_storage_closed() {
+  local clone=$1
+  local label=${2:-repository}
+  local git_dir common_dir directory
+  git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
+  common_dir=$(git_common_directory "$clone")
+  for directory in "$git_dir" "$common_dir"; do
+    [[ ! -e "$directory/info/grafts" && ! -L "$directory/info/grafts" ]] \
+      || fail "$label has legacy Git grafts"
+    [[ ! -e "$directory/shallow" && ! -L "$directory/shallow" ]] \
+      || fail "$label is shallow"
+    [[ ! -e "$directory/objects/info/alternates" \
+      && ! -L "$directory/objects/info/alternates" ]] \
+      || fail "$label has Git alternates"
+    [[ ! -e "$directory/objects/info/http-alternates" \
+      && ! -L "$directory/objects/info/http-alternates" ]] \
+      || fail "$label has Git HTTP alternates"
+    if [[ -d "$directory/objects/pack" && ! -L "$directory/objects/pack" ]]; then
+      [[ -z $(find -P "$directory/objects/pack" -maxdepth 1 \
+        \( -type f -o -type l \) -name '*.promisor' -print -quit) ]] \
+        || fail "$label has promisor object state"
+    fi
+  done
+}
+
 assert_no_alternates() {
   local clone=$1
   local label=${2:-fresh source clone retained Git alternates}
-  local git_dir
-  git_dir=$(bound_git -C "$clone" rev-parse --absolute-git-dir)
-  [[ ! -e "$git_dir/objects/info/alternates" && ! -L "$git_dir/objects/info/alternates" ]] \
-    || fail "$label has Git alternates"
-  [[ ! -e "$git_dir/objects/info/http-alternates" \
-    && ! -L "$git_dir/objects/info/http-alternates" ]] \
-    || fail "$label has Git HTTP alternates"
-  local common_dir
-  common_dir=$(git_common_directory "$clone")
-  if [[ "$common_dir" != "$git_dir" ]]; then
-    [[ ! -e "$common_dir/objects/info/alternates" \
-      && ! -L "$common_dir/objects/info/alternates" ]] \
-      || fail "$label has Git alternates"
-    [[ ! -e "$common_dir/objects/info/http-alternates" \
-      && ! -L "$common_dir/objects/info/http-alternates" ]] \
-      || fail "$label has Git HTTP alternates"
-  fi
+  assert_git_storage_closed "$clone" "$label"
 }
 
 assert_distinct_git_common_directories() {
@@ -353,15 +414,18 @@ assert_checkout_matches_commit() {
   local checkout=$1
   local destination=$2
   local label=$3
+  local strict_inventory=${4:-0}
   local git_tree="$work/private/${label//[^A-Za-z0-9._-]/-}.ls-tree"
   bound_git -C "$checkout" ls-tree -r -z --full-tree "$source_sha" >"$git_tree"
-  LC_ALL=C perl -MDigest::SHA=sha1_hex,sha256_hex \
-    - "$checkout" "$git_tree" "$destination" "$source_sha" "$source_tree" <<'PERL' \
+  LC_ALL=C "$perl_tool" -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
+    - "$checkout" "$git_tree" "$destination" "$source_sha" "$source_tree" \
+      "$strict_inventory" <<'PERL' \
     || fail "$label tracked bytes differ from the exact source commit"
 use strict;
 use warnings;
 use Digest::SHA qw(sha1_hex sha256_hex);
-my ($root, $tree_path, $destination, $source_sha, $source_tree) = @ARGV;
+use File::Find;
+my ($root, $tree_path, $destination, $source_sha, $source_tree, $strict_inventory) = @ARGV;
 open my $tree_fh, "<:raw", $tree_path or die "cannot read Git tree: $!\n";
 local $/;
 my $tree = <$tree_fh>;
@@ -399,14 +463,48 @@ for my $entry (split /\0/, $tree // "") {
   print {$out} join("\t", $path, $mode, $blob, sha256_hex($bytes), length($bytes)), "\n";
 }
 close $out or die "cannot close checkout ledger: $!\n";
+if ($strict_inventory) {
+  find(
+    {
+      no_chdir => 1,
+      follow => 0,
+      wanted => sub {
+        my $absolute = $File::Find::name;
+        return if $absolute eq $root;
+        (my $relative = $absolute) =~ s{\A\Q$root/\E}{};
+        if ($relative eq ".git") {
+          $File::Find::prune = 1 if -d $absolute;
+          return;
+        }
+        my @stat = lstat($absolute);
+        die "cannot stat checkout inventory entry\n" unless @stat;
+        return if -d _;
+        die "checkout contains an untracked or special entry\n"
+          unless -f _ && !-l _ && exists $seen{$relative};
+      },
+    },
+    $root,
+  );
+}
 PERL
   rm -f "$git_tree"
+}
+
+assert_authority_checkout_unchanged() {
+  local checkout=$1
+  local label=$2
+  local expected=$3
+  local observed="$work/private/${label//[^A-Za-z0-9._-]/-}.observed.tsv"
+  assert_checkout_matches_commit "$checkout" "$observed" "$label" 1
+  cmp -s "$expected" "$observed" \
+    || fail "$label tracked checkout ledger changed during execution"
+  rm -f "$observed"
 }
 
 assert_native_row_contract() {
   local rows=$1
   local census=$2
-  LC_ALL=C perl - "$rows" "$census" <<'PERL' \
+  LC_ALL=C "$perl_tool" - "$rows" "$census" <<'PERL' \
     || fail "native row contract mismatch"
 use strict;
 use warnings;
@@ -512,6 +610,46 @@ assert_native_unchanged() {
     || fail "native input changed after snapshot: $label"
 }
 
+canonical_system_executable() {
+  local name=$1
+  local location
+  location=$(command -v "$name") || fail "required fixed system tool is absent: $name"
+  [[ "$location" == /usr/bin/* || "$location" == /bin/* ]] \
+    || fail "fixed system tool escaped /usr/bin:/bin: $name"
+  "$perl_tool" -MCwd=abs_path -e '
+    my ($path, $name) = @ARGV;
+    my $canonical = abs_path($path);
+    die "cannot canonicalize fixed system tool: $name\n" unless defined $canonical;
+    my @stat = lstat($canonical);
+    die "fixed system tool is not a root-owned regular executable: $name\n"
+      unless @stat && -f _ && !-l _ && -x _ && $stat[4] == 0;
+    die "fixed system tool is group/world writable: $name\n" if $stat[2] & 0022;
+    print "$canonical\n";
+  ' "$location" "$name" || fail "fixed system tool authority failed: $name"
+}
+
+perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
+system_tool_names=(
+  cat chmod cmp cp find grep install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+)
+system_tool_paths=()
+system_tool_originals=()
+for system_tool_name in "${system_tool_names[@]}"; do
+  system_tool_path=$(canonical_system_executable "$system_tool_name")
+  system_tool_paths+=("$system_tool_path")
+  system_tool_originals+=("$(tool_record "$system_tool_path")")
+done
+assert_system_tools_unchanged() {
+  local system_tool_index
+  for ((system_tool_index = 0;
+    system_tool_index < ${#system_tool_names[@]};
+    system_tool_index++)); do
+    assert_tool_unchanged \
+      "system:${system_tool_names[$system_tool_index]}" \
+      "${system_tool_paths[$system_tool_index]}" \
+      "${system_tool_originals[$system_tool_index]}"
+  done
+}
 git_tool=$(canonical_immutable_executable "$git_tool" "Git executable")
 ROOT=$(canonical_git_top "$ROOT" "tool root")
 repository=$(canonical_git_top "$repository" "source repository")
@@ -562,25 +700,6 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$work/private"
 
-sanitize_path() {
-  local raw=$1
-  local component physical result='' seen=''
-  IFS=: read -r -a components <<<"$raw"
-  for component in "${components[@]}"; do
-    [[ -n "$component" && "$component" == /* ]] \
-      || fail "PATH contains an empty or relative directory"
-    ! forbidden_path_bytes "$component" || fail "PATH contains a forbidden byte"
-    [[ -d "$component" ]] || continue
-    physical=$(cd "$component" && pwd -P)
-    ! forbidden_path_bytes "$physical" || fail "canonical PATH contains a forbidden byte"
-    [[ $'\n'"$seen"$'\n' != *$'\n'"$physical"$'\n'* ]] || continue
-    seen+="$physical"$'\n'
-    result+="${result:+:}$physical"
-  done
-  [[ -n "$result" ]] || fail "PATH has no usable absolute directories"
-  printf '%s\n' "$result"
-}
-
 java_bin=${java%/*}
 [[ "${java##*/}" == java && "${java_bin##*/}" == bin ]] \
   || fail "Java executable must be the canonical JAVA_HOME/bin/java"
@@ -596,7 +715,7 @@ chmod 0555 "$tool_bin"
 child_git_shim="$tool_bin/git"
 tool_bin_identity=$(entry_identity "$tool_bin")
 symlink_identity() {
-  LC_ALL=C perl -e '
+  LC_ALL=C "$perl_tool" -e '
     my @stat = lstat($ARGV[0]);
     die "cannot lstat symlink\n" unless @stat && -l _;
     print "$stat[0]:$stat[1]\n";
@@ -613,8 +732,7 @@ assert_child_git_shim() {
 }
 assert_child_git_shim
 
-sanitized_path=$(sanitize_path "${PATH-}")
-export PATH="$tool_bin:$sanitized_path"
+export PATH="$tool_bin:$SYSTEM_PATH"
 export JAVA_HOME="$java_home"
 export JDK25="$java_home"
 export BEAN_NATIVE_PROOF_JAVA_HOME="$java_home"
@@ -641,6 +759,11 @@ root_tree=$(bound_git -C "$ROOT" rev-parse "HEAD^{tree}")
 source_tree=$(bound_git -C "$repository" rev-parse "HEAD^{tree}")
 [[ "$root_tree" == "$source_tree" ]] \
   || fail "tool root and source repository trees differ"
+root_authority_ledger="$work/private/tool-root-authority.tsv"
+source_authority_ledger="$work/private/source-repository-authority.tsv"
+assert_checkout_matches_commit "$ROOT" "$root_authority_ledger" "tool root" 1
+assert_checkout_matches_commit \
+  "$repository" "$source_authority_ledger" "source repository" 1
 
 root_coordinator="$ROOT/scripts/architecture/run-local-split-native-proof.sh"
 root_verifier="$ROOT/scripts/architecture/verify-local-split-native-proof.sh"
@@ -701,7 +824,7 @@ resolve_native_input() {
   [[ -n "$candidates" ]] || fail "$label native input is absent"
   while IFS= read -r found; do
     [[ -n "$found" ]] || continue
-    canonical=$(perl -MCwd=abs_path -e '
+    canonical=$("$perl_tool" -MCwd=abs_path -e '
       my $path = abs_path($ARGV[0]);
       die "cannot canonicalize native input\n" unless defined $path;
       print "$path\n";
@@ -749,20 +872,28 @@ libsodium_original=$(native_record "$libsodium_source")
 blst_original=$(native_record "$blst_source")
 secp_original=$(native_record "$secp_source")
 
-declare -A tool_path=(
-  [gradle]="$gradle"
-  [java]="$java"
-  [cargo]="$cargo"
-  [rustc]="$rustc"
-  [git]="$git_tool"
-)
-declare -A tool_original
-for tool_name in gradle java cargo rustc git; do
-  tool_original[$tool_name]=$(tool_record "${tool_path[$tool_name]}")
+tool_names=(gradle java cargo rustc git perl)
+tool_paths=("$gradle" "$java" "$cargo" "$rustc" "$git_tool" "$perl_tool")
+tool_originals=()
+for tool_path in "${tool_paths[@]}"; do
+  tool_originals+=("$(tool_record "$tool_path")")
 done
 
 bundle="$work/bundle"
 mkdir -p "$bundle/runs"
+{
+  printf 'tool\tpath\tmode\tidentity\tsha256\n'
+  for ((system_tool_index = 0;
+    system_tool_index < ${#system_tool_names[@]};
+    system_tool_index++)); do
+    printf '%s\t%s\t%s\t%s\t%s\n' \
+      "${system_tool_names[$system_tool_index]}" \
+      "${system_tool_paths[$system_tool_index]}" \
+      "$(entry_mode "${system_tool_paths[$system_tool_index]}")" \
+      "$(entry_identity "${system_tool_paths[$system_tool_index]}")" \
+      "$(sha256_file "${system_tool_paths[$system_tool_index]}")"
+  done
+} >"$bundle/system-tools.tsv"
 
 source_inputs=(
   config/architecture/bean-supported-api.tsv
@@ -831,6 +962,7 @@ java-version	-version
 cargo-version	--version
 rustc-version	--version
 git-version	--version
+perl-version	-V:version
 child-git-version	--version
 cargo-build	build --release --locked --manifest-path crypto-ffi-sodium/native/ed25519-batch/Cargo.toml
 crypto-tests	--no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --max-workers=1 --console=plain --dependency-verification=strict -Dorg.gradle.java.home=JAVA_HOME --init-script PROOF:gradle-init -Dcardano.bean.libsodium.path=SNAPSHOT/libsodium.PLATFORM -Dcardano.bean.libblst.path=SNAPSHOT/libblst.PLATFORM -Dcardano.bean.libed25519batch.path=SNAPSHOT/libed25519batch.PLATFORM :crypto-ffi-sodium:test --tests com.zw3rk.bean.crypto.sodium.SodiumEd25519Test --tests com.zw3rk.bean.crypto.Bls12381KeygenTest --tests com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
@@ -871,7 +1003,8 @@ run_logged() {
   shift 4
   local index=0 argument normalized
   for argument in "$@"; do
-    LC_ALL=C perl -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f\t\r\n]/ ? 1 : 0)' -- "$argument" \
+    LC_ALL=C "$perl_tool" \
+      -e 'exit($ARGV[0] =~ /[\x00-\x1f\x7f\t\r\n]/ ? 1 : 0)' -- "$argument" \
       || fail "$command_id contains an argument unsafe for the evidence ledger"
     normalized=$argument
     case "$normalized" in
@@ -880,6 +1013,7 @@ run_logged() {
       "$cargo") normalized=TOOL:cargo ;;
       "$rustc") normalized=TOOL:rustc ;;
       "$git_tool") normalized=TOOL:git ;;
+      "$perl_tool") normalized=TOOL:perl ;;
       "$child_git_shim") normalized=CHILD:git ;;
       "-Dorg.gradle.java.home=$java_home") normalized=-Dorg.gradle.java.home=JAVA_HOME ;;
       "$gradle_init") normalized=PROOF:gradle-init ;;
@@ -1031,6 +1165,8 @@ for run in one two; do
     "$rustc" --version
   run_logged "$run_bundle/versions/git.log" "$run" git-version GIT_VERSION_OK \
     "$git_tool" --version
+  run_logged "$run_bundle/versions/perl.log" "$run" perl-version PERL_VERSION_OK \
+    "$perl_tool" -V:version
   run_logged "$run_bundle/versions/child-git.log" "$run" \
     child-git-version CHILD_GIT_VERSION_OK "$child_git_shim" --version
 
@@ -1182,6 +1318,9 @@ for run in one two; do
   assert_no_alternates "$clone" "fresh source clone retained Git alternates after execution"
 done
 
+assert_authority_checkout_unchanged "$ROOT" "tool root" "$root_authority_ledger"
+assert_authority_checkout_unchanged \
+  "$repository" "source repository" "$source_authority_ledger"
 proof_roots=("$ROOT" "$repository" "$work/clone-one" "$work/clone-two")
 proof_labels=("tool root" "source repository" "fresh source clone one" "fresh source clone two")
 for ((left = 0; left < ${#proof_roots[@]}; left++)); do
@@ -1223,21 +1362,25 @@ fi
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
-for tool_name in gradle java cargo rustc git; do
+for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
   assert_tool_unchanged \
-    "$tool_name" "${tool_path[$tool_name]}" "${tool_original[$tool_name]}"
+    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
+    "${tool_originals[$tool_index]}"
 done
+assert_system_tools_unchanged
 assert_clean_exact_repository "$ROOT" "tool root after execution"
 assert_clean_exact_repository "$repository" "source repository after execution"
 
 {
   printf 'tool\tpath\tmode\tidentity\tsha256\tversion_log_one_sha256\tversion_log_two_sha256\n'
-  for tool_name in gradle java cargo rustc git; do
+  for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$tool_name" "${tool_path[$tool_name]}" "$(entry_mode "${tool_path[$tool_name]}")" \
-      "$(entry_identity "${tool_path[$tool_name]}")" "$(sha256_file "${tool_path[$tool_name]}")" \
-      "$(sha256_file "$bundle/runs/one/versions/$tool_name.log")" \
-      "$(sha256_file "$bundle/runs/two/versions/$tool_name.log")"
+      "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
+      "$(entry_mode "${tool_paths[$tool_index]}")" \
+      "$(entry_identity "${tool_paths[$tool_index]}")" \
+      "$(sha256_file "${tool_paths[$tool_index]}")" \
+      "$(sha256_file "$bundle/runs/one/versions/${tool_names[$tool_index]}.log")" \
+      "$(sha256_file "$bundle/runs/two/versions/${tool_names[$tool_index]}.log")"
   done
 } >"$bundle/tools.tsv"
 
@@ -1247,9 +1390,13 @@ assert_clean_exact_repository "$repository" "source repository after execution"
   printf 'java_executable=%s\n' "$java"
   printf 'git_executable=%s\n' "$git_tool"
   printf 'git_sha256=%s\n' "$(sha256_file "$git_tool")"
+  printf 'perl_executable=%s\n' "$perl_tool"
+  printf 'perl_sha256=%s\n' "$(sha256_file "$perl_tool")"
   printf 'child_git=SEALED_PRIVATE_SYMLINK_TO_EXPLICIT_GIT\n'
-  printf 'path=BOUND_CHILD_GIT_SHIM_PREPENDED_TO_SANITIZED_ABSOLUTE_PATH\n'
+  printf 'path=BOUND_CHILD_GIT_SHIM_PREPENDED_TO_FIXED_ROOT_OWNED_SYSTEM_PATH\n'
+  printf 'system_path=FIXED_ROOT_OWNED_USR_BIN_AND_BIN_ONLY\n'
   printf 'git_environment=ALL_AMBIENT_GIT_VARIABLES_REJECTED_CONFIG_AND_REPOSITORY_STATE_BOUND\n'
+  printf 'perl_environment=EXPLICIT_IMMUTABLE_PERL_ALL_AMBIENT_PERL_VARIABLES_REJECTED\n'
   printf 'java_environment=JAVA_HOME_AND_JDK25_BOUND_INJECTION_VARIABLES_UNSET\n'
   printf 'rust_environment=PRIVATE_CARGO_HOME_AND_TARGET_EXPLICIT_RUSTC_WRAPPERS_UNSET\n'
 } >"$bundle/execution-environment.properties"
@@ -1285,21 +1432,27 @@ verifier_args=(
   --cargo "$cargo"
   --rustc "$rustc"
   --git "$git_tool"
+  --perl "$perl_tool"
 )
 if ((fixture_mode)); then
   verifier_args=(--allow-fixture "${verifier_args[@]}")
 fi
 run_without_git_environment "$root_verifier" "${verifier_args[@]}" >/dev/null
 
-for tool_name in gradle java cargo rustc git; do
+for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
   assert_tool_unchanged \
-    "$tool_name" "${tool_path[$tool_name]}" "${tool_original[$tool_name]}"
+    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
+    "${tool_originals[$tool_index]}"
 done
+assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
 assert_clean_exact_repository "$ROOT" "tool root before publication"
 assert_clean_exact_repository "$repository" "source repository before publication"
+assert_authority_checkout_unchanged "$ROOT" "tool root" "$root_authority_ledger"
+assert_authority_checkout_unchanged \
+  "$repository" "source repository" "$source_authority_ledger"
 assert_no_alternates "$ROOT" "tool root"
 assert_no_alternates "$repository" "source repository"
 assert_child_git_shim
@@ -1309,10 +1462,12 @@ mv "$bundle" "$output"
 chmod 0555 "$output"
 run_without_git_environment "$root_verifier" \
   "${verifier_args[@]/$bundle/$output}" >/dev/null
-for tool_name in gradle java cargo rustc git; do
+for ((tool_index = 0; tool_index < ${#tool_names[@]}; tool_index++)); do
   assert_tool_unchanged \
-    "$tool_name" "${tool_path[$tool_name]}" "${tool_original[$tool_name]}"
+    "${tool_names[$tool_index]}" "${tool_paths[$tool_index]}" \
+    "${tool_originals[$tool_index]}"
 done
+assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
 assert_native_unchanged blst "$blst_source" "$blst_original"
 assert_native_unchanged libsecp256k1 "$secp_source" "$secp_original"
