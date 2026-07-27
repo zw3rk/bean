@@ -1,6 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Prepare and promote the authorized local three-owner split without pruning the zw3rk source tree.
 set -euo pipefail
+unset BASH_ENV ENV CDPATH GLOBIGNORE POSIXLY_CORRECT || true
 
 RUNNER_ARCHITECTURE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OWNER_PROOF_VERIFIER="$RUNNER_ARCHITECTURE_DIR/verify-owner-cold-proof-bundle.sh"
@@ -63,6 +64,8 @@ ARG_EXPECTED_JAVA_HOME=
 ARG_EXPECTED_LIBSODIUM=
 ARG_EXPECTED_LIBBLST=
 ARG_EXPECTED_LIBSECP256K1=
+ARG_EXPECTED_GIT_IDENTITY=
+ARG_EXPECTED_GIT_SHA256=
 ARG_ZW3RK_NOTICE=
 ARG_BITGONG_NOTICE=
 ARG_KALXAS_NOTICE=
@@ -300,6 +303,56 @@ path_identity() {
   ' "$path" "$kind"
 }
 
+assert_git_authority_unchanged() {
+  [[ -n "$ARG_EXPECTED_GIT_IDENTITY" && -n "$ARG_EXPECTED_GIT_SHA256" \
+    && -f "$ARG_EXPECTED_GIT" && -x "$ARG_EXPECTED_GIT" \
+    && ! -L "$ARG_EXPECTED_GIT" ]] \
+    || fail "expected Git authority is incomplete"
+  [[ "$(path_identity "$ARG_EXPECTED_GIT" file 2>/dev/null)" == \
+      "$ARG_EXPECTED_GIT_IDENTITY" \
+    && "$(sha256_file "$ARG_EXPECTED_GIT")" == "$ARG_EXPECTED_GIT_SHA256" ]] \
+    || fail "expected Git authority changed during the transaction"
+  [[ -z "$(declare -F git 2>/dev/null || true)" \
+    && "$(type -t git 2>/dev/null || true)" == file \
+    && "$(command -v git)" == "$ARG_EXPECTED_GIT" ]] \
+    || fail "Git command resolution differs from caller authority"
+}
+
+activate_git_authority() {
+  [[ "${ARG_EXPECTED_GIT##*/}" == git \
+    && -f "$ARG_EXPECTED_GIT" && -x "$ARG_EXPECTED_GIT" \
+    && ! -L "$ARG_EXPECTED_GIT" ]] \
+    || fail "expected Git must be a physical executable named git"
+
+  local variable
+  while IFS= read -r variable; do
+    case "$variable" in
+      GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*) unset "$variable" ;;
+    esac
+  done < <(compgen -e)
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_NAMESPACE \
+    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+    GIT_QUARANTINE_PATH GIT_OPTIONAL_LOCKS GIT_REPLACE_REF_BASE \
+    GIT_SHALLOW_FILE GIT_CONFIG GIT_CONFIG_SYSTEM GIT_CONFIG_PARAMETERS \
+    GIT_EXEC_PATH GIT_PREFIX GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS \
+    SSH_ASKPASS GIT_EXTERNAL_DIFF GIT_DIFF_OPTS GIT_PAGER \
+    GIT_ATTR_SOURCE || true
+  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_COUNT=0
+  export GIT_NO_REPLACE_OBJECTS=1
+  export GIT_ATTR_NOSYSTEM=1
+  PATH="${ARG_EXPECTED_GIT%/*}:$PATH"
+  export PATH
+  hash -r
+
+  ARG_EXPECTED_GIT_IDENTITY=$(path_identity "$ARG_EXPECTED_GIT" file) \
+    || fail "cannot bind expected Git identity"
+  ARG_EXPECTED_GIT_SHA256=$(sha256_file "$ARG_EXPECTED_GIT")
+  assert_git_authority_unchanged
+}
+
 assert_private_archive_root() {
   local archive=$1
   perl -MFcntl=:mode -e '
@@ -482,12 +535,13 @@ verify_owner_proof_bundle() {
   [[ $(sha256_file "$committed_verifier") == \
     "$(sha256_file "$OWNER_PROOF_VERIFIER")" ]] \
     || fail "committed owner proof verifier differs from the executing runner"
-  bash "$committed_verifier" \
+  /bin/bash -p "$committed_verifier" \
     --repository "$ARG_SOURCE" \
     --bundle "$bundle" \
     --owner "$owner" \
     --cut-sha "$ARG_CUT_SHA" \
-    --version "$version"
+    --version "$version" \
+    || fail "$owner owner proof bundle failed exact verification"
 }
 
 assert_immutable_bundle_tree() {
@@ -534,7 +588,7 @@ verify_local_split_acceptance() {
     || fail "committed local split acceptance verifier is unavailable"
   local verifier_output
   verifier_output=$(
-    bash "$verifier" \
+    /bin/bash -p "$verifier" \
       --repository "$repository" \
       --bundle "$acceptance" \
       --accepted-table \
@@ -774,6 +828,7 @@ check_source_identity() {
   local source=$1
   local cut_sha=$2
   local head status
+  assert_git_authority_unchanged
   head=$(git -C "$source" rev-parse --verify "HEAD^{commit}")
   [[ "$head" == "$cut_sha" ]] || fail "source HEAD does not equal CUT_SHA"
   status=$(git -C "$source" status --porcelain=v1 --untracked-files=all)
@@ -832,6 +887,7 @@ run_committed_gates() {
   local acceptance_bundle=$4
   local gradle_user_home=$5
   local path
+  assert_git_authority_unchanged
   for path in \
     scripts/check-three-owner-extraction-manifests.sh \
     scripts/check-shared-path-placement.sh \
@@ -845,21 +901,21 @@ run_committed_gates() {
     [[ -f "$checkout/$path" && ! -L "$checkout/$path" ]] \
       || fail "committed gate is absent, non-regular, or a symlink: $path"
   done
-  bash "$checkout/scripts/check-three-owner-extraction-manifests.sh" \
+  /bin/bash -p "$checkout/scripts/check-three-owner-extraction-manifests.sh" \
     --require-final "$checkout"
-  bash "$checkout/scripts/check-shared-path-placement.sh" \
+  /bin/bash -p "$checkout/scripts/check-shared-path-placement.sh" \
     --require-cut-ready "$checkout"
-  bash "$checkout/scripts/check-repository-boundary-contracts.sh" \
+  /bin/bash -p "$checkout/scripts/check-repository-boundary-contracts.sh" \
     --require-source-ready "$checkout"
   [[ "$ARG_EXPECTED_GRADLE" == /* && -f "$ARG_EXPECTED_GRADLE" \
     && -x "$ARG_EXPECTED_GRADLE" && ! -L "$ARG_EXPECTED_GRADLE" ]] \
     || fail "expected Gradle executable is not a physical executable"
-  bash "$checkout/scripts/architecture/build-r12-census-classes.sh" \
+  /bin/bash -p "$checkout/scripts/architecture/build-r12-census-classes.sh" \
     --repository "$checkout" \
     --source-sha "$cut_sha" \
     --gradle-user-home "$gradle_user_home" \
     --gradle "$ARG_EXPECTED_GRADLE"
-  bash "$checkout/scripts/check-bean-supported-api.sh" \
+  /bin/bash -p "$checkout/scripts/check-bean-supported-api.sh" \
     --epoch R12 --require-remediated \
     --local-split-acceptance-bundle "$acceptance_bundle" \
     --local-split-proof-tool-root "$ARG_PROOF_TOOL_ROOT" \
@@ -874,12 +930,13 @@ run_committed_gates() {
     --local-split-expected-libblst "$ARG_EXPECTED_LIBBLST" \
     --local-split-expected-libsecp256k1 "$ARG_EXPECTED_LIBSECP256K1" \
     "$checkout"
-  bash "$checkout/scripts/check-local-artifact-publication.sh" "$checkout"
-  bash "$checkout/scripts/check-owner-root-templates.sh" "$checkout"
-  bash "$checkout/scripts/architecture/check-cut-history-maps.sh" \
+  /bin/bash -p "$checkout/scripts/check-local-artifact-publication.sh" "$checkout"
+  /bin/bash -p "$checkout/scripts/check-owner-root-templates.sh" "$checkout"
+  /bin/bash -p "$checkout/scripts/architecture/check-cut-history-maps.sh" \
     --repository "$checkout"
-  bash "$checkout/scripts/verify-local-artifact-repository.sh" \
+  /bin/bash -p "$checkout/scripts/verify-local-artifact-repository.sh" \
     --source-sha "$cut_sha" "$artifact_repository"
+  assert_git_authority_unchanged
 }
 
 assert_no_internal_symlinks() {
@@ -1153,6 +1210,8 @@ reset_common_args() {
   ARG_EXPECTED_LIBSODIUM=
   ARG_EXPECTED_LIBBLST=
   ARG_EXPECTED_LIBSECP256K1=
+  ARG_EXPECTED_GIT_IDENTITY=
+  ARG_EXPECTED_GIT_SHA256=
   ARG_ZW3RK_NOTICE=
   ARG_BITGONG_NOTICE=
   ARG_KALXAS_NOTICE=
@@ -1354,6 +1413,7 @@ validate_common_inputs() {
     canonical_existing_regular_directory "$ARG_PROOF_TOOL_ROOT" "proof tool root"
   )
   ARG_EXPECTED_GIT=$(canonical_file "$ARG_EXPECTED_GIT" "expected Git executable")
+  activate_git_authority
   ARG_EXPECTED_GRADLE=$(
     canonical_file "$ARG_EXPECTED_GRADLE" "expected Gradle executable"
   )
@@ -2109,6 +2169,7 @@ prepare_split() {
     "$ARG_CUT_SHA"
 
   local checkout="$stage/private/source"
+  assert_git_authority_unchanged
   git clone --quiet --no-local --no-checkout "$ARG_SOURCE" "$checkout"
   git -C "$checkout" checkout --quiet --detach "$ARG_CUT_SHA"
   check_source_identity "$checkout" "$ARG_CUT_SHA"
@@ -2141,25 +2202,25 @@ prepare_split() {
       || fail "committed materializer is absent, non-regular, or a symlink: $materializer_path"
   done
   if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
-    bash "$checkout/scripts/architecture/materialize-kalxas-rehearsal.sh" \
+    /bin/bash -p "$checkout/scripts/architecture/materialize-kalxas-rehearsal.sh" \
       --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$kalxas" --evidence "$stage/evidence/kalxas"
   else
-    bash "$checkout/scripts/architecture/filter-kalxas-history.sh" \
+    /bin/bash -p "$checkout/scripts/architecture/filter-kalxas-history.sh" \
       --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$kalxas" --evidence "$stage/evidence/kalxas"
   fi
   fixture_interrupt "$ARG_FIXTURE_MODE" after-kalxas
   if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
-    bash "$checkout/scripts/architecture/materialize-bitgongjakso-rehearsal.sh" \
+    /bin/bash -p "$checkout/scripts/architecture/materialize-bitgongjakso-rehearsal.sh" \
       --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$bitgong" --evidence "$stage/evidence/bitgongjakso"
   else
-    bash "$checkout/scripts/architecture/filter-bitgongjakso-history.sh" \
+    /bin/bash -p "$checkout/scripts/architecture/filter-bitgongjakso-history.sh" \
       --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
       --output "$bitgong" --evidence "$stage/evidence/bitgongjakso"
   fi
-  bash "$checkout/scripts/architecture/materialize-zw3rk-rehearsal.sh" \
+  /bin/bash -p "$checkout/scripts/architecture/materialize-zw3rk-rehearsal.sh" \
     --repository "$checkout" --cut-sha "$ARG_CUT_SHA" \
     --output "$zw3rk" --evidence "$stage/evidence/zw3rk"
 
