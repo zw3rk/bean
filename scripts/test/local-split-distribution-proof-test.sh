@@ -25,6 +25,42 @@ expect_failure() {
     || fail "$label: expected '$expected', got: $output"
 }
 
+make_mutable_copy() {
+  local source=$1
+  local destination=$2
+  cp -R "$source" "$destination"
+  find -P "$destination" -type d -exec chmod u+rwx {} +
+  find -P "$destination" -type f -exec chmod u+rw {} +
+}
+
+rehash_manifest_entry() {
+  local bundle=$1
+  local relative=$2
+  local sha
+  sha=$(sha256_file "$bundle/$relative")
+  RELATIVE="$relative" SHA="$sha" perl -0pi -e '
+    my $relative = quotemeta($ENV{RELATIVE});
+    my $sha = $ENV{SHA};
+    s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}$}{$ENV{RELATIVE}\t$sha}m
+      or die "manifest row not found\n";
+  ' "$bundle/manifest.tsv"
+}
+
+remove_manifest_entry() {
+  local bundle=$1
+  local relative=$2
+  RELATIVE="$relative" perl -0pi -e '
+    s{^\Q$ENV{RELATIVE}\E\t[0-9a-f]{64}\n}{}m
+      or die "manifest row not found\n";
+  ' "$bundle/manifest.tsv"
+}
+
+seal_tree() {
+  local root=$1
+  find -P "$root" -type f -exec chmod 0444 {} +
+  find -P "$root" -type d -exec chmod 0555 {} +
+}
+
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
 }
@@ -232,6 +268,11 @@ for application in $applications; do
   printf 'application {\n    mainClass.set("fixture.%s.Main")\n}\n' "$application" \
     >"$output/$application/build.gradle.kts"
 done
+if [[ -n "${BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP:-}" ]]; then
+  application=$BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP
+  mkdir -p "$output/$application"
+  printf 'plugins {\n    application\n}\n' >"$output/$application/build.gradle.kts"
+fi
 printf 'placeholder\n' >"$output/gradle/verification-metadata.xml"
 printf 'fixture\n' >"$evidence/materialized.txt"
 FAKE
@@ -315,13 +356,14 @@ gradle_capture="$TMP/gradle.capture"
 cat >"$fake_gradle" <<'GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
+test -n "${GRADLE_USER_HOME:-}"
+test ! -e "$GRADLE_USER_HOME"
+mkdir "$GRADLE_USER_HOME"
+printf '%s\t%s\t%s\n' "$GRADLE_USER_HOME" "$PWD" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
 if [[ "${1-}" == --version ]]; then
   printf 'Gradle 9.4.1\n'
   exit 0
 fi
-test -n "${GRADLE_USER_HOME:-}"
-mkdir -p "$GRADLE_USER_HOME"
-printf '%s\t%s\n' "$PWD" "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
 for argument in "$@"; do
   case "$argument" in
     :*:installDist)
@@ -357,7 +399,8 @@ common=(
 "$coordinator" "${common[@]}" --output "$proof_output" >"$TMP/coordinator.out"
 grep -Fq 'PASS: produced local split distribution proof' "$TMP/coordinator.out" \
   || fail "coordinator did not report success"
-"$verifier" --repository "$source_repository" --bundle "$proof_output" \
+"$verifier" --allow-fixture \
+  --repository "$source_repository" --bundle "$proof_output" \
   >"$TMP/verifier.out"
 grep -Fq 'format=bean-local-split-distribution-proof-v1' "$TMP/verifier.out" \
   || fail "verifier omitted the proof format"
@@ -365,8 +408,13 @@ grep -Fq "source_sha=$source_sha" "$TMP/verifier.out" \
   || fail "verifier omitted source identity"
 grep -Fq "version=$version" "$TMP/verifier.out" \
   || fail "verifier omitted version"
-grep -Fq 'scope=node-distribution+native+bitgong-wire+owner-install-dist' \
+grep -Fq \
+  'scope=node-distribution-packaged-native-smoke+bitgong-wire+owner-install-dist' \
   "$TMP/verifier.out" || fail "verifier omitted exact proof scope"
+grep -Fq \
+  'census_authority=distribution-rows-only-native-rows-open-d06-d08' \
+  "$proof_output/execution.properties" \
+  || fail "proof overclaims native census authority"
 
 for required in \
   node/run-1/repository-tree.tsv node/run-2/repository-tree.tsv \
@@ -396,6 +444,17 @@ grep -F -- '--rerun-tasks' "$gradle_capture" >/dev/null \
   || fail "Gradle proof omitted --rerun-tasks"
 grep -F -- '--dependency-verification strict' "$gradle_capture" >/dev/null \
   || fail "owner distribution proof omitted strict dependency verification"
+test "$(cut -f1 "$gradle_capture" | LC_ALL=C sort -u | wc -l | tr -d ' ')" = 7 \
+  || fail "every Gradle invocation must use its own initially absent cache"
+grep -F -- "-PnodeDistribution=$proof_output-does-not-exist" \
+  "$gradle_capture" >/dev/null 2>&1 \
+  && fail "consumer capture unexpectedly used a forged distribution"
+grep -F -- '-PnodeDistribution=' "$gradle_capture" >/dev/null \
+  || fail "Bitgong consumer omitted the external distribution property"
+
+expect_failure "fixture bundle without explicit fixture authority" \
+  "fixture proof requires --allow-fixture" \
+  "$verifier" --repository "$source_repository" --bundle "$proof_output"
 
 forged="$TMP/forged"
 cp -R "$proof_output" "$forged"
@@ -405,7 +464,8 @@ printf 'forged\n' >>"$forged/node/native-smoke-1.log"
 find "$forged" -type f -exec chmod 0444 {} +
 find "$forged" -type d -exec chmod 0555 {} +
 expect_failure "forged payload" "payload SHA-256 mismatch" \
-  "$verifier" --repository "$source_repository" --bundle "$forged"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$forged"
 
 omitted="$TMP/omitted"
 cp -R "$proof_output" "$omitted"
@@ -413,7 +473,8 @@ find "$omitted" -type d -exec chmod u+rwx {} +
 rm "$omitted/node/closure-2.log"
 find "$omitted" -type d -exec chmod 0555 {} +
 expect_failure "omitted payload" "bundle file inventory differs" \
-  "$verifier" --repository "$source_repository" --bundle "$omitted"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$omitted"
 
 trailing="$TMP/trailing"
 cp -R "$proof_output" "$trailing"
@@ -423,7 +484,8 @@ printf 'extra=forbidden\n' >>"$trailing/manifest.tsv"
 chmod 0444 "$trailing/manifest.tsv"
 find "$trailing" -type d -exec chmod 0555 {} +
 expect_failure "trailing manifest" "manifest payload row is malformed" \
-  "$verifier" --repository "$source_repository" --bundle "$trailing"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$trailing"
 
 symlinked="$TMP/symlinked"
 cp -R "$proof_output" "$symlinked"
@@ -432,7 +494,8 @@ rm "$symlinked/node/native-smoke-2.log"
 ln -s native-smoke-1.log "$symlinked/node/native-smoke-2.log"
 find "$symlinked" -type d -exec chmod 0555 {} +
 expect_failure "symlinked payload" "symlink or special entry" \
-  "$verifier" --repository "$source_repository" --bundle "$symlinked"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$symlinked"
 
 hardlinked="$TMP/hardlinked"
 cp -R "$proof_output" "$hardlinked"
@@ -441,7 +504,75 @@ rm "$hardlinked/node/native-smoke-2.log"
 ln "$hardlinked/node/native-smoke-1.log" "$hardlinked/node/native-smoke-2.log"
 find "$hardlinked" -type d -exec chmod 0555 {} +
 expect_failure "hardlinked payload" "must not be a hard link" \
-  "$verifier" --repository "$source_repository" --bundle "$hardlinked"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$hardlinked"
+
+header_only="$TMP/header-only"
+make_mutable_copy "$proof_output" "$header_only"
+for relative in \
+  node/run-1/repository-tree.tsv node/run-2/repository-tree.tsv; do
+  printf 'type\tmode\tpath\tsize\tsha256\n' >"$header_only/$relative"
+  rehash_manifest_entry "$header_only" "$relative"
+done
+seal_tree "$header_only"
+expect_failure "header-only repository ledgers" "tree ledger has no entries" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$header_only"
+
+bad_install_tree="$TMP/bad-install-tree"
+make_mutable_copy "$proof_output" "$bad_install_tree"
+install_tree=owners/zw3rk/install-trees/node-app.tsv
+printf 'type\tmode\tpath\tsize\tsha256\n' >"$bad_install_tree/$install_tree"
+install_sha=$(sha256_file "$bad_install_tree/$install_tree")
+perl -0pi -e \
+  "s{^(node-app\\t:node-app:installDist\\t)[0-9a-f]{64}\$}{\\1$install_sha}m" \
+  "$bad_install_tree/owners/zw3rk/applications.tsv"
+rehash_manifest_entry "$bad_install_tree" "$install_tree"
+rehash_manifest_entry "$bad_install_tree" owners/zw3rk/applications.tsv
+seal_tree "$bad_install_tree"
+expect_failure "header-only installDist tree" "tree ledger has no entries" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$bad_install_tree"
+
+missing_stage="$TMP/missing-stage"
+make_mutable_copy "$proof_output" "$missing_stage"
+rm "$missing_stage/node/run-1/stage.log"
+remove_manifest_entry "$missing_stage" node/run-1/stage.log
+seal_tree "$missing_stage"
+expect_failure "omitted stage log" "omits required execution log" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$missing_stage"
+
+false_pass="$TMP/false-pass"
+make_mutable_copy "$proof_output" "$false_pass"
+printf 'NOT A PASSING TEST\n' >"$false_pass/node/native-smoke-1.log"
+rehash_manifest_entry "$false_pass" node/native-smoke-1.log
+seal_tree "$false_pass"
+expect_failure "PASS substring" "native smoke terminal marker mismatch" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$false_pass"
+
+unbound_evidence="$TMP/unbound-evidence"
+make_mutable_copy "$proof_output" "$unbound_evidence"
+printf 'forged retained provenance\n' \
+  >"$unbound_evidence/node/run-1/evidence/provenance.properties"
+rehash_manifest_entry \
+  "$unbound_evidence" node/run-1/evidence/provenance.properties
+seal_tree "$unbound_evidence"
+expect_failure "evidence detached from repository tree" \
+  "node evidence differs from repository tree ledger" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$unbound_evidence"
+
+colliding_identities="$TMP/colliding-identities"
+make_mutable_copy "$proof_output" "$colliding_identities"
+perl -0pi -e 's{\t[0-9]+:[0-9]+$}{\t1:1}mg' \
+  "$colliding_identities/identities.tsv"
+rehash_manifest_entry "$colliding_identities" identities.tsv
+seal_tree "$colliding_identities"
+expect_failure "colliding proof identities" "identity ledger aliases roles" \
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$colliding_identities"
 
 wrong_owner_args=("${common[@]}")
 for index in "${!wrong_owner_args[@]}"; do
@@ -456,6 +587,11 @@ BEAN_DIST_PROOF_TEST_OMIT_APP=bean-wallet \
   expect_failure "omitted application" "application inventory mismatch for bitgongjakso" \
   "$coordinator" "${common[@]}" --output "$TMP/omitted-app-proof"
 
+BEAN_DIST_PROOF_TEST_ADD_PLUGIN_APP=stealth-app \
+  expect_failure "plugin-only application" \
+    "application inventory mismatch for bitgongjakso" \
+    "$coordinator" "${common[@]}" --output "$TMP/plugin-app-proof"
+
 existing="$TMP/existing-output"
 mkdir "$existing"
 expect_failure "existing output" "output must be absent" \
@@ -465,6 +601,14 @@ git -C "$source_repository" -c user.name="Distribution proof fixture" \
   -c user.email="distribution@example.invalid" -c commit.gpgsign=false \
   commit --allow-empty -qm "fixture: advance source"
 expect_failure "stale source" "bundle source SHA differs from repository HEAD" \
-  "$verifier" --repository "$source_repository" --bundle "$proof_output"
+  "$verifier" --allow-fixture \
+    --repository "$source_repository" --bundle "$proof_output"
+
+! grep -Fq 'comm -12 "$left_ids" "$right_ids" | grep -q .' "$COORDINATOR_SOURCE" \
+  || fail "shared-inode detection remains SIGPIPE-prone under pipefail"
+grep -Fq 'committed_artifact_verifier' "$COORDINATOR_SOURCE" \
+  || fail "executing artifact verifier is not byte-bound to CUT"
+grep -Fq 'work_identity' "$COORDINATOR_SOURCE" \
+  || fail "work cleanup is not identity guarded"
 
 printf 'PASS: local split distribution proof fixture\n'
