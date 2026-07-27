@@ -33,8 +33,9 @@ import java.util.Optional;
  * <p>It owns only an {@link N2nResponderSession} provider facade. The read-only chain capability
  * advertises the sentry's best-seen-across-all-peers tip from the shared {@link CaptureState} but
  * serves no headers or blocks. A dialing peer's tx-submission <em>provider</em> drives copied
- * transaction events into the sentry-owned {@link CapturingTxConsumer}; networking tasks never call
- * consumer mutation directly.
+ * transaction bodies through a synchronous owner-neutral delivery capability into the sentry-owned
+ * {@link CapturingTxConsumer}. This preserves connection-level backpressure: transaction bodies
+ * never compete with or disappear behind the bounded generic observation queue.
  *
  * <p>One consumer serves this network's inbound connections: the {@link CaptureState}'s {@link
  * SeenCache} is shared with the network's outbound followers (network-wide body-fetch dedup, and
@@ -144,7 +145,8 @@ public final class SentryInbound implements AutoCloseable {
                 false,
                 EVENT_CAPACITY,
                 List.of(),
-                true),
+                true,
+                Optional.of(this.consumer::receive)),
             emptyChain(state));
   }
 

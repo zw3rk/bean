@@ -34,14 +34,15 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Opens the zw3rk-owned inbound N2N responder bundle behind an owner-neutral, session-owned facade.
  *
  * <p>The supplied {@link ChainView} is strictly read-only: every method returns an immutable value
- * or owned byte snapshot. Inbound transactions and lifecycle/violation observations are copied into
- * a bounded queue for the consumer to drain; the networking implementation never calls back into
- * consumer mutation.
+ * or owned byte snapshot. Lifecycle/violation observations use a bounded, loss-accounted queue.
+ * Transactions either apply synchronous backpressure through an explicit copied {@link
+ * TransactionDelivery} capability or use the queue's lossless-while-running fallback.
  */
 public final class InboundN2nListener {
   /** Hard ceiling for one listener, independent of a caller's memory-governor soft limit. */
@@ -73,7 +74,8 @@ public final class InboundN2nListener {
       boolean enforceReturnedTransactionBinding,
       int eventBufferCapacity,
       List<PeerDeliveryObserver.Peer> advertisedPeers,
-      boolean experimentalLeiosHold) {
+      boolean experimentalLeiosHold,
+      Optional<TransactionDelivery> transactionDelivery) {
     public Settings {
       if (port < 0 || port > 65_535) {
         throw new IllegalArgumentException("port must be in [0,65535]");
@@ -89,9 +91,14 @@ public final class InboundN2nListener {
             "eventBufferCapacity must be in [1," + MAX_EVENT_BUFFER_CAPACITY + "]");
       }
       advertisedPeers = List.copyOf(Objects.requireNonNull(advertisedPeers, "advertisedPeers"));
+      transactionDelivery = Objects.requireNonNull(transactionDelivery, "transactionDelivery");
       if (advertisedPeers.size() > MAX_ADVERTISED_PEERS) {
         throw new IllegalArgumentException(
             "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
+      }
+      if (!captureTransactions && transactionDelivery.isPresent()) {
+        throw new IllegalArgumentException(
+            "transactionDelivery requires captureTransactions to be enabled");
       }
     }
 
@@ -115,7 +122,8 @@ public final class InboundN2nListener {
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
           List.of(),
-          false);
+          false,
+          Optional.empty());
     }
 
     /** Settings with a fixed peer advertisement and the experimental empty Leios hold disabled. */
@@ -139,8 +147,45 @@ public final class InboundN2nListener {
           enforceReturnedTransactionBinding,
           eventBufferCapacity,
           advertisedPeers,
-          false);
+          false,
+          Optional.empty());
     }
+
+    /** Settings with an explicit Leios hold flag and no direct transaction delivery. */
+    public Settings(
+        int port,
+        long networkMagic,
+        int maxConnections,
+        boolean forwardedInbound,
+        boolean expectProxyHeader,
+        boolean captureTransactions,
+        boolean enforceReturnedTransactionBinding,
+        int eventBufferCapacity,
+        List<PeerDeliveryObserver.Peer> advertisedPeers,
+        boolean experimentalLeiosHold) {
+      this(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          advertisedPeers,
+          experimentalLeiosHold,
+          Optional.empty());
+    }
+  }
+
+  /**
+   * Synchronous copied transaction delivery. The provider applies connection-level backpressure
+   * while this call runs; throwing fails that peer's additive TxSubmission2 session explicitly.
+   * Implementations must be thread-safe because inbound peer sessions can deliver concurrently.
+   */
+  @FunctionalInterface
+  public interface TransactionDelivery {
+    void deliver(byte[] rawCbor);
   }
 
   /**
@@ -195,6 +240,36 @@ public final class InboundN2nListener {
   static N2nResponderSession fromController(Controller controller) {
     Objects.requireNonNull(controller, "controller");
     return new Session(controller);
+  }
+
+  static TxConsumer transactionConsumer(
+      Settings settings, Consumer<N2nResponderSession.Event> fallbackEvents) {
+    Objects.requireNonNull(settings, "settings");
+    Objects.requireNonNull(fallbackEvents, "fallbackEvents");
+    if (!settings.captureTransactions()) {
+      return null;
+    }
+    return new TxConsumer() {
+      @Override
+      public boolean hasTx(byte[] txId) {
+        return false;
+      }
+
+      @Override
+      public void receive(byte[] tx) {
+        Optional<TransactionDelivery> delivery = settings.transactionDelivery();
+        if (delivery.isPresent()) {
+          delivery.get().deliver(tx.clone());
+        } else {
+          fallbackEvents.accept(new N2nResponderSession.Event.Transaction(tx, Instant.now()));
+        }
+      }
+
+      @Override
+      public boolean enforceReturnedTxBinding() {
+        return settings.enforceReturnedTransactionBinding();
+      }
+    };
   }
 
   private static final class Session implements N2nResponderSession {
@@ -311,25 +386,7 @@ public final class InboundN2nListener {
     private RelayController(Settings settings, ChainView chain) throws IOException {
       events = new ArrayBlockingQueue<>(settings.eventBufferCapacity());
       ChainReader reader = adapt(chain, "?", this::emit);
-      TxConsumer txConsumer =
-          settings.captureTransactions()
-              ? new TxConsumer() {
-                @Override
-                public boolean hasTx(byte[] txId) {
-                  return false;
-                }
-
-                @Override
-                public void receive(byte[] tx) {
-                  emitRequired(new N2nResponderSession.Event.Transaction(tx, Instant.now()));
-                }
-
-                @Override
-                public boolean enforceReturnedTxBinding() {
-                  return settings.enforceReturnedTransactionBinding();
-                }
-              }
-              : null;
+      TxConsumer txConsumer = transactionConsumer(settings, this::emitRequired);
       server =
           new RelayServer(
               settings.port(),

@@ -46,8 +46,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>This facade intentionally does not stabilize the working Leios message-record hierarchy.
  * Observations carry only an explicit experimental version, a small stable kind, an optional slot,
- * a copied object identifier, and copied raw CBOR. The implementation owns the handshake, mux,
- * clients, fetches, tasks, and cancellation.
+ * a copied object identifier, and a copied canonical CBOR re-encoding of the decoded working
+ * message. It does not claim verbatim wire-byte capture. The implementation owns the handshake,
+ * mux, clients, fetches, tasks, and cancellation.
  */
 public final class LeiosObservationSession implements AutoCloseable {
 
@@ -144,9 +145,16 @@ public final class LeiosObservationSession implements AutoCloseable {
     VOTE
   }
 
-  /** A copied raw observation; no working Leios wire record is exposed as API. */
+  /**
+   * A copied canonical observation projection; no working Leios wire record or verbatim receive
+   * buffer is exposed as API.
+   */
   public record Observation(
-      String experimentalVersion, Kind kind, OptionalLong slot, byte[] objectId, byte[] rawCbor) {
+      String experimentalVersion,
+      Kind kind,
+      OptionalLong slot,
+      byte[] objectId,
+      byte[] canonicalCbor) {
     public Observation {
       if (!EXPERIMENTAL_VERSION.equals(experimentalVersion)) {
         throw new IllegalArgumentException("Leios observations must name " + EXPERIMENTAL_VERSION);
@@ -160,12 +168,12 @@ public final class LeiosObservationSession implements AutoCloseable {
       if (objectId.length != 32) {
         throw new IllegalArgumentException("objectId must be 32 bytes");
       }
-      Objects.requireNonNull(rawCbor, "rawCbor");
-      if (rawCbor.length == 0) {
-        throw new IllegalArgumentException("rawCbor must not be empty");
+      Objects.requireNonNull(canonicalCbor, "canonicalCbor");
+      if (canonicalCbor.length == 0) {
+        throw new IllegalArgumentException("canonicalCbor must not be empty");
       }
       objectId = objectId.clone();
-      rawCbor = rawCbor.clone();
+      canonicalCbor = canonicalCbor.clone();
     }
 
     /** Return a copy; callers never borrow the session's backing bytes. */
@@ -176,8 +184,8 @@ public final class LeiosObservationSession implements AutoCloseable {
 
     /** Return a copy; callers never borrow the session's backing bytes. */
     @Override
-    public byte[] rawCbor() {
-      return rawCbor.clone();
+    public byte[] canonicalCbor() {
+      return canonicalCbor.clone();
     }
 
     @Override
@@ -187,14 +195,14 @@ public final class LeiosObservationSession implements AutoCloseable {
           && kind == observation.kind
           && slot.equals(observation.slot)
           && Arrays.equals(objectId, observation.objectId)
-          && Arrays.equals(rawCbor, observation.rawCbor);
+          && Arrays.equals(canonicalCbor, observation.canonicalCbor);
     }
 
     @Override
     public int hashCode() {
       int hash = Objects.hash(experimentalVersion, kind, slot);
       hash = 31 * hash + Arrays.hashCode(objectId);
-      return 31 * hash + Arrays.hashCode(rawCbor);
+      return 31 * hash + Arrays.hashCode(canonicalCbor);
     }
   }
 
@@ -371,8 +379,8 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
 
     private static Observation observation(
-        Kind kind, OptionalLong slot, byte[] objectId, byte[] rawCbor) {
-      return new Observation(EXPERIMENTAL_VERSION, kind, slot, objectId, rawCbor);
+        Kind kind, OptionalLong slot, byte[] objectId, byte[] canonicalCbor) {
+      return new Observation(EXPERIMENTAL_VERSION, kind, slot, objectId, canonicalCbor);
     }
 
     private void emit(Observation observation) {
