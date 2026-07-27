@@ -56,6 +56,7 @@ config/architecture/kalxas-root-template/settings.gradle.kts	owner-root-template
 config/architecture/lode-owner-overrides.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/lode-ownership.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/module-layers.tsv	owner-root-generated	bitgongjakso,zw3rk,kalxas	config/architecture/module-layers.tsv	repository-root-template	all-owners	standalone-dependency-direction	READY
+config/architecture/network-provider-migration.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/node-diagnostics-supported-api.txt	owner-root-copy	zw3rk	config/architecture/node-diagnostics-supported-api.txt	-	zw3rk	-	READY
 config/architecture/repository-boundary-contracts.tsv	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/shared-path-placement.tsv	split-coordinator-only	-	-	-	split-coordinator	durable-coordinator-archive-path	BLOCKED
