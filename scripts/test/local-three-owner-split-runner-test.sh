@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=scripts/test/cut-materializer-fixture.sh
+# shellcheck disable=SC1091
 source "$ROOT/scripts/test/cut-materializer-fixture.sh"
 
 RUNNER="$ROOT/scripts/architecture/run-local-three-owner-split.sh"
@@ -252,6 +253,7 @@ cut-cold-check:
 MAKE
     printf 'rootProject.name = "fixture"\n' \
       >"$fixture/config/architecture/$owner-root-template/settings.gradle.kts"
+    # shellcheck disable=SC2016 # Gradle backticks are intentional literal syntax.
     printf 'plugins { `kotlin-dsl` }\n' \
       >"$fixture/config/architecture/$owner-root-template/buildSrc/build.gradle.kts"
     while IFS= read -r project; do
