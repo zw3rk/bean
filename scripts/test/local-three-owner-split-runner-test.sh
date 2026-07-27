@@ -9,6 +9,14 @@ source "$ROOT/scripts/test/cut-materializer-fixture.sh"
 RUNNER="$ROOT/scripts/architecture/run-local-three-owner-split.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-split-runner-test.XXXXXX")
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+REAL_GIT=$(command -v git)
+REAL_GIT=$(
+  perl -MCwd=realpath -e '
+    my $path = realpath($ARGV[0]);
+    die "cannot resolve fixture Git\n" unless defined $path;
+    print $path;
+  ' "$REAL_GIT"
+)
 mkdir "$TMP/bin"
 mkdir "$TMP/tool-real"
 cat >"$TMP/bin/gitleaks" <<'GITLEAKS'
@@ -17,6 +25,15 @@ set -euo pipefail
 exit 0
 GITLEAKS
 chmod +x "$TMP/bin/gitleaks"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf 'if [[ -n "${BEAN_SPLIT_RUNNER_TEST_GIT_SHADOW_LOG:-}" ]]; then\n'
+  printf '  printf "shadow git invoked\\\\n" >>"$BEAN_SPLIT_RUNNER_TEST_GIT_SHADOW_LOG"\n'
+  printf 'fi\n'
+  printf 'exec %q "$@"\n' "$REAL_GIT"
+} >"$TMP/bin/git"
+chmod +x "$TMP/bin/git"
 cat >"$TMP/tool-real/gradle" <<'GRADLE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -324,7 +341,15 @@ write_external_inputs() {
     "$base/inputs/runtime/libsodium" "$base/inputs/runtime/libblst" \
     "$base/inputs/runtime/libsecp256k1"
   cp "$TMP/tool-real/gradle" "$base/inputs/runtime/tools/gradle"
-  for tool in git java cargo rustc; do
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -euo pipefail\n'
+    printf 'if [[ -n "${BEAN_SPLIT_RUNNER_TEST_EXPECTED_GIT_LOG:-}" ]]; then\n'
+    printf '  printf "expected git invoked\\\\n" >>"$BEAN_SPLIT_RUNNER_TEST_EXPECTED_GIT_LOG"\n'
+    printf 'fi\n'
+    printf 'exec %q "$@"\n' "$REAL_GIT"
+  } >"$base/inputs/runtime/tools/git"
+  for tool in java cargo rustc; do
     {
       printf '#!/usr/bin/env bash\n'
       printf 'printf "fixture %s\\\\n"\n' "$tool"
@@ -678,8 +703,17 @@ expect_failure "API gate rejects the wrong epoch" \
 "$api_gate" --epoch R12 --require-remediated "$fixture" >/dev/null
 
 cache_audit="$base/inputs/owner-cold-cache-audit.tsv"
+expected_git_log="$base/inputs/expected-git.log"
+shadow_git_log="$base/inputs/shadow-git.log"
+rm -f "$expected_git_log" "$shadow_git_log"
 BEAN_OWNER_COLD_CACHE_AUDIT_LOG="$cache_audit" \
+BEAN_SPLIT_RUNNER_TEST_EXPECTED_GIT_LOG="$expected_git_log" \
+BEAN_SPLIT_RUNNER_TEST_GIT_SHADOW_LOG="$shadow_git_log" \
   runner_prepare "$fixture" "$cut_sha" "$base"
+[[ -s "$expected_git_log" ]] \
+  || fail "runner did not exercise caller-authoritative Git"
+[[ ! -e "$shadow_git_log" ]] \
+  || fail "runner used PATH-shadow Git instead of caller authority"
 [[ -d "$base/coordinator/transaction" ]] || fail "prepare did not publish coordinator archive"
 [[ $(wc -l <"$cache_audit" | tr -d ' ') == 3 ]] \
   || fail "prepare did not run exactly three owner cold caches"
