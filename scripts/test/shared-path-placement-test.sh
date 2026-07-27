@@ -40,16 +40,18 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=175\tsha256=604ee91a6df10f724a9d94c9a10a0628393abb65bd2aee024de59f95c8289c8e'
+  $'BASE_SHARED_SET\tpaths=177\tsha256=e5c3e881738b05f4e6a6aa720704daccef9e3d5100ae3526c06988280008a109'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=178\tsha256=cbf3c3e00fd5f24268b39fbed700a7045bacdae076c406f57dc89f1192afafec'
+  $'SHARED_SET\tpaths=182\tsha256=1cc54b748756f7e0d603a9e561630bc897300b6762b85ec0e3df4063a3679cff'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=9e4204668b432a8f85e4fab39228d59361cade41428c4b23f24bdd7d05b6ec75\trows=178'
+  $'PLACEMENT_CATALOG\tsha256=82201d15eb51c5deed1038a3e9556f81749135079b13bd52a1d7686428169666\trows=180'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
-[[ "$blocker_count" == "1" ]] \
-  || fail "expected exactly one remaining placement blocker, got $blocker_count"
+[[ "$blocker_count" == "2" ]] \
+  || fail "expected exactly two remaining placement blockers, got $blocker_count"
+assert_contains "coordinate conversion remains explicit" "$output" \
+  $'BLOCKED\tconfig/architecture/owner-root-coordinate-conversion.tsv\tcoordinate-conversion-and-cold-owner-proof'
 assert_contains "coordinator archive remains explicit" "$output" \
   $'BLOCKED\tconfig/architecture/shared-path-placement.tsv\tdurable-coordinator-archive-path'
 
@@ -76,7 +78,7 @@ cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
 
 expect_failure "cut-ready rejects authority blockers" \
-  "--require-cut-ready rejects 1 blocked or planned placements" \
+  "--require-cut-ready rejects 2 blocked or planned placements" \
   "$CHECKER" --require-cut-ready "$fixture"
 
 restore_fixture() {
