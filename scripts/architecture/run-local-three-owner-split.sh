@@ -53,6 +53,16 @@ ARG_CUT_SHA=
 ARG_ARTIFACT_REPOSITORY=
 ARG_ARTIFACT_TUPLE=
 ARG_LOCAL_SPLIT_ACCEPTANCE=
+ARG_PROOF_TOOL_ROOT=
+ARG_EXPECTED_GIT=
+ARG_EXPECTED_GRADLE=
+ARG_EXPECTED_JAVA=
+ARG_EXPECTED_CARGO=
+ARG_EXPECTED_RUSTC=
+ARG_EXPECTED_JAVA_HOME=
+ARG_EXPECTED_LIBSODIUM=
+ARG_EXPECTED_LIBBLST=
+ARG_EXPECTED_LIBSECP256K1=
 ARG_ZW3RK_NOTICE=
 ARG_BITGONG_NOTICE=
 ARG_KALXAS_NOTICE=
@@ -79,6 +89,15 @@ usage:
     --source-repository ABSOLUTELY_CLEAN_GIT_DIR --cut-sha FULL_SHA
     --artifact-repository ABSOLUTE_DIR --artifact-tuple ABSOLUTE_FILE
     --local-split-acceptance-bundle ABSOLUTE_IMMUTABLE_DIR
+    --proof-tool-root CLEAN_EXACT_SHA_GIT_DIR
+    --expected-git IMMUTABLE_EXECUTABLE
+    --expected-gradle IMMUTABLE_EXECUTABLE
+    --expected-java IMMUTABLE_EXECUTABLE
+    --expected-cargo IMMUTABLE_EXECUTABLE
+    --expected-rustc IMMUTABLE_EXECUTABLE
+    --expected-java-home IMMUTABLE_JDK
+    --expected-libsodium DIRECTORY --expected-libblst DIRECTORY
+    --expected-libsecp256k1 DIRECTORY
     --zw3rk-notice ABSOLUTE_FILE --bitgongjakso-notice ABSOLUTE_FILE
     --kalxas-notice ABSOLUTE_FILE
     --kalxas-target ABSENT_ABSOLUTE_PATH
@@ -510,7 +529,7 @@ verify_local_split_acceptance() {
   local zw3rk_bundle=$4
   local bitgong_bundle=$5
   local kalxas_bundle=$6
-  local verifier="$repository/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+  local verifier="$ARG_PROOF_TOOL_ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
   [[ -x "$verifier" && -f "$verifier" && ! -L "$verifier" ]] \
     || fail "committed local split acceptance verifier is unavailable"
   local verifier_output
@@ -520,15 +539,34 @@ verify_local_split_acceptance() {
       --bundle "$acceptance" \
       --accepted-table \
         "$repository/config/architecture/bean-supported-api.tsv" \
+      --proof-tool-root "$ARG_PROOF_TOOL_ROOT" \
+      --artifact-repository "$ARG_ARTIFACT_REPOSITORY" \
+      --expected-git "$ARG_EXPECTED_GIT" \
+      --expected-gradle "$ARG_EXPECTED_GRADLE" \
+      --expected-java "$ARG_EXPECTED_JAVA" \
+      --expected-cargo "$ARG_EXPECTED_CARGO" \
+      --expected-rustc "$ARG_EXPECTED_RUSTC" \
+      --expected-java-home "$ARG_EXPECTED_JAVA_HOME" \
+      --expected-libsodium "$ARG_EXPECTED_LIBSODIUM" \
+      --expected-libblst "$ARG_EXPECTED_LIBBLST" \
+      --expected-libsecp256k1 "$ARG_EXPECTED_LIBSECP256K1" \
       --artifact-tuple "$tuple" \
       --zw3rk-owner-proof-bundle "$zw3rk_bundle" \
       --bitgongjakso-owner-proof-bundle "$bitgong_bundle" \
       --kalxas-owner-proof-bundle "$kalxas_bundle"
   ) || fail "local split acceptance bundle failed exact source-bound verification"
   [[ "$(printf '%s\n' "$verifier_output" \
-      | grep -c '^machine_proof_scope=artifact+configuration+global-closure$')" \
+      | grep -c \
+        '^machine_proof_scope=artifact+configuration+native+distribution+global-closure$')" \
       -eq 1 ]] \
     || fail "local split acceptance verifier emitted an unsupported proof scope"
+  [[ "$(printf '%s\n' "$verifier_output" \
+      | grep -c \
+        '^native_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE$')" \
+      -eq 1 \
+    && "$(printf '%s\n' "$verifier_output" \
+      | grep -c '^distribution_rows=DIST-BITGONG,DIST-KALXAS$')" -eq 1 ]] \
+    || fail "local split acceptance verifier emitted unsupported proof rows"
   printf '%s\n' "$verifier_output"
 }
 
@@ -813,27 +851,29 @@ run_committed_gates() {
     --require-cut-ready "$checkout"
   bash "$checkout/scripts/check-repository-boundary-contracts.sh" \
     --require-source-ready "$checkout"
-  local gradle_executable
-  gradle_executable=$(command -v gradle) \
-    || fail "Gradle executable is unavailable for the R12 class build"
-  gradle_executable=$(
-    perl -MCwd=realpath -e '
-      my $physical = realpath($ARGV[0]);
-      die "cannot resolve Gradle executable\n" unless defined $physical;
-      print $physical;
-    ' "$gradle_executable"
-  ) || fail "Gradle executable cannot be resolved to one physical path"
-  [[ "$gradle_executable" == /* && -f "$gradle_executable" \
-    && -x "$gradle_executable" && ! -L "$gradle_executable" ]] \
-    || fail "resolved Gradle executable is not a physical executable"
+  [[ "$ARG_EXPECTED_GRADLE" == /* && -f "$ARG_EXPECTED_GRADLE" \
+    && -x "$ARG_EXPECTED_GRADLE" && ! -L "$ARG_EXPECTED_GRADLE" ]] \
+    || fail "expected Gradle executable is not a physical executable"
   bash "$checkout/scripts/architecture/build-r12-census-classes.sh" \
     --repository "$checkout" \
     --source-sha "$cut_sha" \
     --gradle-user-home "$gradle_user_home" \
-    --gradle "$gradle_executable"
+    --gradle "$ARG_EXPECTED_GRADLE"
   bash "$checkout/scripts/check-bean-supported-api.sh" \
     --epoch R12 --require-remediated \
-    --local-split-acceptance-bundle "$acceptance_bundle" "$checkout"
+    --local-split-acceptance-bundle "$acceptance_bundle" \
+    --local-split-proof-tool-root "$ARG_PROOF_TOOL_ROOT" \
+    --local-split-artifact-repository "$artifact_repository" \
+    --local-split-expected-git "$ARG_EXPECTED_GIT" \
+    --local-split-expected-gradle "$ARG_EXPECTED_GRADLE" \
+    --local-split-expected-java "$ARG_EXPECTED_JAVA" \
+    --local-split-expected-cargo "$ARG_EXPECTED_CARGO" \
+    --local-split-expected-rustc "$ARG_EXPECTED_RUSTC" \
+    --local-split-expected-java-home "$ARG_EXPECTED_JAVA_HOME" \
+    --local-split-expected-libsodium "$ARG_EXPECTED_LIBSODIUM" \
+    --local-split-expected-libblst "$ARG_EXPECTED_LIBBLST" \
+    --local-split-expected-libsecp256k1 "$ARG_EXPECTED_LIBSECP256K1" \
+    "$checkout"
   bash "$checkout/scripts/check-local-artifact-publication.sh" "$checkout"
   bash "$checkout/scripts/check-owner-root-templates.sh" "$checkout"
   bash "$checkout/scripts/architecture/check-cut-history-maps.sh" \
@@ -1103,6 +1143,16 @@ reset_common_args() {
   ARG_ARTIFACT_REPOSITORY=
   ARG_ARTIFACT_TUPLE=
   ARG_LOCAL_SPLIT_ACCEPTANCE=
+  ARG_PROOF_TOOL_ROOT=
+  ARG_EXPECTED_GIT=
+  ARG_EXPECTED_GRADLE=
+  ARG_EXPECTED_JAVA=
+  ARG_EXPECTED_CARGO=
+  ARG_EXPECTED_RUSTC=
+  ARG_EXPECTED_JAVA_HOME=
+  ARG_EXPECTED_LIBSODIUM=
+  ARG_EXPECTED_LIBBLST=
+  ARG_EXPECTED_LIBSECP256K1=
   ARG_ZW3RK_NOTICE=
   ARG_BITGONG_NOTICE=
   ARG_KALXAS_NOTICE=
@@ -1134,6 +1184,16 @@ parse_common_args() {
         shift
         ARG_LOCAL_SPLIT_ACCEPTANCE=${1-}
         ;;
+      --proof-tool-root) shift; ARG_PROOF_TOOL_ROOT=${1-} ;;
+      --expected-git) shift; ARG_EXPECTED_GIT=${1-} ;;
+      --expected-gradle) shift; ARG_EXPECTED_GRADLE=${1-} ;;
+      --expected-java) shift; ARG_EXPECTED_JAVA=${1-} ;;
+      --expected-cargo) shift; ARG_EXPECTED_CARGO=${1-} ;;
+      --expected-rustc) shift; ARG_EXPECTED_RUSTC=${1-} ;;
+      --expected-java-home) shift; ARG_EXPECTED_JAVA_HOME=${1-} ;;
+      --expected-libsodium) shift; ARG_EXPECTED_LIBSODIUM=${1-} ;;
+      --expected-libblst) shift; ARG_EXPECTED_LIBBLST=${1-} ;;
+      --expected-libsecp256k1) shift; ARG_EXPECTED_LIBSECP256K1=${1-} ;;
       --zw3rk-notice) shift; ARG_ZW3RK_NOTICE=${1-} ;;
       --bitgongjakso-notice) shift; ARG_BITGONG_NOTICE=${1-} ;;
       --kalxas-notice) shift; ARG_KALXAS_NOTICE=${1-} ;;
@@ -1174,8 +1234,42 @@ parse_common_args() {
       dirname "$ARG_ARTIFACT_TUPLE"
     )/local-split-acceptance
   fi
+  if [[ "$ARG_FIXTURE_MODE" == 1 ]]; then
+    fixture_inputs=$(dirname "$ARG_ARTIFACT_TUPLE")
+    [[ -n "$ARG_PROOF_TOOL_ROOT" ]] \
+      || ARG_PROOF_TOOL_ROOT="$fixture_inputs/proof-tool-root"
+    [[ -n "$ARG_EXPECTED_GIT" ]] \
+      || ARG_EXPECTED_GIT="$fixture_inputs/runtime/tools/git"
+    [[ -n "$ARG_EXPECTED_GRADLE" ]] \
+      || ARG_EXPECTED_GRADLE="$fixture_inputs/runtime/tools/gradle"
+    [[ -n "$ARG_EXPECTED_JAVA" ]] \
+      || ARG_EXPECTED_JAVA="$fixture_inputs/runtime/tools/java"
+    [[ -n "$ARG_EXPECTED_CARGO" ]] \
+      || ARG_EXPECTED_CARGO="$fixture_inputs/runtime/tools/cargo"
+    [[ -n "$ARG_EXPECTED_RUSTC" ]] \
+      || ARG_EXPECTED_RUSTC="$fixture_inputs/runtime/tools/rustc"
+    [[ -n "$ARG_EXPECTED_JAVA_HOME" ]] \
+      || ARG_EXPECTED_JAVA_HOME="$fixture_inputs/runtime/java-home"
+    [[ -n "$ARG_EXPECTED_LIBSODIUM" ]] \
+      || ARG_EXPECTED_LIBSODIUM="$fixture_inputs/runtime/libsodium"
+    [[ -n "$ARG_EXPECTED_LIBBLST" ]] \
+      || ARG_EXPECTED_LIBBLST="$fixture_inputs/runtime/libblst"
+    [[ -n "$ARG_EXPECTED_LIBSECP256K1" ]] \
+      || ARG_EXPECTED_LIBSECP256K1="$fixture_inputs/runtime/libsecp256k1"
+  fi
   [[ -n "$ARG_LOCAL_SPLIT_ACCEPTANCE" ]] \
     || fail "$phase is missing --local-split-acceptance-bundle"
+  for required_name in \
+    ARG_PROOF_TOOL_ROOT ARG_EXPECTED_GIT ARG_EXPECTED_GRADLE ARG_EXPECTED_JAVA \
+    ARG_EXPECTED_CARGO ARG_EXPECTED_RUSTC ARG_EXPECTED_JAVA_HOME \
+    ARG_EXPECTED_LIBSODIUM ARG_EXPECTED_LIBBLST ARG_EXPECTED_LIBSECP256K1; do
+    if [[ -z "${!required_name}" ]]; then
+      option=${required_name#ARG_}
+      option=${option//_/-}
+      option=$(printf '%s' "$option" | tr '[:upper:]' '[:lower:]')
+      fail "$phase is missing --$option"
+    fi
+  done
   [[ -n "$ARG_ZW3RK_NOTICE" ]] || fail "$phase is missing --zw3rk-notice"
   [[ -n "$ARG_BITGONG_NOTICE" ]] \
     || fail "$phase is missing --bitgongjakso-notice"
@@ -1256,6 +1350,38 @@ validate_common_inputs() {
     canonical_existing_regular_directory \
       "$ARG_LOCAL_SPLIT_ACCEPTANCE" "local split acceptance bundle"
   )
+  ARG_PROOF_TOOL_ROOT=$(
+    canonical_existing_regular_directory "$ARG_PROOF_TOOL_ROOT" "proof tool root"
+  )
+  ARG_EXPECTED_GIT=$(canonical_file "$ARG_EXPECTED_GIT" "expected Git executable")
+  ARG_EXPECTED_GRADLE=$(
+    canonical_file "$ARG_EXPECTED_GRADLE" "expected Gradle executable"
+  )
+  ARG_EXPECTED_JAVA=$(
+    canonical_file "$ARG_EXPECTED_JAVA" "expected Java executable"
+  )
+  ARG_EXPECTED_CARGO=$(
+    canonical_file "$ARG_EXPECTED_CARGO" "expected Cargo executable"
+  )
+  ARG_EXPECTED_RUSTC=$(
+    canonical_file "$ARG_EXPECTED_RUSTC" "expected Rust compiler"
+  )
+  ARG_EXPECTED_JAVA_HOME=$(
+    canonical_existing_regular_directory "$ARG_EXPECTED_JAVA_HOME" \
+      "expected Java home"
+  )
+  ARG_EXPECTED_LIBSODIUM=$(
+    canonical_existing_regular_directory "$ARG_EXPECTED_LIBSODIUM" \
+      "expected libsodium directory"
+  )
+  ARG_EXPECTED_LIBBLST=$(
+    canonical_existing_regular_directory "$ARG_EXPECTED_LIBBLST" \
+      "expected libblst directory"
+  )
+  ARG_EXPECTED_LIBSECP256K1=$(
+    canonical_existing_regular_directory "$ARG_EXPECTED_LIBSECP256K1" \
+      "expected libsecp256k1 directory"
+  )
   ARG_ZW3RK_NOTICE=$(canonical_file "$ARG_ZW3RK_NOTICE" "zw3rk NOTICE")
   ARG_BITGONG_NOTICE=$(
     canonical_file "$ARG_BITGONG_NOTICE" "Bitgongjakso NOTICE"
@@ -1311,6 +1437,9 @@ validate_common_inputs() {
   for protected_output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
     "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+    "$ARG_PROOF_TOOL_ROOT" "$ARG_EXPECTED_JAVA_HOME" \
+    "$ARG_EXPECTED_LIBSODIUM" "$ARG_EXPECTED_LIBBLST" \
+    "$ARG_EXPECTED_LIBSECP256K1" \
     "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
     "$ARG_KALXAS_OWNER_PROOF"; do
     if path_contains "$PROTECTED_BITGONG_WWW" "$protected_output" \
@@ -1329,7 +1458,9 @@ validate_common_inputs() {
     "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" "$ARG_BITGONG_TARGET" \
     "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" "$ARG_ZW3RK_OWNER_PROOF" \
     "$ARG_BITGONG_OWNER_PROOF" "$ARG_KALXAS_OWNER_PROOF" \
-    "$ARG_LOCAL_SPLIT_ACCEPTANCE"
+    "$ARG_LOCAL_SPLIT_ACCEPTANCE" "$ARG_PROOF_TOOL_ROOT" \
+    "$ARG_EXPECTED_JAVA_HOME" "$ARG_EXPECTED_LIBSODIUM" \
+    "$ARG_EXPECTED_LIBBLST" "$ARG_EXPECTED_LIBSECP256K1"
   validate_target_identities
   assert_outside_source \
     "$ARG_SOURCE" "$ARG_ARCHIVE_AUTHORITY" \
@@ -1344,6 +1475,7 @@ validate_common_inputs() {
   assert_outside_source \
     "$ARG_SOURCE" "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
     "local split acceptance bundle"
+  assert_outside_source "$ARG_SOURCE" "$ARG_PROOF_TOOL_ROOT" "proof tool root"
   local output
   for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
     "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE"; do
@@ -1379,7 +1511,11 @@ validate_common_inputs() {
     for output in "$ARG_ARTIFACT_REPOSITORY" "$ARG_KALXAS_TARGET" \
       "$ARG_BITGONG_TARGET" "$ARG_ARCHIVE" "$ARG_ZW3RK_PRUNE" \
       "$ARG_ZW3RK_OWNER_PROOF" "$ARG_BITGONG_OWNER_PROOF" \
-      "$ARG_KALXAS_OWNER_PROOF" "$ARG_LOCAL_SPLIT_ACCEPTANCE"; do
+      "$ARG_KALXAS_OWNER_PROOF" "$ARG_LOCAL_SPLIT_ACCEPTANCE" \
+      "$ARG_PROOF_TOOL_ROOT" "$ARG_EXPECTED_GIT" "$ARG_EXPECTED_GRADLE" \
+      "$ARG_EXPECTED_JAVA" "$ARG_EXPECTED_CARGO" "$ARG_EXPECTED_RUSTC" \
+      "$ARG_EXPECTED_JAVA_HOME" "$ARG_EXPECTED_LIBSODIUM" \
+      "$ARG_EXPECTED_LIBBLST" "$ARG_EXPECTED_LIBSECP256K1"; do
       path_contains "$fixture_root" "$output" \
         || fail "--fixture-mode output escapes the fixture sandbox: $output"
     done
@@ -1446,6 +1582,26 @@ assert_plan_binding() {
   [[ $(property "$plan" local_split_acceptance_bundle) == \
     "$ARG_LOCAL_SPLIT_ACCEPTANCE" ]] \
     || fail "explicit local split acceptance differs from prepared authority"
+  local binding argument
+  for binding in \
+    proof_tool_root expected_git expected_gradle expected_java expected_cargo \
+    expected_rustc expected_java_home expected_libsodium expected_libblst \
+    expected_libsecp256k1; do
+    case "$binding" in
+      proof_tool_root) argument=$ARG_PROOF_TOOL_ROOT ;;
+      expected_git) argument=$ARG_EXPECTED_GIT ;;
+      expected_gradle) argument=$ARG_EXPECTED_GRADLE ;;
+      expected_java) argument=$ARG_EXPECTED_JAVA ;;
+      expected_cargo) argument=$ARG_EXPECTED_CARGO ;;
+      expected_rustc) argument=$ARG_EXPECTED_RUSTC ;;
+      expected_java_home) argument=$ARG_EXPECTED_JAVA_HOME ;;
+      expected_libsodium) argument=$ARG_EXPECTED_LIBSODIUM ;;
+      expected_libblst) argument=$ARG_EXPECTED_LIBBLST ;;
+      expected_libsecp256k1) argument=$ARG_EXPECTED_LIBSECP256K1 ;;
+    esac
+    [[ $(property "$plan" "$binding") == "$argument" ]] \
+      || fail "explicit machine proof authority differs from prepared binding: $binding"
+  done
   [[ $(property "$plan" zw3rk_notice) == "$ARG_ZW3RK_NOTICE" ]] \
     || fail "explicit zw3rk NOTICE differs from prepared authority"
   [[ $(property "$plan" bitgongjakso_notice) == "$ARG_BITGONG_NOTICE" ]] \
@@ -1953,7 +2109,7 @@ prepare_split() {
     "$ARG_CUT_SHA"
 
   local checkout="$stage/private/source"
-  git clone --quiet --shared --no-checkout "$ARG_SOURCE" "$checkout"
+  git clone --quiet --no-local --no-checkout "$ARG_SOURCE" "$checkout"
   git -C "$checkout" checkout --quiet --detach "$ARG_CUT_SHA"
   check_source_identity "$checkout" "$ARG_CUT_SHA"
   run_committed_gates \
@@ -2118,6 +2274,16 @@ prepare_split() {
     printf 'local_split_acceptance_manifest_sha256=%s\n' \
       "$(sha256_file \
         "$stage/inputs/local-split-acceptance/manifest.tsv")"
+    printf 'proof_tool_root=%s\n' "$ARG_PROOF_TOOL_ROOT"
+    printf 'expected_git=%s\n' "$ARG_EXPECTED_GIT"
+    printf 'expected_gradle=%s\n' "$ARG_EXPECTED_GRADLE"
+    printf 'expected_java=%s\n' "$ARG_EXPECTED_JAVA"
+    printf 'expected_cargo=%s\n' "$ARG_EXPECTED_CARGO"
+    printf 'expected_rustc=%s\n' "$ARG_EXPECTED_RUSTC"
+    printf 'expected_java_home=%s\n' "$ARG_EXPECTED_JAVA_HOME"
+    printf 'expected_libsodium=%s\n' "$ARG_EXPECTED_LIBSODIUM"
+    printf 'expected_libblst=%s\n' "$ARG_EXPECTED_LIBBLST"
+    printf 'expected_libsecp256k1=%s\n' "$ARG_EXPECTED_LIBSECP256K1"
     printf 'zw3rk_notice=%s\n' "$ARG_ZW3RK_NOTICE"
     printf 'zw3rk_notice_identity=%s\n' "$zw3rk_notice_identity"
     printf 'zw3rk_notice_sha256=%s\n' "$(sha256_file "$stage/inputs/zw3rk.NOTICE")"

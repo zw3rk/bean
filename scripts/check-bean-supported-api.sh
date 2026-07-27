@@ -419,7 +419,10 @@ fi
 MACHINE_PROOF_CLOSED_IDS=
 MACHINE_PROOF_SCOPE=
 if [[ -n "$LOCAL_SPLIT_ACCEPTANCE_BUNDLE" ]]; then
-  ACCEPTANCE_VERIFIER="$ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+  ACCEPTANCE_VERIFIER=$(
+    printf '%s\n' \
+      "$LOCAL_SPLIT_PROOF_TOOL_ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
+  )
   MACHINE_POLICY="$ROOT/scripts/architecture/local-split-machine-proof-policy.pl"
   [[ -x "$ACCEPTANCE_VERIFIER" && -f "$ACCEPTANCE_VERIFIER" \
       && ! -L "$ACCEPTANCE_VERIFIER" ]] \
