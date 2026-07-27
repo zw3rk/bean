@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -137,5 +138,35 @@ final class InboundN2nListenerTest {
         () ->
             new InboundN2nListener.Settings(
                 0, 2, 1, false, false, false, true, 32, tooManyPeers, true));
+  }
+
+  @Test
+  void explicitTransactionDeliveryBypassesTheBoundedObservationBufferAndOwnsBytes() {
+    byte[][] delivered = new byte[1][];
+    AtomicInteger fallbackEvents = new AtomicInteger();
+    InboundN2nListener.Settings settings =
+        new InboundN2nListener.Settings(
+            0,
+            2,
+            1,
+            false,
+            false,
+            true,
+            false,
+            1,
+            List.of(),
+            false,
+            Optional.of(raw -> delivered[0] = raw));
+    var consumer =
+        InboundN2nListener.transactionConsumer(
+            settings, ignored -> fallbackEvents.incrementAndGet());
+    byte[] raw = {1, 2, 3};
+
+    consumer.receive(raw);
+    raw[0] = 9;
+
+    assertEquals(
+        0, fallbackEvents.get(), "explicit lossless delivery must bypass observation queue");
+    org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 2, 3}, delivered[0]);
   }
 }

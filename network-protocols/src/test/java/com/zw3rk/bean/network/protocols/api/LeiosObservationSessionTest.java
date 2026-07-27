@@ -42,11 +42,11 @@ final class LeiosObservationSessionTest {
     id[0] = 9;
     raw[0] = 9;
     observation.objectId()[1] = 9;
-    observation.rawCbor()[1] = 9;
+    observation.canonicalCbor()[1] = 9;
 
     assertTrue(observation.experimentalVersion().contains("pre-freeze"));
     assertArrayEquals(new byte[32], observation.objectId());
-    assertArrayEquals(new byte[] {0x01, 0x02}, observation.rawCbor());
+    assertArrayEquals(new byte[] {0x01, 0x02}, observation.canonicalCbor());
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -56,6 +56,16 @@ final class LeiosObservationSessionTest {
                 OptionalLong.empty(),
                 new byte[32],
                 new byte[] {1}));
+  }
+
+  @Test
+  void observationNamesCanonicalEncodingRatherThanClaimingVerbatimWireBytes() {
+    var names =
+        java.util.Arrays.stream(LeiosObservationSession.Observation.class.getRecordComponents())
+            .map(java.lang.reflect.RecordComponent::getName)
+            .collect(java.util.stream.Collectors.toSet());
+    assertTrue(names.contains("canonicalCbor"));
+    assertTrue(!names.contains("rawCbor"));
   }
 
   @Test

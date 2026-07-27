@@ -70,6 +70,12 @@ final class NetworkProviderMigrationLedgerTest {
               || source[10].equals("leios-observation-seam")
               || source[10].equals("leios-wire-projection");
       assertEquals(preFreeze ? "DEFERRED" : "NOT-APPLICABLE", migration[5], id + " wire state");
+      if (preFreeze) {
+        assertTrue(
+            !migration[2].toLowerCase().contains("verbatim")
+                && !migration[2].toLowerCase().contains("raw-wire"),
+            id + " must not claim byte-verbatim capture for canonical re-encoded CBOR");
+      }
     }
   }
 
