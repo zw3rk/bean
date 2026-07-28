@@ -1865,6 +1865,13 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
   /bin/bash "$verifier" "${verify_common[@]}" --bundle "$authority_output" \
     >/dev/null
 
+  promisor_marker="$source_repository/.git/objects/pack/fixture.promisor"
+  printf 'fixture promisor marker\n' >"$promisor_marker"
+  expect_failure "candidate promisor marker" \
+    "candidate source repository contains promisor or partial-clone configuration" \
+    "$coordinator" "${common[@]}" --output "$TMP/promisor-marker-proof"
+  rm -f "$promisor_marker"
+
   if [[ "$test_group" == authority-review ]]; then
     printf 'PASS: distribution source-closure and ownership authority review\n'
     exit 0
@@ -2251,13 +2258,6 @@ expect_failure "candidate promisor configuration" \
   "candidate source repository contains promisor or partial-clone configuration" \
   "$coordinator" "${common[@]}" --output "$TMP/promisor-proof"
 git -C "$source_repository" config --unset-all remote.proof.promisor
-
-promisor_marker="$source_repository/.git/objects/pack/fixture.promisor"
-printf 'fixture promisor marker\n' >"$promisor_marker"
-expect_failure "candidate promisor marker" \
-  "candidate source repository contains promisor or partial-clone configuration" \
-  "$coordinator" "${common[@]}" --output "$TMP/promisor-marker-proof"
-rm -f "$promisor_marker"
 
 included_git_config="$TMP/included-git-config"
 printf '[user]\n\tname = forged include\n' >"$included_git_config"
