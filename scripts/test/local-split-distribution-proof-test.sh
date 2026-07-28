@@ -12,6 +12,7 @@ case "$test_group" in
   *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
 esac
 if [[ "$test_group" == authority-review-static ]]; then
+  test_source=${BASH_SOURCE[0]}
   grep -Fq 'execution-source-tools.tsv' "$COORDINATOR_SOURCE" \
     || {
       printf 'FAIL: execution source-tool closure is not retained as evidence\n' >&2
@@ -40,6 +41,20 @@ if [[ "$test_group" == authority-review-static ]]; then
       || {
         printf 'FAIL: multiply linked production descendants are accepted in %s\n' \
           "$source" >&2
+        exit 1
+      }
+  done
+  for contract in \
+    '^restore_passthrough_source_tool_forgery_stack\(\)' \
+    '^assert_passthrough_source_tool_backup_root_empty\(\)' \
+    '^assert_git_repository_stat_clean\(\)' \
+    '^[[:space:]]+restore_passthrough_source_tool_forgery_stack ' \
+    '^[[:space:]]+assert_passthrough_source_tool_backup_root_empty ' \
+    '^[[:space:]]+assert_git_repository_stat_clean '; do
+    grep -Eq "$contract" "$test_source" \
+      || {
+        printf 'FAIL: source-tool swap lifecycle contract is absent: %s\n' \
+          "$contract" >&2
         exit 1
       }
   done
