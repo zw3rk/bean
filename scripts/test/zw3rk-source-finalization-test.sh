@@ -826,6 +826,85 @@ expect_failure "non-privileged bash finalizer invocation" \
   "must be executed directly" \
   /bin/bash "$FINALIZER"
 
+exercise_named_ledger_replacement() {
+  local label=$1
+  local command=$2
+  local barrier=$3
+  local pattern=$4
+  local base
+  base=$(new_fixture "$label")
+  if [[ "$command" == publish ]]; then
+    run_finalizer prepare "$base" >/dev/null
+  fi
+  local ready="$base/$label.ready"
+  local release="$base/$label.release"
+  local protected="$base/protected/profile/profile.jfr"
+  local protected_before
+  protected_before=$(sha256_file "$protected")
+  set_finalizer_args "$base"
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER="$barrier" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+    "$FINALIZER" "$command" "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+  local finalizer_pid=$!
+  wait_for_barrier "$ready" "$finalizer_pid"
+  local temporary
+  temporary=$(find "$base/private-finalizer-temporaries" \
+    -mindepth 1 -maxdepth 1 -type f -name "$pattern" -print -quit)
+  if [[ -n "$temporary" ]]; then
+    mv "$temporary" "$temporary.accepted"
+    ln "$protected" "$temporary"
+  fi
+  printf 'release\n' >"$release"
+  wait "$finalizer_pid" 2>/dev/null || true
+  [[ $(sha256_file "$protected") == "$protected_before" ]] \
+    || fail "$label changed an unexpected protected object"
+}
+
+exercise_named_ledger_replacement \
+  owner-tree-ledger-replacement prepare before-owner-tree-ledger-write \
+  'bean-final-tree.*'
+exercise_named_ledger_replacement \
+  final-ref-ledger-replacement publish before-final-ref-ledger-write \
+  'bean-final-refs.*'
+exercise_named_ledger_replacement \
+  original-ref-ledger-replacement publish before-original-ref-ledger-write \
+  'bean-original-refs.*'
+exercise_named_ledger_replacement \
+  original-hook-ledger-replacement publish before-original-hook-ledger-write \
+  'bean-original-hooks.*'
+
+state_content_change=$(new_fixture state-content-change)
+run_finalizer prepare "$state_content_change" >/dev/null
+state_content_ready="$state_content_change/state-content.ready"
+state_content_release="$state_content_change/state-content.release"
+set_finalizer_args "$state_content_change"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-publish \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$state_content_ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$state_content_release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+state_content_pid=$!
+wait_for_barrier "$state_content_ready" "$state_content_pid"
+state_content_temporary=$(find \
+  "$state_content_change/coordinator/transaction/finalization" \
+  -mindepth 1 -maxdepth 1 -type f -name '.state.properties.tmp.*' \
+  -print -quit)
+[[ -n "$state_content_temporary" ]] \
+  || fail "state content fixture lacks its temporary"
+state_content_identity=$(path_identity "$state_content_temporary")
+printf 'preserve changed state content\n' >"$state_content_temporary"
+[[ $(path_identity "$state_content_temporary") == "$state_content_identity" ]] \
+  || fail "state content fixture replaced its temporary"
+printf 'release\n' >"$state_content_release"
+if wait "$state_content_pid"; then
+  fail "same-inode state content change unexpectedly passed"
+fi
+assert_prepared "$state_content_change"
+[[ -f "$state_content_temporary" \
+  && $(path_identity "$state_content_temporary") == "$state_content_identity" \
+  && $(<"$state_content_temporary") == "preserve changed state content" ]] \
+  || fail "changed state content was not retained after conditional restoration"
+
 positive=$(new_fixture positive)
 www_before=$(git -C "$positive/protected/www" rev-parse HEAD)
 profile_before=$(sha256_file "$positive/protected/profile/profile.jfr")

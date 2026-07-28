@@ -1272,6 +1272,7 @@ validate_runner_owner_evidence() {
   temporary=$(mktemp "$TEMP_ROOT/bean-final-tree.XXXXXX")
   local temporary_identity
   temporary_identity=$(path_identity "$temporary")
+  fixture_interrupt before-owner-tree-ledger-write
   write_git_tree_ledger "$repository" HEAD "$temporary"
   [[ -f "$temporary" && ! -L "$temporary" \
     && $(path_identity "$temporary") == "$temporary_identity" ]] \
@@ -1869,6 +1870,7 @@ validate_final_repository() {
   temporary=$(mktemp "$TEMP_ROOT/bean-final-refs.XXXXXX")
   local temporary_identity
   temporary_identity=$(path_identity "$temporary")
+  fixture_interrupt before-final-ref-ledger-write
   write_ref_ledger "$repository" "$temporary"
   [[ -f "$temporary" && ! -L "$temporary" \
     && $(path_identity "$temporary") == "$temporary_identity" ]] \
@@ -1903,7 +1905,9 @@ validate_original_against_plan() {
   local refs_identity hooks_identity
   refs_identity=$(path_identity "$refs")
   hooks_identity=$(path_identity "$hooks")
+  fixture_interrupt before-original-ref-ledger-write
   write_ref_ledger "$repository" "$refs"
+  fixture_interrupt before-original-hook-ledger-write
   write_hook_ledger "$repository" "$ARG_CUT_SHA" "$hooks"
   [[ -f "$refs" && ! -L "$refs" \
     && $(path_identity "$refs") == "$refs_identity" \
