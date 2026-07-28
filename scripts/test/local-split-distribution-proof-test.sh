@@ -8,9 +8,32 @@ VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proo
 # release gate remain the complete corpus.
 test_group=${BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP:-full}
 case "$test_group" in
-  full|git-tail|system-cleanup) ;;
+  full|git-tail|system-cleanup|authority-review-static) ;;
   *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
 esac
+if [[ "$test_group" == authority-review-static ]]; then
+  grep -Fq 'execution-source-tools.tsv' "$COORDINATOR_SOURCE" \
+    || {
+      printf 'FAIL: execution source-tool closure is not retained as evidence\n' >&2
+      exit 1
+    }
+  for source in "$COORDINATOR_SOURCE" "$VERIFIER_SOURCE"; do
+    grep -Fq 'production authority tree contains a caller-owned descendant' "$source" \
+      || {
+        printf 'FAIL: production descendant ownership is not enforced in %s\n' \
+          "$source" >&2
+        exit 1
+      }
+    grep -Fq 'JDK closure contains a caller-owned entry' "$source" \
+      || {
+        printf 'FAIL: JDK descendant ownership is not enforced in %s\n' \
+          "$source" >&2
+        exit 1
+      }
+  done
+  printf 'PASS: distribution authority-review static contracts\n'
+  exit 0
+fi
 keep_test_tmp=${BEAN_LOCAL_SPLIT_PROOF_TEST_KEEP_TMP:-0}
 case "$keep_test_tmp" in
   0|1) ;;
