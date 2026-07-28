@@ -36,6 +36,45 @@ path_identity() {
   ' "$1"
 }
 
+tree_snapshot() {
+  perl -MFile::Find -MDigest::SHA=sha256_hex -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my $root = shift;
+    my @entry;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my $path = $File::Find::name;
+          my @s = lstat($path);
+          die "lstat $path: $!\n" unless @s;
+          my $relative = substr($path, length($root));
+          my $kind =
+            S_ISDIR($s[2]) ? "d" :
+            S_ISREG($s[2]) ? "f" :
+            S_ISLNK($s[2]) ? "l" : "o";
+          my $payload = "";
+          if ($kind eq "f") {
+            open(my $fh, "<:raw", $path) or die "open $path: $!\n";
+            local $/;
+            $payload = sha256_hex(<$fh> // "");
+            close($fh) or die "close $path: $!\n";
+          } elsif ($kind eq "l") {
+            $payload = readlink($path);
+            die "readlink $path: $!\n" unless defined $payload;
+          }
+          push @entry, join("\0", $relative, $kind, $s[0], $s[1],
+            sprintf("%04o", $s[2] & 07777), $s[3], $payload);
+        },
+      },
+      $root
+    );
+    print sha256_hex(join("\n", sort @entry)), "\n";
+  ' "$1"
+}
+
 physical_tool() {
   perl -MCwd=realpath -e '
     my $path = realpath($ARGV[0]);
@@ -555,6 +594,119 @@ assert_log_order() {
 
 [[ -x "$FINALIZER" ]] || fail "missing executable finalizer: $FINALIZER"
 
+RENAME_HELPER_UNDER_TEST="$TMP/rename-no-replace-under-test"
+"$CC_TOOL" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$ROOT/scripts/architecture/rename-no-replace.c" \
+  -o "$RENAME_HELPER_UNDER_TEST"
+
+exercise_helper_parent_swap() {
+  local label=$1 operation=$2 kind=$3 swapped_parent=$4
+  local base="$TMP/helper-parent-$label"
+  local source_parent="$base/source-parent"
+  local destination_parent="$base/destination-parent"
+  local source="$source_parent/operand"
+  local destination="$destination_parent/operand"
+  mkdir -p "$source_parent" "$destination_parent"
+  case "$kind" in
+    directory)
+      mkdir "$source"
+      printf 'accepted source directory\n' >"$source/accepted"
+      ;;
+    file)
+      printf 'accepted source file\n' >"$source"
+      ;;
+    *) fail "unknown helper parent fixture kind: $kind" ;;
+  esac
+  if [[ "$operation" == --exchange-file ]]; then
+    printf 'accepted destination file\n' >"$destination"
+  fi
+  local source_identity destination_identity source_parent_identity
+  local destination_parent_identity
+  source_identity=$(path_identity "$source")
+  source_parent_identity=$(path_identity "$source_parent")
+  destination_parent_identity=$(path_identity "$destination_parent")
+  if [[ "$operation" == --exchange-file ]]; then
+    destination_identity=$(path_identity "$destination")
+  fi
+
+  local parent accepted_parent
+  if [[ "$swapped_parent" == source ]]; then
+    parent=$source_parent
+  else
+    parent=$destination_parent
+  fi
+  accepted_parent="$parent.accepted"
+  mv "$parent" "$accepted_parent"
+  mkdir "$parent"
+  if [[ "$kind" == directory && "$swapped_parent" == source ]]; then
+    mkdir "$source"
+    printf 'replacement source directory\n' >"$source/replacement"
+  elif [[ "$swapped_parent" == source ]]; then
+    printf 'replacement source file\n' >"$source"
+  elif [[ "$operation" == --exchange-file ]]; then
+    printf 'replacement destination file\n' >"$destination"
+  else
+    mkdir "$destination"
+    printf 'replacement destination\n' >"$destination/replacement"
+  fi
+
+  local before rc
+  before=$(tree_snapshot "$base")
+  set +e
+  if [[ "$operation" == --exchange-file ]]; then
+    "$RENAME_HELPER_UNDER_TEST" "$operation" "$source" "$destination" \
+      "$source_identity" "$destination_identity" \
+      "$source_parent_identity" "$destination_parent_identity" \
+      >/dev/null 2>&1
+  else
+    "$RENAME_HELPER_UNDER_TEST" "$operation" "$source" "$destination" \
+      "$source_identity" "$source_parent_identity" \
+      "$destination_parent_identity" >/dev/null 2>&1
+  fi
+  rc=$?
+  set -e
+  [[ "$rc" == 4 ]] \
+    || fail "$label parent replacement returned $rc instead of identity failure 4"
+  [[ $(tree_snapshot "$base") == "$before" ]] \
+    || fail "$label parent replacement mutated an accepted or replacement object"
+}
+
+exercise_helper_parent_swap \
+  directory-no-replace-source --no-replace-directory directory source
+exercise_helper_parent_swap \
+  directory-no-replace-destination --no-replace-directory directory destination
+exercise_helper_parent_swap \
+  file-no-replace-source --no-replace-file file source
+exercise_helper_parent_swap \
+  file-no-replace-destination --no-replace-file file destination
+exercise_helper_parent_swap \
+  file-exchange-source --exchange-file file source
+exercise_helper_parent_swap \
+  file-exchange-destination --exchange-file file destination
+
+LINUX_CC=${BEAN_ZW3RK_FINALIZER_LINUX_CC:-}
+if [[ -z "$LINUX_CC" && $(uname -s) == Linux ]]; then
+  LINUX_CC=$(command -v cc)
+elif [[ -z "$LINUX_CC" && -d /nix/store ]]; then
+  for candidate in \
+    /nix/store/*-x86_64-unknown-linux-musl-gcc-wrapper-*/bin/x86_64-unknown-linux-musl-gcc; do
+    [[ -x "$candidate" ]] || continue
+    interpreter=$(sed -n '1s/^#![[:space:]]*//p' "$candidate")
+    interpreter=${interpreter%% *}
+    if [[ -x "$interpreter" && $(file "$interpreter") == *"Mach-O"* ]]; then
+      LINUX_CC=$candidate
+      break
+    fi
+  done
+fi
+if [[ -n "$LINUX_CC" ]]; then
+  "$LINUX_CC" -std=c11 -O2 -Wall -Wextra -Werror -static \
+    "$ROOT/scripts/architecture/rename-no-replace.c" \
+    -o "$TMP/rename-no-replace-linux"
+  [[ $(file "$TMP/rename-no-replace-linux") == *"ELF"* ]] \
+    || fail "strict Linux helper fixture did not produce an ELF binary"
+fi
+
 startup_hook="$TMP/startup-hook.sh"
 startup_marker="$TMP/startup-hook-ran"
 printf ': >%q\n' "$startup_marker" >"$startup_hook"
@@ -1011,6 +1163,30 @@ expect_failure "caller-owned apparently immutable Gradle" \
     --gradle-tool-mode "$caller_gradle_mode" \
     --gradle-tool-identity "$caller_gradle_identity" \
     --gradle-tool-sha256 "$caller_gradle_sha"
+
+mutable_gradle_runtime=$(new_fixture mutable-gradle-runtime-descendant)
+mutable_gradle_root="$mutable_gradle_runtime/gradle-runtime"
+mkdir -p "$mutable_gradle_root/lib"
+printf 'caller-mutable nested Gradle dependency\n' \
+  >"$mutable_gradle_root/lib/runtime.jar"
+chmod 0555 "$mutable_gradle_root"
+mutable_gradle_root_identity=$(path_identity "$mutable_gradle_root")
+mutable_gradle_root_fingerprint=$(tree_snapshot "$mutable_gradle_root")
+sed -i.bak \
+  "/^gradle_tool_sha256=/a\\
+gradle_runtime_root=$mutable_gradle_root\\
+gradle_runtime_identity=$mutable_gradle_root_identity\\
+gradle_runtime_fingerprint=$mutable_gradle_root_fingerprint\\
+java_home_fingerprint=fixture-java-home-fingerprint" \
+  "$mutable_gradle_runtime/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$mutable_gradle_runtime"
+expect_failure "stable Gradle launcher with mutable nested dependency" \
+  "Gradle runtime closure contains a caller-mutable descendant" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --gradle-runtime-root "$mutable_gradle_root" \
+    --gradle-runtime-identity "$mutable_gradle_root_identity" \
+    --gradle-runtime-fingerprint "$mutable_gradle_root_fingerprint" \
+    --java-home-fingerprint fixture-java-home-fingerprint
 
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
@@ -1528,6 +1704,143 @@ exercise_recovery_source_swap \
   recovery-swap-failed-to-source complete failed-to-source \
   original-at-backup-final-at-failed \
   coordinator/transaction/finalization/failed/zw3rk-final
+
+start_prepare_barrier() {
+  local base=$1
+  local point=$2
+  BARRIER_READY="$base/${point}.ready"
+  BARRIER_RELEASE="$base/${point}.release"
+  set_finalizer_args "$base"
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER="$point" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$BARRIER_READY" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$BARRIER_RELEASE" \
+    "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+  BARRIER_PID=$!
+  wait_for_barrier "$BARRIER_READY" "$BARRIER_PID"
+  BARRIER_PREP_ROOT="$base/coordinator/transaction/.finalization.preparing.$BARRIER_PID"
+  [[ -d "$BARRIER_PREP_ROOT" ]] \
+    || fail "$point fixture lacks its preparation root"
+}
+
+release_barrier_expect_failure() {
+  local label=$1
+  printf 'release\n' >"$BARRIER_RELEASE"
+  if wait "$BARRIER_PID"; then
+    fail "$label unexpectedly passed"
+  fi
+}
+
+preplanted_evidence_symlink=$(new_fixture preplanted-evidence-symlink)
+start_prepare_barrier "$preplanted_evidence_symlink" after-prepare-root
+evidence_symlink_sentinel="$preplanted_evidence_symlink/evidence-symlink-sentinel"
+mkdir "$evidence_symlink_sentinel"
+printf 'preserve evidence symlink target\n' \
+  >"$evidence_symlink_sentinel/sentinel"
+evidence_symlink_before=$(tree_snapshot "$evidence_symlink_sentinel")
+ln -s "$evidence_symlink_sentinel" "$BARRIER_PREP_ROOT/evidence"
+release_barrier_expect_failure "preplanted evidence symlink"
+[[ $(tree_snapshot "$evidence_symlink_sentinel") == "$evidence_symlink_before" ]] \
+  || fail "preplanted evidence symlink changed its target before rejection"
+
+preplanted_evidence_hardlink=$(new_fixture preplanted-evidence-hardlink)
+start_prepare_barrier "$preplanted_evidence_hardlink" after-prepare-root
+mkdir "$BARRIER_PREP_ROOT/evidence"
+evidence_hardlink_sentinel="$preplanted_evidence_hardlink/evidence-hardlink-sentinel"
+printf 'preserve evidence hardlink target\n' >"$evidence_hardlink_sentinel"
+ln "$evidence_hardlink_sentinel" \
+  "$BARRIER_PREP_ROOT/evidence/source-refs.tsv"
+evidence_hardlink_before=$(tree_snapshot "$evidence_hardlink_sentinel")
+release_barrier_expect_failure "preplanted evidence hardlink"
+[[ $(tree_snapshot "$evidence_hardlink_sentinel") == "$evidence_hardlink_before" ]] \
+  || fail "preplanted evidence hardlink changed its target before rejection"
+
+preplanted_compiler_hardlink=$(new_fixture preplanted-compiler-hardlink)
+start_prepare_barrier "$preplanted_compiler_hardlink" after-prepare-root
+mkdir "$BARRIER_PREP_ROOT/private"
+compiler_hardlink_sentinel="$preplanted_compiler_hardlink/compiler-hardlink-sentinel"
+printf 'preserve compiler source hardlink target\n' >"$compiler_hardlink_sentinel"
+ln "$compiler_hardlink_sentinel" \
+  "$BARRIER_PREP_ROOT/private/rename-no-replace.c"
+compiler_hardlink_before=$(tree_snapshot "$compiler_hardlink_sentinel")
+release_barrier_expect_failure "preplanted compiler-source hardlink"
+[[ $(tree_snapshot "$compiler_hardlink_sentinel") == "$compiler_hardlink_before" ]] \
+  || fail "preplanted compiler-source hardlink changed its target before rejection"
+
+preplanted_helper_hardlink=$(new_fixture preplanted-helper-hardlink)
+start_prepare_barrier "$preplanted_helper_hardlink" after-prepare-root
+mkdir "$BARRIER_PREP_ROOT/bin"
+helper_hardlink_sentinel="$preplanted_helper_hardlink/helper-hardlink-sentinel"
+cp /usr/bin/true "$helper_hardlink_sentinel"
+chmod 0500 "$helper_hardlink_sentinel"
+ln "$helper_hardlink_sentinel" \
+  "$BARRIER_PREP_ROOT/bin/rename-no-replace"
+helper_hardlink_before=$(tree_snapshot "$helper_hardlink_sentinel")
+release_barrier_expect_failure "preplanted helper-binary hardlink"
+[[ $(tree_snapshot "$helper_hardlink_sentinel") == "$helper_hardlink_before" ]] \
+  || fail "preplanted helper hardlink changed its target before rejection"
+
+preparation_helper_mutation=$(new_fixture preparation-helper-mutation)
+start_prepare_barrier \
+  "$preparation_helper_mutation" before-rename-finalization-namespace
+preparation_helper_marker="$preparation_helper_mutation/preparation-helper-ran"
+preparation_helper_target=$(find \
+  "$preparation_helper_mutation/private-finalizer-temporaries" \
+  -mindepth 1 -maxdepth 1 -type f \
+  -name 'bean-finalization-publisher.*' -print -quit)
+if [[ -z "$preparation_helper_target" ]]; then
+  preparation_helper_target="$BARRIER_PREP_ROOT/bin/rename-no-replace"
+fi
+preparation_helper_identity=$(path_identity "$preparation_helper_target")
+chmod 0700 "$preparation_helper_target"
+{
+  printf '%s\n' '#!/bin/sh'
+  printf ': >%q\n' "$preparation_helper_marker"
+  printf '%s\n' 'exit 1'
+} >"$preparation_helper_target"
+chmod 0500 "$preparation_helper_target"
+[[ $(path_identity "$preparation_helper_target") == \
+  "$preparation_helper_identity" ]] \
+  || fail "preparation helper mutation fixture replaced instead of rewriting"
+release_barrier_expect_failure "in-place preparation helper mutation"
+[[ ! -e "$preparation_helper_marker" \
+  && -d "$BARRIER_PREP_ROOT/staged/zw3rk-final/.git" \
+  && ! -e \
+    "$preparation_helper_mutation/coordinator/transaction/finalization" ]] \
+  || fail "in-place preparation helper mutation executed or moved accepted objects"
+
+archived_helper_mutation=$(new_fixture archived-helper-mutation)
+run_finalizer prepare "$archived_helper_mutation" >/dev/null
+ready="$archived_helper_mutation/archived-helper.ready"
+release="$archived_helper_mutation/archived-helper.release"
+archived_helper="$archived_helper_mutation/coordinator/transaction/finalization/bin/rename-no-replace"
+archived_helper_marker="$archived_helper_mutation/archived-helper-ran"
+archived_helper_identity=$(path_identity "$archived_helper")
+set_finalizer_args "$archived_helper_mutation"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-rename-source-to-backup \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+pid=$!
+wait_for_barrier "$ready" "$pid"
+chmod 0700 "$archived_helper"
+{
+  printf '%s\n' '#!/bin/sh'
+  printf ': >%q\n' "$archived_helper_marker"
+  printf '%s\n' 'exit 1'
+} >"$archived_helper"
+chmod 0500 "$archived_helper"
+[[ $(path_identity "$archived_helper") == "$archived_helper_identity" ]] \
+  || fail "archived helper mutation fixture replaced instead of rewriting"
+printf 'release\n' >"$release"
+if wait "$pid"; then
+  fail "in-place archived helper mutation unexpectedly passed"
+fi
+[[ ! -e "$archived_helper_marker" \
+  && -d "$archived_helper_mutation/source/cardano-bean/.git" \
+  && -d \
+    "$archived_helper_mutation/coordinator/transaction/finalization/staged/zw3rk-final/.git" \
+  && ! -e "$archived_helper_mutation/backup/cardano-bean-original" ]] \
+  || fail "in-place archived helper mutation executed or lost accepted objects"
 
 state_symlink=$(new_fixture state-temp-symlink)
 run_finalizer prepare "$state_symlink" >/dev/null
