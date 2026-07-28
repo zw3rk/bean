@@ -75,6 +75,37 @@ tree_snapshot() {
   ' "$1"
 }
 
+runtime_closure_fingerprint() {
+  perl -MFile::Find -MDigest::SHA=sha256_hex -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my $root = shift;
+    my @entry;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my $path = $File::Find::name;
+          my @s = lstat($path);
+          die "lstat $path: $!\n" unless @s;
+          my $relative = substr($path, length($root));
+          my $kind =
+            S_ISDIR($s[2]) ? "d" :
+            S_ISREG($s[2]) ? "f" :
+            S_ISLNK($s[2]) ? "l" : "o";
+          my $target = $kind eq "l" ? readlink($path) : "";
+          die "readlink $path: $!\n" if $kind eq "l" && !defined $target;
+          push @entry, join("\0", $relative, $kind, $s[0], $s[1],
+            sprintf("%04o", $s[2] & 07777), $s[3], $s[7], $target);
+        },
+      },
+      $root
+    );
+    print sha256_hex(join("\n", sort @entry)), "\n";
+  ' "$1"
+}
+
 physical_tool() {
   perl -MCwd=realpath -e '
     my $path = realpath($ARGV[0]);
@@ -101,9 +132,30 @@ GIT_TOOL=$(physical_tool "$(command -v git)")
 MAKE_TOOL=$(physical_tool "$(command -v make)")
 CC_TOOL=$(physical_tool "$(command -v cc)")
 GRADLE_TOOL=$(physical_tool /usr/bin/true)
+GRADLE_RUNTIME_ROOT=$GRADLE_TOOL
+if [[ -d /nix/store ]]; then
+  for candidate in /nix/store/*-gradle-*/bin/gradle; do
+    [[ -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]] || continue
+    GRADLE_TOOL=$candidate
+    GRADLE_RUNTIME_ROOT=${candidate%/bin/gradle}
+    break
+  done
+fi
 JAVA_HOME=/usr
+if [[ -d /nix/store ]]; then
+  for candidate in \
+    /nix/store/*-jdk-*/Library/Java/JavaVirtualMachines/*.jdk/Contents/Home; do
+    [[ -d "$candidate" && ! -L "$candidate" \
+      && -f "$candidate/bin/java" && ! -L "$candidate/bin/java" ]] || continue
+    JAVA_HOME=$candidate
+    break
+  done
+fi
 JAVA_HOME_IDENTITY=$(path_identity "$JAVA_HOME")
 JAVA_TOOL=$(physical_tool "$JAVA_HOME/bin/java")
+GRADLE_RUNTIME_IDENTITY=$(path_identity "$GRADLE_RUNTIME_ROOT")
+GRADLE_RUNTIME_FINGERPRINT=$(runtime_closure_fingerprint "$GRADLE_RUNTIME_ROOT")
+JAVA_HOME_FINGERPRINT=$(runtime_closure_fingerprint "$JAVA_HOME")
 GIT_TOOL_MODE=$(file_mode "$GIT_TOOL")
 MAKE_TOOL_MODE=$(file_mode "$MAKE_TOOL")
 CC_TOOL_MODE=$(file_mode "$CC_TOOL")
@@ -237,7 +289,7 @@ git_commit_all() {
   git -C "$repository" add -A
   GIT_AUTHOR_DATE="$author_date" \
   GIT_COMMITTER_DATE="$committer_date" \
-    git -C "$repository" commit -qm "$message"
+    git -c commit.gpgsign=false -C "$repository" commit -qm "$message"
 }
 
 install_safe_fixture_hooks() {
@@ -309,8 +361,12 @@ write_authority() {
     printf 'gradle_tool_mode=%s\n' "$GRADLE_TOOL_MODE"
     printf 'gradle_tool_identity=%s\n' "$GRADLE_TOOL_IDENTITY"
     printf 'gradle_tool_sha256=%s\n' "$GRADLE_TOOL_SHA256"
+    printf 'gradle_runtime_root=%s\n' "$GRADLE_RUNTIME_ROOT"
+    printf 'gradle_runtime_identity=%s\n' "$GRADLE_RUNTIME_IDENTITY"
+    printf 'gradle_runtime_fingerprint=%s\n' "$GRADLE_RUNTIME_FINGERPRINT"
     printf 'java_home=%s\n' "$JAVA_HOME"
     printf 'java_home_identity=%s\n' "$JAVA_HOME_IDENTITY"
+    printf 'java_home_fingerprint=%s\n' "$JAVA_HOME_FINGERPRINT"
     printf 'java_tool_path=%s\n' "$JAVA_TOOL"
     printf 'java_tool_mode=%s\n' "$JAVA_TOOL_MODE"
     printf 'java_tool_identity=%s\n' "$JAVA_TOOL_IDENTITY"
@@ -517,8 +573,12 @@ set_finalizer_args() {
     --gradle-tool-mode "$GRADLE_TOOL_MODE" \
     --gradle-tool-identity "$GRADLE_TOOL_IDENTITY" \
     --gradle-tool-sha256 "$GRADLE_TOOL_SHA256" \
+    --gradle-runtime-root "$GRADLE_RUNTIME_ROOT" \
+    --gradle-runtime-identity "$GRADLE_RUNTIME_IDENTITY" \
+    --gradle-runtime-fingerprint "$GRADLE_RUNTIME_FINGERPRINT" \
     --java-home "$JAVA_HOME" \
     --java-home-identity "$JAVA_HOME_IDENTITY" \
+    --java-home-fingerprint "$JAVA_HOME_FINGERPRINT" \
     --java-tool "$JAVA_TOOL" \
     --java-tool-mode "$JAVA_TOOL_MODE" \
     --java-tool-identity "$JAVA_TOOL_IDENTITY" \
@@ -1171,13 +1231,12 @@ printf 'caller-mutable nested Gradle dependency\n' \
   >"$mutable_gradle_root/lib/runtime.jar"
 chmod 0555 "$mutable_gradle_root"
 mutable_gradle_root_identity=$(path_identity "$mutable_gradle_root")
-mutable_gradle_root_fingerprint=$(tree_snapshot "$mutable_gradle_root")
+mutable_gradle_root_fingerprint=$(runtime_closure_fingerprint \
+  "$mutable_gradle_root")
 sed -i.bak \
-  "/^gradle_tool_sha256=/a\\
-gradle_runtime_root=$mutable_gradle_root\\
-gradle_runtime_identity=$mutable_gradle_root_identity\\
-gradle_runtime_fingerprint=$mutable_gradle_root_fingerprint\\
-java_home_fingerprint=fixture-java-home-fingerprint" \
+  -e "s|^gradle_runtime_root=.*|gradle_runtime_root=$mutable_gradle_root|" \
+  -e "s/^gradle_runtime_identity=.*/gradle_runtime_identity=$mutable_gradle_root_identity/" \
+  -e "s/^gradle_runtime_fingerprint=.*/gradle_runtime_fingerprint=$mutable_gradle_root_fingerprint/" \
   "$mutable_gradle_runtime/zw3rk-source-finalization-authority.properties"
 set_finalizer_args "$mutable_gradle_runtime"
 expect_failure "stable Gradle launcher with mutable nested dependency" \
@@ -1185,8 +1244,7 @@ expect_failure "stable Gradle launcher with mutable nested dependency" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --gradle-runtime-root "$mutable_gradle_root" \
     --gradle-runtime-identity "$mutable_gradle_root_identity" \
-    --gradle-runtime-fingerprint "$mutable_gradle_root_fingerprint" \
-    --java-home-fingerprint fixture-java-home-fingerprint
+    --gradle-runtime-fingerprint "$mutable_gradle_root_fingerprint"
 
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
@@ -1729,6 +1787,112 @@ release_barrier_expect_failure() {
     fail "$label unexpectedly passed"
   fi
 }
+
+exercise_directory_parent_barrier() {
+  local side=$1
+  local base
+  base=$(new_fixture "armed-directory-$side-parent")
+  run_finalizer prepare "$base" >/dev/null
+  local point="before-rename-source-to-backup-$side-parent"
+  local ready="$base/$point.ready"
+  local release="$base/$point.release"
+  set_finalizer_args "$base"
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER="$point" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+    "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+  local parent_pid=$!
+  wait_for_barrier "$ready" "$parent_pid"
+
+  local moved_parent replacement_parent
+  if [[ "$side" == source ]]; then
+    moved_parent="$base/source"
+  else
+    moved_parent="$base/backup"
+  fi
+  replacement_parent=$moved_parent
+  mv "$moved_parent" "$moved_parent.accepted"
+  mkdir "$replacement_parent"
+  printf 'preserve directory parent replacement\n' \
+    >"$replacement_parent/replacement"
+  local accepted_before replacement_before
+  accepted_before=$(tree_snapshot "$moved_parent.accepted")
+  replacement_before=$(tree_snapshot "$replacement_parent")
+  printf 'release\n' >"$release"
+  if wait "$parent_pid"; then
+    fail "armed directory $side-parent replacement unexpectedly passed"
+  fi
+  [[ $(tree_snapshot "$moved_parent.accepted") == "$accepted_before" \
+    && $(tree_snapshot "$replacement_parent") == "$replacement_before" ]] \
+    || fail "armed directory $side-parent replacement mutated an accepted object"
+  if [[ "$side" == source ]]; then
+    [[ ! -e "$base/backup/cardano-bean-original" ]] \
+      || fail "armed directory source-parent replacement moved a source object"
+  else
+    [[ -d "$base/source/cardano-bean/.git" ]] \
+      || fail "armed directory destination-parent replacement moved the source"
+  fi
+}
+
+exercise_initial_state_parent_barrier() {
+  local side=$1
+  local base
+  base=$(new_fixture "armed-initial-state-$side-parent")
+  start_prepare_barrier "$base" "before-state-publish-$side-parent"
+  local accepted_root="$BARRIER_PREP_ROOT.accepted"
+  mv "$BARRIER_PREP_ROOT" "$accepted_root"
+  mkdir "$BARRIER_PREP_ROOT"
+  printf 'preserve initial-state parent replacement\n' \
+    >"$BARRIER_PREP_ROOT/replacement"
+  local accepted_before replacement_before
+  accepted_before=$(tree_snapshot "$accepted_root")
+  replacement_before=$(tree_snapshot "$BARRIER_PREP_ROOT")
+  release_barrier_expect_failure "armed initial-state $side-parent replacement"
+  [[ $(tree_snapshot "$accepted_root") == "$accepted_before" \
+    && $(tree_snapshot "$BARRIER_PREP_ROOT") == "$replacement_before" \
+    && ! -e "$accepted_root/state.properties" ]] \
+    || fail "armed initial-state $side-parent replacement mutated state evidence"
+}
+
+exercise_state_exchange_parent_barrier() {
+  local side=$1
+  local base
+  base=$(new_fixture "armed-state-exchange-$side-parent")
+  run_finalizer prepare "$base" >/dev/null
+  local point="before-state-publish-$side-parent"
+  local ready="$base/$point.ready"
+  local release="$base/$point.release"
+  local finalization="$base/coordinator/transaction/finalization"
+  set_finalizer_args "$base"
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER="$point" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
+  BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+    "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+  local exchange_pid=$!
+  wait_for_barrier "$ready" "$exchange_pid"
+  mv "$finalization" "$finalization.accepted"
+  mkdir "$finalization"
+  printf 'preserve exchange parent replacement\n' >"$finalization/replacement"
+  local accepted_before replacement_before
+  accepted_before=$(tree_snapshot "$finalization.accepted")
+  replacement_before=$(tree_snapshot "$finalization")
+  printf 'release\n' >"$release"
+  if wait "$exchange_pid"; then
+    fail "armed state-exchange $side-parent replacement unexpectedly passed"
+  fi
+  [[ $(tree_snapshot "$finalization.accepted") == "$accepted_before" \
+    && $(tree_snapshot "$finalization") == "$replacement_before" \
+    && -d "$base/source/cardano-bean/.git" \
+    && ! -e "$base/backup/cardano-bean-original" ]] \
+    || fail "armed state-exchange $side-parent replacement mutated accepted objects"
+}
+
+exercise_directory_parent_barrier source
+exercise_directory_parent_barrier destination
+exercise_initial_state_parent_barrier source
+exercise_initial_state_parent_barrier destination
+exercise_state_exchange_parent_barrier source
+exercise_state_exchange_parent_barrier destination
 
 preplanted_evidence_symlink=$(new_fixture preplanted-evidence-symlink)
 start_prepare_barrier "$preplanted_evidence_symlink" after-prepare-root
