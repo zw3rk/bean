@@ -86,12 +86,71 @@ grep -Fq 'PASS: built exact R12 census classes' "$TMP/positive.out" \
   || fail "class helper did not run Gradle"
 [[ "$(wc -l <"$capture" | tr -d ' ')" == 1 ]] \
   || fail "class helper did not invoke Gradle exactly once"
-expected_tasks=':bean-commons:classes :bean-index:classes :bean-wallet:classes :dex-pending:classes :node-app:classes :node-diagnostics:classes :node-ops-forge:classes :node-ops-perf:classes :node-ops-tools:classes :relay-app:classes :relay-runtime:classes :sentry-agent:classes :sentry-coordinator:classes :sentry-domain:classes :sentry-enricher:classes :sentry-event:classes :sentry-forktracker:classes :sentry-ingest:classes :sentry-protocol:classes :sentry-spool:classes :sentry-validator:classes :tx-fuzzer:classes'
+expected_tasks=':bean-commons:classes :bean-index:classes :bean-wallet:classes :dex-pending:classes :kalxas-chain-adapter:classes :kalxas-chain-model:classes :node-app:classes :node-diagnostics:classes :node-ops-forge:classes :node-ops-perf:classes :node-ops-tools:classes :relay-app:classes :relay-runtime:classes :sentry-agent:classes :sentry-coordinator:classes :sentry-domain:classes :sentry-enricher:classes :sentry-event:classes :sentry-forktracker:classes :sentry-ingest:classes :sentry-protocol:classes :sentry-spool:classes :sentry-validator:classes :tx-fuzzer:classes'
 expected_args="--project-dir $repository --no-daemon --no-build-cache --rerun-tasks --refresh-dependencies --dependency-verification strict --max-workers=1 --console=plain $expected_tasks"
 [[ "$(<"$capture")" == "$cache"$'\t'"$expected_args" ]] \
   || fail "class helper Gradle invocation differs from the exact task/flag list"
 [[ "$(<"$version_capture")" == "$cache" ]] \
   || fail "Gradle version check escaped the exact dedicated user home"
+
+cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+grep -v '^:kalxas-chain-model:classes$' \
+  "$repository/config/architecture/r12-census-class-tasks.txt" \
+  >"$TMP/short-task-manifest"
+mv "$TMP/short-task-manifest" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+git -C "$repository" add config/architecture/r12-census-class-tasks.txt
+git -C "$repository" -c commit.gpgsign=false commit -qm \
+  "fixture: shorten census task domain"
+short_source_sha=$(git -C "$repository" rev-parse HEAD)
+expect_failure "short task domain" \
+  "task manifest must contain exactly 24 tasks" \
+  "$helper" \
+  --repository "$repository" \
+  --source-sha "$short_source_sha" \
+  --gradle-user-home "$cache_parent/short-domain" \
+  --gradle "$fake_gradle"
+
+cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+perl -0pi -e \
+  's/^:kalxas-chain-model:classes$/:kalxas-chain-replacement:classes/m' \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+git -C "$repository" add config/architecture/r12-census-class-tasks.txt
+git -C "$repository" -c commit.gpgsign=false commit -qm \
+  "fixture: replace one required census task"
+omitted_source_sha=$(git -C "$repository" rev-parse HEAD)
+expect_failure "omitted required task" \
+  "task manifest differs from the exact 24-project census domain" \
+  "$helper" \
+  --repository "$repository" \
+  --source-sha "$omitted_source_sha" \
+  --gradle-user-home "$cache_parent/omitted-task" \
+  --gradle "$fake_gradle"
+
+cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+perl -0pi -e \
+  's/^:kalxas-chain-model:classes$/:kalxas-chain-adapter:classes/m' \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+git -C "$repository" add config/architecture/r12-census-class-tasks.txt
+git -C "$repository" -c commit.gpgsign=false commit -qm \
+  "fixture: repeat one census task"
+duplicate_source_sha=$(git -C "$repository" rev-parse HEAD)
+expect_failure "duplicate task" "task manifest repeats a task" \
+  "$helper" \
+  --repository "$repository" \
+  --source-sha "$duplicate_source_sha" \
+  --gradle-user-home "$cache_parent/duplicate-task" \
+  --gradle "$fake_gradle"
+
+cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
+  "$repository/config/architecture/r12-census-class-tasks.txt"
+git -C "$repository" add config/architecture/r12-census-class-tasks.txt
+git -C "$repository" -c commit.gpgsign=false commit -qm \
+  "fixture: restore exact census task domain"
+source_sha=$(git -C "$repository" rev-parse HEAD)
 
 existing_cache="$cache_parent/existing"
 mkdir "$existing_cache"
