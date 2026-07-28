@@ -553,13 +553,13 @@ expect_failure "validation result replacement before identity capture" \
   -name 'result.pre-capture-original' -print -quit)" ]] \
   || fail "pre-capture original validation result was not preserved"
 
-validation_result_cleanup_parent="$TMP/validation-result-cleanup"
-mkdir "$validation_result_cleanup_parent"
-expect_failure "validation result replacement before descriptor-relative cleanup" \
-  "validation result pathname changed before descriptor-relative cleanup; preserving both" \
+validation_result_after_write_parent="$TMP/validation-result-after-write"
+mkdir "$validation_result_after_write_parent"
+validation_result_after_write_output=
+if validation_result_after_write_output=$(
   env \
-    TMPDIR="$validation_result_cleanup_parent" \
-    BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_CLEANUP=1 \
+    TMPDIR="$validation_result_after_write_parent" \
+    BEAN_NATIVE_PROOF_FIXTURE_REPLACE_UNLINKED_VALIDATION_RESULT_BEFORE_READ=1 \
     "$verifier" \
       --allow-fixture \
       --repository "$source_repository" \
@@ -569,13 +569,21 @@ expect_failure "validation result replacement before descriptor-relative cleanup
       --cargo "$fake_cargo" \
       --rustc "$fake_rustc" \
       --git "$fake_git" \
-      --perl "$fake_perl"
-[[ -n "$(find -P "$validation_result_cleanup_parent" -maxdepth 3 \
-  -name validation-result-replacement-sentinel -print -quit)" ]] \
-  || fail "cleanup-window validation result replacement was not preserved"
-[[ -n "$(find -P "$validation_result_cleanup_parent" -maxdepth 3 \
-  -name 'result.pre-cleanup-original' -print -quit)" ]] \
-  || fail "cleanup-window original validation result was not preserved"
+      --perl "$fake_perl" 2>&1
+); then
+  fail "unlinked validation result replacement after write unexpectedly passed"
+fi
+[[ "$validation_result_after_write_output" == \
+  *"bound validation directory is not empty after anonymous result descriptors close; preserving replacement"* ]] \
+  || fail "unlinked validation result replacement returned the wrong failure: $validation_result_after_write_output"
+[[ "$validation_result_after_write_output" != *"forged validation pathname output"* ]] \
+  || fail "shell read forged validation output from the replacement pathname"
+validation_result_replacement=$(
+  find -P "$validation_result_after_write_parent" -maxdepth 3 -name result -print -quit
+)
+[[ -n "$validation_result_replacement" \
+  && "$(cat "$validation_result_replacement")" == "forged validation pathname output" ]] \
+  || fail "post-write validation result replacement was deleted or modified"
 
 shell_startup_marker="$TMP/shell-startup-marker"
 printf '%s\n' 'printf "startup injection ran\n" >>"$SHELL_STARTUP_MARKER"' \
@@ -1137,6 +1145,18 @@ expect_failure "published output replacement during final verification" \
   || fail "published output replacement test did not preserve both bundles"
 verify_fixture "$published_output_swap" >/dev/null
 verify_fixture "$published_output_swap.pre-verification-original" >/dev/null
+
+transient_output_swap="$output_parent/transient-published-output-swap"
+expect_failure "transient valid output replacement restored before final postcheck" \
+  "published output pathname changed during held-directory verification" \
+  env BEAN_NATIVE_PROOF_FIXTURE_TRANSIENT_OUTPUT_SUBSTITUTION=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$transient_output_swap"
+[[ -d "$transient_output_swap" \
+  && -d "$transient_output_swap.transient-verification-replacement" ]] \
+  || fail "transient output replacement test did not preserve both valid bundles"
+verify_fixture "$transient_output_swap" >/dev/null
+verify_fixture "$transient_output_swap.transient-verification-replacement" >/dev/null
 
 wrong_row_seed="$TMP/wrong-row-seed"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
