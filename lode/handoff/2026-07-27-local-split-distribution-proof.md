@@ -40,6 +40,8 @@ date: 2026-07-27
 - Directory-root swap fixture GREEN: `a415f219b`
 - Nested-authority branch RED: `f3413b4a0`
 - Reopened fixed-point/ownership GREEN: `79cf52cc5`
+- Nested-authority masking RED: `7c58f85eb`
+- Nested-authority masking GREEN: `7cc31b199`
 - Reopened repair state: the production/source-closure implementation and fixture repair are
   committed and static/micro-probe green, but the corrected focused dynamic has not yet run or
   been accepted.
@@ -68,13 +70,16 @@ canonical descendant-path/tree-label sentinel for transient replacement/restorat
 negatives. The path sentinel is rejected outside fixture mode and does not skip the production
 tree root or weaken ordinary traversal. The focused matrix now reaches the writable-file,
 special-entry, and hardlink diagnostics under sealed JDK and native roots with a nonmatching UID.
-Two focused attempts rejected the initial file-level swap harness: in-place replacement truncated
-the executing coordinator inode, while rename-aside/back preserved the inode but changed
-tracked-file ctime and invalidated Git's stat cache. The accepted fixture design now prebuilds a
-complete replacement repository outside the live root, moves the untouched original repository
-directory aside, installs the replacement at the exact root, then moves the replacement aside and
-restores the exact original directory. Per-target original/replacement identities and modes,
-original ctimes, repository-root identities, and the original index SHA are persisted and asserted.
+Exact-path cases also use that nonmatching UID, require a distinct diagnostic containing the exact
+path and production tree label, track whether the sentinel was visited, and fail if traversal
+completes without visiting it; ordinary caller-UID rejection cannot satisfy them. Two focused
+attempts rejected the initial file-level swap harness: in-place replacement truncated the
+executing coordinator inode, while rename-aside/back preserved the inode but changed tracked-file
+ctime and invalidated Git's stat cache. The accepted fixture design now prebuilds a complete
+replacement repository outside the live root, moves the untouched original repository directory
+aside, installs the replacement at the exact root, then moves the replacement aside and restores
+the exact original directory. Per-target original/replacement identities and modes, original
+ctimes, repository-root identities, and the original index SHA are persisted and asserted.
 Reverse-order EXIT cleanup restores any partial active swap before releasing barriers. No
 `update-index` refresh is used.
 
@@ -259,7 +264,7 @@ proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 ## Next safe move
 
 1. Freeze and independently review the committed directory-root swap fixture and
-   fixed-point/ownership implementation through `79cf52cc5`.
+   fixed-point/ownership implementation through `7cc31b199`.
 2. After that review and while the shared forge is idle, run only
    `BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP=authority-review
    bash scripts/test/local-split-distribution-proof-test.sh`.
