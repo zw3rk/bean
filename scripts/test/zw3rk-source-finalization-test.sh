@@ -669,6 +669,97 @@ RENAME_HELPER_UNDER_TEST="$TMP/rename-no-replace-under-test"
   "$ROOT/scripts/architecture/rename-no-replace.c" \
   -o "$RENAME_HELPER_UNDER_TEST"
 
+exercise_helper_fifo_replacement() {
+  local label=$1 operation=$2 kind=$3 changed_operand=$4
+  local base="$TMP/helper-fifo-$label"
+  local source_parent="$base/source-parent"
+  local destination_parent="$base/destination-parent"
+  local source="$source_parent/operand"
+  local destination="$destination_parent/operand"
+  mkdir -p "$source_parent" "$destination_parent"
+  case "$kind" in
+    directory)
+      mkdir "$source"
+      printf 'accepted source directory\n' >"$source/accepted"
+      ;;
+    file)
+      printf 'accepted source file\n' >"$source"
+      ;;
+    *) fail "unknown helper FIFO fixture kind: $kind" ;;
+  esac
+  if [[ "$operation" == --exchange-file ]]; then
+    printf 'accepted destination file\n' >"$destination"
+  fi
+  local source_identity destination_identity source_parent_identity
+  local destination_parent_identity
+  source_identity=$(path_identity "$source")
+  source_parent_identity=$(path_identity "$source_parent")
+  destination_parent_identity=$(path_identity "$destination_parent")
+  if [[ "$operation" == --exchange-file ]]; then
+    destination_identity=$(path_identity "$destination")
+  fi
+
+  local changed
+  if [[ "$changed_operand" == source ]]; then
+    changed=$source
+    mv "$source" "$source.accepted"
+  else
+    changed=$destination
+    if [[ "$operation" == --exchange-file ]]; then
+      mv "$destination" "$destination.accepted"
+    fi
+  fi
+  mkfifo "$changed"
+
+  local before helper_pid prompt rc
+  before=$(tree_snapshot "$base")
+  if [[ "$operation" == --exchange-file ]]; then
+    "$RENAME_HELPER_UNDER_TEST" "$operation" "$source" "$destination" \
+      "$source_identity" "$destination_identity" \
+      "$source_parent_identity" "$destination_parent_identity" \
+      >/dev/null 2>&1 &
+  else
+    "$RENAME_HELPER_UNDER_TEST" "$operation" "$source" "$destination" \
+      "$source_identity" "$source_parent_identity" \
+      "$destination_parent_identity" >/dev/null 2>&1 &
+  fi
+  helper_pid=$!
+  prompt=0
+  for _ in $(seq 1 200); do
+    if ! kill -0 "$helper_pid" 2>/dev/null; then
+      prompt=1
+      break
+    fi
+    sleep 0.01
+  done
+  if [[ "$prompt" == 0 ]]; then
+    kill "$helper_pid" 2>/dev/null || true
+    wait "$helper_pid" 2>/dev/null || true
+    fail "$label FIFO replacement did not return promptly"
+  fi
+  set +e
+  wait "$helper_pid"
+  rc=$?
+  set -e
+  [[ "$rc" != 0 ]] \
+    || fail "$label FIFO replacement unexpectedly passed"
+  [[ $(tree_snapshot "$base") == "$before" ]] \
+    || fail "$label FIFO replacement mutated an accepted or replacement object"
+}
+
+exercise_helper_fifo_replacement \
+  directory-no-replace-source --no-replace-directory directory source
+exercise_helper_fifo_replacement \
+  directory-no-replace-destination --no-replace-directory directory destination
+exercise_helper_fifo_replacement \
+  file-no-replace-source --no-replace-file file source
+exercise_helper_fifo_replacement \
+  file-no-replace-destination --no-replace-file file destination
+exercise_helper_fifo_replacement \
+  file-exchange-source --exchange-file file source
+exercise_helper_fifo_replacement \
+  file-exchange-destination --exchange-file file destination
+
 exercise_helper_parent_swap() {
   local label=$1 operation=$2 kind=$3 swapped_parent=$4
   local base="$TMP/helper-parent-$label"
