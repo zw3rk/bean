@@ -71,8 +71,12 @@ ARG_GRADLE_TOOL=
 ARG_GRADLE_TOOL_MODE=
 ARG_GRADLE_TOOL_IDENTITY=
 ARG_GRADLE_TOOL_SHA256=
+ARG_GRADLE_RUNTIME_ROOT=
+ARG_GRADLE_RUNTIME_IDENTITY=
+ARG_GRADLE_RUNTIME_FINGERPRINT=
 ARG_JAVA_HOME=
 ARG_JAVA_HOME_IDENTITY=
+ARG_JAVA_HOME_FINGERPRINT=
 ARG_JAVA_TOOL=
 ARG_JAVA_TOOL_MODE=
 ARG_JAVA_TOOL_IDENTITY=
@@ -96,6 +100,11 @@ SYSTEM_BIN_TOOL=
 TEMP_ROOT=
 STATE_FILE_IDENTITY=
 STATE_WRITE_COMPROMISED=0
+RENAME_BROKER_PID=
+RENAME_BROKER_HELPER=
+RENAME_BROKER_HELPER_IDENTITY=
+RENAME_BROKER_HELPER_SHA256=
+RENAME_BROKER_CONTROL_ROOT=
 
 PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
 PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
@@ -120,7 +129,9 @@ usage:
     --cc-tool-sha256 SHA256 --cc-tool-version VERSION
     --gradle-tool PATH --gradle-tool-mode MODE --gradle-tool-identity DEV:INO
     --gradle-tool-sha256 SHA256
-    --java-home PATH --java-home-identity DEV:INO
+    --gradle-runtime-root PATH --gradle-runtime-identity DEV:INO
+    --gradle-runtime-fingerprint SHA256
+    --java-home PATH --java-home-identity DEV:INO --java-home-fingerprint SHA256
     --java-tool PATH --java-tool-mode MODE --java-tool-identity DEV:INO
     --java-tool-sha256 SHA256
     --protected-www-repository ABSOLUTE_GIT_DIR
@@ -267,6 +278,192 @@ path_identity() {
     exit 1 unless @s;
     print "$s[0]:$s[1]\n";
   ' "$1"
+}
+
+create_exclusive_directory() {
+  local parent=$1
+  local expected_parent_identity=$2
+  local name=$3
+  local mode=$4
+  local label=$5
+  [[ "$name" != */* && -n "$name" ]] \
+    || fail "$label has an invalid relative name"
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($parent, $expected_parent, $name, $mode) = @ARGV;
+    chdir($parent) or die "chdir parent: $!\n";
+    my @parent = lstat(".");
+    die "parent identity changed\n"
+      unless @parent && "$parent[0]:$parent[1]" eq $expected_parent;
+    die "pre-existing child\n" if -e $name || -l $name;
+    mkdir($name, oct($mode)) or die "exclusive mkdir: $!\n";
+    my @child = lstat($name);
+    die "unsafe created directory\n"
+      unless @child && S_ISDIR($child[2]) && !S_ISLNK($child[2])
+        && $child[4] == $> && ($child[2] & 07777) == oct($mode);
+    print "$child[0]:$child[1]\n";
+  ' "$parent" "$expected_parent_identity" "$name" "$mode" 2>/dev/null \
+    || fail "$label already exists, changed parent, or is unsafe"
+}
+
+assert_bound_directory() {
+  local parent=$1
+  local expected_parent_identity=$2
+  local name=$3
+  local expected_identity=$4
+  local mode=$5
+  local label=$6
+  perl -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($parent, $expected_parent, $name, $expected, $mode) = @ARGV;
+    chdir($parent) or exit 1;
+    my @parent = lstat(".");
+    my @child = lstat($name);
+    exit 1 unless @parent && "$parent[0]:$parent[1]" eq $expected_parent
+      && @child && S_ISDIR($child[2]) && !S_ISLNK($child[2])
+      && "$child[0]:$child[1]" eq $expected
+      && $child[4] == $> && ($child[2] & 07777) == oct($mode);
+  ' "$parent" "$expected_parent_identity" "$name" "$expected_identity" \
+    "$mode" || fail "$label identity or mode changed"
+}
+
+write_exclusive_file() {
+  local parent=$1
+  local expected_parent_identity=$2
+  local name=$3
+  local mode=$4
+  local label=$5
+  [[ "$name" != */* && -n "$name" ]] \
+    || fail "$label has an invalid relative name"
+  perl -MFcntl=:DEFAULT,:mode -e '
+    use strict;
+    use warnings;
+    my ($parent, $expected_parent, $name, $mode) = @ARGV;
+    chdir($parent) or die "chdir parent: $!\n";
+    my @parent = lstat(".");
+    die "parent identity changed\n"
+      unless @parent && "$parent[0]:$parent[1]" eq $expected_parent;
+    sysopen(my $output, $name,
+      O_WRONLY | O_CREAT | O_EXCL
+        | (defined(&O_NOFOLLOW) ? O_NOFOLLOW : 0), oct($mode))
+      or die "exclusive open: $!\n";
+    binmode(STDIN, ":raw");
+    binmode($output, ":raw");
+    chmod(oct($mode), $output) == 1 or die "chmod: $!\n";
+    my @opened = stat($output);
+    my @named = lstat($name);
+    die "unsafe created file\n"
+      unless @opened && @named && S_ISREG($opened[2]) && !S_ISLNK($named[2])
+        && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
+        && $opened[3] == 1;
+    my $buffer;
+    while (1) {
+      my $read = sysread(STDIN, $buffer, 65536);
+      die "read: $!\n" unless defined $read;
+      last if $read == 0;
+      my $offset = 0;
+      while ($offset < $read) {
+        my $written = syswrite($output, $buffer, $read - $offset, $offset);
+        die "write: $!\n" unless defined $written;
+        $offset += $written;
+      }
+    }
+    @opened = stat($output);
+    @named = lstat($name);
+    die "created file identity changed\n"
+      unless @opened && @named && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
+        && $opened[3] == 1 && ($opened[2] & 07777) == oct($mode);
+    close($output) or die "close: $!\n";
+  ' "$parent" "$expected_parent_identity" "$name" "$mode" 2>/dev/null \
+    || fail "$label already exists, changed parent, or is unsafe"
+}
+
+assert_bound_single_link_file() {
+  local path=$1
+  local expected_identity=$2
+  local expected_mode=$3
+  local label=$4
+  perl -MFcntl=:mode -e '
+    my ($path, $expected, $mode) = @ARGV;
+    my @s = lstat($path);
+    exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2])
+      && "$s[0]:$s[1]" eq $expected && $s[3] == 1
+      && ($s[2] & 07777) == oct($mode);
+  ' "$path" "$expected_identity" "$expected_mode" \
+    || fail "$label identity, link count, or mode changed"
+}
+
+runtime_closure_fingerprint() {
+  perl -MFile::Find -MDigest::SHA=sha256_hex -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my $root = shift;
+    my @entry;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my $path = $File::Find::name;
+          my @s = lstat($path);
+          die "lstat $path: $!\n" unless @s;
+          my $relative = substr($path, length($root));
+          my $kind =
+            S_ISDIR($s[2]) ? "d" :
+            S_ISREG($s[2]) ? "f" :
+            S_ISLNK($s[2]) ? "l" : "o";
+          my $target = $kind eq "l" ? readlink($path) : "";
+          die "readlink $path: $!\n" if $kind eq "l" && !defined $target;
+          push @entry, join("\0", $relative, $kind, $s[0], $s[1],
+            sprintf("%04o", $s[2] & 07777), $s[3], $s[7], $target);
+        },
+      },
+      $root
+    );
+    print sha256_hex(join("\n", sort @entry)), "\n";
+  ' "$1"
+}
+
+validate_runtime_closure() {
+  local label=$1
+  local root=$2
+  local expected_identity=$3
+  local expected_fingerprint=$4
+  [[ -e "$root" && ! -L "$root" \
+    && $(path_identity "$root") == "$expected_identity" ]] \
+    || fail "$label runtime closure root identity changed"
+  perl -MFile::Find -MFcntl=:mode -MCwd=realpath -e '
+    use strict;
+    use warnings;
+    my $root = shift;
+    find(
+      {
+        no_chdir => 1,
+        follow => 0,
+        wanted => sub {
+          my $path = $File::Find::name;
+          my @s = lstat($path);
+          die "lstat\n" unless @s;
+          die "special\n"
+            unless S_ISDIR($s[2]) || S_ISREG($s[2]) || S_ISLNK($s[2]);
+          die "caller-owned\n" if $s[4] == $>;
+          die "caller-writable\n" if !S_ISLNK($s[2]) && -w $path;
+          if (S_ISLNK($s[2])) {
+            my $resolved = realpath($path);
+            die "dangling symlink\n" unless defined $resolved;
+            die "external symlink\n"
+              unless $resolved eq $root || index($resolved, "$root/") == 0;
+          }
+        },
+      },
+      $root
+    );
+  ' "$root" 2>/dev/null \
+    || fail "$label runtime closure contains a caller-mutable descendant"
+  [[ $(runtime_closure_fingerprint "$root") == "$expected_fingerprint" ]] \
+    || fail "$label runtime closure fingerprint differs from authority"
 }
 
 physical_path() {
@@ -426,9 +623,13 @@ validate_runtime_tools() {
   validate_bound_executable gradle "$ARG_GRADLE_TOOL" \
     "$ARG_GRADLE_TOOL_MODE" "$ARG_GRADLE_TOOL_IDENTITY" \
     "$ARG_GRADLE_TOOL_SHA256"
+  validate_runtime_closure Gradle "$ARG_GRADLE_RUNTIME_ROOT" \
+    "$ARG_GRADLE_RUNTIME_IDENTITY" "$ARG_GRADLE_RUNTIME_FINGERPRINT"
   assert_immutable_directory "Java home" "$ARG_JAVA_HOME"
   [[ $(path_identity "$ARG_JAVA_HOME") == "$ARG_JAVA_HOME_IDENTITY" ]] \
     || fail "Java home identity differs from authority"
+  validate_runtime_closure Java "$ARG_JAVA_HOME" \
+    "$ARG_JAVA_HOME_IDENTITY" "$ARG_JAVA_HOME_FINGERPRINT"
   [[ "$ARG_JAVA_TOOL" == "$ARG_JAVA_HOME/bin/java" ]] \
     || fail "Java tool must be the authority-bound Java home executable"
   validate_bound_executable java "$ARG_JAVA_TOOL" "$ARG_JAVA_TOOL_MODE" \
@@ -491,6 +692,7 @@ assert_regular_no_follow_tree() {
           die "lstat failed\n" unless @s;
           die "symlink or special path\n"
             unless S_ISDIR($s[2]) || S_ISREG($s[2]);
+          die "hardlinked regular file\n" if S_ISREG($s[2]) && $s[3] != 1;
         },
       },
       $root
@@ -636,8 +838,12 @@ parse_args() {
       --gradle-tool-mode) shift; (($#)) || fail "missing --gradle-tool-mode value"; ARG_GRADLE_TOOL_MODE=$1 ;;
       --gradle-tool-identity) shift; (($#)) || fail "missing --gradle-tool-identity value"; ARG_GRADLE_TOOL_IDENTITY=$1 ;;
       --gradle-tool-sha256) shift; (($#)) || fail "missing --gradle-tool-sha256 value"; ARG_GRADLE_TOOL_SHA256=$1 ;;
+      --gradle-runtime-root) shift; (($#)) || fail "missing --gradle-runtime-root value"; ARG_GRADLE_RUNTIME_ROOT=$1 ;;
+      --gradle-runtime-identity) shift; (($#)) || fail "missing --gradle-runtime-identity value"; ARG_GRADLE_RUNTIME_IDENTITY=$1 ;;
+      --gradle-runtime-fingerprint) shift; (($#)) || fail "missing --gradle-runtime-fingerprint value"; ARG_GRADLE_RUNTIME_FINGERPRINT=$1 ;;
       --java-home) shift; (($#)) || fail "missing --java-home value"; ARG_JAVA_HOME=$1 ;;
       --java-home-identity) shift; (($#)) || fail "missing --java-home-identity value"; ARG_JAVA_HOME_IDENTITY=$1 ;;
+      --java-home-fingerprint) shift; (($#)) || fail "missing --java-home-fingerprint value"; ARG_JAVA_HOME_FINGERPRINT=$1 ;;
       --java-tool) shift; (($#)) || fail "missing --java-tool value"; ARG_JAVA_TOOL=$1 ;;
       --java-tool-mode) shift; (($#)) || fail "missing --java-tool-mode value"; ARG_JAVA_TOOL_MODE=$1 ;;
       --java-tool-identity) shift; (($#)) || fail "missing --java-tool-identity value"; ARG_JAVA_TOOL_IDENTITY=$1 ;;
@@ -661,8 +867,9 @@ parse_args() {
     ARG_CC_TOOL ARG_CC_TOOL_MODE ARG_CC_TOOL_IDENTITY \
     ARG_CC_TOOL_SHA256 ARG_CC_TOOL_VERSION \
     ARG_GRADLE_TOOL ARG_GRADLE_TOOL_MODE ARG_GRADLE_TOOL_IDENTITY \
-    ARG_GRADLE_TOOL_SHA256 \
-    ARG_JAVA_HOME ARG_JAVA_HOME_IDENTITY ARG_JAVA_TOOL \
+    ARG_GRADLE_TOOL_SHA256 ARG_GRADLE_RUNTIME_ROOT \
+    ARG_GRADLE_RUNTIME_IDENTITY ARG_GRADLE_RUNTIME_FINGERPRINT \
+    ARG_JAVA_HOME ARG_JAVA_HOME_IDENTITY ARG_JAVA_HOME_FINGERPRINT ARG_JAVA_TOOL \
     ARG_JAVA_TOOL_MODE ARG_JAVA_TOOL_IDENTITY ARG_JAVA_TOOL_SHA256 \
     ARG_PROTECTED_WWW ARG_PROTECTED_PROFILE; do
     [[ -n "${!name}" ]] || fail "missing required option for $name"
@@ -711,6 +918,12 @@ parse_args() {
   done
   [[ "$ARG_JAVA_HOME_IDENTITY" =~ ^[0-9]+:[0-9]+$ ]] \
     || fail "Java home identity must be DEV:INO"
+  [[ "$ARG_GRADLE_RUNTIME_IDENTITY" =~ ^[0-9]+:[0-9]+$ ]] \
+    || fail "Gradle runtime identity must be DEV:INO"
+  [[ "$ARG_GRADLE_RUNTIME_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "Gradle runtime fingerprint must be lowercase 64-hex"
+  [[ "$ARG_JAVA_HOME_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "Java home fingerprint must be lowercase 64-hex"
   if [[ "$COMMAND" == recover ]]; then
     [[ "$ARG_ACTION" == rollback || "$ARG_ACTION" == complete ]] \
       || fail "recover requires --action rollback or --action complete"
@@ -724,7 +937,7 @@ validate_paths() {
   for path in "$ARG_SOURCE" "$ARG_ARCHIVE" "$ARG_REHEARSAL" \
     "$ARG_FINAL_STAGE" "$ARG_BACKUP" "$ARG_FAILED_FINAL" "$ARG_AUTHORITY" \
     "$ARG_GIT_TOOL" "$ARG_MAKE_TOOL" "$ARG_CC_TOOL" "$ARG_GRADLE_TOOL" \
-    "$ARG_JAVA_HOME" "$ARG_JAVA_TOOL" \
+    "$ARG_GRADLE_RUNTIME_ROOT" "$ARG_JAVA_HOME" "$ARG_JAVA_TOOL" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE"; do
     validate_lexical_absolute_path "$path" "finalization path"
     assert_path_components_safe "$path" "finalization path"
@@ -733,6 +946,8 @@ validate_paths() {
   canonical_existing_directory "$ARG_REHEARSAL" "zw3rk rehearsal repository" >/dev/null
   canonical_existing_file "$ARG_AUTHORITY" "finalization authority" >/dev/null
   canonical_existing_file "$ARG_GRADLE_TOOL" "Gradle tool" >/dev/null
+  [[ -e "$ARG_GRADLE_RUNTIME_ROOT" && ! -L "$ARG_GRADLE_RUNTIME_ROOT" ]] \
+    || fail "Gradle runtime root must be a regular file or directory"
   canonical_existing_directory "$ARG_JAVA_HOME" "Java home" >/dev/null
   canonical_existing_file "$ARG_JAVA_TOOL" "Java tool" >/dev/null
   canonical_existing_directory "$ARG_PROTECTED_WWW" "protected www repository" >/dev/null
@@ -827,7 +1042,8 @@ validate_authority() {
       make_tool_path make_tool_mode make_tool_identity make_tool_sha256 make_tool_version
       cc_tool_path cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version
       gradle_tool_path gradle_tool_mode gradle_tool_identity gradle_tool_sha256
-      java_home java_home_identity
+      gradle_runtime_root gradle_runtime_identity gradle_runtime_fingerprint
+      java_home java_home_identity java_home_fingerprint
       java_tool_path java_tool_mode java_tool_identity java_tool_sha256
       protected_www_repository protected_profile_tree
     );
@@ -848,7 +1064,9 @@ validate_authority() {
     "$ARG_CC_TOOL" "$ARG_CC_TOOL_MODE" "$ARG_CC_TOOL_IDENTITY" \
     "$ARG_CC_TOOL_SHA256" "$ARG_CC_TOOL_VERSION" \
     "$ARG_GRADLE_TOOL" "$ARG_GRADLE_TOOL_MODE" "$ARG_GRADLE_TOOL_IDENTITY" \
-    "$ARG_GRADLE_TOOL_SHA256" "$ARG_JAVA_HOME" "$ARG_JAVA_HOME_IDENTITY" \
+    "$ARG_GRADLE_TOOL_SHA256" "$ARG_GRADLE_RUNTIME_ROOT" \
+    "$ARG_GRADLE_RUNTIME_IDENTITY" "$ARG_GRADLE_RUNTIME_FINGERPRINT" \
+    "$ARG_JAVA_HOME" "$ARG_JAVA_HOME_IDENTITY" "$ARG_JAVA_HOME_FINGERPRINT" \
     "$ARG_JAVA_TOOL" "$ARG_JAVA_TOOL_MODE" "$ARG_JAVA_TOOL_IDENTITY" \
     "$ARG_JAVA_TOOL_SHA256" \
     "$ARG_PROTECTED_WWW" "$ARG_PROTECTED_PROFILE" \
@@ -866,7 +1084,8 @@ validate_authority() {
     make_tool_identity make_tool_sha256 make_tool_version cc_tool_path \
     cc_tool_mode cc_tool_identity cc_tool_sha256 cc_tool_version \
     gradle_tool_path gradle_tool_mode gradle_tool_identity gradle_tool_sha256 \
-    java_home java_home_identity java_tool_path java_tool_mode \
+    gradle_runtime_root gradle_runtime_identity gradle_runtime_fingerprint \
+    java_home java_home_identity java_home_fingerprint java_tool_path java_tool_mode \
     java_tool_identity java_tool_sha256 \
     protected_www_repository protected_profile_tree; do
     local expected=
@@ -897,8 +1116,12 @@ validate_authority() {
       gradle_tool_mode) expected=$ARG_GRADLE_TOOL_MODE ;;
       gradle_tool_identity) expected=$ARG_GRADLE_TOOL_IDENTITY ;;
       gradle_tool_sha256) expected=$ARG_GRADLE_TOOL_SHA256 ;;
+      gradle_runtime_root) expected=$ARG_GRADLE_RUNTIME_ROOT ;;
+      gradle_runtime_identity) expected=$ARG_GRADLE_RUNTIME_IDENTITY ;;
+      gradle_runtime_fingerprint) expected=$ARG_GRADLE_RUNTIME_FINGERPRINT ;;
       java_home) expected=$ARG_JAVA_HOME ;;
       java_home_identity) expected=$ARG_JAVA_HOME_IDENTITY ;;
+      java_home_fingerprint) expected=$ARG_JAVA_HOME_FINGERPRINT ;;
       java_tool_path) expected=$ARG_JAVA_TOOL ;;
       java_tool_mode) expected=$ARG_JAVA_TOOL_MODE ;;
       java_tool_identity) expected=$ARG_JAVA_TOOL_IDENTITY ;;
@@ -1105,17 +1328,27 @@ git_common_dir() {
 write_ref_ledger() {
   local repository=$1
   local output=$2
+  emit_ref_ledger "$repository" >"$output"
+}
+
+emit_ref_ledger() {
+  local repository=$1
   "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" for-each-ref \
     --format='%(refname)%09%(objectname)%09%(objecttype)%09%(symref)' refs \
-    | LC_ALL=C sort >"$output"
+    | LC_ALL=C sort
 }
 
 write_hook_ledger() {
   local repository=$1
   local cut_sha=$2
   local output=$3
+  emit_hook_ledger "$repository" "$cut_sha" >"$output"
+}
+
+emit_hook_ledger() {
+  local repository=$1
+  local cut_sha=$2
   local hook path kind target object mode
-  : >"$output"
   for hook in commit-msg pre-commit pre-push; do
     path="$repository/.git/hooks/$hook"
     target=-
@@ -1130,7 +1363,7 @@ write_hook_ledger() {
     mode=$("$GIT_TOOL" -C "$repository" ls-tree "$cut_sha" "scripts/hooks/$hook" \
       | awk '{print $1}')
     printf '%s\t%s\t%s\t%s\t%s\n' \
-      "$hook" "$kind" "$target" "$mode" "$object" >>"$output"
+      "$hook" "$kind" "$target" "$mode" "$object"
   done
 }
 
@@ -1414,8 +1647,8 @@ cold_verify() {
       )
     fi
   fi
-  child_path="${GIT_TOOL%/*}:${MAKE_TOOL%/*}:${CC_TOOL%/*}"
-  child_path="$child_path:${GRADLE_TOOL%/*}:${JAVA_TOOL%/*}"
+  child_path="${GIT_TOOL%/*}:${GRADLE_TOOL%/*}:${JAVA_TOOL%/*}"
+  child_path="$child_path:${MAKE_TOOL%/*}:${CC_TOOL%/*}"
   child_path="$child_path:/usr/bin:$SYSTEM_BIN_TOOL"
   assert_path_tool_resolution "$child_path" "${GIT_TOOL##*/}" "$GIT_TOOL"
   assert_path_tool_resolution "$child_path" "${MAKE_TOOL##*/}" "$MAKE_TOOL"
@@ -1524,6 +1757,7 @@ recreate_remote_refs() {
 }
 
 cleanup_prepare() {
+  stop_rename_broker
   [[ -n "$PREP_ROOT" && -n "$PREP_ROOT_INODE" ]] || return 0
   fixture_interrupt before-prepare-cleanup
   if [[ -d "$PREP_ROOT" && ! -L "$PREP_ROOT" \
@@ -1612,6 +1846,137 @@ validate_original_against_plan() {
   fi
 }
 
+clear_rename_broker() {
+  exec 8>&- 2>/dev/null || true
+  exec 9>&- 2>/dev/null || true
+  RENAME_BROKER_PID=
+  RENAME_BROKER_HELPER=
+  RENAME_BROKER_HELPER_IDENTITY=
+  RENAME_BROKER_HELPER_SHA256=
+  RENAME_BROKER_CONTROL_ROOT=
+}
+
+rename_helper_is_bound() {
+  local helper=$1
+  local expected_identity=$2
+  local expected_sha=$3
+  perl -MFcntl=:mode -e '
+    my ($path, $expected) = @ARGV;
+    my @s = lstat($path);
+    exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2])
+      && "$s[0]:$s[1]" eq $expected && $s[3] == 1
+      && ($s[2] & 07777) == 0500;
+  ' "$helper" "$expected_identity" \
+    && [[ $(sha256_file "$helper" 2>/dev/null) == "$expected_sha" ]]
+}
+
+assert_bound_rename_helper() {
+  rename_helper_is_bound "$1" "$2" "$3" \
+    || fail "no-replace rename helper differs from reviewed bytes"
+}
+
+start_rename_broker() {
+  local helper=$1
+  local expected_identity=$2
+  local expected_sha=$3
+  if [[ -n "$RENAME_BROKER_PID" ]]; then
+    [[ "$helper" == "$RENAME_BROKER_HELPER" \
+      && "$expected_identity" == "$RENAME_BROKER_HELPER_IDENTITY" \
+      && "$expected_sha" == "$RENAME_BROKER_HELPER_SHA256" ]] \
+      || fail "rename broker authority changed within one finalizer process"
+    kill -0 "$RENAME_BROKER_PID" 2>/dev/null \
+      || fail "bound rename broker exited unexpectedly"
+    return
+  fi
+  assert_bound_rename_helper "$helper" "$expected_identity" "$expected_sha"
+  local control_root command_fifo response_fifo response
+  control_root=$(mktemp -d "$TEMP_ROOT/bean-rename-broker.XXXXXXXX")
+  chmod 0700 "$control_root"
+  command_fifo="$control_root/command"
+  response_fifo="$control_root/response"
+  /usr/bin/mkfifo "$command_fifo" "$response_fifo"
+  exec 8<>"$command_fifo"
+  exec 9<>"$response_fifo"
+  "$helper" --broker <"$command_fifo" >"$response_fifo" 8>&- 9>&- &
+  RENAME_BROKER_PID=$!
+  RENAME_BROKER_HELPER=$helper
+  RENAME_BROKER_HELPER_IDENTITY=$expected_identity
+  RENAME_BROKER_HELPER_SHA256=$expected_sha
+  RENAME_BROKER_CONTROL_ROOT=$control_root
+  IFS= read -r response <&9 \
+    || fail "bound rename broker did not become ready"
+  [[ "$response" == READY ]] \
+    || fail "bound rename broker returned an invalid readiness response"
+  assert_bound_rename_helper "$helper" "$expected_identity" "$expected_sha"
+}
+
+ensure_rename_broker() {
+  local plan="$FINALIZATION_ROOT/plan.properties"
+  start_rename_broker "$FINALIZATION_ROOT/bin/rename-no-replace" \
+    "$(property "$plan" rename_helper_identity)" \
+    "$(property "$plan" rename_helper_sha256)"
+}
+
+stop_rename_broker() {
+  [[ -n "$RENAME_BROKER_PID" ]] || return 0
+  local response
+  if kill -0 "$RENAME_BROKER_PID" 2>/dev/null; then
+    printf 'STOP\0' >&8
+    IFS= read -r response <&9 || response=
+    [[ "$response" == STOPPED ]] \
+      || fail "bound rename broker did not stop cleanly"
+    wait "$RENAME_BROKER_PID" \
+      || fail "bound rename broker exited with failure"
+  fi
+  clear_rename_broker
+}
+
+broker_rename() {
+  local mode=$1
+  local source=$2
+  local destination=$3
+  local expected_source=$4
+  local expected_destination=$5
+  local expected_source_parent=$6
+  local expected_destination_parent=$7
+  local audit=$8
+  [[ -n "$RENAME_BROKER_PID" ]] || ensure_rename_broker
+  printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
+    "$mode" "$source" "$destination" "$expected_source" \
+    "$expected_destination" "$expected_source_parent" \
+    "$expected_destination_parent" >&8
+  local response result
+  IFS= read -r response <&9 \
+    || fail "bound rename broker exited before arming $audit"
+  if [[ "$response" == RESULT:* ]]; then
+    result=${response#RESULT:}
+    [[ "$result" =~ ^[0-9]+$ ]] \
+      || fail "bound rename broker returned an invalid result for $audit"
+    return "$result"
+  fi
+  [[ "$response" == ARMED ]] \
+    || fail "bound rename broker returned an invalid arm response for $audit"
+  fixture_interrupt "before-$audit-source-parent"
+  fixture_interrupt "before-$audit-destination-parent"
+  fixture_interrupt "before-$audit"
+  if ! rename_helper_is_bound "$RENAME_BROKER_HELPER" \
+    "$RENAME_BROKER_HELPER_IDENTITY" "$RENAME_BROKER_HELPER_SHA256"; then
+    printf 'CANCEL\0' >&8
+    wait "$RENAME_BROKER_PID" 2>/dev/null || true
+    clear_rename_broker
+    return 4
+  fi
+  printf 'GO\0' >&8
+  IFS= read -r response <&9 \
+    || fail "bound rename broker exited while executing $audit"
+  [[ "$response" == RESULT:* ]] \
+    || fail "bound rename broker returned an invalid result for $audit"
+  result=${response#RESULT:}
+  [[ "$result" =~ ^[0-9]+$ ]] \
+    || fail "bound rename broker returned a malformed result for $audit"
+  return "$result"
+}
+
 write_state() {
   local state=$1
   local state_path="$FINALIZATION_ROOT/state.properties"
@@ -1673,8 +2038,15 @@ write_state() {
     printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
     printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
     printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
+    printf 'gradle_runtime_root=%s\n' "$(property "$plan" gradle_runtime_root)"
+    printf 'gradle_runtime_identity=%s\n' \
+      "$(property "$plan" gradle_runtime_identity)"
+    printf 'gradle_runtime_fingerprint=%s\n' \
+      "$(property "$plan" gradle_runtime_fingerprint)"
     printf 'java_home=%s\n' "$(property "$plan" java_home)"
     printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
+    printf 'java_home_fingerprint=%s\n' \
+      "$(property "$plan" java_home_fingerprint)"
     printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
     printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
     printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
@@ -1704,17 +2076,19 @@ write_state() {
     printf 'state:%s\n' "$state" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
   fi
   sync_path "$temporary" state.properties
-  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
-  fixture_interrupt before-state-publish
+  local state_parent_identity
+  state_parent_identity=$(path_identity "$FINALIZATION_ROOT")
   if [[ "$destination_identity" == absent ]]; then
-    if ! "$helper" --no-replace-file "$temporary" "$state_path" \
-      "$temporary_identity"; then
+    if ! broker_rename --no-replace-file "$temporary" "$state_path" \
+      "$temporary_identity" - "$state_parent_identity" \
+      "$state_parent_identity" state-publish; then
       STATE_WRITE_COMPROMISED=1
       fail "could not publish initial finalization state without replacement"
     fi
   else
-    if ! "$helper" --exchange-file "$temporary" "$state_path" \
-      "$temporary_identity" "$destination_identity"; then
+    if ! broker_rename --exchange-file "$temporary" "$state_path" \
+      "$temporary_identity" "$destination_identity" "$state_parent_identity" \
+      "$state_parent_identity" state-publish; then
       STATE_WRITE_COMPROMISED=1
       fail "could not exchange the exact finalization state"
     fi
@@ -1785,8 +2159,15 @@ assert_finalization_plan() {
     && $(property "$plan" gradle_tool_mode) == "$ARG_GRADLE_TOOL_MODE" \
     && $(property "$plan" gradle_tool_identity) == "$ARG_GRADLE_TOOL_IDENTITY" \
     && $(property "$plan" gradle_tool_sha256) == "$ARG_GRADLE_TOOL_SHA256" \
+    && $(property "$plan" gradle_runtime_root) == "$ARG_GRADLE_RUNTIME_ROOT" \
+    && $(property "$plan" gradle_runtime_identity) == \
+      "$ARG_GRADLE_RUNTIME_IDENTITY" \
+    && $(property "$plan" gradle_runtime_fingerprint) == \
+      "$ARG_GRADLE_RUNTIME_FINGERPRINT" \
     && $(property "$plan" java_home) == "$ARG_JAVA_HOME" \
     && $(property "$plan" java_home_identity) == "$ARG_JAVA_HOME_IDENTITY" \
+    && $(property "$plan" java_home_fingerprint) == \
+      "$ARG_JAVA_HOME_FINGERPRINT" \
     && $(property "$plan" java_tool_path) == "$ARG_JAVA_TOOL" \
     && $(property "$plan" java_tool_mode) == "$ARG_JAVA_TOOL_MODE" \
     && $(property "$plan" java_tool_identity) == "$ARG_JAVA_TOOL_IDENTITY" \
@@ -1838,10 +2219,9 @@ assert_finalization_plan() {
     && $(property "$plan" protected_profile_fingerprint) == \
       "$(tree_fingerprint "$ARG_PROTECTED_PROFILE")" ]] \
     || fail "protected profile tree changed"
-  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
-  [[ -x "$helper" && ! -L "$helper" \
-    && $(sha256_file "$helper") == "$(property "$plan" rename_helper_sha256)" ]] \
-    || fail "no-replace rename helper differs from prepared evidence"
+  assert_bound_rename_helper "$FINALIZATION_ROOT/bin/rename-no-replace" \
+    "$(property "$plan" rename_helper_identity)" \
+    "$(property "$plan" rename_helper_sha256)"
 }
 
 assert_authority_current() {
@@ -1857,20 +2237,53 @@ assert_authority_current() {
 compile_rename_helper() {
   local source_repository=$1
   local prep_root=$2
+  local prep_root_identity=$3
+  local private_identity=$4
+  local bin_identity=$5
   local c_source="$prep_root/private/rename-no-replace.c"
   local binary="$prep_root/bin/rename-no-replace"
-  mkdir -p "$prep_root/private" "$prep_root/bin"
   "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$source_repository" \
     cat-file blob "$ARG_CUT_SHA:scripts/architecture/rename-no-replace.c" \
-    >"$c_source" \
+    | write_exclusive_file "$prep_root/private" "$private_identity" \
+      rename-no-replace.c 0600 "prepared rename-helper source" \
     || fail "CUT lacks committed rename-no-replace.c"
+  local source_identity
+  source_identity=$(path_identity "$c_source")
+  local source_sha
+  source_sha=$(sha256_file "$c_source")
+  assert_bound_single_link_file "$c_source" "$source_identity" 0600 \
+    "prepared rename-helper source"
+
+  local compile_root compile_root_identity compiled compiled_identity compiled_sha
+  compile_root=$(mktemp -d "$TEMP_ROOT/bean-rename-compile.XXXXXXXX")
+  chmod 0700 "$compile_root"
+  compile_root_identity=$(path_identity "$compile_root")
+  compiled="$compile_root/rename-no-replace"
   env -u CC -u CFLAGS -u CPPFLAGS -u LDFLAGS \
     "$CC_TOOL" -std=c11 -O2 -Wall -Wextra -Werror \
-      "$c_source" -o "$binary" \
+      "$c_source" -o "$compiled" \
     || fail "could not compile no-replace rename helper"
-  chmod 0500 "$binary"
-  "$binary" >/dev/null 2>&1 || [[ $? == 2 ]] \
+  assert_bound_single_link_file "$c_source" "$source_identity" 0600 \
+    "prepared rename-helper source"
+  [[ $(sha256_file "$c_source") == "$source_sha" ]] \
+    || fail "prepared rename-helper source bytes changed during compilation"
+  chmod 0500 "$compiled"
+  compiled_identity=$(path_identity "$compiled")
+  assert_bound_single_link_file "$compiled" "$compiled_identity" 0500 \
+    "compiled no-replace rename helper"
+  compiled_sha=$(sha256_file "$compiled")
+  "$compiled" >/dev/null 2>&1 || [[ $? == 2 ]] \
     || fail "compiled no-replace rename helper self-check failed"
+  start_rename_broker "$compiled" "$compiled_identity" "$compiled_sha"
+  broker_rename --no-replace-file "$compiled" "$binary" "$compiled_identity" - \
+    "$compile_root_identity" "$bin_identity" rename-compiled-helper \
+    || fail "could not exclusively publish compiled rename helper"
+  RENAME_BROKER_HELPER=$binary
+  assert_bound_rename_helper "$binary" "$compiled_identity" "$compiled_sha"
+  assert_bound_directory "$prep_root" "$prep_root_identity" private \
+    "$private_identity" 0700 "prepared private directory"
+  assert_bound_directory "$prep_root" "$prep_root_identity" bin \
+    "$bin_identity" 0700 "prepared helper directory"
 }
 
 prepare_finalization() {
@@ -1896,32 +2309,70 @@ prepare_finalization() {
   same_device "$ARG_ARCHIVE" "$(dirname "$ARG_SOURCE")" \
     || fail "final stage and source parents are on different devices"
 
-  local prep_root="$ARG_ARCHIVE/.finalization.preparing.$$"
-  mkdir -m 0700 "$prep_root"
+  local archive_identity prep_name prep_root
+  archive_identity=$(path_identity "$ARG_ARCHIVE")
+  prep_name=".finalization.preparing.$$"
+  prep_root="$ARG_ARCHIVE/$prep_name"
+  PREP_ROOT_INODE=$(create_exclusive_directory "$ARG_ARCHIVE" \
+    "$archive_identity" "$prep_name" 0700 "preparation root")
   PREP_ROOT=$prep_root
-  PREP_ROOT_INODE=$(path_identity "$prep_root")
   trap cleanup_prepare EXIT
   fixture_interrupt after-prepare-root
-  mkdir -p "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
-  chmod 0700 "$prep_root/evidence" "$prep_root/staged" "$prep_root/failed"
-  compile_rename_helper "$ARG_SOURCE" "$prep_root"
+  local evidence_identity staged_identity failed_identity private_identity
+  local bin_identity
+  evidence_identity=$(create_exclusive_directory "$prep_root" \
+    "$PREP_ROOT_INODE" evidence 0700 "prepared evidence directory")
+  staged_identity=$(create_exclusive_directory "$prep_root" \
+    "$PREP_ROOT_INODE" staged 0700 "prepared stage directory")
+  failed_identity=$(create_exclusive_directory "$prep_root" \
+    "$PREP_ROOT_INODE" failed 0700 "prepared failed directory")
+  private_identity=$(create_exclusive_directory "$prep_root" \
+    "$PREP_ROOT_INODE" private 0700 "prepared private directory")
+  bin_identity=$(create_exclusive_directory "$prep_root" \
+    "$PREP_ROOT_INODE" bin 0700 "prepared helper directory")
+  compile_rename_helper "$ARG_SOURCE" "$prep_root" "$PREP_ROOT_INODE" \
+    "$private_identity" "$bin_identity"
 
   local source_refs="$prep_root/evidence/source-refs.tsv"
   local source_hooks="$prep_root/evidence/source-hooks.tsv"
   local final_refs="$prep_root/evidence/final-refs.tsv"
   local final_hooks="$prep_root/evidence/final-hooks.tsv"
   local bundle="$prep_root/evidence/source-before-finalization.bundle"
-  write_ref_ledger "$ARG_SOURCE" "$source_refs"
-  write_hook_ledger "$ARG_SOURCE" "$ARG_CUT_SHA" "$source_hooks"
-  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle create "$bundle" --all
+  emit_ref_ledger "$ARG_SOURCE" \
+    | write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+      source-refs.tsv 0600 "prepared source-ref evidence"
+  emit_hook_ledger "$ARG_SOURCE" "$ARG_CUT_SHA" \
+    | write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+      source-hooks.tsv 0600 "prepared source-hook evidence"
+  local bundle_root bundle_root_identity bundle_temporary bundle_identity
+  bundle_root=$(mktemp -d "$TEMP_ROOT/bean-source-bundle.XXXXXXXX")
+  chmod 0700 "$bundle_root"
+  bundle_root_identity=$(path_identity "$bundle_root")
+  bundle_temporary="$bundle_root/source-before-finalization.bundle"
+  "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" \
+    bundle create "$bundle_temporary" --all
+  chmod 0600 "$bundle_temporary"
+  bundle_identity=$(path_identity "$bundle_temporary")
+  assert_bound_single_link_file "$bundle_temporary" "$bundle_identity" 0600 \
+    "prepared source recovery bundle"
+  broker_rename --no-replace-file "$bundle_temporary" "$bundle" \
+    "$bundle_identity" - "$bundle_root_identity" "$evidence_identity" \
+    rename-source-bundle \
+    || fail "could not exclusively publish source recovery bundle"
   "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$ARG_SOURCE" bundle verify "$bundle" \
     >/dev/null || fail "source recovery bundle failed verification"
-  cp "$ARG_SOURCE/.git/config" "$prep_root/evidence/source-config"
-  chmod 0600 "$prep_root"/evidence/*
+  write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+    source-config 0600 "prepared source-config evidence" \
+    <"$ARG_SOURCE/.git/config"
 
   local stage="$prep_root/staged/zw3rk-final"
+  local stage_identity
+  stage_identity=$(create_exclusive_directory "$prep_root/staged" \
+    "$staged_identity" zw3rk-final 0700 "prepared final repository root")
   "$GIT_TOOL" -c core.hooksPath=/dev/null clone --quiet --no-local --no-hardlinks \
     --no-checkout "$ARG_SOURCE" "$stage"
+  assert_bound_directory "$prep_root/staged" "$staged_identity" zw3rk-final \
+    "$stage_identity" 0700 "prepared final repository root"
   [[ ! -e "$stage/.git/objects/info/alternates" ]] \
     || fail "independent final stage retained object alternates"
   "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" fetch --quiet --no-tags \
@@ -1953,9 +2404,12 @@ prepare_finalization() {
   cp "$ARG_SOURCE/.git/config" "$stage/.git/config"
   chmod 0600 "$stage/.git/config"
   install_final_hooks "$stage"
-  write_ref_ledger "$stage" "$final_refs"
-  write_hook_ledger "$stage" "$ARG_CUT_SHA" "$final_hooks"
-  chmod 0600 "$final_refs" "$final_hooks"
+  emit_ref_ledger "$stage" \
+    | write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+      final-refs.tsv 0600 "prepared final-ref evidence"
+  emit_hook_ledger "$stage" "$ARG_CUT_SHA" \
+    | write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+      final-hooks.tsv 0600 "prepared final-hook evidence"
   assert_no_shared_inodes "$stage" "$ARG_SOURCE" "$ARG_REHEARSAL"
   [[ -z $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$stage" clean -ndx) ]] \
     || fail "independent final stage is not sterile"
@@ -1972,10 +2426,11 @@ prepare_finalization() {
     if (/^refs\/heads\/master\t/) {
       s/^refs\/heads\/master\t[0-9a-f]{40}/refs\/heads\/master\t$new/;
     }
-  ' "$final_commit" "$source_refs" >"$expected_refs"
+  ' "$final_commit" "$source_refs" \
+    | write_exclusive_file "$prep_root/evidence" "$evidence_identity" \
+      expected-final-refs.tsv 0600 "prepared expected-final-ref evidence"
   cmp "$expected_refs" "$final_refs" >/dev/null \
     || fail "final stage did not preserve the accepted ref ledger"
-  chmod 0600 "$expected_refs"
 
   local plan="$prep_root/plan.properties"
   {
@@ -2040,6 +2495,8 @@ prepare_finalization() {
     printf 'protected_profile_fingerprint=%s\n' \
       "$(tree_fingerprint "$ARG_PROTECTED_PROFILE")"
     printf 'source_bundle_sha256=%s\n' "$(sha256_file "$bundle")"
+    printf 'rename_helper_identity=%s\n' \
+      "$(path_identity "$prep_root/bin/rename-no-replace")"
     printf 'rename_helper_sha256=%s\n' \
       "$(sha256_file "$prep_root/bin/rename-no-replace")"
     printf 'git_tool_path=%s\n' "$ARG_GIT_TOOL"
@@ -2061,33 +2518,42 @@ prepare_finalization() {
     printf 'gradle_tool_mode=%s\n' "$ARG_GRADLE_TOOL_MODE"
     printf 'gradle_tool_identity=%s\n' "$ARG_GRADLE_TOOL_IDENTITY"
     printf 'gradle_tool_sha256=%s\n' "$ARG_GRADLE_TOOL_SHA256"
+    printf 'gradle_runtime_root=%s\n' "$ARG_GRADLE_RUNTIME_ROOT"
+    printf 'gradle_runtime_identity=%s\n' "$ARG_GRADLE_RUNTIME_IDENTITY"
+    printf 'gradle_runtime_fingerprint=%s\n' \
+      "$ARG_GRADLE_RUNTIME_FINGERPRINT"
     printf 'java_home=%s\n' "$ARG_JAVA_HOME"
     printf 'java_home_identity=%s\n' "$ARG_JAVA_HOME_IDENTITY"
+    printf 'java_home_fingerprint=%s\n' "$ARG_JAVA_HOME_FINGERPRINT"
     printf 'java_tool_path=%s\n' "$ARG_JAVA_TOOL"
     printf 'java_tool_mode=%s\n' "$ARG_JAVA_TOOL_MODE"
     printf 'java_tool_identity=%s\n' "$ARG_JAVA_TOOL_IDENTITY"
     printf 'java_tool_sha256=%s\n' "$ARG_JAVA_TOOL_SHA256"
-  } >"$plan"
-  chmod 0600 "$plan"
+  } | write_exclusive_file "$prep_root" "$PREP_ROOT_INODE" \
+    plan.properties 0600 "prepared finalization plan"
+  assert_bound_directory "$prep_root" "$PREP_ROOT_INODE" evidence \
+    "$evidence_identity" 0700 "prepared evidence directory"
+  assert_bound_directory "$prep_root" "$PREP_ROOT_INODE" staged \
+    "$staged_identity" 0700 "prepared stage directory"
+  assert_bound_directory "$prep_root" "$PREP_ROOT_INODE" failed \
+    "$failed_identity" 0700 "prepared failed directory"
+  assert_bound_directory "$prep_root" "$PREP_ROOT_INODE" private \
+    "$private_identity" 0700 "prepared private directory"
+  assert_bound_directory "$prep_root" "$PREP_ROOT_INODE" bin \
+    "$bin_identity" 0700 "prepared helper directory"
   validate_runtime_tools
   FINALIZATION_ROOT=$prep_root
   write_state FINAL_PREPARED
   assert_regular_no_follow_tree "$prep_root" "prepared finalization namespace"
   sync_tree "$prep_root"
-  local helper helper_identity
-  helper=$(mktemp "$TEMP_ROOT/bean-finalization-publisher.XXXXXXXX")
-  helper_identity=$(path_identity "$helper")
-  cp "$prep_root/bin/rename-no-replace" "$helper"
-  chmod 0500 "$helper"
-  [[ -f "$helper" && ! -L "$helper" \
-    && $(path_identity "$helper") == "$helper_identity" \
-    && $(sha256_file "$helper") == \
-      "$(sha256_file "$prep_root/bin/rename-no-replace")" ]] \
-    || fail "external finalization publication helper changed identity"
-  fixture_interrupt before-rename-finalization-namespace
-  "$helper" --no-replace-directory "$prep_root" \
-    "$ARG_ARCHIVE/finalization" "$PREP_ROOT_INODE" \
+  broker_rename --no-replace-directory "$prep_root" \
+    "$ARG_ARCHIVE/finalization" "$PREP_ROOT_INODE" - \
+    "$archive_identity" "$archive_identity" rename-finalization-namespace \
     || fail "failed to publish prepared finalization namespace without replacement"
+  RENAME_BROKER_HELPER="$ARG_ARCHIVE/finalization/bin/rename-no-replace"
+  assert_bound_rename_helper "$RENAME_BROKER_HELPER" \
+    "$RENAME_BROKER_HELPER_IDENTITY" "$RENAME_BROKER_HELPER_SHA256"
+  stop_rename_broker
   sync_path "$ARG_ARCHIVE" coordinator-archive
   PREP_ROOT=
   PREP_ROOT_INODE=
@@ -2145,11 +2611,13 @@ rename_exact() {
   local to=$2
   local audit=$3
   local expected_identity=$4
-  local helper="$FINALIZATION_ROOT/bin/rename-no-replace"
-  fixture_interrupt "before-rename-$audit"
   [[ ! -e "$to" && ! -L "$to" ]] \
     || fail "rename destination appeared unexpectedly; preserved in place: $to"
-  "$helper" --no-replace-directory "$from" "$to" "$expected_identity" \
+  local source_parent_identity destination_parent_identity
+  source_parent_identity=$(path_identity "$(dirname "$from")")
+  destination_parent_identity=$(path_identity "$(dirname "$to")")
+  broker_rename --no-replace-directory "$from" "$to" "$expected_identity" - \
+    "$source_parent_identity" "$destination_parent_identity" "rename-$audit" \
     || fail "exact-source no-replace rename failed; paths preserved: $from / $to"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
     && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
@@ -2293,8 +2761,8 @@ restore_original_source_if_possible() {
   validate_original_against_plan "$ARG_BACKUP"
   local expected
   expected=$(property "$FINALIZATION_ROOT/plan.properties" source_inode)
-  "$FINALIZATION_ROOT/bin/rename-no-replace" \
-    --no-replace-directory "$ARG_BACKUP" "$ARG_SOURCE" "$expected" || return 1
+  rename_exact "$ARG_BACKUP" "$ARG_SOURCE" emergency-backup-to-source \
+    "$expected" || return 1
   sync_path "$(dirname "$ARG_BACKUP")" backup-parent
   sync_path "$(dirname "$ARG_SOURCE")" source-parent
   validate_original_against_plan "$ARG_SOURCE"
@@ -2319,6 +2787,7 @@ handle_publish_exit() {
       fi
     fi
   fi
+  stop_rename_broker
   exit "$status"
 }
 
@@ -2335,6 +2804,7 @@ handle_publish_signal() {
         'zw3rk source finalizer: exact original source restored; final stage requires review' >&2
     fi
   fi
+  stop_rename_broker
   exit "$status"
 }
 
@@ -2399,6 +2869,7 @@ publish_finalization() {
   PUBLISH_SUCCESS=1
   PUBLISH_ACTIVE=0
   trap - EXIT INT TERM HUP
+  stop_rename_broker
   printf 'PASS published zw3rk-only source and retained exact original backup\n'
 }
 
@@ -2410,6 +2881,7 @@ recover_finalization() {
   validate_downstream_repository bitgongjakso Bitgongjakso
   recover_layout "$ARG_ACTION" \
     || fail "explicit $ARG_ACTION recovery could not reach an exact layout"
+  stop_rename_broker
   printf 'PASS explicit zw3rk finalization recovery: %s\n' "$ARG_ACTION"
 }
 
