@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Verify an immutable local-only distribution proof used by the three-owner split.
 set -euo pipefail
+LC_ALL=C
+LANG=C
+export LC_ALL LANG
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+script_directory=${BASH_SOURCE[0]%/*}
+[[ "$script_directory" != "${BASH_SOURCE[0]}" ]] || script_directory=.
+ROOT=$(cd "$script_directory/../.." && pwd -P)
 repository=
 bundle=
 artifact_repository=
 expected_git=
+expected_bash=
 expected_gradle=
+expected_system_tools=
 expected_java_home=
 expected_libsodium=
 expected_libblst=
@@ -20,7 +27,9 @@ Usage: verify-local-split-distribution-proof.sh \
   [--allow-fixture] \
   --repository CLEAN_GIT_TOP --bundle IMMUTABLE_DISTRIBUTION_PROOF \
   --artifact-repository VERIFIED_ARTIFACT_REPOSITORY \
-  --expected-git IMMUTABLE_EXECUTABLE --expected-gradle IMMUTABLE_EXECUTABLE \
+  --expected-git IMMUTABLE_EXECUTABLE --expected-bash IMMUTABLE_BASH \
+  --expected-gradle IMMUTABLE_EXECUTABLE \
+  --expected-system-tools IMMUTABLE_COMMAND_PATH_TSV \
   --expected-java-home IMMUTABLE_JDK \
   --expected-libsodium DIRECTORY --expected-libblst DIRECTORY \
   --expected-libsecp256k1 DIRECTORY
@@ -43,7 +52,9 @@ while (($#)); do
     --bundle) shift; bundle=${1-} ;;
     --artifact-repository) shift; artifact_repository=${1-} ;;
     --expected-git) shift; expected_git=${1-} ;;
+    --expected-bash) shift; expected_bash=${1-} ;;
     --expected-gradle) shift; expected_gradle=${1-} ;;
+    --expected-system-tools) shift; expected_system_tools=${1-} ;;
     --expected-java-home) shift; expected_java_home=${1-} ;;
     --expected-libsodium) shift; expected_libsodium=${1-} ;;
     --expected-libblst) shift; expected_libblst=${1-} ;;
@@ -56,10 +67,147 @@ done
 
 [[ -n "$repository" ]] || fail "--repository is required"
 [[ -n "$bundle" ]] || fail "--bundle is required"
-for required in artifact_repository expected_git expected_gradle expected_java_home \
+for required in artifact_repository expected_git expected_bash expected_gradle \
+  expected_system_tools expected_java_home \
   expected_libsodium expected_libblst expected_libsecp256k1; do
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
+
+declare -a system_tool_names=()
+declare -a system_tool_targets=()
+
+system_tool_target() {
+  local requested=$1
+  local index
+  for index in "${!system_tool_names[@]}"; do
+    if [[ "${system_tool_names[$index]}" == "$requested" ]]; then
+      printf '%s\n' "${system_tool_targets[$index]}"
+      return
+    fi
+  done
+  fail "system-tool manifest omits required command: $requested"
+}
+
+bootstrap_system_tool_authority() {
+  [[ "$expected_system_tools" == /* && -f "$expected_system_tools" \
+    && ! -L "$expected_system_tools" && ! -w "$expected_system_tools" ]] \
+    || fail "--expected-system-tools must be an immutable absolute regular file"
+  local manifest_parent manifest_name manifest_physical
+  manifest_parent=${expected_system_tools%/*}
+  manifest_name=${expected_system_tools##*/}
+  manifest_parent=$(cd "$manifest_parent" && pwd -P) \
+    || fail "system-tool manifest parent is unreadable"
+  manifest_physical="$manifest_parent/$manifest_name"
+  [[ "$expected_system_tools" == "$manifest_physical" ]] \
+    || fail "system-tool manifest must be canonical"
+
+  local line_number=0 command path parent name physical previous_command=
+  while IFS=$'\t' read -r command path extra; do
+    line_number=$((line_number + 1))
+    if [[ "$line_number" == 1 ]]; then
+      [[ "$command" == command && "$path" == path && -z "${extra:-}" ]] \
+        || fail "system-tool manifest header mismatch"
+      continue
+    fi
+    [[ -n "$command" && "$command" =~ ^[a-z0-9][a-z0-9._+-]*$ \
+      && "$command" != git && "$command" != bash && "$command" != gradle \
+      && -n "$path" && -z "${extra:-}" ]] \
+      || fail "system-tool manifest row is malformed"
+    [[ ! "$path" =~ [[:cntrl:]=] ]] \
+      || fail "system-tool path contains a forbidden byte"
+    [[ "$path" == /* && ( -f "$path" || -L "$path" ) && -x "$path" \
+      && ! -w "$path" ]] \
+      || fail "system-tool target must be an immutable absolute executable"
+    parent=${path%/*}
+    name=${path##*/}
+    parent=$(cd "$parent" && pwd -P) \
+      || fail "system-tool target parent is unreadable"
+    physical="$parent/$name"
+    [[ "$path" == "$physical" ]] || fail "system-tool target must be canonical"
+    [[ ! -w "$parent" ]] \
+      || fail "system-tool target parent must be immutable"
+    [[ -z "$previous_command" || "$command" > "$previous_command" ]] \
+      || fail "system-tool manifest commands must be strictly sorted"
+    system_tool_names+=("$command")
+    system_tool_targets+=("$path")
+    previous_command=$command
+  done <"$expected_system_tools"
+  ((line_number > 1)) || fail "system-tool manifest has no rows"
+  local bootstrap_perl
+  bootstrap_perl=$(system_tool_target perl)
+  [[ ! -L "$bootstrap_perl" ]] \
+    || fail "bootstrap Perl must not be a symlink"
+  "$bootstrap_perl" -MCwd=realpath -e '
+    use strict;
+    use warnings;
+    for my $path (@ARGV) {
+      my $resolved = realpath($path);
+      exit 1 unless defined($resolved) && -f $resolved && -x $resolved && !-w $resolved;
+      (my $parent = $resolved) =~ s{/[^/]+\z}{};
+      exit 1 unless length($parent) && -d $parent && !-w $parent;
+    }
+  ' "${system_tool_targets[@]}" \
+    || fail "resolved system-tool target or parent is mutable or invalid"
+  "$bootstrap_perl" -e '
+    use strict;
+    use warnings;
+    my $path = shift;
+    open my $fh, "<:raw", $path or die "cannot read system-tool manifest\n";
+    local $/;
+    my $bytes = <$fh>;
+    exit((defined($bytes) && length($bytes) && substr($bytes, -1) eq "\n") ? 0 : 1);
+  ' "$expected_system_tools" \
+    || fail "system-tool manifest must end in exactly one newline"
+  for command in \
+    awk basename cat chmod cmp cp cut diff dirname find grep gzip head install \
+    jar ln mkdir mktemp mv perl readlink rm sed sh shasum sort stat tail tar tr \
+    uname wc xargs; do
+    system_tool_target "$command" >/dev/null
+  done
+
+  local bootstrap_parent
+  bootstrap_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P) \
+    || fail "system-tool bootstrap parent is unreadable"
+  verifier_system_tool_path=$(
+    "$(system_tool_target mktemp)" -d \
+      "$bootstrap_parent/bean-distribution-verifier-tools.XXXXXX"
+  ) || fail "private verifier system-tool PATH could not be reserved"
+  verifier_system_tool_path=$(cd "$verifier_system_tool_path" && pwd -P)
+
+  local index quoted_target shim
+  for index in "${!system_tool_names[@]}"; do
+    command=${system_tool_names[$index]}
+    path=${system_tool_targets[$index]}
+    quoted_target=${path//\'/\'\"\'\"\'}
+    shim="$verifier_system_tool_path/$command"
+    printf '#!%s\nexec '\''%s'\'' "$@"\n' \
+      "$(system_tool_target sh)" "$quoted_target" >"$shim"
+    "$(system_tool_target chmod)" 0555 "$shim"
+  done
+  "$(system_tool_target chmod)" 0555 "$verifier_system_tool_path"
+  PATH="$verifier_system_tool_path"
+  export PATH
+  hash -r
+  for index in "${!system_tool_names[@]}"; do
+    [[ "$(command -v "${system_tool_names[$index]}")" == \
+      "$verifier_system_tool_path/${system_tool_names[$index]}" ]] \
+      || fail "private verifier system-tool PATH activation failed"
+  done
+}
+
+cleanup_system_tool_path() {
+  [[ -n "${verifier_system_tool_path:-}" ]] || return 0
+  local chmod_tool rm_tool
+  chmod_tool=$(system_tool_target chmod)
+  rm_tool=$(system_tool_target rm)
+  if [[ -d "$verifier_system_tool_path" && ! -L "$verifier_system_tool_path" ]]; then
+    "$chmod_tool" -R u+rwX "$verifier_system_tool_path" 2>/dev/null || true
+    "$rm_tool" -rf "$verifier_system_tool_path"
+  fi
+}
+
+bootstrap_system_tool_authority
+trap 'status=$?; trap - EXIT; cleanup_system_tool_path; exit "$status"' EXIT
 
 canonical_directory() {
   local path=$1
@@ -99,6 +247,44 @@ canonical_git_common_directory() {
   canonical_directory "$common" "$label Git common directory"
 }
 
+sanitize_git_environment() {
+  unset -f git 2>/dev/null || true
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_NAMESPACE \
+    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
+    GIT_QUARANTINE_PATH GIT_OPTIONAL_LOCKS GIT_REPLACE_REF_BASE \
+    GIT_SHALLOW_FILE GIT_CONFIG_PARAMETERS GIT_EXEC_PATH \
+    GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS || true
+  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_CONFIG_COUNT=0
+}
+
+sanitize_runtime_injection_environment() {
+  local variable
+  for variable in \
+    JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
+    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
+    unset "$variable" 2>/dev/null \
+      || fail "runtime injection variable cannot be cleared: $variable"
+  done
+  while IFS= read -r variable; do
+    [[ "$variable" == ORG_GRADLE_PROJECT_* ]] || continue
+    unset "$variable" 2>/dev/null \
+      || fail "Gradle project injection variable cannot be cleared: $variable"
+  done < <(compgen -A variable)
+  for variable in \
+    JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
+    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
+    [[ ! -v "$variable" ]] \
+      || fail "runtime injection variable remains set: $variable"
+  done
+  while IFS= read -r variable; do
+    [[ "$variable" != ORG_GRADLE_PROJECT_* ]] \
+      || fail "Gradle project injection variable remains set: $variable"
+  done < <(compgen -A variable)
+}
+
 canonical_file() {
   local path=$1
   local label=$2
@@ -131,6 +317,201 @@ canonical_followed_file() {
     print $path;
   ' "$path") || fail "$label cannot be resolved"
   canonical_file "$resolved" "$label"
+}
+
+git_internal_path() {
+  local repository_root=$1
+  local relative=$2
+  local label=$3
+  local path
+  path=$("$expected_git" -C "$repository_root" rev-parse --git-path "$relative" 2>/dev/null) \
+    || fail "$label is unreadable"
+  case "$path" in
+    /*) ;;
+    *) path="$repository_root/$path" ;;
+  esac
+  printf '%s\n' "$path"
+}
+
+assert_no_fsmonitor_index_extension() {
+  local index=$1
+  local object_format=$2
+  local label=$3
+  LC_ALL=C perl - "$index" "$object_format" <<'PERL' \
+    || fail "$label contains an fsmonitor index extension"
+use strict;
+use warnings;
+my ($path, $object_format) = @ARGV;
+open my $fh, "<:raw", $path or die "cannot read index\n";
+local $/;
+my $bytes = <$fh>;
+close $fh or die "cannot close index\n";
+die "truncated index\n" unless defined($bytes) && length($bytes) >= 12;
+my ($signature, $version, $count) = unpack "a4NN", substr($bytes, 0, 12);
+die "unsupported index\n"
+  unless $signature eq "DIRC" && ($version == 2 || $version == 3);
+my $hash_length = $object_format eq "sha1" ? 20
+  : $object_format eq "sha256" ? 32
+  : die "unsupported object format\n";
+my $offset = 12;
+for (1 .. $count) {
+  my $minimum = 40 + $hash_length + 2;
+  die "truncated index entry\n" if $offset + $minimum > length($bytes);
+  my $flags = unpack "n", substr($bytes, $offset + 40 + $hash_length, 2);
+  my $path_offset = $offset + $minimum;
+  $path_offset += 2 if $version == 3 && ($flags & 0x4000);
+  my $nul = index($bytes, "\0", $path_offset);
+  die "unterminated index entry\n" if $nul < 0;
+  my $entry_length = $nul - $offset + 1;
+  $offset += ($entry_length + 7) & ~7;
+}
+my $payload_end = length($bytes) - $hash_length;
+die "truncated index checksum\n" if $offset > $payload_end;
+while ($offset < $payload_end) {
+  die "truncated index extension\n" if $offset + 8 > $payload_end;
+  my ($extension, $size) = unpack "a4N", substr($bytes, $offset, 8);
+  die "fsmonitor index extension\n" if $extension eq "FSMN";
+  $offset += 8 + $size;
+  die "truncated index extension payload\n" if $offset > $payload_end;
+}
+die "misaligned index extensions\n" unless $offset == $payload_end;
+PERL
+}
+
+assert_raw_tracked_worktree() {
+  local path=$1
+  local expected_sha=$2
+  local object_format=$3
+  local label=$4
+  if "$expected_git" --no-replace-objects -C "$path" \
+    ls-tree --full-tree -rz "$expected_sha" \
+    | LC_ALL=C perl -0 -MDigest::SHA=sha1_hex,sha256_hex -MFcntl=:mode -e '
+      use strict;
+      use warnings;
+      my ($root, $object_format, $label) = @ARGV;
+      sub reject {
+        my ($reason, $relative) = @_;
+        print STDERR "$label raw tracked-state mismatch";
+        print STDERR " at $relative" if defined($relative);
+        print STDERR ": $reason\n";
+        exit 1;
+      }
+      while (defined(my $record = <STDIN>)) {
+        $record =~ s/\0\z//;
+        my ($mode, $type, $oid, $relative) =
+          $record =~ /\A([0-7]{6}) ([^ ]+) ([0-9a-f]+)\t(.*)\z/s;
+        reject("malformed or unsupported tree entry", $relative)
+          unless defined($relative)
+          && $type eq "blob"
+          && ($mode eq "100644" || $mode eq "100755")
+          && length($relative)
+          && $relative !~ m{\A/|(?:\A|/)\.\.(?:/|\z)|//|\0};
+        my $file = "$root/$relative";
+        my @stat = lstat($file);
+        reject("working entry is not a single-link regular file", $relative)
+          unless @stat && S_ISREG($stat[2]) && $stat[3] == 1;
+        my $working_mode = ($stat[2] & 0111) ? "100755" : "100644";
+        reject("working mode $working_mode differs from $mode", $relative)
+          unless $working_mode eq $mode;
+        open my $fh, "<:raw", $file
+          or reject("working file is unreadable", $relative);
+        local $/;
+        my $bytes = <$fh>;
+        close $fh or reject("working file cannot be closed", $relative);
+        $bytes = "" unless defined($bytes);
+        my $object = "blob " . length($bytes) . "\0" . $bytes;
+        my $actual = $object_format eq "sha1" ? sha1_hex($object)
+          : $object_format eq "sha256" ? sha256_hex($object)
+          : reject("unsupported object format", $relative);
+        reject("working bytes differ from the raw blob", $relative)
+          unless $actual eq $oid;
+      }
+      exit 0;
+    ' "$path" "$object_format" "$label"; then
+    :
+  else
+    fail "tracked working bytes or modes differ from the raw source tree"
+  fi
+}
+
+assert_exact_repository_authority() {
+  local path=$1
+  local label=$2
+  local expected_sha=$3
+  local git_dir common object_format index raw_sha raw_tree index_sha
+  local replacement
+
+  git_dir=$(
+    "$expected_git" --no-replace-objects -C "$path" rev-parse --git-dir 2>/dev/null
+  ) || fail "$label Git directory is unreadable"
+  case "$git_dir" in
+    /*) ;;
+    *) git_dir="$path/$git_dir" ;;
+  esac
+  git_dir=$(canonical_directory "$git_dir" "$label Git directory")
+  common=$(canonical_git_common_directory "$path" "$label")
+
+  replacement=$(
+    "$expected_git" --no-replace-objects -C "$path" \
+      for-each-ref --format='%(refname)' refs/replace 2>/dev/null
+  ) || fail "$label replacement-ref inventory is unreadable"
+  [[ -z "$replacement" ]] || fail "$label contains replacement refs"
+  [[ ! -e "$common/info/grafts" && ! -L "$common/info/grafts" ]] \
+    || fail "$label contains grafts"
+  [[ ! -e "$git_dir/shallow" && ! -L "$git_dir/shallow" \
+    && ! -e "$common/shallow" && ! -L "$common/shallow" ]] \
+    || fail "$label contains shallow history"
+  for alternates in \
+    "$common/objects/info/alternates" "$common/objects/info/http-alternates"; do
+    [[ ! -e "$alternates" && ! -L "$alternates" ]] \
+      || fail "$label contains object alternates"
+  done
+  if "$expected_git" --no-replace-objects -C "$path" config --get-regexp \
+    '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' \
+    >/dev/null 2>&1 \
+    || compgen -G "$common/objects/pack/*.promisor" >/dev/null; then
+    fail "$label contains promisor or partial-clone configuration"
+  fi
+  if "$expected_git" --no-replace-objects -C "$path" config --get-regexp \
+    '^(core\.fsmonitor|core\.fsmonitorhookversion)$' >/dev/null 2>&1; then
+    fail "$label contains fsmonitor configuration"
+  fi
+
+  index=$(git_internal_path "$path" index "$label Git index")
+  index=$(canonical_file "$index" "$label Git index")
+  object_format=$(
+    "$expected_git" --no-replace-objects -C "$path" \
+      rev-parse --show-object-format 2>/dev/null
+  ) || fail "$label object format is unreadable"
+  assert_no_fsmonitor_index_extension "$index" "$object_format" "$label"
+  if "$expected_git" --no-replace-objects -C "$path" ls-files -v -z \
+    | LC_ALL=C perl -0ne 'exit 1 unless /\AH /' ; then
+    :
+  else
+    fail "$label contains assume-unchanged or skip-worktree entries"
+  fi
+
+  raw_sha=$(
+    "$expected_git" --no-replace-objects -C "$path" \
+      rev-parse --verify "HEAD^{commit}" 2>/dev/null
+  ) || fail "$label has no readable raw HEAD"
+  [[ "$raw_sha" == "$expected_sha" ]] || fail "$label HEAD differs from source SHA"
+  raw_tree=$(
+    "$expected_git" --no-replace-objects -C "$path" \
+      rev-parse --verify "$expected_sha^{tree}" 2>/dev/null
+  ) || fail "$label has no readable raw source tree"
+  "$expected_git" --no-replace-objects -C "$path" \
+    diff-index --cached --quiet "$expected_sha" -- \
+    || fail "$label index differs from the raw source tree"
+  "$expected_git" --no-replace-objects -C "$path" \
+    diff-files --quiet --ignore-submodules=none -- \
+    || fail "$label tracked working bytes or modes differ from the raw source tree"
+  assert_raw_tracked_worktree \
+    "$path" "$expected_sha" "$object_format" "$label"
+  [[ -z $("$expected_git" -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
+    || fail "$label must be clean"
+  index_sha=$(sha256_file "$index")
+  printf '%s\t%s\t%s\n' "$raw_sha" "$raw_tree" "$index_sha"
 }
 
 path_identity() {
@@ -282,15 +663,37 @@ make_tree_removable_no_follow() {
 write_git_path_shim() {
   local target=$1
   local destination=$2
-  LC_ALL=C perl - "$target" "$destination" <<'PERL'
+  local shell_target
+  shell_target=$(system_tool_target sh)
+  LC_ALL=C perl - "$shell_target" "$target" "$destination" <<'PERL'
 use strict;
 use warnings;
-my ($target, $destination) = @ARGV;
+my ($shell_target, $target, $destination) = @ARGV;
+die "unsafe shell authority path\n" if $shell_target =~ /[\x00-\x1f\x7f]/;
 die "unsafe Git authority path\n" if $target =~ /[\x00-\x1f\x7f]/;
 (my $quoted = $target) =~ s/'/'"'"'/g;
 open my $out, ">:raw", $destination or die "cannot write Git PATH shim: $!\n";
-print {$out} "#!/bin/sh\nexec '$quoted' \"\$@\"\n";
+print {$out} "#!$shell_target\nexec '$quoted' \"\$@\"\n";
 close $out or die "cannot close Git PATH shim: $!\n";
+PERL
+}
+
+write_privileged_bash_path_shim() {
+  local target=$1
+  local destination=$2
+  local shell_target
+  shell_target=$(system_tool_target sh)
+  LC_ALL=C perl - "$shell_target" "$target" "$destination" <<'PERL'
+use strict;
+use warnings;
+my ($shell_target, $target, $destination) = @ARGV;
+die "unsafe shell authority path\n" if $shell_target =~ /[\x00-\x1f\x7f]/;
+die "unsafe Bash authority path\n" if $target =~ /[\x00-\x1f\x7f]/;
+(my $quoted = $target) =~ s/'/'"'"'/g;
+open my $out, ">:raw", $destination or die "cannot write Bash PATH shim: $!\n";
+print {$out} "#!$shell_target\n";
+print {$out} "exec '$quoted' --noprofile --norc -p \"\$@\"\n";
+close $out or die "cannot close Bash PATH shim: $!\n";
 PERL
 }
 
@@ -307,6 +710,59 @@ write_verifier_git_path_authority() {
     "$(entry_mode "$verifier_git_path_executable")" \
     "$(sha256_file "$verifier_git_path_executable")" "$expected_git" \
     >>"$destination"
+  printf 'bash_path_executable\t%s\t%s\t%s\t%s\t%s\n' \
+    "$verifier_bash_path_executable" \
+    "$(path_identity "$verifier_bash_path_executable")" \
+    "$(entry_mode "$verifier_bash_path_executable")" \
+    "$(sha256_file "$verifier_bash_path_executable")" "$expected_bash" \
+    >>"$destination"
+}
+
+write_system_tools_authority() {
+  local destination=$1
+  local index path parent link_target resolved resolved_parent parent_mode
+  printf 'command\tpath\tparent_identity\tparent_mode\tlink_target\tresolved_path\tresolved_identity\tresolved_mode\tresolved_sha256\n' \
+    >"$destination"
+  for index in "${!system_tool_names[@]}"; do
+    path=${system_tool_targets[$index]}
+    parent=${path%/*}
+    parent_mode=$(entry_mode "$parent")
+    [[ ! -w "$parent" ]] \
+      || fail "system-tool target parent must be immutable"
+    if [[ -L "$path" ]]; then
+      link_target=$(readlink "$path") \
+        || fail "system-tool symlink target is unreadable"
+      [[ -n "$link_target" && "$link_target" != *$'\t'* \
+        && "$link_target" != *$'\n'* ]] \
+        || fail "system-tool symlink target is unsafe"
+    else
+      link_target=-
+    fi
+    resolved=$(canonical_followed_file "$path" "system-tool target")
+    resolved_parent=${resolved%/*}
+    [[ -f "$resolved" && ! -L "$resolved" && -x "$resolved" \
+      && ! -w "$resolved" ]] \
+      || fail "resolved system-tool target must be immutable and executable"
+    [[ ! -w "$resolved_parent" ]] \
+      || fail "resolved system-tool target parent must be immutable"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "${system_tool_names[$index]}" "$path" "$(path_identity "$parent")" \
+      "$parent_mode" "$link_target" "$resolved" "$(path_identity "$resolved")" \
+      "$(entry_mode "$resolved")" "$(sha256_file "$resolved")" >>"$destination"
+  done
+}
+
+write_system_tool_shim_authority() {
+  local destination=$1
+  local index shim
+  printf 'command\tshim\tidentity\tmode\tsha256\ttarget\n' >"$destination"
+  for index in "${!system_tool_names[@]}"; do
+    shim="$verifier_system_tool_path/${system_tool_names[$index]}"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "${system_tool_names[$index]}" "$shim" "$(path_identity "$shim")" \
+      "$(entry_mode "$shim")" "$(sha256_file "$shim")" \
+      "${system_tool_targets[$index]}" >>"$destination"
+  done
 }
 
 assert_verifier_runtime_root_identity() {
@@ -323,35 +779,44 @@ assert_verifier_runtime_root_identity() {
 assert_verifier_git_path_authority() {
   local label=$1
   local observed="$runtime_tmp/git-path-authority-observed.tsv"
+  local system_observed="$runtime_tmp/system-tool-shims-observed.tsv"
+  local target_observed="$runtime_tmp/system-tools-observed.tsv"
   assert_verifier_runtime_root_identity "$label"
   write_verifier_git_path_authority "$observed"
   cmp -s "$verifier_git_path_authority_baseline" "$observed" \
     || fail "verifier Git PATH authority changed during $label"
   rm -f "$observed"
+  write_system_tool_shim_authority "$system_observed"
+  cmp -s "$verifier_system_tool_shim_baseline" "$system_observed" \
+    || fail "verifier system-tool PATH authority changed during $label"
+  rm -f "$system_observed"
+  write_system_tools_authority "$target_observed"
+  cmp -s "$verifier_system_tools_baseline" "$target_observed" \
+    || fail "verifier system-tool target authority changed during $label"
+  rm -f "$target_observed"
   [[ "$(command -v git)" == "$verifier_git_path_executable" ]] \
     || fail "verifier Git PATH authority was bypassed during $label"
+  [[ "$(command -v bash)" == "$verifier_bash_path_executable" ]] \
+    || fail "verifier privileged Bash PATH authority was bypassed during $label"
 }
 
 activate_verifier_git_path_authority() {
-  verifier_git_path_directory="$runtime_tmp/tool-path"
+  verifier_git_path_directory="$verifier_system_tool_path"
   verifier_git_path_executable="$verifier_git_path_directory/git"
-  mkdir "$verifier_git_path_directory"
+  verifier_bash_path_executable="$verifier_git_path_directory/bash"
+  "$(system_tool_target chmod)" 0755 "$verifier_git_path_directory"
   write_git_path_shim "$expected_git" "$verifier_git_path_executable"
-  chmod 0555 "$verifier_git_path_executable" "$verifier_git_path_directory"
+  write_privileged_bash_path_shim \
+    "$expected_bash" "$verifier_bash_path_executable"
+  chmod 0555 "$verifier_git_path_executable" \
+    "$verifier_bash_path_executable" "$verifier_git_path_directory"
   assert_immutable_file "$verifier_git_path_executable" "verifier Git PATH shim"
+  assert_immutable_file "$verifier_bash_path_executable" \
+    "verifier Bash PATH shim"
   [[ -x "$verifier_git_path_executable" ]] \
     || fail "verifier Git PATH shim must be executable"
 
-  unset -f git 2>/dev/null || true
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE GIT_NAMESPACE \
-    GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
-    GIT_QUARANTINE_PATH GIT_OPTIONAL_LOCKS GIT_REPLACE_REF_BASE \
-    GIT_SHALLOW_FILE GIT_CONFIG_PARAMETERS GIT_EXEC_PATH \
-    GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS || true
-  export GIT_CONFIG_NOSYSTEM=1
-  export GIT_CONFIG_GLOBAL=/dev/null
-  export GIT_CONFIG_COUNT=0
+  sanitize_git_environment
   PATH="$verifier_git_path_directory:$PATH"
   export PATH
   hash -r
@@ -359,13 +824,44 @@ activate_verifier_git_path_authority() {
     || fail "private verifier Git PATH authority could not be activated"
   [[ "$(git --version)" == "$("$expected_git" --version)" ]] \
     || fail "private verifier Git PATH authority does not execute expected Git"
+  [[ "$(command -v bash)" == "$verifier_bash_path_executable" ]] \
+    || fail "private verifier Bash PATH authority could not be activated"
   verifier_git_path_authority_baseline="$runtime_tmp/git-path-authority-baseline.tsv"
   write_verifier_git_path_authority "$verifier_git_path_authority_baseline"
+  verifier_system_tool_shim_baseline="$runtime_tmp/system-tool-shims-baseline.tsv"
+  write_system_tool_shim_authority "$verifier_system_tool_shim_baseline"
+  verifier_system_tools_baseline="$runtime_tmp/system-tools-baseline.tsv"
+  write_system_tools_authority "$verifier_system_tools_baseline"
   assert_verifier_git_path_authority "initialization"
 }
 
+run_privileged_bash() {
+  "$expected_bash" --noprofile --norc -p "$@"
+}
+
+write_runtime_environment_expected() {
+  local destination=$1
+  {
+    printf 'variable\tstate\tvalue\n'
+    printf 'JAVA_HOME\tset\t%s\n' "$expected_java_home"
+    printf 'JDK25\tset\t%s\n' "$expected_java_home"
+    for variable in \
+      JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
+      DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
+      printf '%s\tunset\t-\n' "$variable"
+    done
+    printf 'ORG_GRADLE_PROJECT_*\tabsent\t-\n'
+  } >"$destination"
+}
+
+sanitize_git_environment
+sanitize_runtime_injection_environment
 expected_git=$(canonical_executable "$expected_git" "expected Git executable")
+expected_bash=$(canonical_executable "$expected_bash" "expected Bash executable")
 expected_gradle=$(canonical_executable "$expected_gradle" "expected Gradle executable")
+expected_system_tools=$(
+  canonical_file "$expected_system_tools" "expected system-tool manifest"
+)
 ROOT=$(canonical_git_top "$ROOT" "verifier script root")
 repository=$(canonical_git_top "$repository" "repository")
 bundle=$(canonical_directory "$bundle" "distribution proof bundle")
@@ -376,6 +872,10 @@ expected_libblst=$(canonical_directory "$expected_libblst" "expected blst direct
 expected_libsecp256k1=$(
   canonical_directory "$expected_libsecp256k1" "expected secp256k1 directory"
 )
+assert_immutable_file "$expected_system_tools" "expected system-tool manifest"
+JAVA_HOME="$expected_java_home"
+JDK25="$expected_java_home"
+export JAVA_HOME JDK25
 case "$repository" in
   "$ROOT"|"$ROOT"/*) fail "verifier and candidate source repositories must be disjoint" ;;
 esac
@@ -386,8 +886,21 @@ esac
   || fail "verifier and candidate source repositories must have distinct identities"
 assert_pairwise_disjoint_paths "proof roots" \
   "$ROOT" "$repository" "$bundle" "$artifact_repository" \
-  "$expected_git" "$expected_gradle" "$expected_java_home" \
+  "$expected_git" "$expected_bash" "$expected_gradle" "$expected_system_tools" \
+  "$verifier_system_tool_path" "$expected_java_home" \
   "$expected_libsodium" "$expected_libblst" "$expected_libsecp256k1"
+for system_tool_target_path in "${system_tool_targets[@]}"; do
+  [[ -x "$system_tool_target_path" && ! -w "$system_tool_target_path" ]] \
+    || fail "expected system-tool target must be executable"
+  for proof_root in \
+    "$ROOT" "$repository" "$bundle" "$artifact_repository" \
+    "$expected_system_tools" "$verifier_system_tool_path"; do
+    if path_contains "$proof_root" "$system_tool_target_path" \
+      || path_contains "$system_tool_target_path" "$proof_root"; then
+      fail "system-tool target overlaps proof root: $system_tool_target_path <> $proof_root"
+    fi
+  done
+done
 
 coordinator_git_common=$(
   canonical_git_common_directory "$ROOT" "verifier coordinator repository"
@@ -426,7 +939,8 @@ runtime_tmp=$(mktemp -d "$runtime_tmp_parent/bean-distribution-runtime-verify.XX
 runtime_tmp_identity=$(path_identity "$runtime_tmp")
 assert_pairwise_disjoint_paths "runtime verification and proof roots" \
   "$runtime_tmp" "$ROOT" "$repository" "$bundle" "$artifact_repository" \
-  "$expected_git" "$expected_gradle" "$expected_java_home" \
+  "$expected_git" "$expected_bash" "$expected_gradle" "$expected_system_tools" \
+  "$verifier_system_tool_path" "$expected_java_home" \
   "$expected_libsodium" "$expected_libblst" "$expected_libsecp256k1"
 cleanup_runtime_tmp() {
   local cleanup_status=$?
@@ -447,6 +961,7 @@ cleanup_runtime_tmp() {
       cleanup_status=1
     fi
   fi
+  cleanup_system_tool_path
   exit "$cleanup_status"
 }
 trap cleanup_runtime_tmp EXIT
@@ -460,18 +975,39 @@ assert_no_shared_regular_inodes \
   "$coordinator_git_objects" "$source_git_objects" \
   "coordinator and candidate Git object stores"
 
-source_sha=$("$expected_git" -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+source_sha=$(
+  "$expected_git" --no-replace-objects -C "$repository" \
+    rev-parse --verify "HEAD^{commit}" 2>/dev/null
+) \
   || fail "repository has no readable HEAD"
-source_tree=$("$expected_git" -C "$repository" rev-parse --verify "HEAD^{tree}" 2>/dev/null) \
+source_tree=$(
+  "$expected_git" --no-replace-objects -C "$repository" \
+    rev-parse --verify "$source_sha^{tree}" 2>/dev/null
+) \
   || fail "repository has no readable HEAD tree"
-[[ -z $("$expected_git" -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
-  || fail "repository must be clean"
-root_sha=$("$expected_git" -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
+candidate_authority=$(
+  assert_exact_repository_authority \
+    "$repository" "candidate source repository" "$source_sha"
+)
+root_sha=$(
+  "$expected_git" --no-replace-objects -C "$ROOT" \
+    rev-parse --verify "HEAD^{commit}" 2>/dev/null
+) \
   || fail "verifier script root has no readable HEAD"
 [[ "$root_sha" == "$source_sha" ]] \
   || fail "verifier script root HEAD differs from repository HEAD"
-[[ -z $("$expected_git" -C "$ROOT" status --porcelain=v1 --untracked-files=all) ]] \
-  || fail "verifier script root must be clean"
+coordinator_authority=$(
+  assert_exact_repository_authority \
+    "$ROOT" "coordinator script root" "$source_sha"
+)
+source_authority_live="$runtime_tmp/source-authority-live.tsv"
+{
+  printf 'role\troot\tidentity\traw_commit\traw_tree\tindex_sha256\ttracked_state\n'
+  printf 'coordinator\t%s\t%s\t%s\traw-tree-byte-mode-exact\n' \
+    "$ROOT" "$(path_identity "$ROOT")" "$coordinator_authority"
+  printf 'candidate\t%s\t%s\t%s\traw-tree-byte-mode-exact\n' \
+    "$repository" "$(path_identity "$repository")" "$candidate_authority"
+} >"$source_authority_live"
 
 root_verifier="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
 committed_verifier="$repository/scripts/architecture/verify-local-split-distribution-proof.sh"
@@ -512,13 +1048,17 @@ expected_secp=$(resolve_runtime_library \
   "$expected_libsecp256k1" "libsecp256k1.$runtime_extension" \
   "expected secp256k1 runtime")
 for runtime_file in \
-  "$expected_git" "$expected_gradle" "$expected_java" "$expected_release" \
+  "$expected_git" "$expected_bash" "$expected_gradle" "$expected_java" "$expected_release" \
   "$expected_sodium" "$expected_blst" "$expected_secp"; do
   assert_immutable_file "$runtime_file" "expected runtime authority file"
 done
 gradle_version=$(
   GRADLE_USER_HOME="$runtime_tmp/gradle-version-cache-initial" \
-    "$expected_gradle" --version 2>/dev/null \
+    "$expected_gradle" --version \
+      "-Dorg.gradle.java.home=$expected_java_home" \
+      "-Dorg.gradle.java.installations.paths=$expected_java_home" \
+      -Dorg.gradle.java.installations.auto-detect=false \
+      2>/dev/null \
     | awk '/^Gradle / && !seen { version = $2; seen = 1 } END { if (seen) print version }'
 )
 assert_verifier_runtime_root_identity "initial Gradle version observation"
@@ -535,6 +1075,11 @@ write_runtime_expected() {
       "$expected_git" "$(path_identity "$expected_git")" \
       "$(entry_mode "$expected_git")" "$(sha256_file "$expected_git")" \
       "$("$expected_git" --version | sed 's/^git version //')"
+    printf 'bash_executable\t%s\t%s\t%s\t%s\tbash-version:%s\n' \
+      "$expected_bash" "$(path_identity "$expected_bash")" \
+      "$(entry_mode "$expected_bash")" "$(sha256_file "$expected_bash")" \
+      "$("$expected_bash" --noprofile --norc -p -c \
+        'printf "%s" "${BASH_VERSION%%(*}"')"
     printf 'gradle_executable\t%s\t%s\t%s\t%s\tgradle-version:%s\n' \
       "$expected_gradle" "$(path_identity "$expected_gradle")" \
       "$(entry_mode "$expected_gradle")" "$(sha256_file "$expected_gradle")" \
@@ -563,6 +1108,10 @@ write_runtime_expected() {
 
 runtime_expected="$runtime_tmp/runtime-tools-initial.tsv"
 write_runtime_expected "$runtime_expected" "$gradle_version"
+runtime_environment_expected="$runtime_tmp/runtime-environment-expected.tsv"
+write_runtime_environment_expected "$runtime_environment_expected"
+system_tools_expected="$runtime_tmp/system-tools-expected.tsv"
+write_system_tools_authority "$system_tools_expected"
 assert_verifier_runtime_root_identity "initial runtime authority capture"
 assert_verifier_git_path_authority "initial runtime authority capture"
 
@@ -570,6 +1119,8 @@ validation=$(
   LC_ALL=C perl -MDigest::SHA=sha256_hex -MFile::Find -MJSON::PP - \
     "$bundle" "$repository" "$source_sha" "$source_tree" "$allow_fixture" \
     "$ROOT" "$artifact_repository" "$runtime_expected" \
+    "$runtime_environment_expected" "$source_authority_live" "$expected_java_home" \
+    "$system_tools_expected" \
     "$(path_identity "$bundle")" "$(path_identity "$artifact_repository")" \
     "$coordinator_git_common" "$source_git_common" \
     "$coordinator_git_objects" "$source_git_objects" <<'PERL'
@@ -582,6 +1133,8 @@ use JSON::PP;
 my (
   $bundle, $repository, $source_sha, $source_tree, $allow_fixture,
   $coordinator_repository, $artifact_repository, $runtime_expected,
+  $runtime_environment_expected, $source_authority_live, $expected_java_home,
+  $system_tools_expected,
   $bundle_identity, $artifact_repository_identity,
   $coordinator_git_common, $source_git_common,
   $coordinator_git_objects, $source_git_objects
@@ -844,12 +1397,15 @@ for my $path (@payload_order) {
 
 my @execution_key = qw(
   format source_sha source_tree version platform git_version gradle_version
-  git_executable_sha256 gradle_executable_sha256 jdk_release_sha256
+  git_executable_sha256 bash_executable_sha256 gradle_executable_sha256
+  jdk_release_sha256
   clone_mode clone_count gradle_cache_mode build_cache rerun_tasks
   dependency_verification alternates shared_inodes node_repository_equality
   node_extraction_equality native_smoke_count closure_check_count
   bitgong_consumer_count owner_install_dist_count census_authority
-  runtime_tools_sha256 git_path_authority_sha256 git_stores_sha256
+  runtime_tools_sha256 runtime_environment_initial_sha256
+  runtime_environment_final_sha256 git_path_authority_sha256 git_stores_sha256
+  source_authority_sha256 system_tools_sha256
   artifact_snapshot_tree_sha256 census_rows_sha256 runs_sha256
   supported_api_table_sha256 authority
 );
@@ -869,6 +1425,7 @@ if ($manifest{platform} ne "fixture/fixture") {
 }
 die "execution tool SHA-256 is malformed\n"
   unless $execution->{git_executable_sha256} =~ /\A[0-9a-f]{64}\z/
+    && $execution->{bash_executable_sha256} =~ /\A[0-9a-f]{64}\z/
     && $execution->{gradle_executable_sha256} =~ /\A[0-9a-f]{64}\z/
     && $execution->{jdk_release_sha256} =~ /\A[0-9a-f]{64}\z/;
 die "execution clone contract mismatch\n"
@@ -901,8 +1458,12 @@ die "execution census authority overclaims native rows\n"
     eq "DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08";
 for my $binding (
   [runtime_tools_sha256 => "runtime-tools.tsv"],
+  [runtime_environment_initial_sha256 => "runtime-environment-initial.tsv"],
+  [runtime_environment_final_sha256 => "runtime-environment-final.tsv"],
   [git_path_authority_sha256 => "git-path-authority.tsv"],
   [git_stores_sha256 => "git-stores.tsv"],
+  [source_authority_sha256 => "source-authority.tsv"],
+  [system_tools_sha256 => "system-tools.tsv"],
   [artifact_snapshot_tree_sha256 => "inputs/artifact-repository-snapshot.tsv"],
   [census_rows_sha256 => "census-rows.tsv"],
   [runs_sha256 => "runs.tsv"],
@@ -918,6 +1479,29 @@ safe_text($runtime_bytes, "runtime tool authority");
 safe_text($expected_runtime_bytes, "expected runtime tool authority");
 die "runtime tool authority differs from explicit expected tools\n"
   unless $runtime_bytes eq $expected_runtime_bytes;
+my $system_tools_bytes = slurp("$bundle/system-tools.tsv", "system-tool authority");
+my $expected_system_tools_bytes = slurp(
+  $system_tools_expected, "expected system-tool authority"
+);
+safe_text($system_tools_bytes, "system-tool authority");
+safe_text($expected_system_tools_bytes, "expected system-tool authority");
+die "system-tool authority differs from the explicit immutable manifest\n"
+  unless $system_tools_bytes eq $expected_system_tools_bytes;
+my @system_tool_line = split /\n/, $system_tools_bytes;
+die "system-tool authority header mismatch\n"
+  unless shift(@system_tool_line)
+    eq "command\tpath\tparent_identity\tparent_mode\tlink_target\tresolved_path\tresolved_identity\tresolved_mode\tresolved_sha256";
+my $system_shell;
+for my $line (@system_tool_line) {
+  my ($command, $path, @rest) = split /\t/, $line, -1;
+  die "system-tool authority row is malformed\n"
+    unless @rest == 7
+      && $command =~ /\A[a-z0-9][a-z0-9._+-]*\z/
+      && $path =~ m{\A/};
+  $system_shell = $path if $command eq "sh";
+}
+die "system-tool authority omits the exact shell target\n"
+  unless defined($system_shell);
 my @runtime_line = split /\n/, $runtime_bytes;
 die "runtime tool authority header mismatch\n"
   unless shift(@runtime_line) eq "role\tpath\tidentity\tmode\tsha256\tobservation";
@@ -945,13 +1529,15 @@ for my $line (@runtime_line) {
   };
 }
 my @runtime_role = qw(
-  git_executable gradle_executable java_executable jdk_release
+  git_executable bash_executable gradle_executable java_executable jdk_release
   libsodium_library libblst_library libsecp256k1_library
 );
 die "runtime tool authority role inventory mismatch\n"
   unless join("\0", sort keys %runtime) eq join("\0", sort @runtime_role);
 die "execution Git hash differs from runtime authority\n"
   unless $execution->{git_executable_sha256} eq $runtime{git_executable}{sha};
+die "execution Bash hash differs from runtime authority\n"
+  unless $execution->{bash_executable_sha256} eq $runtime{bash_executable}{sha};
 die "execution Gradle hash differs from runtime authority\n"
   unless $execution->{gradle_executable_sha256} eq $runtime{gradle_executable}{sha};
 die "execution JDK release hash differs from runtime authority\n"
@@ -962,6 +1548,9 @@ die "execution Gradle version differs from runtime authority\n"
 die "runtime Git observation is malformed\n"
   unless $runtime{git_executable}{observation}
     eq "git-version:$execution->{git_version}";
+die "runtime Bash observation is malformed\n"
+  unless $runtime{bash_executable}{observation}
+    =~ /\Abash-version:[A-Za-z0-9._+-]+\z/;
 for my $role (qw(java_executable jdk_release)) {
   die "runtime JDK observation is malformed\n"
     unless $runtime{$role}{observation}
@@ -972,6 +1561,58 @@ for my $role (qw(libsodium_library libblst_library libsecp256k1_library)) {
     unless $runtime{$role}{observation} eq "content-addressed-packaged-input";
 }
 
+my $expected_environment_bytes = slurp(
+  $runtime_environment_expected, "expected runtime environment"
+);
+safe_text($expected_environment_bytes, "expected runtime environment");
+for my $phase (qw(initial final)) {
+  my $relative = "runtime-environment-$phase.tsv";
+  my $bytes = slurp("$bundle/$relative", "runtime environment $phase");
+  safe_text($bytes, "runtime environment $phase");
+  die "runtime environment $phase differs from the cleared explicit authority\n"
+    unless $bytes eq $expected_environment_bytes;
+}
+
+my $source_authority_bytes = slurp(
+  "$bundle/source-authority.tsv", "source repository authority"
+);
+safe_text($source_authority_bytes, "source repository authority");
+my @source_authority_line = split /\n/, $source_authority_bytes;
+die "source repository authority header mismatch\n"
+  unless shift(@source_authority_line)
+    eq "role\troot\tidentity\traw_commit\traw_tree\tindex_sha256\ttracked_state";
+my @source_authority_role = qw(coordinator candidate run-1 run-2);
+die "source repository authority row count mismatch\n"
+  unless @source_authority_line == @source_authority_role;
+for my $index (0 .. $#source_authority_role) {
+  my ($role, $root, $identity, $raw_commit, $raw_tree, $index_sha, $state, @extra) =
+    split /\t/, $source_authority_line[$index], -1;
+  die "source repository authority row is malformed\n"
+    unless !@extra
+      && defined($state)
+      && $role eq $source_authority_role[$index]
+      && $root =~ m{\A/}
+      && $identity =~ /\A[0-9]+:[0-9]+\z/
+      && $raw_commit eq $source_sha
+      && $raw_tree eq $source_tree
+      && $index_sha =~ /\A[0-9a-f]{64}\z/
+      && $state eq "raw-tree-byte-mode-exact";
+}
+my $source_authority_live_bytes = slurp(
+  $source_authority_live, "live source repository authority"
+);
+safe_text($source_authority_live_bytes, "live source repository authority");
+my @source_authority_live_line = split /\n/, $source_authority_live_bytes;
+die "live source repository authority header mismatch\n"
+  unless shift(@source_authority_live_line)
+    eq "role\troot\tidentity\traw_commit\traw_tree\tindex_sha256\ttracked_state";
+die "live source repository authority row count mismatch\n"
+  unless @source_authority_live_line == 2;
+die "live coordinator source repository authority mismatch\n"
+  unless $source_authority_line[0] eq $source_authority_live_line[0];
+die "live candidate source repository authority mismatch\n"
+  unless $source_authority_line[1] eq $source_authority_live_line[1];
+
 my $git_path_bytes = slurp(
   "$bundle/git-path-authority.tsv", "Git PATH authority"
 );
@@ -980,7 +1621,7 @@ my @git_path_line = split /\n/, $git_path_bytes;
 die "Git PATH authority header mismatch\n"
   unless shift(@git_path_line)
     eq "role\tpath\tidentity\tmode\tsha256\ttarget";
-die "Git PATH authority row count mismatch\n" unless @git_path_line == 2;
+die "Git PATH authority row count mismatch\n" unless @git_path_line == 4;
 my %git_path;
 for my $line (@git_path_line) {
   my ($role, $path, $identity, $mode, $sha, $target, @extra) =
@@ -988,7 +1629,7 @@ for my $line (@git_path_line) {
   die "Git PATH authority row is malformed\n"
     unless !@extra
       && defined($target)
-      && $role =~ /\Agit_path_(?:directory|executable)\z/
+      && $role =~ /\A(?:git_path_(?:directory|executable)|bash_path_executable|gradle_path_executable)\z/
       && $path =~ m{\A/}
       && $path !~ /[\x00-\x1f\x7f=]/
       && $identity =~ /\A[0-9]+:[0-9]+\z/
@@ -1003,7 +1644,10 @@ for my $line (@git_path_line) {
 }
 die "Git PATH authority role inventory mismatch\n"
   unless join("\0", sort keys %git_path)
-    eq join("\0", qw(git_path_directory git_path_executable));
+    eq join("\0", sort qw(
+      git_path_directory git_path_executable
+      bash_path_executable gradle_path_executable
+    ));
 die "Git PATH directory authority is malformed\n"
   unless $git_path{git_path_directory}{sha} eq "-"
     && $git_path{git_path_directory}{target} eq "-"
@@ -1012,9 +1656,31 @@ die "Git PATH executable target mismatch\n"
   unless $git_path{git_path_executable}{target} eq $runtime{git_executable}{path}
     && oct($git_path{git_path_executable}{mode}) == 0555;
 (my $quoted_git = $runtime{git_executable}{path}) =~ s/'/'"'"'/g;
-my $expected_git_shim = "#!/bin/sh\nexec '$quoted_git' \"\$@\"\n";
+my $expected_git_shim = "#!$system_shell\nexec '$quoted_git' \"\$@\"\n";
 die "Git PATH executable content mismatch\n"
   unless $git_path{git_path_executable}{sha} eq sha256_hex($expected_git_shim);
+die "Bash PATH executable target mismatch\n"
+  unless $git_path{bash_path_executable}{target} eq $runtime{bash_executable}{path}
+    && oct($git_path{bash_path_executable}{mode}) == 0555;
+(my $quoted_bash = $runtime{bash_executable}{path}) =~ s/'/'"'"'/g;
+my $expected_bash_shim =
+  "#!$system_shell\nexec '$quoted_bash' --noprofile --norc -p \"\$@\"\n";
+die "Bash PATH executable content mismatch\n"
+  unless $git_path{bash_path_executable}{sha} eq sha256_hex($expected_bash_shim);
+die "Gradle PATH executable target mismatch\n"
+  unless $git_path{gradle_path_executable}{target} eq $runtime{gradle_executable}{path}
+    && oct($git_path{gradle_path_executable}{mode}) == 0555;
+(my $quoted_gradle = $runtime{gradle_executable}{path}) =~ s/'/'"'"'/g;
+(my $quoted_java_home = $expected_java_home) =~ s/'/'"'"'/g;
+my $expected_gradle_shim = "#!$system_shell\n"
+  . "exec '$quoted_gradle' "
+  . "'-Dorg.gradle.java.home=$quoted_java_home' "
+  . "'-Dorg.gradle.java.installations.paths=$quoted_java_home' "
+  . "'-Dorg.gradle.java.installations.auto-detect=false' "
+  . "--no-build-cache --rerun-tasks --refresh-dependencies "
+  . "--dependency-verification strict \"\$@\"\n";
+die "Gradle PATH executable content mismatch\n"
+  unless $git_path{gradle_path_executable}{sha} eq sha256_hex($expected_gradle_shim);
 
 my $git_store_bytes = slurp("$bundle/git-stores.tsv", "Git store authority");
 safe_text($git_store_bytes, "Git store authority");
@@ -1489,7 +2155,7 @@ for my $index (1 .. $#identity_line) {
 my @required_identity = qw(
   coordinator_repository source_repository proof_output work_root
   artifact_repository_input artifact_repository_snapshot
-  proof_tmp
+  proof_tmp system_tool_path
   source_clone_1 source_clone_2
   node_repository_1 node_repository_2 node_extracted_1 node_extracted_2
   node_cache_1 node_cache_2 gradle_version_cache
@@ -1563,11 +2229,20 @@ if (-e $work_root) {
   die "live work-root identity differs\n"
     unless $identity_for{work_root} eq live_identity($work_root);
 }
-die "Git PATH directory is not derived from the exact work root\n"
-  unless $git_path{git_path_directory}{path} eq "$work_root/private/tool-path";
-die "Git PATH executable is not derived from the exact work root\n"
-  unless $git_path{git_path_executable}{path}
-    eq "$work_root/private/tool-path/git";
+my $system_tool_path = $identity_path_for{system_tool_path};
+die "Git PATH directory differs from the recorded system-tool path\n"
+  unless $git_path{git_path_directory}{path} eq $system_tool_path;
+die "Git PATH executable is not derived from the exact system-tool path\n"
+  unless $git_path{git_path_executable}{path} eq "$system_tool_path/git";
+die "Bash PATH executable is not derived from the exact system-tool path\n"
+  unless $git_path{bash_path_executable}{path} eq "$system_tool_path/bash";
+die "Gradle PATH executable is not derived from the exact system-tool path\n"
+  unless $git_path{gradle_path_executable}{path}
+    eq "$system_tool_path/bean-distribution-gradle";
+if (-e $system_tool_path) {
+  die "live system-tool PATH identity differs\n"
+    unless $identity_for{system_tool_path} eq live_identity($system_tool_path);
+}
 die "Git PATH directory and executable identities alias\n"
   if $git_path{git_path_directory}{identity}
     eq $git_path{git_path_executable}{identity};
@@ -1669,6 +2344,7 @@ print "version=$manifest{version}\n";
 print "platform=$manifest{platform}\n";
 print "scope=$manifest{scope}\n";
 print "census_authority=$execution->{census_authority}\n";
+print "verified_rows=DIST-BITGONG,DIST-KALXAS\n";
 print "manifest_sha256=" . sha256_hex($manifest_bytes) . "\n";
 PERL
 ) || fail "bundle validation failed"
@@ -1676,14 +2352,14 @@ PERL
 version="0.1.0-cut.${source_sha:0:12}"
 assert_verifier_runtime_root_identity "source-bound verifier execution"
 assert_verifier_git_path_authority "source-bound verifier execution"
-"$root_artifact_verifier" \
+run_privileged_bash "$root_artifact_verifier" \
   --source-repository "$repository" \
   --source-sha "$source_sha" \
   --artifact-tuple "$bundle/inputs/artifact-tuple.properties" \
   "$artifact_repository" >/dev/null \
   || fail "live artifact repository differs from the embedded source-bound tuple"
 for owner in zw3rk bitgongjakso kalxas; do
-  "$root_owner_verifier" \
+  run_privileged_bash "$root_owner_verifier" \
     --repository "$repository" \
     --bundle "$bundle/inputs/owner-proofs/$owner" \
     --owner "$owner" \
@@ -1694,7 +2370,11 @@ done
 
 final_gradle_version=$(
   GRADLE_USER_HOME="$runtime_tmp/gradle-version-cache-final" \
-    "$expected_gradle" --version 2>/dev/null \
+    "$expected_gradle" --version \
+      "-Dorg.gradle.java.home=$expected_java_home" \
+      "-Dorg.gradle.java.installations.paths=$expected_java_home" \
+      -Dorg.gradle.java.installations.auto-detect=false \
+      2>/dev/null \
     | awk '/^Gradle / && !seen { version = $2; seen = 1 } END { if (seen) print version }'
 )
 assert_verifier_runtime_root_identity "final Gradle version observation"
@@ -1705,14 +2385,23 @@ runtime_final="$runtime_tmp/runtime-tools-final.tsv"
 write_runtime_expected "$runtime_final" "$final_gradle_version"
 cmp -s "$runtime_expected" "$runtime_final" \
   || fail "runtime tool authority changed during standalone verification"
-[[ $("$expected_git" -C "$repository" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
-  "$source_sha" ]] || fail "repository HEAD changed during verification"
-[[ $("$expected_git" -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
-  "$source_sha" ]] || fail "verifier root HEAD changed during verification"
-[[ -z $("$expected_git" -C "$repository" status --porcelain=v1 --untracked-files=all) ]] \
-  || fail "repository changed during verification"
-[[ -z $("$expected_git" -C "$ROOT" status --porcelain=v1 --untracked-files=all) ]] \
-  || fail "verifier root changed during verification"
+sanitize_runtime_injection_environment
+runtime_environment_final="$runtime_tmp/runtime-environment-final.tsv"
+write_runtime_environment_expected "$runtime_environment_final"
+cmp -s "$runtime_environment_expected" "$runtime_environment_final" \
+  || fail "runtime injection environment changed during standalone verification"
+final_candidate_authority=$(
+  assert_exact_repository_authority \
+    "$repository" "candidate source repository" "$source_sha"
+)
+final_coordinator_authority=$(
+  assert_exact_repository_authority \
+    "$ROOT" "coordinator script root" "$source_sha"
+)
+[[ "$final_candidate_authority" == "$candidate_authority" ]] \
+  || fail "candidate source repository authority changed during verification"
+[[ "$final_coordinator_authority" == "$coordinator_authority" ]] \
+  || fail "coordinator source repository authority changed during verification"
 assert_verifier_git_path_authority "final verification"
 
 printf '%s\n' "$validation"
