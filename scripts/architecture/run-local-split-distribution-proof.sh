@@ -627,9 +627,12 @@ find(
       die "cannot inspect production authority tree for $label\n" unless @stat;
       my $injected_match =
         $scoped_injection && $File::Find::name eq $injected_path;
-      $injection_seen = 1 if $injected_match;
+      if ($injected_match) {
+        $injection_seen = 1;
+        die "fixture-injected caller-owned production authority descendant for $label: $injected_path\n";
+      }
       die "caller-owned production authority descendant for $label\n"
-        if $stat[4] == $forbidden_uid || $injected_match;
+        if $stat[4] == $forbidden_uid;
       if (-l _) {
         my $resolved = abs_path($File::Find::name);
         die "unsafe production authority symlink for $label\n"
