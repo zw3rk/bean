@@ -529,6 +529,54 @@ env \
 [[ -z "$(find -P "$path_shadow_markers" -type f -print -quit)" ]] \
   || fail "verifier executed a caller PATH-shadowed system tool"
 
+validation_result_pre_capture_parent="$TMP/validation-result-pre-capture"
+mkdir "$validation_result_pre_capture_parent"
+expect_failure "validation result replacement before identity capture" \
+  "validation result pathname changed before identity capture; preserving both" \
+  env \
+    TMPDIR="$validation_result_pre_capture_parent" \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_IDENTITY=1 \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl"
+[[ -n "$(find -P "$validation_result_pre_capture_parent" -maxdepth 3 \
+  -name validation-result-replacement-sentinel -print -quit)" ]] \
+  || fail "pre-capture validation result replacement was not preserved"
+[[ -n "$(find -P "$validation_result_pre_capture_parent" -maxdepth 3 \
+  -name 'result.pre-capture-original' -print -quit)" ]] \
+  || fail "pre-capture original validation result was not preserved"
+
+validation_result_cleanup_parent="$TMP/validation-result-cleanup"
+mkdir "$validation_result_cleanup_parent"
+expect_failure "validation result replacement before descriptor-relative cleanup" \
+  "validation result pathname changed before descriptor-relative cleanup; preserving both" \
+  env \
+    TMPDIR="$validation_result_cleanup_parent" \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_CLEANUP=1 \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl"
+[[ -n "$(find -P "$validation_result_cleanup_parent" -maxdepth 3 \
+  -name validation-result-replacement-sentinel -print -quit)" ]] \
+  || fail "cleanup-window validation result replacement was not preserved"
+[[ -n "$(find -P "$validation_result_cleanup_parent" -maxdepth 3 \
+  -name 'result.pre-cleanup-original' -print -quit)" ]] \
+  || fail "cleanup-window original validation result was not preserved"
+
 shell_startup_marker="$TMP/shell-startup-marker"
 printf '%s\n' 'printf "startup injection ran\n" >>"$SHELL_STARTUP_MARKER"' \
   >"$TMP/bash-env-injection"
@@ -1024,6 +1072,23 @@ expect_failure "source-bound verifier replacement after final check" \
 rm "$verifier"
 mv "$verifier.pre-swap-original" "$verifier"
 
+bound_verifier_swap_marker="$TMP/bound-verifier-swap-executed"
+expect_failure "private verifier capture replacement immediately after assertion" \
+  "private byte-captured verifier pathname changed after descriptor-bound execution" \
+  env \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_BOUND_VERIFIER_AFTER_ASSERT=1 \
+    BEAN_NATIVE_PROOF_FIXTURE_SWAP_BOUND_VERIFIER_MARKER="$bound_verifier_swap_marker" \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/bound-verifier-swap"
+[[ ! -e "$bound_verifier_swap_marker" ]] \
+  || fail "replacement private verifier executed instead of descriptor-bound bytes"
+[[ -n "$(find -P "$output_parent" -maxdepth 4 \
+  -name 'verify-local-split-native-proof.sh.pre-swap-original' -print -quit)" ]] \
+  || fail "original private verifier capture was not preserved"
+[[ -n "$(find -P "$output_parent" -maxdepth 4 \
+  -name bound-verifier-replacement -print -quit)" ]] \
+  || fail "replacement private verifier capture was not preserved"
+
 bundle_swap_output="$output_parent/bundle-source-swap"
 expect_failure "verified bundle source replacement before publication" \
   "verified bundle source identity changed" \
@@ -1045,6 +1110,33 @@ expect_failure "late output collision is preserved by exact no-replace publicati
       --output "$publication_collision_output"
 [[ "$(cat "$publication_collision_output")" == "preserve this output collision" ]] \
   || fail "exact no-replace publication modified the colliding output"
+
+publication_parent_case="$TMP/publication-parent-case"
+mkdir "$publication_parent_case"
+expect_failure "publication parent replacement after descriptor bind" \
+  "publication parent identity changed; no rename attempted" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_PUBLICATION_PARENT_AFTER_BIND=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$publication_parent_case/native-proof"
+[[ -f "$publication_parent_case/publication-parent-replacement-sentinel" ]] \
+  || fail "publication parent replacement was not preserved"
+[[ -d "$publication_parent_case.pre-swap-original" ]] \
+  || fail "original publication parent was not preserved"
+[[ ! -e "$publication_parent_case/native-proof" \
+  && ! -e "$publication_parent_case.pre-swap-original/native-proof" ]] \
+  || fail "publication parent replacement barrier allowed an unintended final rename"
+
+published_output_swap="$output_parent/published-output-swap"
+expect_failure "published output replacement during final verification" \
+  "published output identity changed during descriptor-bound verification" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REPLACE_OUTPUT_DURING_FINAL_VERIFICATION=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$published_output_swap"
+[[ -d "$published_output_swap" \
+  && -d "$published_output_swap.pre-verification-original" ]] \
+  || fail "published output replacement test did not preserve both bundles"
+verify_fixture "$published_output_swap" >/dev/null
+verify_fixture "$published_output_swap.pre-verification-original" >/dev/null
 
 wrong_row_seed="$TMP/wrong-row-seed"
 git clone -q --no-local --no-hardlinks "$seed_repository" "$wrong_row_seed"
