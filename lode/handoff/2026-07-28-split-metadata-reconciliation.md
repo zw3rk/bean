@@ -2,7 +2,7 @@
 type: Report
 title: "Three-owner split metadata reconciliation handoff"
 date: 2026-07-28
-status: implementation in progress
+status: metadata reconciliation complete; integration pending
 ---
 
 # Three-owner split metadata reconciliation handoff
@@ -14,8 +14,9 @@ status: implementation in progress
   `split/metadata-reconciliation-bc2bcad94` /
   `/Users/angerman/Projects/iohk/cardano-bean-split-metadata-reconciliation`.
 - Fixture RED: `7847ba8d1`.
-- Metadata GREEN, generated-history refresh, final verification, integration, push, materialization,
-  and deployment: pending.
+- Metadata GREEN: `e18e12c73`.
+- Generated-history refresh: `c76516d34`.
+- Integration, push, materialization, and deployment: not performed.
 - Authority remains `NOT_D01B_NOT_CUT_AUTHORITY`.
 
 ## Read first
@@ -32,27 +33,42 @@ status: implementation in progress
 
 ## Accepted state
 
-This lane reconciles split metadata only. It assigns the coordinator proof scripts and their tests
-to the split coordinator, makes the R12 census task catalog placement explicit, and corrects
-reviewed lode ownership for concrete Kalxas evidence, Bitgongjakso operations/integration
+This lane reconciles split metadata only. It assigns the sixteen previously omitted coordinator
+proof paths to the split coordinator, makes the R12 census task catalog placement explicit, and
+corrects reviewed lode ownership for concrete Kalxas evidence, Bitgongjakso operations/integration
 documentation, and explicit cross-owner contracts. It does not change production source placement,
 supported API decisions, repository-boundary contracts, native decisions, distribution decisions,
 or cold-proof authority.
+
+The generated lode catalog now resolves 1,868 tracked paths: 1,260 Kalxas, 81 Bitgongjakso,
+407 zw3rk, 49 explicit shared contracts, and 71 repository-local generated indexes. The universal
+manifest has 3,068 rows with no remaining conditional classifications. The shared-placement
+catalog closes 208 generated/shared paths; 117 are split-coordinator-only.
 
 ## Blockers and pickup points
 
 The final cut still depends on the independently owned source/API, native, distribution, artifact,
 and cold-proof lanes. Two pre-existing shared-placement authority blockers remain intentional:
-coordinate conversion with cold owner proof, and a durable coordinator archive path.
+coordinate conversion with cold owner proof, and a durable coordinator archive path. This lane
+does not grant `D-01B` or source-cut authority.
 
 ## Verification
 
-The fixture, catalog, manifest, shared-placement, history-filter, and documentation gates will be
-recorded here after the generated outputs are committed. Heavy build tools are outside this
-metadata-only lane.
+- `check-three-owner-extraction-manifests.sh --require-final`: PASS, 8,695 tracked paths and zero
+  conditionals.
+- `check-kalxas-extraction-manifest.sh --require-final`: PASS, 2,481 Kalxas paths.
+- `check-cut-history-maps.sh`: PASS for both owner maps at `c76516d34`.
+- lode ownership classify/resolve checks: PASS and deterministic.
+- classifier, resolver, shared-placement, and three-owner manifest fixture suites: PASS.
+- shared-path placement: PASS with exactly the two declared authority blockers above.
+- `lode-check.sh` and `lode-index.sh --check`: PASS; links, anchors, ADR numbering, OKF frontmatter,
+  and all 70 per-directory indexes are clean.
+- `git diff --check`: PASS.
+- Nix, Gradle, Java, formatters, artifact production, materialization, publication, and deployment
+  were intentionally not run in this metadata-only lane.
 
 ## Next safe move
 
-Complete the deterministic catalog/manifests/index/history regeneration, run the final metadata and
-documentation gates from a clean commit, create a backup ref, and hand the exact tip to the
-coordinator for review and fast-forward integration.
+Review the clean frozen tip and fast-forward it into the coordinator candidate. Then rerun the same
+final metadata gates after the independently owned split lanes are integrated; do not treat this
+metadata pass as authority to materialize or publish owner repositories.
