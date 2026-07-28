@@ -43,6 +43,16 @@ if [[ "$test_group" == authority-review-static ]]; then
           "$source" >&2
         exit 1
       }
+    for variable in \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL; do
+      grep -Fq "$variable" "$source" \
+        || {
+          printf 'FAIL: exact descendant fixture seam is absent in %s: %s\n' \
+            "$source" "$variable" >&2
+          exit 1
+        }
+    done
   done
   for contract in \
     '^prepare_passthrough_source_tool_repository_forgery\(\)' \
@@ -101,6 +111,38 @@ expect_failure() {
   fi
   [[ "$output" == *"$expected"* ]] \
     || fail "$label: expected '$expected', got: $output"
+}
+
+expect_verifier_descendant_failure() {
+  local label=$1
+  local expected=$2
+  local original=$3
+  local replacement=$4
+  local index
+  local -a descendant_args=("${verify_common[@]}")
+  for index in "${!descendant_args[@]}"; do
+    if [[ "${descendant_args[$index]}" == "$artifact_repository" ]]; then
+      descendant_args[index]="$sealed_descendant_artifact_repository"
+    elif [[ "${descendant_args[$index]}" == "$original" ]]; then
+      descendant_args[index]="$replacement"
+    fi
+  done
+  expect_failure "$label" "$expected" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_UID="$nonmatching_forbidden_uid" \
+      "$verifier" "${descendant_args[@]}" --bundle "$proof_output"
+}
+
+prepare_descendant_tree_copy() {
+  local source=$1
+  local destination=$2
+  cp -R "$source" "$destination"
+  find -P "$destination" -type d -exec chmod u+rwx {} +
+}
+
+seal_descendant_tree() {
+  local root=$1
+  find -P "$root" -type f -exec chmod a-w {} +
+  find -P "$root" -type d -exec chmod 0555 {} +
 }
 
 make_mutable_copy() {
@@ -1482,6 +1524,110 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
     "production authority tree contains a caller-owned descendant: distribution proof bundle" \
     "$verifier" "${verify_common[@]}" --bundle "$proof_output"
   unset BEAN_DIST_PROOF_TEST_FORBIDDEN_UID
+
+  sealed_descendant_artifact_repository="$TMP/sealed-descendant-artifacts"
+  prepare_descendant_tree_copy \
+    "$artifact_repository" "$sealed_descendant_artifact_repository"
+  seal_descendant_tree "$sealed_descendant_artifact_repository"
+  nested_owner_runner_args=("${common[@]}")
+  for index in "${!nested_owner_runner_args[@]}"; do
+    if [[ "${nested_owner_runner_args[$index]}" == "$artifact_repository" ]]; then
+      nested_owner_runner_args[index]="$sealed_descendant_artifact_repository"
+    fi
+  done
+  nested_artifact_path="$sealed_descendant_artifact_repository/artifact.bin"
+  expect_failure "fixture-injected exact caller-owned input descendant" \
+    "caller-owned production authority descendant for artifact repository" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_artifact_path" \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="artifact repository" \
+      "$coordinator" "${nested_owner_runner_args[@]}" \
+        --output "$TMP/exact-forbidden-runner-proof"
+  nested_bundle_path="$proof_output/node/native-smoke-1.log"
+  expect_failure "fixture-injected exact caller-owned proof descendant" \
+    "caller-owned production authority descendant for distribution proof bundle" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_bundle_path" \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="distribution proof bundle" \
+      "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+
+  production_runner_args=("${common[@]:1}")
+  expect_failure "runner production rejection of fixture ownership path" \
+    "fixture-only forbidden ownership path cannot be used in production mode" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_artifact_path" \
+      /bin/bash "$coordinator" "${production_runner_args[@]}" \
+        --output "$TMP/production-forbidden-path-proof"
+  expect_failure "runner production rejection of fixture ownership label" \
+    "fixture-only forbidden ownership label cannot be used in production mode" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="artifact repository" \
+      /bin/bash "$coordinator" "${production_runner_args[@]}" \
+        --output "$TMP/production-forbidden-label-proof"
+  expect_failure "verifier production rejection of fixture ownership path" \
+    "fixture-only forbidden ownership path cannot be used in production mode" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_bundle_path" \
+      /bin/bash "$verifier" "${verify_args[@]}" --bundle "$proof_output"
+  expect_failure "verifier production rejection of fixture ownership label" \
+    "fixture-only forbidden ownership label cannot be used in production mode" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="distribution proof bundle" \
+      /bin/bash "$verifier" "${verify_args[@]}" --bundle "$proof_output"
+
+  nonmatching_forbidden_uid=4294967295
+  [[ "$nonmatching_forbidden_uid" != "$(id -u)" ]] \
+    || fail "fixture nonmatching forbidden UID unexpectedly names the caller"
+
+  writable_jdk="$TMP/descendant-writable-jdk"
+  prepare_descendant_tree_copy "$JAVA_HOME" "$writable_jdk"
+  seal_descendant_tree "$writable_jdk"
+  chmod u+w "$writable_jdk/lib/modules"
+  expect_verifier_descendant_failure \
+    "writable JDK descendant" \
+    "effectively writable production authority file for expected JAVA_HOME" \
+    "$JAVA_HOME" "$writable_jdk"
+
+  special_jdk="$TMP/descendant-special-jdk"
+  prepare_descendant_tree_copy "$JAVA_HOME" "$special_jdk"
+  mkfifo "$special_jdk/lib/fixture-special"
+  seal_descendant_tree "$special_jdk"
+  expect_verifier_descendant_failure \
+    "special JDK descendant" \
+    "special production authority descendant for expected JAVA_HOME" \
+    "$JAVA_HOME" "$special_jdk"
+
+  hardlinked_jdk="$TMP/descendant-hardlinked-jdk"
+  prepare_descendant_tree_copy "$JAVA_HOME" "$hardlinked_jdk"
+  ln "$hardlinked_jdk/lib/modules" \
+    "$hardlinked_jdk/lib/modules.fixture-hardlink"
+  seal_descendant_tree "$hardlinked_jdk"
+  expect_verifier_descendant_failure \
+    "hardlinked JDK descendant" \
+    "multiply linked production authority file for expected JAVA_HOME" \
+    "$JAVA_HOME" "$hardlinked_jdk"
+
+  writable_native="$TMP/descendant-writable-libsodium"
+  prepare_descendant_tree_copy "$CARDANO_BEAN_LIBSODIUM" "$writable_native"
+  seal_descendant_tree "$writable_native"
+  chmod u+w "$writable_native/libsodium.$runtime_extension"
+  expect_verifier_descendant_failure \
+    "writable native descendant" \
+    "effectively writable production authority file for expected libsodium directory" \
+    "$CARDANO_BEAN_LIBSODIUM" "$writable_native"
+
+  special_native="$TMP/descendant-special-libsodium"
+  prepare_descendant_tree_copy "$CARDANO_BEAN_LIBSODIUM" "$special_native"
+  mkfifo "$special_native/fixture-special"
+  seal_descendant_tree "$special_native"
+  expect_verifier_descendant_failure \
+    "special native descendant" \
+    "special production authority descendant for expected libsodium directory" \
+    "$CARDANO_BEAN_LIBSODIUM" "$special_native"
+
+  hardlinked_native="$TMP/descendant-hardlinked-libsodium"
+  prepare_descendant_tree_copy "$CARDANO_BEAN_LIBSODIUM" "$hardlinked_native"
+  ln "$hardlinked_native/libsodium.$runtime_extension" \
+    "$hardlinked_native/libsodium.$runtime_extension.fixture-hardlink"
+  seal_descendant_tree "$hardlinked_native"
+  expect_verifier_descendant_failure \
+    "hardlinked native descendant" \
+    "multiply linked production authority file for expected libsodium directory" \
+    "$CARDANO_BEAN_LIBSODIUM" "$hardlinked_native"
 
   escaped_native_root="$TMP/escaped-native"
   escaped_native_target="$TMP/escaped-libsodium.$runtime_extension"
