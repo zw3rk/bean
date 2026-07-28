@@ -141,7 +141,9 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [handoff/2026-07-27-artifact-bom-v0-readiness.md](handoff/2026-07-27-artifact-bom-v0-readiness.md) — ARTIFACT-BOM-V0 accepted family readiness — handoff
+- [handoff/2026-07-27-zw3rk-source-finalization.md](handoff/2026-07-27-zw3rk-source-finalization.md) — zw3rk source finalization handoff
 - [handoff/2026-07-27-local-native-proof.md](handoff/2026-07-27-local-native-proof.md) — Local current-platform native split proof handoff
+- [handoff/2026-07-27-local-split-distribution-proof.md](handoff/2026-07-27-local-split-distribution-proof.md) — Local split distribution proof handoff
 - [handoff/2026-07-27-owner-proof-generation-package.md](handoff/2026-07-27-owner-proof-generation-package.md) — Owner cold-proof candidate generation and reviewed packaging handoff
 - [handoff/2026-07-27-owner-root-cold-check-red.md](handoff/2026-07-27-owner-root-cold-check-red.md) — Owner-root reviewed cold-proof bundle handoff
 - [handoff/2026-07-27-transactional-local-split-runner.md](handoff/2026-07-27-transactional-local-split-runner.md) — Transactional local split runner handoff
@@ -441,6 +443,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement rebased onto the R4 parent
 - [reports/2026-07-27-artifact-bom-v0-readiness.md](reports/2026-07-27-artifact-bom-v0-readiness.md) — ARTIFACT-BOM-V0 accepted family readiness
 - [reports/2026-07-27-cut05b-owner-root-overlays.md](reports/2026-07-27-cut05b-owner-root-overlays.md) — CUT-05B complete owner root overlays
+- [reports/2026-07-27-zw3rk-source-finalization.md](reports/2026-07-27-zw3rk-source-finalization.md) — Recoverable zw3rk source finalization
 - [reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md](reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md) — P3 ledger-accounting provider exact R12 frontier
 - [reports/2026-07-27-pkg-06b-repository-boundary-contracts.md](reports/2026-07-27-pkg-06b-repository-boundary-contracts.md) — PKG-06B repository boundary contract catalog
 - [reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md](reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md) — PKG-07B-R12 API-remediation fan-out at `c7a7927b1`

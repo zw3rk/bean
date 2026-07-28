@@ -84,6 +84,12 @@ printf 'dirty worktree content\n' >"$fixture/owned/current.txt"
   || fail "materializer changed symlink target"
 [[ $(<"$TMP/kalxas-a/README.md") == "kalxas root" ]] \
   || fail "materializer did not apply committed overlay"
+[[ $(<"$TMP/kalxas-a/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt") \
+    == "package com.zw3rk.bean.build" ]] \
+  || fail "materializer rejected the checked-in root-build Kotlin package"
+[[ $(<"$TMP/kalxas-a/presentation_expose/raw/summary.txt") \
+    == "committed presentation source" ]] \
+  || fail "materializer rejected a legitimate nested raw source path"
 cmp "$TMP/kalxas-a.evidence/tree.tsv" "$TMP/kalxas-b.evidence/tree.tsv" \
   || fail "materialized tree ledgers differ"
 cmp "$TMP/kalxas-a.evidence/tuple.properties" "$TMP/kalxas-b.evidence/tuple.properties" \
@@ -123,6 +129,23 @@ expect_failure "missing overlay" "committed overlay is absent" \
   "$MATERIALIZER" --repository "$fixture" --cut-sha "$cut_sha" \
   --owner kalxas --overlay config/architecture/absent-root-template \
   --output "$TMP/missing-overlay" --evidence "$TMP/missing-overlay.evidence"
+
+for forbidden_root in build raw; do
+  forbidden="$TMP/forbidden-$forbidden_root-source"
+  git clone -q "$fixture" "$forbidden"
+  git -C "$forbidden" config user.name "Forbidden root fixture"
+  git -C "$forbidden" config user.email "forbidden-root@example.invalid"
+  mkdir -p "$forbidden/config/architecture/kalxas-root-template/$forbidden_root"
+  printf 'must not materialize\n' \
+    >"$forbidden/config/architecture/kalxas-root-template/$forbidden_root/content.txt"
+  cut_fixture_commit "$forbidden" "fixture: add forbidden root $forbidden_root"
+  forbidden_sha=$(git -C "$forbidden" rev-parse HEAD)
+  expect_failure "root $forbidden_root destination" \
+    "forbidden root component '$forbidden_root'" \
+    "$KALXAS" --repository "$forbidden" --cut-sha "$forbidden_sha" \
+    --output "$TMP/forbidden-$forbidden_root" \
+    --evidence "$TMP/forbidden-$forbidden_root.evidence"
+done
 
 unsafe="$TMP/unsafe-source"
 git clone -q "$fixture" "$unsafe"

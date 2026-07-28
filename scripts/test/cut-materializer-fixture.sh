@@ -55,6 +55,16 @@ cut_fixture_new_repository() {
     "$destination/config/architecture/kalxas-root-template" \
     "$destination/config/architecture/bitgongjakso-root-template" \
     "$destination/config/architecture/zw3rk-root-template"
+  local owner
+  for owner in kalxas bitgongjakso zw3rk; do
+    mkdir -p \
+      "$destination/config/architecture/${owner}-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build" \
+      "$destination/config/architecture/${owner}-root-template/presentation_expose/raw"
+    printf 'package com.zw3rk.bean.build\n' \
+      >"$destination/config/architecture/${owner}-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt"
+    printf 'committed presentation source\n' \
+      >"$destination/config/architecture/${owner}-root-template/presentation_expose/raw/summary.txt"
+  done
 
   git -C "$destination" init -q
   git -C "$destination" config user.name "Cut materializer fixture"

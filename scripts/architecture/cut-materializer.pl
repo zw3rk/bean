@@ -124,14 +124,21 @@ sub validate_destination {
     if $path =~ m{/\z};
   fail("empty component in $description: " . encode_path($path))
     if index($path, "//") >= 0;
-  my %forbidden = map { $_ => 1 } qw(
-    .git .gradle build dist node_modules keys wallets raw captures snapshots
+  my %forbidden_anywhere = map { $_ => 1 } qw(
+    .git .gradle node_modules
   );
-  for my $component (split(m{/}, $path, -1)) {
+  my %forbidden_at_root = map { $_ => 1 } qw(
+    build dist keys wallets raw captures snapshots
+  );
+  my @component = split(m{/}, $path, -1);
+  for my $index (0 .. $#component) {
+    my $component = $component[$index];
     fail("non-canonical component in $description: " . encode_path($path))
       if $component eq "." || $component eq "..";
     fail("forbidden component '$component' in $description: " . encode_path($path))
-      if $forbidden{lc($component)};
+      if $forbidden_anywhere{lc($component)};
+    fail("forbidden root component '$component' in $description: " . encode_path($path))
+      if $index == 0 && $forbidden_at_root{lc($component)};
   }
 }
 

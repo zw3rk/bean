@@ -93,6 +93,9 @@ lode/handoff/2026-07-26-cut04-node-distribution.md	shared	split-coordinator	prov
 lode/handoff/2026-07-26-pkg-08b-dex-pending.md	move	kalxas	path-subject-kalxas
 lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	split-coordinator	authoritative-cross-repository-split-ledger
 lode/handoff/2026-07-27-artifact-bom-v0-readiness.md	move	zw3rk	default-node-or-split-provenance
+lode/handoff/2026-07-27-zw3rk-source-finalization.md	shared	split-coordinator	cross-repository-zw3rk-source-finalization-contract
+lode/handoff/2026-07-27-local-native-proof.md	shared	split-coordinator	cross-repository-local-native-proof-contract
+lode/handoff/2026-07-27-local-split-distribution-proof.md	shared	split-coordinator	cross-repository-local-distribution-proof-contract
 lode/handoff/2026-07-27-owner-proof-generation-package.md	shared	split-coordinator	cross-repository-owner-proof-generation-contract
 lode/handoff/2026-07-27-owner-root-cold-check-red.md	shared	split-coordinator	cross-repository-owner-root-cold-check-contract
 lode/handoff/2026-07-27-transactional-local-split-runner.md	shared	split-coordinator	cross-repository-transactional-local-split-runner-contract
@@ -409,6 +412,7 @@ lode/reports/2026-07-26-pkg-15-sentry-domain-9196949a6.md	shared	split-coordinat
 lode/reports/2026-07-26-placeholder-retirement-9196949a6.md	shared	split-coordinator	cross-repository-placeholder-retirement-contract
 lode/reports/2026-07-27-artifact-bom-v0-readiness.md	move	zw3rk	default-node-or-split-provenance
 lode/reports/2026-07-27-cut05b-owner-root-overlays.md	shared	split-coordinator	cross-repository-owner-root-overlay-contract
+lode/reports/2026-07-27-zw3rk-source-finalization.md	shared	split-coordinator	cross-repository-zw3rk-source-finalization-contract
 lode/reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md	shared	split-coordinator	cross-repository-ledger-accounting-migration-contract
 lode/reports/2026-07-27-pkg-06b-repository-boundary-contracts.md	shared	split-coordinator	cross-repository-boundary-contract-catalog
 lode/reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md	shared	split-coordinator	cross-repository-api-remediation-contract
