@@ -7,6 +7,7 @@ PLACEMENT_CHECKER="$ROOT/scripts/check-shared-path-placement.sh"
 CONTRACT_REL=config/architecture/owner-root-coordinate-conversion.tsv
 PLACEMENT_REL=config/architecture/shared-path-placement.tsv
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-owner-coordinate-readiness-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
 
 fail() {
@@ -225,7 +226,7 @@ write_transition_record \
   "$transition_record" "$candidate_sha" "$contract_sha" "$candidate_inputs"
 
 perl -pi -e \
-  'if (/^config\\/architecture\\/owner-root-coordinate-conversion[.]tsv\\t/) { s/\\tBLOCKED$/\\tREADY/ }' \
+  'if (m{^config/architecture/owner-root-coordinate-conversion[.]tsv\t}) { s/\tBLOCKED$/\tREADY/ }' \
   "$transition_fixture/$PLACEMENT_REL"
 git -C "$transition_fixture" add "$PLACEMENT_REL"
 git -C "$transition_fixture" commit -qm "fixture: request coordinate terminal replay"
@@ -286,6 +287,14 @@ expect_failure "transition version mismatch" \
   "$CHECKER" --transition-record "$bad_record" \
   "${candidate_proof_args[@]}" "$transition_fixture"
 
+cp "$transition_record" "$bad_record"
+perl -pi -e \
+  's/terminal_replay_required=true/terminal_replay_required=false/' "$bad_record"
+expect_failure "transition must retain replay" \
+  "transition record must require terminal replay" \
+  "$CHECKER" --transition-record "$bad_record" \
+  "${candidate_proof_args[@]}" "$transition_fixture"
+
 wrong_owner_args=(
   --zw3rk-owner-manifest "$candidate_inputs/bitgongjakso.tsv"
   --bitgongjakso-owner-manifest "$candidate_inputs/bitgongjakso.tsv"
@@ -300,7 +309,7 @@ expect_failure "owner manifest mismatch" \
 tampered_acceptance="$TMP/tampered-acceptance.tsv"
 cp "$candidate_inputs/acceptance.tsv" "$tampered_acceptance"
 perl -pi -e \
-  's#owners/zw3rk/bundle-manifest[.]tsv\\t[0-9a-f]{64}#owners/zw3rk/bundle-manifest.tsv\\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#' \
+  's#owners/zw3rk/bundle-manifest[.]tsv\t[0-9a-f]{64}#owners/zw3rk/bundle-manifest.tsv\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#' \
   "$tampered_acceptance"
 acceptance_mismatch_args=(
   --zw3rk-owner-manifest "$candidate_inputs/zw3rk.tsv"
@@ -313,11 +322,20 @@ expect_failure "acceptance byte mismatch" \
   "$CHECKER" --transition-record "$transition_record" \
   "${acceptance_mismatch_args[@]}" "$transition_fixture"
 
+cp "$transition_record" "$bad_record"
+tampered_acceptance_sha=$(sha256_file "$tampered_acceptance")
+perl -pi -e \
+  "s/acceptance_manifest_sha256=[0-9a-f]{64}/acceptance_manifest_sha256=$tampered_acceptance_sha/" \
+  "$bad_record"
+expect_failure "acceptance owner binding mismatch" \
+  "acceptance manifest owner binding mismatch: zw3rk" \
+  "$CHECKER" --transition-record "$bad_record" \
+  "${acceptance_mismatch_args[@]}" "$transition_fixture"
+
 expect_failure "bare READY placement" \
   "READY coordinate placement requires an exact transition record or terminal closure" \
   "$PLACEMENT_CHECKER" --require-cut-ready "$transition_fixture"
 
-mapfile -t placement_proof_args < <(proof_args "$candidate_inputs")
 placement_output=
 if placement_output=$(
   "$PLACEMENT_CHECKER" \
@@ -379,6 +397,26 @@ perl -pi -e \
   's/status=TERMINAL_COLD_PROOF_ACCEPTED/status=READY/' "$bad_terminal"
 expect_failure "terminal status mismatch" \
   "terminal closure status must be TERMINAL_COLD_PROOF_ACCEPTED" \
+  "$CHECKER" --terminal-closure "$bad_terminal" \
+  "${terminal_proof_args[@]}" "$transition_fixture"
+
+cp "$terminal_record" "$bad_terminal"
+terminal_zw3rk_sha=$(sha256_file "$terminal_inputs/zw3rk.tsv")
+terminal_bitgong_sha=$(sha256_file "$terminal_inputs/bitgongjakso.tsv")
+perl -pi -e \
+  "s/zw3rk_owner_manifest_sha256=$terminal_zw3rk_sha/zw3rk_owner_manifest_sha256=$terminal_bitgong_sha/" \
+  "$bad_terminal"
+expect_failure "terminal owner binding mismatch" \
+  "zw3rk owner manifest SHA-256 mismatch" \
+  "$CHECKER" --terminal-closure "$bad_terminal" \
+  "${terminal_proof_args[@]}" "$transition_fixture"
+
+cp "$terminal_record" "$bad_terminal"
+perl -pi -e \
+  's/acceptance_manifest_sha256=[0-9a-f]{64}/acceptance_manifest_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+  "$bad_terminal"
+expect_failure "terminal acceptance binding mismatch" \
+  "acceptance manifest SHA-256 mismatch" \
   "$CHECKER" --terminal-closure "$bad_terminal" \
   "${terminal_proof_args[@]}" "$transition_fixture"
 

@@ -155,6 +155,7 @@ scripts/check-commit-trailers.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	
 scripts/check-dependency-direction.sh	owner-root-generated	bitgongjakso,zw3rk,kalxas	scripts/check-dependency-direction.sh	repository-root-template	all-owners	standalone-policy-checks	READY
 scripts/check-kalxas-extraction-manifest.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-node-diagnostics-supported-api.sh	owner-root-copy	zw3rk	scripts/check-node-diagnostics-supported-api.sh	-	zw3rk	-	READY
+scripts/check-owner-coordinate-conversion.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-owner-root-templates.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-repository-boundary-contracts.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/check-shared-path-placement.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
@@ -202,6 +203,7 @@ scripts/test/local-three-owner-split-runner-test.sh	split-coordinator-only	-	-	-
 scripts/test/lode-index-check-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/node-diagnostics-supported-api-test.sh	owner-root-copy	zw3rk	scripts/test/node-diagnostics-supported-api-test.sh	-	zw3rk	-	READY
 scripts/test/owner-cold-proof-bundle-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
+scripts/test/owner-coordinate-readiness-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/owner-root-templates-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/package-owner-cold-proof-bundle-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY
 scripts/test/project-inventory-test.sh	split-coordinator-only	-	-	-	split-coordinator	-	READY

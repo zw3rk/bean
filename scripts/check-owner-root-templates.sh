@@ -24,6 +24,15 @@ fi
 
 ROOT_ARG=${1:-"$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"}
 ROOT=$(cd "$ROOT_ARG" && pwd -P)
+COORDINATE_CHECKER="$ROOT/scripts/check-owner-coordinate-conversion.sh"
+[[ -x "$COORDINATE_CHECKER" && -f "$COORDINATE_CHECKER" \
+  && ! -L "$COORDINATE_CHECKER" ]] \
+  || {
+    printf '%s\n' \
+      "owner root templates: committed owner coordinate checker is absent or non-executable" >&2
+    exit 1
+  }
+"$COORDINATE_CHECKER" "$ROOT"
 
 exec perl - "$ROOT" <<'PERL'
 use strict;

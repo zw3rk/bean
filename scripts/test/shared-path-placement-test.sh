@@ -45,10 +45,12 @@ required_coordinator_paths=(
   scripts/architecture/run-two-build-artifact-proof.sh
   scripts/architecture/verify-local-split-acceptance-bundle.sh
   scripts/architecture/verify-owner-cold-proof-bundle.sh
+  scripts/check-owner-coordinate-conversion.sh
   scripts/test/generate-owner-cold-proof-candidate-test.sh
   scripts/test/local-split-acceptance-bundle-test.sh
   scripts/test/local-split-machine-proof-policy-test.sh
   scripts/test/owner-cold-proof-bundle-test.sh
+  scripts/test/owner-coordinate-readiness-test.sh
   scripts/test/package-owner-cold-proof-bundle-test.sh
   scripts/test/r12-census-classes-build-test.sh
   scripts/test/two-build-artifact-proof-test.sh
@@ -65,11 +67,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=205\tsha256=0258a0c5f2d6da85c9403fa256a905f55b153c58fc277b94cd0dca16eaecedcf'
+  $'BASE_SHARED_SET\tpaths=207\tsha256=b1710aa72661f9fe149f1cfde9bbcdd7e605a6323683bd5555fc334583bb10cc'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=208\tsha256=81c16c8023b9816d6607a08afc065bf71c35cc6ceeea8b306571159a08718958'
+  $'SHARED_SET\tpaths=210\tsha256=f697f8308370db350ed610d2bd6dd725d7a5687a46e364c90534077afc8926e6'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=1f75c0f6ab28fee1ebdfd8491508935f758b4719c5cb2dd7281bb97a5c9f997e\trows=208'
+  $'PLACEMENT_CATALOG\tsha256=2538f8281c82e78bc31021fb0434e4d4eb607c966271e5b2392a289eee3532e7\trows=210'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -90,6 +92,8 @@ cp "$ROOT/$CATALOG_REL" "$catalog"
 cp "$ROOT/$MANIFEST_REL" "$manifest"
 cp "$ROOT/scripts/check-shared-path-placement.sh" \
   "$fixture/scripts/check-shared-path-placement.sh"
+cp "$ROOT/scripts/check-owner-coordinate-conversion.sh" \
+  "$fixture/scripts/check-owner-coordinate-conversion.sh"
 cp "$ROOT/lode/handoff/2026-07-28-split-metadata-reconciliation.md" \
   "$fixture/lode/handoff/2026-07-28-split-metadata-reconciliation.md"
 for path in \
@@ -119,6 +123,7 @@ git -C "$fixture" add \
   scripts/architecture/finalize-zw3rk-source.sh \
   scripts/architecture/rename-no-replace.c \
   scripts/test/zw3rk-source-finalization-test.sh \
+  scripts/check-owner-coordinate-conversion.sh \
   scripts/check-shared-path-placement.sh \
   config/architecture/zw3rk-root-template \
   config/architecture/bitgongjakso-root-template \

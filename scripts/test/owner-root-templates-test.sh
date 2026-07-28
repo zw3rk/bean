@@ -304,6 +304,8 @@ restore_fixture() {
   cp "$ROOT/config/license-header.txt" "$fixture/config/license-header.txt"
   cp "$ROOT/scripts/check-owner-root-templates.sh" \
     "$fixture/scripts/check-owner-root-templates.sh"
+  cp "$ROOT/scripts/check-owner-coordinate-conversion.sh" \
+    "$fixture/scripts/check-owner-coordinate-conversion.sh"
   mkdir -p \
     "$fixture/buildSrc/src/main/kotlin/com/zw3rk/bean/build"
   cp "$ROOT/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt" \

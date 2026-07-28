@@ -332,6 +332,7 @@ classify	generated/shared-contract	literal	scripts/check-commit-trailers.sh	-	sp
 classify	generated/shared-contract	literal	scripts/check-dependency-direction.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-kalxas-extraction-manifest.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-node-diagnostics-supported-api.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/check-owner-coordinate-conversion.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-owner-root-templates.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-repository-boundary-contracts.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/check-shared-path-placement.sh	-	split-coordinator	-	-	-
@@ -379,6 +380,7 @@ classify	generated/shared-contract	literal	scripts/test/local-three-owner-split-
 classify	generated/shared-contract	literal	scripts/test/lode-index-check-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/node-diagnostics-supported-api-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/owner-cold-proof-bundle-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/owner-coordinate-readiness-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/owner-root-templates-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/package-owner-cold-proof-bundle-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/project-inventory-test.sh	-	split-coordinator	-	-	-
