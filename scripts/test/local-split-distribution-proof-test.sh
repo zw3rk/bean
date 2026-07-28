@@ -8,7 +8,7 @@ VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proo
 # release gate remain the complete corpus.
 test_group=${BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP:-full}
 case "$test_group" in
-  full|git-tail|system-cleanup|authority-review-static) ;;
+  full|git-tail|system-cleanup|authority-review|authority-review-static) ;;
   *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
 esac
 if [[ "$test_group" == authority-review-static ]]; then
@@ -27,6 +27,18 @@ if [[ "$test_group" == authority-review-static ]]; then
     grep -Fq 'JDK closure contains a caller-owned entry' "$source" \
       || {
         printf 'FAIL: JDK descendant ownership is not enforced in %s\n' \
+          "$source" >&2
+        exit 1
+      }
+    grep -Fq 'resolves outside its pinned native-library directory' "$source" \
+      || {
+        printf 'FAIL: selected native-library target containment is absent in %s\n' \
+          "$source" >&2
+        exit 1
+      }
+    grep -Fq 'multiply linked production authority' "$source" \
+      || {
+        printf 'FAIL: multiply linked production descendants are accepted in %s\n' \
           "$source" >&2
         exit 1
       }
@@ -182,6 +194,59 @@ path_identity() {
   fi
 }
 
+install_passthrough_source_tool_forgery() {
+  local root=$1
+  local root_label=$2
+  local relative=$3
+  local backup_root=$4
+  local capture=$5
+  local target="$root/$relative"
+  local backup="$backup_root/$root_label/$relative"
+  mkdir -p "${backup%/*}"
+  cp -p "$target" "$backup"
+  chmod u+w "$target"
+  if [[ "$relative" == *.pl ]]; then
+    cat >"$target" <<FORGED_PERL
+#!/usr/bin/env perl
+use strict;
+use warnings;
+open my \$capture, ">>", "$capture" or die "cannot record forged tool\\n";
+print {\$capture} "$root_label\\t$relative\\n";
+close \$capture or die "cannot close forged-tool capture\\n";
+exec {\$^X} \$^X, "$backup", \@ARGV;
+die "cannot execute original source tool\\n";
+FORGED_PERL
+  else
+    cat >"$target" <<FORGED_BASH
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\t%s\\n' '$root_label' '$relative' >>'$capture'
+exec /bin/bash -c \
+  'exec 50<"\$1"; shift; /bin/bash /dev/fd/50 "\$@"' \
+  _ '$backup' "\$@"
+FORGED_BASH
+  fi
+  chmod 0755 "$target"
+}
+
+restore_passthrough_source_tool_forgery() {
+  local root=$1
+  local root_label=$2
+  local relative=$3
+  local backup_root=$4
+  local target="$root/$relative"
+  local backup="$backup_root/$root_label/$relative"
+  chmod u+w "$target"
+  cp -p "$backup" "$target"
+}
+
+wait_for_fixture_barrier() {
+  local barrier=$1
+  while [[ ! -f "$barrier" ]]; do
+    sleep 0.01
+  done
+}
+
 [[ -x "$COORDINATOR_SOURCE" ]] \
   || fail "missing executable distribution proof coordinator: $COORDINATOR_SOURCE"
 [[ -x "$VERIFIER_SOURCE" ]] \
@@ -205,6 +270,10 @@ printf '%s\n' '**/build/' >"$source_repository/.gitignore"
 cat >"$source_repository/scripts/verify-local-artifact-repository.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+CHECKER=${BEAN_SPLIT_TOOL_CHECK_ARTIFACT_PUBLICATION:?bound artifact checker is required}
+GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_ARTIFACT_EVIDENCE:?bound artifact generator is required}
+bash "$CHECKER" --fixture-bound-probe
+bash "$GENERATOR" --fixture-bound-probe
 source_sha=
 tuple=
 repository=
@@ -267,6 +336,8 @@ case "${BASH_SOURCE[0]}" in
     ;;
   *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
 esac
+GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_NODE_EVIDENCE:?bound node generator is required}
+VERIFIER=${BEAN_SPLIT_TOOL_VERIFY_NODE_DISTRIBUTION:?bound node verifier is required}
 source_sha=
 output=
 gradle=
@@ -279,6 +350,8 @@ while (($#)); do
   esac
   shift
 done
+bash "$GENERATOR" --fixture-bound-probe
+bash "$VERIFIER" --fixture-bound-probe
 cd "$ROOT"
 "$gradle" --no-daemon :node-app:installDist --max-workers=1 --console=plain
 mkdir "$output"
@@ -366,6 +439,12 @@ FAKE
 cat >"$source_repository/scripts/verify-local-node-distribution.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_NODE_EVIDENCE:?bound node generator is required}
+if [[ "${1-}" == --fixture-bound-probe ]]; then
+  bash "$GENERATOR" --fixture-bound-probe
+  exit 0
+fi
+bash "$GENERATOR" --fixture-bound-probe
 source_sha=
 while (($#)); do
   case "$1" in
@@ -383,6 +462,8 @@ FAKE
 cat >"$source_repository/scripts/extract-local-node-distribution.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+VERIFIER=${BEAN_SPLIT_TOOL_VERIFY_NODE_DISTRIBUTION:?bound node verifier is required}
+bash "$VERIFIER" --fixture-bound-probe
 output=
 repository=
 while (($#)); do
@@ -415,6 +496,9 @@ FAKE
 cat >"$source_repository/scripts/check-local-node-distribution-closure.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1-}" == --fixture-bound-probe ]]; then
+  exit 0
+fi
 test "$1" = --bundle
 test -f "$2/lib/node-app.jar"
 ! grep -R -q FORBIDDEN "$2"
@@ -443,6 +527,10 @@ FAKE
 cat >"$source_repository/scripts/architecture/materialize-three-owner-rehearsal.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+RESOLVER=${BEAN_SPLIT_TOOL_RESOLVE_THREE_OWNER_CUT:?bound owner resolver is required}
+CUT_MATERIALIZER=${BEAN_SPLIT_TOOL_CUT_MATERIALIZER:?bound cut materializer is required}
+bash "$RESOLVER" --fixture-bound-probe
+perl "$CUT_MATERIALIZER" fixture-materialize
 owner=
 output=
 evidence=
@@ -512,9 +600,38 @@ for source_tool in \
   fi
 done
 
+cat >"$source_repository/scripts/architecture/resolve-three-owner-cut.sh" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+CUT_MATERIALIZER=${BEAN_SPLIT_TOOL_CUT_MATERIALIZER:?bound cut materializer is required}
+exec perl "$CUT_MATERIALIZER" --fixture-bound-probe
+FAKE
+
+cat >"$source_repository/scripts/architecture/cut-materializer.pl" <<'FAKE'
+#!/usr/bin/env perl
+use strict;
+use warnings;
+exit 0 if @ARGV && $ARGV[0] eq "--fixture-bound-probe";
+my $checker = $ENV{BEAN_SPLIT_TOOL_CHECK_EXTRACTION_MANIFESTS}
+  // die "bound extraction-manifest checker is required\n";
+system("bash", $checker,
+  "--fixture-bound-probe") == 0
+  or die "fixture manifest checker failed\n";
+exit 0;
+FAKE
+
+cat >"$source_repository/scripts/generate-local-node-distribution-evidence.sh" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+CLOSURE_CHECKER=${BEAN_SPLIT_TOOL_CHECK_NODE_CLOSURE:?bound node closure checker is required}
+bash "$CLOSURE_CHECKER" --fixture-bound-probe
+exit 0
+FAKE
+
 chmod 0755 \
   "$source_repository/scripts/"*.sh \
-  "$source_repository/scripts/architecture/"*.sh
+  "$source_repository/scripts/architecture/"*.sh \
+  "$source_repository/scripts/architecture/cut-materializer.pl"
 
 cat >"$source_repository/config/architecture/bean-supported-api.tsv" <<'TABLE'
 id	kind	base_sha	consumer_owner	consumer_project	consumer_path	provider_project	provider_symbol	provider_source	classification	purpose	artifact	compatibility	closure	evidence	remediation	decision	status
@@ -868,11 +985,43 @@ for required in \
   node/native-smoke-1.log node/native-smoke-2.log \
   node/closure-1.log node/closure-2.log node/bitgong-consumer.log \
   owners/zw3rk/applications.tsv owners/bitgongjakso/applications.tsv \
-  owners/kalxas/applications.tsv execution.properties tools.tsv \
+  owners/kalxas/applications.tsv execution.properties \
+  execution-source-tools.tsv tools.tsv \
   runtime-tools.tsv jdk-closure.tsv census-rows.tsv runs.tsv \
   inputs/artifact-repository-snapshot.tsv; do
   test -f "$proof_output/$required" || fail "proof omits $required"
 done
+expected_execution_source_tools="$TMP/expected-execution-source-tools.txt"
+cat >"$expected_execution_source_tools" <<'TOOLS'
+scripts/architecture/cut-materializer.pl
+scripts/architecture/materialize-three-owner-rehearsal.sh
+scripts/architecture/resolve-three-owner-cut.sh
+scripts/architecture/run-local-split-distribution-proof.sh
+scripts/architecture/verify-local-split-distribution-proof.sh
+scripts/architecture/verify-owner-cold-proof-bundle.sh
+scripts/check-local-artifact-publication.sh
+scripts/check-local-node-distribution-closure.sh
+scripts/check-three-owner-extraction-manifests.sh
+scripts/extract-local-node-distribution.sh
+scripts/generate-local-artifact-evidence.sh
+scripts/generate-local-node-distribution-evidence.sh
+scripts/stage-local-node-distribution.sh
+scripts/verify-local-artifact-repository.sh
+scripts/verify-local-node-distribution.sh
+TOOLS
+tail -n +2 "$proof_output/execution-source-tools.tsv" | cut -f1 \
+  >"$TMP/actual-execution-source-tools.txt"
+cmp "$expected_execution_source_tools" "$TMP/actual-execution-source-tools.txt" \
+  || fail "execution source-tool authority is not the exact fixed-point closure"
+awk -F '\t' '
+  NR == 1 {
+    if ($0 != "path\tgit_mode\tsha256\tdescriptor") exit 1
+    next
+  }
+  $2 != "100755" || $3 !~ /^[0-9a-f]{64}$/ || $4 != NR + 18 { exit 1 }
+  END { if (NR != 16) exit 1 }
+' "$proof_output/execution-source-tools.tsv" \
+  || fail "execution source-tool authority has malformed mode or hash evidence"
 cmp "$proof_output/node/run-1/repository-tree.tsv" \
   "$proof_output/node/run-2/repository-tree.tsv"
 cmp "$proof_output/node/run-1/extracted-tree.tsv" \
@@ -904,6 +1053,155 @@ grep -F -- '-PnodeDistribution=' "$gradle_capture" >/dev/null \
 grep -F -- 'file://' "$gradle_capture" \
   | grep -F -- 'artifact-repository-snapshot' >/dev/null \
   || fail "Gradle did not consume the private artifact repository snapshot"
+
+if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
+  fixture_uid=$(id -u)
+  export BEAN_DIST_PROOF_TEST_FORBIDDEN_UID=$fixture_uid
+  expect_failure "fixture-injected caller-owned input descendant" \
+    "production authority tree contains a caller-owned descendant: artifact repository" \
+    "$coordinator" "${common[@]}" --output "$TMP/forbidden-uid-runner-proof"
+  expect_failure "fixture-injected caller-owned proof descendant" \
+    "production authority tree contains a caller-owned descendant: distribution proof bundle" \
+    "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+  unset BEAN_DIST_PROOF_TEST_FORBIDDEN_UID
+
+  escaped_native_root="$TMP/escaped-native"
+  escaped_native_target="$TMP/escaped-libsodium.$runtime_extension"
+  mkdir "$escaped_native_root"
+  printf 'escaped native target\n' >"$escaped_native_target"
+  chmod 0444 "$escaped_native_target"
+  ln -s "$escaped_native_target" \
+    "$escaped_native_root/libsodium.$runtime_extension"
+  expect_failure "runner selected native-library target escape" \
+    "libsodium runtime resolves outside its pinned native-library directory" \
+    env CARDANO_BEAN_LIBSODIUM="$escaped_native_root" \
+      "$coordinator" "${common[@]}" --output "$TMP/escaped-native-runner-proof"
+  escaped_verify_common=("${verify_common[@]}")
+  for index in "${!escaped_verify_common[@]}"; do
+    if [[ "${escaped_verify_common[$index]}" == "$CARDANO_BEAN_LIBSODIUM" ]]; then
+      escaped_verify_common[index]="$escaped_native_root"
+    fi
+  done
+  expect_failure "verifier selected native-library target escape" \
+    "expected libsodium runtime resolves outside its pinned native-library directory" \
+    "$verifier" "${escaped_verify_common[@]}" --bundle "$proof_output"
+
+  authority_barrier="$TMP/source-closure-barrier"
+  authority_backup="$TMP/source-closure-backups"
+  authority_capture="$TMP/source-closure-forged.capture"
+  authority_output="$TMP/source-closure-proof"
+  mkdir "$authority_barrier" "$authority_backup"
+  (
+    trap ': >"$authority_barrier/source-closure.release"; \
+      : >"$authority_barrier/source-inputs-finished.release"; \
+      : >"$authority_barrier/node-stage-1.release"; \
+      : >"$authority_barrier/node-run-1-finished.release"; \
+      : >"$authority_barrier/materializer-zw3rk.release"; \
+      : >"$authority_barrier/materializer-zw3rk-finished.release"; \
+      : >"$authority_barrier/published-verifier.release"; \
+      : >"$authority_barrier/verifier-entry.release"' EXIT
+    wait_for_fixture_barrier "$authority_barrier/source-closure.ready"
+    authority_coordinator_relative=scripts/architecture/run-local-split-distribution-proof.sh
+    authority_coordinator_original_identity=$(
+      path_identity "$tool_repository/$authority_coordinator_relative"
+    )
+    while IFS= read -r relative; do
+      install_passthrough_source_tool_forgery \
+        "$tool_repository" coordinator "$relative" \
+        "$authority_backup" "$authority_capture"
+      install_passthrough_source_tool_forgery \
+        "$source_repository" candidate "$relative" \
+        "$authority_backup" "$authority_capture"
+    done <"$expected_execution_source_tools"
+    authority_coordinator_forged_identity=$(
+      path_identity "$tool_repository/$authority_coordinator_relative"
+    )
+    [[ "$authority_coordinator_forged_identity" \
+      != "$authority_coordinator_original_identity" ]] \
+      || fail "transient source-tool forgery must atomically replace the target inode"
+    : >"$authority_barrier/source-closure.release"
+
+    wait_for_fixture_barrier "$authority_barrier/source-inputs-finished.ready"
+    while IFS= read -r relative; do
+      restore_passthrough_source_tool_forgery \
+        "$tool_repository" coordinator "$relative" "$authority_backup"
+      restore_passthrough_source_tool_forgery \
+        "$source_repository" candidate "$relative" "$authority_backup"
+    done <"$expected_execution_source_tools"
+    [[ "$(path_identity "$tool_repository/$authority_coordinator_relative")" \
+      != "$authority_coordinator_forged_identity" ]] \
+      || fail "source-tool restoration must atomically replace the forged inode"
+    : >"$authority_barrier/source-inputs-finished.release"
+
+    wait_for_fixture_barrier "$authority_barrier/node-stage-1.ready"
+    authority_work=("$TMP"/.source-closure-proof.work.*)
+    [[ -d "${authority_work[0]}" ]] \
+      || fail "source-closure work root was not created"
+    authority_clone="${authority_work[0]}/private/source-1"
+    while [[ ! -d "$authority_clone" ]]; do
+      sleep 0.01
+    done
+    while IFS= read -r relative; do
+      install_passthrough_source_tool_forgery \
+        "$authority_clone" node-run-1 "$relative" \
+        "$authority_backup" "$authority_capture"
+    done <"$expected_execution_source_tools"
+    : >"$authority_barrier/node-stage-1.release"
+
+    wait_for_fixture_barrier "$authority_barrier/node-run-1-finished.ready"
+    while IFS= read -r relative; do
+      restore_passthrough_source_tool_forgery \
+        "$authority_clone" node-run-1 "$relative" "$authority_backup"
+    done <"$expected_execution_source_tools"
+    : >"$authority_barrier/node-run-1-finished.release"
+
+    wait_for_fixture_barrier "$authority_barrier/materializer-zw3rk.ready"
+    while IFS= read -r relative; do
+      install_passthrough_source_tool_forgery \
+        "$authority_clone" materializer "$relative" \
+        "$authority_backup" "$authority_capture"
+    done <"$expected_execution_source_tools"
+    : >"$authority_barrier/materializer-zw3rk.release"
+
+    wait_for_fixture_barrier "$authority_barrier/materializer-zw3rk-finished.ready"
+    while IFS= read -r relative; do
+      restore_passthrough_source_tool_forgery \
+        "$authority_clone" materializer "$relative" "$authority_backup"
+    done <"$expected_execution_source_tools"
+    : >"$authority_barrier/materializer-zw3rk-finished.release"
+
+    wait_for_fixture_barrier "$authority_barrier/published-verifier.ready"
+    verifier_relative=scripts/architecture/verify-local-split-distribution-proof.sh
+    install_passthrough_source_tool_forgery \
+      "$tool_repository" published-verifier "$verifier_relative" \
+      "$authority_backup" "$authority_capture"
+    : >"$authority_barrier/published-verifier.release"
+    wait_for_fixture_barrier "$authority_barrier/verifier-entry.ready"
+    restore_passthrough_source_tool_forgery \
+      "$tool_repository" published-verifier "$verifier_relative" \
+      "$authority_backup"
+    : >"$authority_barrier/verifier-entry.release"
+  ) &
+  authority_swap_pid=$!
+  if ! BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER="$authority_barrier" \
+    /bin/bash "$coordinator" "${common[@]}" --output "$authority_output" \
+      >"$TMP/source-closure.out" 2>&1; then
+    cat "$TMP/source-closure.out" >&2
+    kill "$authority_swap_pid" 2>/dev/null || true
+    wait "$authority_swap_pid" 2>/dev/null || true
+    fail "transient source-tool closure replacement proof failed"
+  fi
+  wait "$authority_swap_pid"
+  [[ ! -e "$authority_capture" ]] \
+    || fail "a transiently replaced repository source tool was executed"
+  /bin/bash "$verifier" "${verify_common[@]}" --bundle "$authority_output" \
+    >/dev/null
+
+  if [[ "$test_group" == authority-review ]]; then
+    printf 'PASS: distribution source-closure and ownership authority review\n'
+    exit 0
+  fi
+fi
 
 if [[ "$test_group" == full ]]; then
 expect_failure "fixture bundle without explicit fixture authority" \
