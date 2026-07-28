@@ -115,8 +115,12 @@ gradle_tool_path=<exact physical non-symlink Gradle executable>
 gradle_tool_mode=<four octal digits>
 gradle_tool_identity=<device:inode>
 gradle_tool_sha256=<lowercase SHA-256>
+gradle_runtime_root=<exact physical Gradle distribution root>
+gradle_runtime_identity=<device:inode>
+gradle_runtime_fingerprint=<complete no-follow runtime-tree fingerprint>
 java_home=<exact physical immutable JDK home>
 java_home_identity=<device:inode>
+java_home_fingerprint=<complete no-follow JDK-tree fingerprint>
 java_tool_path=<java_home>/bin/java
 java_tool_mode=<four octal digits>
 java_tool_identity=<device:inode>
@@ -130,8 +134,11 @@ device/inode, SHA-256, all explicit inputs, source/rehearsal/final root inodes, 
 identities, the exact runner plan/state/downstream-validation/artifact-tuple file identities and
 hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundle hash, the exact
 external Git/Make/compiler path+mode+device/inode+bytes+version tuple, the exact Gradle and Java
-path+mode+device/inode+bytes tuple, the immutable JDK-home identity, compiled rename-helper hash,
-and a full no-follow fingerprint of the prepared final repository including its Git metadata. The
+path+mode+device/inode+bytes tuple, the complete Gradle distribution and JDK-home identities and
+no-follow tree fingerprints, the compiled rename-helper identity/hash, and a full no-follow
+fingerprint of the prepared final repository including its Git metadata. Every Gradle/JDK
+descendant must be a regular file, directory, or internal symlink that the effective caller can
+neither write nor replace; caller-owned or externally redirected descendants fail closed. The
 fsynced state journal repeats the runtime-tool and runner bindings and the exact CUT committer
 epoch/timezone used to derive the final commit. Prepare rechecks the tools after compilation;
 publish and recovery require the same external-authority tuple again before Git, Make, a journal
@@ -200,7 +207,10 @@ symlinks. The original backup is therefore a separately authority-bound same-dev
 the archive. Publication scratch space is likewise created only after validating a private
 caller-owned mode-0700 sibling parent outside the archive. Completed and failed scratch objects
 are preserved by identity instead of path-cleaned, so a different object placed at the same
-pathname is never removed.
+pathname is never removed. Preparation directories and direct evidence/compiler/helper children
+are created exclusively relative to already bound private directories. Regular preparation files
+must remain single-link objects with their creation identity and mode; preplanted symlinks,
+hardlinks, or directory replacements are rejected before their target bytes or modes can change.
 
 Protected `www` and profile paths are hard exclusions from every source, stage, backup, failed, and
 archive target. Prepare binds their root identities and full recursive no-follow fingerprints,
@@ -237,17 +247,24 @@ that compromised state pathname.
 
 The source/stage and both source/backup parents must be on the same device. Every directory move,
 including publication and every rollback/complete recovery edge, passes the planned source
-device/inode to the helper and uses no-replace destination semantics. The final preparation
-namespace is moved by an externally copied, hash- and identity-bound helper, so replacing the
-preparation root cannot substitute the executable that performs its own publication.
+device/inode plus both source and destination parent identities to the helper and uses no-replace
+destination semantics. State no-replace/exchange operations carry the same complete operand and
+parent tuple.
 
-The small committed C helper opens and verifies exact source operands before invoking Darwin
-`renameatx_np(RENAME_EXCL)` or Linux `renameat2(RENAME_NOREPLACE)`. State updates use Darwin
-`RENAME_SWAP` or Linux `RENAME_EXCHANGE` after opening and verifying both operands. The helper
-checks the resulting names and restores a wrong operand placement before failing closed.
-Unsupported kernels fail closed. The helper is compiled from the exact `CUT_SHA` blob with caller
-compiler flags removed, then stored and hash-bound inside the finalization evidence. No compiled
-binary is committed.
+The small committed C helper opens and identity-verifies both parent directories, then opens and
+verifies source/destination children relative to those dirfds. After the shell barrier it rechecks
+the named parents and children, invokes Darwin `renameatx_np(RENAME_EXCL|RENAME_SWAP)` or Linux
+`renameat2(RENAME_NOREPLACE|RENAME_EXCHANGE)` relative to the bound dirfds, and verifies the
+resulting relative names. A parent-path replacement or wrong operand placement fails closed and is
+restored when a verified restoration is possible.
+
+The helper is compiled from the exact `CUT_SHA` blob with caller compiler flags removed into
+private scratch. A hash-, identity-, mode-, and single-link-verified broker process is started
+before its executable is moved no-replace into preparation evidence. That already resident
+reviewed process performs all moves for the finalizer invocation. Each barrier rechecks the
+on-disk helper before authorizing the armed operation, so an in-place rewrite is rejected and the
+rewritten bytes are never executed. Unsupported kernels fail closed. No compiled binary is
+committed.
 
 Recovery classifies only the recorded original and final root inodes with their accepted Git
 identities. Unexpected source, backup, stage, failed-final, authority, state, temporary, or
@@ -289,6 +306,8 @@ The synthetic suite covers:
 - real pinned-Nix execution with root-owned sticky/group-writable `/nix/store` ancestry; exact
   cold-environment resolution of Git, Make, the C compiler, Java, and Gradle; and caller-owned
   read-only-lookalike path rejection;
+- complete Gradle-distribution and JDK-tree fingerprint binding, mutable/caller-owned nested
+  dependency rejection, and mismatched closure-fingerprint rejection;
 - staged/final/failed graft, promisor, alternates, shallow, replacement-ref, dirty-worktree, and
   complete no-follow fingerprint rejection before publication or recovery mutation;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
@@ -298,10 +317,17 @@ The synthetic suite covers:
 - journal/fsync/parent-directory ordering around both renames;
 - no-replace destination races and exact source-operand replacement at every publication and
   recovery directory move;
+- independent after-open replacement of both parent pathnames for directory no-replace, initial
+  state-file no-replace, and state-file exchange, with accepted and replacement objects unchanged;
 - initial state destination collision, later state pathname replacement, state temporary-source
   replacement, and preserved unexpected state objects;
-- preparation-root replacement without execution of an attacker helper, plus active and cold
-  temporary cleanup-path replacement preservation;
+- preplanted evidence-directory symlink and evidence/compiler/helper hardlinks, exclusive
+  preparation-child creation, and preparation-root replacement without attacker-helper execution;
+- in-place rewrite of both the preparation and archived rename helpers after validation, with no
+  attacker-byte execution or accepted-object loss;
+- strict Darwin and Linux C11 warning/error compilation, Darwin live no-replace/exchange
+  selfchecks, and Linux live helper execution when the suite runs on Linux;
+- active and cold temporary cleanup-path replacement preservation;
 - catchable failure and `TERM` rollback after each source mutation;
 - `SIGKILL` recovery in both rollback and complete directions; and
 - unexpected replacement preservation.
@@ -314,6 +340,8 @@ bash -n scripts/architecture/finalize-zw3rk-source.sh \
   scripts/test/zw3rk-source-finalization-test.sh
 cc -std=c11 -O2 -Wall -Wextra -Werror \
   scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace
+<available-linux-cc> -std=c11 -O2 -Wall -Wextra -Werror -static \
+  scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace-linux
 bash scripts/lode-check.sh
 bash scripts/lode-index.sh --check
 git diff --check

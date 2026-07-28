@@ -50,6 +50,16 @@ date: 2026-07-27
     temporary-cleanup, and cold-path ancestry reproductions;
   - GREEN `2bc2035bbc410e31cb9a752314eb7d17faaaf7b5` — exact operand identity, no-replace
     publication, atomic state exchange, sticky-aware tool ancestry, and preserved private scratch.
+- Sixth independent-review parent/closure repair candidate (2026-07-28):
+  - rejected reviewed tip `813a3a4be93e2923bd8f18fb63c91c324622c0e0`;
+  - RED `c27ffd0842a9c18da8b681de6b58e8178db4e090` — parent-dirfd,
+    preparation-child, helper-rewrite, runtime-closure, and Linux compile findings;
+  - RED `f02936f8abd5cb3817bb1098bcb34b25c705756c` — after-open replacement of
+    both parents for directory, initial-state-file, and exchange operations;
+  - RED `ecdcc12adc74e840be302cf358635d5875c9237c` — complete Gradle/JDK runtime-tree
+    fingerprint negatives;
+  - GREEN `ff0c1aba4c8a54610848f39b7d0ecc584d5b4332` — dirfd-relative resident
+    helper broker, exclusive preparation, complete runtime trees, and Linux portability.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -91,8 +101,9 @@ date: 2026-07-27
   child PATH excludes writable directories; and tool shadow/function plus loader/language-runtime
   injection fails before a journal write or rename.
 - Gradle and Java are likewise exact physical path+mode+device/inode+SHA-256 authorities, and the
-  immutable JDK home has its own path+device/inode binding. The Java executable must be exactly
-  `<java_home>/bin/java`.
+  immutable Gradle distribution and JDK home have complete no-follow descendant fingerprints in
+  addition to root identities. Caller-owned/writable descendants and externally redirected
+  symlinks fail closed. The Java executable must be exactly `<java_home>/bin/java`.
 - Caller immutability is evaluated as effective write/replace authority, including sticky-directory
   ownership. This admits ordinary root-owned Nix store entries below root-owned mode-1775
   `/nix/store` for a caller who cannot replace them, while rejecting caller-owned mode-0555
@@ -104,9 +115,17 @@ date: 2026-07-27
   backup. The recursively symlink-free archive retains the journal, independent stage, ledgers,
   bundle, and compiled no-replace helper.
 - Every source/stage/backup/failed directory move uses the exact planned source device/inode and a
-  no-replace rename syscall. The first state publication is likewise identity-bound and
-  no-replace; later generations atomically exchange the exact state and temporary inodes. An
-  unexpected state replacement is preserved, and layout rollback does not overwrite it.
+  no-replace rename syscall. Both parent identities are opened and verified as dirfds before each
+  operation; operands, syscalls, and result checks are relative to those dirfds. The first state
+  publication is likewise identity/parent-bound and no-replace; later generations atomically
+  exchange the exact state and temporary inodes. An unexpected parent or state replacement is
+  preserved, and layout rollback does not overwrite it.
+- The compiled helper is identity/hash/mode/single-link verified and started as a resident broker
+  before an operation can pause at a fixture barrier. Rewriting the preparation or archived helper
+  path in place cannot substitute executed bytes; the on-disk mismatch cancels the armed move.
+- Preparation roots/directories and evidence/compiler/helper children are exclusively created
+  relative to bound private directories. Preplanted symlinks/hardlinks fail before target
+  bytes/modes change, and every regular preparation child must remain single-link.
 - Private temporary creation begins only after validating its dedicated caller-owned mode-0700
   sibling parent. Old state generations, completed scratch, and failed scratch are retained by
   identity; cleanup never removes a different object that appears at a reused pathname.
@@ -170,6 +189,17 @@ cleanup-path replacement preservation, a real pinned-Nix preflight, and exact co
 resolution for Git, Make, CC, Java, and Gradle. The standalone helper passed
 `cc -std=c11 -O2 -Wall -Wextra -Werror` plus no-replace directory/file, collision,
 wrong-identity, and exchange fixtures. Bash syntax and `git diff --check` also passed.
+
+The parent/closure repair repeated the complete synthetic suite after the final source edit and
+finished with `PASS zw3rk source finalization synthetic transaction suite`. Both source and
+destination parents were independently replaced after the resident helper had opened them for
+directory no-replace, initial state-file no-replace, and state exchange; all six cases rejected
+without changing accepted or replacement objects. Evidence/compiler/helper preplants and
+preparation/archived helper in-place rewrites were likewise preserved without attacker execution.
+The complete pinned Gradle and JDK trees were rebound on each invocation. The C helper passed
+strict Darwin C11 compilation and live directory/file/exchange/collision selfchecks; the available
+Darwin-hosted Linux musl compiler produced a strict warning/error-free static ELF helper without
+network access.
 
 ## Next safe move
 
