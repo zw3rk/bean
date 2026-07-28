@@ -18,6 +18,14 @@ if [[ "$test_group" == authority-review-static ]]; then
       printf 'FAIL: execution source-tool closure is not retained as evidence\n' >&2
       exit 1
     }
+  completion_builtin=compgen
+  for source in "$COORDINATOR_SOURCE" "$VERIFIER_SOURCE" "$test_source"; do
+    ! grep -Fq "$completion_builtin " "$source" \
+      || {
+        printf 'FAIL: optional completion builtin is used in %s\n' "$source" >&2
+        exit 1
+      }
+  done
   for source in "$COORDINATOR_SOURCE" "$VERIFIER_SOURCE"; do
     grep -Fq 'production authority tree contains a caller-owned descendant' "$source" \
       || {
@@ -672,7 +680,10 @@ if [[ "$test_group" == authority-swap-probe ]]; then
   probe_stack="$TMP/source-swap-probe.stack"
   probe_capture="$TMP/source-swap-probe.capture"
   probe_manifest="$TMP/source-swap-probe-tools.txt"
-  git clone -q --no-local --no-hardlinks "$ROOT" "$probe_repository"
+  (
+    umask 077
+    git clone -q --no-local --no-hardlinks "$ROOT" "$probe_repository"
+  )
   git -C "$probe_repository" remote remove origin
   source_sha=$(git -C "$probe_repository" rev-parse HEAD)
   mkdir "$probe_backup" "$probe_state"
@@ -694,6 +705,17 @@ scripts/stage-local-node-distribution.sh
 scripts/verify-local-artifact-repository.sh
 scripts/verify-local-node-distribution.sh
 TOOLS
+  probe_restricted_tool="$probe_repository/scripts/architecture/cut-materializer.pl"
+  [[ "$(path_mode "$probe_restricted_tool")" == 700 ]] \
+    || fail "restricted-umask source-tool probe did not preserve physical mode 0700"
+  probe_restricted_tree_row=$(
+    git -C "$probe_repository" ls-tree "$source_sha" -- \
+      scripts/architecture/cut-materializer.pl
+  )
+  [[ "$probe_restricted_tree_row" == \
+    100755\ blob\ *$'\t'scripts/architecture/cut-materializer.pl ]] \
+    || fail "restricted-umask source-tool probe lost Git executable mode"
+  assert_git_repository_stat_clean "$probe_repository" probe-before-swap
   probe_index_before=$(git_index_sha "$probe_repository")
   prepare_passthrough_source_tool_repository_forgery \
     "$probe_repository" probe "$probe_backup" "$probe_state" \
@@ -1204,6 +1226,10 @@ done
 while IFS= read -r variable; do
   [[ "$variable" != ORG_GRADLE_PROJECT_* ]] || injection_state=contaminated
 done < <(compgen -A variable)
+if [[ -n "${ORG_GRADLE_PROJECT_beanTestInjection+x}" \
+  || -n "${ORG_GRADLE_PROJECT_beanTestSourceClosureInjection+x}" ]]; then
+  injection_state=contaminated
+fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
   "$injection_state" "${TMPDIR:-}" \
@@ -1700,8 +1726,11 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
     fi
     exit "$watcher_rc"
   }
+  authority_gradle_capture_before=$(wc -l <"$gradle_capture" | tr -d ' ')
+  ORG_GRADLE_PROJECT_beanTestSourceClosureInjection=forged \
   BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER="$authority_barrier" \
-    /bin/bash "$coordinator" "${common[@]}" --output "$authority_output" \
+    "$test_bash" --noprofile --norc -p \
+      "$coordinator" "${common[@]}" --output "$authority_output" \
       >"$TMP/source-closure.out" 2>&1 &
   authority_runner_pid=$!
   (
@@ -1808,6 +1837,12 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
     cat "$TMP/source-closure.out" >&2
     fail "transient source-tool closure replacement watcher failed"
   fi
+  authority_gradle_capture_after=$(wc -l <"$gradle_capture" | tr -d ' ')
+  ((authority_gradle_capture_after > authority_gradle_capture_before)) \
+    || fail "source-closure proof did not append Gradle observations"
+  tail -n "+$((authority_gradle_capture_before + 1))" "$gradle_capture" \
+    | awk -F '\t' '$5 != "clear" { bad = 1 } END { exit bad ? 1 : 0 }' \
+    || fail "source-closure ORG Gradle injection reached a Gradle observation"
   for authority_required_phase in \
     source-closure source-inputs-finished node-stage-1 node-run-1-finished \
     materializer-zw3rk materializer-zw3rk-finished published-verifier \
@@ -2216,6 +2251,13 @@ expect_failure "candidate promisor configuration" \
   "candidate source repository contains promisor or partial-clone configuration" \
   "$coordinator" "${common[@]}" --output "$TMP/promisor-proof"
 git -C "$source_repository" config --unset-all remote.proof.promisor
+
+promisor_marker="$source_repository/.git/objects/pack/fixture.promisor"
+printf 'fixture promisor marker\n' >"$promisor_marker"
+expect_failure "candidate promisor marker" \
+  "candidate source repository contains promisor or partial-clone configuration" \
+  "$coordinator" "${common[@]}" --output "$TMP/promisor-marker-proof"
+rm -f "$promisor_marker"
 
 included_git_config="$TMP/included-git-config"
 printf '[user]\n\tname = forged include\n' >"$included_git_config"
