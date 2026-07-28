@@ -9,8 +9,8 @@ date: 2026-07-27
 ## Landing state
 
 - Worktree:
-  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-round3-repair`
-- Branch: `split/local-distribution-proof-round3-repair-4274cae20`
+  `/Users/angerman/Projects/iohk/cardano-bean-local-distribution-proof-source-shell-repair`
+- Branch: `split/local-distribution-proof-source-shell-repair-cd02f425`
 - Reviewed predecessor: `49c1acb657855ad307b264bccfa9084f014c2322`
 - Rejected review tip: `79c4f5f00da4d1d184f49a751d3b8040f2992fa4`
 - Repair-base backup: `backup/local-distribution-proof-hardening-reviewed-79c4f5f00`
@@ -23,6 +23,12 @@ date: 2026-07-27
 - Round-three RED: `f90a72d8a`
 - Round-three GREEN: `ed9a26fd7`
 - Rejected-tip backup: `backup/local-distribution-proof-round3-rejected-4274cae20`
+- Source/shell repair base: `cd02f425f380e2eca62cf335056f731656e2a8b8`
+- Source/shell rejected-tip backup:
+  `backup/local-distribution-proof-round3-rejected-cd02f425`
+- Source/shell RED commits: `07176d084`, `cf712be47`, and `3815ba741`
+- Source/shell fixture isolation: `55f024b`
+- Source/shell GREEN: `d46130f3d`
 - Merge/push state: not merged and not pushed.
 
 ## Read first
@@ -54,10 +60,23 @@ records local-only evidence for:
 
 The final hardening closes the independent-review gaps rather than relying on asserted properties:
 
+- the coordinator and standalone verifier are entered with an exact privileged Bash and require
+  an immutable, strictly sorted `command/path` system-tool manifest. They replace `PATH` with a
+  sealed private shim directory, bind the original and resolved tool paths, identities, modes,
+  link targets, and hashes, and recheck those authorities throughout the proof;
+- all child proof scripts execute through the explicit Bash with
+  `--noprofile --norc -p`. The private Bash and Gradle shims bind the same exact shell target,
+  Gradle is pinned to the supplied JDK with auto-detection disabled, and Bash/JVM/Gradle startup
+  and project-injection variables are cleared and proven absent at both ends of execution;
 - the executing coordinator checkout, candidate checkout, and both run clones must be independent,
   non-containing clean exact-SHA roots. Their canonical Git common directories and object stores
   are pairwise disjoint, have distinct identities, and have no shared regular-file inodes; linked
   worktrees sharing one common object store are rejected;
+- source authority rejects replacement refs, grafts, shallow state, alternates, promisor/partial
+  clones, fsmonitor configuration/index extensions, and assume-unchanged or skip-worktree flags.
+  HEAD and tree resolution use `--no-replace-objects`; index state is tied to the raw source tree;
+  and every tracked working file is rehashed as a raw Git blob with its executable bit checked
+  independently of clean/smudge or diff filters;
 - the accepted artifact repository is copied without hard links into a private
   `artifact-repository-snapshot`, reverified against the exact tuple, sealed read-only, checked
   after every phase, and is the only repository URI any Gradle consumer receives;
@@ -70,8 +89,9 @@ The final hardening closes the independent-review gaps rather than relying on as
   mode, target path, and target hash are bound into the proof. Git environment overrides are
   cleared, global/system configuration is disabled, PATH-shadow Git executables are never used,
   and the verifier recreates and rechecks the same authority independently;
-- `census-rows.tsv` proves exactly `DIST-BITGONG` and `DIST-KALXAS`, while explicitly leaving
-  `NATIVE-CRYPTO`, `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE` open under D-06/D-08;
+- `census-rows.tsv` proves exactly `DIST-BITGONG` and `DIST-KALXAS`, the verifier emits exactly one
+  `verified_rows=DIST-BITGONG,DIST-KALXAS` result row, and `NATIVE-CRYPTO`,
+  `NATIVE-NODE.DIFFUSION`, and `NATIVE-STORAGE` remain open under D-06/D-08;
 - `identities.tsv` binds live coordinator, candidate, artifact-input, and proof-output roots and
   derives every deleted private role from the exact output-parent/name work-root pattern. The
   standalone verifier repeats the runner's pairwise external-root disjointness checks, rejects
@@ -99,7 +119,9 @@ The verifier interface reserved for the outer acceptance bundle is:
       --bundle IMMUTABLE_DISTRIBUTION_PROOF \
       --artifact-repository VERIFIED_ARTIFACT_REPOSITORY \
       --expected-git IMMUTABLE_GIT \
+      --expected-bash IMMUTABLE_BASH \
       --expected-gradle IMMUTABLE_GRADLE \
+      --expected-system-tools IMMUTABLE_COMMAND_PATH_TSV \
       --expected-java-home IMMUTABLE_JDK \
       --expected-libsodium DIRECTORY \
       --expected-libblst DIRECTORY \
@@ -120,7 +142,8 @@ durable-publication, deployment, credential-transfer, or live-system authority.
 
 - RED failed on the absent coordinator as intended.
 - `bash -n` on both new scripts and their fixture: pass.
-- `scripts/test/local-split-distribution-proof-test.sh`: pass after final hardening.
+- `scripts/test/local-split-distribution-proof-test.sh`: pass after source/shell repair, including
+  the complete slow positive and rejection matrix.
 - focused Nix ShellCheck on the final-hardening coordinator, verifier, and fixture: pending a
   Forge-PDF-regeneration-free window.
 - `scripts/lode-check.sh` and `scripts/lode-index.sh --check`: pass.
@@ -138,13 +161,18 @@ durable-publication, deployment, credential-transfer, or live-system authority.
   PATH-shadow Git executable, coherently nested proof/artifact roots, a forged work-root layout,
   replacement of the verifier temp root without deleting the replacement, a coherently forged
   native runtime observation, and distinct initial/final runtime rechecks.
+- Source/shell negatives cover replacement refs, assume-unchanged and skip-worktree state,
+  fsmonitor index state, promisor configuration, shallow history, grafts, object alternates,
+  coordinator hidden bytes, PATH-shadow Git/Bash/system tools, `BASH_ENV`, JVM/Gradle injection,
+  and exact `verified_rows` cardinality. Destructive source-authority cases run only against fresh
+  disjoint fixture clones so the baseline proof roots remain byte-exact.
 
 The real two-build node distribution, native/consumer executions, and real 13-application Gradle
 proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently review the round-three repair range `4274cae20..ed9a26fd7` plus this handoff.
+1. Independently review the source/shell repair range `cd02f425..d46130f3d` plus this handoff.
 2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
 3. Classify the three new paths in the final extraction/shared-placement manifests.
 4. When the Forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
