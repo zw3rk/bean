@@ -29,6 +29,12 @@ date: 2026-07-27
 - Source/shell RED commits: `07176d084`, `cf712be47`, and `3815ba741`
 - Source/shell fixture isolation: `55f024b`
 - Source/shell GREEN: `d46130f3d`
+- Rejected source/shell review tip: `8d167d1ba`
+- Final authority-repair RED: `c1108386b`
+- Final authority-repair GREEN: `0e25372a8`
+- Final authority-repair handoff: this document commit
+- Final authority-repair backup:
+  `backup/local-distribution-proof-source-shell-repair-final`
 - Merge/push state: not merged and not pushed.
 
 ## Read first
@@ -138,14 +144,39 @@ Native rows require their separate exact native/platform evidence.
 This is local same-host machine evidence only. It grants no D-08 cross-platform, remote,
 durable-publication, deployment, credential-transfer, or live-system authority.
 
+The final authority repair is implemented but remains pending a fresh independent review on a
+clean immutable tip. It adds the following local-correctness constraints:
+
+- runner and verifier clear Perl startup variables before their first Perl invocation and retain
+  the existing Bash/JVM/Gradle environment clearing for every proof child;
+- production inputs are checked before bootstrap tools run, reject caller-owned or writable
+  ancestry, and accept immutable multi-user Nix paths whose symlink targets resolve to separately
+  checked immutable paths;
+- the full scripts parse and execute under macOS Bash 3.2, including fixture runs;
+- Git raw configuration, HEAD, index, and object-store topology are recorded into the source
+  authority and checked again after proof execution. Includes, behavior-changing filters, linked
+  object storage, and identity replacement are rejected before their values can affect an
+  accepted result;
+- the complete JDK directory closure, including internal symlink targets and file contents, is
+  recorded as `jdk-closure.tsv` and compared at the proof boundary;
+- stage, materializer, and verifier entry scripts execute from private committed-blob snapshots
+  held open by descriptor, while their repository root remains explicit;
+- child temporary files are confined to private roots created after tool bootstrap; and
+- cleanup checks both parent and root identities, retains an unexpected replacement, and reports
+  the identity mismatch instead of removing the replacement.
+
 ## Verification
 
 - RED failed on the absent coordinator as intended.
-- `bash -n` on both new scripts and their fixture: pass.
-- `scripts/test/local-split-distribution-proof-test.sh`: pass after source/shell repair, including
-  the complete slow positive and rejection matrix.
-- focused Nix ShellCheck on the final-hardening coordinator, verifier, and fixture: pending a
-  Forge-PDF-regeneration-free window.
+- `bash -n` on the coordinator, verifier, stage, materializer, and fixture: pass.
+- `scripts/test/local-split-distribution-proof-test.sh`: pass at final authority-repair GREEN,
+  including the complete slow positive and rejection matrix.
+- focused `system-cleanup` selector: pass with both exact moves at status zero, replacement
+  device/inode identity retained, and both runtime-root and system-tool-root replacements
+  reported and retained by cleanup.
+- focused `git-tail` selector: pass across the Git authority, cleanup, root-layout, runtime,
+  descriptor-swap, and remaining tail cases.
+- focused Nix ShellCheck on the coordinator, verifier, stage, materializer, and fixture: pass.
 - `scripts/lode-check.sh` and `scripts/lode-index.sh --check`: pass.
 - `git diff --check`: pass.
 - Synthetic negatives pass for forged and omitted payloads, trailing manifest data, symlink and
@@ -166,16 +197,23 @@ durable-publication, deployment, credential-transfer, or live-system authority.
   coordinator hidden bytes, PATH-shadow Git/Bash/system tools, `BASH_ENV`, JVM/Gradle injection,
   and exact `verified_rows` cardinality. Destructive source-authority cases run only against fresh
   disjoint fixture clones so the baseline proof roots remain byte-exact.
+- Final authority-repair negatives cover Perl startup variables, caller-owned production
+  ancestry, complete-JDK mutation, Git includes/filters/object-store topology, concurrent
+  config/HEAD/index/object replacement, bootstrap/runtime temporary-directory capture,
+  unexpected cleanup-root replacement, descriptor-bound verifier/stage/materializer execution,
+  macOS Bash 3.2 runtime, and exact
+  `verified_rows=DIST-BITGONG,DIST-KALXAS` output.
 
 The real two-build node distribution, native/consumer executions, and real 13-application Gradle
 proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently review the source/shell repair range `cd02f425..d46130f3d` plus this handoff.
+1. Independently review the immutable final repair tip frozen at
+   `backup/local-distribution-proof-source-shell-repair-final` plus this handoff.
 2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
 3. Classify the three new paths in the final extraction/shared-placement manifests.
-4. When the Forge PDF regeneration is absent, run focused ShellCheck in `nix develop`.
+4. Preserve the passing focused ShellCheck result when the immutable tip is reviewed.
 5. At final C and again at T, invoke the production coordinator with the exact artifact tuple,
    all three reviewed owner proof bundles, the pinned Gradle executable, and a new external output.
 6. Update the outer acceptance packager to pass the exact expected tool/artifact arguments, then
