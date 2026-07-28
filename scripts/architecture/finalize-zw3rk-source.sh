@@ -99,12 +99,12 @@ JAVA_TOOL=
 SYSTEM_BIN_TOOL=
 TEMP_ROOT=
 STATE_FILE_IDENTITY=
+STATE_FILE_SHA256=
 STATE_WRITE_COMPROMISED=0
 RENAME_BROKER_PID=
 RENAME_BROKER_HELPER=
 RENAME_BROKER_HELPER_IDENTITY=
 RENAME_BROKER_HELPER_SHA256=
-RENAME_BROKER_CONTROL_ROOT=
 RENAME_BROKER_ARMED=0
 RENAME_BROKER_BUSY=0
 
@@ -166,6 +166,10 @@ seal_runtime_path() {
 
 sha256_file() {
   shasum -a 256 "$1" | awk '{print $1}'
+}
+
+sha256_stream() {
+  shasum -a 256 | awk '{print $1}'
 }
 
 contains_control() {
@@ -390,7 +394,7 @@ write_exclusive_temporary_file() {
   local label=$5
   [[ "$template" != */* && "$template" == *XXXXXX* ]] \
     || fail "$label has an invalid temporary template"
-  perl -MFile::Temp=tempfile -MFcntl=:mode -e '
+  perl -MFile::Temp=tempfile -MFcntl=:mode -MDigest::SHA -e '
     use strict;
     use warnings;
     my ($parent, $expected_parent, $template, $mode) = @ARGV;
@@ -410,10 +414,12 @@ write_exclusive_temporary_file() {
         && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
         && $opened[3] == 1;
     my $buffer;
+    my $digest = Digest::SHA->new(256);
     while (1) {
       my $read = sysread(STDIN, $buffer, 65536);
       die "read: $!\n" unless defined $read;
       last if $read == 0;
+      $digest->add(substr($buffer, 0, $read));
       my $offset = 0;
       while ($offset < $read) {
         my $written = syswrite($output, $buffer, $read - $offset, $offset);
@@ -427,7 +433,7 @@ write_exclusive_temporary_file() {
       unless @opened && @named && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
         && $opened[3] == 1 && ($opened[2] & 07777) == oct($mode);
     close($output) or die "close: $!\n";
-    print "$parent/$name\t$opened[0]:$opened[1]\n";
+    print "$parent/$name\t$opened[0]:$opened[1]\t", $digest->hexdigest, "\n";
   ' "$parent" "$expected_parent_identity" "$template" "$mode" 2>/dev/null \
     || fail "$label could not be created and written through one exclusive descriptor"
 }
@@ -1207,14 +1213,13 @@ validate_authority() {
     || fail "authority expected Git identities are malformed"
 }
 
-write_git_tree_ledger() {
+emit_git_tree_ledger() {
   local repository=$1
   local commit=$2
-  local output=$3
   perl -MDigest::SHA -e '
     use strict;
     use warnings;
-    my ($git, $repository, $commit, $output) = @ARGV;
+    my ($git, $repository, $commit) = @ARGV;
     open(my $ls, "-|", $git, "-c", "core.hooksPath=/dev/null", "-C",
       $repository, "ls-tree", "-rz", "--full-tree", $commit)
       or die "cannot run git ls-tree: $!\n";
@@ -1240,11 +1245,10 @@ write_git_tree_ledger() {
         $digest->hexdigest, $object)];
     }
     close($ls) or die "git ls-tree failed\n";
-    open(my $out, ">:raw", $output) or die "cannot create ledger: $!\n";
-    print {$out} "mode\ttype\tpath\tsha256\tgit_object\n";
-    print {$out} $_->[1], "\n" for sort { $a->[0] cmp $b->[0] } @row;
-    close($out) or die "cannot close ledger: $!\n";
-  ' "$GIT_TOOL" "$repository" "$commit" "$output" \
+    binmode(STDOUT, ":raw");
+    print "mode\ttype\tpath\tsha256\tgit_object\n";
+    print $_->[1], "\n" for sort { $a->[0] cmp $b->[0] } @row;
+  ' "$GIT_TOOL" "$repository" "$commit" \
     || fail "could not generate Git tree ledger"
 }
 
@@ -1268,18 +1272,12 @@ validate_runner_owner_evidence() {
     || fail "$([[ "$owner" == zw3rk ]] && printf zw3rk || printf %s "$owner") final tree evidence SHA-256 mismatch"
   [[ $("$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" rev-parse HEAD) == \
     "$expected_head" ]] || fail "$owner repository HEAD differs from accepted evidence"
-  local temporary
-  temporary=$(mktemp "$TEMP_ROOT/bean-final-tree.XXXXXX")
-  local temporary_identity
-  temporary_identity=$(path_identity "$temporary")
   fixture_interrupt before-owner-tree-ledger-write
-  write_git_tree_ledger "$repository" HEAD "$temporary"
-  [[ -f "$temporary" && ! -L "$temporary" \
-    && $(path_identity "$temporary") == "$temporary_identity" ]] \
-    || fail "$owner temporary tree ledger identity changed"
-  if ! cmp -s "$temporary" "$evidence/final-tree.tsv"; then
+  if ! emit_git_tree_ledger "$repository" HEAD \
+    | cmp -s - "$evidence/final-tree.tsv"; then
     fail "$owner repository tree differs from accepted evidence"
   fi
+  fixture_interrupt after-owner-tree-ledger-write
 }
 
 validate_runner_archive() {
@@ -1396,24 +1394,11 @@ git_common_dir() {
   printf '%s\n' "$common"
 }
 
-write_ref_ledger() {
-  local repository=$1
-  local output=$2
-  emit_ref_ledger "$repository" >"$output"
-}
-
 emit_ref_ledger() {
   local repository=$1
   "$GIT_TOOL" -c core.hooksPath=/dev/null -C "$repository" for-each-ref \
     --format='%(refname)%09%(objectname)%09%(objecttype)%09%(symref)' refs \
     | LC_ALL=C sort
-}
-
-write_hook_ledger() {
-  local repository=$1
-  local cut_sha=$2
-  local output=$3
-  emit_hook_ledger "$repository" "$cut_sha" >"$output"
 }
 
 emit_hook_ledger() {
@@ -1709,9 +1694,10 @@ cold_verify() {
         || fail "fixture cold barrier requires ready and release paths"
       validate_lexical_absolute_path "$cold_ready" "fixture cold barrier ready"
       validate_lexical_absolute_path "$cold_release" "fixture cold barrier release"
-      path_contains "$ARG_FIXTURE_ROOT" "$cold_ready" \
-        && path_contains "$ARG_FIXTURE_ROOT" "$cold_release" \
-        || fail "fixture cold barrier path escapes its sandbox"
+      if ! path_contains "$ARG_FIXTURE_ROOT" "$cold_ready" \
+        || ! path_contains "$ARG_FIXTURE_ROOT" "$cold_release"; then
+        fail "fixture cold barrier path escapes its sandbox"
+      fi
       fixture_environment+=(
         "BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_READY=$cold_ready"
         "BEAN_ZW3RK_FINALIZER_TEST_COLD_BARRIER_RELEASE=$cold_release"
@@ -1866,18 +1852,11 @@ validate_final_repository() {
   [[ $(sha256_file "$repository/.git/config") == \
     "$(property "$finalization/plan.properties" final_config_sha256)" ]] \
     || fail "final repository config differs from accepted plan"
-  local temporary
-  temporary=$(mktemp "$TEMP_ROOT/bean-final-refs.XXXXXX")
-  local temporary_identity
-  temporary_identity=$(path_identity "$temporary")
   fixture_interrupt before-final-ref-ledger-write
-  write_ref_ledger "$repository" "$temporary"
-  [[ -f "$temporary" && ! -L "$temporary" \
-    && $(path_identity "$temporary") == "$temporary_identity" ]] \
-    || fail "final repository temporary ref ledger identity changed"
-  [[ $(sha256_file "$temporary") == \
+  [[ $(emit_ref_ledger "$repository" | sha256_stream) == \
     "$(property "$finalization/plan.properties" final_refs_sha256)" ]] \
     || fail "final repository refs differ from accepted plan"
+  fixture_interrupt after-final-ref-ledger-write
   [[ $(tree_fingerprint "$repository" 1) == \
     "$(property "$finalization/plan.properties" final_tree_fingerprint)" ]] \
     || fail "final repository no-follow ledger differs from accepted plan"
@@ -1899,25 +1878,16 @@ validate_original_against_plan() {
   [[ $(tree_fingerprint "$repository" 1) == \
     "$(property "$plan" source_tree_fingerprint)" ]] \
     || fail "original repository no-follow ledger differs from prepared evidence"
-  local refs hooks
-  refs=$(mktemp "$TEMP_ROOT/bean-original-refs.XXXXXX")
-  hooks=$(mktemp "$TEMP_ROOT/bean-original-hooks.XXXXXX")
-  local refs_identity hooks_identity
-  refs_identity=$(path_identity "$refs")
-  hooks_identity=$(path_identity "$hooks")
   fixture_interrupt before-original-ref-ledger-write
-  write_ref_ledger "$repository" "$refs"
+  [[ $(emit_ref_ledger "$repository" | sha256_stream) == \
+    "$(property "$plan" source_refs_sha256)" ]] \
+    || fail "original repository refs differ from prepared evidence"
+  fixture_interrupt after-original-ref-ledger-write
   fixture_interrupt before-original-hook-ledger-write
-  write_hook_ledger "$repository" "$ARG_CUT_SHA" "$hooks"
-  [[ -f "$refs" && ! -L "$refs" \
-    && $(path_identity "$refs") == "$refs_identity" \
-    && -f "$hooks" && ! -L "$hooks" \
-    && $(path_identity "$hooks") == "$hooks_identity" ]] \
-    || fail "original repository temporary ledger identity changed"
-  if [[ $(sha256_file "$refs") != "$(property "$plan" source_refs_sha256)" \
-    || $(sha256_file "$hooks") != "$(property "$plan" source_hooks_sha256)" ]]; then
-    fail "original repository refs/hooks differ from prepared evidence"
-  fi
+  [[ $(emit_hook_ledger "$repository" "$ARG_CUT_SHA" | sha256_stream) == \
+    "$(property "$plan" source_hooks_sha256)" ]] \
+    || fail "original repository hooks differ from prepared evidence"
+  fixture_interrupt after-original-hook-ledger-write
 }
 
 clear_rename_broker() {
@@ -1927,7 +1897,6 @@ clear_rename_broker() {
   RENAME_BROKER_HELPER=
   RENAME_BROKER_HELPER_IDENTITY=
   RENAME_BROKER_HELPER_SHA256=
-  RENAME_BROKER_CONTROL_ROOT=
   RENAME_BROKER_ARMED=0
   RENAME_BROKER_BUSY=0
 }
@@ -1978,7 +1947,6 @@ start_rename_broker() {
   RENAME_BROKER_HELPER=$helper
   RENAME_BROKER_HELPER_IDENTITY=$expected_identity
   RENAME_BROKER_HELPER_SHA256=$expected_sha
-  RENAME_BROKER_CONTROL_ROOT=$control_root
   IFS= read -r response <&9 \
     || fail "bound rename broker did not become ready"
   [[ "$response" == READY ]] \
@@ -2089,20 +2057,109 @@ broker_rename() {
   return "$result"
 }
 
+known_finalization_state() {
+  case "$1" in
+    FINAL_PREPARED|SOURCE_MOVE_PENDING|SOURCE_BACKED_UP|FINAL_MOVE_PENDING|\
+    FINAL_PUBLISHED_UNVERIFIED|ZW3RK_SOURCE_FINALIZED|\
+    ROLLBACK_FINAL_MOVE_PENDING|ROLLBACK_SOURCE_RESTORE_PENDING|\
+    ROLLBACK_STAGE_RESTORE_PENDING|RECOVERY_SOURCE_MOVE_PENDING|\
+    RECOVERY_FINAL_MOVE_PENDING|RECOVERY_FAILED_FINAL_MOVE_PENDING) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+emit_state() {
+  local state=$1
+  local plan=$2
+  known_finalization_state "$state" \
+    || fail "unknown finalization state: $state"
+  printf 'format=bean-zw3rk-source-finalization-state-v1\n'
+  printf 'state=%s\n' "$state"
+  printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
+  printf 'authority=%s\n' "$ARG_AUTHORITY"
+  printf 'authority_identity=%s\n' "$(property "$plan" authority_identity)"
+  printf 'authority_sha256=%s\n' "$(property "$plan" authority_sha256)"
+  printf 'source_inode=%s\n' "$(property "$plan" source_inode)"
+  printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
+  printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
+  printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
+  printf 'final_tree_fingerprint=%s\n' \
+    "$(property "$plan" final_tree_fingerprint)"
+  printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
+  printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
+  printf 'git_tool_path=%s\n' "$(property "$plan" git_tool_path)"
+  printf 'git_tool_mode=%s\n' "$(property "$plan" git_tool_mode)"
+  printf 'git_tool_identity=%s\n' "$(property "$plan" git_tool_identity)"
+  printf 'git_tool_sha256=%s\n' "$(property "$plan" git_tool_sha256)"
+  printf 'git_tool_version=%s\n' "$(property "$plan" git_tool_version)"
+  printf 'make_tool_path=%s\n' "$(property "$plan" make_tool_path)"
+  printf 'make_tool_mode=%s\n' "$(property "$plan" make_tool_mode)"
+  printf 'make_tool_identity=%s\n' "$(property "$plan" make_tool_identity)"
+  printf 'make_tool_sha256=%s\n' "$(property "$plan" make_tool_sha256)"
+  printf 'make_tool_version=%s\n' "$(property "$plan" make_tool_version)"
+  printf 'cc_tool_path=%s\n' "$(property "$plan" cc_tool_path)"
+  printf 'cc_tool_mode=%s\n' "$(property "$plan" cc_tool_mode)"
+  printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
+  printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
+  printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
+  printf 'gradle_tool_path=%s\n' "$(property "$plan" gradle_tool_path)"
+  printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
+  printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
+  printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
+  printf 'gradle_runtime_root=%s\n' "$(property "$plan" gradle_runtime_root)"
+  printf 'gradle_runtime_identity=%s\n' \
+    "$(property "$plan" gradle_runtime_identity)"
+  printf 'gradle_runtime_fingerprint=%s\n' \
+    "$(property "$plan" gradle_runtime_fingerprint)"
+  printf 'java_home=%s\n' "$(property "$plan" java_home)"
+  printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
+  printf 'java_home_fingerprint=%s\n' \
+    "$(property "$plan" java_home_fingerprint)"
+  printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
+  printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
+  printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
+  printf 'java_tool_sha256=%s\n' "$(property "$plan" java_tool_sha256)"
+  printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
+  printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
+  printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
+  printf 'runner_state_sha256=%s\n' "$(property "$plan" runner_state_sha256)"
+  printf 'downstream_validation_identity=%s\n' \
+    "$(property "$plan" downstream_validation_identity)"
+  printf 'downstream_validation_sha256=%s\n' \
+    "$(property "$plan" downstream_validation_sha256)"
+  printf 'downstream_validation_digest_identity=%s\n' \
+    "$(property "$plan" downstream_validation_digest_identity)"
+  printf 'downstream_validation_digest_sha256=%s\n' \
+    "$(property "$plan" downstream_validation_digest_sha256)"
+  printf 'artifact_tuple_identity=%s\n' \
+    "$(property "$plan" artifact_tuple_identity)"
+  printf 'artifact_tuple_sha256=%s\n' \
+    "$(property "$plan" artifact_tuple_sha256)"
+}
+
+state_sha256() {
+  emit_state "$1" "$2" | sha256_stream
+}
+
 write_state() {
   local state=$1
   local state_path="$FINALIZATION_ROOT/state.properties"
   local destination_identity=absent
+  local destination_sha=
   if [[ -e "$state_path" || -L "$state_path" ]]; then
     [[ -f "$state_path" && ! -L "$state_path" ]] \
       || fail "existing finalization state must be a regular no-follow file"
     destination_identity=$(path_identity "$state_path")
   fi
   if [[ -n "$STATE_FILE_IDENTITY" ]]; then
-    if [[ "$destination_identity" != "$STATE_FILE_IDENTITY" ]]; then
+    if [[ "$destination_identity" != "$STATE_FILE_IDENTITY" \
+      || -z "$STATE_FILE_SHA256" ]] \
+      || ! bound_single_link_file "$state_path" "$STATE_FILE_IDENTITY" 0600 \
+      || [[ $(sha256_file "$state_path") != "$STATE_FILE_SHA256" ]]; then
       STATE_WRITE_COMPROMISED=1
-      fail "finalization state destination identity changed"
+      fail "finalization state destination identity or bytes changed"
     fi
+    destination_sha=$STATE_FILE_SHA256
   elif [[ "$destination_identity" != absent ]]; then
     STATE_WRITE_COMPROMISED=1
     fail "initial finalization state destination must be absent"
@@ -2115,77 +2172,23 @@ write_state() {
   temporary_record=$(
     (
       umask 077
-      printf 'format=bean-zw3rk-source-finalization-state-v1\n'
-      printf 'state=%s\n' "$state"
-      printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
-      printf 'authority=%s\n' "$ARG_AUTHORITY"
-      printf 'authority_identity=%s\n' "$(property "$plan" authority_identity)"
-      printf 'authority_sha256=%s\n' "$(property "$plan" authority_sha256)"
-      printf 'source_inode=%s\n' "$(property "$plan" source_inode)"
-      printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
-      printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
-      printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
-      printf 'final_tree_fingerprint=%s\n' \
-        "$(property "$plan" final_tree_fingerprint)"
-      printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
-      printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
-      printf 'git_tool_path=%s\n' "$(property "$plan" git_tool_path)"
-      printf 'git_tool_mode=%s\n' "$(property "$plan" git_tool_mode)"
-      printf 'git_tool_identity=%s\n' "$(property "$plan" git_tool_identity)"
-      printf 'git_tool_sha256=%s\n' "$(property "$plan" git_tool_sha256)"
-      printf 'git_tool_version=%s\n' "$(property "$plan" git_tool_version)"
-      printf 'make_tool_path=%s\n' "$(property "$plan" make_tool_path)"
-      printf 'make_tool_mode=%s\n' "$(property "$plan" make_tool_mode)"
-      printf 'make_tool_identity=%s\n' "$(property "$plan" make_tool_identity)"
-      printf 'make_tool_sha256=%s\n' "$(property "$plan" make_tool_sha256)"
-      printf 'make_tool_version=%s\n' "$(property "$plan" make_tool_version)"
-      printf 'cc_tool_path=%s\n' "$(property "$plan" cc_tool_path)"
-      printf 'cc_tool_mode=%s\n' "$(property "$plan" cc_tool_mode)"
-      printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
-      printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
-      printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
-      printf 'gradle_tool_path=%s\n' "$(property "$plan" gradle_tool_path)"
-      printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
-      printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
-      printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
-      printf 'gradle_runtime_root=%s\n' "$(property "$plan" gradle_runtime_root)"
-      printf 'gradle_runtime_identity=%s\n' \
-        "$(property "$plan" gradle_runtime_identity)"
-      printf 'gradle_runtime_fingerprint=%s\n' \
-        "$(property "$plan" gradle_runtime_fingerprint)"
-      printf 'java_home=%s\n' "$(property "$plan" java_home)"
-      printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
-      printf 'java_home_fingerprint=%s\n' \
-        "$(property "$plan" java_home_fingerprint)"
-      printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
-      printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
-      printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
-      printf 'java_tool_sha256=%s\n' "$(property "$plan" java_tool_sha256)"
-      printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
-      printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
-      printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
-      printf 'runner_state_sha256=%s\n' "$(property "$plan" runner_state_sha256)"
-      printf 'downstream_validation_identity=%s\n' \
-        "$(property "$plan" downstream_validation_identity)"
-      printf 'downstream_validation_sha256=%s\n' \
-        "$(property "$plan" downstream_validation_sha256)"
-      printf 'downstream_validation_digest_identity=%s\n' \
-        "$(property "$plan" downstream_validation_digest_identity)"
-      printf 'downstream_validation_digest_sha256=%s\n' \
-        "$(property "$plan" downstream_validation_digest_sha256)"
-      printf 'artifact_tuple_identity=%s\n' \
-        "$(property "$plan" artifact_tuple_identity)"
-      printf 'artifact_tuple_sha256=%s\n' \
-        "$(property "$plan" artifact_tuple_sha256)"
+      emit_state "$state" "$plan"
     ) | write_exclusive_temporary_file "$FINALIZATION_ROOT" \
       "$state_parent_identity" '.state.properties.tmp.XXXXXXXX' 0600 \
       "finalization state temporary"
   )
-  local temporary temporary_identity
+  local temporary remainder temporary_identity temporary_sha
   temporary=${temporary_record%%$'\t'*}
-  temporary_identity=${temporary_record#*$'\t'}
+  remainder=${temporary_record#*$'\t'}
+  temporary_identity=${remainder%%$'\t'*}
+  temporary_sha=${remainder#*$'\t'}
+  [[ "$temporary_sha" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "finalization state temporary lacks its exact byte digest"
   assert_bound_single_link_file "$temporary" "$temporary_identity" 0600 \
     "finalization state temporary"
+  [[ $(sha256_file "$temporary") == "$temporary_sha" \
+    && "$temporary_sha" == "$(state_sha256 "$state" "$plan")" ]] \
+    || fail "finalization state temporary bytes changed after descriptor write"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
     && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
     printf 'state:%s\n' "$state" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
@@ -2210,7 +2213,31 @@ write_state() {
     STATE_WRITE_COMPROMISED=1
     fail "finalization state replacement changed identity, link count, or mode"
   fi
+  if [[ $(sha256_file "$state_path") != "$temporary_sha" ]]; then
+    if [[ "$destination_identity" != absent \
+      && -n "$destination_sha" ]] \
+      && bound_single_link_file "$temporary" "$destination_identity" 0600 \
+      && [[ $(sha256_file "$temporary") == "$destination_sha" ]] \
+      && broker_rename --exchange-file "$state_path" "$temporary" \
+        "$temporary_identity" "$destination_identity" "$state_parent_identity" \
+        "$state_parent_identity" state-content-restore \
+      && bound_single_link_file "$state_path" "$destination_identity" 0600 \
+      && [[ $(sha256_file "$state_path") == "$destination_sha" ]]; then
+      STATE_FILE_IDENTITY=$destination_identity
+      STATE_FILE_SHA256=$destination_sha
+      fail "changed finalization state bytes were retained and the prior state restored"
+    fi
+    STATE_WRITE_COMPROMISED=1
+    fail "published finalization state bytes changed"
+  fi
   STATE_FILE_IDENTITY=$temporary_identity
+  STATE_FILE_SHA256=$temporary_sha
+  if [[ "$destination_identity" != absent ]]; then
+    if ! bound_single_link_file "$temporary" "$destination_identity" 0600 \
+      || [[ $(sha256_file "$temporary") != "$destination_sha" ]]; then
+      fail "previous finalization state bytes changed during exchange"
+    fi
+  fi
   sync_path "$FINALIZATION_ROOT" finalization
 }
 
@@ -2236,6 +2263,7 @@ assert_finalization_plan() {
   [[ -f "$plan" && ! -L "$plan" && -f "$state" && ! -L "$state" ]] \
     || fail "finalization plan/state is absent"
   STATE_FILE_IDENTITY=$(path_identity "$state")
+  STATE_FILE_SHA256=
   STATE_WRITE_COMPROMISED=0
   [[ $(property "$plan" format) == bean-zw3rk-source-finalization-plan-v1 \
     && $(property "$plan" cut_sha) == "$ARG_CUT_SHA" \
@@ -2286,6 +2314,16 @@ assert_finalization_plan() {
     && $(property "$plan" java_tool_sha256) == "$ARG_JAVA_TOOL_SHA256" ]] \
     || fail "finalization plan differs from explicit authority"
   validate_runtime_tools
+  local accepted_state accepted_state_sha
+  accepted_state=$(property "$state" state)
+  known_finalization_state "$accepted_state" \
+    || fail "finalization state value is not recognized"
+  accepted_state_sha=$(state_sha256 "$accepted_state" "$plan")
+  assert_bound_single_link_file "$state" "$STATE_FILE_IDENTITY" 0600 \
+    "finalization state"
+  [[ $(sha256_file "$state") == "$accepted_state_sha" ]] \
+    || fail "finalization state bytes differ from the exact state schema"
+  STATE_FILE_SHA256=$accepted_state_sha
   [[ $(property "$state" plan_sha256) == "$(sha256_file "$plan")" ]] \
     || fail "finalization plan/state integrity mismatch"
   [[ $(property "$plan" authority_identity) == "$(path_identity "$ARG_AUTHORITY")" ]] \

@@ -838,6 +838,7 @@ exercise_named_ledger_replacement() {
   fi
   local ready="$base/$label.ready"
   local release="$base/$label.release"
+  local failpoint=${barrier/before-/after-}
   local protected="$base/protected/profile/profile.jfr"
   local protected_before
   protected_before=$(sha256_file "$protected")
@@ -845,6 +846,7 @@ exercise_named_ledger_replacement() {
   BEAN_ZW3RK_FINALIZER_TEST_BARRIER="$barrier" \
   BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$ready" \
   BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$release" \
+  BEAN_ZW3RK_FINALIZER_TEST_FAILPOINT="$failpoint" \
     "$FINALIZER" "$command" "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
   local finalizer_pid=$!
   wait_for_barrier "$ready" "$finalizer_pid"
@@ -1164,6 +1166,7 @@ assert_prepared "$makeflags_environment"
 
 gradle_environment=$(new_fixture gradle-environment)
 set_finalizer_args "$gradle_environment"
+# shellcheck disable=SC2097,SC2098
 BEAN_ZW3RK_FINALIZER_TEST_EXPECT_CLEAN_COLD_ENV=1 \
 BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_GRADLE="$GRADLE_TOOL" \
 BEAN_ZW3RK_FINALIZER_TEST_EXPECTED_JAVA_HOME="$JAVA_HOME" \
@@ -1256,6 +1259,7 @@ expect_failure "PATH-shadow git" "ambient git resolution differs from authority"
 
 shadow_make=$(new_fixture shadow-make)
 mkdir "$shadow_make/tool-shadow"
+# shellcheck disable=SC2016
 {
   printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
   printf '%s\n' 'if [[ "${1-}" == --version ]]; then'
@@ -1271,6 +1275,7 @@ expect_failure "PATH-shadow make bypass" \
 
 shadow_cc=$(new_fixture shadow-cc)
 mkdir "$shadow_cc/tool-shadow"
+# shellcheck disable=SC2016
 {
   printf '%s\n' '#!/bin/bash' 'set -euo pipefail'
   printf '%s\n' 'if [[ "${1-}" == --version ]]; then'
