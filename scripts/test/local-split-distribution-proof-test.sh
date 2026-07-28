@@ -50,9 +50,28 @@ if [[ "$test_group" == authority-review-static ]]; then
         || {
           printf 'FAIL: exact descendant fixture seam is absent in %s: %s\n' \
             "$source" "$variable" >&2
-          exit 1
+            exit 1
         }
     done
+    grep -Fq \
+      'fixture-injected caller-owned production authority descendant for $label: $injected_path' \
+      "$source" \
+      || {
+        printf 'FAIL: exact descendant diagnostic is absent in %s\n' "$source" >&2
+        exit 1
+      }
+    grep -Fq 'my $injection_seen = 0;' "$source" \
+      || {
+        printf 'FAIL: exact descendant visit tracking is absent in %s\n' "$source" >&2
+        exit 1
+      }
+    grep -Fq \
+      'fixture-only forbidden ownership path was not visited for $label' \
+      "$source" \
+      || {
+        printf 'FAIL: unvisited exact descendant is accepted in %s\n' "$source" >&2
+        exit 1
+      }
   done
   for contract in \
     '^prepare_passthrough_source_tool_repository_forgery\(\)' \
@@ -1525,6 +1544,9 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
     "$verifier" "${verify_common[@]}" --bundle "$proof_output"
   unset BEAN_DIST_PROOF_TEST_FORBIDDEN_UID
 
+  nonmatching_forbidden_uid=4294967295
+  [[ "$nonmatching_forbidden_uid" != "$(id -u)" ]] \
+    || fail "fixture nonmatching forbidden UID unexpectedly names the caller"
   sealed_descendant_artifact_repository="$TMP/sealed-descendant-artifacts"
   prepare_descendant_tree_copy \
     "$artifact_repository" "$sealed_descendant_artifact_repository"
@@ -1537,15 +1559,17 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
   done
   nested_artifact_path="$sealed_descendant_artifact_repository/artifact.bin"
   expect_failure "fixture-injected exact caller-owned input descendant" \
-    "caller-owned production authority descendant for artifact repository" \
-    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_artifact_path" \
+    "fixture-injected caller-owned production authority descendant for artifact repository: $nested_artifact_path" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_UID="$nonmatching_forbidden_uid" \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_artifact_path" \
       BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="artifact repository" \
       "$coordinator" "${nested_owner_runner_args[@]}" \
         --output "$TMP/exact-forbidden-runner-proof"
   nested_bundle_path="$proof_output/node/native-smoke-1.log"
   expect_failure "fixture-injected exact caller-owned proof descendant" \
-    "caller-owned production authority descendant for distribution proof bundle" \
-    env BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_bundle_path" \
+    "fixture-injected caller-owned production authority descendant for distribution proof bundle: $nested_bundle_path" \
+    env BEAN_DIST_PROOF_TEST_FORBIDDEN_UID="$nonmatching_forbidden_uid" \
+      BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH="$nested_bundle_path" \
       BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="distribution proof bundle" \
       "$verifier" "${verify_common[@]}" --bundle "$proof_output"
 
@@ -1568,10 +1592,6 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
     "fixture-only forbidden ownership label cannot be used in production mode" \
     env BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL="distribution proof bundle" \
       /bin/bash "$verifier" "${verify_args[@]}" --bundle "$proof_output"
-
-  nonmatching_forbidden_uid=4294967295
-  [[ "$nonmatching_forbidden_uid" != "$(id -u)" ]] \
-    || fail "fixture nonmatching forbidden UID unexpectedly names the caller"
 
   writable_jdk="$TMP/descendant-writable-jdk"
   prepare_descendant_tree_copy "$JAVA_HOME" "$writable_jdk"
