@@ -613,12 +613,18 @@ system_tools="$TMP/system-tools.tsv"
 {
   printf 'command\tpath\n'
   for command in \
-    awk basename cat chmod cmp cp cut dirname find grep gzip head install ln \
-    mkdir mktemp mv perl readlink rm sed sh shasum sort stat tail tar tr uname \
-    xargs; do
+    awk basename cat chmod cmp cp cut diff dirname find grep gzip head install \
+    jar ln mkdir mktemp mv perl readlink rm sed sh shasum sort stat tail tar tr \
+    uname wc xargs; do
     path=$(type -P "$command")
     [[ -n "$path" ]] || fail "fixture system tool is absent: $command"
-    path=$(readlink -f "$path")
+    resolved=$(readlink -f "$path")
+    if [[ "${resolved##*/}" == coreutils \
+      && -x "${resolved%/*}/$command" ]]; then
+      path="${resolved%/*}/$command"
+    else
+      path="$resolved"
+    fi
     printf '%s\t%s\n' "$command" "$path"
   done
 } >"$system_tools"
@@ -679,9 +685,21 @@ verify_args=(
 )
 verify_common=(--allow-fixture "${verify_args[@]}")
 
-"$coordinator" "${common[@]}" --output "$proof_output" >"$TMP/coordinator.out"
+coordinator_command=("$coordinator")
+if [[ ${LOCAL_SPLIT_PROOF_DEBUG_COORDINATOR:-0} == 1 ]]; then
+  coordinator_command=("$test_bash" --noprofile --norc -p -x "$coordinator")
+fi
+if ! "${coordinator_command[@]}" "${common[@]}" --output "$proof_output" \
+  >"$TMP/coordinator.out" 2>&1; then
+  cat "$TMP/coordinator.out" >&2
+  fail "baseline coordinator fixture failed"
+fi
 grep -Fq 'PASS: produced local split distribution proof' "$TMP/coordinator.out" \
   || fail "coordinator did not report success"
+if [[ ${LOCAL_SPLIT_PROOF_STOP_AFTER_BASELINE:-0} == 1 ]]; then
+  printf 'PASS: baseline local split distribution proof fixture\n'
+  exit 0
+fi
 "$verifier" "${verify_common[@]}" --bundle "$proof_output" \
   >"$TMP/verifier.out"
 grep -Fq 'format=bean-local-split-distribution-proof-v1' "$TMP/verifier.out" \
@@ -1006,6 +1024,26 @@ awk -F '\t' '$5 != "clear" { bad = 1 } END { exit bad ? 1 : 0 }' \
   "$gradle_capture" \
   || fail "JVM/Gradle injection environment reached a Gradle observation or build"
 
+baseline_source_repository=$source_repository
+baseline_tool_repository=$tool_repository
+baseline_coordinator=$coordinator
+baseline_common=("${common[@]}")
+source_repository="$TMP/source-authority-candidate"
+tool_repository="$TMP/source-authority-tool"
+git clone -q --no-local --no-hardlinks \
+  "$baseline_source_repository" "$source_repository"
+git clone -q --no-local --no-hardlinks \
+  "$baseline_tool_repository" "$tool_repository"
+git -C "$source_repository" remote remove origin
+git -C "$tool_repository" remote remove origin
+coordinator="$tool_repository/scripts/architecture/run-local-split-distribution-proof.sh"
+common=("${baseline_common[@]}")
+for index in "${!common[@]}"; do
+  if [[ "${common[$index]}" == "$baseline_source_repository" ]]; then
+    common[index]="$source_repository"
+  fi
+done
+
 replacement_seed="$TMP/replacement-seed"
 git clone -q --no-local --no-hardlinks "$source_repository" "$replacement_seed"
 printf '# replacement tree\n' >>"$replacement_seed/.gitignore"
@@ -1079,13 +1117,10 @@ expect_failure "coordinator assume-unchanged working bytes" \
   "$coordinator" "${common[@]}" --output "$TMP/tool-assume-unchanged-proof"
 git -C "$tool_repository" update-index --no-assume-unchanged .gitignore
 git -C "$tool_repository" checkout -- .gitignore
-git -C "$source_repository" read-tree --reset "$source_sha"
-git -C "$source_repository" checkout-index -a -f
-git -C "$source_repository" update-index --refresh >/dev/null
-if ! git -C "$source_repository" diff-files --quiet --ignore-submodules=none --; then
-  git -C "$source_repository" diff-files --name-status >&2
-  fail "source-authority negative tests did not restore candidate tracked bytes"
-fi
+source_repository=$baseline_source_repository
+tool_repository=$baseline_tool_repository
+coordinator=$baseline_coordinator
+common=("${baseline_common[@]}")
 
 nested_artifact="$source_repository/.git/nested-artifacts"
 nested_bundle="$source_repository/.git/nested-proof"
