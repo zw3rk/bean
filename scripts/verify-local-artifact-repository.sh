@@ -2,10 +2,19 @@
 # Verify one disposable CUT-04 repository against the checked accepted artifact family.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required}
+    CHECKER=${BEAN_SPLIT_TOOL_CHECK_ARTIFACT_PUBLICATION:?bound artifact checker is required}
+    GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_ARTIFACT_EVIDENCE:?bound artifact generator is required}
+    ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+    CHECKER="$ROOT/scripts/check-local-artifact-publication.sh"
+    GENERATOR="$ROOT/scripts/generate-local-artifact-evidence.sh"
+    ;;
+esac
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
-CHECKER="$ROOT/scripts/check-local-artifact-publication.sh"
-GENERATOR="$ROOT/scripts/generate-local-artifact-evidence.sh"
 SOURCE_SHA=
 SOURCE_REPOSITORY="$ROOT"
 REPOSITORY=
@@ -348,7 +357,7 @@ if [[ -n "$COMPARE_REPOSITORY" ]]; then
     || fail "comparison repository must differ from the first repository"
   assert_safe_repository_tree "$COMPARE_REPOSITORY"
 fi
-"$CHECKER" "$ROOT" >/dev/null
+bash "$CHECKER" "$ROOT" >/dev/null
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 GROUP_PATH=com/zw3rk/bean
 EVIDENCE="$REPOSITORY/.bean-evidence"
@@ -421,7 +430,7 @@ while IFS=$'\t' read -r relative expected; do
   fi
 done <"$EVIDENCE/sha256sums.tsv"
 
-"$GENERATOR" --check --source-sha "$SOURCE_SHA" --repository "$REPOSITORY" >/dev/null
+bash "$GENERATOR" --check --source-sha "$SOURCE_SHA" --repository "$REPOSITORY" >/dev/null
 
 perl - "$REPOSITORY" "$EVIDENCE/dependency-ledger.tsv" "$VERSION" "$GROUP_PATH" <<'PERL'
 use strict;
@@ -450,7 +459,7 @@ close $ledger or die "cannot close $ledger_path: $!\n";
 PERL
 
 if [[ -n "$COMPARE_REPOSITORY" ]]; then
-  "$0" --source-repository "$SOURCE_REPOSITORY" \
+  bash "$0" --source-repository "$SOURCE_REPOSITORY" \
     --source-sha "$SOURCE_SHA" "$COMPARE_REPOSITORY" >/dev/null
   if ! cmp -s \
     <(complete_tree_manifest "$REPOSITORY") \

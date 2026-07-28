@@ -10,7 +10,10 @@ fi
 if (($#)); then
   ROOT=$(cd "$1" && pwd -P)
 else
-  ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+  case "${BASH_SOURCE[0]}" in
+    /dev/fd/*) ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required} ;;
+    *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+  esac
 fi
 
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"

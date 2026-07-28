@@ -2,8 +2,16 @@
 # Generate or check one deterministic CUT-04 node archive plus provenance, SBOM, and checksums.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required}
+    CLOSURE_CHECKER=${BEAN_SPLIT_TOOL_CHECK_NODE_CLOSURE:?bound node closure checker is required}
+    ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+    CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
+    ;;
+esac
 MODE=
 SOURCE_SHA=
 OS=
@@ -101,7 +109,7 @@ EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
 if [[ "$MODE" == "check" ]]; then
   TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
   trap 'remove_tree "$TMP_CHECK"' EXIT
-  "$0" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  bash "$0" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$BUNDLE" --repository "$TMP_CHECK" >/dev/null
   if ! diff -r "$TMP_CHECK" "$REPOSITORY" >/dev/null; then
     diff -r "$TMP_CHECK" "$REPOSITORY" >&2 || true
@@ -132,7 +140,7 @@ if find "$BUNDLE" -print \
   | grep -Ei '(^|/)(latest|[^/]*SNAPSHOT[^/]*|[^/]*[+][^/]*)($|/)' >/dev/null; then
   fail "mutable distribution path is forbidden"
 fi
-"$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
+bash "$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
 
 perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
 use strict;

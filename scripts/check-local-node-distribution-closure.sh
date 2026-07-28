@@ -2,7 +2,10 @@
 # Reject operator/fork-analysis implementations from the retained node runtime closure.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*) ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required} ;;
+  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+esac
 INVENTORY="$ROOT/config/architecture/module-layers.tsv"
 BUNDLE=
 

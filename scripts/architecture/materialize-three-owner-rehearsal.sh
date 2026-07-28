@@ -16,13 +16,24 @@ EOF
 
 case "${BASH_SOURCE[0]}" in
   /dev/fd/*)
-    [[ -n "${BEAN_SPLIT_DESCRIPTOR_ROOT:-}" ]] \
+    [[ -n "${BEAN_SPLIT_SOURCE_DATA_ROOT:-${BEAN_SPLIT_DESCRIPTOR_ROOT:-}}" ]] \
       || { printf 'descriptor-bound source root is missing\n' >&2; exit 1; }
-    ROOT=$BEAN_SPLIT_DESCRIPTOR_ROOT
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:-$BEAN_SPLIT_DESCRIPTOR_ROOT}
     unset BEAN_SPLIT_DESCRIPTOR_ROOT
+    source_tool_bound=1
     ;;
-  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+    source_tool_bound=0
+    ;;
 esac
+if ((source_tool_bound == 1)); then
+  RESOLVER=${BEAN_SPLIT_TOOL_RESOLVE_THREE_OWNER_CUT:?bound owner resolver is required}
+  CUT_MATERIALIZER=${BEAN_SPLIT_TOOL_CUT_MATERIALIZER:?bound cut materializer is required}
+else
+  RESOLVER="$ROOT/scripts/architecture/resolve-three-owner-cut.sh"
+  CUT_MATERIALIZER="$ROOT/scripts/architecture/cut-materializer.pl"
+fi
 REPOSITORY=
 CUT_SHA=
 OWNER=
@@ -85,14 +96,14 @@ cleanup() {
 trap cleanup EXIT
 
 resolution="$temporary/resolution.tsv"
-"$ROOT/scripts/architecture/resolve-three-owner-cut.sh" \
+bash "$RESOLVER" \
   --repository "$REPOSITORY" \
   --cut-sha "$CUT_SHA" \
   --owner "$OWNER" \
   --overlay "$OVERLAY" \
   --output "$resolution"
 
-perl "$ROOT/scripts/architecture/cut-materializer.pl" materialize \
+perl "$CUT_MATERIALIZER" materialize \
   --repository "$REPOSITORY" \
   --cut-sha "$CUT_SHA" \
   --owner "$OWNER" \

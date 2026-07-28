@@ -2,8 +2,16 @@
 # Verify one pinned CUT-04 node distribution repository without trusting its archive contents.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required}
+    GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_NODE_EVIDENCE:?bound node generator is required}
+    ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+    GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+    ;;
+esac
 SOURCE_SHA=
 REPOSITORY=
 
@@ -139,7 +147,7 @@ if find "$BUNDLE" -type l -print -quit | grep -q .; then
   fail "node distribution archive contains a symlink"
 fi
 
-"$GENERATOR" --check --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+bash "$GENERATOR" --check --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$BUNDLE" --repository "$REPOSITORY" >/dev/null
 
 printf 'PASS: verified pinned local node distribution (%s, %s/%s)\n' \

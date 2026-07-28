@@ -300,13 +300,73 @@ cleanup_system_tool_path() {
 }
 
 production_ancestry_required=1
+ownership_descendant_required=1
+ownership_forbidden_uid=
+ownership_forbidden_path=
+ownership_forbidden_label=
 if ((allow_fixture == 1)); then
   production_ancestry_required=0
+  ownership_descendant_required=0
+  if [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_UID:-}" ]]; then
+    [[ "$BEAN_DIST_PROOF_TEST_FORBIDDEN_UID" =~ ^[0-9]+$ ]] \
+      || fail "fixture-only forbidden UID must be numeric"
+    ownership_descendant_required=1
+    ownership_forbidden_uid=$BEAN_DIST_PROOF_TEST_FORBIDDEN_UID
+  fi
+  if [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH:-}" \
+    || -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL:-}" ]]; then
+    [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH:-}" ]] \
+      || fail "fixture-only forbidden ownership path is required with its label"
+    [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL:-}" ]] \
+      || fail "fixture-only forbidden ownership label is required with its path"
+    ownership_forbidden_path=$BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH
+    ownership_forbidden_label=$BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL
+    case "$ownership_forbidden_label" in
+      "distribution proof bundle"|"artifact repository"|"expected JAVA_HOME"|\
+      "expected libsodium directory"|"expected blst directory"|\
+      "expected secp256k1 directory") ;;
+      *) fail "fixture-only forbidden ownership label is not a production tree label" ;;
+    esac
+    ownership_forbidden_parent=${ownership_forbidden_path%/*}
+    ownership_forbidden_name=${ownership_forbidden_path##*/}
+    [[ -n "$ownership_forbidden_parent" ]] || ownership_forbidden_parent=/
+    [[ "$ownership_forbidden_path" == /* \
+      && -n "$ownership_forbidden_name" \
+      && "$ownership_forbidden_name" != "." \
+      && "$ownership_forbidden_name" != ".." \
+      && -e "$ownership_forbidden_path" \
+      && ! -L "$ownership_forbidden_path" ]] \
+      || fail "fixture-only forbidden ownership path must be an existing absolute non-symlink"
+    ownership_forbidden_parent=$(
+      cd "$ownership_forbidden_parent" && pwd -P
+    ) || fail "fixture-only forbidden ownership path parent cannot be resolved"
+    [[ "$ownership_forbidden_path" == \
+      "${ownership_forbidden_parent%/}/$ownership_forbidden_name" ]] \
+      || fail "fixture-only forbidden ownership path must be canonical"
+    ownership_descendant_required=1
+  fi
+elif [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_UID:-}" ]]; then
+  fail "fixture-only forbidden UID cannot be used for a production proof"
+elif [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_PATH:-}" ]]; then
+  fail "fixture-only forbidden ownership path cannot be used in production mode"
+elif [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_LABEL:-}" ]]; then
+  fail "fixture-only forbidden ownership label cannot be used in production mode"
 elif [[ -f "$bundle/manifest.tsv" && ! -L "$bundle/manifest.tsv" ]]; then
   while IFS= read -r bootstrap_manifest_line; do
     [[ "$bootstrap_manifest_line" != "platform=fixture/fixture" ]] \
       || fail "fixture proof requires --allow-fixture"
   done <"$bundle/manifest.tsv"
+fi
+if ((allow_fixture == 1)) \
+  && [[ -n "${BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER:-}" ]]; then
+  fixture_verifier_barrier=$BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER
+  [[ "$fixture_verifier_barrier" == /* && -d "$fixture_verifier_barrier" \
+    && ! -L "$fixture_verifier_barrier" ]] \
+    || fail "fixture verifier barrier must be an absolute directory"
+  : >"$fixture_verifier_barrier/verifier-entry.ready"
+  while [[ ! -f "$fixture_verifier_barrier/verifier-entry.release" ]]; do
+    :
+  done
 fi
 bootstrap_system_tool_authority
 cleanup_bootstrap_system_tool_path() {
@@ -465,6 +525,76 @@ die "production authority cannot be resolved for $label\n" unless defined($resol
 $lexical_parent = "/" unless length($lexical_parent);
 walk_immutable_ancestry($lexical_parent);
 walk_immutable_ancestry($resolved);
+PERL
+}
+
+assert_production_no_caller_owned_descendants() {
+  local root=$1
+  local label=$2
+  ((ownership_descendant_required == 1)) || return 0
+  LC_ALL=C perl -MCwd=abs_path -MFile::Find - \
+    "$root" "$label" "$ownership_forbidden_uid" \
+    "$ownership_forbidden_path" "$ownership_forbidden_label" <<'PERL' \
+    || fail "production authority tree contains a caller-owned descendant: $label"
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use File::Find;
+my ($root, $label, $injected_uid, $injected_path, $injected_label) = @ARGV;
+my $forbidden_uid = length($injected_uid) ? $injected_uid : $>;
+my $canonical_root = abs_path($root);
+die "cannot resolve production authority tree for $label\n"
+  unless defined($canonical_root);
+my $scoped_injection = length($injected_path) && $label eq $injected_label;
+if ($scoped_injection) {
+  die "fixture-only forbidden ownership path is not a strict descendant for $label\n"
+    unless $injected_path ne $canonical_root
+      && index("$injected_path/", "$canonical_root/") == 0;
+}
+my $injection_seen = 0;
+find(
+  {
+    no_chdir => 1,
+    follow => 0,
+    wanted => sub {
+      my @stat = lstat($File::Find::name);
+      die "cannot inspect production authority tree for $label\n" unless @stat;
+      my $injected_match =
+        $scoped_injection && $File::Find::name eq $injected_path;
+      $injection_seen = 1 if $injected_match;
+      die "caller-owned production authority descendant for $label\n"
+        if $stat[4] == $forbidden_uid || $injected_match;
+      if (-l _) {
+        my $resolved = abs_path($File::Find::name);
+        die "unsafe production authority symlink for $label\n"
+          unless defined($resolved)
+            && index("$resolved/", "$canonical_root/") == 0;
+        my @target_stat = stat($resolved);
+        die "unsafe production authority symlink target for $label\n"
+          unless @target_stat && (-d _ || -f _);
+        die "caller-owned production authority symlink target for $label\n"
+          if $target_stat[4] == $forbidden_uid;
+        die "effectively writable production authority symlink target for $label\n"
+          if -w _;
+        die "multiply linked production authority symlink target for $label\n"
+          if -f _ && $target_stat[3] != 1;
+      } elsif (-d _) {
+        die "effectively writable production authority directory for $label\n"
+          if -w _;
+      } elsif (-f _) {
+        die "effectively writable production authority file for $label\n"
+          if -w _;
+        die "multiply linked production authority file for $label\n"
+          unless $stat[3] == 1;
+      } else {
+        die "special production authority descendant for $label\n";
+      }
+    },
+  },
+  $root,
+);
+die "fixture-only forbidden ownership path was not visited for $label\n"
+  if $scoped_injection && !$injection_seen;
 PERL
 }
 
@@ -639,14 +769,16 @@ write_jdk_closure_authority() {
   local root=$1
   local destination=$2
   LC_ALL=C perl -MCwd=abs_path -MDigest::SHA -MFile::Find - \
-    "$root" "$destination" <<'PERL' \
+    "$root" "$destination" "$ownership_descendant_required" \
+    "$ownership_forbidden_uid" <<'PERL' \
     || fail "JDK closure must be immutable, regular, and content-addressed"
 use strict;
 use warnings;
 use Cwd qw(abs_path);
 use Digest::SHA;
 use File::Find;
-my ($root, $destination) = @ARGV;
+my ($root, $destination, $check_ownership, $injected_uid) = @ARGV;
+my $forbidden_uid = length($injected_uid) ? $injected_uid : $>;
 my @row;
 find(
   {
@@ -656,6 +788,8 @@ find(
       my $path = $File::Find::name;
       my @stat = lstat($path);
       die "cannot inspect JDK closure\n" unless @stat;
+      die "JDK closure contains a caller-owned entry\n"
+        if $check_ownership && $stat[4] == $forbidden_uid;
       my $relative = $path eq $root ? "." : substr($path, length($root) + 1);
       die "unsafe JDK closure path\n" if $relative =~ /[\x00-\x1f\x7f\t]/;
       my ($type, $sha) = ("", "-");
@@ -671,6 +805,10 @@ find(
         my @target_stat = stat($resolved);
         die "JDK closure symlink target is not an immutable regular file\n"
           unless @target_stat && -f _ && !($target_stat[2] & 0222);
+        die "JDK closure contains a caller-owned entry\n"
+          if $check_ownership && $target_stat[4] == $forbidden_uid;
+        die "JDK closure symlink target is multiply linked\n"
+          unless $target_stat[3] == 1;
         open my $fh, "<:raw", $resolved
           or die "cannot read JDK closure symlink target\n";
         my $digest = Digest::SHA->new(256);
@@ -1204,8 +1342,121 @@ activate_verifier_git_path_authority() {
   assert_verifier_git_path_authority "initialization"
 }
 
-run_privileged_bash() {
-  "$expected_bash" --noprofile --norc -p "$@"
+execution_source_tool_paths=(
+  scripts/architecture/cut-materializer.pl
+  scripts/architecture/materialize-three-owner-rehearsal.sh
+  scripts/architecture/resolve-three-owner-cut.sh
+  scripts/architecture/run-local-split-distribution-proof.sh
+  scripts/architecture/verify-local-split-distribution-proof.sh
+  scripts/architecture/verify-owner-cold-proof-bundle.sh
+  scripts/check-local-artifact-publication.sh
+  scripts/check-local-node-distribution-closure.sh
+  scripts/check-three-owner-extraction-manifests.sh
+  scripts/extract-local-node-distribution.sh
+  scripts/generate-local-artifact-evidence.sh
+  scripts/generate-local-node-distribution-evidence.sh
+  scripts/stage-local-node-distribution.sh
+  scripts/verify-local-artifact-repository.sh
+  scripts/verify-local-node-distribution.sh
+)
+execution_source_tool_descriptors=(
+  20 21 22 23 24 25 26 27 28 29 30 31 32 33 34
+)
+
+execution_source_tool_descriptor() {
+  local requested=$1
+  local index
+  for index in "${!execution_source_tool_paths[@]}"; do
+    if [[ "${execution_source_tool_paths[$index]}" == "$requested" ]]; then
+      printf '%s\n' "${execution_source_tool_descriptors[$index]}"
+      return
+    fi
+  done
+  fail "unlisted execution source tool requested: $requested"
+}
+
+open_execution_source_tool_descriptor() {
+  local descriptor=$1
+  local path=$2
+  case "$descriptor" in
+    20) exec 20<"$path" ;;
+    21) exec 21<"$path" ;;
+    22) exec 22<"$path" ;;
+    23) exec 23<"$path" ;;
+    24) exec 24<"$path" ;;
+    25) exec 25<"$path" ;;
+    26) exec 26<"$path" ;;
+    27) exec 27<"$path" ;;
+    28) exec 28<"$path" ;;
+    29) exec 29<"$path" ;;
+    30) exec 30<"$path" ;;
+    31) exec 31<"$path" ;;
+    32) exec 32<"$path" ;;
+    33) exec 33<"$path" ;;
+    34) exec 34<"$path" ;;
+    *) fail "execution source-tool descriptor is outside its fixed range" ;;
+  esac
+}
+
+snapshot_execution_source_tool_closure() {
+  local source_repository=$1
+  local destination=$2
+  local ledger=$3
+  local relative live snapshot git_mode git_type git_object tree_relative descriptor
+  mkdir "$destination"
+  printf 'path\tgit_mode\tsha256\tdescriptor\n' >"$ledger"
+  for relative in "${execution_source_tool_paths[@]}"; do
+    descriptor=$(execution_source_tool_descriptor "$relative")
+    live="$source_repository/$relative"
+    snapshot="$destination/$relative"
+    [[ -f "$live" && ! -L "$live" ]] \
+      || fail "execution source-tool closure entry must be a regular file: $relative"
+    read -r git_mode git_type git_object tree_relative < <(
+      "$expected_git" --no-replace-objects -C "$source_repository" \
+        ls-tree "$source_sha" -- "$relative"
+    )
+    [[ "$git_type" == blob && "$git_mode" == 100755 \
+      && "$tree_relative" == "$relative" ]] \
+      || fail "execution source-tool closure entry is not a committed executable: $relative"
+    mkdir -p "${snapshot%/*}"
+    "$expected_git" --no-replace-objects -C "$source_repository" \
+      cat-file blob "$git_object" >"$snapshot" \
+      || fail "committed execution source-tool bytes cannot be read: $relative"
+    chmod 0500 "$snapshot"
+    [[ "$(sha256_file "$live")" == "$(sha256_file "$snapshot")" ]] \
+      || fail "live execution source tool differs from its committed blob: $relative"
+    printf '%s\t%s\t%s\t%s\n' \
+      "$relative" "$git_mode" "$(sha256_file "$snapshot")" "$descriptor" \
+      >>"$ledger"
+  done
+  find "$destination" -type d -exec chmod 0500 {} +
+}
+
+run_bound_verifier_source_bash() {
+  local source_root=$1
+  local relative=$2
+  local descriptor
+  shift 2
+  descriptor=$(execution_source_tool_descriptor "$relative")
+  BEAN_SPLIT_DESCRIPTOR_ROOT="$source_root" \
+  BEAN_SPLIT_SOURCE_DATA_ROOT="$source_root" \
+  BEAN_SPLIT_TOOL_CUT_MATERIALIZER=/dev/fd/20 \
+  BEAN_SPLIT_TOOL_MATERIALIZE_THREE_OWNER=/dev/fd/21 \
+  BEAN_SPLIT_TOOL_RESOLVE_THREE_OWNER_CUT=/dev/fd/22 \
+  BEAN_SPLIT_TOOL_RUN_DISTRIBUTION_PROOF=/dev/fd/23 \
+  BEAN_SPLIT_TOOL_VERIFY_DISTRIBUTION_PROOF=/dev/fd/24 \
+  BEAN_SPLIT_TOOL_VERIFY_OWNER_BUNDLE=/dev/fd/25 \
+  BEAN_SPLIT_TOOL_CHECK_ARTIFACT_PUBLICATION=/dev/fd/26 \
+  BEAN_SPLIT_TOOL_CHECK_NODE_CLOSURE=/dev/fd/27 \
+  BEAN_SPLIT_TOOL_CHECK_EXTRACTION_MANIFESTS=/dev/fd/28 \
+  BEAN_SPLIT_TOOL_EXTRACT_NODE_DISTRIBUTION=/dev/fd/29 \
+  BEAN_SPLIT_TOOL_GENERATE_ARTIFACT_EVIDENCE=/dev/fd/30 \
+  BEAN_SPLIT_TOOL_GENERATE_NODE_EVIDENCE=/dev/fd/31 \
+  BEAN_SPLIT_TOOL_STAGE_NODE_DISTRIBUTION=/dev/fd/32 \
+  BEAN_SPLIT_TOOL_VERIFY_ARTIFACT_REPOSITORY=/dev/fd/33 \
+  BEAN_SPLIT_TOOL_VERIFY_NODE_DISTRIBUTION=/dev/fd/34 \
+    "$expected_bash" --noprofile --norc -p \
+      "/dev/fd/$descriptor" "$@"
 }
 
 write_runtime_environment_expected() {
@@ -1260,6 +1511,16 @@ done
 for system_tool_target_path in "${system_tool_targets[@]}"; do
   assert_production_immutable_ancestry \
     "$system_tool_target_path" "system-tool target"
+done
+for production_tree in \
+  "$bundle:distribution proof bundle" \
+  "$artifact_repository:artifact repository" \
+  "$expected_java_home:expected JAVA_HOME" \
+  "$expected_libsodium:expected libsodium directory" \
+  "$expected_libblst:expected blst directory" \
+  "$expected_libsecp256k1:expected secp256k1 directory"; do
+  assert_production_no_caller_owned_descendants \
+    "${production_tree%%:*}" "${production_tree#*:}"
 done
 JAVA_HOME="$expected_java_home"
 JDK25="$expected_java_home"
@@ -1407,6 +1668,28 @@ source_authority_live="$runtime_tmp/source-authority-live.tsv"
     "$repository" "$(path_identity "$repository")" "$candidate_authority"
 } >"$source_authority_live"
 
+execution_source_tool_snapshot_root="$runtime_tmp/execution-source-tools"
+execution_source_tool_expected="$runtime_tmp/execution-source-tools-expected.tsv"
+snapshot_execution_source_tool_closure \
+  "$repository" "$execution_source_tool_snapshot_root" \
+  "$execution_source_tool_expected"
+for execution_source_tool_index in "${!execution_source_tool_paths[@]}"; do
+  execution_source_tool_relative=${execution_source_tool_paths[$execution_source_tool_index]}
+  execution_source_tool_fd=$(
+    execution_source_tool_descriptor "$execution_source_tool_relative"
+  )
+  open_execution_source_tool_descriptor \
+    "$execution_source_tool_fd" \
+    "$execution_source_tool_snapshot_root/$execution_source_tool_relative"
+  [[ -f "/dev/fd/$execution_source_tool_fd" ]] \
+    || fail "execution source-tool file descriptor cannot be opened"
+done
+find -P "$execution_source_tool_snapshot_root" -type d -exec chmod u+rwx {} +
+rm -rf "$execution_source_tool_snapshot_root"
+[[ ! -e "$execution_source_tool_snapshot_root" \
+  && ! -L "$execution_source_tool_snapshot_root" ]] \
+  || fail "execution source-tool snapshot paths could not be removed"
+
 root_verifier="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
 committed_verifier="$repository/scripts/architecture/verify-local-split-distribution-proof.sh"
 root_owner_verifier="$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh"
@@ -1445,6 +1728,18 @@ expected_blst=$(resolve_runtime_library \
 expected_secp=$(resolve_runtime_library \
   "$expected_libsecp256k1" "libsecp256k1.$runtime_extension" \
   "expected secp256k1 runtime")
+for selected_native in \
+  "$expected_libsodium:$expected_sodium:expected libsodium runtime" \
+  "$expected_libblst:$expected_blst:expected blst runtime" \
+  "$expected_libsecp256k1:$expected_secp:expected secp256k1 runtime"; do
+  native_directory=${selected_native%%:*}
+  native_remainder=${selected_native#*:}
+  native_library=${native_remainder%%:*}
+  native_label=${native_remainder#*:}
+  path_contains "$native_directory" "$native_library" \
+    || fail "$native_label resolves outside its pinned native-library directory"
+  assert_production_immutable_ancestry "$native_library" "$native_label"
+done
 for runtime_file in \
   "$expected_git" "$expected_bash" "$expected_gradle" "$expected_java" "$expected_release" \
   "$expected_sodium" "$expected_blst" "$expected_secp"; do
@@ -1521,7 +1816,7 @@ if LC_ALL=C perl -MDigest::SHA=sha256_hex -MFile::Find -MJSON::PP - \
     "$ROOT" "$artifact_repository" "$runtime_expected" \
     "$jdk_closure_expected" "$runtime_environment_expected" \
     "$source_authority_live" "$expected_java_home" \
-    "$system_tools_expected" \
+    "$system_tools_expected" "$execution_source_tool_expected" \
     "$(path_identity "$bundle")" "$(path_identity "$artifact_repository")" \
     "$coordinator_git_common" "$source_git_common" \
     "$coordinator_git_objects" "$source_git_objects" \
@@ -1537,7 +1832,7 @@ my (
   $coordinator_repository, $artifact_repository, $runtime_expected,
   $jdk_closure_expected, $runtime_environment_expected,
   $source_authority_live, $expected_java_home,
-  $system_tools_expected,
+  $system_tools_expected, $execution_source_tool_expected,
   $bundle_identity, $artifact_repository_identity,
   $coordinator_git_common, $source_git_common,
   $coordinator_git_objects, $source_git_objects
@@ -1806,7 +2101,8 @@ my @execution_key = qw(
   dependency_verification alternates shared_inodes node_repository_equality
   node_extraction_equality native_smoke_count closure_check_count
   bitgong_consumer_count owner_install_dist_count census_authority
-  runtime_tools_sha256 jdk_closure_sha256 runtime_environment_initial_sha256
+  runtime_tools_sha256 execution_source_tools_sha256
+  jdk_closure_sha256 runtime_environment_initial_sha256
   runtime_environment_final_sha256 git_path_authority_sha256 git_stores_sha256
   source_authority_sha256 system_tools_sha256
   artifact_snapshot_tree_sha256 census_rows_sha256 runs_sha256
@@ -1861,6 +2157,7 @@ die "execution census authority overclaims native rows\n"
     eq "DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08";
 for my $binding (
   [runtime_tools_sha256 => "runtime-tools.tsv"],
+  [execution_source_tools_sha256 => "execution-source-tools.tsv"],
   [jdk_closure_sha256 => "jdk-closure.tsv"],
   [runtime_environment_initial_sha256 => "runtime-environment-initial.tsv"],
   [runtime_environment_final_sha256 => "runtime-environment-final.tsv"],
@@ -1883,6 +2180,19 @@ safe_text($runtime_bytes, "runtime tool authority");
 safe_text($expected_runtime_bytes, "expected runtime tool authority");
 die "runtime tool authority differs from explicit expected tools\n"
   unless $runtime_bytes eq $expected_runtime_bytes;
+my $execution_source_tool_bytes = slurp(
+  "$bundle/execution-source-tools.tsv", "execution source-tool authority"
+);
+my $expected_execution_source_tool_bytes = slurp(
+  $execution_source_tool_expected, "expected execution source-tool authority"
+);
+safe_text($execution_source_tool_bytes, "execution source-tool authority");
+safe_text(
+  $expected_execution_source_tool_bytes,
+  "expected execution source-tool authority"
+);
+die "execution source-tool authority differs from the committed fixed-point closure\n"
+  unless $execution_source_tool_bytes eq $expected_execution_source_tool_bytes;
 my $jdk_closure_bytes = slurp("$bundle/jdk-closure.tsv", "JDK closure authority");
 my $expected_jdk_closure_bytes = slurp(
   $jdk_closure_expected, "expected JDK closure authority"
@@ -2771,14 +3081,16 @@ fi
 version="0.1.0-cut.${source_sha:0:12}"
 assert_verifier_runtime_root_identity "source-bound verifier execution"
 assert_verifier_git_path_authority "source-bound verifier execution"
-run_privileged_bash "$root_artifact_verifier" \
+run_bound_verifier_source_bash \
+  "$ROOT" scripts/verify-local-artifact-repository.sh \
   --source-repository "$repository" \
   --source-sha "$source_sha" \
   --artifact-tuple "$bundle/inputs/artifact-tuple.properties" \
   "$artifact_repository" >/dev/null \
   || fail "live artifact repository differs from the embedded source-bound tuple"
 for owner in zw3rk bitgongjakso kalxas; do
-  run_privileged_bash "$root_owner_verifier" \
+  run_bound_verifier_source_bash \
+    "$ROOT" scripts/architecture/verify-owner-cold-proof-bundle.sh \
     --repository "$repository" \
     --bundle "$bundle/inputs/owner-proofs/$owner" \
     --owner "$owner" \

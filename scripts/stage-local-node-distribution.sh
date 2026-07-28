@@ -4,15 +4,24 @@ set -euo pipefail
 
 case "${BASH_SOURCE[0]}" in
   /dev/fd/*)
-    [[ -n "${BEAN_SPLIT_DESCRIPTOR_ROOT:-}" ]] \
+    [[ -n "${BEAN_SPLIT_SOURCE_DATA_ROOT:-${BEAN_SPLIT_DESCRIPTOR_ROOT:-}}" ]] \
       || { printf 'descriptor-bound source root is missing\n' >&2; exit 1; }
-    ROOT=$BEAN_SPLIT_DESCRIPTOR_ROOT
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:-$BEAN_SPLIT_DESCRIPTOR_ROOT}
     unset BEAN_SPLIT_DESCRIPTOR_ROOT
+    source_tool_bound=1
     ;;
-  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+    source_tool_bound=0
+    ;;
 esac
-GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
-VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+if ((source_tool_bound == 1)); then
+  GENERATOR=${BEAN_SPLIT_TOOL_GENERATE_NODE_EVIDENCE:?bound node generator is required}
+  VERIFIER=${BEAN_SPLIT_TOOL_VERIFY_NODE_DISTRIBUTION:?bound node verifier is required}
+else
+  GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
+  VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+fi
 SOURCE_SHA=
 OUTPUT=
 GRADLE=gradle
@@ -222,9 +231,9 @@ Unix-socket harness and makes no external network connection.
 Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
 EOF
 
-"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+bash "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$BUNDLE" --repository "$STAGING"
-"$VERIFIER" --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
+bash "$VERIFIER" --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
 mv "$STAGING" "$OUTPUT"
 installed=1
 

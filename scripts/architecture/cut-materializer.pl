@@ -198,8 +198,14 @@ sub validate_committed_manifests {
     "git", "clone", "--quiet", "--shared", "--no-checkout", $repository, $clone);
   run_checked("cannot check out committed CUT_SHA",
     "git", "-C", $clone, "checkout", "--quiet", "--detach", $sha);
-  my $checker = "$clone/scripts/check-three-owner-extraction-manifests.sh";
-  fail("committed manifest checker is absent at CUT_SHA") unless -f $checker;
+  my $committed_checker = "$clone/scripts/check-three-owner-extraction-manifests.sh";
+  fail("committed manifest checker is absent at CUT_SHA")
+    unless -f $committed_checker;
+  my $checker = $0 =~ m{\A/dev/fd/[0-9]+\z}
+      && defined($ENV{BEAN_SPLIT_TOOL_CHECK_EXTRACTION_MANIFESTS})
+    ? $ENV{BEAN_SPLIT_TOOL_CHECK_EXTRACTION_MANIFESTS}
+    : $committed_checker;
+  fail("bound manifest checker is absent") unless -f $checker;
   run_checked("committed final manifest checker",
     "bash", $checker, "--require-final", $clone);
   return ($universal_bytes, $universal);

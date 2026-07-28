@@ -2,8 +2,16 @@
 # Verify and atomically extract one pinned node distribution into a new external directory.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required}
+    VERIFIER=${BEAN_SPLIT_TOOL_VERIFY_NODE_DISTRIBUTION:?bound node verifier is required}
+    ;;
+  *)
+    ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+    VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
+    ;;
+esac
 SOURCE_SHA=
 REPOSITORY=
 OUTPUT=
@@ -127,7 +135,7 @@ for relative in "$ARCHIVE" contents.sha256.tsv sbom.cdx.json sha256sums.tsv; do
   copy_snapshot_file "$relative"
 done
 
-"$VERIFIER" --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
+bash "$VERIFIER" --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
 ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
 tar -xzf "$SNAPSHOT/$ARCHIVE" -C "$STAGING"

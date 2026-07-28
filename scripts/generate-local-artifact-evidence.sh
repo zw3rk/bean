@@ -2,7 +2,10 @@
 # Generate or verify deterministic accepted-family checksum, provenance, and CycloneDX evidence.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*) ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required} ;;
+  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+esac
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
 MODE=
 SOURCE_SHA=
