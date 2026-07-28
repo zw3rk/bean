@@ -1011,7 +1011,7 @@ expect_failure "validation output directory replacement" \
 
 verifier_swap_marker="$TMP/verifier-swap-executed"
 expect_failure "source-bound verifier replacement after final check" \
-  "executing verifier differs from candidate verifier" \
+  "tool root tracked bytes differ from the exact source commit" \
   env \
     BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_AFTER_CHECK=1 \
     BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_MARKER="$verifier_swap_marker" \
@@ -1026,7 +1026,7 @@ mv "$verifier.pre-swap-original" "$verifier"
 
 bundle_swap_output="$output_parent/bundle-source-swap"
 expect_failure "verified bundle source replacement before publication" \
-  "verified bundle source identity changed; preserving work root" \
+  "verified bundle source identity changed" \
   env BEAN_NATIVE_PROOF_FIXTURE_SWAP_BUNDLE_AFTER_CHECK=1 \
     "$coordinator" "${common[@]:0:${#common[@]}-2}" \
       --output "$bundle_swap_output"
@@ -1034,7 +1034,7 @@ expect_failure "verified bundle source replacement before publication" \
   -name bundle-replacement-sentinel -print -quit)" ]] \
   || fail "bundle source replacement was not preserved"
 [[ -n "$(find -P "$output_parent" -maxdepth 2 \
-  -type d -name 'bundle.pre-swap-original' -print -quit)" ]] \
+  -type d -name '*.bundle.pre-swap-original' -print -quit)" ]] \
   || fail "original verified bundle was not preserved"
 
 publication_collision_output="$output_parent/publication-collision"

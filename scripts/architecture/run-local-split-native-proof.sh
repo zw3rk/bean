@@ -187,6 +187,45 @@ entry_owner() {
   fi
 }
 
+entry_group() {
+  if stat -c '%g' "$1" >/dev/null 2>&1; then
+    stat -c '%g' "$1"
+  else
+    stat -f '%g' "$1"
+  fi
+}
+
+effective_uid=$EUID
+effective_groups=" $(id -G) "
+
+caller_has_group() {
+  [[ "$effective_groups" == *" $1 "* ]]
+}
+
+caller_can_replace_child() {
+  local directory=$1
+  local child_owner=$2
+  local mode owner group writable=0
+  mode=$(entry_mode "$directory")
+  owner=$(entry_owner "$directory")
+  group=$(entry_group "$directory")
+  if [[ "$effective_uid" == 0 ]]; then
+    writable=1
+  elif [[ "$owner" == "$effective_uid" ]] && (( (8#$mode & 8#200) != 0 )); then
+    writable=1
+  elif caller_has_group "$group" && (( (8#$mode & 8#020) != 0 )); then
+    writable=1
+  elif (( (8#$mode & 8#002) != 0 )); then
+    writable=1
+  fi
+  ((writable)) || return 1
+  if (( (8#$mode & 8#1000) != 0 )) \
+    && [[ "$owner" == 0 && "$child_owner" == 0 && "$effective_uid" != 0 ]]; then
+    return 1
+  fi
+  return 0
+}
+
 sha256_file() {
   "$perl_tool" -MDigest::SHA=sha256_hex -e '
     open my $fh, "<:raw", $ARGV[0] or die "cannot hash file: $!\n";
@@ -241,33 +280,31 @@ canonical_immutable_executable() {
     (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
   fi
   [[ $(entry_links "$path") == 1 ]] || fail "$label must not be a hard link"
-  assert_immutable_executable_ancestry "$parent" "$label"
+  assert_immutable_executable_ancestry "$parent" "$label" "$owner"
   printf '%s\n' "$path"
 }
 
 assert_immutable_executable_ancestry() {
   local directory=$1
   local label=$2
-  local mode owner physical sealed=0
+  local child_owner=$3
+  local owner physical sealed=0
   while :; do
     [[ -d "$directory" && ! -L "$directory" ]] \
       || fail "$label ancestor must be an existing non-symlink directory: $directory"
     physical=$(cd "$directory" && pwd -P)
     [[ "$physical" == "$directory" ]] \
       || fail "$label ancestor must be canonical: $directory"
-    mode=$(entry_mode "$directory")
     owner=$(entry_owner "$directory")
-    if [[ "$owner" == 0 ]] && (( (8#$mode & 8#022) == 0 )); then
-      :
-    elif ((fixture_mode)) && (( (8#$mode & 8#222) == 0 )); then
-      :
-    elif ((fixture_mode)) && ((sealed > 0)); then
-      break
-    else
+    if caller_can_replace_child "$directory" "$child_owner"; then
+      if ((fixture_mode)) && ((sealed > 0)); then
+        break
+      fi
       fail "$label ancestor must be immutable: $directory"
     fi
     ((sealed += 1))
     [[ "$directory" == / ]] && break
+    child_owner=$owner
     directory=${directory%/*}
     [[ -n "$directory" ]] || directory=/
   done
@@ -289,6 +326,100 @@ canonical_absent_directory() {
   physical="$parent/$name"
   [[ "$physical" == "$path" ]] || fail "$label must be canonical"
   printf '%s\n' "$physical"
+}
+
+atomic_publish_directory_no_replace() {
+  local source=$1
+  local destination=$2
+  local expected_source_identity=$3
+  local destination_parent=$4
+  local expected_parent_identity=$5
+  local publication_stage
+  if [[ ! -d "$source" || -L "$source" \
+    || "$(entry_identity "$source" 2>/dev/null || true)" != \
+      "$expected_source_identity" ]]; then
+    preserve_work=1
+    fail "verified bundle source identity changed; preserving work root"
+  fi
+  [[ -d "$destination_parent" && ! -L "$destination_parent" \
+    && "$(entry_identity "$destination_parent" 2>/dev/null || true)" == \
+      "$expected_parent_identity" ]] \
+    || fail "output parent identity changed before publication"
+  [[ ! -e "$destination" && ! -L "$destination" ]] \
+    || fail "atomic no-replace publication refused occupied output"
+  publication_stage=$(mktemp -d "$destination_parent/.${destination##*/}.publish.XXXXXX")
+  publication_stage=$(cd "$publication_stage" && pwd -P)
+  rmdir "$publication_stage"
+  chmod 0755 "$source"
+  mv "$source" "$publication_stage"
+  chmod 0555 "$publication_stage"
+  [[ ! -e "$source" && ! -L "$source" \
+    && -d "$publication_stage" && ! -L "$publication_stage" \
+    && "$(entry_identity "$publication_stage")" == "$expected_source_identity" ]] \
+    || {
+      preserve_work=1
+      fail "verified bundle source identity changed during publication staging; preserving work root"
+    }
+  assert_bound_verifier
+  run_without_git_environment "$bound_verifier" \
+    --tool-root "$ROOT" \
+    "${verifier_args[@]/$bundle/$publication_stage}" >/dev/null
+  if ((fixture_mode)) \
+    && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_BUNDLE_AFTER_CHECK-0}" == 1 ]]; then
+    mv "$publication_stage" "$destination.bundle.pre-swap-original"
+    mkdir "$publication_stage"
+    printf 'preserve this bundle replacement\n' \
+      >"$publication_stage/bundle-replacement-sentinel"
+  fi
+  [[ -d "$publication_stage" && ! -L "$publication_stage" \
+    && "$(entry_identity "$publication_stage")" == "$expected_source_identity" ]] \
+    || {
+      preserve_work=1
+      fail "verified bundle source identity changed after final staged verification; preserving work root"
+    }
+  if ! "$perl_tool" -MPOSIX=uname -e '
+    use strict;
+    use warnings;
+    my ($source, $destination) = @ARGV;
+    my (undef, undef, undef, undef, $machine) = uname();
+    my ($number, $at_cwd, $flag);
+    if ($^O eq "darwin") {
+      ($number, $at_cwd, $flag) = (488, -2, 4);
+    } elsif ($^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/) {
+      ($number, $at_cwd, $flag) = (316, -100, 1);
+    } elsif ($^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/) {
+      ($number, $at_cwd, $flag) = (276, -100, 1);
+    } else {
+      die "unsupported platform for exact no-replace publication\n";
+    }
+    my $result =
+      syscall($number, $at_cwd, $source, $at_cwd, $destination, $flag);
+    exit 17 if $result != 0 && $!{EEXIST};
+    die "exact no-replace publication failed: $!\n" if $result != 0;
+  ' "$publication_stage" "$destination"; then
+    if [[ ! -e "$source" && ! -L "$source" \
+      && -d "$publication_stage" && ! -L "$publication_stage" \
+      && "$(entry_identity "$publication_stage")" == "$expected_source_identity" ]]; then
+      chmod 0755 "$publication_stage"
+      mv "$publication_stage" "$source"
+      chmod 0555 "$source"
+    fi
+    [[ -e "$destination" || -L "$destination" ]] \
+      && fail "atomic no-replace publication refused occupied output"
+    fail "atomic no-replace publication failed"
+  fi
+  [[ -d "$destination_parent" && ! -L "$destination_parent" \
+    && "$(entry_identity "$destination_parent" 2>/dev/null || true)" == \
+      "$expected_parent_identity" ]] \
+    || fail "output parent identity changed during publication"
+  [[ ! -e "$source" && ! -L "$source" \
+    && ! -e "$publication_stage" && ! -L "$publication_stage" \
+    && -d "$destination" && ! -L "$destination" \
+    && "$(entry_identity "$destination")" == "$expected_source_identity" ]] \
+    || {
+      preserve_work=1
+      fail "published bundle identity differs from verified source; preserving work root"
+    }
 }
 
 path_contains() {
@@ -357,9 +488,41 @@ PERL
   rm -f "$left_ids" "$right_ids"
 }
 
+repository_config_record() {
+  local path=$1
+  local label=$2
+  local git_dir common_dir config
+  git_dir=$(bound_git -C "$path" rev-parse --absolute-git-dir) \
+    || fail "cannot resolve $label Git directory"
+  common_dir=$(bound_git -C "$path" rev-parse \
+    --path-format=absolute --git-common-dir) \
+    || fail "cannot resolve $label Git common directory"
+  for config in "$common_dir/config" "$git_dir/config.worktree"; do
+    if [[ "$config" == "$common_dir/config" || -e "$config" || -L "$config" ]]; then
+      [[ -f "$config" && ! -L "$config" ]] \
+        || fail "$label has unsafe repository-local Git configuration storage"
+      [[ $(entry_links "$config") == 1 ]] \
+        || fail "$label repository-local Git configuration must not be a hard link"
+      printf '%s\t%s\t%s\t%s\t%s\n' \
+        "$config" "$(entry_mode "$config")" "$(entry_identity "$config")" \
+        "$(entry_size "$config")" "$(sha256_file "$config")"
+    fi
+  done
+}
+
+assert_repository_config_unchanged() {
+  local path=$1
+  local label=$2
+  local expected=$3
+  [[ "$(repository_config_record "$path" "$label")" == "$expected" ]] \
+    || fail "$label Git configuration storage changed during verification"
+}
+
 assert_clean_exact_repository() {
   local path=$1
   local label=$2
+  local config_before config_after
+  config_before=$(repository_config_record "$path" "$label")
   [[ $(bound_git -C "$path" rev-parse --verify "HEAD^{commit}" 2>/dev/null) == \
     "$source_sha" ]] || fail "$label HEAD differs from source SHA"
   [[ -z $(bound_git -C "$path" replace -l) ]] \
@@ -394,6 +557,9 @@ assert_clean_exact_repository() {
     '^(extensions\.partialclone|remote\..*\.promisor)$' 2>/dev/null || true) ]] \
     || fail "$label has partial-clone or promisor semantics"
   assert_git_storage_closed "$path" "$label"
+  config_after=$(repository_config_record "$path" "$label")
+  [[ "$config_after" == "$config_before" ]] \
+    || fail "$label Git configuration storage changed during verification"
 }
 
 git_common_directory() {
@@ -429,6 +595,8 @@ assert_git_storage_closed() {
       [[ -z $(find -P "$directory/objects" \
         \( -type l -o \( ! -type d ! -type f \) \) -print -quit) ]] \
         || fail "$label has a symlink or special entry in Git object storage"
+      [[ -z $(find -P "$directory/objects" -type f -links +1 -print -quit) ]] \
+        || fail "$label Git object file must not be a hard link"
     fi
     [[ ! -e "$directory/info/grafts" && ! -L "$directory/info/grafts" ]] \
       || fail "$label has legacy Git grafts"
@@ -509,6 +677,7 @@ for my $entry (split /\0/, $tree // "") {
   my @stat = lstat($absolute);
   die "tracked checkout entry is absent or not a regular file\n"
     unless @stat && -f _ && !-l _;
+  die "tracked authority file must not be a hard link\n" unless $stat[3] == 1;
   my $executable = ($stat[2] & 0111) ? 1 : 0;
   die "tracked checkout mode differs\n"
     unless ($mode eq "100755") == $executable;
@@ -697,7 +866,7 @@ canonical_system_executable() {
 
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
 system_tool_names=(
-  cat chmod cmp cp find grep install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
 )
 system_tool_paths=()
 system_tool_originals=()
@@ -723,6 +892,8 @@ repository=$(canonical_git_top "$repository" "source repository")
 assert_disjoint_roots "$ROOT" "$repository" "tool root and source repository"
 assert_clean_exact_repository "$ROOT" "tool root"
 assert_clean_exact_repository "$repository" "source repository"
+root_config_original=$(repository_config_record "$ROOT" "tool root")
+source_config_original=$(repository_config_record "$repository" "source repository")
 assert_no_alternates "$ROOT" "tool root"
 assert_no_alternates "$repository" "source repository"
 assert_distinct_git_common_directories \
@@ -743,10 +914,17 @@ work=$(mktemp -d "$parent/.${name}.work.XXXXXX")
 work=$(cd "$work" && pwd -P)
 parent_identity=$(entry_identity "$parent")
 work_identity=$(entry_identity "$work")
+preserve_work=0
 cleanup() {
   local incoming=$?
   local cleanup_status
   trap - EXIT
+  if ((preserve_work)); then
+    printf '%s\n' \
+      "run-local-split-native-proof: preserving work root after authority replacement: $work" \
+      >&2
+    exit "$incoming"
+  fi
   if [[ ! -d "$parent" || -L "$parent" \
     || "$(entry_identity "$parent" 2>/dev/null || true)" != "$parent_identity" ]]; then
     printf '%s\n' \
@@ -797,7 +975,7 @@ cleanup() {
   exit "$incoming"
 }
 trap cleanup EXIT
-mkdir "$work/private"
+mkdir -m 0700 "$work/private"
 
 java_bin=${java%/*}
 [[ "${java##*/}" == java && "${java_bin##*/}" == bin ]] \
@@ -876,6 +1054,8 @@ for bound in \
   "$root_coordinator" "$root_verifier" "$root_rows" "$root_census" \
   "$source_coordinator" "$source_verifier" "$source_rows" "$source_census"; do
   [[ -f "$bound" && ! -L "$bound" ]] || fail "source-bound proof input is absent or a symlink"
+  [[ $(entry_links "$bound") == 1 ]] \
+    || fail "source-bound proof input must not be a hard link"
 done
 [[ $(sha256_file "$root_coordinator") == "$(sha256_file "$source_coordinator")" ]] \
   || fail "executing coordinator differs from candidate coordinator"
@@ -887,6 +1067,42 @@ done
   || fail "executing census differs from candidate census"
 assert_native_row_contract "$root_rows" "$root_census"
 assert_native_row_contract "$source_rows" "$source_census"
+
+bound_verifier="$work/private/verify-local-split-native-proof.sh"
+install -m 0500 "$root_verifier" "$bound_verifier"
+bound_verifier_identity=$(entry_identity "$bound_verifier")
+bound_verifier_sha=$(sha256_file "$bound_verifier")
+assert_bound_verifier() {
+  [[ -f "$bound_verifier" && ! -L "$bound_verifier" \
+    && "$(entry_links "$bound_verifier")" == 1 \
+    && "$(entry_identity "$bound_verifier")" == "$bound_verifier_identity" \
+    && "$(sha256_file "$bound_verifier")" == "$bound_verifier_sha" ]] \
+    || fail "private byte-captured verifier changed"
+  [[ -f "$root_verifier" && ! -L "$root_verifier" \
+    && -f "$source_verifier" && ! -L "$source_verifier" \
+    && "$(entry_links "$root_verifier")" == 1 \
+    && "$(entry_links "$source_verifier")" == 1 \
+    && "$(sha256_file "$root_verifier")" == "$bound_verifier_sha" \
+    && "$(sha256_file "$source_verifier")" == "$bound_verifier_sha" ]] \
+    || fail "executing verifier differs from candidate verifier"
+}
+assert_bound_verifier
+verifier_swap_hook_done=0
+maybe_swap_verifier_after_check() {
+  ((fixture_mode)) \
+    && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_AFTER_CHECK-0}" == 1 ]] \
+    && ((verifier_swap_hook_done == 0)) \
+    || return 0
+  verifier_swap_hook_done=1
+  mv "$root_verifier" "$root_verifier.pre-swap-original"
+  cat >"$root_verifier" <<'REPLACEMENT_VERIFIER'
+#!/bin/bash
+printf 'replacement verifier executed\n' \
+  >"${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_MARKER:?}"
+exit 99
+REPLACEMENT_VERIFIER
+  chmod 0755 "$root_verifier"
+}
 
 if ((fixture_mode)); then
   [[ -f "$ROOT/.bean-local-split-native-proof-fixture" \
@@ -1142,6 +1358,9 @@ run_logged() {
   done
   assert_all_runtime_tools_unchanged
   assert_system_tools_unchanged
+  assert_repository_config_unchanged "$ROOT" "tool root" "$root_config_original"
+  assert_repository_config_unchanged \
+    "$repository" "source repository" "$source_config_original"
   write_log_header "$destination" "$run" "$command_id"
   if ! "$@" >>"$destination" 2>&1; then
     sed -n '1,240p' "$destination" >&2
@@ -1149,6 +1368,9 @@ run_logged() {
   fi
   assert_all_runtime_tools_unchanged
   assert_system_tools_unchanged
+  assert_repository_config_unchanged "$ROOT" "tool root" "$root_config_original"
+  assert_repository_config_unchanged \
+    "$repository" "source repository" "$source_config_original"
   printf 'terminal=%s\n' "$terminal" >>"$destination"
 }
 
@@ -1554,7 +1776,11 @@ verifier_args=(
 if ((fixture_mode)); then
   verifier_args=(--allow-fixture "${verifier_args[@]}")
 fi
-run_without_git_environment "$root_verifier" "${verifier_args[@]}" >/dev/null
+assert_bound_verifier
+maybe_swap_verifier_after_check
+run_without_git_environment "$bound_verifier" \
+  --tool-root "$ROOT" "${verifier_args[@]}" >/dev/null
+verified_bundle_identity=$(entry_identity "$bundle")
 
 assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
@@ -1570,11 +1796,16 @@ assert_no_alternates "$ROOT" "tool root"
 assert_no_alternates "$repository" "source repository"
 assert_child_git_shim
 
-chmod 0755 "$bundle"
-mv "$bundle" "$output"
+if ((fixture_mode)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_COLLIDE_OUTPUT_BEFORE_PUBLICATION-0}" == 1 ]]; then
+  printf 'preserve this output collision\n' >"$output"
+fi
+atomic_publish_directory_no_replace \
+  "$bundle" "$output" "$verified_bundle_identity" "$parent" "$parent_identity"
 chmod 0555 "$output"
-run_without_git_environment "$root_verifier" \
-  "${verifier_args[@]/$bundle/$output}" >/dev/null
+assert_bound_verifier
+run_without_git_environment "$bound_verifier" \
+  --tool-root "$ROOT" "${verifier_args[@]/$bundle/$output}" >/dev/null
 assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"

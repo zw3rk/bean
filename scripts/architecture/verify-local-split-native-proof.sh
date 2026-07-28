@@ -45,6 +45,7 @@ cargo=
 rustc=
 git_tool=
 perl_tool=
+tool_root_override=
 
 usage() {
   cat <<'USAGE'
@@ -75,6 +76,7 @@ while (($#)); do
     --rustc) shift; rustc=${1-} ;;
     --git) shift; git_tool=${1-} ;;
     --perl) shift; perl_tool=${1-} ;;
+    --tool-root) shift; tool_root_override=${1-} ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
@@ -136,6 +138,77 @@ canonical_directory() {
   printf '%s\n' "$physical"
 }
 
+entry_mode() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then
+    stat -c '%a' "$1"
+  else
+    stat -f '%Lp' "$1"
+  fi
+}
+
+entry_identity() {
+  if stat -c '%d:%i' "$1" >/dev/null 2>&1; then
+    stat -c '%d:%i' "$1"
+  else
+    stat -f '%d:%i' "$1"
+  fi
+}
+
+entry_links() {
+  if stat -c '%h' "$1" >/dev/null 2>&1; then
+    stat -c '%h' "$1"
+  else
+    stat -f '%l' "$1"
+  fi
+}
+
+entry_owner() {
+  if stat -c '%u' "$1" >/dev/null 2>&1; then
+    stat -c '%u' "$1"
+  else
+    stat -f '%u' "$1"
+  fi
+}
+
+entry_group() {
+  if stat -c '%g' "$1" >/dev/null 2>&1; then
+    stat -c '%g' "$1"
+  else
+    stat -f '%g' "$1"
+  fi
+}
+
+effective_uid=$EUID
+effective_groups=" $(id -G) "
+
+caller_has_group() {
+  [[ "$effective_groups" == *" $1 "* ]]
+}
+
+caller_can_replace_child() {
+  local directory=$1
+  local child_owner=$2
+  local mode owner group writable=0
+  mode=$(entry_mode "$directory")
+  owner=$(entry_owner "$directory")
+  group=$(entry_group "$directory")
+  if [[ "$effective_uid" == 0 ]]; then
+    writable=1
+  elif [[ "$owner" == "$effective_uid" ]] && (( (8#$mode & 8#200) != 0 )); then
+    writable=1
+  elif caller_has_group "$group" && (( (8#$mode & 8#020) != 0 )); then
+    writable=1
+  elif (( (8#$mode & 8#002) != 0 )); then
+    writable=1
+  fi
+  ((writable)) || return 1
+  if (( (8#$mode & 8#1000) != 0 )) \
+    && [[ "$owner" == 0 && "$child_owner" == 0 && "$effective_uid" != 0 ]]; then
+    return 1
+  fi
+  return 0
+}
+
 canonical_immutable_executable() {
   local path=$1
   local label=$2
@@ -165,38 +238,31 @@ canonical_immutable_executable() {
     (( (8#$mode & 8#222) == 0 )) || fail "$label must be immutable"
   fi
   [[ "$links" == 1 ]] || fail "$label must not be a hard link"
-  assert_immutable_executable_ancestry "$parent" "$label"
+  assert_immutable_executable_ancestry "$parent" "$label" "$owner"
   printf '%s\n' "$path"
 }
 
 assert_immutable_executable_ancestry() {
   local directory=$1
   local label=$2
-  local mode owner physical sealed=0
+  local child_owner=$3
+  local owner physical sealed=0
   while :; do
     [[ -d "$directory" && ! -L "$directory" ]] \
       || fail "$label ancestor must be an existing non-symlink directory: $directory"
     physical=$(cd "$directory" && pwd -P)
     [[ "$physical" == "$directory" ]] \
       || fail "$label ancestor must be canonical: $directory"
-    if stat -c '%a' "$directory" >/dev/null 2>&1; then
-      mode=$(stat -c '%a' "$directory")
-      owner=$(stat -c '%u' "$directory")
-    else
-      mode=$(stat -f '%Lp' "$directory")
-      owner=$(stat -f '%u' "$directory")
-    fi
-    if [[ "$owner" == 0 ]] && (( (8#$mode & 8#022) == 0 )); then
-      :
-    elif ((allow_fixture)) && (( (8#$mode & 8#222) == 0 )); then
-      :
-    elif ((allow_fixture)) && ((sealed > 0)); then
-      break
-    else
+    owner=$(entry_owner "$directory")
+    if caller_can_replace_child "$directory" "$child_owner"; then
+      if ((allow_fixture)) && ((sealed > 0)); then
+        break
+      fi
       fail "$label ancestor must be immutable: $directory"
     fi
     ((sealed += 1))
     [[ "$directory" == / ]] && break
+    child_owner=$owner
     directory=${directory%/*}
     [[ -n "$directory" ]] || directory=/
   done
@@ -204,12 +270,27 @@ assert_immutable_executable_ancestry() {
 }
 
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
+if [[ -n "$tool_root_override" ]]; then
+  ROOT=$tool_root_override
+fi
 ROOT=$(canonical_directory "$ROOT" "tool root")
 repository=$(canonical_directory "$repository" "source repository")
 bundle=$(canonical_directory "$bundle" "native proof bundle")
 
-validation_file=$(mktemp "${TMPDIR:-/tmp}/bean-native-proof-validation.XXXXXX")
-if ! LC_ALL=C "$perl_tool" -MCwd=abs_path -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
+[[ -d "${TMPDIR:-/tmp}" ]] || fail "validation output parent must exist"
+validation_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+validation_directory=$(mktemp -d "$validation_parent/bean-native-proof-validation.XXXXXX")
+validation_directory=$(canonical_directory "$validation_directory" "validation output directory")
+chmod 0700 "$validation_directory"
+validation_directory_identity=$(entry_identity "$validation_directory")
+validation_file="$validation_directory/result"
+(
+  umask 077
+  set -C
+  : >"$validation_file"
+)
+validation_status=0
+if LC_ALL=C "$perl_tool" -MCwd=abs_path -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
     -MXML::Parser \
     -MFile::Temp=tempdir -MPOSIX=uname - \
     "$ROOT" "$repository" "$bundle" "$allow_fixture" \
@@ -323,6 +404,8 @@ sub assert_runtime_executable {
   (my $directory = $path) =~ s{/[^/]+\z}{};
   $directory = "/" unless length($directory);
   my $sealed = 0;
+  my $child_owner = $stat[4];
+  my %effective_group = map { $_ => 1 } split /\s+/, $);
   while (1) {
     my @directory_stat = lstat($directory);
     die "$label ancestor is absent, a symlink, or not a directory\n"
@@ -330,17 +413,23 @@ sub assert_runtime_executable {
     my $physical = abs_path($directory);
     die "$label ancestor is not canonical\n"
       unless defined($physical) && $physical eq $directory;
-    if ($directory_stat[4] == 0 && !($directory_stat[2] & 0022)) {
-      # A root-owned ancestor may retain owner write permission.
-    } elsif ($allow_fixture && !($directory_stat[2] & 0222)) {
-      # Fixture tools may use a sealed user-owned leaf hierarchy.
-    } elsif ($allow_fixture && $sealed > 0) {
-      last;
-    } else {
+    my $caller_writable =
+      $> == 0
+      || ($directory_stat[4] == $> && ($directory_stat[2] & 0200))
+      || ($effective_group{$directory_stat[5]} && ($directory_stat[2] & 0020))
+      || ($directory_stat[2] & 0002);
+    my $sticky_root_boundary =
+      ($directory_stat[2] & 01000)
+      && $directory_stat[4] == 0
+      && $child_owner == 0
+      && $> != 0;
+    if ($caller_writable && !$sticky_root_boundary) {
+      last if $allow_fixture && $sealed > 0;
       die "$label ancestor must be immutable\n";
     }
     ++$sealed;
     last if $directory eq "/";
+    $child_owner = $directory_stat[4];
     $directory =~ s{/[^/]+\z}{};
     $directory = "/" unless length($directory);
   }
@@ -391,6 +480,32 @@ sub git_object_directory {
   return canonical_git_directory($objects, "Git object directory");
 }
 
+sub repository_config_record {
+  my ($git, $path, $label) = @_;
+  my $git_dir = git_output($git, "-C", $path, "rev-parse", "--absolute-git-dir");
+  my $common = git_output(
+    $git, "-C", $path, "rev-parse", "--path-format=absolute", "--git-common-dir"
+  );
+  my @record;
+  for my $config ("$common/config", "$git_dir/config.worktree") {
+    next if $config ne "$common/config" && !-e $config && !-l $config;
+    my @stat = lstat($config);
+    die "$label has unsafe repository-local Git configuration storage\n"
+      unless @stat && -f _ && !-l _;
+    die "$label repository-local Git configuration must not be a hard link\n"
+      unless $stat[3] == 1;
+    push @record, join(
+      "\t",
+      $config,
+      sprintf("%04o", $stat[2] & 07777),
+      "$stat[0]:$stat[1]",
+      $stat[7],
+      file_sha($config),
+    );
+  }
+  return join("\n", @record) . "\n";
+}
+
 sub assert_no_git_alternates {
   my ($git, $path, $label) = @_;
   my $git_dir = git_output($git, "-C", $path, "rev-parse", "--absolute-git-dir");
@@ -409,6 +524,8 @@ sub assert_no_git_alternates {
             my @stat = lstat($File::Find::name);
             die "$label has a symlink or special entry in Git object storage\n"
               unless @stat && (-d _ || -f _) && !-l _;
+            die "$label Git object file must not be a hard link\n"
+              if -f _ && $stat[3] != 1;
           },
         },
         $objects,
@@ -998,7 +1115,7 @@ for my $id (sort keys %expected_census) {
 }
 
 my @system_tool_name = qw(
-  cat chmod cmp cp find grep install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
 );
 my $system_tool_bytes = slurp("$bundle/system-tools.tsv", "fixed system tool ledger");
 safe_text($system_tool_bytes, "fixed system tool ledger");
@@ -1189,6 +1306,11 @@ die "bundle source tree differs from repository HEAD tree\n"
 die "tool root tree differs from bundle source tree\n"
   unless $root_tree eq $manifest{source_tree};
 for my $path ($root, $repository) {
+  my $config_before = repository_config_record(
+    $tool{git},
+    $path,
+    $path eq $root ? "tool root" : "source repository",
+  );
   die "proof authority repository has replacement objects\n"
     if length(git_output($tool{git}, "-C", $path, "replace", "-l"));
   my $git_dir =
@@ -1238,6 +1360,40 @@ for my $path ($root, $repository) {
   );
   die "proof authority repository has partial-clone or promisor semantics\n"
     if length($partial_config);
+  if (
+    $allow_fixture
+    && defined($ENV{BEAN_NATIVE_PROOF_FIXTURE_SWAP_CONFIG_AFTER_CHECK})
+    && length($ENV{BEAN_NATIVE_PROOF_FIXTURE_SWAP_CONFIG_AFTER_CHECK})
+  ) {
+    my $swap = $ENV{BEAN_NATIVE_PROOF_FIXTURE_SWAP_CONFIG_AFTER_CHECK};
+    my $expected = (
+      git_output($tool{git}, "-C", $path, "rev-parse",
+        "--path-format=absolute", "--git-common-dir")
+    ) . "/config";
+    if ($swap eq $expected && -f $swap && !-l $swap) {
+      my @stat = lstat($swap);
+      my $bytes = slurp($swap, "repository config swap fixture");
+      my $original = "$swap.pre-swap-original";
+      rename($swap, $original)
+        or die "cannot preserve original repository config swap fixture: $!\n";
+      open my $replacement, ">:raw", $swap
+        or die "cannot create repository config swap fixture: $!\n";
+      print {$replacement} $bytes
+        or die "cannot write repository config swap fixture: $!\n";
+      close $replacement
+        or die "cannot close repository config swap fixture: $!\n";
+      chmod($stat[2] & 07777, $swap)
+        or die "cannot seal repository config swap fixture: $!\n";
+      delete $ENV{BEAN_NATIVE_PROOF_FIXTURE_SWAP_CONFIG_AFTER_CHECK};
+    }
+  }
+  my $config_after = repository_config_record(
+    $tool{git},
+    $path,
+    $path eq $root ? "tool root" : "source repository",
+  );
+  die "Git configuration storage changed during verification\n"
+    unless $config_after eq $config_before;
   assert_no_git_alternates(
     $tool{git},
     $path,
@@ -1270,6 +1426,7 @@ for my $entry (split /\0/, $source_tree_listing) {
   my @stat = lstat($absolute);
   die "source repository tracked bytes differ from the exact source commit\n"
     unless @stat && -f _ && !-l _;
+  die "tracked authority file must not be a hard link\n" unless $stat[3] == 1;
   my $bytes = slurp($absolute, "source repository tracked entry");
   my $actual_blob = sha1_hex("blob " . length($bytes) . "\0" . $bytes);
   my $executable = ($stat[2] & 0111) ? 1 : 0;
@@ -1279,6 +1436,8 @@ for my $entry (split /\0/, $source_tree_listing) {
   my @root_stat = lstat($root_absolute);
   die "tool root tracked bytes differ from the exact source commit\n"
     unless @root_stat && -f _ && !-l _;
+  die "tracked authority file must not be a hard link\n"
+    unless $root_stat[3] == 1;
   my $root_bytes = slurp($root_absolute, "tool root tracked entry");
   my $root_blob = sha1_hex("blob " . length($root_bytes) . "\0" . $root_bytes);
   my $root_executable = ($root_stat[2] & 0111) ? 1 : 0;
@@ -1688,12 +1847,46 @@ print "verified_rows=$manifest{rows}\n";
 print "authority=$manifest{authority}\n";
 PERL
 then
-  validation=$(<"$validation_file")
-  rm -f -- "$validation_file"
-  fail "$validation"
+  validation_status=0
+else
+  validation_status=$?
 fi
 
-validation=$(<"$validation_file")
-rm -f -- "$validation_file"
+if ((allow_fixture)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_AFTER_CHECK-0}" == 1 ]]; then
+  validation_original="$validation_directory.pre-swap-original"
+  mv "$validation_directory" "$validation_original"
+  mkdir -m 0700 "$validation_directory"
+  printf 'preserve this validation replacement\n' \
+    >"$validation_directory/validation-replacement-sentinel"
+fi
+
+if [[ ! -d "$validation_directory" || -L "$validation_directory" \
+  || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
+    "$validation_directory_identity" ]]; then
+  fail "validation output directory identity changed; preserving replacement"
+fi
+validation_file_identity=$(entry_identity "$validation_file")
+validation=$(
+  cd "$validation_directory"
+  [[ "$(entry_identity .)" == "$validation_directory_identity" ]] \
+    || exit 91
+  [[ -f result && ! -L result && "$(entry_links result)" == 1 \
+    && "$(entry_identity result)" == "$validation_file_identity" ]] \
+    || exit 92
+  validation_bytes=$(<result)
+  [[ "$(entry_identity result)" == "$validation_file_identity" ]] \
+    || exit 93
+  rm -f -- result
+  printf '%s' "$validation_bytes"
+) || fail "validation output identity changed; preserving replacement"
+if [[ ! -d "$validation_directory" || -L "$validation_directory" \
+  || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
+    "$validation_directory_identity" ]]; then
+  fail "validation output directory identity changed; preserving replacement"
+fi
+rmdir "$validation_directory" \
+  || fail "cannot remove empty bound validation output directory"
+((validation_status == 0)) || fail "$validation"
 printf '%s\n' "$validation"
 printf 'PASS: verified immutable local native proof: %s\n' "$bundle"
