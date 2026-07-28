@@ -314,6 +314,7 @@ assert_immutable_executable_ancestry() {
   local directory=$1
   local label=$2
   local child_owner=$3
+  local permit_fixture_boundary=${4:-$fixture_mode}
   local owner physical sealed=0
   while :; do
     [[ -d "$directory" && ! -L "$directory" ]] \
@@ -322,8 +323,11 @@ assert_immutable_executable_ancestry() {
     [[ "$physical" == "$directory" ]] \
       || fail "$label ancestor must be canonical: $directory"
     owner=$(entry_owner "$directory")
+    if ((permit_fixture_boundary == 0)) && [[ "$owner" == "$effective_uid" ]]; then
+      fail "$label ancestor must be immutable: $directory"
+    fi
     if caller_can_replace_child "$directory" "$child_owner"; then
-      if ((fixture_mode)) && ((sealed > 0)); then
+      if ((permit_fixture_boundary)) && ((sealed > 0)); then
         break
       fi
       fail "$label ancestor must be immutable: $directory"
@@ -1001,7 +1005,7 @@ canonical_system_executable() {
 
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
 system_tool_names=(
-  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm rmdir sed sh sort stat tr uname wc
 )
 system_tool_paths=()
 system_tool_originals=()
@@ -1378,6 +1382,13 @@ resolve_native_input() {
   (( (8#$mode & 8#222) == 0 )) || fail "$label native input target must be immutable"
   [[ $(entry_links "$canonical") == 1 ]] \
     || fail "$label native input target must not be a hard link"
+  if ((fixture_mode == 0)) \
+    || [[ "${BEAN_NATIVE_PROOF_FIXTURE_REQUIRE_PRODUCTION_NATIVE_ANCESTRY-0}" == 1 ]]; then
+    [[ "$(entry_owner "$canonical")" != "$effective_uid" ]] \
+      || fail "$label native input ancestor must be immutable"
+    assert_immutable_executable_ancestry \
+      "${canonical%/*}" "$label native input" "$(entry_owner "$canonical")" 0
+  fi
   printf '%s\n' "$canonical"
 }
 

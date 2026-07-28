@@ -9,6 +9,9 @@ CENSUS_SOURCE="$ROOT/config/architecture/bean-supported-api.tsv"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-native-proof-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+PROOF_TMPDIR="$TMP/proof-tmp"
+mkdir "$PROOF_TMPDIR"
+export TMPDIR="$PROOF_TMPDIR"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2

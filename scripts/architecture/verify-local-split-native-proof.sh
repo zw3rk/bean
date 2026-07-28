@@ -191,6 +191,19 @@ descriptor_links() {
   ' "$1"
 }
 
+descriptor_mode() {
+  "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $descriptor = shift;
+    open my $handle, "<&=$descriptor"
+      or die "cannot duplicate descriptor $descriptor: $!\n";
+    my @entry = stat($handle);
+    @entry or die "cannot stat descriptor $descriptor: $!\n";
+    printf "%o\n", $entry[2] & 07777;
+  ' "$1"
+}
+
 entry_owner() {
   if stat -c '%u' "$1" >/dev/null 2>&1; then
     stat -c '%u' "$1"
@@ -476,18 +489,12 @@ sub file_identity {
   return "$stat[0]:$stat[1]";
 }
 
-sub assert_runtime_executable {
-  my ($path, $label) = @_;
-  safe_absolute($path, $label);
-  my $canonical = abs_path($path);
-  die "$label path is not canonical\n"
-    unless defined($canonical) && $canonical eq $path;
+sub assert_immutable_ancestry {
+  my ($path, $label, $permit_fixture_boundary) = @_;
   my @stat = lstat($path);
-  die "$label is absent or not a regular executable\n"
-    unless @stat && -f _ && !-l _ && -x _;
-  die "$label is mutable\n"
-    if ($stat[4] == 0 ? ($stat[2] & 0022) : ($stat[2] & 0222));
-  die "$label is a hard link\n" unless $stat[3] == 1;
+  die "$label is absent\n" unless @stat;
+  die "$label ancestor must be immutable\n"
+    if !$permit_fixture_boundary && $stat[4] == $>;
   (my $directory = $path) =~ s{/[^/]+\z}{};
   $directory = "/" unless length($directory);
   my $sealed = 0;
@@ -497,6 +504,8 @@ sub assert_runtime_executable {
     my @directory_stat = lstat($directory);
     die "$label ancestor is absent, a symlink, or not a directory\n"
       unless @directory_stat && -d _ && !-l _;
+    die "$label ancestor must be immutable\n"
+      if !$permit_fixture_boundary && $directory_stat[4] == $>;
     my $physical = abs_path($directory);
     die "$label ancestor is not canonical\n"
       unless defined($physical) && $physical eq $directory;
@@ -511,7 +520,7 @@ sub assert_runtime_executable {
       && $child_owner == 0
       && $> != 0;
     if ($caller_writable && !$sticky_root_boundary) {
-      last if $allow_fixture && $sealed > 0;
+      last if $permit_fixture_boundary && $sealed > 0;
       die "$label ancestor must be immutable\n";
     }
     ++$sealed;
@@ -521,6 +530,21 @@ sub assert_runtime_executable {
     $directory = "/" unless length($directory);
   }
   die "$label has no immutable executable ancestor\n" unless $sealed > 0;
+}
+
+sub assert_runtime_executable {
+  my ($path, $label) = @_;
+  safe_absolute($path, $label);
+  my $canonical = abs_path($path);
+  die "$label path is not canonical\n"
+    unless defined($canonical) && $canonical eq $path;
+  my @stat = lstat($path);
+  die "$label is absent or not a regular executable\n"
+    unless @stat && -f _ && !-l _ && -x _;
+  die "$label is mutable\n"
+    if ($stat[4] == 0 ? ($stat[2] & 0022) : ($stat[2] & 0222));
+  die "$label is a hard link\n" unless $stat[3] == 1;
+  assert_immutable_ancestry($path, $label, $allow_fixture);
 }
 
 sub path_contains {
@@ -1202,7 +1226,7 @@ for my $id (sort keys %expected_census) {
 }
 
 my @system_tool_name = qw(
-  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm rmdir sed sh sort stat tr uname wc
 );
 my $system_tool_bytes = slurp("$bundle/system-tools.tsv", "fixed system tool ledger");
 safe_text($system_tool_bytes, "fixed system tool ledger");
@@ -1869,6 +1893,15 @@ for my $run (qw(one two)) {
         unless $stat[7] == $size;
       die "native library source bytes changed\n"
         unless file_sha($source) eq $source_sha;
+      if (
+        !$allow_fixture
+        || (
+          defined($ENV{BEAN_NATIVE_PROOF_FIXTURE_REQUIRE_PRODUCTION_NATIVE_ANCESTRY})
+          && $ENV{BEAN_NATIVE_PROOF_FIXTURE_REQUIRE_PRODUCTION_NATIVE_ANCESTRY} eq "1"
+        )
+      ) {
+        assert_immutable_ancestry($source, "native library source", 0);
+      }
     }
   }
 
@@ -1968,15 +2001,36 @@ validation=$(cat <&4)
   && "$(descriptor_links 4)" == 0 ]] \
   || fail "validation result descriptor identity changed during read"
 exec 4<&-
+if ! "$perl_tool" -e '
+  use strict;
+  use warnings;
+  open my $directory, "<&", \*STDIN
+    or die "cannot duplicate validation directory descriptor: $!\n";
+  chdir($directory) or die "cannot enter validation directory descriptor: $!\n";
+  opendir my $entries, "."
+    or die "cannot inspect validation directory descriptor: $!\n";
+  my @unexpected = grep { $_ ne "." && $_ ne ".." } readdir $entries;
+  closedir $entries or die "cannot close validation directory inspection: $!\n";
+  die "bound validation directory is not empty\n" if @unexpected;
+' 0<&3; then
+  fail "bound validation directory is not empty after anonymous result descriptors close; preserving replacement"
+fi
+chmod 0500 /dev/fd/3 \
+  || fail "cannot seal bound validation directory; preserving replacement"
+if ((allow_fixture)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_BEFORE_FINAL_CHECK-0}" == 1 ]]; then
+  validation_original="$validation_directory.final-original"
+  mv "$validation_directory" "$validation_original"
+  mkdir -m 0700 "$validation_directory"
+fi
 if [[ ! -d "$validation_directory" || -L "$validation_directory" \
   || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
     "$validation_directory_identity" \
-  || "$(descriptor_identity 3)" != "$validation_directory_identity" ]]; then
+  || "$(descriptor_identity 3)" != "$validation_directory_identity" \
+  || "$(descriptor_mode 3)" != 500 ]]; then
   fail "validation output directory identity changed; preserving replacement"
 fi
 exec 3<&-
-rmdir "$validation_directory" \
-  || fail "bound validation directory is not empty after anonymous result descriptors close; preserving replacement"
 ((validation_status == 0)) || fail "$validation"
 printf '%s\n' "$validation"
 printf 'PASS: verified immutable local native proof: %s\n' "$bundle"
