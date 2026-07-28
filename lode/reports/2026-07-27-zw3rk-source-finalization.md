@@ -136,7 +136,9 @@ hashes, protected-tree fingerprints, source/final config-ref-hook ledgers, bundl
 external Git/Make/compiler path+mode+device/inode+bytes+version tuple, the exact Gradle and Java
 path+mode+device/inode+bytes tuple, the complete Gradle distribution and JDK-home identities and
 no-follow tree fingerprints, the compiled rename-helper identity/hash, and a full no-follow
-fingerprint of the prepared final repository including its Git metadata. Every Gradle/JDK
+fingerprint of the prepared final repository including its Git metadata. Each regular file in the
+Gradle/JDK fingerprints contributes a SHA-256 of its bytes, rather than size-only metadata, and the
+exact Gradle executable must be contained by the bound Gradle runtime root. Every Gradle/JDK
 descendant must be a regular file, directory, or internal symlink that the effective caller can
 neither write nor replace; caller-owned or externally redirected descendants fail closed. The
 fsynced state journal repeats the runtime-tool and runner bindings and the exact CUT committer
@@ -238,12 +240,14 @@ SIGKILL/power loss ──> recover --action rollback|complete
                        (exact object identities only; never guess/overwrite)
 ```
 
-The first state generation is written to a private temporary file, fsynced, and published with an
-identity-bound no-replace file rename. Every later generation is published by an identity-bound
+The first state generation is created exclusively and written through that same retained
+descriptor, then its named identity, mode, and single-link count are checked before fsync and
+identity-bound no-replace publication. Every later generation is published by an identity-bound
 atomic exchange with the exact recorded state inode; the displaced previous generation remains in
-private scratch evidence. A state pathname that changes unexpectedly is never overwritten or
-removed. Catchable rollback can still restore the recognized directory objects without touching
-that compromised state pathname.
+private scratch evidence. Publication rechecks the resulting state identity, mode, and single-link
+count. A state pathname that changes unexpectedly is never overwritten or removed. Catchable
+rollback can still restore the recognized directory objects without touching that compromised
+state pathname.
 
 The source/stage and both source/backup parents must be on the same device. Every directory move,
 including publication and every rollback/complete recovery edge, passes the planned source
@@ -255,16 +259,19 @@ The small committed C helper opens and identity-verifies both parent directories
 verifies source/destination children relative to those dirfds. After the shell barrier it rechecks
 the named parents and children, invokes Darwin `renameatx_np(RENAME_EXCL|RENAME_SWAP)` or Linux
 `renameat2(RENAME_NOREPLACE|RENAME_EXCHANGE)` relative to the bound dirfds, and verifies the
-resulting relative names. A parent-path replacement or wrong operand placement fails closed and is
-restored when a verified restoration is possible.
+resulting relative names. A parent-path replacement or wrong operand placement fails closed. After
+an exchange, restoration occurs only while both names still contain the exact swapped pair;
+otherwise every unexpected replacement is preserved in place.
 
 The helper is compiled from the exact `CUT_SHA` blob with caller compiler flags removed into
 private scratch. A hash-, identity-, mode-, and single-link-verified broker process is started
 before its executable is moved no-replace into preparation evidence. That already resident
 reviewed process performs all moves for the finalizer invocation. Each barrier rechecks the
 on-disk helper before authorizing the armed operation, so an in-place rewrite is rejected and the
-rewritten bytes are never executed. Unsupported kernels fail closed. No compiled binary is
-committed.
+rewritten bytes never execute. Unsupported kernels fail closed. No compiled binary is committed.
+The shell records broker request state before sending protocol bytes. A signal or ordinary
+rollback cancels an armed operation or terminates an executing operation, then stops and reaps the
+broker before recovery starts with a fresh protocol stream.
 
 Recovery classifies only the recorded original and final root inodes with their accepted Git
 identities. Unexpected source, backup, stage, failed-final, authority, state, temporary, or
@@ -306,8 +313,8 @@ The synthetic suite covers:
 - real pinned-Nix execution with root-owned sticky/group-writable `/nix/store` ancestry; exact
   cold-environment resolution of Git, Make, the C compiler, Java, and Gradle; and caller-owned
   read-only-lookalike path rejection;
-- complete Gradle-distribution and JDK-tree fingerprint binding, mutable/caller-owned nested
-  dependency rejection, and mismatched closure-fingerprint rejection;
+- complete content-bound Gradle-distribution and JDK-tree fingerprint binding, caller-owned tool
+  rejection, launcher-outside-root rejection, and mismatched closure-fingerprint rejection;
 - staged/final/failed graft, promisor, alternates, shallow, replacement-ref, dirty-worktree, and
   complete no-follow fingerprint rejection before publication or recovery mutation;
 - independent clone with no alternates or shared/hardlinked regular-file inode;
@@ -320,15 +327,19 @@ The synthetic suite covers:
 - independent after-open replacement of both parent pathnames for directory no-replace, initial
   state-file no-replace, and state-file exchange, with accepted and replacement objects unchanged;
 - initial state destination collision, later state pathname replacement, state temporary-source
-  replacement, and preserved unexpected state objects;
+  replacement, state temporary hardlinking, bound-descriptor content production, and preserved
+  unexpected state objects;
 - preplanted evidence-directory symlink and evidence/compiler/helper hardlinks, exclusive
-  preparation-child creation, and preparation-root replacement without attacker-helper execution;
+  preparation-child creation, and preparation-root replacement without replacement-byte execution;
 - in-place rewrite of both the preparation and archived rename helpers after validation, with no
-  attacker-byte execution or accepted-object loss;
+  replacement-byte execution or accepted-object loss;
 - strict Darwin and Linux C11 warning/error compilation, Darwin live no-replace/exchange
   selfchecks, and Linux live helper execution when the suite runs on Linux;
 - active and cold temporary cleanup-path replacement preservation;
 - catchable failure and `TERM` rollback after each source mutation;
+- `TERM` while the rename broker is armed, with cancellation/reaping before exact rollback;
+- post-exchange concurrent replacement, with conditional restoration of only the exact swapped
+  pair;
 - `SIGKILL` recovery in both rollback and complete directions; and
 - unexpected replacement preservation.
 
@@ -343,6 +354,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
 <available-linux-cc> -std=c11 -O2 -Wall -Wextra -Werror -static \
   scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace-linux
 bash scripts/lode-check.sh
+bash scripts/lode-frontmatter.sh
 bash scripts/lode-index.sh --check
 git diff --check
 ```

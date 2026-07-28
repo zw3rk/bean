@@ -60,6 +60,13 @@ date: 2026-07-27
     fingerprint negatives;
   - GREEN `ff0c1aba4c8a54610848f39b7d0ecc584d5b4332` — dirfd-relative resident
     helper broker, exclusive preparation, complete runtime trees, and Linux portability.
+- Seventh independent-review broker/state repair candidate (2026-07-28):
+  - frozen reviewed predecessor `e9926f8b5085be345521b939d864e7634a96814f`;
+  - RED `80981d8c1b525040ebf6a0a0d1c86b5966475261` — armed-broker signal,
+    conditional exchange restoration, state temporary, and Gradle-root binding reproductions;
+  - GREEN `a7531db5b54d24ca255466dc39b518588a4cba85` — broker cancellation/reaping,
+    exact-pair exchange restoration, bound-descriptor state writes, and content-bound Gradle
+    closure containment.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -102,8 +109,10 @@ date: 2026-07-27
   injection fails before a journal write or rename.
 - Gradle and Java are likewise exact physical path+mode+device/inode+SHA-256 authorities, and the
   immutable Gradle distribution and JDK home have complete no-follow descendant fingerprints in
-  addition to root identities. Caller-owned/writable descendants and externally redirected
-  symlinks fail closed. The Java executable must be exactly `<java_home>/bin/java`.
+  addition to root identities. Every regular-file payload contributes a SHA-256 content digest,
+  the Gradle executable must be contained by the exact Gradle runtime root, and the Java executable
+  must be exactly `<java_home>/bin/java`. Caller-owned/writable descendants and externally
+  redirected symlinks fail closed.
 - Caller immutability is evaluated as effective write/replace authority, including sticky-directory
   ownership. This admits ordinary root-owned Nix store entries below root-owned mode-1775
   `/nix/store` for a caller who cannot replace them, while rejecting caller-owned mode-0555
@@ -123,6 +132,12 @@ date: 2026-07-27
 - The compiled helper is identity/hash/mode/single-link verified and started as a resident broker
   before an operation can pause at a fixture barrier. Rewriting the preparation or archived helper
   path in place cannot substitute executed bytes; the on-disk mismatch cancels the armed move.
+  Signals and ordinary rollback paths cancel an armed request or terminate an executing request,
+  then stop and reap the broker before recovery begins.
+- Finalization-state content is produced through the same exclusively opened descriptor returned by
+  temporary creation. Its named identity, mode, and single-link count are checked before and after
+  publication. Exchange recovery swaps back only the still-exact old/new pair; any concurrent
+  replacement is preserved in place.
 - Preparation roots/directories and evidence/compiler/helper children are exclusively created
   relative to bound private directories. Preplanted symlinks/hardlinks fail before target
   bytes/modes change, and every regular preparation child must remain single-link.
@@ -200,6 +215,14 @@ The complete pinned Gradle and JDK trees were rebound on each invocation. The C 
 strict Darwin C11 compilation and live directory/file/exchange/collision selfchecks; the available
 Darwin-hosted Linux musl compiler produced a strict warning/error-free static ELF helper without
 network access.
+
+The broker/state repair repeated the complete synthetic suite after the final source edit and
+finished with `PASS zw3rk source finalization synthetic transaction suite`. It includes a signal at
+an armed source move with complete rollback to `FINAL_PREPARED`, deterministic replacement after a
+state exchange with preservation of every unexpected object, a hardlinked state temporary that is
+rejected before publication, a Gradle executable outside its proposed runtime root, and
+content-bound regular-file runtime fingerprints. Production and test-hook variants of the helper
+passed strict Darwin C11 compilation; Bash syntax, diff, and documentation gates are green.
 
 ## Next safe move
 
