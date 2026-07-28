@@ -576,13 +576,13 @@ fi
 [[ "$validation_result_after_write_output" == \
   *"bound validation directory is not empty after anonymous result descriptors close; preserving replacement"* ]] \
   || fail "unlinked validation result replacement returned the wrong failure: $validation_result_after_write_output"
-[[ "$validation_result_after_write_output" != *"forged validation pathname output"* ]] \
-  || fail "shell read forged validation output from the replacement pathname"
+[[ "$validation_result_after_write_output" != *"replacement validation pathname output"* ]] \
+  || fail "shell read validation output from the replacement pathname"
 validation_result_replacement=$(
   find -P "$validation_result_after_write_parent" -maxdepth 3 -name result -print -quit
 )
 [[ -n "$validation_result_replacement" \
-  && "$(cat "$validation_result_replacement")" == "forged validation pathname output" ]] \
+  && "$(cat "$validation_result_replacement")" == "replacement validation pathname output" ]] \
   || fail "post-write validation result replacement was deleted or modified"
 
 shell_startup_marker="$TMP/shell-startup-marker"

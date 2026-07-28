@@ -46,6 +46,7 @@ rustc=
 git_tool=
 perl_tool=
 tool_root_override=
+bound_bundle_identity=
 
 usage() {
   cat <<'USAGE'
@@ -53,7 +54,8 @@ Usage: verify-local-split-native-proof.sh [--allow-fixture] \
   --repository CLEAN_EXACT_SHA_NO_LOCAL_CLONE --bundle IMMUTABLE_NATIVE_PROOF \
   --gradle ABSOLUTE_EXECUTABLE --java ABSOLUTE_EXECUTABLE \
   --cargo ABSOLUTE_EXECUTABLE --rustc ABSOLUTE_EXECUTABLE --git ABSOLUTE_EXECUTABLE
-  --perl ABSOLUTE_IMMUTABLE_EXECUTABLE
+  --perl ABSOLUTE_IMMUTABLE_EXECUTABLE \
+  [--bound-bundle-identity DEVICE:INODE]
 
 Fixture evidence is test-only. Production evidence is current-platform local evidence and grants
 no D08, remote publication, deployment, credential, or live-system authority.
@@ -77,6 +79,7 @@ while (($#)); do
     --git) shift; git_tool=${1-} ;;
     --perl) shift; perl_tool=${1-} ;;
     --tool-root) shift; tool_root_override=${1-} ;;
+    --bound-bundle-identity) shift; bound_bundle_identity=${1-} ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
@@ -303,7 +306,17 @@ else
 fi
 ROOT=$(canonical_directory "$ROOT" "tool root")
 repository=$(canonical_directory "$repository" "source repository")
-bundle=$(canonical_directory "$bundle" "native proof bundle")
+if [[ -n "$bound_bundle_identity" ]]; then
+  [[ "$bundle" == "." \
+    && "$bound_bundle_identity" =~ ^[0-9]+:[0-9]+$ \
+    && -d . && ! -L . \
+    && "$(entry_identity .)" == "$bound_bundle_identity" ]] \
+    || fail "descriptor-bound native proof bundle identity mismatch"
+  bundle_authority=$(pwd -P)
+else
+  bundle=$(canonical_directory "$bundle" "native proof bundle")
+  bundle_authority=$bundle
+fi
 
 [[ -d "${TMPDIR:-/tmp}" ]] || fail "validation output parent must exist"
 validation_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
@@ -342,11 +355,32 @@ if [[ ! -f "$validation_file" || -L "$validation_file" \
     "$validation_file_identity" ]]; then
   fail "validation result pathname changed before identity capture; preserving both"
 fi
+"$perl_tool" -MPOSIX=uname -e '
+  use strict;
+  use warnings;
+  my (undef, $name) = @ARGV;
+  open my $directory, "<&", \*STDIN
+    or die "cannot duplicate validation directory descriptor: $!\n";
+  my $directory_fd = fileno($directory);
+  my (undef, undef, undef, undef, $machine) = uname();
+  my $number =
+    $^O eq "darwin" ? 472
+    : $^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/ ? 263
+    : $^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/ ? 35
+    : die "unsupported platform for descriptor-relative validation unlink\n";
+  syscall($number, $directory_fd, $name, 0) == 0
+    or die "descriptor-relative validation unlink failed: $!\n";
+' 0 result 0<&3 || fail "descriptor-relative validation unlink failed"
+[[ ! -e "$validation_file" && ! -L "$validation_file" \
+  && "$(descriptor_identity 4)" == "$validation_file_identity" \
+  && "$(descriptor_identity 5)" == "$validation_file_identity" \
+  && "$(descriptor_links 4)" == 0 ]] \
+  || fail "validation result did not become an anonymous descriptor-bound inode"
 validation_status=0
 if LC_ALL=C "$perl_tool" -MCwd=abs_path -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
     -MXML::Parser \
     -MFile::Temp=tempdir -MPOSIX=uname - \
-    "$ROOT" "$repository" "$bundle" "$allow_fixture" \
+    "$ROOT" "$repository" "$bundle" "$bundle_authority" "$allow_fixture" \
     "$gradle" "$java" "$cargo" "$rustc" "$git_tool" "$perl_tool" \
     >&5 2>&1 <<'PERL'
 use strict;
@@ -358,7 +392,7 @@ use File::Temp qw(tempdir);
 use POSIX qw(uname);
 
 my (
-  $root, $repository, $bundle, $allow_fixture,
+  $root, $repository, $bundle, $bundle_authority, $allow_fixture,
   $expected_gradle, $expected_java, $expected_cargo, $expected_rustc, $expected_git,
   $expected_perl,
 ) = @ARGV;
@@ -906,10 +940,10 @@ for my $path (keys %expected_file) {
 die "bundle directory inventory differs\n"
   unless join("\0", sort keys %actual_dir) eq join("\0", sort keys %expected_dir);
 die "native proof bundle must be disjoint from both authority repositories\n"
-  if path_contains($root, $bundle)
-    || path_contains($bundle, $root)
-    || path_contains($repository, $bundle)
-    || path_contains($bundle, $repository);
+  if path_contains($root, $bundle_authority)
+    || path_contains($bundle_authority, $root)
+    || path_contains($repository, $bundle_authority)
+    || path_contains($bundle_authority, $repository);
 for my $path (keys %payload) {
   die "native proof payload hash mismatch: $path\n"
     unless file_sha("$bundle/$path") eq $payload{$path};
@@ -1907,6 +1941,11 @@ fi
 exec 5>&-
 
 if ((allow_fixture)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_UNLINKED_VALIDATION_RESULT_BEFORE_READ-0}" == 1 ]]; then
+  printf 'replacement validation pathname output\n' >"$validation_file"
+fi
+
+if ((allow_fixture)) \
   && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_AFTER_CHECK-0}" == 1 ]]; then
   validation_original="$validation_directory.pre-swap-original"
   mv "$validation_directory" "$validation_original"
@@ -1922,44 +1961,12 @@ if [[ ! -d "$validation_directory" || -L "$validation_directory" \
   fail "validation output directory identity changed; preserving replacement"
 fi
 [[ "$(descriptor_identity 4)" == "$validation_file_identity" \
-  && "$(descriptor_links 4)" == 1 ]] \
+  && "$(descriptor_links 4)" == 0 ]] \
   || fail "validation result descriptor identity changed"
 validation=$(cat <&4)
-[[ "$(descriptor_identity 4)" == "$validation_file_identity" ]] \
+[[ "$(descriptor_identity 4)" == "$validation_file_identity" \
+  && "$(descriptor_links 4)" == 0 ]] \
   || fail "validation result descriptor identity changed during read"
-if [[ ! -f "$validation_file" || -L "$validation_file" \
-  || "$(entry_identity "$validation_file" 2>/dev/null || true)" != \
-    "$validation_file_identity" ]]; then
-  fail "validation result pathname changed before descriptor-relative cleanup; preserving both"
-fi
-if ((allow_fixture)) \
-  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_CLEANUP-0}" == 1 ]]; then
-  mv "$validation_file" "$validation_file.pre-cleanup-original"
-  printf 'preserve this validation result replacement\n' >"$validation_file"
-  printf 'replacement before descriptor-relative cleanup\n' \
-    >"$validation_directory/validation-result-replacement-sentinel"
-fi
-if [[ ! -f "$validation_file" || -L "$validation_file" \
-  || "$(entry_identity "$validation_file" 2>/dev/null || true)" != \
-    "$validation_file_identity" ]]; then
-  fail "validation result pathname changed before descriptor-relative cleanup; preserving both"
-fi
-"$perl_tool" -MPOSIX=uname -e '
-  use strict;
-  use warnings;
-  my (undef, $name) = @ARGV;
-  open my $directory, "<&", \*STDIN
-    or die "cannot duplicate validation directory descriptor: $!\n";
-  my $directory_fd = fileno($directory);
-  my (undef, undef, undef, undef, $machine) = uname();
-  my $number =
-    $^O eq "darwin" ? 472
-    : $^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/ ? 263
-    : $^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/ ? 35
-    : die "unsupported platform for descriptor-relative validation cleanup\n";
-  syscall($number, $directory_fd, $name, 0) == 0
-    or die "descriptor-relative validation cleanup failed: $!\n";
-' 0 result 0<&3 || fail "descriptor-relative validation cleanup failed"
 exec 4<&-
 if [[ ! -d "$validation_directory" || -L "$validation_directory" \
   || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
@@ -1969,7 +1976,7 @@ if [[ ! -d "$validation_directory" || -L "$validation_directory" \
 fi
 exec 3<&-
 rmdir "$validation_directory" \
-  || fail "cannot remove empty bound validation output directory"
+  || fail "bound validation directory is not empty after anonymous result descriptors close; preserving replacement"
 ((validation_status == 0)) || fail "$validation"
 printf '%s\n' "$validation"
 printf 'PASS: verified immutable local native proof: %s\n' "$bundle"

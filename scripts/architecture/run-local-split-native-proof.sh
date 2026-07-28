@@ -1281,6 +1281,47 @@ run_bound_verifier() {
   ((verifier_status == 0)) || return "$verifier_status"
 }
 
+run_bound_verifier_in_directory() {
+  local expected_directory_identity=$1
+  shift
+  local verifier_status=0
+  exec 9<"$bound_verifier"
+  assert_private_bound_verifier
+  maybe_swap_bound_verifier_after_assert
+  [[ "$(descriptor_identity 9)" == "$bound_verifier_identity" \
+    && "$(descriptor_links 9)" == 1 ]] \
+    || fail "private byte-captured verifier descriptor mismatch"
+  run_without_git_environment "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $expected = shift;
+    open my $directory, "<&", \*STDIN
+      or die "cannot duplicate held output directory: $!\n";
+    my @directory = stat($directory);
+    @directory or die "cannot stat held output directory: $!\n";
+    die "held output directory identity mismatch\n"
+      unless "$directory[0]:$directory[1]" eq $expected;
+    chdir($directory) or die "cannot enter held output directory: $!\n";
+    my @cwd = stat(".");
+    @cwd or die "cannot stat held output working directory: $!\n";
+    die "held output working directory identity mismatch\n"
+      unless "$cwd[0]:$cwd[1]" eq $expected;
+    my @command = ("/bin/bash", "-p", "/dev/fd/9", @ARGV);
+    exec {$command[0]} @command
+      or die "cannot execute descriptor-bound verifier: $!\n";
+  ' "$expected_directory_identity" "$@" 0<&8 || verifier_status=$?
+  exec 9<&-
+  if [[ ! -f "$bound_verifier" || -L "$bound_verifier" \
+    || "$(entry_identity "$bound_verifier" 2>/dev/null || true)" != \
+      "$bound_verifier_identity" \
+    || "$(sha256_file "$bound_verifier" 2>/dev/null || true)" != \
+      "$bound_verifier_sha" ]]; then
+    preserve_work=1
+    fail "private byte-captured verifier pathname changed after descriptor-bound execution"
+  fi
+  ((verifier_status == 0)) || return "$verifier_status"
+}
+
 if ((fixture_mode)); then
   [[ -f "$ROOT/.bean-local-split-native-proof-fixture" \
     && -f "$repository/.bean-local-split-native-proof-fixture" ]] \
@@ -1984,16 +2025,50 @@ exec 8<"$output"
 [[ "$(descriptor_identity 8)" == "$verified_bundle_identity" \
   && "$(entry_identity "$output")" == "$verified_bundle_identity" ]] \
   || fail "published output descriptor identity mismatch"
+transient_output_substitution=0
+[[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_OUTPUT_DURING_FINAL_VERIFICATION-0}" != 1 \
+  || "${BEAN_NATIVE_PROOF_FIXTURE_TRANSIENT_OUTPUT_SUBSTITUTION-0}" != 1 ]] \
+  || fail "output replacement fixture hooks are mutually exclusive"
 if ((fixture_mode)) \
   && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_OUTPUT_DURING_FINAL_VERIFICATION-0}" == 1 ]]; then
   mv "$output" "$output.pre-verification-original"
   cp -R "$output.pre-verification-original" "$output"
   find -P "$output" -type f -exec chmod 0444 {} +
   find -P "$output" -type d -exec chmod 0555 {} +
+elif ((fixture_mode)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_TRANSIENT_OUTPUT_SUBSTITUTION-0}" == 1 ]]; then
+  transient_output_substitution=1
+  mv "$output" "$output.transient-held-original"
+  cp -R "$output.transient-held-original" "$output"
+  find -P "$output" -type f -exec chmod 0444 {} +
+  find -P "$output" -type d -exec chmod 0555 {} +
 fi
 assert_bound_verifier
-run_bound_verifier \
-  --tool-root "$ROOT" "${verifier_args[@]/$bundle/$output}" >/dev/null
+held_verifier_status=0
+run_bound_verifier_in_directory \
+  "$verified_bundle_identity" \
+  --tool-root "$ROOT" "${verifier_args[@]/$bundle/.}" \
+  --bound-bundle-identity "$verified_bundle_identity" >/dev/null \
+  || held_verifier_status=$?
+output_path_changed=0
+[[ -d "$output" && ! -L "$output" \
+  && "$(entry_identity "$output" 2>/dev/null || true)" == \
+    "$verified_bundle_identity" ]] \
+  || output_path_changed=1
+if ((transient_output_substitution)); then
+  mv "$output" "$output.transient-verification-replacement"
+  mv "$output.transient-held-original" "$output"
+fi
+if ((held_verifier_status != 0)); then
+  exec 8<&-
+  preserve_work=1
+  fail "held-directory final verifier failed"
+fi
+if ((transient_output_substitution && output_path_changed)); then
+  exec 8<&-
+  preserve_work=1
+  fail "published output pathname changed during held-directory verification"
+fi
 if [[ ! -d "$output" || -L "$output" \
   || "$(descriptor_identity 8)" != "$verified_bundle_identity" \
   || "$(entry_identity "$output" 2>/dev/null || true)" != \
