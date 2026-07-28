@@ -1286,8 +1286,8 @@ sed -i.bak \
   -e "s/^gradle_runtime_fingerprint=.*/gradle_runtime_fingerprint=$mutable_gradle_root_fingerprint/" \
   "$mutable_gradle_runtime/zw3rk-source-finalization-authority.properties"
 set_finalizer_args "$mutable_gradle_runtime"
-expect_failure "stable Gradle launcher with mutable nested dependency" \
-  "Gradle runtime closure contains a caller-mutable descendant" \
+expect_failure "Gradle launcher outside mutable alternate runtime" \
+  "Gradle tool must be contained by its runtime closure" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --gradle-runtime-root "$mutable_gradle_root" \
     --gradle-runtime-identity "$mutable_gradle_root_identity" \

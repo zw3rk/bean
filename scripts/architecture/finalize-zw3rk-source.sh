@@ -105,6 +105,8 @@ RENAME_BROKER_HELPER=
 RENAME_BROKER_HELPER_IDENTITY=
 RENAME_BROKER_HELPER_SHA256=
 RENAME_BROKER_CONTROL_ROOT=
+RENAME_BROKER_ARMED=0
+RENAME_BROKER_BUSY=0
 
 PRODUCTION_SOURCE=/Users/angerman/Projects/iohk/cardano-bean
 PROTECTED_WWW=/Users/angerman/Projects/bitgongjakso/www
@@ -380,18 +382,75 @@ write_exclusive_file() {
     || fail "$label already exists, changed parent, or is unsafe"
 }
 
-assert_bound_single_link_file() {
+write_exclusive_temporary_file() {
+  local parent=$1
+  local expected_parent_identity=$2
+  local template=$3
+  local mode=$4
+  local label=$5
+  [[ "$template" != */* && "$template" == *XXXXXX* ]] \
+    || fail "$label has an invalid temporary template"
+  perl -MFile::Temp=tempfile -MFcntl=:mode -e '
+    use strict;
+    use warnings;
+    my ($parent, $expected_parent, $template, $mode) = @ARGV;
+    chdir($parent) or die "chdir parent: $!\n";
+    my @parent = lstat(".");
+    die "parent identity changed\n"
+      unless @parent && "$parent[0]:$parent[1]" eq $expected_parent;
+    my ($output, $name) = tempfile($template, DIR => ".", UNLINK => 0);
+    $name =~ s{^\./}{};
+    binmode(STDIN, ":raw");
+    binmode($output, ":raw");
+    chmod(oct($mode), $output) == 1 or die "chmod: $!\n";
+    my @opened = stat($output);
+    my @named = lstat($name);
+    die "unsafe created temporary\n"
+      unless @opened && @named && S_ISREG($opened[2]) && !S_ISLNK($named[2])
+        && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
+        && $opened[3] == 1;
+    my $buffer;
+    while (1) {
+      my $read = sysread(STDIN, $buffer, 65536);
+      die "read: $!\n" unless defined $read;
+      last if $read == 0;
+      my $offset = 0;
+      while ($offset < $read) {
+        my $written = syswrite($output, $buffer, $read - $offset, $offset);
+        die "write: $!\n" unless defined $written;
+        $offset += $written;
+      }
+    }
+    @opened = stat($output);
+    @named = lstat($name);
+    die "created temporary identity changed\n"
+      unless @opened && @named && "$opened[0]:$opened[1]" eq "$named[0]:$named[1]"
+        && $opened[3] == 1 && ($opened[2] & 07777) == oct($mode);
+    close($output) or die "close: $!\n";
+    print "$parent/$name\t$opened[0]:$opened[1]\n";
+  ' "$parent" "$expected_parent_identity" "$template" "$mode" 2>/dev/null \
+    || fail "$label could not be created and written through one exclusive descriptor"
+}
+
+bound_single_link_file() {
   local path=$1
   local expected_identity=$2
   local expected_mode=$3
-  local label=$4
   perl -MFcntl=:mode -e '
     my ($path, $expected, $mode) = @ARGV;
     my @s = lstat($path);
     exit 1 unless @s && S_ISREG($s[2]) && !S_ISLNK($s[2])
       && "$s[0]:$s[1]" eq $expected && $s[3] == 1
       && ($s[2] & 07777) == oct($mode);
-  ' "$path" "$expected_identity" "$expected_mode" \
+  ' "$path" "$expected_identity" "$expected_mode"
+}
+
+assert_bound_single_link_file() {
+  local path=$1
+  local expected_identity=$2
+  local expected_mode=$3
+  local label=$4
+  bound_single_link_file "$path" "$expected_identity" "$expected_mode" \
     || fail "$label identity, link count, or mode changed"
 }
 
@@ -414,10 +473,19 @@ runtime_closure_fingerprint() {
             S_ISDIR($s[2]) ? "d" :
             S_ISREG($s[2]) ? "f" :
             S_ISLNK($s[2]) ? "l" : "o";
-          my $target = $kind eq "l" ? readlink($path) : "";
-          die "readlink $path: $!\n" if $kind eq "l" && !defined $target;
+          my $payload = "";
+          if ($kind eq "f") {
+            open(my $fh, "<:raw", $path) or die "open $path: $!\n";
+            my $digest = Digest::SHA->new(256);
+            $digest->addfile($fh);
+            close($fh) or die "close $path: $!\n";
+            $payload = $digest->hexdigest;
+          } elsif ($kind eq "l") {
+            $payload = readlink($path);
+            die "readlink $path: $!\n" unless defined $payload;
+          }
           push @entry, join("\0", $relative, $kind, $s[0], $s[1],
-            sprintf("%04o", $s[2] & 07777), $s[3], $s[7], $target);
+            sprintf("%04o", $s[2] & 07777), $s[3], $payload);
         },
       },
       $root
@@ -623,6 +691,8 @@ validate_runtime_tools() {
   validate_bound_executable gradle "$ARG_GRADLE_TOOL" \
     "$ARG_GRADLE_TOOL_MODE" "$ARG_GRADLE_TOOL_IDENTITY" \
     "$ARG_GRADLE_TOOL_SHA256"
+  path_contains "$ARG_GRADLE_RUNTIME_ROOT" "$ARG_GRADLE_TOOL" \
+    || fail "Gradle tool must be contained by its runtime closure"
   validate_runtime_closure Gradle "$ARG_GRADLE_RUNTIME_ROOT" \
     "$ARG_GRADLE_RUNTIME_IDENTITY" "$ARG_GRADLE_RUNTIME_FINGERPRINT"
   assert_immutable_directory "Java home" "$ARG_JAVA_HOME"
@@ -1854,6 +1924,8 @@ clear_rename_broker() {
   RENAME_BROKER_HELPER_IDENTITY=
   RENAME_BROKER_HELPER_SHA256=
   RENAME_BROKER_CONTROL_ROOT=
+  RENAME_BROKER_ARMED=0
+  RENAME_BROKER_BUSY=0
 }
 
 rename_helper_is_bound() {
@@ -1919,6 +1991,14 @@ ensure_rename_broker() {
 
 stop_rename_broker() {
   [[ -n "$RENAME_BROKER_PID" ]] || return 0
+  if [[ "$RENAME_BROKER_ARMED" == 1 ]]; then
+    cancel_armed_rename_broker
+  elif [[ "$RENAME_BROKER_BUSY" == 1 ]]; then
+    kill -TERM "$RENAME_BROKER_PID" 2>/dev/null || true
+    wait "$RENAME_BROKER_PID" 2>/dev/null || true
+    clear_rename_broker
+    return 0
+  fi
   local response
   if kill -0 "$RENAME_BROKER_PID" 2>/dev/null; then
     printf 'STOP\0' >&8
@@ -1931,6 +2011,30 @@ stop_rename_broker() {
   clear_rename_broker
 }
 
+cancel_armed_rename_broker() {
+  [[ -n "$RENAME_BROKER_PID" && "$RENAME_BROKER_ARMED" == 1 ]] || return 0
+  local response
+  printf 'CANCEL\0' >&8
+  IFS= read -r response <&9 \
+    || fail "bound rename broker exited while canceling an armed operation"
+  [[ "$response" == CANCELED ]] \
+    || fail "bound rename broker returned an invalid cancellation response"
+  RENAME_BROKER_ARMED=0
+}
+
+quiesce_rename_broker_for_signal() {
+  [[ -n "$RENAME_BROKER_PID" ]] || return 0
+  if [[ "$RENAME_BROKER_ARMED" == 1 ]]; then
+    cancel_armed_rename_broker
+  elif [[ "$RENAME_BROKER_BUSY" == 1 ]]; then
+    kill -TERM "$RENAME_BROKER_PID" 2>/dev/null || true
+    wait "$RENAME_BROKER_PID" 2>/dev/null || true
+    clear_rename_broker
+    return 0
+  fi
+  stop_rename_broker
+}
+
 broker_rename() {
   local mode=$1
   local source=$2
@@ -1941,6 +2045,7 @@ broker_rename() {
   local expected_destination_parent=$7
   local audit=$8
   [[ -n "$RENAME_BROKER_PID" ]] || ensure_rename_broker
+  RENAME_BROKER_BUSY=1
   printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
     "$mode" "$source" "$destination" "$expected_source" \
     "$expected_destination" "$expected_source_parent" \
@@ -1952,23 +2057,26 @@ broker_rename() {
     result=${response#RESULT:}
     [[ "$result" =~ ^[0-9]+$ ]] \
       || fail "bound rename broker returned an invalid result for $audit"
+    RENAME_BROKER_BUSY=0
     return "$result"
   fi
   [[ "$response" == ARMED ]] \
     || fail "bound rename broker returned an invalid arm response for $audit"
+  RENAME_BROKER_BUSY=0 RENAME_BROKER_ARMED=1
   fixture_interrupt "before-$audit-source-parent"
   fixture_interrupt "before-$audit-destination-parent"
   fixture_interrupt "before-$audit"
   if ! rename_helper_is_bound "$RENAME_BROKER_HELPER" \
     "$RENAME_BROKER_HELPER_IDENTITY" "$RENAME_BROKER_HELPER_SHA256"; then
-    printf 'CANCEL\0' >&8
-    wait "$RENAME_BROKER_PID" 2>/dev/null || true
-    clear_rename_broker
+    cancel_armed_rename_broker
+    stop_rename_broker
     return 4
   fi
+  RENAME_BROKER_ARMED=0 RENAME_BROKER_BUSY=1
   printf 'GO\0' >&8
   IFS= read -r response <&9 \
     || fail "bound rename broker exited while executing $audit"
+  RENAME_BROKER_BUSY=0
   [[ "$response" == RESULT:* ]] \
     || fail "bound rename broker returned an invalid result for $audit"
   result=${response#RESULT:}
@@ -1996,88 +2104,89 @@ write_state() {
     fail "initial finalization state destination must be absent"
   fi
   fixture_interrupt before-state-write
-  local temporary
-  temporary=$(mktemp "$FINALIZATION_ROOT/.state.properties.tmp.XXXXXXXX") \
-    || fail "could not create an exclusive finalization state temporary"
-  chmod 0600 "$temporary"
-  local temporary_identity
-  temporary_identity=$(path_identity "$temporary")
+  local state_parent_identity
+  state_parent_identity=$(path_identity "$FINALIZATION_ROOT")
+  local temporary_record
   local plan="$FINALIZATION_ROOT/plan.properties"
-  (
-    umask 077
-    printf 'format=bean-zw3rk-source-finalization-state-v1\n'
-    printf 'state=%s\n' "$state"
-    printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
-    printf 'authority=%s\n' "$ARG_AUTHORITY"
-    printf 'authority_identity=%s\n' "$(property "$plan" authority_identity)"
-    printf 'authority_sha256=%s\n' "$(property "$plan" authority_sha256)"
-    printf 'source_inode=%s\n' "$(property "$plan" source_inode)"
-    printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
-    printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
-    printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
-    printf 'final_tree_fingerprint=%s\n' \
-      "$(property "$plan" final_tree_fingerprint)"
-    printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
-    printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
-    printf 'git_tool_path=%s\n' "$(property "$plan" git_tool_path)"
-    printf 'git_tool_mode=%s\n' "$(property "$plan" git_tool_mode)"
-    printf 'git_tool_identity=%s\n' "$(property "$plan" git_tool_identity)"
-    printf 'git_tool_sha256=%s\n' "$(property "$plan" git_tool_sha256)"
-    printf 'git_tool_version=%s\n' "$(property "$plan" git_tool_version)"
-    printf 'make_tool_path=%s\n' "$(property "$plan" make_tool_path)"
-    printf 'make_tool_mode=%s\n' "$(property "$plan" make_tool_mode)"
-    printf 'make_tool_identity=%s\n' "$(property "$plan" make_tool_identity)"
-    printf 'make_tool_sha256=%s\n' "$(property "$plan" make_tool_sha256)"
-    printf 'make_tool_version=%s\n' "$(property "$plan" make_tool_version)"
-    printf 'cc_tool_path=%s\n' "$(property "$plan" cc_tool_path)"
-    printf 'cc_tool_mode=%s\n' "$(property "$plan" cc_tool_mode)"
-    printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
-    printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
-    printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
-    printf 'gradle_tool_path=%s\n' "$(property "$plan" gradle_tool_path)"
-    printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
-    printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
-    printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
-    printf 'gradle_runtime_root=%s\n' "$(property "$plan" gradle_runtime_root)"
-    printf 'gradle_runtime_identity=%s\n' \
-      "$(property "$plan" gradle_runtime_identity)"
-    printf 'gradle_runtime_fingerprint=%s\n' \
-      "$(property "$plan" gradle_runtime_fingerprint)"
-    printf 'java_home=%s\n' "$(property "$plan" java_home)"
-    printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
-    printf 'java_home_fingerprint=%s\n' \
-      "$(property "$plan" java_home_fingerprint)"
-    printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
-    printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
-    printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
-    printf 'java_tool_sha256=%s\n' "$(property "$plan" java_tool_sha256)"
-    printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
-    printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
-    printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
-    printf 'runner_state_sha256=%s\n' "$(property "$plan" runner_state_sha256)"
-    printf 'downstream_validation_identity=%s\n' \
-      "$(property "$plan" downstream_validation_identity)"
-    printf 'downstream_validation_sha256=%s\n' \
-      "$(property "$plan" downstream_validation_sha256)"
-    printf 'downstream_validation_digest_identity=%s\n' \
-      "$(property "$plan" downstream_validation_digest_identity)"
-    printf 'downstream_validation_digest_sha256=%s\n' \
-      "$(property "$plan" downstream_validation_digest_sha256)"
-    printf 'artifact_tuple_identity=%s\n' \
-      "$(property "$plan" artifact_tuple_identity)"
-    printf 'artifact_tuple_sha256=%s\n' \
-      "$(property "$plan" artifact_tuple_sha256)"
-  ) >"$temporary"
-  [[ -f "$temporary" && ! -L "$temporary" \
-    && $(path_identity "$temporary") == "$temporary_identity" ]] \
-    || fail "finalization state temporary identity changed"
+  temporary_record=$(
+    (
+      umask 077
+      printf 'format=bean-zw3rk-source-finalization-state-v1\n'
+      printf 'state=%s\n' "$state"
+      printf 'plan_sha256=%s\n' "$(sha256_file "$plan")"
+      printf 'authority=%s\n' "$ARG_AUTHORITY"
+      printf 'authority_identity=%s\n' "$(property "$plan" authority_identity)"
+      printf 'authority_sha256=%s\n' "$(property "$plan" authority_sha256)"
+      printf 'source_inode=%s\n' "$(property "$plan" source_inode)"
+      printf 'source_config_sha256=%s\n' "$(property "$plan" source_config_sha256)"
+      printf 'source_refs_sha256=%s\n' "$(property "$plan" source_refs_sha256)"
+      printf 'source_hooks_sha256=%s\n' "$(property "$plan" source_hooks_sha256)"
+      printf 'final_tree_fingerprint=%s\n' \
+        "$(property "$plan" final_tree_fingerprint)"
+      printf 'cut_commit_epoch=%s\n' "$(property "$plan" cut_commit_epoch)"
+      printf 'cut_commit_timezone=%s\n' "$(property "$plan" cut_commit_timezone)"
+      printf 'git_tool_path=%s\n' "$(property "$plan" git_tool_path)"
+      printf 'git_tool_mode=%s\n' "$(property "$plan" git_tool_mode)"
+      printf 'git_tool_identity=%s\n' "$(property "$plan" git_tool_identity)"
+      printf 'git_tool_sha256=%s\n' "$(property "$plan" git_tool_sha256)"
+      printf 'git_tool_version=%s\n' "$(property "$plan" git_tool_version)"
+      printf 'make_tool_path=%s\n' "$(property "$plan" make_tool_path)"
+      printf 'make_tool_mode=%s\n' "$(property "$plan" make_tool_mode)"
+      printf 'make_tool_identity=%s\n' "$(property "$plan" make_tool_identity)"
+      printf 'make_tool_sha256=%s\n' "$(property "$plan" make_tool_sha256)"
+      printf 'make_tool_version=%s\n' "$(property "$plan" make_tool_version)"
+      printf 'cc_tool_path=%s\n' "$(property "$plan" cc_tool_path)"
+      printf 'cc_tool_mode=%s\n' "$(property "$plan" cc_tool_mode)"
+      printf 'cc_tool_identity=%s\n' "$(property "$plan" cc_tool_identity)"
+      printf 'cc_tool_sha256=%s\n' "$(property "$plan" cc_tool_sha256)"
+      printf 'cc_tool_version=%s\n' "$(property "$plan" cc_tool_version)"
+      printf 'gradle_tool_path=%s\n' "$(property "$plan" gradle_tool_path)"
+      printf 'gradle_tool_mode=%s\n' "$(property "$plan" gradle_tool_mode)"
+      printf 'gradle_tool_identity=%s\n' "$(property "$plan" gradle_tool_identity)"
+      printf 'gradle_tool_sha256=%s\n' "$(property "$plan" gradle_tool_sha256)"
+      printf 'gradle_runtime_root=%s\n' "$(property "$plan" gradle_runtime_root)"
+      printf 'gradle_runtime_identity=%s\n' \
+        "$(property "$plan" gradle_runtime_identity)"
+      printf 'gradle_runtime_fingerprint=%s\n' \
+        "$(property "$plan" gradle_runtime_fingerprint)"
+      printf 'java_home=%s\n' "$(property "$plan" java_home)"
+      printf 'java_home_identity=%s\n' "$(property "$plan" java_home_identity)"
+      printf 'java_home_fingerprint=%s\n' \
+        "$(property "$plan" java_home_fingerprint)"
+      printf 'java_tool_path=%s\n' "$(property "$plan" java_tool_path)"
+      printf 'java_tool_mode=%s\n' "$(property "$plan" java_tool_mode)"
+      printf 'java_tool_identity=%s\n' "$(property "$plan" java_tool_identity)"
+      printf 'java_tool_sha256=%s\n' "$(property "$plan" java_tool_sha256)"
+      printf 'runner_plan_identity=%s\n' "$(property "$plan" runner_plan_identity)"
+      printf 'runner_plan_sha256=%s\n' "$(property "$plan" runner_plan_sha256)"
+      printf 'runner_state_identity=%s\n' "$(property "$plan" runner_state_identity)"
+      printf 'runner_state_sha256=%s\n' "$(property "$plan" runner_state_sha256)"
+      printf 'downstream_validation_identity=%s\n' \
+        "$(property "$plan" downstream_validation_identity)"
+      printf 'downstream_validation_sha256=%s\n' \
+        "$(property "$plan" downstream_validation_sha256)"
+      printf 'downstream_validation_digest_identity=%s\n' \
+        "$(property "$plan" downstream_validation_digest_identity)"
+      printf 'downstream_validation_digest_sha256=%s\n' \
+        "$(property "$plan" downstream_validation_digest_sha256)"
+      printf 'artifact_tuple_identity=%s\n' \
+        "$(property "$plan" artifact_tuple_identity)"
+      printf 'artifact_tuple_sha256=%s\n' \
+        "$(property "$plan" artifact_tuple_sha256)"
+    ) | write_exclusive_temporary_file "$FINALIZATION_ROOT" \
+      "$state_parent_identity" '.state.properties.tmp.XXXXXXXX' 0600 \
+      "finalization state temporary"
+  )
+  local temporary temporary_identity
+  temporary=${temporary_record%%$'\t'*}
+  temporary_identity=${temporary_record#*$'\t'}
+  assert_bound_single_link_file "$temporary" "$temporary_identity" 0600 \
+    "finalization state temporary"
   if [[ "$ARG_FIXTURE_MODE" == 1 \
     && -n "${BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG:-}" ]]; then
     printf 'state:%s\n' "$state" >>"$BEAN_ZW3RK_FINALIZER_TEST_FSYNC_LOG"
   fi
   sync_path "$temporary" state.properties
-  local state_parent_identity
-  state_parent_identity=$(path_identity "$FINALIZATION_ROOT")
   if [[ "$destination_identity" == absent ]]; then
     if ! broker_rename --no-replace-file "$temporary" "$state_path" \
       "$temporary_identity" - "$state_parent_identity" \
@@ -2093,10 +2202,9 @@ write_state() {
       fail "could not exchange the exact finalization state"
     fi
   fi
-  if [[ ! -f "$state_path" || -L "$state_path" \
-    || $(path_identity "$state_path") != "$temporary_identity" ]]; then
+  if ! bound_single_link_file "$state_path" "$temporary_identity" 0600; then
     STATE_WRITE_COMPROMISED=1
-    fail "finalization state replacement changed identity"
+    fail "finalization state replacement changed identity, link count, or mode"
   fi
   STATE_FILE_IDENTITY=$temporary_identity
   sync_path "$FINALIZATION_ROOT" finalization
@@ -2772,6 +2880,7 @@ handle_publish_exit() {
   local status=$1
   trap - EXIT INT TERM HUP
   if [[ "$PUBLISH_ACTIVE" == 1 && "$PUBLISH_SUCCESS" == 0 ]]; then
+    quiesce_rename_broker_for_signal
     local journal=1
     if [[ "$STATE_WRITE_COMPROMISED" == 1 ]]; then
       journal=0
@@ -2794,6 +2903,7 @@ handle_publish_exit() {
 handle_publish_signal() {
   local status=$1
   trap - EXIT INT TERM HUP
+  quiesce_rename_broker_for_signal
   local journal=1
   [[ "$STATE_WRITE_COMPROMISED" == 0 ]] || journal=0
   if ! recover_layout rollback "$journal"; then

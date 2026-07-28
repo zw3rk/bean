@@ -151,6 +151,7 @@ open_child_exact(int parent_fd, const char *name, const char *expected_identity,
   }
   if ((require_directory && !S_ISDIR(opened->st_mode)) ||
       (!require_directory && !S_ISREG(opened->st_mode)) ||
+      (!require_directory && opened->st_nlink != 1) ||
       !same_identity(opened, &named) ||
       !identity_matches_encoded(opened, expected_identity)) {
     close(*descriptor);
@@ -176,6 +177,7 @@ named_child_as(int parent_fd, const char *name, const struct stat *expected,
   return fstatat(parent_fd, name, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
          ((require_directory && S_ISDIR(named.st_mode)) ||
           (!require_directory && S_ISREG(named.st_mode))) &&
+         (require_directory || named.st_nlink == 1) &&
          same_identity(&named, expected);
 }
 
@@ -215,6 +217,42 @@ rename_exchange(int source_parent_fd, const char *source_name,
                       destination_parent_fd, destination_name, RENAME_EXCHANGE);
 #endif
 }
+
+#ifdef RENAME_NO_REPLACE_TESTING
+static int
+test_after_exchange_barrier(void)
+{
+  const char *ready = getenv("BEAN_RENAME_TEST_AFTER_EXCHANGE_READY");
+  const char *release = getenv("BEAN_RENAME_TEST_AFTER_EXCHANGE_RELEASE");
+  if (ready == NULL && release == NULL) {
+    return 0;
+  }
+  if (ready == NULL || release == NULL) {
+    return -1;
+  }
+  int descriptor =
+      open(ready, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (descriptor < 0) {
+    return -1;
+  }
+  if (write(descriptor, "ready\n", 6) != 6) {
+    close(descriptor);
+    return -1;
+  }
+  if (close(descriptor) != 0) {
+    return -1;
+  }
+  for (;;) {
+    struct stat released;
+    if (lstat(release, &released) == 0) {
+      return 0;
+    }
+    if (errno != ENOENT || usleep(1000) != 0) {
+      return -1;
+    }
+  }
+}
+#endif
 
 static void
 close_prepared(struct prepared_operation *operation)
@@ -400,6 +438,12 @@ execute_prepared(struct prepared_operation *operation)
     }
     return 4;
   }
+#ifdef RENAME_NO_REPLACE_TESTING
+  if (test_after_exchange_barrier() != 0) {
+    fprintf(stderr, "rename-no-replace: exchange test barrier failed\n");
+    return 4;
+  }
+#endif
   if (named_parent_as(operation->source_parent,
                       &operation->source_parent_stat) &&
       named_parent_as(operation->destination_parent,
@@ -413,10 +457,15 @@ execute_prepared(struct prepared_operation *operation)
   fprintf(stderr,
           "rename-no-replace: parent or operand changed during exchange; "
           "restoring\n");
-  if (rename_exchange(operation->source_parent_fd, operation->source_name,
-                      operation->destination_parent_fd,
-                      operation->destination_name) != 0) {
-    perror("rename-no-replace: exchange restoration failed");
+  if (named_child_as(operation->source_parent_fd, operation->source_name,
+                     &operation->destination_stat, 0) &&
+      named_child_as(operation->destination_parent_fd,
+                     operation->destination_name, &operation->source_stat, 0)) {
+    if (rename_exchange(operation->source_parent_fd, operation->source_name,
+                        operation->destination_parent_fd,
+                        operation->destination_name) != 0) {
+      perror("rename-no-replace: exchange restoration failed");
+    }
   }
   return 4;
 }
@@ -505,7 +554,19 @@ run_broker(void)
     printf("ARMED\n");
     fflush(stdout);
     char *command = NULL;
-    if (read_field(stdin, &command) != 1 || strcmp(command, "GO") != 0) {
+    if (read_field(stdin, &command) != 1) {
+      free(command);
+      close_prepared(&operation);
+      return 1;
+    }
+    if (strcmp(command, "CANCEL") == 0) {
+      free(command);
+      close_prepared(&operation);
+      printf("CANCELED\n");
+      fflush(stdout);
+      continue;
+    }
+    if (strcmp(command, "GO") != 0) {
       free(command);
       close_prepared(&operation);
       return 1;
