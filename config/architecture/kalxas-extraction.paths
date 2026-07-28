@@ -1565,7 +1565,7 @@ classify	zw3rk-retained	tree	node-diffusion	-	zw3rk	-	-	-
 classify	zw3rk-retained	tree	plutus-uplc	-	zw3rk	-	-	-
 classify	zw3rk-retained	tree	storage	-	zw3rk	-	-	-
 classify	zw3rk-retained	tree	testkit	-	zw3rk	-	-	-
-classify	kalxas-moved	literal	.github/workflows/bean-sentry-release.yml	.github/workflows/bean-sentry-release.yml	kalxas	-	-	-
+classify	kalxas-moved	literal	.github/workflows/bean-sentry-release.yml	ops/workflows/bean-sentry-release.yml.disabled	kalxas	-	-	-
 classify	kalxas-moved	literal	config/sentry-coordinator.properties.example	config/sentry-coordinator.properties.example	kalxas	-	-	-
 classify	kalxas-moved	literal	config/sentry-dryrun.properties.example	config/sentry-dryrun.properties.example	kalxas	-	-	-
 classify	kalxas-moved	literal	config/sentry-enricher.properties.example	config/sentry-enricher.properties.example	kalxas	-	-	-

@@ -1,5 +1,5 @@
 record	match	source	destination	current_source	provenance
-current	literal	.github/workflows/bean-sentry-release.yml	.github/workflows/bean-sentry-release.yml	.github/workflows/bean-sentry-release.yml	manifest
+current	literal	.github/workflows/bean-sentry-release.yml	ops/workflows/bean-sentry-release.yml.disabled	.github/workflows/bean-sentry-release.yml	manifest
 current	literal	config/sentry-coordinator.properties.example	config/sentry-coordinator.properties.example	config/sentry-coordinator.properties.example	manifest
 current	literal	config/sentry-dryrun.properties.example	config/sentry-dryrun.properties.example	config/sentry-dryrun.properties.example	manifest
 current	literal	config/sentry-enricher.properties.example	config/sentry-enricher.properties.example	config/sentry-enricher.properties.example	manifest

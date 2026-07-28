@@ -38,6 +38,14 @@ for path in "${required_coordinator_paths[@]}"; do
     "$ROOT/config/architecture/kalxas-extraction.paths" \
     || fail "missing generated/shared-contract classification for $path"
 done
+grep -Fqxe \
+  $'classify\tkalxas-moved\tliteral\t.github/workflows/bean-sentry-release.yml\tops/workflows/bean-sentry-release.yml.disabled\tkalxas\t-\t-\t-' \
+  "$ROOT/config/architecture/kalxas-extraction.paths" \
+  || fail "Kalxas release workflow must remain owned but inactive before cut authority"
+grep -Fqxe \
+  $'current\tliteral\t.github/workflows/bean-sentry-release.yml\tops/workflows/bean-sentry-release.yml.disabled\t.github/workflows/bean-sentry-release.yml\tmanifest' \
+  "$ROOT/config/architecture/kalxas-history-filter.paths" \
+  || fail "Kalxas release workflow history must target the inactive owner path"
 
 assert_contains() {
   local label=$1
