@@ -264,9 +264,11 @@ device/inode plus both source and destination parent identities to the helper an
 destination semantics. State no-replace/exchange operations carry the same complete operand and
 parent tuple.
 
-The small committed C helper opens and identity-verifies both parent directories, then opens and
-verifies source/destination children relative to those dirfds. After the shell barrier it rechecks
-the named parents and children, invokes Darwin `renameatx_np(RENAME_EXCL|RENAME_SWAP)` or Linux
+The small committed C helper opens and identity-verifies both parent directories, then opens
+source/destination children nonblocking relative to those dirfds before verifying regular-file or
+directory type, identity, and link count. A changed FIFO or other wrong child type therefore cannot
+delay rejection. After the shell barrier it rechecks the named parents and children, invokes Darwin
+`renameatx_np(RENAME_EXCL|RENAME_SWAP)` or Linux
 `renameat2(RENAME_NOREPLACE|RENAME_EXCHANGE)` relative to the bound dirfds, and verifies the
 resulting relative names. A parent-path replacement or wrong operand placement fails closed. After
 an exchange, restoration occurs only while both names still contain the exact swapped pair;
@@ -333,6 +335,8 @@ The synthetic suite covers:
 - journal/fsync/parent-directory ordering around both renames;
 - no-replace destination races and exact source-operand replacement at every publication and
   recovery directory move;
+- FIFO-changed source/destination rejection for directory/file no-replace and file exchange, with
+  bounded completion and unchanged accepted/replacement objects;
 - independent after-open replacement of both parent pathnames for directory no-replace, initial
   state-file no-replace, and state-file exchange, with accepted and replacement objects unchanged;
 - initial state destination collision, later state pathname replacement, state temporary-source
@@ -362,6 +366,8 @@ bash -n scripts/architecture/finalize-zw3rk-source.sh \
   scripts/test/zw3rk-source-finalization-test.sh
 cc -std=c11 -O2 -Wall -Wextra -Werror \
   scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace
+cc -std=c11 -O2 -Wall -Wextra -Werror -DRENAME_NO_REPLACE_TESTING \
+  scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace-testing
 <available-linux-cc> -std=c11 -O2 -Wall -Wextra -Werror -static \
   scripts/architecture/rename-no-replace.c -o <private-fixture>/rename-no-replace-linux
 bash scripts/lode-check.sh

@@ -74,6 +74,14 @@ date: 2026-07-27
   - GREEN `a6fd81d8b333bc9410c2d841c2aa919b0f89b325` — stream-only transient
     ledgers, descriptor-time state digests, exact state schemas, and conditional restoration of the
     exact previous state.
+- Ninth independent-review special-entry repair candidate (2026-07-28):
+  - reviewed predecessor `80e631ee3e1635b711d46a9c9563f96726d34ce1`;
+  - RED `48acb6d1cffc8ec49ef9185400efb1b126356810` — bounded FIFO-changed
+    source/destination reproductions for directory/file no-replace and file exchange;
+  - GREEN `0740912bf88cb54aeadcbdb334a6eb587bb5103b` — nonblocking child opens
+    before unchanged type, identity, link-count, and named-child validation;
+  - exact GREEN helper-source SHA-256:
+    `fc2e4a675574f69b55eef08374216d2764a51e86195055f2fe4967b6701880e3`.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -132,8 +140,9 @@ date: 2026-07-27
   bundle, and compiled no-replace helper.
 - Every source/stage/backup/failed directory move uses the exact planned source device/inode and a
   no-replace rename syscall. Both parent identities are opened and verified as dirfds before each
-  operation; operands, syscalls, and result checks are relative to those dirfds. The first state
-  publication is likewise identity/parent-bound and no-replace; later generations atomically
+  operation; child opens are nonblocking so a changed special entry cannot delay the subsequent
+  type/identity check. Operands, syscalls, and result checks are relative to those dirfds. The first
+  state publication is likewise identity/parent-bound and no-replace; later generations atomically
   exchange the exact state and temporary inodes. An unexpected parent or state replacement is
   preserved, and layout rollback does not overwrite it.
 - The compiled helper is identity/hash/mode/single-link verified and started as a resident broker
@@ -245,6 +254,13 @@ changed inode. The complete synthetic suite finished with
 `PASS zw3rk source finalization synthetic transaction suite`; changed-file ShellCheck, Bash syntax,
 strict Darwin C11 production/test builds, helper usage, diff, and documentation gates are also
 green.
+
+The special-entry repair adds bounded FIFO-changed source/destination fixtures for directory and
+file no-replace plus file exchange. The RED fixture stopped a blocked helper and failed at
+`file-no-replace-source`; the GREEN helper returned promptly with nonzero status in all six cases,
+with complete tree snapshots unchanged. Strict Darwin C11 production/test builds and the available
+Darwin-hosted Linux musl static build are green. The complete synthetic suite remains pending until
+the active forge process clears and a clean shared execution window is available.
 
 ## Next safe move
 
