@@ -1246,6 +1246,27 @@ expect_failure "stable Gradle launcher with mutable nested dependency" \
     --gradle-runtime-identity "$mutable_gradle_root_identity" \
     --gradle-runtime-fingerprint "$mutable_gradle_root_fingerprint"
 
+bogus_runtime_fingerprint=$(printf '0%.0s' {1..64})
+gradle_closure_binding=$(new_fixture gradle-closure-binding)
+sed -i.bak \
+  "s/^gradle_runtime_fingerprint=.*/gradle_runtime_fingerprint=$bogus_runtime_fingerprint/" \
+  "$gradle_closure_binding/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$gradle_closure_binding"
+expect_failure "authority-bound complete Gradle runtime closure" \
+  "Gradle runtime closure fingerprint differs from authority" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --gradle-runtime-fingerprint "$bogus_runtime_fingerprint"
+
+java_closure_binding=$(new_fixture java-closure-binding)
+sed -i.bak \
+  "s/^java_home_fingerprint=.*/java_home_fingerprint=$bogus_runtime_fingerprint/" \
+  "$java_closure_binding/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$java_closure_binding"
+expect_failure "authority-bound complete JDK runtime closure" \
+  "Java runtime closure fingerprint differs from authority" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --java-home-fingerprint "$bogus_runtime_fingerprint"
+
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
 set_finalizer_args "$shadow_publish"
