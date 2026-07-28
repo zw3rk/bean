@@ -2238,6 +2238,32 @@ PERL
 
 if [[ -n "$GENERATED_EVIDENCE_ROOT" ]]; then
   run_validation "$GENERATED_EVIDENCE_ROOT" 1
+  EXPECTED_R12_CENSUS_TASKS=(
+    :bean-commons:classes
+    :bean-index:classes
+    :bean-wallet:classes
+    :dex-pending:classes
+    :kalxas-chain-adapter:classes
+    :kalxas-chain-model:classes
+    :node-app:classes
+    :node-diagnostics:classes
+    :node-ops-forge:classes
+    :node-ops-perf:classes
+    :node-ops-tools:classes
+    :relay-app:classes
+    :relay-runtime:classes
+    :sentry-agent:classes
+    :sentry-coordinator:classes
+    :sentry-domain:classes
+    :sentry-enricher:classes
+    :sentry-event:classes
+    :sentry-forktracker:classes
+    :sentry-ingest:classes
+    :sentry-protocol:classes
+    :sentry-spool:classes
+    :sentry-validator:classes
+    :tx-fuzzer:classes
+  )
   R12_CENSUS_TASKS=()
   while IFS= read -r r12_census_task; do
     [[ "$r12_census_task" =~ ^:[a-z0-9][a-z0-9-]*:classes$ ]] || {
@@ -2246,10 +2272,22 @@ if [[ -n "$GENERATED_EVIDENCE_ROOT" ]]; then
     }
     R12_CENSUS_TASKS+=("$r12_census_task")
   done <"$SOURCE_ROOT/config/architecture/r12-census-class-tasks.txt"
-  [[ "${#R12_CENSUS_TASKS[@]}" -eq 22 ]] || {
-    printf '✗ committed R12 census class task count differs from 22\n' >&2
+  [[ "${#R12_CENSUS_TASKS[@]}" -eq 24 ]] || {
+    printf '✗ committed R12 census class task count differs from 24\n' >&2
     exit 1
   }
+  [[ "$(printf '%s\n' "${R12_CENSUS_TASKS[@]}" \
+      | LC_ALL=C sort -u | wc -l | tr -d ' ')" -eq 24 ]] || {
+    printf '✗ committed R12 census class task domain contains a duplicate\n' >&2
+    exit 1
+  }
+  for ((r12_task_index = 0; r12_task_index < 24; ++r12_task_index)); do
+    [[ "${R12_CENSUS_TASKS[$r12_task_index]}" == \
+      "${EXPECTED_R12_CENSUS_TASKS[$r12_task_index]}" ]] || {
+      printf '✗ committed R12 census class task domain differs from the exact 24-project domain\n' >&2
+      exit 1
+    }
+  done
   gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
     "${R12_CENSUS_TASKS[@]}" >&2
   verify_generated_evidence_postbuild

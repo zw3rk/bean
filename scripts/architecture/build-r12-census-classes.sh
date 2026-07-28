@@ -146,10 +146,40 @@ while IFS= read -r task; do
     || fail "committed R12 census task manifest contains an invalid task"
   tasks+=("$task")
 done <"$task_manifest"
-[[ "${#tasks[@]}" -eq 22 ]] \
-  || fail "committed R12 census task manifest must contain exactly 22 tasks"
+expected_tasks=(
+  :bean-commons:classes
+  :bean-index:classes
+  :bean-wallet:classes
+  :dex-pending:classes
+  :kalxas-chain-adapter:classes
+  :kalxas-chain-model:classes
+  :node-app:classes
+  :node-diagnostics:classes
+  :node-ops-forge:classes
+  :node-ops-perf:classes
+  :node-ops-tools:classes
+  :relay-app:classes
+  :relay-runtime:classes
+  :sentry-agent:classes
+  :sentry-coordinator:classes
+  :sentry-domain:classes
+  :sentry-enricher:classes
+  :sentry-event:classes
+  :sentry-forktracker:classes
+  :sentry-ingest:classes
+  :sentry-protocol:classes
+  :sentry-spool:classes
+  :sentry-validator:classes
+  :tx-fuzzer:classes
+)
+[[ "${#tasks[@]}" -eq 24 ]] \
+  || fail "committed R12 census task manifest must contain exactly 24 tasks"
 [[ "$(printf '%s\n' "${tasks[@]}" | LC_ALL=C sort -u | wc -l | tr -d ' ')" \
-  -eq 22 ]] || fail "committed R12 census task manifest repeats a task"
+  -eq 24 ]] || fail "committed R12 census task manifest repeats a task"
+for ((task_index = 0; task_index < 24; ++task_index)); do
+  [[ "${tasks[$task_index]}" == "${expected_tasks[$task_index]}" ]] \
+    || fail "committed R12 census task manifest differs from the exact 24-project census domain"
+done
 
 GRADLE_USER_HOME="$gradle_user_home" \
   "$gradle" \

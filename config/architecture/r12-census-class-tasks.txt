@@ -2,6 +2,8 @@
 :bean-index:classes
 :bean-wallet:classes
 :dex-pending:classes
+:kalxas-chain-adapter:classes
+:kalxas-chain-model:classes
 :node-app:classes
 :node-diagnostics:classes
 :node-ops-forge:classes
