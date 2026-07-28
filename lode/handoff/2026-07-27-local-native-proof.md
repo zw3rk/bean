@@ -76,6 +76,16 @@ pathname-dependent cleanup interval. The complete RED is
 `split/local-native-proof-shell-git-repair-b596f1d00`. It is not merged or pushed and must receive
 a fresh independent review.
 
+Fourth independent review rejected frozen tip
+`18da8f798f77eac9fa98098fc7d538b549af2aa5`, retained at
+`backup/local-native-proof-held-directory-18da8f798f`. Final validation cleanup still closed its
+held directory before a pathname removal, `rmdir` was absent from the fixed system-tool ledger,
+and production native input ancestry could remain caller-manageable. The complete RED is
+`fac0386d245b388107dea574dc93cd7f370d3609`; GREEN is
+`caec1d5bc9b7cc63298af57a15d188df3d8c7ff8`. This repair remains on
+`split/local-native-proof-shell-git-repair-b596f1d00`. It is not merged or pushed and must receive
+a fresh independent review.
+
 ## Read first
 
 - `config/architecture/r12-native-proof-rows.tsv`
@@ -112,9 +122,11 @@ the only interpreter used for proof parsing and hashing.
 Caller `PATH` is discarded before any external command. Proof plumbing is restricted to
 `/usr/bin:/bin`, and every used system executable is required to resolve to a root-owned regular
 file that is not group/world writable. Its exact path, mode, identity, and SHA-256 are retained in
-`system-tools.tsv` and independently rechecked by the verifier. Transitive Git receives only the
-sealed private Git shim prepended to that fixed system path. Caller shadows of `shasum`, `stat`,
-`find`, or other plumbing cannot participate in byte, mode, identity, or inventory decisions.
+`system-tools.tsv` and independently rechecked by the verifier; the fixed inventory includes
+`rmdir` even though final validation no longer depends on removing its retained directory.
+Transitive Git receives only the sealed private Git shim prepended to that fixed system path.
+Caller shadows of `shasum`, `stat`, `find`, or other plumbing cannot participate in byte, mode,
+identity, or inventory decisions.
 
 Production runtime executable ancestry is evaluated against the effective caller rather than raw
 group/world mode bits. A root-owned `nixbld`-group-writable `/nix/store` is accepted only when the
@@ -125,7 +137,9 @@ mode, identity, and bytes immediately before and after every retained command; t
 the effective-authority ancestry checks before and after each live version command. A fixture child
 atomically replaces the Git parent with a symlink during execution and proves the post-command
 check fails closed. A real pinned Nix-store Git 2.54.0 path now passes the production ancestry
-preflight before the deliberate wrong-SHA stop.
+preflight before the deliberate wrong-SHA stop. Production native input files and every ancestor
+must likewise be non-caller-manageable; only the explicit fixture boundary permits a sealed
+user-owned hierarchy.
 
 Each run retains a complete tracked-file checkout ledger with exact source SHA/tree, Git mode and
 blob id, raw-byte SHA-256, and size. The coordinator computes the raw Git blob id directly from
@@ -179,9 +193,11 @@ Verifier output is created as a mode-0700 private temporary directory. Its resul
 exclusively and immediately opened on separate retained write and read descriptors; identity and
 single-link state are captured from the descriptors, then the pathname is immediately removed by
 descriptor-relative `unlinkat` before Perl writes. Perl writes and the shell reads only the
-anonymous inode. After both file descriptors close, the still-identity-bound validation directory
-must be empty before `rmdir`; a replacement created at the former pathname after Perl writes is
-never read or removed and prevents directory removal with the replacement preserved.
+anonymous inode. After both file descriptors close, the verifier inspects the still-held
+validation directory through its descriptor, requires it to be empty, seals it to mode 0500
+through that descriptor, and repeats its descriptor/path identity and mode checks. The sealed empty
+anchor is intentionally retained, eliminating a final pathname-removal interval. An unexpected
+object or a replacement at the former pathname is preserved and fails closed.
 
 The coordinator installs a private mode-0500 byte capture of the source-matched verifier. Every
 invocation opens that capture, asserts its identity, and executes the already-open bytes through
@@ -244,10 +260,13 @@ three rows. Cross-platform D08 stays open.
   private validation-output replacement, private-verifier replacement, verified-bundle replacement,
   late no-replace publication collision, cleanup replacement before and after its identity check,
   poisoned child Git, all five JVM/Gradle launcher-injection variables,
-  Java/daemon/worker mismatch, native/tool mutation,
+  Java/daemon/worker mismatch, native/tool mutation, production-style native-input and
+  native-library-source ancestry,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
-  replacement preservation.
-- `BEAN_NATIVE_PROOF_REAL_NIX_GIT=/nix/store/a14yxcqvv9x2l9mllgpirzhvz93pgprg-git-2.54.0/bin/git
+  replacement preservation. It also requires `rmdir` in the fixed system-tool ledger and verifies
+  that a final validation-directory replacement is preserved while the bound original anchor
+  remains retained.
+- `BEAN_NATIVE_PROOF_REAL_NIX_GIT=/nix/store/qv6gz3dh577d4n2hmdb4w7cl33gvqh1a-git-2.54.0/bin/git
   /bin/bash scripts/test/local-split-native-proof-test.sh` — PASS on the final GREEN source. In
   addition to the retained corpus above, this covers validation-result replacement before identity
   capture, an unexpected object at the already-unlinked validation-result pathname after Perl
