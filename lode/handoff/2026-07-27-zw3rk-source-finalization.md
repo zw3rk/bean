@@ -67,6 +67,13 @@ date: 2026-07-27
   - GREEN `a7531db5b54d24ca255466dc39b518588a4cba85` — broker cancellation/reaping,
     exact-pair exchange restoration, bound-descriptor state writes, and content-bound Gradle
     closure containment.
+- Eighth independent-review transient-evidence/state-content repair candidate (2026-07-28):
+  - rejected reviewed tip `d7f5da61d3366a4c7d81f74b7a399e2c8fa9fa01`;
+  - RED `4d374b4027c0a7266776d7e9d22bb0cebe9c6d63` — named owner/ref/hook
+    ledger replacement and same-inode state-content-change reproductions;
+  - GREEN `a6fd81d8b333bc9410c2d841c2aa919b0f89b325` — stream-only transient
+    ledgers, descriptor-time state digests, exact state schemas, and conditional restoration of the
+    exact previous state.
 - Actual normal-mode prepare, source move, filter, publication, remote contact, push, deploy, backup
   removal, and protected-tree mutation: not performed.
 
@@ -135,9 +142,16 @@ date: 2026-07-27
   Signals and ordinary rollback paths cancel an armed request or terminate an executing request,
   then stop and reap the broker before recovery begins.
 - Finalization-state content is produced through the same exclusively opened descriptor returned by
-  temporary creation. Its named identity, mode, and single-link count are checked before and after
-  publication. Exchange recovery swaps back only the still-exact old/new pair; any concurrent
-  replacement is preserved in place.
+  temporary creation, and its SHA-256 is computed from the exact byte stream written through that
+  descriptor. Its named identity, mode, single-link count, descriptor-time digest, and regenerated
+  exact schema are checked before publication; its identity, mode, link count, and exact digest are
+  checked after publication and whenever an existing state is consumed. If the newly published
+  inode's bytes change while the exact previous generation remains displaced, exchange recovery
+  restores only that still-exact previous generation and retains the changed inode as evidence.
+  Any different replacement or changed previous generation is preserved in place.
+- Owner-tree comparison and final/original ref and hook validation emit their transient ledgers
+  directly to a comparison or SHA-256 pipeline. They do not create a named truncation target that
+  can be replaced between temporary-file creation and evidence generation.
 - Preparation roots/directories and evidence/compiler/helper children are exclusively created
   relative to bound private directories. Preplanted symlinks/hardlinks fail before target
   bytes/modes change, and every regular preparation child must remain single-link.
@@ -223,6 +237,14 @@ state exchange with preservation of every unexpected object, a hardlinked state 
 rejected before publication, a Gradle executable outside its proposed runtime root, and
 content-bound regular-file runtime fingerprints. Production and test-hook variants of the helper
 passed strict Darwin C11 compilation; Bash syntax, diff, and documentation gates are green.
+
+The transient-evidence/state-content repair adds deterministic replacement fixtures for the
+owner-tree, final-ref, original-ref, and original-hook ledger barriers, plus a same-inode state
+temporary content-change fixture that requires exact prior-state restoration and retention of the
+changed inode. The complete synthetic suite finished with
+`PASS zw3rk source finalization synthetic transaction suite`; changed-file ShellCheck, Bash syntax,
+strict Darwin C11 production/test builds, helper usage, diff, and documentation gates are also
+green.
 
 ## Next safe move
 

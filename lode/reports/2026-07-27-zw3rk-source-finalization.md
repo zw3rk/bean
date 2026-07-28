@@ -241,13 +241,22 @@ SIGKILL/power loss ──> recover --action rollback|complete
 ```
 
 The first state generation is created exclusively and written through that same retained
-descriptor, then its named identity, mode, and single-link count are checked before fsync and
-identity-bound no-replace publication. Every later generation is published by an identity-bound
-atomic exchange with the exact recorded state inode; the displaced previous generation remains in
-private scratch evidence. Publication rechecks the resulting state identity, mode, and single-link
-count. A state pathname that changes unexpectedly is never overwritten or removed. Catchable
-rollback can still restore the recognized directory objects without touching that compromised
-state pathname.
+descriptor while computing a digest of the exact bytes accepted by that descriptor. Its named
+identity, mode, single-link count, descriptor-time digest, and regenerated exact schema are checked
+before fsync and identity-bound no-replace publication. Every later generation is published by an
+identity-bound atomic exchange with the exact recorded state inode; the displaced previous
+generation remains in private scratch evidence. Publication rechecks the resulting state identity,
+mode, link count, and exact digest, and state consumption regenerates the recognized state's whole
+schema and requires the same digest. If a newly published inode's bytes change while the exact
+previous generation is still displaced, the exact pair is conditionally exchanged back: the prior
+state is restored and the changed inode is retained as evidence. A different replacement or changed
+previous generation is preserved in place. Catchable rollback can still restore the recognized
+directory objects without touching that compromised state pathname.
+
+Owner-tree evidence comparison and final/original ref and hook validation do not materialize
+named writable ledgers. The canonical rows stream directly from their producers into an accepted
+evidence comparison or SHA-256 calculation, eliminating a pathname that could otherwise be replaced
+before a truncating ledger write.
 
 The source/stage and both source/backup parents must be on the same device. Every directory move,
 including publication and every rollback/complete recovery edge, passes the planned source
@@ -327,8 +336,10 @@ The synthetic suite covers:
 - independent after-open replacement of both parent pathnames for directory no-replace, initial
   state-file no-replace, and state-file exchange, with accepted and replacement objects unchanged;
 - initial state destination collision, later state pathname replacement, state temporary-source
-  replacement, state temporary hardlinking, bound-descriptor content production, and preserved
-  unexpected state objects;
+  replacement, state temporary hardlinking, bound-descriptor content production, same-inode
+  temporary content change, exact prior-state restoration, and preserved unexpected state objects;
+- replacement at the owner-tree, final-ref, original-ref, and original-hook transient-ledger
+  barriers without changing the linked protected object;
 - preplanted evidence-directory symlink and evidence/compiler/helper hardlinks, exclusive
   preparation-child creation, and preparation-root replacement without replacement-byte execution;
 - in-place rewrite of both the preparation and archived rename helpers after validation, with no
