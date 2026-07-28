@@ -47,9 +47,13 @@ if [[ "$test_group" == authority-review-static ]]; then
   for contract in \
     '^restore_passthrough_source_tool_forgery_stack\(\)' \
     '^assert_passthrough_source_tool_backup_root_empty\(\)' \
+    '^assert_git_repository_raw_tool_closure\(\)' \
+    '^refresh_fixture_git_stat_cache\(\)' \
     '^assert_git_repository_stat_clean\(\)' \
     '^[[:space:]]+restore_passthrough_source_tool_forgery_stack ' \
     '^[[:space:]]+assert_passthrough_source_tool_backup_root_empty ' \
+    '^[[:space:]]+assert_git_repository_raw_tool_closure ' \
+    '^[[:space:]]+refresh_fixture_git_stat_cache ' \
     '^[[:space:]]+assert_git_repository_stat_clean '; do
     grep -Eq "$contract" "$test_source" \
       || {
