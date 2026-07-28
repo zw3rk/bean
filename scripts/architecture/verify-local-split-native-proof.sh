@@ -35,7 +35,7 @@ readonly SYSTEM_PATH
 set -euo pipefail
 
 script_directory=${BASH_SOURCE[0]%/*}
-ROOT=$(cd "$script_directory/../.." && pwd -P)
+ROOT=
 repository=
 bundle=
 allow_fixture=0
@@ -162,6 +162,32 @@ entry_links() {
   fi
 }
 
+descriptor_identity() {
+  "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $descriptor = shift;
+    open my $handle, "<&=$descriptor"
+      or die "cannot duplicate descriptor $descriptor: $!\n";
+    my @entry = stat($handle);
+    @entry or die "cannot stat descriptor $descriptor: $!\n";
+    print "$entry[0]:$entry[1]\n";
+  ' "$1"
+}
+
+descriptor_links() {
+  "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $descriptor = shift;
+    open my $handle, "<&=$descriptor"
+      or die "cannot duplicate descriptor $descriptor: $!\n";
+    my @entry = stat($handle);
+    @entry or die "cannot stat descriptor $descriptor: $!\n";
+    print "$entry[3]\n";
+  ' "$1"
+}
+
 entry_owner() {
   if stat -c '%u' "$1" >/dev/null 2>&1; then
     stat -c '%u' "$1"
@@ -272,6 +298,8 @@ assert_immutable_executable_ancestry() {
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
 if [[ -n "$tool_root_override" ]]; then
   ROOT=$tool_root_override
+else
+  ROOT=$(cd "$script_directory/../.." && pwd -P)
 fi
 ROOT=$(canonical_directory "$ROOT" "tool root")
 repository=$(canonical_directory "$repository" "source repository")
@@ -283,19 +311,44 @@ validation_directory=$(mktemp -d "$validation_parent/bean-native-proof-validatio
 validation_directory=$(canonical_directory "$validation_directory" "validation output directory")
 chmod 0700 "$validation_directory"
 validation_directory_identity=$(entry_identity "$validation_directory")
+exec 3<"$validation_directory"
+[[ "$(descriptor_identity 3)" == "$validation_directory_identity" ]] \
+  || fail "validation output directory descriptor identity mismatch"
 validation_file="$validation_directory/result"
-(
-  umask 077
-  set -C
-  : >"$validation_file"
-)
+validation_umask=$(umask)
+umask 077
+set -C
+if ! exec 5>"$validation_file"; then
+  set +C
+  umask "$validation_umask"
+  fail "cannot exclusively create validation result"
+fi
+set +C
+umask "$validation_umask"
+exec 4<"$validation_file"
+if ((allow_fixture)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_IDENTITY-0}" == 1 ]]; then
+  mv "$validation_file" "$validation_file.pre-capture-original"
+  printf 'preserve this validation result replacement\n' >"$validation_file"
+  printf 'replacement before identity capture\n' \
+    >"$validation_directory/validation-result-replacement-sentinel"
+fi
+validation_file_identity=$(descriptor_identity 4)
+[[ "$(descriptor_identity 5)" == "$validation_file_identity" \
+  && "$(descriptor_links 4)" == 1 ]] \
+  || fail "validation result descriptor identity mismatch"
+if [[ ! -f "$validation_file" || -L "$validation_file" \
+  || "$(entry_identity "$validation_file" 2>/dev/null || true)" != \
+    "$validation_file_identity" ]]; then
+  fail "validation result pathname changed before identity capture; preserving both"
+fi
 validation_status=0
 if LC_ALL=C "$perl_tool" -MCwd=abs_path -MDigest::SHA=sha1_hex,sha256_hex -MFile::Find \
     -MXML::Parser \
     -MFile::Temp=tempdir -MPOSIX=uname - \
     "$ROOT" "$repository" "$bundle" "$allow_fixture" \
     "$gradle" "$java" "$cargo" "$rustc" "$git_tool" "$perl_tool" \
-    >"$validation_file" 2>&1 <<'PERL'
+    >&5 2>&1 <<'PERL'
 use strict;
 use warnings;
 use Cwd qw(abs_path);
@@ -1115,7 +1168,7 @@ for my $id (sort keys %expected_census) {
 }
 
 my @system_tool_name = qw(
-  cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
 );
 my $system_tool_bytes = slurp("$bundle/system-tools.tsv", "fixed system tool ledger");
 safe_text($system_tool_bytes, "fixed system tool ledger");
@@ -1851,6 +1904,7 @@ then
 else
   validation_status=$?
 fi
+exec 5>&-
 
 if ((allow_fixture)) \
   && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_AFTER_CHECK-0}" == 1 ]]; then
@@ -1863,28 +1917,57 @@ fi
 
 if [[ ! -d "$validation_directory" || -L "$validation_directory" \
   || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
-    "$validation_directory_identity" ]]; then
+    "$validation_directory_identity" \
+  || "$(descriptor_identity 3)" != "$validation_directory_identity" ]]; then
   fail "validation output directory identity changed; preserving replacement"
 fi
-validation_file_identity=$(entry_identity "$validation_file")
-validation=$(
-  cd "$validation_directory"
-  [[ "$(entry_identity .)" == "$validation_directory_identity" ]] \
-    || exit 91
-  [[ -f result && ! -L result && "$(entry_links result)" == 1 \
-    && "$(entry_identity result)" == "$validation_file_identity" ]] \
-    || exit 92
-  validation_bytes=$(<result)
-  [[ "$(entry_identity result)" == "$validation_file_identity" ]] \
-    || exit 93
-  rm -f -- result
-  printf '%s' "$validation_bytes"
-) || fail "validation output identity changed; preserving replacement"
+[[ "$(descriptor_identity 4)" == "$validation_file_identity" \
+  && "$(descriptor_links 4)" == 1 ]] \
+  || fail "validation result descriptor identity changed"
+validation=$(cat <&4)
+[[ "$(descriptor_identity 4)" == "$validation_file_identity" ]] \
+  || fail "validation result descriptor identity changed during read"
+if [[ ! -f "$validation_file" || -L "$validation_file" \
+  || "$(entry_identity "$validation_file" 2>/dev/null || true)" != \
+    "$validation_file_identity" ]]; then
+  fail "validation result pathname changed before descriptor-relative cleanup; preserving both"
+fi
+if ((allow_fixture)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VALIDATION_RESULT_BEFORE_CLEANUP-0}" == 1 ]]; then
+  mv "$validation_file" "$validation_file.pre-cleanup-original"
+  printf 'preserve this validation result replacement\n' >"$validation_file"
+  printf 'replacement before descriptor-relative cleanup\n' \
+    >"$validation_directory/validation-result-replacement-sentinel"
+fi
+if [[ ! -f "$validation_file" || -L "$validation_file" \
+  || "$(entry_identity "$validation_file" 2>/dev/null || true)" != \
+    "$validation_file_identity" ]]; then
+  fail "validation result pathname changed before descriptor-relative cleanup; preserving both"
+fi
+"$perl_tool" -MPOSIX=uname -e '
+  use strict;
+  use warnings;
+  my (undef, $name) = @ARGV;
+  open my $directory, "<&", \*STDIN
+    or die "cannot duplicate validation directory descriptor: $!\n";
+  my $directory_fd = fileno($directory);
+  my (undef, undef, undef, undef, $machine) = uname();
+  my $number =
+    $^O eq "darwin" ? 472
+    : $^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/ ? 263
+    : $^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/ ? 35
+    : die "unsupported platform for descriptor-relative validation cleanup\n";
+  syscall($number, $directory_fd, $name, 0) == 0
+    or die "descriptor-relative validation cleanup failed: $!\n";
+' 0 result 0<&3 || fail "descriptor-relative validation cleanup failed"
+exec 4<&-
 if [[ ! -d "$validation_directory" || -L "$validation_directory" \
   || "$(entry_identity "$validation_directory" 2>/dev/null || true)" != \
-    "$validation_directory_identity" ]]; then
+    "$validation_directory_identity" \
+  || "$(descriptor_identity 3)" != "$validation_directory_identity" ]]; then
   fail "validation output directory identity changed; preserving replacement"
 fi
+exec 3<&-
 rmdir "$validation_directory" \
   || fail "cannot remove empty bound validation output directory"
 ((validation_status == 0)) || fail "$validation"

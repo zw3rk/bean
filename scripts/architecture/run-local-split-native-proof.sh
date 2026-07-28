@@ -179,6 +179,32 @@ entry_links() {
   fi
 }
 
+descriptor_identity() {
+  "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $descriptor = shift;
+    open my $handle, "<&=$descriptor"
+      or die "cannot duplicate descriptor $descriptor: $!\n";
+    my @entry = stat($handle);
+    @entry or die "cannot stat descriptor $descriptor: $!\n";
+    print "$entry[0]:$entry[1]\n";
+  ' "$1"
+}
+
+descriptor_links() {
+  "$perl_tool" -e '
+    use strict;
+    use warnings;
+    my $descriptor = shift;
+    open my $handle, "<&=$descriptor"
+      or die "cannot duplicate descriptor $descriptor: $!\n";
+    my @entry = stat($handle);
+    @entry or die "cannot stat descriptor $descriptor: $!\n";
+    print "$entry[3]\n";
+  ' "$1"
+}
+
 entry_owner() {
   if stat -c '%u' "$1" >/dev/null 2>&1; then
     stat -c '%u' "$1"
@@ -334,7 +360,11 @@ atomic_publish_directory_no_replace() {
   local expected_source_identity=$3
   local destination_parent=$4
   local expected_parent_identity=$5
-  local publication_stage
+  local source_parent=${source%/*}
+  local source_name=${source##*/}
+  local destination_name=${destination##*/}
+  local source_parent_identity publication_stage publication_stage_name
+  local rename_status
   if [[ ! -d "$source" || -L "$source" \
     || "$(entry_identity "$source" 2>/dev/null || true)" != \
       "$expected_source_identity" ]]; then
@@ -349,9 +379,71 @@ atomic_publish_directory_no_replace() {
     || fail "atomic no-replace publication refused occupied output"
   publication_stage=$(mktemp -d "$destination_parent/.${destination##*/}.publish.XXXXXX")
   publication_stage=$(cd "$publication_stage" && pwd -P)
+  publication_stage_name=${publication_stage##*/}
   rmdir "$publication_stage"
+  source_parent_identity=$(entry_identity "$source_parent")
+  exec 6<"$source_parent"
+  exec 7<"$destination_parent"
+  [[ "$(descriptor_identity 6)" == "$source_parent_identity" \
+    && "$(descriptor_identity 7)" == "$expected_parent_identity" ]] \
+    || fail "publication parent descriptor identity mismatch"
+  if ((fixture_mode)) \
+    && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_PUBLICATION_PARENT_AFTER_BIND-0}" == 1 ]]; then
+    mv "$destination_parent" "$destination_parent.pre-swap-original"
+    mkdir "$destination_parent"
+    printf 'preserve this publication parent replacement\n' \
+      >"$destination_parent/publication-parent-replacement-sentinel"
+  fi
+  if [[ ! -d "$source_parent" || -L "$source_parent" \
+    || "$(entry_identity "$source_parent" 2>/dev/null || true)" != \
+      "$source_parent_identity" \
+    || ! -d "$destination_parent" || -L "$destination_parent" \
+    || "$(entry_identity "$destination_parent" 2>/dev/null || true)" != \
+      "$expected_parent_identity" \
+    || "$(descriptor_identity 6)" != "$source_parent_identity" \
+    || "$(descriptor_identity 7)" != "$expected_parent_identity" ]]; then
+    exec 6<&-
+    exec 7<&-
+    preserve_work=1
+    fail "publication parent identity changed; no rename attempted"
+  fi
   chmod 0755 "$source"
-  mv "$source" "$publication_stage"
+  rename_status=0
+  "$perl_tool" -MPOSIX=uname -e '
+    use strict;
+    use warnings;
+    my (undef, $source, undef, $destination) = @ARGV;
+    open my $source_directory, "<&", \*STDIN
+      or die "cannot duplicate source parent descriptor: $!\n";
+    open my $destination_directory, "<&", \*STDOUT
+      or die "cannot duplicate destination parent descriptor: $!\n";
+    my $source_fd = fileno($source_directory);
+    my $destination_fd = fileno($destination_directory);
+    my (undef, undef, undef, undef, $machine) = uname();
+    my ($number, $flag);
+    if ($^O eq "darwin") {
+      ($number, $flag) = (488, 4);
+    } elsif ($^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/) {
+      ($number, $flag) = (316, 1);
+    } elsif ($^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/) {
+      ($number, $flag) = (276, 1);
+    } else {
+      die "unsupported platform for exact no-replace publication\n";
+    }
+    my $result =
+      syscall($number, $source_fd, $source, $destination_fd, $destination, $flag);
+    exit 17 if $result != 0 && $!{EEXIST};
+    die "descriptor-relative no-replace rename failed: $!\n" if $result != 0;
+  ' 0 "$source_name" 1 "$publication_stage_name" 0<&6 1<&7 \
+    || rename_status=$?
+  if ((rename_status != 0)); then
+    chmod 0555 "$source" 2>/dev/null || true
+    exec 6<&-
+    exec 7<&-
+    ((rename_status == 17)) \
+      && fail "atomic no-replace publication staging name was occupied"
+    fail "descriptor-relative publication staging failed"
+  fi
   chmod 0555 "$publication_stage"
   [[ ! -e "$source" && ! -L "$source" \
     && -d "$publication_stage" && ! -L "$publication_stage" \
@@ -360,8 +452,7 @@ atomic_publish_directory_no_replace() {
       preserve_work=1
       fail "verified bundle source identity changed during publication staging; preserving work root"
     }
-  assert_bound_verifier
-  run_without_git_environment "$bound_verifier" \
+  run_bound_verifier \
     --tool-root "$ROOT" \
     "${verifier_args[@]/$bundle/$publication_stage}" >/dev/null
   if ((fixture_mode)) \
@@ -377,37 +468,81 @@ atomic_publish_directory_no_replace() {
       preserve_work=1
       fail "verified bundle source identity changed after final staged verification; preserving work root"
     }
-  if ! "$perl_tool" -MPOSIX=uname -e '
+  if [[ ! -d "$destination_parent" || -L "$destination_parent" \
+    || "$(entry_identity "$destination_parent" 2>/dev/null || true)" != \
+      "$expected_parent_identity" \
+    || "$(descriptor_identity 7)" != "$expected_parent_identity" ]]; then
+    exec 6<&-
+    exec 7<&-
+    preserve_work=1
+    fail "publication parent identity changed; no final rename attempted"
+  fi
+  rename_status=0
+  "$perl_tool" -MPOSIX=uname -e '
     use strict;
     use warnings;
-    my ($source, $destination) = @ARGV;
+    my (undef, $source, undef, $destination) = @ARGV;
+    open my $source_directory, "<&", \*STDIN
+      or die "cannot duplicate source parent descriptor: $!\n";
+    open my $destination_directory, "<&", \*STDOUT
+      or die "cannot duplicate destination parent descriptor: $!\n";
+    my $source_fd = fileno($source_directory);
+    my $destination_fd = fileno($destination_directory);
     my (undef, undef, undef, undef, $machine) = uname();
-    my ($number, $at_cwd, $flag);
+    my ($number, $flag);
     if ($^O eq "darwin") {
-      ($number, $at_cwd, $flag) = (488, -2, 4);
+      ($number, $flag) = (488, 4);
     } elsif ($^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/) {
-      ($number, $at_cwd, $flag) = (316, -100, 1);
+      ($number, $flag) = (316, 1);
     } elsif ($^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/) {
-      ($number, $at_cwd, $flag) = (276, -100, 1);
+      ($number, $flag) = (276, 1);
     } else {
       die "unsupported platform for exact no-replace publication\n";
     }
     my $result =
-      syscall($number, $at_cwd, $source, $at_cwd, $destination, $flag);
+      syscall($number, $source_fd, $source, $destination_fd, $destination, $flag);
     exit 17 if $result != 0 && $!{EEXIST};
-    die "exact no-replace publication failed: $!\n" if $result != 0;
-  ' "$publication_stage" "$destination"; then
+    die "descriptor-relative no-replace rename failed: $!\n" if $result != 0;
+  ' 0 "$publication_stage_name" 1 "$destination_name" 0<&7 1<&7 \
+    || rename_status=$?
+  if ((rename_status != 0)); then
     if [[ ! -e "$source" && ! -L "$source" \
       && -d "$publication_stage" && ! -L "$publication_stage" \
       && "$(entry_identity "$publication_stage")" == "$expected_source_identity" ]]; then
       chmod 0755 "$publication_stage"
-      mv "$publication_stage" "$source"
+      "$perl_tool" -MPOSIX=uname -e '
+        use strict;
+        use warnings;
+        my (undef, $source, undef, $destination) = @ARGV;
+        open my $source_directory, "<&", \*STDIN
+          or die "cannot duplicate source parent descriptor: $!\n";
+        open my $destination_directory, "<&", \*STDOUT
+          or die "cannot duplicate destination parent descriptor: $!\n";
+        my $source_fd = fileno($source_directory);
+        my $destination_fd = fileno($destination_directory);
+        my (undef, undef, undef, undef, $machine) = uname();
+        my ($number, $flag) =
+          $^O eq "darwin" ? (488, 4)
+          : $^O eq "linux" && $machine =~ /\A(?:x86_64|amd64)\z/ ? (316, 1)
+          : $^O eq "linux" && $machine =~ /\A(?:arm64|aarch64)\z/ ? (276, 1)
+          : die "unsupported platform for publication rollback\n";
+        syscall($number, $source_fd, $source, $destination_fd, $destination, $flag) == 0
+          or die "descriptor-relative publication rollback failed: $!\n";
+      ' 0 "$publication_stage_name" 1 "$source_name" 0<&7 1<&6 \
+        || {
+          preserve_work=1
+          fail "descriptor-relative publication rollback failed; preserving work root"
+        }
       chmod 0555 "$source"
     fi
+    exec 6<&-
+    exec 7<&-
     [[ -e "$destination" || -L "$destination" ]] \
       && fail "atomic no-replace publication refused occupied output"
     fail "atomic no-replace publication failed"
   fi
+  exec 6<&-
+  exec 7<&-
   [[ -d "$destination_parent" && ! -L "$destination_parent" \
     && "$(entry_identity "$destination_parent" 2>/dev/null || true)" == \
       "$expected_parent_identity" ]] \
@@ -866,7 +1001,7 @@ canonical_system_executable() {
 
 perl_tool=$(canonical_immutable_executable "$perl_tool" "Perl executable")
 system_tool_names=(
-  cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
+  bash cat chmod cmp cp find grep id install ln mkdir mktemp mv readlink rm sed sh sort stat tr uname wc
 )
 system_tool_paths=()
 system_tool_originals=()
@@ -1072,12 +1207,15 @@ bound_verifier="$work/private/verify-local-split-native-proof.sh"
 install -m 0500 "$root_verifier" "$bound_verifier"
 bound_verifier_identity=$(entry_identity "$bound_verifier")
 bound_verifier_sha=$(sha256_file "$bound_verifier")
-assert_bound_verifier() {
+assert_private_bound_verifier() {
   [[ -f "$bound_verifier" && ! -L "$bound_verifier" \
     && "$(entry_links "$bound_verifier")" == 1 \
     && "$(entry_identity "$bound_verifier")" == "$bound_verifier_identity" \
     && "$(sha256_file "$bound_verifier")" == "$bound_verifier_sha" ]] \
     || fail "private byte-captured verifier changed"
+}
+assert_bound_verifier() {
+  assert_private_bound_verifier
   [[ -f "$root_verifier" && ! -L "$root_verifier" \
     && -f "$source_verifier" && ! -L "$source_verifier" \
     && "$(entry_links "$root_verifier")" == 1 \
@@ -1088,6 +1226,7 @@ assert_bound_verifier() {
 }
 assert_bound_verifier
 verifier_swap_hook_done=0
+bound_verifier_swap_hook_done=0
 maybe_swap_verifier_after_check() {
   ((fixture_mode)) \
     && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_VERIFIER_AFTER_CHECK-0}" == 1 ]] \
@@ -1102,6 +1241,44 @@ printf 'replacement verifier executed\n' \
 exit 99
 REPLACEMENT_VERIFIER
   chmod 0755 "$root_verifier"
+}
+maybe_swap_bound_verifier_after_assert() {
+  ((fixture_mode)) \
+    && [[ "${BEAN_NATIVE_PROOF_FIXTURE_SWAP_BOUND_VERIFIER_AFTER_ASSERT-0}" == 1 ]] \
+    && ((bound_verifier_swap_hook_done == 0)) \
+    || return 0
+  bound_verifier_swap_hook_done=1
+  mv "$bound_verifier" "$bound_verifier.pre-swap-original"
+  cat >"$bound_verifier" <<'REPLACEMENT_BOUND_VERIFIER'
+#!/bin/bash
+printf 'replacement private verifier executed\n' \
+  >"${BEAN_NATIVE_PROOF_FIXTURE_SWAP_BOUND_VERIFIER_MARKER:?}"
+exit 99
+REPLACEMENT_BOUND_VERIFIER
+  chmod 0500 "$bound_verifier"
+  printf 'preserve this replacement private verifier\n' \
+    >"$work/private/bound-verifier-replacement"
+}
+run_bound_verifier() {
+  local verifier_status=0
+  exec 9<"$bound_verifier"
+  assert_private_bound_verifier
+  maybe_swap_bound_verifier_after_assert
+  [[ "$(descriptor_identity 9)" == "$bound_verifier_identity" \
+    && "$(descriptor_links 9)" == 1 ]] \
+    || fail "private byte-captured verifier descriptor mismatch"
+  run_without_git_environment /bin/bash -p /dev/fd/9 "$@" \
+    || verifier_status=$?
+  exec 9<&-
+  if [[ ! -f "$bound_verifier" || -L "$bound_verifier" \
+    || "$(entry_identity "$bound_verifier" 2>/dev/null || true)" != \
+      "$bound_verifier_identity" \
+    || "$(sha256_file "$bound_verifier" 2>/dev/null || true)" != \
+      "$bound_verifier_sha" ]]; then
+    preserve_work=1
+    fail "private byte-captured verifier pathname changed after descriptor-bound execution"
+  fi
+  ((verifier_status == 0)) || return "$verifier_status"
 }
 
 if ((fixture_mode)); then
@@ -1778,7 +1955,7 @@ if ((fixture_mode)); then
 fi
 assert_bound_verifier
 maybe_swap_verifier_after_check
-run_without_git_environment "$bound_verifier" \
+run_bound_verifier \
   --tool-root "$ROOT" "${verifier_args[@]}" >/dev/null
 verified_bundle_identity=$(entry_identity "$bundle")
 
@@ -1803,9 +1980,29 @@ fi
 atomic_publish_directory_no_replace \
   "$bundle" "$output" "$verified_bundle_identity" "$parent" "$parent_identity"
 chmod 0555 "$output"
+exec 8<"$output"
+[[ "$(descriptor_identity 8)" == "$verified_bundle_identity" \
+  && "$(entry_identity "$output")" == "$verified_bundle_identity" ]] \
+  || fail "published output descriptor identity mismatch"
+if ((fixture_mode)) \
+  && [[ "${BEAN_NATIVE_PROOF_FIXTURE_REPLACE_OUTPUT_DURING_FINAL_VERIFICATION-0}" == 1 ]]; then
+  mv "$output" "$output.pre-verification-original"
+  cp -R "$output.pre-verification-original" "$output"
+  find -P "$output" -type f -exec chmod 0444 {} +
+  find -P "$output" -type d -exec chmod 0555 {} +
+fi
 assert_bound_verifier
-run_without_git_environment "$bound_verifier" \
+run_bound_verifier \
   --tool-root "$ROOT" "${verifier_args[@]/$bundle/$output}" >/dev/null
+if [[ ! -d "$output" || -L "$output" \
+  || "$(descriptor_identity 8)" != "$verified_bundle_identity" \
+  || "$(entry_identity "$output" 2>/dev/null || true)" != \
+    "$verified_bundle_identity" ]]; then
+  exec 8<&-
+  preserve_work=1
+  fail "published output identity changed during descriptor-bound verification"
+fi
+exec 8<&-
 assert_all_runtime_tools_unchanged
 assert_system_tools_unchanged
 assert_native_unchanged libsodium "$libsodium_source" "$libsodium_original"
