@@ -14,6 +14,31 @@ fail() {
   exit 1
 }
 
+required_coordinator_paths=(
+  lode/handoff/2026-07-27-owner-proof-generation-package.md
+  scripts/architecture/build-r12-census-classes.sh
+  scripts/architecture/generate-owner-cold-proof-candidate.sh
+  scripts/architecture/local-split-machine-proof-policy.pl
+  scripts/architecture/package-local-split-acceptance-bundle.sh
+  scripts/architecture/package-owner-cold-proof-bundle.sh
+  scripts/architecture/run-two-build-artifact-proof.sh
+  scripts/architecture/verify-local-split-acceptance-bundle.sh
+  scripts/architecture/verify-owner-cold-proof-bundle.sh
+  scripts/test/generate-owner-cold-proof-candidate-test.sh
+  scripts/test/local-split-acceptance-bundle-test.sh
+  scripts/test/local-split-machine-proof-policy-test.sh
+  scripts/test/owner-cold-proof-bundle-test.sh
+  scripts/test/package-owner-cold-proof-bundle-test.sh
+  scripts/test/r12-census-classes-build-test.sh
+  scripts/test/two-build-artifact-proof-test.sh
+)
+for path in "${required_coordinator_paths[@]}"; do
+  grep -Fqxe \
+    $'classify\tgenerated/shared-contract\tliteral\t'"$path"$'\t-\tsplit-coordinator\t-\t-\t-' \
+    "$ROOT/config/architecture/kalxas-extraction.paths" \
+    || fail "missing generated/shared-contract classification for $path"
+done
+
 assert_contains() {
   local label=$1
   local haystack=$2

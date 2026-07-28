@@ -35,6 +35,31 @@ expect_failure() {
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 
+required_coordinator_paths=(
+  lode/handoff/2026-07-27-owner-proof-generation-package.md
+  scripts/architecture/build-r12-census-classes.sh
+  scripts/architecture/generate-owner-cold-proof-candidate.sh
+  scripts/architecture/local-split-machine-proof-policy.pl
+  scripts/architecture/package-local-split-acceptance-bundle.sh
+  scripts/architecture/package-owner-cold-proof-bundle.sh
+  scripts/architecture/run-two-build-artifact-proof.sh
+  scripts/architecture/verify-local-split-acceptance-bundle.sh
+  scripts/architecture/verify-owner-cold-proof-bundle.sh
+  scripts/test/generate-owner-cold-proof-candidate-test.sh
+  scripts/test/local-split-acceptance-bundle-test.sh
+  scripts/test/local-split-machine-proof-policy-test.sh
+  scripts/test/owner-cold-proof-bundle-test.sh
+  scripts/test/package-owner-cold-proof-bundle-test.sh
+  scripts/test/r12-census-classes-build-test.sh
+  scripts/test/two-build-artifact-proof-test.sh
+)
+for path in config/architecture/r12-census-class-tasks.txt "${required_coordinator_paths[@]}"; do
+  grep -Fqxe \
+    "$path"$'\tsplit-coordinator-only\t-\t-\t-\tsplit-coordinator\t-\tREADY' \
+    "$ROOT/$CATALOG_REL" \
+    || fail "missing split-coordinator-only placement for $path"
+done
+
 output=$("$CHECKER" "$ROOT" 2>&1) \
   || fail "current repository placement check failed: $output"
 assert_contains "current repository pass" "$output" \
