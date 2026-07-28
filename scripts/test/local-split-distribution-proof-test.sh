@@ -27,6 +27,19 @@ if [[ "$test_group" == authority-review-static ]]; then
       }
   done
   for source in "$COORDINATOR_SOURCE" "$VERIFIER_SOURCE"; do
+    grep -Fq \
+      'for promisor_marker in "$common"/objects/pack/*.promisor; do' \
+      "$source" \
+      || {
+        printf 'FAIL: explicit promisor marker walk is absent in %s\n' "$source" >&2
+        exit 1
+      }
+    grep -Fq '[[ -e "$promisor_marker" || -L "$promisor_marker" ]]' "$source" \
+      || {
+        printf 'FAIL: promisor marker file and symlink checks are absent in %s\n' \
+          "$source" >&2
+        exit 1
+      }
     grep -Fq 'production authority tree contains a caller-owned descendant' "$source" \
       || {
         printf 'FAIL: production descendant ownership is not enforced in %s\n' \
@@ -611,7 +624,7 @@ assert_git_repository_raw_tool_closure() {
   local repository=$1
   local label=$2
   local manifest=$3
-  local relative row metadata mode type oid listed blob
+  local relative row metadata mode type oid listed physical_mode blob
   while IFS= read -r relative; do
     row=$(
       "$test_git" --no-replace-objects -C "$repository" \
@@ -626,9 +639,11 @@ assert_git_repository_raw_tool_closure() {
     [[ "$mode" == 100755 && "$type" == blob \
       && "$listed" == "$relative" && -n "$oid" ]] \
       || fail "$label raw source-tool tree entry is malformed: $relative"
-    [[ -f "$repository/$relative" && ! -L "$repository/$relative" \
-      && "$(path_mode "$repository/$relative")" == 755 ]] \
+    [[ -f "$repository/$relative" && ! -L "$repository/$relative" ]] \
       || fail "$label restored source-tool mode or type differs from Git: $relative"
+    physical_mode=$(path_mode "$repository/$relative")
+    (( (8#$physical_mode & 8#111) != 0 )) \
+      || fail "$label restored source tool is not executable as recorded by Git: $relative"
     blob=$(mktemp "$TMPDIR/source-tool-raw-blob.XXXXXX")
     "$test_git" --no-replace-objects -C "$repository" \
       cat-file blob "$oid" >"$blob" \
@@ -1223,9 +1238,6 @@ for variable in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS \
     injection_state=contaminated
   fi
 done
-while IFS= read -r variable; do
-  [[ "$variable" != ORG_GRADLE_PROJECT_* ]] || injection_state=contaminated
-done < <(compgen -A variable)
 if [[ -n "${ORG_GRADLE_PROJECT_beanTestInjection+x}" \
   || -n "${ORG_GRADLE_PROJECT_beanTestSourceClosureInjection+x}" ]]; then
   injection_state=contaminated

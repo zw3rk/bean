@@ -997,7 +997,7 @@ assert_exact_repository_authority() {
   local initial_metadata_ledger initial_object_ledger
   local metadata_ledger object_ledger
   local metadata_sha object_sha
-  local replacement
+  local replacement promisor_marker
 
   git_dir=$(
     "$git_executable" --no-replace-objects -C "$path" rev-parse --git-dir 2>/dev/null
@@ -1026,10 +1026,14 @@ assert_exact_repository_authority() {
   done
   if "$git_executable" --no-replace-objects -C "$path" config --get-regexp \
     '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' \
-    >/dev/null 2>&1 \
-    || compgen -G "$common/objects/pack/*.promisor" >/dev/null; then
+    >/dev/null 2>&1; then
     fail "$label contains promisor or partial-clone configuration"
   fi
+  for promisor_marker in "$common"/objects/pack/*.promisor; do
+    if [[ -e "$promisor_marker" || -L "$promisor_marker" ]]; then
+      fail "$label contains promisor or partial-clone configuration"
+    fi
+  done
   if "$git_executable" --no-replace-objects -C "$path" config --get-regexp \
     '^(core\.fsmonitor|core\.fsmonitorhookversion)$' >/dev/null 2>&1; then
     fail "$label contains fsmonitor configuration"
@@ -1572,11 +1576,10 @@ sanitize_runtime_injection_environment() {
     unset "$variable" 2>/dev/null \
       || fail "runtime injection variable cannot be cleared: $variable"
   done
-  while IFS= read -r variable; do
-    [[ "$variable" == ORG_GRADLE_PROJECT_* ]] || continue
+  for variable in "${!ORG_GRADLE_PROJECT_@}"; do
     unset "$variable" 2>/dev/null \
       || fail "Gradle project injection variable cannot be cleared: $variable"
-  done < <(compgen -A variable)
+  done
   for variable in \
     JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
     DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV \
@@ -1584,10 +1587,9 @@ sanitize_runtime_injection_environment() {
     [[ -z "${!variable+x}" ]] \
       || fail "runtime injection variable remains set: $variable"
   done
-  while IFS= read -r variable; do
-    [[ "$variable" != ORG_GRADLE_PROJECT_* ]] \
-      || fail "Gradle project injection variable remains set: $variable"
-  done < <(compgen -A variable)
+  for variable in "${!ORG_GRADLE_PROJECT_@}"; do
+    fail "Gradle project injection variable remains set: $variable"
+  done
 }
 
 write_runtime_environment() {
