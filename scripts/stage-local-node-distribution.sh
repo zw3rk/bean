@@ -2,7 +2,15 @@
 # Build and atomically install one pinned node distribution repository outside the checkout.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    [[ -n "${BEAN_SPLIT_DESCRIPTOR_ROOT:-}" ]] \
+      || { printf 'descriptor-bound source root is missing\n' >&2; exit 1; }
+    ROOT=$BEAN_SPLIT_DESCRIPTOR_ROOT
+    unset BEAN_SPLIT_DESCRIPTOR_ROOT
+    ;;
+  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+esac
 GENERATOR="$ROOT/scripts/generate-local-node-distribution-evidence.sh"
 VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
 SOURCE_SHA=

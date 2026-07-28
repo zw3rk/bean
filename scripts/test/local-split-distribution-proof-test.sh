@@ -4,9 +4,25 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-local-split-distribution-proof.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
+# Test-only focused reruns may skip the already-proven pre-Git rejection group. The default and
+# release gate remain the complete corpus.
+test_group=${BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP:-full}
+case "$test_group" in
+  full|git-tail|system-cleanup) ;;
+  *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
+esac
+keep_test_tmp=${BEAN_LOCAL_SPLIT_PROOF_TEST_KEEP_TMP:-0}
+case "$keep_test_tmp" in
+  0|1) ;;
+  *) printf 'FAIL: invalid temporary-retention flag\n' >&2; exit 1 ;;
+esac
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-distribution-proof-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
-trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+if [[ "$keep_test_tmp" == 1 ]]; then
+  trap 'printf "RETAINED_TEST_TMP=%s\n" "$TMP" >&2' EXIT
+else
+  trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+fi
 ambient_tmp="$TMP/ambient-tmp"
 mkdir "$ambient_tmp"
 TMPDIR="$ambient_tmp"
@@ -220,7 +236,14 @@ FAKE
 cat >"$source_repository/scripts/stage-local-node-distribution.sh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    test -n "${BEAN_SPLIT_DESCRIPTOR_ROOT:-}"
+    ROOT=$BEAN_SPLIT_DESCRIPTOR_ROOT
+    unset BEAN_SPLIT_DESCRIPTOR_ROOT
+    ;;
+  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
+esac
 source_sha=
 output=
 gradle=
@@ -597,27 +620,69 @@ if [[ "${gradle_version_request:-0}" == 1 ]]; then
       mv "$BEAN_TEST_REPLACE_GIT_OBJECT" "$BEAN_TEST_REPLACE_GIT_OBJECT.original"
       cp "$BEAN_TEST_REPLACE_GIT_OBJECT.original" "$BEAN_TEST_REPLACE_GIT_OBJECT"
     fi
-    if [[ -n "${BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH:-}" ]]; then
+    if [[ -n "${BEAN_TEST_SYSTEM_TOOL_REPLACEMENT_PATH:-}" ]]; then
       tool_path=${PATH%%:*}
-      cp -R "$tool_path" "$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement"
+      replacement_path=$BEAN_TEST_SYSTEM_TOOL_REPLACEMENT_PATH
+      test -x "${BEAN_TEST_SYSTEM_MOVE_TOOL:-}"
+      test -x "${BEAN_TEST_SYSTEM_CHMOD_TOOL:-}"
+      test -x "${BEAN_TEST_SYSTEM_STAT_TOOL:-}"
+      test "${replacement_path%/*}" = "${tool_path%/*}"
+      test ! -e "$replacement_path"
+      test ! -L "$replacement_path"
+      printf 'copy-start\n' >"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      cp -R "$tool_path" "$replacement_path"
+      printf 'copy-complete\n' >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      "$BEAN_TEST_SYSTEM_CHMOD_TOOL" u+w "$replacement_path"
       printf 'replacement must survive\n' \
-        >"$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement/sentinel"
-      mv "$tool_path" "$tool_path.original"
-      mv "$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement" "$tool_path"
+        >"$replacement_path/sentinel"
+      "$BEAN_TEST_SYSTEM_CHMOD_TOOL" 0555 "$replacement_path"
+      replacement_identity=$(
+        "$BEAN_TEST_SYSTEM_STAT_TOOL" -c '%d:%i' "$replacement_path"
+      )
+      printf '%s\n' "$replacement_identity" \
+        >"$BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE.replacement-identity"
+      if "$BEAN_TEST_SYSTEM_MOVE_TOOL" "$tool_path" "$tool_path.original" \
+          2>"$BEAN_TEST_SYSTEM_FIRST_MOVE_STDERR"; then
+        first_move_status=0
+      else
+        first_move_status=$?
+      fi
+      printf 'original-move-status=%s\n' "$first_move_status" \
+        >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      ((first_move_status == 0)) || exit "$first_move_status"
+      printf 'original-moved\n' >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      if "$BEAN_TEST_SYSTEM_MOVE_TOOL" \
+          "$replacement_path" "$tool_path" \
+          2>"$BEAN_TEST_SYSTEM_SECOND_MOVE_STDERR"; then
+        second_move_status=0
+      else
+        second_move_status=$?
+      fi
+      printf 'replacement-install-status=%s\n' "$second_move_status" \
+        >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      ((second_move_status == 0)) || exit "$second_move_status"
+      installed_identity=$(
+        "$BEAN_TEST_SYSTEM_STAT_TOOL" -c '%d:%i' "$tool_path"
+      )
+      test "$installed_identity" = "$replacement_identity"
+      printf 'replacement-identity-bound\n' \
+        >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
+      printf 'replacement-installed\n' >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
       printf '%s\n' "$tool_path" >"$BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE"
       printf '%s\n' "$tool_path.original" \
         >"$BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE.original"
+      printf 'captures-written\n' >>"$BEAN_TEST_SYSTEM_SWAP_PROGRESS"
     fi
   fi
   printf 'Gradle 9.4.1\n'
   exit 0
 fi
-if [[ -n "${BEAN_TEST_MUTATE_JDK_FILE:-}" \
-  && ! -e "${BEAN_TEST_MUTATE_JDK_FILE}.mutated" ]]; then
+if [[ -n "${BEAN_TEST_MUTATE_JDK_FILE:-}" ]] \
+  && ! grep -Fq 'mutated unrecorded JDK closure' \
+    "$BEAN_TEST_MUTATE_JDK_FILE"; then
   chmod u+w "$BEAN_TEST_MUTATE_JDK_FILE"
   printf 'mutated unrecorded JDK closure\n' >>"$BEAN_TEST_MUTATE_JDK_FILE"
   chmod u-w "$BEAN_TEST_MUTATE_JDK_FILE"
-  : >"${BEAN_TEST_MUTATE_JDK_FILE}.mutated"
 fi
 if [[ -n "${BEAN_TEST_MUTATE_ARTIFACT:-}" \
   && ! -e "${BEAN_TEST_MUTATE_ARTIFACT}.mutated" ]]; then
@@ -673,6 +738,12 @@ system_tools="$TMP/system-tools.tsv"
   done
 } >"$system_tools"
 chmod 0400 "$system_tools"
+system_move_tool=$(awk -F '\t' '$1 == "mv" { print $2 }' "$system_tools")
+[[ -x "$system_move_tool" ]] || fail "fixture system move tool is absent"
+system_chmod_tool=$(awk -F '\t' '$1 == "chmod" { print $2 }' "$system_tools")
+[[ -x "$system_chmod_tool" ]] || fail "fixture system chmod tool is absent"
+system_stat_tool=$(awk -F '\t' '$1 == "stat" { print $2 }' "$system_tools")
+[[ -x "$system_stat_tool" ]] || fail "fixture system stat tool is absent"
 runtime_root="$TMP/runtime"
 export JAVA_HOME="$runtime_root/jdk"
 export CARDANO_BEAN_LIBSODIUM="$runtime_root/libsodium"
@@ -699,6 +770,7 @@ chmod 0444 "$JAVA_HOME/release" "$JAVA_HOME/lib/modules" \
   "$CARDANO_BEAN_LIBSODIUM/libsodium.$runtime_extension" \
   "$CARDANO_BEAN_LIBBLST/libblst.$runtime_extension" \
   "$CARDANO_BEAN_LIBSECP256K1/libsecp256k1.$runtime_extension"
+find "$JAVA_HOME" -type d -exec chmod 0555 {} +
 
 proof_output="$TMP/proof-output"
 coordinator="$tool_repository/scripts/architecture/run-local-split-distribution-proof.sh"
@@ -774,7 +846,7 @@ for required in \
   node/closure-1.log node/closure-2.log node/bitgong-consumer.log \
   owners/zw3rk/applications.tsv owners/bitgongjakso/applications.tsv \
   owners/kalxas/applications.tsv execution.properties tools.tsv \
-  runtime-tools.tsv census-rows.tsv runs.tsv \
+  runtime-tools.tsv jdk-closure.tsv census-rows.tsv runs.tsv \
   inputs/artifact-repository-snapshot.tsv; do
   test -f "$proof_output/$required" || fail "proof omits $required"
 done
@@ -810,6 +882,7 @@ grep -F -- 'file://' "$gradle_capture" \
   | grep -F -- 'artifact-repository-snapshot' >/dev/null \
   || fail "Gradle did not consume the private artifact repository snapshot"
 
+if [[ "$test_group" == full ]]; then
 expect_failure "fixture bundle without explicit fixture authority" \
   "fixture proof requires --allow-fixture" \
   "$verifier" "${verify_args[@]}" --bundle "$proof_output"
@@ -827,7 +900,7 @@ expect_failure "forged payload" "payload SHA-256 mismatch" \
 omitted="$TMP/omitted"
 cp -R "$proof_output" "$omitted"
 find "$omitted" -type d -exec chmod u+rwx {} +
-rm "$omitted/node/closure-2.log"
+rm -f "$omitted/node/closure-2.log"
 find "$omitted" -type d -exec chmod 0555 {} +
 expect_failure "omitted payload" "bundle file inventory differs" \
   "$verifier" "${verify_common[@]}" --bundle "$omitted"
@@ -845,7 +918,7 @@ expect_failure "trailing manifest" "manifest payload row is malformed" \
 symlinked="$TMP/symlinked"
 cp -R "$proof_output" "$symlinked"
 find "$symlinked" -type d -exec chmod u+rwx {} +
-rm "$symlinked/node/native-smoke-2.log"
+rm -f "$symlinked/node/native-smoke-2.log"
 ln -s native-smoke-1.log "$symlinked/node/native-smoke-2.log"
 find "$symlinked" -type d -exec chmod 0555 {} +
 expect_failure "symlinked payload" "symlink or special entry" \
@@ -854,7 +927,7 @@ expect_failure "symlinked payload" "symlink or special entry" \
 hardlinked="$TMP/hardlinked"
 cp -R "$proof_output" "$hardlinked"
 find "$hardlinked" -type d -exec chmod u+rwx {} +
-rm "$hardlinked/node/native-smoke-2.log"
+rm -f "$hardlinked/node/native-smoke-2.log"
 ln "$hardlinked/node/native-smoke-1.log" "$hardlinked/node/native-smoke-2.log"
 find "$hardlinked" -type d -exec chmod 0555 {} +
 expect_failure "hardlinked payload" "must not be a hard link" \
@@ -887,7 +960,7 @@ expect_failure "header-only installDist tree" "tree ledger has no entries" \
 
 missing_stage="$TMP/missing-stage"
 make_mutable_copy "$proof_output" "$missing_stage"
-rm "$missing_stage/node/run-1/stage.log"
+rm -f "$missing_stage/node/run-1/stage.log"
 remove_manifest_entry "$missing_stage" node/run-1/stage.log
 seal_tree "$missing_stage"
 expect_failure "omitted stage log" "omits required execution log" \
@@ -1113,13 +1186,16 @@ mutated_jdk="$TMP/mutated-jdk"
 cp -R "$JAVA_HOME" "$mutated_jdk"
 find "$mutated_jdk" -type f -exec chmod 0444 {} +
 find "$mutated_jdk" -type d -exec chmod 0555 {} +
+chmod 0555 "$mutated_jdk/bin/java"
 expect_failure "unrecorded JDK closure mutation" \
-  "JDK closure authority changed during proof" \
+  "JDK closure authority changed during node distribution run 1" \
   env JAVA_HOME="$mutated_jdk" \
     BEAN_TEST_MUTATE_JDK_FILE="$mutated_jdk/lib/modules" \
     "$test_bash" --noprofile --norc -p "$coordinator" \
       "${common[@]}" --output "$TMP/mutated-jdk-proof"
+fi
 
+if [[ "$test_group" != system-cleanup ]]; then
 baseline_source_repository=$source_repository
 baseline_tool_repository=$tool_repository
 baseline_coordinator=$coordinator
@@ -1211,36 +1287,36 @@ ln "$candidate_object" "$external_object_link"
 expect_failure "external Git object hardlink" \
   "candidate source repository contains unsafe Git object storage" \
   "$coordinator" "${common[@]}" --output "$TMP/git-object-hardlink-proof"
-rm "$external_object_link"
+rm -f "$external_object_link"
 
 external_object_copy="$TMP/external-object-copy"
 cp "$candidate_object" "$external_object_copy"
-rm "$candidate_object"
+rm -f "$candidate_object"
 ln -s "$external_object_copy" "$candidate_object"
 expect_failure "symlinked Git object storage" \
   "candidate source repository contains unsafe Git object storage" \
   "$coordinator" "${common[@]}" --output "$TMP/git-object-symlink-proof"
-rm "$candidate_object"
+rm -f "$candidate_object"
 cp "$external_object_copy" "$candidate_object"
 
 printf '%s\n' "$source_sha" >"$source_repository/.git/shallow"
 expect_failure "candidate shallow repository" \
   "candidate source repository contains shallow history" \
   "$coordinator" "${common[@]}" --output "$TMP/shallow-proof"
-rm "$source_repository/.git/shallow"
+rm -f "$source_repository/.git/shallow"
 
 printf '%s\n' "$source_sha" >"$source_repository/.git/info/grafts"
 expect_failure "candidate grafts" \
   "candidate source repository contains grafts" \
   "$coordinator" "${common[@]}" --output "$TMP/grafts-proof"
-rm "$source_repository/.git/info/grafts"
+rm -f "$source_repository/.git/info/grafts"
 
 printf '%s\n' "$tool_repository/.git/objects" \
   >"$source_repository/.git/objects/info/alternates"
 expect_failure "candidate alternates" \
   "candidate source repository contains object alternates" \
   "$coordinator" "${common[@]}" --output "$TMP/alternates-proof"
-rm "$source_repository/.git/objects/info/alternates"
+rm -f "$source_repository/.git/objects/info/alternates"
 
 printf '# hidden coordinator contamination\n' >>"$tool_repository/.gitignore"
 git -C "$tool_repository" update-index --assume-unchanged .gitignore
@@ -1258,7 +1334,7 @@ candidate_git_config="$source_repository/.git/config"
 candidate_git_config_backup="$TMP/candidate-git-config.backup"
 cp "$candidate_git_config" "$candidate_git_config_backup"
 expect_failure "timed Git config mutation" \
-  "candidate Git metadata authority changed during verification" \
+  "candidate source repository authority changed during verification" \
   env BEAN_TEST_MUTATE_GIT_CONFIG="$candidate_git_config" \
     /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
 chmod u+w "$candidate_git_config"
@@ -1266,19 +1342,19 @@ cp "$candidate_git_config_backup" "$candidate_git_config"
 
 candidate_git_head="$source_repository/.git/HEAD"
 expect_failure "timed Git HEAD replacement" \
-  "candidate Git metadata authority changed during verification" \
+  "candidate source repository authority changed during verification" \
   env BEAN_TEST_REPLACE_GIT_HEAD="$candidate_git_head" \
     BEAN_TEST_REPLACE_GIT_HEAD_SHA="$source_sha" \
     /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
-rm "$candidate_git_head"
+rm -f "$candidate_git_head"
 mv "$candidate_git_head.original" "$candidate_git_head"
 
 candidate_git_index="$source_repository/.git/index"
 expect_failure "timed Git index identity replacement" \
-  "candidate Git metadata authority changed during verification" \
+  "candidate source repository authority changed during verification" \
   env BEAN_TEST_REPLACE_GIT_INDEX="$candidate_git_index" \
     /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
-rm "$candidate_git_index"
+rm -f "$candidate_git_index"
 mv "$candidate_git_index.original" "$candidate_git_index"
 
 candidate_git_object=$(
@@ -1286,27 +1362,88 @@ candidate_git_object=$(
     ! -name '*.keep' -print -quit
 )
 expect_failure "timed Git object identity replacement" \
-  "candidate Git object authority changed during verification" \
+  "candidate source repository authority changed during verification" \
   env BEAN_TEST_REPLACE_GIT_OBJECT="$candidate_git_object" \
     /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
-rm "$candidate_git_object"
+rm -f "$candidate_git_object"
 mv "$candidate_git_object.original" "$candidate_git_object"
+fi
 
-system_tool_cleanup_victim="$TMP/system-tool-cleanup-victim"
+system_tool_cleanup_replacement="$ambient_tmp/system-tool-cleanup-replacement"
 system_tool_cleanup_capture="$TMP/system-tool-cleanup.capture"
-mkdir "$system_tool_cleanup_victim"
-expect_failure "replaced verifier system-tool root" \
-  "system-tool PATH identity changed" \
-  env BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH="$system_tool_cleanup_victim" \
+system_tool_cleanup_progress="$TMP/system-tool-cleanup.progress"
+system_tool_cleanup_stdout="$TMP/system-tool-cleanup.stdout"
+system_tool_cleanup_stderr="$TMP/system-tool-cleanup.stderr"
+system_tool_cleanup_first_move_stderr="$TMP/system-tool-cleanup-first-move.stderr"
+system_tool_cleanup_second_move_stderr="$TMP/system-tool-cleanup-second-move.stderr"
+[[ ! -e "$system_tool_cleanup_replacement" ]] \
+  || fail "system-tool cleanup replacement path is not unique"
+set +e
+env BEAN_TEST_SYSTEM_TOOL_REPLACEMENT_PATH="$system_tool_cleanup_replacement" \
     BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE="$system_tool_cleanup_capture" \
-    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+    BEAN_TEST_SYSTEM_MOVE_TOOL="$system_move_tool" \
+    BEAN_TEST_SYSTEM_CHMOD_TOOL="$system_chmod_tool" \
+    BEAN_TEST_SYSTEM_STAT_TOOL="$system_stat_tool" \
+    BEAN_TEST_SYSTEM_SWAP_PROGRESS="$system_tool_cleanup_progress" \
+    BEAN_TEST_SYSTEM_FIRST_MOVE_STDERR="$system_tool_cleanup_first_move_stderr" \
+    BEAN_TEST_SYSTEM_SECOND_MOVE_STDERR="$system_tool_cleanup_second_move_stderr" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output" \
+    >"$system_tool_cleanup_stdout" 2>"$system_tool_cleanup_stderr"
+system_tool_cleanup_status=$?
+set -e
+[[ "$system_tool_cleanup_status" != 0 ]] \
+  || fail "replaced verifier system-tool root unexpectedly passed"
+system_tool_cleanup_output=$(<"$system_tool_cleanup_stderr")
+if [[ "$system_tool_cleanup_output" != *"system-tool PATH identity changed"* ]]; then
+  system_tool_cleanup_stdout_value=$(<"$system_tool_cleanup_stdout")
+  system_tool_cleanup_progress_value=$(
+    test -f "$system_tool_cleanup_progress" \
+      && tr '\n' ',' <"$system_tool_cleanup_progress" || true
+  )
+  system_tool_cleanup_first_move_error=$(
+    test -f "$system_tool_cleanup_first_move_stderr" \
+      && tr '\n' ',' <"$system_tool_cleanup_first_move_stderr" || true
+  )
+  system_tool_cleanup_second_move_error=$(
+    test -f "$system_tool_cleanup_second_move_stderr" \
+      && tr '\n' ',' <"$system_tool_cleanup_second_move_stderr" || true
+  )
+  fail "replaced verifier system-tool root: status=$system_tool_cleanup_status; stdout=$system_tool_cleanup_stdout_value; stderr=$system_tool_cleanup_output; progress=$system_tool_cleanup_progress_value; first-move-stderr=$system_tool_cleanup_first_move_error; second-move-stderr=$system_tool_cleanup_second_move_error"
+fi
+system_tool_cleanup_progress_value=$(
+  tr '\n' ',' <"$system_tool_cleanup_progress"
+)
+[[ "$system_tool_cleanup_progress_value" == \
+  "copy-start,copy-complete,original-move-status=0,original-moved,replacement-install-status=0,replacement-identity-bound,replacement-installed,captures-written," ]] \
+  || {
+    system_tool_cleanup_first_move_error=$(
+      test -f "$system_tool_cleanup_first_move_stderr" \
+        && tr '\n' ',' <"$system_tool_cleanup_first_move_stderr" || true
+    )
+    system_tool_cleanup_second_move_error=$(
+      test -f "$system_tool_cleanup_second_move_stderr" \
+        && tr '\n' ',' <"$system_tool_cleanup_second_move_stderr" || true
+    )
+    fail "replaced verifier system-tool root did not complete both moves: $system_tool_cleanup_progress_value; first-move-stderr=$system_tool_cleanup_first_move_error; second-move-stderr=$system_tool_cleanup_second_move_error"
+  }
 swapped_system_tool_root=$(<"$system_tool_cleanup_capture")
+expected_swapped_system_tool_identity=$(<"$system_tool_cleanup_capture.replacement-identity")
+actual_swapped_system_tool_identity=$(
+  "$system_stat_tool" -c '%d:%i' "$swapped_system_tool_root"
+)
+[[ "$actual_swapped_system_tool_identity" == \
+  "$expected_swapped_system_tool_identity" ]] \
+  || fail "verifier system-tool replacement identity was not retained"
 [[ -f "$swapped_system_tool_root/sentinel" ]] \
   || fail "verifier deleted a replacement system-tool root"
 chmod -R u+rwX "$swapped_system_tool_root"
 rm -rf "$swapped_system_tool_root"
 original_system_tool_root=$(<"$system_tool_cleanup_capture.original")
 mv "$original_system_tool_root" "$swapped_system_tool_root"
+if [[ "$test_group" == system-cleanup ]]; then
+  printf 'PASS: system-tool-root cleanup focus\n'
+  exit 0
+fi
 
 nested_artifact="$source_repository/.git/nested-artifacts"
 nested_bundle="$source_repository/.git/nested-proof"

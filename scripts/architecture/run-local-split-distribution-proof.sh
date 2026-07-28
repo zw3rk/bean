@@ -4,6 +4,8 @@ set -euo pipefail
 LC_ALL=C
 LANG=C
 export LC_ALL LANG
+unset PERL5OPT PERL5LIB PERLLIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT \
+  2>/dev/null || true
 
 script_directory=${BASH_SOURCE[0]%/*}
 [[ "$script_directory" != "${BASH_SOURCE[0]}" ]] || script_directory=.
@@ -84,6 +86,24 @@ done
 declare -a system_tool_names=()
 declare -a system_tool_targets=()
 
+preflight_production_regular_authority() {
+  local path=$1
+  local label=$2
+  ((fixture_mode == 0)) || return 0
+  [[ "$path" == /* && -f "$path" && ! -L "$path" \
+    && ! -w "$path" && ! -O "$path" ]] \
+    || fail "production authority path has caller-mutable ancestry: $label"
+  local current=${path%/*}
+  while :; do
+    [[ -d "$current" && ! -L "$current" \
+      && ! -w "$current" && ! -O "$current" ]] \
+      || fail "production authority path has caller-mutable ancestry: $label"
+    [[ "$current" == / ]] && break
+    current=${current%/*}
+    [[ -n "$current" ]] || current=/
+  done
+}
+
 system_tool_target() {
   local requested=$1
   local index
@@ -97,6 +117,8 @@ system_tool_target() {
 }
 
 bootstrap_system_tool_authority() {
+  preflight_production_regular_authority \
+    "$system_tools" "system-tool manifest"
   [[ "$system_tools" == /* && -f "$system_tools" && ! -L "$system_tools" \
     && ! -w "$system_tools" ]] \
     || fail "--system-tools must be an immutable absolute regular file"
@@ -145,16 +167,37 @@ bootstrap_system_tool_authority() {
   bootstrap_perl=$(system_tool_target perl)
   [[ ! -L "$bootstrap_perl" ]] \
     || fail "bootstrap Perl must not be a symlink"
-  "$bootstrap_perl" -MCwd=realpath -e '
+  preflight_production_regular_authority "$bootstrap_perl" "bootstrap Perl"
+  "$bootstrap_perl" -MCwd=abs_path -MFcntl=:mode -e '
     use strict;
     use warnings;
-    for my $path (@ARGV) {
-      my $resolved = realpath($path);
-      exit 1 unless defined($resolved) && -f $resolved && -x $resolved && !-w $resolved;
-      (my $parent = $resolved) =~ s{/[^/]+\z}{};
-      exit 1 unless length($parent) && -d $parent && !-w $parent;
+    use Cwd qw(abs_path);
+    use Fcntl qw(S_ISDIR S_ISREG);
+    my $production = shift;
+    my $euid = $>;
+    sub walk_immutable_ancestry {
+      my ($path) = @_;
+      while (1) {
+        my @stat = lstat($path);
+        exit 1 unless @stat && !-l _
+          && (S_ISDIR($stat[2]) || S_ISREG($stat[2]));
+        exit 1 if -w _ || ($production && $stat[4] == $euid);
+        last if $path eq "/";
+        $path =~ s{/[^/]+\z}{};
+        $path = "/" unless length($path);
+      }
     }
-  ' "${system_tool_targets[@]}" \
+    for my $path (@ARGV) {
+      my $resolved = abs_path($path);
+      exit 1 unless defined($resolved) && -f $resolved && -x $resolved && !-w $resolved;
+      if ($production) {
+        (my $lexical_parent = $path) =~ s{/[^/]+\z}{};
+        $lexical_parent = "/" unless length($lexical_parent);
+        walk_immutable_ancestry($lexical_parent);
+        walk_immutable_ancestry($resolved);
+      }
+    }
+  ' "$((fixture_mode == 0))" "${system_tool_targets[@]}" \
     || fail "resolved system-tool target or parent is mutable or invalid"
   "$bootstrap_perl" -e '
     use strict;
@@ -180,6 +223,23 @@ bootstrap_system_tool_authority() {
       "$bootstrap_parent/bean-distribution-tools.XXXXXX"
   ) || fail "private system-tool PATH could not be reserved"
   system_tool_path_directory=$(cd "$system_tool_path_directory" && pwd -P)
+  system_tool_path_parent=${system_tool_path_directory%/*}
+  if "$(system_tool_target stat)" -c '%d:%i' "$system_tool_path_directory" \
+      >/dev/null 2>&1; then
+    system_tool_path_identity=$(
+      "$(system_tool_target stat)" -c '%d:%i' "$system_tool_path_directory"
+    )
+    system_tool_path_parent_identity=$(
+      "$(system_tool_target stat)" -c '%d:%i' "$system_tool_path_parent"
+    )
+  else
+    system_tool_path_identity=$(
+      "$(system_tool_target stat)" -f '%d:%i' "$system_tool_path_directory"
+    )
+    system_tool_path_parent_identity=$(
+      "$(system_tool_target stat)" -f '%d:%i' "$system_tool_path_parent"
+    )
+  fi
 
   local quoted_target shim
   for index in "${!system_tool_names[@]}"; do
@@ -191,9 +251,13 @@ bootstrap_system_tool_authority() {
       "$(system_tool_target sh)" "$quoted_target" >"$shim"
     "$(system_tool_target chmod)" 0555 "$shim"
   done
+  system_tool_child_tmp="$system_tool_path_directory/private-tmp"
+  "$(system_tool_target mkdir)" "$system_tool_child_tmp"
+  "$(system_tool_target chmod)" 0700 "$system_tool_child_tmp"
   "$(system_tool_target chmod)" 0555 "$system_tool_path_directory"
   PATH="$system_tool_path_directory"
-  export PATH
+  TMPDIR="$system_tool_child_tmp"
+  export PATH TMPDIR
   hash -r
   for index in "${!system_tool_names[@]}"; do
     [[ "$(command -v "${system_tool_names[$index]}")" == \
@@ -204,9 +268,28 @@ bootstrap_system_tool_authority() {
 
 cleanup_system_tool_path() {
   [[ -n "${system_tool_path_directory:-}" ]] || return 0
-  local chmod_tool rm_tool
+  local chmod_tool rm_tool stat_tool current_path_identity current_parent_identity
   chmod_tool=$(system_tool_target chmod)
   rm_tool=$(system_tool_target rm)
+  stat_tool=$(system_tool_target stat)
+  if "$stat_tool" -c '%d:%i' "$system_tool_path_parent" >/dev/null 2>&1; then
+    current_parent_identity=$("$stat_tool" -c '%d:%i' "$system_tool_path_parent")
+    current_path_identity=$(
+      "$stat_tool" -c '%d:%i' "$system_tool_path_directory" 2>/dev/null || true
+    )
+  else
+    current_parent_identity=$("$stat_tool" -f '%d:%i' "$system_tool_path_parent")
+    current_path_identity=$(
+      "$stat_tool" -f '%d:%i' "$system_tool_path_directory" 2>/dev/null || true
+    )
+  fi
+  if [[ "$current_parent_identity" != "$system_tool_path_parent_identity" \
+    || "$current_path_identity" != "$system_tool_path_identity" ]]; then
+    printf '%s\n' \
+      'run-local-split-distribution-proof: system-tool PATH identity changed; replacement retained' \
+      >&2
+    return 1
+  fi
   if [[ -d "$system_tool_path_directory" && ! -L "$system_tool_path_directory" ]]; then
     "$chmod_tool" -R u+rwX "$system_tool_path_directory" 2>/dev/null || true
     "$rm_tool" -rf "$system_tool_path_directory"
@@ -284,6 +367,43 @@ canonical_executable() {
   physical="$parent/$name"
   [[ "$path" == "$physical" ]] || fail "$label must be canonical"
   printf '%s\n' "$physical"
+}
+
+assert_production_immutable_ancestry() {
+  local path=$1
+  local label=$2
+  ((fixture_mode == 0)) || return 0
+  LC_ALL=C perl -MCwd=abs_path - "$path" "$label" <<'PERL' \
+    || fail "production authority path has caller-mutable ancestry: $label"
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use Fcntl qw(S_ISDIR S_ISREG);
+my ($input, $label) = @ARGV;
+my $euid = $>;
+sub walk_immutable_ancestry {
+  my ($path) = @_;
+  while (1) {
+    my @stat = lstat($path);
+    die "cannot inspect production authority ancestry for $label\n" unless @stat;
+    die "production authority ancestry contains a symlink for $label\n" if -l _;
+    die "production authority ancestry contains a special entry for $label\n"
+      unless S_ISDIR($stat[2]) || S_ISREG($stat[2]);
+    die "production authority ancestry is effectively writable for $label\n" if -w _;
+    die "production authority ancestry is caller-owned for $label\n"
+      if $stat[4] == $euid;
+    last if $path eq "/";
+    $path =~ s{/[^/]+\z}{};
+    $path = "/" unless length $path;
+  }
+}
+my $resolved = abs_path($input);
+die "production authority cannot be resolved for $label\n" unless defined($resolved);
+(my $lexical_parent = $input) =~ s{/[^/]+\z}{};
+$lexical_parent = "/" unless length($lexical_parent);
+walk_immutable_ancestry($lexical_parent);
+walk_immutable_ancestry($resolved);
+PERL
 }
 
 canonical_absent_directory() {
@@ -365,6 +485,14 @@ entry_mode() {
     stat -c '%a' "$1"
   else
     stat -f '%Lp' "$1"
+  fi
+}
+
+entry_size() {
+  if stat -c '%s' "$1" >/dev/null 2>&1; then
+    stat -c '%s' "$1"
+  else
+    stat -f '%z' "$1"
   fi
 }
 
@@ -490,6 +618,186 @@ die "misaligned index extensions\n" unless $offset == $payload_end;
 PERL
 }
 
+write_git_metadata_authority() {
+  local repository_root=$1
+  local label=$2
+  local destination=$3
+  local git_dir common index role metadata_path
+  git_dir=$(
+    "$git_executable" --no-replace-objects -C "$repository_root" \
+      rev-parse --git-dir
+  ) || fail "$label Git directory is unreadable"
+  case "$git_dir" in
+    /*) ;;
+    *) git_dir="$repository_root/$git_dir" ;;
+  esac
+  git_dir=$(canonical_directory "$git_dir" "$label Git directory")
+  common=$(canonical_git_common_directory "$repository_root" "$label")
+  index=$(git_internal_path "$repository_root" index "$label Git index")
+  index=$(canonical_file "$index" "$label Git index")
+
+  for metadata_path in "$common/config" "$git_dir/config.worktree"; do
+    [[ -e "$metadata_path" || -L "$metadata_path" ]] || continue
+    [[ -f "$metadata_path" && ! -L "$metadata_path" \
+      && "$(entry_links "$metadata_path")" == 1 ]] \
+      || fail "$label contains unsafe Git metadata storage"
+    if LC_ALL=C perl -ne '
+      exit 1 if /^\s*\[\s*include(?:If)?\b/i;
+    ' "$metadata_path"; then
+      :
+    else
+      fail "$label contains unsafe Git configuration"
+    fi
+  done
+  if "$git_executable" --no-replace-objects -C "$repository_root" \
+    config --includes --get-regexp \
+      '^(include(if)?\..*|filter\..*|diff\..*\.command|merge\..*\.driver|core\.(hookspath|attributesfile|excludesfile|fsmonitor|fsmonitorhookversion)|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$' \
+      >/dev/null 2>&1; then
+    fail "$label contains unsafe Git configuration"
+  fi
+
+  printf 'role\tpath\tidentity\tmode\tlinks\tsize\tsha256\n' >"$destination"
+  for role in config config_worktree head index; do
+    case "$role" in
+      config) metadata_path="$common/config" ;;
+      config_worktree) metadata_path="$git_dir/config.worktree" ;;
+      head) metadata_path="$git_dir/HEAD" ;;
+      index) metadata_path="$index" ;;
+    esac
+    [[ -e "$metadata_path" || -L "$metadata_path" ]] || continue
+    [[ -f "$metadata_path" && ! -L "$metadata_path" \
+      && "$(entry_links "$metadata_path")" == 1 ]] \
+      || fail "$label contains unsafe Git metadata storage"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$role" "$metadata_path" "$(path_identity "$metadata_path")" \
+      "$(entry_mode "$metadata_path")" "$(entry_links "$metadata_path")" \
+      "$(entry_size "$metadata_path")" "$(sha256_file "$metadata_path")" \
+      >>"$destination"
+  done
+}
+
+write_git_object_storage_authority() {
+  local repository_root=$1
+  local label=$2
+  local destination=$3
+  local common objects
+  common=$(canonical_git_common_directory "$repository_root" "$label")
+  objects=$(canonical_directory "$common/objects" "$label Git object store")
+  LC_ALL=C perl -MFile::Find - "$objects" "$destination" "$label" <<'PERL' \
+    || fail "$label contains unsafe Git object storage"
+use strict;
+use warnings;
+use File::Find;
+my ($root, $destination, $label) = @ARGV;
+my @row;
+find(
+  {
+    no_chdir => 1,
+    follow => 0,
+    wanted => sub {
+      my $path = $File::Find::name;
+      my @stat = lstat($path);
+      die "cannot inspect $label Git object storage\n" unless @stat;
+      my $relative = $path eq $root ? "." : substr($path, length($root) + 1);
+      die "unsafe Git object storage path\n"
+        if $relative =~ /[\x00-\x1f\x7f\t]/;
+      my $type;
+      if (-l _) {
+        die "symlinked Git object storage\n";
+      } elsif (-d _) {
+        $type = "directory";
+      } elsif (-f _) {
+        die "externally hardlinked Git object storage\n" unless $stat[3] == 1;
+        $type = "file";
+      } else {
+        die "special Git object storage entry\n";
+      }
+      push @row, join("\t",
+        $relative, $type, "$stat[0]:$stat[1]",
+        sprintf("%04o", $stat[2] & 07777), $stat[3], $stat[7]);
+    },
+  },
+  $root,
+);
+open my $out, ">:raw", $destination or die "cannot write Git object ledger\n";
+print {$out} "path\ttype\tidentity\tmode\tlinks\tsize\n";
+print {$out} "$_\n" for sort @row;
+close $out or die "cannot close Git object ledger\n";
+PERL
+}
+
+write_jdk_closure_authority() {
+  local root=$1
+  local destination=$2
+  LC_ALL=C perl -MCwd=abs_path -MDigest::SHA -MFile::Find - \
+    "$root" "$destination" <<'PERL' \
+    || fail "JDK closure must be immutable, regular, and content-addressed"
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use Digest::SHA;
+use File::Find;
+my ($root, $destination) = @ARGV;
+my @row;
+find(
+  {
+    no_chdir => 1,
+    follow => 0,
+    wanted => sub {
+      my $path = $File::Find::name;
+      my @stat = lstat($path);
+      die "cannot inspect JDK closure\n" unless @stat;
+      my $relative = $path eq $root ? "." : substr($path, length($root) + 1);
+      die "unsafe JDK closure path\n" if $relative =~ /[\x00-\x1f\x7f\t]/;
+      my ($type, $sha) = ("", "-");
+      if (-l _) {
+        $type = "symlink";
+        my $target = readlink($path);
+        die "JDK closure contains an unsafe symlink\n"
+          unless defined($target) && length($target)
+            && $target !~ /[\x00-\x1f\x7f\t]/;
+        my $resolved = abs_path($path);
+        die "JDK closure symlink cannot be resolved inside the JDK\n"
+          unless defined($resolved) && index("$resolved/", "$root/") == 0;
+        my @target_stat = stat($resolved);
+        die "JDK closure symlink target is not an immutable regular file\n"
+          unless @target_stat && -f _ && !($target_stat[2] & 0222);
+        open my $fh, "<:raw", $resolved
+          or die "cannot read JDK closure symlink target\n";
+        my $digest = Digest::SHA->new(256);
+        $digest->add($target, "\0");
+        $digest->addfile($fh);
+        close $fh or die "cannot close JDK closure symlink target\n";
+        $sha = $digest->hexdigest;
+      } elsif (-d _) {
+        $type = "directory";
+      } elsif (-f _) {
+        die "JDK closure contains a hard link\n" unless $stat[3] == 1;
+        $type = "file";
+        open my $fh, "<:raw", $path or die "cannot read JDK closure file\n";
+        my $digest = Digest::SHA->new(256);
+        $digest->addfile($fh);
+        close $fh or die "cannot close JDK closure file\n";
+        $sha = $digest->hexdigest;
+      } else {
+        die "JDK closure contains a special entry\n";
+      }
+      die "JDK closure contains a mutable entry\n"
+        if $type ne "symlink" && $stat[2] & 0222;
+      push @row, join("\t",
+        $relative, $type, "$stat[0]:$stat[1]",
+        sprintf("%04o", $stat[2] & 07777), $stat[3], $stat[7], $sha);
+    },
+  },
+  $root,
+);
+open my $out, ">:raw", $destination or die "cannot write JDK closure ledger\n";
+print {$out} "path\ttype\tidentity\tmode\tlinks\tsize\tsha256\n";
+print {$out} "$_\n" for sort @row;
+close $out or die "cannot close JDK closure ledger\n";
+PERL
+}
+
 assert_raw_tracked_worktree() {
   local path=$1
   local expected_sha=$2
@@ -551,6 +859,9 @@ assert_exact_repository_authority() {
   local label=$2
   local expected_sha=$3
   local git_dir common object_format index raw_sha raw_tree index_sha
+  local initial_metadata_ledger initial_object_ledger
+  local metadata_ledger object_ledger
+  local metadata_sha object_sha
   local replacement
 
   git_dir=$(
@@ -603,6 +914,12 @@ assert_exact_repository_authority() {
   else
     fail "$label contains assume-unchanged or skip-worktree entries"
   fi
+  initial_metadata_ledger=$(mktemp "$TMPDIR/git-metadata-initial.XXXXXX")
+  write_git_metadata_authority "$path" "$label" "$initial_metadata_ledger"
+  rm -f "$initial_metadata_ledger"
+  initial_object_ledger=$(mktemp "$TMPDIR/git-objects-initial.XXXXXX")
+  write_git_object_storage_authority "$path" "$label" "$initial_object_ledger"
+  rm -f "$initial_object_ledger"
 
   raw_sha=$(
     "$git_executable" --no-replace-objects -C "$path" \
@@ -624,7 +941,15 @@ assert_exact_repository_authority() {
   [[ -z $("$git_executable" -C "$path" status --porcelain=v1 --untracked-files=all) ]] \
     || fail "$label must be clean"
   index_sha=$(sha256_file "$index")
-  printf '%s\t%s\t%s\n' "$raw_sha" "$raw_tree" "$index_sha"
+  metadata_ledger=$(mktemp "$TMPDIR/git-metadata.XXXXXX")
+  object_ledger=$(mktemp "$TMPDIR/git-objects.XXXXXX")
+  write_git_metadata_authority "$path" "$label" "$metadata_ledger"
+  write_git_object_storage_authority "$path" "$label" "$object_ledger"
+  metadata_sha=$(sha256_file "$metadata_ledger")
+  object_sha=$(sha256_file "$object_ledger")
+  rm -f "$metadata_ledger" "$object_ledger"
+  printf '%s\t%s\t%s\t%s\t%s\n' \
+    "$raw_sha" "$raw_tree" "$index_sha" "$metadata_sha" "$object_sha"
 }
 
 assert_no_alternates() {
@@ -855,6 +1180,9 @@ write_git_path_authority() {
 write_system_tools_authority() {
   local destination=$1
   local index path parent link_target resolved resolved_parent parent_mode
+  local cache_index resolved_sha
+  local -a cached_paths=()
+  local -a cached_shas=()
   printf 'command\tpath\tparent_identity\tparent_mode\tlink_target\tresolved_path\tresolved_identity\tresolved_mode\tresolved_sha256\n' \
     >"$destination"
   for index in "${!system_tool_names[@]}"; do
@@ -878,10 +1206,22 @@ write_system_tools_authority() {
       || fail "resolved system-tool target must be immutable and executable"
     [[ ! -w "$resolved_parent" ]] \
       || fail "resolved system-tool target parent must be immutable"
+    resolved_sha=
+    for cache_index in "${!cached_paths[@]}"; do
+      if [[ "${cached_paths[$cache_index]}" == "$resolved" ]]; then
+        resolved_sha=${cached_shas[$cache_index]}
+        break
+      fi
+    done
+    if [[ -z "$resolved_sha" ]]; then
+      resolved_sha=$(sha256_file "$resolved")
+      cached_paths+=("$resolved")
+      cached_shas+=("$resolved_sha")
+    fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "${system_tool_names[$index]}" "$path" "$(path_identity "$parent")" \
       "$parent_mode" "$link_target" "$resolved" "$(path_identity "$resolved")" \
-      "$(entry_mode "$resolved")" "$(sha256_file "$resolved")" >>"$destination"
+      "$(entry_mode "$resolved")" "$resolved_sha" >>"$destination"
   done
 }
 
@@ -960,11 +1300,39 @@ run_privileged_bash() {
   "$bash_executable" --noprofile --norc -p "$@"
 }
 
+run_descriptor_bound_bash() {
+  local descriptor=$1
+  local source_root=$2
+  shift 2
+  case "$descriptor" in
+    5|6|7|8) ;;
+    *) fail "descriptor-bound proof tool uses an invalid descriptor" ;;
+  esac
+  BEAN_SPLIT_DESCRIPTOR_ROOT="$source_root" \
+    "$bash_executable" --noprofile --norc -p "/dev/fd/$descriptor" "$@"
+}
+
+snapshot_committed_proof_tool() {
+  local source_repository=$1
+  local relative=$2
+  local destination=$3
+  local live="$source_repository/$relative"
+  [[ -f "$live" && ! -L "$live" ]] \
+    || fail "proof tool snapshot source must be a regular file"
+  "$git_executable" --no-replace-objects -C "$source_repository" \
+    cat-file blob "$source_sha:$relative" >"$destination" \
+    || fail "committed proof tool bytes cannot be read"
+  chmod 0500 "$destination"
+  [[ "$(sha256_file "$live")" == "$(sha256_file "$destination")" ]] \
+    || fail "live proof tool differs from its committed snapshot"
+}
+
 sanitize_runtime_injection_environment() {
   local variable
   for variable in \
     JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
-    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
+    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV \
+    PERL5OPT PERL5LIB PERLLIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT; do
     unset "$variable" 2>/dev/null \
       || fail "runtime injection variable cannot be cleared: $variable"
   done
@@ -975,8 +1343,9 @@ sanitize_runtime_injection_environment() {
   done < <(compgen -A variable)
   for variable in \
     JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
-    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
-    [[ ! -v "$variable" ]] \
+    DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV \
+    PERL5OPT PERL5LIB PERLLIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT; do
+    [[ -z "${!variable+x}" ]] \
       || fail "runtime injection variable remains set: $variable"
   done
   while IFS= read -r variable; do
@@ -993,7 +1362,8 @@ write_runtime_environment() {
     printf 'JDK25\tset\t%s\n' "$JDK25"
     for variable in \
       JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS GRADLE_OPTS JAVA_OPTS \
-      DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV; do
+      DEFAULT_JVM_OPTS CLASSPATH GRADLE_HOME GRADLE_USER_HOME BASH_ENV ENV \
+      PERL5OPT PERL5LIB PERLLIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT; do
       printf '%s\tunset\t-\n' "$variable"
     done
     printf 'ORG_GRADLE_PROJECT_*\tabsent\t-\n'
@@ -1003,8 +1373,8 @@ write_runtime_environment() {
 write_source_authority() {
   local destination=$1
   shift
-  local role path values raw_commit raw_tree index_sha
-  printf 'role\troot\tidentity\traw_commit\traw_tree\tindex_sha256\ttracked_state\n' \
+  local role path values raw_commit raw_tree index_sha metadata_sha objects_sha
+  printf 'role\troot\tidentity\traw_commit\traw_tree\tindex_sha256\tgit_metadata_sha256\tgit_objects_sha256\ttracked_state\n' \
     >"$destination"
   while (($#)); do
     role=$1
@@ -1012,11 +1382,13 @@ write_source_authority() {
     shift 2
     values=$(assert_exact_repository_authority "$path" "$role source repository" "$source_sha")
     {
-      IFS=$'\t' read -r raw_commit raw_tree index_sha
+      IFS=$'\t' read -r \
+        raw_commit raw_tree index_sha metadata_sha objects_sha
     } <<<"$values"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\traw-tree-byte-mode-exact\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\traw-tree-byte-mode-exact\n' \
       "$role" "$path" "$(path_identity "$path")" \
-      "$raw_commit" "$raw_tree" "$index_sha" >>"$destination"
+      "$raw_commit" "$raw_tree" "$index_sha" "$metadata_sha" "$objects_sha" \
+      >>"$destination"
   done
 }
 
@@ -1039,10 +1411,17 @@ write_runtime_tools() {
 assert_runtime_tools_unchanged() {
   local label=$1
   local observed="$work/private/runtime-tools-observed.tsv"
+  local jdk_observed="$work/private/jdk-closure-observed.tsv"
   write_runtime_tools "$observed"
   cmp -s "$runtime_tools_baseline" "$observed" \
     || fail "runtime tool authority changed during $label"
   rm -f "$observed"
+  if [[ "$fixture_mode" == 1 || "$label" == "proof publication" ]]; then
+    write_jdk_closure_authority "$JAVA_HOME" "$jdk_observed"
+    cmp -s "$jdk_closure_baseline" "$jdk_observed" \
+      || fail "JDK closure authority changed during $label"
+    rm -f "$jdk_observed"
+  fi
   assert_git_path_authority_unchanged "$label"
 }
 
@@ -1232,6 +1611,27 @@ assert_pairwise_disjoint_paths "proof and runtime roots" \
   "$system_tools" "$system_tool_path_directory" \
   "$JAVA_HOME" "$CARDANO_BEAN_LIBSODIUM" "$CARDANO_BEAN_LIBBLST" \
   "$CARDANO_BEAN_LIBSECP256K1"
+for production_authority in \
+  "$artifact_repository:artifact repository" \
+  "$artifact_tuple:artifact tuple" \
+  "$zw3rk_owner_proof_bundle:zw3rk owner proof bundle" \
+  "$bitgongjakso_owner_proof_bundle:Bitgong owner proof bundle" \
+  "$kalxas_owner_proof_bundle:Kalxas owner proof bundle" \
+  "$git_executable:Git executable" \
+  "$bash_executable:Bash executable" \
+  "$gradle:Gradle executable" \
+  "$system_tools:system-tool manifest" \
+  "$JAVA_HOME:JAVA_HOME" \
+  "$CARDANO_BEAN_LIBSODIUM:libsodium directory" \
+  "$CARDANO_BEAN_LIBBLST:blst directory" \
+  "$CARDANO_BEAN_LIBSECP256K1:secp256k1 directory"; do
+  assert_production_immutable_ancestry \
+    "${production_authority%%:*}" "${production_authority#*:}"
+done
+for system_tool_target_path in "${system_tool_targets[@]}"; do
+  assert_production_immutable_ancestry \
+    "$system_tool_target_path" "system-tool target"
+done
 
 git_executable_sha=$(sha256_file "$git_executable")
 bash_executable_sha=$(sha256_file "$bash_executable")
@@ -1324,6 +1724,8 @@ trap 'cleanup 129' HUP
 activate_git_path_authority
 runtime_environment_initial="$work/proof/runtime-environment-initial.tsv"
 write_runtime_environment "$runtime_environment_initial"
+jdk_closure_baseline="$work/private/jdk-closure-baseline.tsv"
+write_jdk_closure_authority "$JAVA_HOME" "$jdk_closure_baseline"
 
 assert_no_shared_regular_inodes \
   "$ROOT" "$repository" "coordinator and candidate source repositories"
@@ -1524,6 +1926,30 @@ source_authority_baseline="$work/private/source-authority-baseline.tsv"
 write_source_authority "$source_authority_baseline" \
   coordinator "$ROOT" candidate "$repository" \
   run-1 "$clone_one" run-2 "$clone_two"
+execution_tool_snapshots="$work/private/execution-tools"
+mkdir "$execution_tool_snapshots"
+stage_snapshot_one="$execution_tool_snapshots/stage-run-1.sh"
+stage_snapshot_two="$execution_tool_snapshots/stage-run-2.sh"
+materializer_snapshot="$execution_tool_snapshots/materialize-three-owner.sh"
+verifier_snapshot="$execution_tool_snapshots/verify-local-split.sh"
+snapshot_committed_proof_tool \
+  "$clone_one" scripts/stage-local-node-distribution.sh "$stage_snapshot_one"
+snapshot_committed_proof_tool \
+  "$clone_two" scripts/stage-local-node-distribution.sh "$stage_snapshot_two"
+snapshot_committed_proof_tool \
+  "$clone_one" scripts/architecture/materialize-three-owner-rehearsal.sh \
+  "$materializer_snapshot"
+snapshot_committed_proof_tool \
+  "$repository" scripts/architecture/verify-local-split-distribution-proof.sh \
+  "$verifier_snapshot"
+exec 5<"$stage_snapshot_one" \
+  || fail "first stage snapshot descriptor cannot be opened"
+exec 6<"$stage_snapshot_two" \
+  || fail "second stage snapshot descriptor cannot be opened"
+exec 7<"$materializer_snapshot" \
+  || fail "materializer snapshot descriptor cannot be opened"
+exec 8<"$verifier_snapshot" \
+  || fail "verifier snapshot descriptor cannot be opened"
 
 node_repo_one="$work/private/node-repository-1"
 node_repo_two="$work/private/node-repository-2"
@@ -1539,10 +1965,16 @@ run_node_distribution() {
   local extracted=$4
   local cache=$5
   local proof_run="$work/proof/node/run-$run"
+  local stage_snapshot
+  if [[ "$run" == 1 ]]; then
+    stage_snapshot=5
+  else
+    stage_snapshot=6
+  fi
   [[ ! -e "$node_repository" && ! -e "$extracted" && ! -e "$cache" ]] \
     || fail "node distribution proof paths must begin absent"
   if ! GRADLE_USER_HOME="$cache" \
-    run_privileged_bash "$clone/scripts/stage-local-node-distribution.sh" \
+    run_descriptor_bound_bash "$stage_snapshot" "$clone" \
       --source-sha "$source_sha" \
       --output "$node_repository" \
       --gradle "$gradle_path_executable" \
@@ -1679,8 +2111,16 @@ for owner in zw3rk bitgongjakso kalxas; do
   owner_root=$(owner_root_for "$owner")
   owner_evidence="$work/private/owner-evidence-$owner"
   owner_cache=$(owner_cache_for "$owner")
-  run_privileged_bash \
-    "$clone_one/scripts/architecture/materialize-$owner-rehearsal.sh" \
+  case "$owner" in
+    zw3rk) owner_overlay=config/architecture/zw3rk-root-template ;;
+    bitgongjakso)
+      owner_overlay=config/architecture/bitgongjakso-root-template
+      ;;
+    kalxas) owner_overlay=config/architecture/kalxas-root-template ;;
+  esac
+  run_descriptor_bound_bash 7 "$clone_one" \
+    --owner "$owner" \
+    --overlay "$owner_overlay" \
     --repository "$clone_one" \
     --cut-sha "$source_sha" \
     --output "$owner_root" \
@@ -1692,7 +2132,10 @@ for owner in zw3rk bitgongjakso kalxas; do
   discover_applications "$owner_root" >"$actual"
   cmp -s "$expected" "$actual" \
     || fail "application inventory mismatch for $owner"
-  mapfile -t applications <"$expected"
+  applications=()
+  while IFS= read -r application; do
+    applications+=("$application")
+  done <"$expected"
   tasks=(clean)
   for application in "${applications[@]}"; do
     tasks+=(":$application:installDist")
@@ -1791,6 +2234,7 @@ for path in "${tool_paths[@]}"; do
 done
 
 cp "$runtime_tools_baseline" "$work/proof/runtime-tools.tsv"
+cp "$jdk_closure_baseline" "$work/proof/jdk-closure.tsv"
 cp "$git_path_authority_baseline" "$work/proof/git-path-authority.tsv"
 cp "$source_authority_baseline" "$work/proof/source-authority.tsv"
 write_system_tools_authority "$work/proof/system-tools.tsv"
@@ -1940,6 +2384,8 @@ rm -f "$source_authority_observed"
   printf 'census_authority=DIST-BITGONG+DIST-KALXAS-only-native-rows-open-d06-d08\n'
   printf 'runtime_tools_sha256=%s\n' \
     "$(sha256_file "$work/proof/runtime-tools.tsv")"
+  printf 'jdk_closure_sha256=%s\n' \
+    "$(sha256_file "$work/proof/jdk-closure.tsv")"
   printf 'runtime_environment_initial_sha256=%s\n' \
     "$(sha256_file "$runtime_environment_initial")"
   printf 'runtime_environment_final_sha256=%s\n' \
@@ -2020,7 +2466,8 @@ verifier_args=(
 if [[ "$fixture_mode" == 1 ]]; then
   verifier_args=(--allow-fixture "${verifier_args[@]}")
 fi
-run_privileged_bash "$verifier" "${verifier_args[@]}" >/dev/null \
+run_descriptor_bound_bash \
+  8 "$ROOT" "${verifier_args[@]}" >/dev/null \
   || fail "published distribution proof failed exact verification"
 [[ -d "$work" && ! -L "$work" \
   && "$(path_identity "$work" 2>/dev/null || true)" == "$work_identity" ]] \

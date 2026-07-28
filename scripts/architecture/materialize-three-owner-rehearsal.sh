@@ -14,7 +14,15 @@ final repository.
 EOF
 }
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+case "${BASH_SOURCE[0]}" in
+  /dev/fd/*)
+    [[ -n "${BEAN_SPLIT_DESCRIPTOR_ROOT:-}" ]] \
+      || { printf 'descriptor-bound source root is missing\n' >&2; exit 1; }
+    ROOT=$BEAN_SPLIT_DESCRIPTOR_ROOT
+    unset BEAN_SPLIT_DESCRIPTOR_ROOT
+    ;;
+  *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) ;;
+esac
 REPOSITORY=
 CUT_SHA=
 OWNER=
