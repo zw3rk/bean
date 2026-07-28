@@ -113,7 +113,14 @@ perl "$CUT_MATERIALIZER" materialize \
 
 command -v gitleaks >/dev/null 2>&1 \
   || { printf 'gitleaks is required in the pinned development shell\n' >&2; exit 1; }
-gitleaks detect --no-banner --redact --no-git --source "$stage" >/dev/null
+perl "$CUT_MATERIALIZER" verify-gitleaks-baseline --staging "$stage"
+(
+  cd "$stage"
+  unset GITLEAKS_CONFIG
+  export GITLEAKS_CONFIG_TOML=$'[extend]\nuseDefault = true\n'
+  gitleaks detect --no-banner --redact --no-git --source . \
+    --gitleaks-ignore-path .gitleaksignore >/dev/null
+)
 
 for root_file in settings.gradle.kts build.gradle.kts gradle.properties; do
   [[ -f "$stage/$root_file" ]] || continue

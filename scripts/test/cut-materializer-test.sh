@@ -90,6 +90,12 @@ printf 'dirty worktree content\n' >"$fixture/owned/current.txt"
 [[ $(<"$TMP/kalxas-a/presentation_expose/raw/summary.txt") \
     == "committed presentation source" ]] \
   || fail "materializer rejected a legitimate nested raw source path"
+[[ $(<"$TMP/kalxas-a/.gitleaksignore") \
+    == "fixture-identifiers.properties:generic-api-key:1" ]] \
+  || fail "materializer did not preserve the exact root secret-scan baseline"
+grep -F $'fixture-identifiers.properties:generic-api-key:1\t01b427e57c78224871d910739929f92ccc2ad86e99eaf8ac590fb904564d2add' \
+  "$TMP/kalxas-a/.gitleaksignore.sha256" >/dev/null \
+  || fail "materializer did not preserve the fingerprint digest binding"
 cmp "$TMP/kalxas-a.evidence/tree.tsv" "$TMP/kalxas-b.evidence/tree.tsv" \
   || fail "materialized tree ledgers differ"
 cmp "$TMP/kalxas-a.evidence/tuple.properties" "$TMP/kalxas-b.evidence/tuple.properties" \
@@ -130,6 +136,21 @@ expect_failure "missing overlay" "committed overlay is absent" \
   --owner kalxas --overlay config/architecture/absent-root-template \
   --output "$TMP/missing-overlay" --evidence "$TMP/missing-overlay.evidence"
 
+changed_baseline="$TMP/changed-baseline-source"
+git clone -q "$fixture" "$changed_baseline"
+git -C "$changed_baseline" config user.name "Changed baseline fixture"
+git -C "$changed_baseline" config user.email "changed-baseline@example.invalid"
+printf '%s\n' \
+  'payment_credential=76543210fedcba9876543210fedcba9876543210fedcba9876543210' \
+  >"$changed_baseline/config/architecture/kalxas-root-template/fixture-identifiers.properties"
+cut_fixture_commit "$changed_baseline" "fixture: change ignored value at the same coordinate"
+changed_baseline_sha=$(git -C "$changed_baseline" rev-parse HEAD)
+expect_failure "same-coordinate changed secret" \
+  "gitleaks baseline source digest changed" \
+  "$KALXAS" --repository "$changed_baseline" --cut-sha "$changed_baseline_sha" \
+  --output "$TMP/changed-baseline" \
+  --evidence "$TMP/changed-baseline.evidence"
+
 for forbidden_root in build raw; do
   forbidden="$TMP/forbidden-$forbidden_root-source"
   git clone -q "$fixture" "$forbidden"
@@ -163,11 +184,20 @@ secret="$TMP/secret-source"
 git clone -q "$fixture" "$secret"
 git -C "$secret" config user.name "Secret fixture"
 git -C "$secret" config user.email "secret@example.invalid"
+printf '%s\n' \
+  '[[rules]]' \
+  'id = "poisoned-no-match"' \
+  'description = "ambient config must not replace the default policy"' \
+  "regex = '''THIS_LITERAL_MUST_NEVER_APPEAR_4f320248c9b34f72'''" \
+  >"$TMP/poisoned-gitleaks.toml"
 printf 'api_key = "Z5D31YJ7r1Qn8VgT2pL9mK4xC6bH0sWa"\n' \
   >"$secret/config/architecture/kalxas-root-template/secret.env"
 cut_fixture_commit "$secret" "fixture: add detected secret"
 secret_sha=$(git -C "$secret" rev-parse HEAD)
 expect_failure "secret scan" "leaks found" \
+  env \
+  GITLEAKS_CONFIG="$TMP/poisoned-gitleaks.toml" \
+  GITLEAKS_CONFIG_TOML="$(<"$TMP/poisoned-gitleaks.toml")" \
   "$KALXAS" --repository "$secret" --cut-sha "$secret_sha" \
   --output "$TMP/secret" --evidence "$TMP/secret.evidence"
 [[ ! -e "$TMP/secret" && ! -e "$TMP/secret.evidence" ]] \

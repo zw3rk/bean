@@ -102,6 +102,8 @@ my %forbidden_segment = map { $_ => 1 } qw(
 my @root_template_paths = (
   ".github/workflows/ci.yml",
   ".gitignore",
+  ".gitleaksignore",
+  ".gitleaksignore.sha256",
   "AGENTS.md",
   "CLAUDE.md",
   "Makefile",

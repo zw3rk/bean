@@ -1275,7 +1275,7 @@ curl -s "https://api.kalxas.ai/v1/governance/actions/gov_action_abc123" \
 
 ```bash
 curl -X POST "https://api.kalxas.ai/v1/watchlists/wl_01J/items" \
-  -H "Authorization: Bearer kx_YOUR_KEY" \
+  -H "Authorization: Bearer ${KALXAS_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
     "type": "project",

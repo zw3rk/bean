@@ -91,9 +91,10 @@ limits are the primary in-service levers. Deploying CF rules is owner-gated
 curl -s https://coordinator.kalxas.com/v1/health
 
 # Check that the AUTH_TOKEN gate is active (should return 401, not 503)
+INVALID_AUTH_TOKEN=bad-token
 curl -s -o /dev/null -w "%{http_code}" \
   -X POST https://coordinator.kalxas.com/v1/bodies/claim \
-  -H "Authorization: Bearer bad-token" \
+  -H "Authorization: Bearer ${INVALID_AUTH_TOKEN}" \
   -H "Content-Type: application/cbor" --data ""
 # Expected: 401 (bearer wrong). 503 = token unset (fail-closed). 200 = BAD.
 ```
@@ -284,9 +285,10 @@ token is compromised):
 wrangler secret delete AUTH_TOKEN --name bean-sentry-coordinator
 
 # Confirm: claim attempt → 503 "coordinator not configured"
+UNSET_AUTH_TOKEN_PROBE=any-token
 curl -s -o /dev/null -w "%{http_code}" \
   -X POST https://coordinator.kalxas.com/v1/bodies/claim \
-  -H "Authorization: Bearer any-token" --data ""
+  -H "Authorization: Bearer ${UNSET_AUTH_TOKEN_PROBE}" --data ""
 # Expected: 503
 
 # OPTION B: rotate to a new token (restores service with a new secret)

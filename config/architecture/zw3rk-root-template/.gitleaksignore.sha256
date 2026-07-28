@@ -1,0 +1,13 @@
+fingerprint	sha256
+consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java:generic-api-key:73	4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47
+consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVotingKey.java:generic-api-key:74	4042031993ab12c7d0d56af2fea7dcb3436841945cecc020a974dca218c6ab47
+lode/reports/source-authority-recheck-20260629T175549Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/reports/source-authority-recheck-20260629T210000Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/reports/source-authority-recheck-20260629T230557Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/reports/source-authority-recheck-20260630T004942Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/reports/source-authority-recheck-20260630T014642Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/reports/source-authority-recheck-20260630T044213Z/vyfi-lp-summary.json:generic-api-key:8	23df494fece0ac00725c5b02d87fc08617dfda9dd0f6dd1d42304edf07fbd4fd
+lode/research/ledger/sigma-undercount-158-rca.md:generic-api-key:113	78a07df3be5fd38cd3fae91ac2ccbf54f7ded32df443cf66fcf629b4fb3fc01c
+node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:60	4b69b8dc54522b6d1cf1c85d4e841ea63425d01af788217195556cfd61b7e394
+node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:76	4b69b8dc54522b6d1cf1c85d4e841ea63425d01af788217195556cfd61b7e394
+node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:generic-api-key:524	05ce18ec02f056a2fb4d4c9e6e22c299a30909a84b762f7560d719bfe7a67344

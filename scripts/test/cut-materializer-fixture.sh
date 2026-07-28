@@ -64,6 +64,16 @@ cut_fixture_new_repository() {
       >"$destination/config/architecture/${owner}-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt"
     printf 'committed presentation source\n' \
       >"$destination/config/architecture/${owner}-root-template/presentation_expose/raw/summary.txt"
+    printf '%s\n' \
+      'fixture-identifiers.properties:generic-api-key:1' \
+      >"$destination/config/architecture/${owner}-root-template/.gitleaksignore"
+    printf '%s\n' \
+      $'fingerprint\tsha256' \
+      $'fixture-identifiers.properties:generic-api-key:1\t01b427e57c78224871d910739929f92ccc2ad86e99eaf8ac590fb904564d2add' \
+      >"$destination/config/architecture/${owner}-root-template/.gitleaksignore.sha256"
+    printf '%s\n' \
+      'payment_credential=0123456789abcdef0123456789abcdef0123456789abcdef01234567' \
+      >"$destination/config/architecture/${owner}-root-template/fixture-identifiers.properties"
   done
 
   git -C "$destination" init -q

@@ -30,6 +30,7 @@ usage:
   cut-materializer.pl apply-overlay --repository DIR --cut-sha SHA
       --resolution FILE --staging DIR
   cut-materializer.pl git-tree-ledger --repository DIR --commit COMMIT --output FILE
+  cut-materializer.pl verify-gitleaks-baseline --staging DIR
 EOF
   exit 2;
 }
@@ -422,6 +423,91 @@ sub safe_symlink {
   }
 }
 
+sub read_strict_lines {
+  my ($path, $description) = @_;
+  fail("$description is absent") unless -f $path && !-l $path;
+  open my $fh, "<:raw", $path or fail("cannot read $description: $!");
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or fail("cannot close $description: $!");
+  fail("$description contains CR or NUL bytes")
+    if index($bytes, "\r") >= 0 || index($bytes, "\0") >= 0;
+  my @line = split(/\n/, $bytes, -1);
+  fail("$description lacks one final newline") unless pop(@line) eq "";
+  fail("$description contains a blank row") if grep { $_ eq "" } @line;
+  return @line;
+}
+
+sub verify_gitleaks_baseline {
+  my ($staging) = @_;
+  fail("staging directory is absent") unless -d $staging;
+  my @ignore = read_strict_lines(
+    "$staging/.gitleaksignore", "gitleaks fingerprint baseline");
+  my @ledger = read_strict_lines(
+    "$staging/.gitleaksignore.sha256", "gitleaks fingerprint digest ledger");
+  fail("malformed gitleaks fingerprint digest ledger header")
+    unless shift(@ledger) eq "fingerprint\tsha256";
+
+  my (%ignore, %ledger, %digest);
+  my $previous;
+  for my $fingerprint (@ignore) {
+    fail("gitleaks fingerprint baseline is not sorted")
+      if defined($previous) && $fingerprint lt $previous;
+    $previous = $fingerprint;
+    fail("duplicate gitleaks fingerprint: $fingerprint")
+      if $ignore{$fingerprint}++;
+    fail("malformed gitleaks fingerprint: $fingerprint")
+      unless $fingerprint =~ /\A(.+):([a-z0-9-]+):([1-9][0-9]*)\z/;
+    validate_destination($1, "gitleaks fingerprint path");
+  }
+
+  $previous = undef;
+  for my $row (@ledger) {
+    my @field = split(/\t/, $row, -1);
+    fail("malformed gitleaks fingerprint digest row")
+      unless @field == 2
+      && defined($field[1])
+      && $field[0] ne ""
+      && $field[1] =~ /\A[0-9a-f]{64}\z/;
+    my ($fingerprint, $sha) = @field;
+    fail("malformed gitleaks fingerprint digest row")
+      unless defined($sha)
+      && $fingerprint ne ""
+      && $sha =~ /\A[0-9a-f]{64}\z/;
+    fail("gitleaks fingerprint digest ledger is not sorted")
+      if defined($previous) && $fingerprint lt $previous;
+    $previous = $fingerprint;
+    fail("duplicate gitleaks fingerprint digest: $fingerprint")
+      if exists $ledger{$fingerprint};
+    $ledger{$fingerprint} = $sha;
+  }
+
+  for my $fingerprint (keys %ignore) {
+    fail("gitleaks fingerprint lacks a digest: $fingerprint")
+      unless exists $ledger{$fingerprint};
+  }
+  for my $fingerprint (keys %ledger) {
+    fail("gitleaks digest has no fingerprint: $fingerprint")
+      unless exists $ignore{$fingerprint};
+    $fingerprint =~ /\A(.+):[a-z0-9-]+:[1-9][0-9]*\z/
+      or fail("malformed gitleaks fingerprint digest: $fingerprint");
+    my $relative = $1;
+    my $path = "$staging/$relative";
+    fail("gitleaks baseline source is absent: " . encode_path($relative))
+      unless -f $path && !-l $path;
+    if (!exists $digest{$relative}) {
+      open my $fh, "<:raw", $path
+        or fail("cannot read gitleaks baseline source: $!");
+      local $/;
+      my $bytes = <$fh>;
+      close $fh or fail("cannot close gitleaks baseline source: $!");
+      $digest{$relative} = sha256_hex($bytes);
+    }
+    fail("gitleaks baseline source digest changed: " . encode_path($relative))
+      unless $digest{$relative} eq $ledger{$fingerprint};
+  }
+}
+
 sub materialize {
   my ($repository, $sha, $owner, $resolution_path, $staging, $evidence) = @_;
   validate_cut_sha($repository, $sha);
@@ -778,6 +864,9 @@ if ($command eq "resolve") {
     if -e $option{output} || -l $option{output};
   atomic_write($option{output},
     git_tree_ledger($repository, $option{commit}));
+} elsif ($command eq "verify-gitleaks-baseline") {
+  require_options(\%option, qw(staging));
+  verify_gitleaks_baseline($option{staging});
 } else {
   usage();
 }

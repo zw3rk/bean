@@ -59,6 +59,8 @@ my @policy_paths = qw(
 my @template_paths = (
   ".github/workflows/ci.yml",
   ".gitignore",
+  ".gitleaksignore",
+  ".gitleaksignore.sha256",
   "AGENTS.md",
   "CLAUDE.md",
   "Makefile",

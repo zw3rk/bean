@@ -6,6 +6,8 @@ config/architecture/bitgongjakso-extraction.paths	split-coordinator-only	-	-	-	s
 config/architecture/bitgongjakso-history-filter.paths	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/bitgongjakso-root-template/.github/workflows/ci.yml	owner-root-template	bitgongjakso	.github/workflows/ci.yml	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/.gitignore	owner-root-template	bitgongjakso	.gitignore	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
+config/architecture/bitgongjakso-root-template/.gitleaksignore	owner-root-template	bitgongjakso	.gitleaksignore	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
+config/architecture/bitgongjakso-root-template/.gitleaksignore.sha256	owner-root-template	bitgongjakso	.gitleaksignore.sha256	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/AGENTS.md	owner-root-template	bitgongjakso	AGENTS.md	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/CLAUDE.md	owner-root-template	bitgongjakso	CLAUDE.md	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/Makefile	owner-root-template	bitgongjakso	Makefile	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
@@ -26,6 +28,8 @@ config/architecture/zw3rk-artifact-family.tsv	owner-root-copy	zw3rk	config/archi
 config/architecture/zw3rk-bean-retained.paths	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/zw3rk-root-template/.github/workflows/ci.yml	owner-root-template	zw3rk	.github/workflows/ci.yml	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/.gitignore	owner-root-template	zw3rk	.gitignore	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
+config/architecture/zw3rk-root-template/.gitleaksignore	owner-root-template	zw3rk	.gitleaksignore	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
+config/architecture/zw3rk-root-template/.gitleaksignore.sha256	owner-root-template	zw3rk	.gitleaksignore.sha256	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/AGENTS.md	owner-root-template	zw3rk	AGENTS.md	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/CLAUDE.md	owner-root-template	zw3rk	CLAUDE.md	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/Makefile	owner-root-template	zw3rk	Makefile	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
@@ -46,6 +50,8 @@ config/architecture/kalxas-extraction.paths	split-coordinator-only	-	-	-	split-c
 config/architecture/kalxas-history-filter.paths	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/kalxas-root-template/.github/workflows/ci.yml	owner-root-template	kalxas	.github/workflows/ci.yml	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/.gitignore	owner-root-template	kalxas	.gitignore	kalxas-root-template	kalxas	before-kalxas-materialization	READY
+config/architecture/kalxas-root-template/.gitleaksignore	owner-root-template	kalxas	.gitleaksignore	kalxas-root-template	kalxas	before-kalxas-materialization	READY
+config/architecture/kalxas-root-template/.gitleaksignore.sha256	owner-root-template	kalxas	.gitleaksignore.sha256	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/AGENTS.md	owner-root-template	kalxas	AGENTS.md	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/CLAUDE.md	owner-root-template	kalxas	CLAUDE.md	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/Makefile	owner-root-template	kalxas	Makefile	kalxas-root-template	kalxas	before-kalxas-materialization	READY
