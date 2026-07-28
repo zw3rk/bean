@@ -260,6 +260,7 @@ new_repository() {
   git -C "$repository" init -q
   git -C "$repository" config user.name "PKG-06C fixture"
   git -C "$repository" config user.email "pkg06c@example.invalid"
+  git -C "$repository" config commit.gpgSign false
   commit_fixture_change "$repository" "positive fixture"
   printf '%s\n' "$repository"
 }

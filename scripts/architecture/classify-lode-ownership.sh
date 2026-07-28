@@ -121,6 +121,8 @@ my @paths = grep { length $_ } split /\0/, defined($bytes) ? $bytes : "";
 fail("no tracked lode paths in $root") unless @paths;
 
 my @kalxas_pattern = (
+  qr{\Alode/reports/(?:preview-lsm-smoke|synthetic-lsm-rollback)(?:/|\z)},
+  qr{\Alode/reports/(?:local-verification-only|public-mempool-recheck|source-authority-recheck)-[0-9]{8}T[0-9]{6}Z(?:/|\z)},
   qr{(?:\A|[-_/])bean-index(?:[-_\/.]|\z)},
   qr{(?:\A|[-_/])indexer(?:[-_\/.]|\z)},
   qr{(?:\A|[-_/])sentry(?:[-_\/.]|\z)},

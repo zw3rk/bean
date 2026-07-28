@@ -65,11 +65,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=195\tsha256=7ddf79d8873f0a1908155c329cad4805470157459f4d1dfdfd8c439e4bb7d5ae'
+  $'BASE_SHARED_SET\tpaths=205\tsha256=0258a0c5f2d6da85c9403fa256a905f55b153c58fc277b94cd0dca16eaecedcf'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=198\tsha256=5e994f23cce64ca680bf63367341a970a093d87b52ea4c85a25d0713f5b55e8f'
+  $'SHARED_SET\tpaths=208\tsha256=81c16c8023b9816d6607a08afc065bf71c35cc6ceeea8b306571159a08718958'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=943c0c565207f5a9d63d7d91bea86f63493c7af12b493233c5e51840ef898d7d\trows=198'
+  $'PLACEMENT_CATALOG\tsha256=1f75c0f6ab28fee1ebdfd8491508935f758b4719c5cb2dd7281bb97a5c9f997e\trows=208'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -90,6 +90,8 @@ cp "$ROOT/$CATALOG_REL" "$catalog"
 cp "$ROOT/$MANIFEST_REL" "$manifest"
 cp "$ROOT/scripts/check-shared-path-placement.sh" \
   "$fixture/scripts/check-shared-path-placement.sh"
+cp "$ROOT/lode/handoff/2026-07-28-split-metadata-reconciliation.md" \
+  "$fixture/lode/handoff/2026-07-28-split-metadata-reconciliation.md"
 for path in \
   lode/handoff/2026-07-27-zw3rk-source-finalization.md \
   lode/reports/2026-07-27-zw3rk-source-finalization.md \
@@ -111,17 +113,19 @@ git -C "$fixture" add -f \
 git -C "$fixture" add \
   "$CATALOG_REL" \
   "$MANIFEST_REL" \
-  scripts/check-shared-path-placement.sh \
+  lode/handoff/2026-07-28-split-metadata-reconciliation.md \
   lode/handoff/2026-07-27-zw3rk-source-finalization.md \
   lode/reports/2026-07-27-zw3rk-source-finalization.md \
   scripts/architecture/finalize-zw3rk-source.sh \
   scripts/architecture/rename-no-replace.c \
   scripts/test/zw3rk-source-finalization-test.sh \
+  scripts/check-shared-path-placement.sh \
   config/architecture/zw3rk-root-template \
   config/architecture/bitgongjakso-root-template \
   config/architecture/kalxas-root-template
 git -C "$fixture" config user.name "CUT-05A fixture"
 git -C "$fixture" config user.email "cut05a@example.invalid"
+git -C "$fixture" config commit.gpgSign false
 if ! git -C "$fixture" diff --cached --quiet; then
   git -C "$fixture" commit -qm "fixture: current shared placement"
 fi
