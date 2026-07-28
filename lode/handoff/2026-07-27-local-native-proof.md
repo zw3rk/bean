@@ -52,6 +52,18 @@ RED is `5e9691e71a218df27e780a39db9896d4a3423781`; GREEN is
 `d98fa9755e9d67e26cbabacb260965eda3dd81ab`. This repair is not merged or pushed and must receive a
 fresh independent review.
 
+Independent review then rejected frozen tip
+`70f6487230e2091ba21c66fc77b91bf5f394cae5`, retained at
+`backup/local-native-proof-publication-authority-70f648723`. The private verifier pathname could
+still be replaced between its last assertion and execution; a byte-coherent final output
+replacement could be verified by pathname; publication rename authority was not bound to held
+source and destination parent descriptors; and the validation result pathname was not bound for
+its complete write/read/cleanup lifetime. The complete RED is
+`df167427582e3ff725527744f0a9104ea1010066`; GREEN is
+`af10e18b12365214321a9b7bdf9991f36e207a01`. This repair remains on
+`split/local-native-proof-shell-git-repair-b596f1d00`. It is not merged or pushed and must receive
+a fresh independent review.
+
 ## Read first
 
 - `config/architecture/r12-native-proof-rows.tsv`
@@ -151,19 +163,30 @@ filesystem crossing. It never recursively removes the root pathname: successful 
 empty mode-0500 anchor, while a before-check replacement preserves both trees and an after-check
 replacement preserves the replacement root and refuses pathname removal.
 
-Verifier output is created as a mode-0700 private temporary directory containing a single-link
-result file. Directory and file device/inode identities are checked from the bound directory before
-read and relative removal; deterministic replacement preserves both the original and replacement
-directories and fails closed. The coordinator installs a private mode-0500 byte capture of the
-source-matched verifier and executes only that capture with an explicit validated tool root. A
-hostile replacement of the tracked verifier after the final check is preserved but never executed.
+Verifier output is created as a mode-0700 private temporary directory. Its result file is created
+exclusively and immediately opened on separate retained write and read descriptors; identity and
+single-link state are captured from the descriptors before Perl writes, rechecked before and after
+the shell reads, and checked again before descriptor-relative `unlinkat` cleanup. Deterministic
+replacement before identity capture, after the final cleanup check, or of the containing directory
+preserves the original and replacement and fails closed.
+
+The coordinator installs a private mode-0500 byte capture of the source-matched verifier. Every
+invocation opens that capture, asserts its identity, and executes the already-open bytes through
+`/bin/bash -p /dev/fd/9` while the descriptor remains held. A hostile pathname replacement
+immediately after the assertion is never executed, is preserved together with the captured
+original, and fails closed after descriptor-bound execution. A hostile replacement of the tracked
+source verifier after its final check is likewise preserved but never executed.
 
 Publication binds the verified bundle device/inode and output-parent identity. On Darwin the bundle
 is staged into the output parent, resealed, and fully reverified by the private captured verifier;
-the final same-parent publication uses `renameatx_np(RENAME_EXCL)`. Linux uses
-`renameat2(RENAME_NOREPLACE)`. The post-rename output must retain the exact verified directory
-identity. Deterministic source-bundle replacement after the final staged verifier preserves both
-trees and fails closed, while a late occupied output remains byte-identical and is never replaced.
+the source and destination parents remain open and identity-bound while all moves use relative
+names with `renameatx_np(RENAME_EXCL)` on Darwin or `renameat2(RENAME_NOREPLACE)` on Linux. Replacing
+the destination parent after binding causes no move into either parent. The final same-parent
+publication uses the same held destination-parent descriptor. The post-rename output must retain
+the exact verified directory identity, and its directory descriptor remains held through final
+verification and the identity recheck. A byte-coherent output pathname replacement, deterministic
+source-bundle replacement after the final staged verifier, and a late occupied output all preserve
+the involved trees and fail closed without replacing an occupied destination.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active
@@ -207,12 +230,20 @@ three rows. Cross-platform D08 stays open.
   Java/daemon/worker mismatch, native/tool mutation,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
   replacement preservation.
+- `BEAN_NATIVE_PROOF_REAL_NIX_GIT=/nix/store/a14yxcqvv9x2l9mllgpirzhvz93pgprg-git-2.54.0/bin/git
+  /bin/bash scripts/test/local-split-native-proof-test.sh` — PASS on the final GREEN source. In
+  addition to the retained corpus above, this covers validation-result replacement before identity
+  capture and after the final check before cleanup, private-verifier replacement immediately after
+  assertion with a non-executing marker, source/destination-parent descriptor binding with zero
+  unintended move on parent replacement, and a byte-coherent final-output replacement with both
+  valid bundles preserved.
+- Pinned ShellCheck 0.11.0 with `--severity=warning` on the coordinator, verifier, and fixture —
+  PASS.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
 
-Scheduled forge-PDF regeneration remained active during this synthetic work, so the focused pinned
-ShellCheck gate is deferred to the next safe scheduler gap. Only the pinned Nix Git resolution and
-production ancestry preflight were exercised; no real Gradle, Java, Cargo/Rust build, formatter,
-remote, deployment, or live action was started.
+Scheduled forge-PDF regeneration remained active during this synthetic work. Only the pinned Nix
+Git resolution and production ancestry preflight were exercised; no real Gradle, Java, Cargo/Rust
+build, formatter, remote, deployment, or live action was started.
 
 ## Next safe move
 
