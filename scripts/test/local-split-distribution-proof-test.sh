@@ -7,6 +7,10 @@ VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proo
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-local-distribution-proof-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
 trap 'find -P "$TMP" -type d -exec chmod u+rwx {} + 2>/dev/null || true; rm -rf "$TMP"' EXIT
+ambient_tmp="$TMP/ambient-tmp"
+mkdir "$ambient_tmp"
+TMPDIR="$ambient_tmp"
+export TMPDIR
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -143,6 +147,8 @@ path_identity() {
   || fail "missing executable distribution proof coordinator: $COORDINATOR_SOURCE"
 [[ -x "$VERIFIER_SOURCE" ]] \
   || fail "missing executable distribution proof verifier: $VERIFIER_SOURCE"
+/bin/bash -n "$COORDINATOR_SOURCE" "$VERIFIER_SOURCE" \
+  || fail "distribution proof scripts must parse under macOS Bash 3.2"
 
 source_repository="$TMP/source"
 mkdir -p \
@@ -556,9 +562,9 @@ done
 while IFS= read -r variable; do
   [[ "$variable" != ORG_GRADLE_PROJECT_* ]] || injection_state=contaminated
 done < <(compgen -A variable)
-printf '%s\t%s\t%s\t%s\t%s\n' \
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$GRADLE_USER_HOME" "$PWD" "$*" "${ZW3RK_ARTIFACT_REPOSITORY_URI:-}" \
-  "$injection_state" \
+  "$injection_state" "${TMPDIR:-}" \
   >>"$BEAN_TEST_GRADLE_CAPTURE"
 for argument in "$@"; do
   [[ "$argument" != --version ]] || gradle_version_request=1
@@ -572,8 +578,46 @@ if [[ "${gradle_version_request:-0}" == 1 ]]; then
     printf '%s\n' "$runtime_root.original" \
       >"$BEAN_TEST_SWAPPED_RUNTIME_CAPTURE.original"
   fi
+  if [[ "$GRADLE_USER_HOME" == */gradle-version-cache-final ]]; then
+    if [[ -n "${BEAN_TEST_MUTATE_GIT_CONFIG:-}" ]]; then
+      chmod u+w "$BEAN_TEST_MUTATE_GIT_CONFIG"
+      printf '\n[bean]\n\treview = mutated\n' >>"$BEAN_TEST_MUTATE_GIT_CONFIG"
+      chmod u-w "$BEAN_TEST_MUTATE_GIT_CONFIG"
+    fi
+    if [[ -n "${BEAN_TEST_REPLACE_GIT_HEAD:-}" ]]; then
+      mv "$BEAN_TEST_REPLACE_GIT_HEAD" "$BEAN_TEST_REPLACE_GIT_HEAD.original"
+      printf '%s\n' "$BEAN_TEST_REPLACE_GIT_HEAD_SHA" \
+        >"$BEAN_TEST_REPLACE_GIT_HEAD"
+    fi
+    if [[ -n "${BEAN_TEST_REPLACE_GIT_INDEX:-}" ]]; then
+      mv "$BEAN_TEST_REPLACE_GIT_INDEX" "$BEAN_TEST_REPLACE_GIT_INDEX.original"
+      cp "$BEAN_TEST_REPLACE_GIT_INDEX.original" "$BEAN_TEST_REPLACE_GIT_INDEX"
+    fi
+    if [[ -n "${BEAN_TEST_REPLACE_GIT_OBJECT:-}" ]]; then
+      mv "$BEAN_TEST_REPLACE_GIT_OBJECT" "$BEAN_TEST_REPLACE_GIT_OBJECT.original"
+      cp "$BEAN_TEST_REPLACE_GIT_OBJECT.original" "$BEAN_TEST_REPLACE_GIT_OBJECT"
+    fi
+    if [[ -n "${BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH:-}" ]]; then
+      tool_path=${PATH%%:*}
+      cp -R "$tool_path" "$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement"
+      printf 'replacement must survive\n' \
+        >"$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement/sentinel"
+      mv "$tool_path" "$tool_path.original"
+      mv "$BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH/replacement" "$tool_path"
+      printf '%s\n' "$tool_path" >"$BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE"
+      printf '%s\n' "$tool_path.original" \
+        >"$BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE.original"
+    fi
+  fi
   printf 'Gradle 9.4.1\n'
   exit 0
+fi
+if [[ -n "${BEAN_TEST_MUTATE_JDK_FILE:-}" \
+  && ! -e "${BEAN_TEST_MUTATE_JDK_FILE}.mutated" ]]; then
+  chmod u+w "$BEAN_TEST_MUTATE_JDK_FILE"
+  printf 'mutated unrecorded JDK closure\n' >>"$BEAN_TEST_MUTATE_JDK_FILE"
+  chmod u-w "$BEAN_TEST_MUTATE_JDK_FILE"
+  : >"${BEAN_TEST_MUTATE_JDK_FILE}.mutated"
 fi
 if [[ -n "${BEAN_TEST_MUTATE_ARTIFACT:-}" \
   && ! -e "${BEAN_TEST_MUTATE_ARTIFACT}.mutated" ]]; then
@@ -634,10 +678,11 @@ export JAVA_HOME="$runtime_root/jdk"
 export CARDANO_BEAN_LIBSODIUM="$runtime_root/libsodium"
 export CARDANO_BEAN_LIBBLST="$runtime_root/libblst"
 export CARDANO_BEAN_LIBSECP256K1="$runtime_root/libsecp256k1"
-mkdir -p "$JAVA_HOME/bin" "$CARDANO_BEAN_LIBSODIUM" \
+mkdir -p "$JAVA_HOME/bin" "$JAVA_HOME/lib" "$CARDANO_BEAN_LIBSODIUM" \
   "$CARDANO_BEAN_LIBBLST" "$CARDANO_BEAN_LIBSECP256K1"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$JAVA_HOME/bin/java"
 printf 'JAVA_VERSION="25-fixture"\nIMPLEMENTOR="Fixture"\n' >"$JAVA_HOME/release"
+printf 'fixture JDK modules closure\n' >"$JAVA_HOME/lib/modules"
 case "$(uname -s)" in
   Darwin) runtime_extension=dylib ;;
   Linux) runtime_extension=so ;;
@@ -650,7 +695,7 @@ printf 'fixture blst runtime\n' \
 printf 'fixture secp runtime\n' \
   >"$CARDANO_BEAN_LIBSECP256K1/libsecp256k1.$runtime_extension"
 chmod 0555 "$JAVA_HOME/bin/java"
-chmod 0444 "$JAVA_HOME/release" \
+chmod 0444 "$JAVA_HOME/release" "$JAVA_HOME/lib/modules" \
   "$CARDANO_BEAN_LIBSODIUM/libsodium.$runtime_extension" \
   "$CARDANO_BEAN_LIBBLST/libblst.$runtime_extension" \
   "$CARDANO_BEAN_LIBSECP256K1/libsecp256k1.$runtime_extension"
@@ -685,7 +730,7 @@ verify_args=(
 )
 verify_common=(--allow-fixture "${verify_args[@]}")
 
-coordinator_command=("$coordinator")
+coordinator_command=(/bin/bash "$coordinator")
 if [[ ${LOCAL_SPLIT_PROOF_DEBUG_COORDINATOR:-0} == 1 ]]; then
   coordinator_command=("$test_bash" --noprofile --norc -p -x "$coordinator")
 fi
@@ -700,7 +745,7 @@ if [[ ${LOCAL_SPLIT_PROOF_STOP_AFTER_BASELINE:-0} == 1 ]]; then
   printf 'PASS: baseline local split distribution proof fixture\n'
   exit 0
 fi
-"$verifier" "${verify_common[@]}" --bundle "$proof_output" \
+/bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output" \
   >"$TMP/verifier.out"
 grep -Fq 'format=bean-local-split-distribution-proof-v1' "$TMP/verifier.out" \
   || fail "verifier omitted the proof format"
@@ -718,6 +763,9 @@ grep -Fq \
 [[ "$(grep -Fxc 'verified_rows=DIST-BITGONG,DIST-KALXAS' \
   "$TMP/verifier.out" || true)" == 1 ]] \
   || fail "verifier must emit the exact DIST row set exactly once"
+awk -F '\t' -v ambient="$ambient_tmp" '$6 == ambient { bad = 1 } END { exit bad }' \
+  "$gradle_capture" \
+  || fail "a proof child inherited the caller-controlled ambient TMPDIR"
 
 for required in \
   node/run-1/repository-tree.tsv node/run-2/repository-tree.tsv \
@@ -1009,6 +1057,22 @@ BASH_ENV="$startup_hook" \
 [[ ! -e "$startup_capture" ]] \
   || fail "BASH_ENV startup hook executed for a child proof script"
 
+perl_sentinel_dir="$TMP/perl-sentinel"
+perl_sentinel_capture="$TMP/perl-sentinel.capture"
+mkdir "$perl_sentinel_dir"
+cat >"$perl_sentinel_dir/BeanProofSentinel.pm" <<'PERL_SENTINEL'
+package BeanProofSentinel;
+use strict;
+use warnings;
+BEGIN {
+  open my $capture, ">>", $ENV{BEAN_TEST_PERL_SENTINEL_CAPTURE}
+    or die "cannot record injected Perl module\n";
+  print {$capture} "$0\n";
+  close $capture or die "cannot close injected Perl capture\n";
+}
+1;
+PERL_SENTINEL
+
 : >"$gradle_capture"
 JAVA_TOOL_OPTIONS='-Dbean.test.java_tool_options=forged' \
 JDK_JAVA_OPTIONS='-Dbean.test.jdk_java_options=forged' \
@@ -1018,11 +1082,43 @@ JAVA_OPTS='-Dbean.test.java_opts=forged' \
 DEFAULT_JVM_OPTS='-Dbean.test.default_jvm_opts=forged' \
 CLASSPATH="$TMP/forged-classpath" \
 ORG_GRADLE_PROJECT_beanTestInjection=forged \
+PERL5OPT=-MBeanProofSentinel \
+PERL5LIB="$perl_sentinel_dir" \
+PERLLIB="$perl_sentinel_dir" \
+BEAN_TEST_PERL_SENTINEL_CAPTURE="$perl_sentinel_capture" \
   "$test_bash" --noprofile --norc -p "$coordinator" \
     "${common[@]}" --output "$TMP/injected-runtime-proof" >/dev/null
 awk -F '\t' '$5 != "clear" { bad = 1 } END { exit bad ? 1 : 0 }' \
   "$gradle_capture" \
   || fail "JVM/Gradle injection environment reached a Gradle observation or build"
+[[ ! -e "$perl_sentinel_capture" ]] \
+  || fail "PERL5OPT/PERL5LIB/PERLLIB loaded a module in the coordinator"
+
+PERL5OPT=-MBeanProofSentinel \
+PERL5LIB="$perl_sentinel_dir" \
+PERLLIB="$perl_sentinel_dir" \
+BEAN_TEST_PERL_SENTINEL_CAPTURE="$perl_sentinel_capture" \
+  /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output" >/dev/null
+[[ ! -e "$perl_sentinel_capture" ]] \
+  || fail "PERL5OPT/PERL5LIB/PERLLIB loaded a module in the verifier"
+
+production_args=("${common[@]}")
+production_args=("${production_args[@]:1}")
+expect_failure "caller-owned production authority ancestry" \
+  "production authority path has caller-mutable ancestry" \
+  /bin/bash "$coordinator" "${production_args[@]}" \
+    --output "$TMP/caller-owned-production-proof"
+
+mutated_jdk="$TMP/mutated-jdk"
+cp -R "$JAVA_HOME" "$mutated_jdk"
+find "$mutated_jdk" -type f -exec chmod 0444 {} +
+find "$mutated_jdk" -type d -exec chmod 0555 {} +
+expect_failure "unrecorded JDK closure mutation" \
+  "JDK closure authority changed during proof" \
+  env JAVA_HOME="$mutated_jdk" \
+    BEAN_TEST_MUTATE_JDK_FILE="$mutated_jdk/lib/modules" \
+    "$test_bash" --noprofile --norc -p "$coordinator" \
+      "${common[@]}" --output "$TMP/mutated-jdk-proof"
 
 baseline_source_repository=$source_repository
 baseline_tool_repository=$tool_repository
@@ -1091,6 +1187,42 @@ expect_failure "candidate promisor configuration" \
   "$coordinator" "${common[@]}" --output "$TMP/promisor-proof"
 git -C "$source_repository" config --unset-all remote.proof.promisor
 
+included_git_config="$TMP/included-git-config"
+printf '[user]\n\tname = forged include\n' >"$included_git_config"
+git -C "$source_repository" config include.path "$included_git_config"
+expect_failure "candidate Git config include" \
+  "candidate source repository contains unsafe Git configuration" \
+  "$coordinator" "${common[@]}" --output "$TMP/git-include-proof"
+git -C "$source_repository" config --unset-all include.path
+
+git -C "$source_repository" config filter.proof.clean cat
+expect_failure "candidate Git filter configuration" \
+  "candidate source repository contains unsafe Git configuration" \
+  "$coordinator" "${common[@]}" --output "$TMP/git-filter-proof"
+git -C "$source_repository" config --unset-all filter.proof.clean
+
+candidate_object=$(
+  find "$source_repository/.git/objects" -type f \
+    ! -name '*.keep' -print -quit
+)
+[[ -n "$candidate_object" ]] || fail "fixture repository has no Git object file"
+external_object_link="$TMP/external-object-hardlink"
+ln "$candidate_object" "$external_object_link"
+expect_failure "external Git object hardlink" \
+  "candidate source repository contains unsafe Git object storage" \
+  "$coordinator" "${common[@]}" --output "$TMP/git-object-hardlink-proof"
+rm "$external_object_link"
+
+external_object_copy="$TMP/external-object-copy"
+cp "$candidate_object" "$external_object_copy"
+rm "$candidate_object"
+ln -s "$external_object_copy" "$candidate_object"
+expect_failure "symlinked Git object storage" \
+  "candidate source repository contains unsafe Git object storage" \
+  "$coordinator" "${common[@]}" --output "$TMP/git-object-symlink-proof"
+rm "$candidate_object"
+cp "$external_object_copy" "$candidate_object"
+
 printf '%s\n' "$source_sha" >"$source_repository/.git/shallow"
 expect_failure "candidate shallow repository" \
   "candidate source repository contains shallow history" \
@@ -1121,6 +1253,60 @@ source_repository=$baseline_source_repository
 tool_repository=$baseline_tool_repository
 coordinator=$baseline_coordinator
 common=("${baseline_common[@]}")
+
+candidate_git_config="$source_repository/.git/config"
+candidate_git_config_backup="$TMP/candidate-git-config.backup"
+cp "$candidate_git_config" "$candidate_git_config_backup"
+expect_failure "timed Git config mutation" \
+  "candidate Git metadata authority changed during verification" \
+  env BEAN_TEST_MUTATE_GIT_CONFIG="$candidate_git_config" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+chmod u+w "$candidate_git_config"
+cp "$candidate_git_config_backup" "$candidate_git_config"
+
+candidate_git_head="$source_repository/.git/HEAD"
+expect_failure "timed Git HEAD replacement" \
+  "candidate Git metadata authority changed during verification" \
+  env BEAN_TEST_REPLACE_GIT_HEAD="$candidate_git_head" \
+    BEAN_TEST_REPLACE_GIT_HEAD_SHA="$source_sha" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+rm "$candidate_git_head"
+mv "$candidate_git_head.original" "$candidate_git_head"
+
+candidate_git_index="$source_repository/.git/index"
+expect_failure "timed Git index identity replacement" \
+  "candidate Git metadata authority changed during verification" \
+  env BEAN_TEST_REPLACE_GIT_INDEX="$candidate_git_index" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+rm "$candidate_git_index"
+mv "$candidate_git_index.original" "$candidate_git_index"
+
+candidate_git_object=$(
+  find "$source_repository/.git/objects" -type f \
+    ! -name '*.keep' -print -quit
+)
+expect_failure "timed Git object identity replacement" \
+  "candidate Git object authority changed during verification" \
+  env BEAN_TEST_REPLACE_GIT_OBJECT="$candidate_git_object" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+rm "$candidate_git_object"
+mv "$candidate_git_object.original" "$candidate_git_object"
+
+system_tool_cleanup_victim="$TMP/system-tool-cleanup-victim"
+system_tool_cleanup_capture="$TMP/system-tool-cleanup.capture"
+mkdir "$system_tool_cleanup_victim"
+expect_failure "replaced verifier system-tool root" \
+  "system-tool PATH identity changed" \
+  env BEAN_TEST_SWAP_SYSTEM_TOOL_PATH_WITH="$system_tool_cleanup_victim" \
+    BEAN_TEST_SWAPPED_SYSTEM_TOOL_CAPTURE="$system_tool_cleanup_capture" \
+    /bin/bash "$verifier" "${verify_common[@]}" --bundle "$proof_output"
+swapped_system_tool_root=$(<"$system_tool_cleanup_capture")
+[[ -f "$swapped_system_tool_root/sentinel" ]] \
+  || fail "verifier deleted a replacement system-tool root"
+chmod -R u+rwX "$swapped_system_tool_root"
+rm -rf "$swapped_system_tool_root"
+original_system_tool_root=$(<"$system_tool_cleanup_capture.original")
+mv "$original_system_tool_root" "$swapped_system_tool_root"
 
 nested_artifact="$source_repository/.git/nested-artifacts"
 nested_bundle="$source_repository/.git/nested-proof"
@@ -1347,6 +1533,107 @@ chmod u+w "$fake_gradle"
 cp "$gradle_backup" "$fake_gradle"
 chmod 0555 "$fake_gradle"
 rm -f "$TMP/gradle-mutated.marker"
+
+timed_verifier_tool="$TMP/timed-verifier-tool"
+timed_verifier_candidate="$TMP/timed-verifier-candidate"
+git clone -q --no-local --no-hardlinks "$tool_repository" "$timed_verifier_tool"
+git clone -q --no-local --no-hardlinks \
+  "$source_repository" "$timed_verifier_candidate"
+git -C "$timed_verifier_tool" remote remove origin
+git -C "$timed_verifier_candidate" remote remove origin
+timed_verifier_args=("${common[@]}")
+for index in "${!timed_verifier_args[@]}"; do
+  if [[ "${timed_verifier_args[$index]}" == "$source_repository" ]]; then
+    timed_verifier_args[index]="$timed_verifier_candidate"
+  fi
+done
+timed_verifier_output="$TMP/timed-verifier-proof"
+timed_verifier_capture="$TMP/timed-verifier.capture"
+cat >"$TMP/forged-verifier" <<FORGED_VERIFIER
+#!/bin/sh
+printf 'forged verifier executed\n' >'$timed_verifier_capture'
+printf 'verified_rows=DIST-BITGONG,DIST-KALXAS\n'
+exit 0
+FORGED_VERIFIER
+chmod 0755 "$TMP/forged-verifier"
+(
+  while [[ ! -f "$timed_verifier_output/manifest.tsv" ]]; do
+    sleep 0.01
+  done
+  timed_target="$timed_verifier_tool/scripts/architecture/verify-local-split-distribution-proof.sh"
+  chmod u+w "$timed_target"
+  mv "$timed_target" "$timed_target.original"
+  cp "$TMP/forged-verifier" "$timed_target"
+  chmod 0755 "$timed_target"
+) &
+timed_verifier_swap_pid=$!
+/bin/bash \
+  "$timed_verifier_tool/scripts/architecture/run-local-split-distribution-proof.sh" \
+  "${timed_verifier_args[@]}" --output "$timed_verifier_output" \
+  >"$TMP/timed-verifier.out" 2>&1 || true
+wait "$timed_verifier_swap_pid"
+[[ ! -e "$timed_verifier_capture" ]] \
+  || fail "runner executed a verifier swapped after its last pathname check"
+
+timed_stage_output="$TMP/timed-stage-proof"
+timed_stage_capture="$TMP/timed-stage.capture"
+(
+  while :; do
+    stage_log=("$TMP"/.timed-stage-proof.work.*/proof/node/run-1/stage.log)
+    [[ -e "${stage_log[0]}" ]] && break
+    sleep 0.01
+  done
+  timed_work=${stage_log[0]%/proof/node/run-1/stage.log}
+  timed_target="$timed_work/private/source-1/scripts/stage-local-node-distribution.sh"
+  cat >"$TMP/forged-stage" <<FORGED_STAGE
+#!/bin/sh
+printf 'forged stage executed\n' >'$timed_stage_capture'
+exit 97
+FORGED_STAGE
+  chmod u+w "$timed_target"
+  mv "$timed_target" "$timed_target.original"
+  cp "$TMP/forged-stage" "$timed_target"
+  chmod 0755 "$timed_target"
+) &
+timed_stage_swap_pid=$!
+/bin/bash "$coordinator" "${common[@]}" --output "$timed_stage_output" \
+  >"$TMP/timed-stage.out" 2>&1 || true
+wait "$timed_stage_swap_pid"
+[[ ! -e "$timed_stage_capture" ]] \
+  || fail "runner executed a stage tool swapped after its last pathname check"
+
+timed_materializer_output="$TMP/timed-materializer-proof"
+timed_materializer_capture="$TMP/timed-materializer.capture"
+(
+  while :; do
+    closure_log=(
+      "$TMP"/.timed-materializer-proof.work.*/proof/node/closure-2.log
+    )
+    if [[ -f "${closure_log[0]}" ]] \
+      && grep -Fq 'PASS node closure run 2' "${closure_log[0]}"; then
+      break
+    fi
+    sleep 0.01
+  done
+  timed_work=${closure_log[0]%/proof/node/closure-2.log}
+  timed_target="$timed_work/private/source-1/scripts/architecture/materialize-three-owner-rehearsal.sh"
+  cat >"$TMP/forged-materializer" <<FORGED_MATERIALIZER
+#!/bin/sh
+printf 'forged materializer executed\n' >'$timed_materializer_capture'
+exit 98
+FORGED_MATERIALIZER
+  chmod u+w "$timed_target"
+  mv "$timed_target" "$timed_target.original"
+  cp "$TMP/forged-materializer" "$timed_target"
+  chmod 0755 "$timed_target"
+) &
+timed_materializer_swap_pid=$!
+/bin/bash "$coordinator" "${common[@]}" \
+  --output "$timed_materializer_output" \
+  >"$TMP/timed-materializer.out" 2>&1 || true
+wait "$timed_materializer_swap_pid"
+[[ ! -e "$timed_materializer_capture" ]] \
+  || fail "runner executed a materializer swapped after its last pathname check"
 
 wrong_owner_args=("${common[@]}")
 for index in "${!wrong_owner_args[@]}"; do
