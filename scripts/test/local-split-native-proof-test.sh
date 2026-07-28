@@ -504,9 +504,29 @@ env \
   || fail "coordinator executed a caller PATH-shadowed system tool"
 grep -Fq 'PASS: immutable two-run local native proof' "$TMP/positive.out" \
   || fail "coordinator omitted its terminal marker"
+grep -Fq $'rmdir\t' "$bundle/system-tools.tsv" \
+  || fail "fixed system tool ledger omitted rmdir"
 verify_fixture "$bundle" >"$TMP/verify.out"
 grep -Fq 'verified_rows=NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE' \
   "$TMP/verify.out" || fail "verifier omitted exact native rows"
+expect_failure "fixture can require production native-input ancestry" \
+  "native input ancestor must be immutable" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REQUIRE_PRODUCTION_NATIVE_ANCESTRY=1 \
+    "$coordinator" "${common[@]:0:${#common[@]}-2}" \
+      --output "$output_parent/production-native-ancestry"
+expect_failure "verifier can require production native-input ancestry" \
+  "native library source ancestor must be immutable" \
+  env BEAN_NATIVE_PROOF_FIXTURE_REQUIRE_PRODUCTION_NATIVE_ANCESTRY=1 \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl"
 env \
   PATH="$path_shadow:$PATH" \
   PATH_SHADOW_MARKER_DIR="$path_shadow_markers" \
@@ -584,6 +604,42 @@ validation_result_replacement=$(
 [[ -n "$validation_result_replacement" \
   && "$(cat "$validation_result_replacement")" == "replacement validation pathname output" ]] \
   || fail "post-write validation result replacement was deleted or modified"
+
+validation_directory_final_parent="$TMP/validation-directory-final"
+mkdir "$validation_directory_final_parent"
+validation_directory_final_output=
+if validation_directory_final_output=$(
+  env \
+    TMPDIR="$validation_directory_final_parent" \
+    BEAN_NATIVE_PROOF_FIXTURE_REPLACE_VALIDATION_DIR_BEFORE_FINAL_CHECK=1 \
+    "$verifier" \
+      --allow-fixture \
+      --repository "$source_repository" \
+      --bundle "$bundle" \
+      --gradle "$fake_gradle" \
+      --java "$fake_java" \
+      --cargo "$fake_cargo" \
+      --rustc "$fake_rustc" \
+      --git "$fake_git" \
+      --perl "$fake_perl" 2>&1
+); then
+  fail "final validation directory replacement unexpectedly passed"
+fi
+[[ "$validation_directory_final_output" == \
+  *"validation output directory identity changed; preserving replacement"* ]] \
+  || fail "final validation directory replacement returned the wrong failure: $validation_directory_final_output"
+validation_directory_final_replacement=$(
+  find -P "$validation_directory_final_parent" -maxdepth 1 \
+    -type d -name 'bean-native-proof-validation.*' \
+    ! -name '*.final-original' -print -quit
+)
+validation_directory_final_original=$(
+  find -P "$validation_directory_final_parent" -maxdepth 1 \
+    -type d -name '*.final-original' -print -quit
+)
+[[ -n "$validation_directory_final_replacement" \
+  && -n "$validation_directory_final_original" ]] \
+  || fail "final validation directory replacement did not preserve both directories"
 
 shell_startup_marker="$TMP/shell-startup-marker"
 printf '%s\n' 'printf "startup injection ran\n" >>"$SHELL_STARTUP_MARKER"' \
