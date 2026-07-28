@@ -37,6 +37,7 @@ expect_failure() {
 
 required_coordinator_paths=(
   lode/handoff/2026-07-27-owner-proof-generation-package.md
+  lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md
   scripts/architecture/build-r12-census-classes.sh
   scripts/architecture/generate-owner-cold-proof-candidate.sh
   scripts/architecture/local-split-machine-proof-policy.pl
@@ -67,11 +68,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=207\tsha256=b1710aa72661f9fe149f1cfde9bbcdd7e605a6323683bd5555fc334583bb10cc'
+  $'BASE_SHARED_SET\tpaths=208\tsha256=1087c280634574994262cfcfabf0b01fb99fc94f4d76dfedc04442a6d1303b3d'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=210\tsha256=f697f8308370db350ed610d2bd6dd725d7a5687a46e364c90534077afc8926e6'
+  $'SHARED_SET\tpaths=211\tsha256=5c030ea6abf3b819b7d11db93917dd90c166980c1c6afdc20e8b07d880576966'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=2538f8281c82e78bc31021fb0434e4d4eb607c966271e5b2392a289eee3532e7\trows=210'
+  $'PLACEMENT_CATALOG\tsha256=8ecaf34198ad7f23a153601b8970ea434515ea5519b7f3bd40757ece1d8e2716\trows=211'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
@@ -96,6 +97,8 @@ cp "$ROOT/scripts/check-owner-coordinate-conversion.sh" \
   "$fixture/scripts/check-owner-coordinate-conversion.sh"
 cp "$ROOT/lode/handoff/2026-07-28-split-metadata-reconciliation.md" \
   "$fixture/lode/handoff/2026-07-28-split-metadata-reconciliation.md"
+cp "$ROOT/lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md" \
+  "$fixture/lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md"
 for path in \
   lode/handoff/2026-07-27-zw3rk-source-finalization.md \
   lode/reports/2026-07-27-zw3rk-source-finalization.md \
@@ -117,6 +120,7 @@ git -C "$fixture" add -f \
 git -C "$fixture" add \
   "$CATALOG_REL" \
   "$MANIFEST_REL" \
+  lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md \
   lode/handoff/2026-07-28-split-metadata-reconciliation.md \
   lode/handoff/2026-07-27-zw3rk-source-finalization.md \
   lode/reports/2026-07-27-zw3rk-source-finalization.md \

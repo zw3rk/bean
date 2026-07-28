@@ -53,4 +53,5 @@ title: "handoff/ index"
 - [Owner cold-proof candidate generation and reviewed packaging handoff](2026-07-27-owner-proof-generation-package.md)
 - [Owner-root reviewed cold-proof bundle handoff](2026-07-27-owner-root-cold-check-red.md)
 - [Transactional local split runner handoff](2026-07-27-transactional-local-split-runner.md)
+- [Owner coordinate cold-readiness contract handoff](2026-07-28-owner-coordinate-readiness-contract.md)
 - [Three-owner split metadata reconciliation handoff](2026-07-28-split-metadata-reconciliation.md)

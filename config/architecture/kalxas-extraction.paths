@@ -259,6 +259,7 @@ classify	generated/shared-contract	literal	lode/handoff/2026-07-27-zw3rk-source-
 classify	generated/shared-contract	literal	lode/handoff/2026-07-27-owner-proof-generation-package.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/handoff/2026-07-27-owner-root-cold-check-red.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/handoff/2026-07-27-transactional-local-split-runner.md	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/handoff/2026-07-28-split-metadata-reconciliation.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	-	split-coordinator	-	-	-

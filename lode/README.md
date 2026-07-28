@@ -145,6 +145,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-27-owner-proof-generation-package.md](handoff/2026-07-27-owner-proof-generation-package.md) — Owner cold-proof candidate generation and reviewed packaging handoff
 - [handoff/2026-07-27-owner-root-cold-check-red.md](handoff/2026-07-27-owner-root-cold-check-red.md) — Owner-root reviewed cold-proof bundle handoff
 - [handoff/2026-07-27-transactional-local-split-runner.md](handoff/2026-07-27-transactional-local-split-runner.md) — Transactional local split runner handoff
+- [handoff/2026-07-28-owner-coordinate-readiness-contract.md](handoff/2026-07-28-owner-coordinate-readiness-contract.md) — Owner coordinate cold-readiness contract handoff
 - [handoff/2026-07-28-split-metadata-reconciliation.md](handoff/2026-07-28-split-metadata-reconciliation.md) — Three-owner split metadata reconciliation handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW

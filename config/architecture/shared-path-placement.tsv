@@ -82,6 +82,7 @@ lode/handoff/2026-07-27-zw3rk-source-finalization.md	split-coordinator-only	-	-	
 lode/handoff/2026-07-27-owner-proof-generation-package.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-27-owner-root-cold-check-red.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-27-transactional-local-split-runner.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
+lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/handoff/2026-07-28-split-metadata-reconciliation.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	split-coordinator-only	-	-	-	split-coordinator	-	READY
 lode/reports/2026-07-23-pkg-06c-bitgongjakso-zw3rk-manifests.md	split-coordinator-only	-	-	-	split-coordinator	-	READY

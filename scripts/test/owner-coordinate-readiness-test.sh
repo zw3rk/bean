@@ -216,7 +216,8 @@ git -C "$transition_fixture" add \
 git -C "$transition_fixture" config user.name "coordinate readiness fixture"
 git -C "$transition_fixture" config user.email "coordinate-readiness@example.invalid"
 git -C "$transition_fixture" config commit.gpgSign false
-git -C "$transition_fixture" commit -qm "fixture: install coordinate readiness checkers"
+git -C "$transition_fixture" commit --allow-empty -qm \
+  "fixture: select coordinate readiness candidate"
 candidate_sha=$(git -C "$transition_fixture" rev-parse HEAD)
 contract_sha=$(sha256_file "$transition_fixture/$CONTRACT_REL")
 candidate_inputs="$TMP/candidate-inputs"

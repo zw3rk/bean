@@ -11,6 +11,7 @@ lode/handoff/2026-07-26-three-owner-full-local-split.md	shared	authoritative-cro
 lode/handoff/2026-07-27-owner-proof-generation-package.md	shared	cross-repository-owner-proof-generation-contract
 lode/handoff/2026-07-27-owner-root-cold-check-red.md	shared	cross-repository-owner-root-cold-check-contract
 lode/handoff/2026-07-27-transactional-local-split-runner.md	shared	cross-repository-transactional-local-split-runner-contract
+lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md	shared	cross-repository-owner-coordinate-readiness-contract
 lode/handoff/2026-07-28-split-metadata-reconciliation.md	shared	cross-repository-metadata-reconciliation-contract
 lode/plan/2026-07-18-repository-boundaries-and-lean-execution.md	shared	cross-repository-boundary-execution-contract
 lode/plan/cip25-metadata-cf-foldfree-export-plan.md	kalxas	kalxas-indexer-export-plan
