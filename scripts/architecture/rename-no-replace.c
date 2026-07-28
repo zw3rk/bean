@@ -127,7 +127,7 @@ static int
 open_child_exact(int parent_fd, const char *name, const char *expected_identity,
                  int require_directory, int *descriptor, struct stat *opened)
 {
-  int flags = O_RDONLY;
+  int flags = O_RDONLY | O_NONBLOCK;
 #ifdef O_DIRECTORY
   if (require_directory) {
     flags |= O_DIRECTORY;
