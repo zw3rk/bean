@@ -41,7 +41,15 @@ Independent review rejected tip `953513f3abd3a4aa087a7d325c685400366fe617`: `_JA
 checks, executable ancestry and cleanup still had replacement races, and included local Git
 configuration escaped the claimed rejection. The complete adversarial RED is
 `86f16ab29d3b4c1b09c31954396911a5f668ed17`; GREEN is
-`034bd0991752ab4cd3c14bd4408db63177c8719b`. This tip is not merged or pushed and must receive a
+`034bd0991752ab4cd3c14bd4408db63177c8719b`.
+
+Fresh independent review rejected frozen tip `52c6816b199334f3d22cdccb449314e31fe97561`.
+Production executable ancestry rejected the normal root-owned `nixbld`-group-writable Nix-store
+boundary even when the effective caller could not write it; publication did not bind the verified
+bundle inode or a private verifier; external hardlinks and repository config replacement remained
+possible authorities; and verifier diagnostics used a shared-parent temporary file. The complete
+RED is `5e9691e71a218df27e780a39db9896d4a3423781`; GREEN is
+`d98fa9755e9d67e26cbabacb260965eda3dd81ab`. This repair is not merged or pushed and must receive a
 fresh independent review.
 
 ## Read first
@@ -84,13 +92,16 @@ file that is not group/world writable. Its exact path, mode, identity, and SHA-2
 sealed private Git shim prepended to that fixed system path. Caller shadows of `shasum`, `stat`,
 `find`, or other plumbing cannot participate in byte, mode, identity, or inventory decisions.
 
-Production runtime executables additionally require a canonical root-owned ancestor chain with no
-group/world-writable component. Fixture mode permits a sealed user-owned leaf hierarchy only and
-rejects a directly mutable tool parent. The coordinator revalidates canonical path, ancestry,
+Production runtime executable ancestry is evaluated against the effective caller rather than raw
+group/world mode bits. A root-owned `nixbld`-group-writable `/nix/store` is accepted only when the
+caller is not in that group; caller-writable ancestry remains rejected, with the narrow normal
+sticky/root-owned boundary honored. Fixture mode permits a sealed user-owned leaf hierarchy only
+and rejects a directly mutable tool parent. The coordinator revalidates canonical path, ancestry,
 mode, identity, and bytes immediately before and after every retained command; the verifier repeats
-canonical ancestry checks before and after each live version command. A fixture child atomically
-replaces the Git parent with a symlink during execution and proves the post-command check fails
-closed.
+the effective-authority ancestry checks before and after each live version command. A fixture child
+atomically replaces the Git parent with a symlink during execution and proves the post-command
+check fails closed. A real pinned Nix-store Git 2.54.0 path now passes the production ancestry
+preflight before the deliberate wrong-SHA stop.
 
 Each run retains a complete tracked-file checkout ledger with exact source SHA/tree, Git mode and
 blob id, raw-byte SHA-256, and size. The coordinator computes the raw Git blob id directly from
@@ -110,9 +121,12 @@ status-like operation (ordinary status is not used). Local `include.path` and `i
 are rejected, and unsafe/partial-clone queries resolve includes before deciding. Grafts, shallow
 state, ordinary/HTTP alternates, partial/promisor configuration, and `.promisor` object markers are
 inspected in both the absolute Git directory and the common Git directory, including linked
-worktrees. Every reachable object-storage entry must be a real regular file or directory:
-symlinked pack directories and loose-object fanouts are rejected before their contents can escape
-the shared-inode and promisor walks.
+worktrees. Main and worktree config storage must be regular, non-symlink, single-link files; their
+mode, device/inode, size, and bytes are bound across every include-aware query and the full run.
+Every reachable object-storage entry must be a real single-link regular file or directory:
+symlinked pack directories, loose-object fanouts, and external hardlinks from either loose or pack
+objects are rejected before their contents can escape the shared-inode and promisor walks. Every
+tracked authority file in both live checkouts must also have link count one.
 
 The verifier independently repeats the corresponding alternates, common/object-directory, and
 inode checks between the two live authority repositories and validates the sealed per-run
@@ -136,6 +150,20 @@ that descriptor-bound identity, and removes contents only through `.` with no sy
 filesystem crossing. It never recursively removes the root pathname: successful cleanup retains an
 empty mode-0500 anchor, while a before-check replacement preserves both trees and an after-check
 replacement preserves the replacement root and refuses pathname removal.
+
+Verifier output is created as a mode-0700 private temporary directory containing a single-link
+result file. Directory and file device/inode identities are checked from the bound directory before
+read and relative removal; deterministic replacement preserves both the original and replacement
+directories and fails closed. The coordinator installs a private mode-0500 byte capture of the
+source-matched verifier and executes only that capture with an explicit validated tool root. A
+hostile replacement of the tracked verifier after the final check is preserved but never executed.
+
+Publication binds the verified bundle device/inode and output-parent identity. On Darwin the bundle
+is staged into the output parent, resealed, and fully reverified by the private captured verifier;
+the final same-parent publication uses `renameatx_np(RENAME_EXCL)`. Linux uses
+`renameat2(RENAME_NOREPLACE)`. The post-rename output must retain the exact verified directory
+identity. Deterministic source-bundle replacement after the final staged verifier preserves both
+trees and fails closed, while a late occupied output remains byte-identical and is never replaced.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active
@@ -171,16 +199,20 @@ three rows. Cross-platform D08 stays open.
   `core.autocrlf` checkout-byte rewrite, privileged-shell/direct-execution enforcement,
   `BASH_ENV`, exported-Perl-function and `PERL5OPT` injection, caller `shasum`/`stat`/`find`
   shadows, included local Git configuration, symlinked pack/loose-object storage, mutable and
-  atomically replaced tool ancestry, cleanup replacement before and after its identity check,
-  poisoned child Git, all five JVM/Gradle launcher-injection variables, Java/daemon/worker mismatch,
-  native/tool mutation,
+  atomically replaced tool ancestry, real pinned-Nix Git ancestry, config symlink/hardlink and
+  mid-verification replacement, loose/pack-object and tracked-authority external hardlinks,
+  private validation-output replacement, private-verifier replacement, verified-bundle replacement,
+  late no-replace publication collision, cleanup replacement before and after its identity check,
+  poisoned child Git, all five JVM/Gradle launcher-injection variables,
+  Java/daemon/worker mismatch, native/tool mutation,
   extra/truncated/malformed payload, writable/symlink/hardlink rejection, and cleanup-root
   replacement preservation.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
 
 Scheduled forge-PDF regeneration remained active during this synthetic work, so the focused pinned
-ShellCheck gate is deferred to the next safe scheduler gap. No Nix environment, real Gradle, Java,
-Cargo/Rust build, formatter, remote, deployment, or live action was started.
+ShellCheck gate is deferred to the next safe scheduler gap. Only the pinned Nix Git resolution and
+production ancestry preflight were exercised; no real Gradle, Java, Cargo/Rust build, formatter,
+remote, deployment, or live action was started.
 
 ## Next safe move
 
