@@ -64,6 +64,18 @@ its complete write/read/cleanup lifetime. The complete RED is
 `split/local-native-proof-shell-git-repair-b596f1d00`. It is not merged or pushed and must receive
 a fresh independent review.
 
+Third independent review rejected frozen tip
+`2799a14c2f7d713ed314601e521a3513dab185d6`, retained at
+`backup/local-native-proof-descriptor-lifetimes-2799a14c2f`. Final verification still reopened the
+published output pathname instead of traversing the held output-directory descriptor, so a valid
+temporary pathname replacement restored before the final identity check was not observable.
+Validation also retained its result pathname through Perl write and shell read, leaving a final
+pathname-dependent cleanup interval. The complete RED is
+`53ac51e8b5257cab59d2bffdc5219e30b9d19044`; GREEN is
+`f9d2ade388aa0aa8e22d53841d3ece7310f25a08`. This repair remains on
+`split/local-native-proof-shell-git-repair-b596f1d00`. It is not merged or pushed and must receive
+a fresh independent review.
+
 ## Read first
 
 - `config/architecture/r12-native-proof-rows.tsv`
@@ -165,17 +177,18 @@ replacement preserves the replacement root and refuses pathname removal.
 
 Verifier output is created as a mode-0700 private temporary directory. Its result file is created
 exclusively and immediately opened on separate retained write and read descriptors; identity and
-single-link state are captured from the descriptors before Perl writes, rechecked before and after
-the shell reads, and checked again before descriptor-relative `unlinkat` cleanup. Deterministic
-replacement before identity capture, after the final cleanup check, or of the containing directory
-preserves the original and replacement and fails closed.
+single-link state are captured from the descriptors, then the pathname is immediately removed by
+descriptor-relative `unlinkat` before Perl writes. Perl writes and the shell reads only the
+anonymous inode. After both file descriptors close, the still-identity-bound validation directory
+must be empty before `rmdir`; a replacement created at the former pathname after Perl writes is
+never read or removed and prevents directory removal with the replacement preserved.
 
 The coordinator installs a private mode-0500 byte capture of the source-matched verifier. Every
 invocation opens that capture, asserts its identity, and executes the already-open bytes through
-`/bin/bash -p /dev/fd/9` while the descriptor remains held. A hostile pathname replacement
+`/bin/bash -p /dev/fd/9` while the descriptor remains held. A concurrent pathname replacement
 immediately after the assertion is never executed, is preserved together with the captured
-original, and fails closed after descriptor-bound execution. A hostile replacement of the tracked
-source verifier after its final check is likewise preserved but never executed.
+original, and produces an identity failure after descriptor-bound execution. A replacement of the
+tracked source verifier after its final check is likewise preserved but never executed.
 
 Publication binds the verified bundle device/inode and output-parent identity. On Darwin the bundle
 is staged into the output parent, resealed, and fully reverified by the private captured verifier;
@@ -183,10 +196,14 @@ the source and destination parents remain open and identity-bound while all move
 names with `renameatx_np(RENAME_EXCL)` on Darwin or `renameat2(RENAME_NOREPLACE)` on Linux. Replacing
 the destination parent after binding causes no move into either parent. The final same-parent
 publication uses the same held destination-parent descriptor. The post-rename output must retain
-the exact verified directory identity, and its directory descriptor remains held through final
-verification and the identity recheck. A byte-coherent output pathname replacement, deterministic
-source-bundle replacement after the final staged verifier, and a late occupied output all preserve
-the involved trees and fail closed without replacing an occupied destination.
+the exact verified directory identity. Final verification is started by a portable Perl
+filehandle-`chdir` broker from the already-open output directory and traverses the proof as `.`; it
+never reopens the output pathname. The verifier binds that working-directory identity while
+retaining the absolute disjointness authority path. A valid temporary output pathname replacement
+restored before the final postcheck is recorded as an identity change, while both proof trees are
+preserved. A persistent byte-coherent output replacement, deterministic source-bundle replacement
+after the final staged verifier, and a late occupied output likewise preserve the involved trees
+without replacing an occupied destination.
 
 Crypto evidence exercises libsodium Ed25519, blst BLS12-381, the Rust-built ed25519-dalek batch
 cdylib, and `NodeDistributionNativeSmokeMain`, including `System.load` of libsecp256k1. The active
@@ -233,10 +250,12 @@ three rows. Cross-platform D08 stays open.
 - `BEAN_NATIVE_PROOF_REAL_NIX_GIT=/nix/store/a14yxcqvv9x2l9mllgpirzhvz93pgprg-git-2.54.0/bin/git
   /bin/bash scripts/test/local-split-native-proof-test.sh` — PASS on the final GREEN source. In
   addition to the retained corpus above, this covers validation-result replacement before identity
-  capture and after the final check before cleanup, private-verifier replacement immediately after
-  assertion with a non-executing marker, source/destination-parent descriptor binding with zero
-  unintended move on parent replacement, and a byte-coherent final-output replacement with both
-  valid bundles preserved.
+  capture, an unexpected object at the already-unlinked validation-result pathname after Perl
+  write and before shell read, private-verifier replacement immediately after assertion with a
+  non-executing marker, source/destination-parent descriptor binding with zero unintended move on
+  parent replacement, a persistent byte-coherent final-output replacement, and a valid temporary
+  final-output replacement restored before the postcheck. The validation replacement is preserved
+  and never read or removed; both output bundles are preserved and independently verify.
 - Pinned ShellCheck 0.11.0 with `--severity=warning` on the coordinator, verifier, and fixture —
   PASS.
 - `bash -n` on all three shell files and `git diff --check` — PASS.
