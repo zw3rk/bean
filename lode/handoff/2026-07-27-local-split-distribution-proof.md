@@ -35,7 +35,56 @@ date: 2026-07-27
 - Final authority-repair handoff: this document commit
 - Final authority-repair backup:
   `backup/local-distribution-proof-source-shell-repair-final`
+- Reopened fixed-point/ownership review RED: `b5a84475f`
+- Recursive-race fixture REDs: `530a46c`, `16bcf5e67`, and `de72ee703`
+- Directory-root swap fixture GREEN: `a415f219b`
+- Nested-authority branch RED: `f3413b4a0`
+- Reopened fixed-point/ownership GREEN: `79cf52cc5`
+- Reopened repair state: the production/source-closure implementation and fixture repair are
+  committed and static/micro-probe green, but the corrected focused dynamic has not yet run or
+  been accepted.
 - Merge/push state: not merged and not pushed.
+
+## Current reopened review status
+
+**NOT ACCEPTED.** The prior 56-minute fixture GREEN remains useful historical evidence, but a later
+review found that the proof held only selected entry scripts rather than the recursively invoked
+source-tool closure, and that production directory authority did not reject every caller-owned
+descendant. The current repair therefore:
+
+- derives one exact 15-file fixed-point source-tool inventory from raw committed Git blobs;
+- records path, Git mode, SHA-256, and fixed descriptor number in
+  `execution-source-tools.tsv`;
+- opens one read-only descriptor per tool, removes every snapshot pathname, and routes every direct
+  and transitive Bash/Perl source-tool edge through `/dev/fd/20` through `/dev/fd/34`;
+- keeps source data roots separate from held tool descriptors so a fresh source clone supplies data
+  without supplying executable helper paths;
+- rejects caller-owned, effectively writable, special, and multiply linked production authority
+  descendants, including bundle, artifact, JDK, and native-directory closures; and
+- requires each selected native library to resolve inside its pinned native directory.
+
+The fixture has deterministic, fixture-only barriers, forbidden-UID injection, and an exact
+canonical descendant-path/tree-label sentinel for transient replacement/restoration and ownership
+negatives. The path sentinel is rejected outside fixture mode and does not skip the production
+tree root or weaken ordinary traversal. The focused matrix now reaches the writable-file,
+special-entry, and hardlink diagnostics under sealed JDK and native roots with a nonmatching UID.
+Two focused attempts rejected the initial file-level swap harness: in-place replacement truncated
+the executing coordinator inode, while rename-aside/back preserved the inode but changed
+tracked-file ctime and invalidated Git's stat cache. The accepted fixture design now prebuilds a
+complete replacement repository outside the live root, moves the untouched original repository
+directory aside, installs the replacement at the exact root, then moves the replacement aside and
+restores the exact original directory. Per-target original/replacement identities and modes,
+original ctimes, repository-root identities, and the original index SHA are persisted and asserted.
+Reverse-order EXIT cleanup restores any partial active swap before releasing barriers. No
+`update-index` refresh is used.
+
+Static Bash 3 parsing, Perl syntax, exact 15-path runner/verifier parity, descriptor-map parity,
+`git diff --check`, `authority-review-static`, and the dedicated `authority-swap-probe` pass. The
+probe covers both normal restoration and EXIT-style cleanup of an active swap and proves raw Git
+blob/mode equality, unchanged child identities/ctimes, default `diff-files` cleanliness, an
+unchanged index SHA, an empty backup root, and no wrapper execution. The corrected focused dynamic
+`authority-review` selector and the full corpus remain deliberately unrun pending fresh review and
+an idle shared forge.
 
 ## Read first
 
@@ -46,7 +95,7 @@ date: 2026-07-27
 - `scripts/architecture/verify-local-split-distribution-proof.sh`
 - `scripts/test/local-split-distribution-proof-test.sh`
 
-## Accepted state
+## Previously verified state (superseded pending reopened acceptance)
 
 The new coordinator produces one immutable
 `bean-local-split-distribution-proof-v1` directory. It is source-bound to a clean exact commit and
@@ -209,13 +258,20 @@ proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 
 ## Next safe move
 
-1. Independently review the immutable final repair tip frozen at
-   `backup/local-distribution-proof-source-shell-repair-final` plus this handoff.
-2. Rebase it onto the frozen acceptance/tooling stack and require an exact range-diff.
-3. Classify the three new paths in the final extraction/shared-placement manifests.
-4. Preserve the passing focused ShellCheck result when the immutable tip is reviewed.
-5. At final C and again at T, invoke the production coordinator with the exact artifact tuple,
+1. Freeze and independently review the committed directory-root swap fixture and
+   fixed-point/ownership implementation through `79cf52cc5`.
+2. After that review and while the shared forge is idle, run only
+   `BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP=authority-review
+   bash scripts/test/local-split-distribution-proof-test.sh`.
+3. Review the retained focused log and all transient replacement captures, then run focused Nix
+   ShellCheck. Do not start the broad corpus until both pass.
+4. Freeze a new backup ref and require an independent immutable-tip review.
+5. Only after that review, run and retain the complete fixture corpus; the historical 56-minute
+   GREEN does not accept the reopened implementation.
+6. Rebase the accepted tip onto the frozen acceptance/tooling stack and require an exact
+   range-diff.
+7. At final C and again at T, invoke the production coordinator with the exact artifact tuple,
    all three reviewed owner proof bundles, the pinned Gradle executable, and a new external output.
-6. Update the outer acceptance packager to pass the exact expected tool/artifact arguments, then
+8. Update the outer acceptance packager to pass the exact expected tool/artifact arguments, then
    add the captured proof before allowing only `DIST-BITGONG` and `DIST-KALXAS` to be
    evidence-discharged. Keep all native rows blocked pending their exact platform evidence.
