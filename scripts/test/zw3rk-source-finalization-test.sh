@@ -94,10 +94,19 @@ runtime_closure_fingerprint() {
             S_ISDIR($s[2]) ? "d" :
             S_ISREG($s[2]) ? "f" :
             S_ISLNK($s[2]) ? "l" : "o";
-          my $target = $kind eq "l" ? readlink($path) : "";
-          die "readlink $path: $!\n" if $kind eq "l" && !defined $target;
+          my $payload = "";
+          if ($kind eq "f") {
+            open(my $fh, "<:raw", $path) or die "open $path: $!\n";
+            my $digest = Digest::SHA->new(256);
+            $digest->addfile($fh);
+            close($fh) or die "close $path: $!\n";
+            $payload = $digest->hexdigest;
+          } elsif ($kind eq "l") {
+            $payload = readlink($path);
+            die "readlink $path: $!\n" unless defined $payload;
+          }
           push @entry, join("\0", $relative, $kind, $s[0], $s[1],
-            sprintf("%04o", $s[2] & 07777), $s[3], $s[7], $target);
+            sprintf("%04o", $s[2] & 07777), $s[3], $payload);
         },
       },
       $root
@@ -656,6 +665,7 @@ assert_log_order() {
 
 RENAME_HELPER_UNDER_TEST="$TMP/rename-no-replace-under-test"
 "$CC_TOOL" -std=c11 -O2 -Wall -Wextra -Werror \
+  -DRENAME_NO_REPLACE_TESTING \
   "$ROOT/scripts/architecture/rename-no-replace.c" \
   -o "$RENAME_HELPER_UNDER_TEST"
 
@@ -743,6 +753,43 @@ exercise_helper_parent_swap \
   file-exchange-source --exchange-file file source
 exercise_helper_parent_swap \
   file-exchange-destination --exchange-file file destination
+
+exchange_restore="$TMP/helper-exchange-restore"
+mkdir -p "$exchange_restore/source-parent" "$exchange_restore/destination-parent"
+exchange_source="$exchange_restore/source-parent/state-temporary"
+exchange_destination="$exchange_restore/destination-parent/state.properties"
+printf 'accepted new state\n' >"$exchange_source"
+printf 'accepted old state\n' >"$exchange_destination"
+exchange_source_identity=$(path_identity "$exchange_source")
+exchange_destination_identity=$(path_identity "$exchange_destination")
+exchange_source_parent_identity=$(path_identity "$exchange_restore/source-parent")
+exchange_destination_parent_identity=$(path_identity \
+  "$exchange_restore/destination-parent")
+exchange_ready="$exchange_restore/after-exchange.ready"
+exchange_release="$exchange_restore/after-exchange.release"
+BEAN_RENAME_TEST_AFTER_EXCHANGE_READY="$exchange_ready" \
+BEAN_RENAME_TEST_AFTER_EXCHANGE_RELEASE="$exchange_release" \
+  "$RENAME_HELPER_UNDER_TEST" --exchange-file \
+    "$exchange_source" "$exchange_destination" \
+    "$exchange_source_identity" "$exchange_destination_identity" \
+    "$exchange_source_parent_identity" "$exchange_destination_parent_identity" \
+    >/dev/null 2>&1 &
+exchange_pid=$!
+wait_for_barrier "$exchange_ready" "$exchange_pid"
+mv "$exchange_source" "$exchange_source.accepted-old-state"
+printf 'preserve unexpected exchange replacement\n' >"$exchange_source"
+exchange_replacement_before=$(tree_snapshot "$exchange_source")
+printf 'release\n' >"$exchange_release"
+set +e
+wait "$exchange_pid"
+exchange_rc=$?
+set -e
+[[ "$exchange_rc" == 4 ]] \
+  || fail "post-exchange replacement returned $exchange_rc instead of identity failure 4"
+[[ $(tree_snapshot "$exchange_source") == "$exchange_replacement_before" \
+  && $(<"$exchange_source.accepted-old-state") == "accepted old state" \
+  && $(<"$exchange_destination") == "accepted new state" ]] \
+  || fail "exchange failure restoration moved an unexpected replacement"
 
 LINUX_CC=${BEAN_ZW3RK_FINALIZER_LINUX_CC:-}
 if [[ -z "$LINUX_CC" && $(uname -s) == Linux ]]; then
@@ -1266,6 +1313,24 @@ expect_failure "authority-bound complete JDK runtime closure" \
   "Java runtime closure fingerprint differs from authority" \
   "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
     --java-home-fingerprint "$bogus_runtime_fingerprint"
+
+unrelated_gradle_runtime=$(new_fixture unrelated-gradle-runtime)
+unrelated_gradle_root=$JAVA_TOOL
+unrelated_gradle_identity=$(path_identity "$unrelated_gradle_root")
+unrelated_gradle_fingerprint=$(runtime_closure_fingerprint \
+  "$unrelated_gradle_root")
+sed -i.bak \
+  -e "s|^gradle_runtime_root=.*|gradle_runtime_root=$unrelated_gradle_root|" \
+  -e "s/^gradle_runtime_identity=.*/gradle_runtime_identity=$unrelated_gradle_identity/" \
+  -e "s/^gradle_runtime_fingerprint=.*/gradle_runtime_fingerprint=$unrelated_gradle_fingerprint/" \
+  "$unrelated_gradle_runtime/zw3rk-source-finalization-authority.properties"
+set_finalizer_args "$unrelated_gradle_runtime"
+expect_failure "Gradle launcher outside bound runtime closure" \
+  "Gradle tool must be contained by its runtime closure" \
+  "$FINALIZER" prepare "${FINALIZER_ARGS[@]}" \
+    --gradle-runtime-root "$unrelated_gradle_root" \
+    --gradle-runtime-identity "$unrelated_gradle_identity" \
+    --gradle-runtime-fingerprint "$unrelated_gradle_fingerprint"
 
 shadow_publish=$(new_fixture shadow-publish)
 run_finalizer prepare "$shadow_publish" >/dev/null
@@ -1914,6 +1979,49 @@ exercise_initial_state_parent_barrier source
 exercise_initial_state_parent_barrier destination
 exercise_state_exchange_parent_barrier source
 exercise_state_exchange_parent_barrier destination
+
+armed_signal=$(new_fixture armed-signal-cancel)
+run_finalizer prepare "$armed_signal" >/dev/null
+armed_signal_ready="$armed_signal/armed-signal.ready"
+armed_signal_release="$armed_signal/armed-signal.release"
+set_finalizer_args "$armed_signal"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-rename-source-to-backup-source-parent \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$armed_signal_ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$armed_signal_release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+armed_signal_pid=$!
+wait_for_barrier "$armed_signal_ready" "$armed_signal_pid"
+kill -TERM "$armed_signal_pid"
+wait "$armed_signal_pid" 2>/dev/null || true
+assert_prepared "$armed_signal"
+[[ ! -e "$armed_signal/backup/cardano-bean-original" ]] \
+  || fail "ARMED signal cancellation moved the original source"
+
+state_hardlink=$(new_fixture state-temporary-hardlink)
+run_finalizer prepare "$state_hardlink" >/dev/null
+state_hardlink_ready="$state_hardlink/state-hardlink.ready"
+state_hardlink_release="$state_hardlink/state-hardlink.release"
+set_finalizer_args "$state_hardlink"
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER=before-state-publish \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_READY="$state_hardlink_ready" \
+BEAN_ZW3RK_FINALIZER_TEST_BARRIER_RELEASE="$state_hardlink_release" \
+  "$FINALIZER" publish "${FINALIZER_ARGS[@]}" >/dev/null 2>&1 &
+state_hardlink_pid=$!
+wait_for_barrier "$state_hardlink_ready" "$state_hardlink_pid"
+state_hardlink_temporary=$(find \
+  "$state_hardlink/coordinator/transaction/finalization" \
+  -mindepth 1 -maxdepth 1 -type f -name '.state.properties.tmp.*' \
+  -print -quit)
+[[ -n "$state_hardlink_temporary" ]] \
+  || fail "state hardlink fixture lacks its temporary"
+ln "$state_hardlink_temporary" "$state_hardlink/unexpected-state-hardlink"
+printf 'release\n' >"$state_hardlink_release"
+if wait "$state_hardlink_pid"; then
+  fail "hardlinked state temporary unexpectedly published"
+fi
+assert_prepared "$state_hardlink"
+[[ -f "$state_hardlink/unexpected-state-hardlink" ]] \
+  || fail "hardlinked state temporary was lost on rejection"
 
 preplanted_evidence_symlink=$(new_fixture preplanted-evidence-symlink)
 start_prepare_barrier "$preplanted_evidence_symlink" after-prepare-root
