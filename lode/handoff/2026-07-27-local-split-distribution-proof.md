@@ -42,9 +42,14 @@ date: 2026-07-27
 - Reopened fixed-point/ownership GREEN: `79cf52cc5`
 - Nested-authority masking RED: `7c58f85eb`
 - Nested-authority masking GREEN: `7cc31b199`
+- Focused failure at frozen tip: `bdf31bf74`
+- Restricted-clone/minimal-Bash RED: `b28af4506`
+- Focused-promisor RED refinement: `87bf098f5`
+- Restricted-clone/minimal-Bash GREEN: `13aacbb4d`
 - Reopened repair state: the production/source-closure implementation and fixture repair are
-  committed and static/micro-probe green, but the corrected focused dynamic has not yet run or
-  been accepted.
+  committed and static/micro-probe green. The first corrected focused dynamic exposed and retained
+  two further defects; both are repaired, but the focused selector has not yet rerun or been
+  accepted at the new tip.
 - Merge/push state: not merged and not pushed.
 
 ## Current reopened review status
@@ -83,13 +88,30 @@ ctimes, repository-root identities, and the original index SHA are persisted and
 Reverse-order EXIT cleanup restores any partial active swap before releasing barriers. No
 `update-index` refresh is used.
 
+The first focused run at `bdf31bf74` retained
+`/private/tmp/nix-shell.FnA21i/bean-local-distribution-proof-test.jy8zTX` and
+`/private/tmp/01-distribution-authority-review-bdf31bf744.log`. Its watcher failed after exact
+restoration because the fixture incorrectly required physical mode `0755` for raw Git mode
+`100755`; the runner's deliberate `umask 077` had correctly checked out every executable tool as
+`0700`. The exact original identity, mode, ctime, root identity, index SHA, raw bytes, and
+`diff-files` checks remain intact. The raw closure now maps Git `100755` to regular non-symlink
+filesystem entries with at least one executable bit. The micro probe clones under `umask 077`,
+asserts physical `0700` against raw Git `100755`, and exercises normal and EXIT restoration.
+
+That run also exposed that the pinned minimal Bash is compiled without the optional `compgen`
+builtin. Process-substitution and conditional uses had failed open for `ORG_GRADLE_PROJECT_*`
+sanitization and `.promisor` marker discovery. Runner and verifier now use Bash 3-compatible
+`${!ORG_GRADLE_PROJECT_@}` enumeration and explicit `-e`/`-L` promisor glob walks. The fixture
+directly observes both exact injected ORG sentinels, requires every focused source-closure Gradle
+capture to be clear, and places a standalone `.promisor` marker negative before the focused exit.
+
 Static Bash 3 parsing, Perl syntax, exact 15-path runner/verifier parity, descriptor-map parity,
 `git diff --check`, `authority-review-static`, and the dedicated `authority-swap-probe` pass. The
 probe covers both normal restoration and EXIT-style cleanup of an active swap and proves raw Git
-blob/mode equality, unchanged child identities/ctimes, default `diff-files` cleanliness, an
+blob/executable-mode agreement, unchanged child identities/ctimes, default `diff-files` cleanliness, an
 unchanged index SHA, an empty backup root, and no wrapper execution. The corrected focused dynamic
-`authority-review` selector and the full corpus remain deliberately unrun pending fresh review and
-an idle shared forge.
+`authority-review` selector and the full corpus remain deliberately unrun at the new GREEN pending
+fresh review and an idle shared forge.
 
 ## Read first
 
@@ -264,7 +286,7 @@ proof remain deferred to final C/T and are not claimed by the synthetic fixture.
 ## Next safe move
 
 1. Freeze and independently review the committed directory-root swap fixture and
-   fixed-point/ownership implementation through `7cc31b199`.
+   fixed-point/ownership implementation through `13aacbb4d`.
 2. After that review and while the shared forge is idle, run only
    `BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP=authority-review
    bash scripts/test/local-split-distribution-proof-test.sh`.
