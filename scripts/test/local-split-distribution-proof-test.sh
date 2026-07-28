@@ -8,7 +8,7 @@ VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proo
 # release gate remain the complete corpus.
 test_group=${BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP:-full}
 case "$test_group" in
-  full|git-tail|system-cleanup|authority-review|authority-review-static) ;;
+  full|git-tail|system-cleanup|authority-review|authority-review-static|authority-swap-probe) ;;
   *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
 esac
 if [[ "$test_group" == authority-review-static ]]; then
@@ -45,15 +45,19 @@ if [[ "$test_group" == authority-review-static ]]; then
       }
   done
   for contract in \
+    '^prepare_passthrough_source_tool_repository_forgery\(\)' \
+    '^activate_passthrough_source_tool_repository_forgery\(\)' \
+    '^restore_passthrough_source_tool_repository_forgery\(\)' \
     '^restore_passthrough_source_tool_forgery_stack\(\)' \
     '^assert_passthrough_source_tool_backup_root_empty\(\)' \
     '^assert_git_repository_raw_tool_closure\(\)' \
-    '^refresh_fixture_git_stat_cache\(\)' \
     '^assert_git_repository_stat_clean\(\)' \
+    '^[[:space:]]+prepare_passthrough_source_tool_repository_forgery ' \
+    '^[[:space:]]+activate_passthrough_source_tool_repository_forgery ' \
+    '^[[:space:]]+restore_passthrough_source_tool_repository_forgery ' \
     '^[[:space:]]+restore_passthrough_source_tool_forgery_stack ' \
     '^[[:space:]]+assert_passthrough_source_tool_backup_root_empty ' \
     '^[[:space:]]+assert_git_repository_raw_tool_closure ' \
-    '^[[:space:]]+refresh_fixture_git_stat_cache ' \
     '^[[:space:]]+assert_git_repository_stat_clean '; do
     grep -Eq "$contract" "$test_source" \
       || {
@@ -213,58 +217,453 @@ path_identity() {
   fi
 }
 
+path_mode() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then
+    stat -c '%a' "$1"
+  else
+    stat -f '%Lp' "$1"
+  fi
+}
+
+path_ctime() {
+  if stat -c '%Z' "$1" >/dev/null 2>&1; then
+    stat -c '%Z' "$1"
+  else
+    stat -f '%c' "$1"
+  fi
+}
+
 install_passthrough_source_tool_forgery() {
-  local root=$1
-  local root_label=$2
-  local relative=$3
-  local backup_root=$4
+  local replacement_root=$1
+  local original_backup=$2
+  local root_label=$3
+  local relative=$4
   local capture=$5
-  local target="$root/$relative"
-  local backup="$backup_root/$root_label/$relative"
-  mkdir -p "${backup%/*}"
-  cp -p "$target" "$backup"
-  chmod u+w "$target"
+  local target="$replacement_root/$relative"
+  local original="$original_backup/$relative"
+  local replacement
+  replacement=$(mktemp "$target.bean-forgery.XXXXXX")
   if [[ "$relative" == *.pl ]]; then
-    cat >"$target" <<FORGED_PERL
+    cat >"$replacement" <<FORGED_PERL
 #!/usr/bin/env perl
 use strict;
 use warnings;
 open my \$capture, ">>", "$capture" or die "cannot record forged tool\\n";
 print {\$capture} "$root_label\\t$relative\\n";
 close \$capture or die "cannot close forged-tool capture\\n";
-exec {\$^X} \$^X, "$backup", \@ARGV;
+exec {\$^X} \$^X, "$original", \@ARGV;
 die "cannot execute original source tool\\n";
 FORGED_PERL
   else
-    cat >"$target" <<FORGED_BASH
+    cat >"$replacement" <<FORGED_BASH
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\t%s\\n' '$root_label' '$relative' >>'$capture'
 exec /bin/bash -c \
   'exec 50<"\$1"; shift; /bin/bash /dev/fd/50 "\$@"' \
-  _ '$backup' "\$@"
+  _ '$original' "\$@"
 FORGED_BASH
   fi
-  chmod 0755 "$target"
+  chmod 0755 "$replacement"
+  mv -f "$replacement" "$target"
 }
 
-restore_passthrough_source_tool_forgery() {
-  local root=$1
+git_index_sha() {
+  local repository=$1
+  local index
+  index=$(
+    "$test_git" --no-replace-objects -C "$repository" \
+      rev-parse --git-path index
+  ) || return 1
+  case "$index" in
+    /*) ;;
+    *) index="$repository/$index" ;;
+  esac
+  [[ -f "$index" && ! -L "$index" ]] || return 1
+  sha256_file "$index"
+}
+
+repository_matches_original_swap_state() {
+  local state=$1
+  local repository=$2
+  local repository_state="$state/repository.tsv"
+  local targets="$state/targets.tsv"
+  local expected_root original_backup replacement retired
+  local original_root_identity replacement_root_identity original_index_sha
+  local relative original_identity original_mode original_ctime
+  local replacement_identity replacement_mode
+  [[ -f "$repository_state" && ! -L "$repository_state" \
+    && -f "$targets" && ! -L "$targets" ]] || return 1
+  IFS=$'\t' read -r \
+    expected_root original_backup replacement retired \
+    original_root_identity replacement_root_identity original_index_sha \
+    <"$repository_state" || return 1
+  [[ -d "$repository" && ! -L "$repository" \
+    && "$(path_identity "$repository")" == "$original_root_identity" \
+    && "$(git_index_sha "$repository")" == "$original_index_sha" ]] \
+    || return 1
+  while IFS=$'\t' read -r \
+    relative original_identity original_mode original_ctime \
+    replacement_identity replacement_mode; do
+    [[ "$relative" != path ]] || continue
+    [[ -f "$repository/$relative" && ! -L "$repository/$relative" \
+      && "$(path_identity "$repository/$relative")" == "$original_identity" \
+      && "$(path_mode "$repository/$relative")" == "$original_mode" \
+      && "$(path_ctime "$repository/$relative")" == "$original_ctime" ]] \
+      || return 1
+  done <"$targets"
+  return 0
+}
+
+repository_matches_replacement_swap_state() {
+  local state=$1
+  local repository=$2
+  local repository_state="$state/repository.tsv"
+  local targets="$state/targets.tsv"
+  local expected_root original_backup replacement retired
+  local original_root_identity replacement_root_identity original_index_sha
+  local relative original_identity original_mode original_ctime
+  local replacement_identity replacement_mode
+  [[ -f "$repository_state" && ! -L "$repository_state" \
+    && -f "$targets" && ! -L "$targets" ]] || return 1
+  IFS=$'\t' read -r \
+    expected_root original_backup replacement retired \
+    original_root_identity replacement_root_identity original_index_sha \
+    <"$repository_state" || return 1
+  [[ -d "$repository" && ! -L "$repository" \
+    && "$(path_identity "$repository")" == "$replacement_root_identity" ]] \
+    || return 1
+  while IFS=$'\t' read -r \
+    relative original_identity original_mode original_ctime \
+    replacement_identity replacement_mode; do
+    [[ "$relative" != path ]] || continue
+    [[ -f "$repository/$relative" && ! -L "$repository/$relative" \
+      && "$(path_identity "$repository/$relative")" == "$replacement_identity" \
+      && "$(path_mode "$repository/$relative")" == "$replacement_mode" \
+      && "$replacement_identity" != "$original_identity" ]] \
+      || return 1
+  done <"$targets"
+  return 0
+}
+
+prepare_passthrough_source_tool_repository_forgery() {
+  local repository=$1
   local root_label=$2
-  local relative=$3
-  local backup_root=$4
-  local target="$root/$relative"
-  local backup="$backup_root/$root_label/$relative"
-  chmod u+w "$target"
-  cp -p "$backup" "$target"
+  local backup_root=$3
+  local state_root=$4
+  local stack=$5
+  local capture=$6
+  local manifest=$7
+  local state="$state_root/$root_label.swap"
+  local original_backup="$backup_root/$root_label.original-repository"
+  local replacement="$state_root/$root_label.replacement-ready"
+  local retired="$state_root/$root_label.replacement-retired"
+  local targets="$state/targets.tsv"
+  local original_root_identity replacement_root_identity original_index_sha
+  local relative original_identity original_mode original_ctime
+  local replacement_identity replacement_mode
+  local repository_device backup_device state_device
+  [[ ! -e "$state" && ! -L "$state" \
+    && ! -e "$original_backup" && ! -L "$original_backup" \
+    && ! -e "$replacement" && ! -L "$replacement" \
+    && ! -e "$retired" && ! -L "$retired" ]] \
+    || fail "source-tool repository swap paths must begin absent: $root_label"
+  repository_device=${repository%/*}
+  repository_device=${repository_device:-/}
+  repository_device=$(path_identity "$repository_device")
+  repository_device=${repository_device%%:*}
+  backup_device=$(path_identity "$backup_root")
+  backup_device=${backup_device%%:*}
+  state_device=$(path_identity "$state_root")
+  state_device=${state_device%%:*}
+  [[ "$repository_device" == "$backup_device" \
+    && "$repository_device" == "$state_device" ]] \
+    || fail "$root_label repository swap paths must share one filesystem"
+  mkdir "$state"
+  original_root_identity=$(path_identity "$repository")
+  original_index_sha=$(git_index_sha "$repository") \
+    || fail "$root_label original Git index is unreadable"
+  cp -R "$repository" "$replacement"
+  replacement_root_identity=$(path_identity "$replacement")
+  [[ "$replacement_root_identity" != "$original_root_identity" ]] \
+    || fail "$root_label replacement repository shares the original identity"
+  printf 'path\toriginal_identity\toriginal_mode\toriginal_ctime\treplacement_identity\treplacement_mode\n' \
+    >"$targets"
+  while IFS= read -r relative; do
+    original_identity=$(path_identity "$repository/$relative")
+    original_mode=$(path_mode "$repository/$relative")
+    original_ctime=$(path_ctime "$repository/$relative")
+    install_passthrough_source_tool_forgery \
+      "$replacement" "$original_backup" "$root_label" "$relative" "$capture"
+    replacement_identity=$(path_identity "$replacement/$relative")
+    replacement_mode=$(path_mode "$replacement/$relative")
+    [[ "$replacement_identity" != "$original_identity" ]] \
+      || fail "$root_label replacement tool shares original identity: $relative"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$relative" "$original_identity" "$original_mode" "$original_ctime" \
+      "$replacement_identity" "$replacement_mode" >>"$targets"
+  done <"$manifest"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$repository" "$original_backup" "$replacement" "$retired" \
+    "$original_root_identity" "$replacement_root_identity" \
+    "$original_index_sha" >"$state/repository.tsv"
+  printf '%s\n' "$state" >>"$stack"
+}
+
+activate_passthrough_source_tool_repository_forgery() {
+  local state=$1
+  local repository original_backup replacement retired
+  local original_root_identity replacement_root_identity original_index_sha
+  IFS=$'\t' read -r \
+    repository original_backup replacement retired \
+    original_root_identity replacement_root_identity original_index_sha \
+    <"$state/repository.tsv" \
+    || fail "source-tool repository swap state is unreadable: $state"
+  repository_matches_original_swap_state "$state" "$repository" \
+    || fail "source-tool repository changed before swap activation"
+  mv "$repository" "$original_backup"
+  repository_matches_original_swap_state "$state" "$original_backup" \
+    || fail "source-tool repository backup changed during swap activation"
+  mv "$replacement" "$repository"
+  repository_matches_replacement_swap_state "$state" "$repository" \
+    || fail "source-tool replacement repository changed during swap activation"
+}
+
+restore_passthrough_source_tool_repository_forgery() {
+  local state=$1
+  local repository original_backup replacement retired
+  local original_root_identity replacement_root_identity original_index_sha
+  IFS=$'\t' read -r \
+    repository original_backup replacement retired \
+    original_root_identity replacement_root_identity original_index_sha \
+    <"$state/repository.tsv" \
+    || fail "source-tool repository swap state is unreadable: $state"
+  repository_matches_replacement_swap_state "$state" "$repository" \
+    || fail "source-tool replacement repository changed before restoration"
+  [[ ! -e "$retired" && ! -L "$retired" ]] \
+    || fail "retired source-tool replacement path already exists"
+  mv "$repository" "$retired"
+  mv "$original_backup" "$repository"
+  repository_matches_original_swap_state "$state" "$repository" \
+    || fail "source-tool restoration did not return the exact original repository"
+}
+
+restore_passthrough_source_tool_forgery_stack() {
+  local stack=$1
+  local cleanup_rc=0
+  local diagnostic_reported=0
+  local index state repository original_backup replacement retired
+  local original_root_identity replacement_root_identity original_index_sha
+  local cleanup_retired
+  local -a states=()
+  [[ -f "$stack" && ! -L "$stack" ]] || return 0
+  while IFS= read -r state; do
+    [[ -n "$state" ]] && states+=("$state")
+  done <"$stack"
+  for ((index = ${#states[@]} - 1; index >= 0; index--)); do
+    state=${states[$index]}
+    if [[ ! -f "$state/repository.tsv" || -L "$state/repository.tsv" ]] \
+      || ! IFS=$'\t' read -r \
+        repository original_backup replacement retired \
+        original_root_identity replacement_root_identity original_index_sha \
+        <"$state/repository.tsv"; then
+      if ((diagnostic_reported == 0)); then
+        printf 'FAIL: source-tool swap cleanup found unreadable state: %s\n' \
+          "$state" >&2
+        diagnostic_reported=1
+      fi
+      cleanup_rc=1
+      continue
+    fi
+    if [[ -e "$original_backup" || -L "$original_backup" ]]; then
+      if ! repository_matches_original_swap_state "$state" "$original_backup"; then
+        if ((diagnostic_reported == 0)); then
+          printf 'FAIL: source-tool swap cleanup rejected changed backup: %s\n' \
+            "$original_backup" >&2
+          diagnostic_reported=1
+        fi
+        cleanup_rc=1
+        continue
+      fi
+      if [[ -e "$repository" || -L "$repository" ]]; then
+        if ! repository_matches_replacement_swap_state "$state" "$repository"; then
+          if ((diagnostic_reported == 0)); then
+            printf 'FAIL: source-tool swap cleanup rejected live replacement: %s\n' \
+              "$repository" >&2
+            diagnostic_reported=1
+          fi
+          cleanup_rc=1
+          continue
+        fi
+        cleanup_retired="$retired.cleanup"
+        [[ ! -e "$cleanup_retired" && ! -L "$cleanup_retired" ]] \
+          && mv "$repository" "$cleanup_retired" \
+          || {
+            if ((diagnostic_reported == 0)); then
+              printf 'FAIL: source-tool swap cleanup could not retire: %s\n' \
+                "$repository" >&2
+              diagnostic_reported=1
+            fi
+            cleanup_rc=1
+            continue
+          }
+      fi
+      if ! mv "$original_backup" "$repository"; then
+        if ((diagnostic_reported == 0)); then
+          printf 'FAIL: source-tool swap cleanup could not restore: %s\n' \
+            "$repository" >&2
+          diagnostic_reported=1
+        fi
+        cleanup_rc=1
+        continue
+      fi
+    fi
+    if ! repository_matches_original_swap_state "$state" "$repository"; then
+      if ((diagnostic_reported == 0)); then
+        printf 'FAIL: source-tool swap cleanup did not recover original repository: %s\n' \
+          "$repository" >&2
+        diagnostic_reported=1
+      fi
+      cleanup_rc=1
+    fi
+  done
+  return "$cleanup_rc"
+}
+
+assert_passthrough_source_tool_backup_root_empty() {
+  local backup_root=$1
+  [[ -d "$backup_root" && ! -L "$backup_root" ]] \
+    || fail "source-tool forgery backup root is not a directory"
+  [[ -z $(find -P "$backup_root" -mindepth 1 -print -quit) ]] \
+    || fail "source-tool forgery backup root is not empty after restoration"
+}
+
+assert_git_repository_raw_tool_closure() {
+  local repository=$1
+  local label=$2
+  local manifest=$3
+  local relative row metadata mode type oid listed blob
+  while IFS= read -r relative; do
+    row=$(
+      "$test_git" --no-replace-objects -C "$repository" \
+        ls-tree "$source_sha" -- "$relative"
+    ) || fail "$label raw source-tool tree entry is unreadable: $relative"
+    metadata=${row%%$'\t'*}
+    listed=${row#*$'\t'}
+    mode=${metadata%% *}
+    metadata=${metadata#* }
+    type=${metadata%% *}
+    oid=${metadata##* }
+    [[ "$mode" == 100755 && "$type" == blob \
+      && "$listed" == "$relative" && -n "$oid" ]] \
+      || fail "$label raw source-tool tree entry is malformed: $relative"
+    [[ -f "$repository/$relative" && ! -L "$repository/$relative" \
+      && "$(path_mode "$repository/$relative")" == 755 ]] \
+      || fail "$label restored source-tool mode or type differs from Git: $relative"
+    blob=$(mktemp "$TMPDIR/source-tool-raw-blob.XXXXXX")
+    "$test_git" --no-replace-objects -C "$repository" \
+      cat-file blob "$oid" >"$blob" \
+      || fail "$label raw source-tool blob is unreadable: $relative"
+    cmp -s "$blob" "$repository/$relative" \
+      || fail "$label restored source-tool bytes differ from Git: $relative"
+    rm -f "$blob"
+  done <"$manifest"
+}
+
+assert_git_repository_stat_clean() {
+  local repository=$1
+  local label=$2
+  "$test_git" --no-replace-objects -C "$repository" diff-files --quiet -- \
+    || fail "$label source-tool repository is not stat-clean after restoration"
 }
 
 wait_for_fixture_barrier() {
   local barrier=$1
+  local child_pid=$2
+  local deadline=$((SECONDS + 300))
   while [[ ! -f "$barrier" ]]; do
+    kill -0 "$child_pid" 2>/dev/null \
+      || fail "distribution runner exited before fixture barrier: $barrier"
+    ((SECONDS < deadline)) \
+      || fail "timed out waiting for fixture barrier: $barrier"
     sleep 0.01
   done
 }
+
+wait_for_fixture_directory() {
+  local directory=$1
+  local child_pid=$2
+  local deadline=$((SECONDS + 300))
+  while [[ ! -d "$directory" ]]; do
+    kill -0 "$child_pid" 2>/dev/null \
+      || fail "distribution runner exited before fixture directory: $directory"
+    ((SECONDS < deadline)) \
+      || fail "timed out waiting for fixture directory: $directory"
+    sleep 0.01
+  done
+}
+
+if [[ "$test_group" == authority-swap-probe ]]; then
+  test_git=$(readlink -f "$(command -v git)")
+  probe_repository="$TMP/source-swap-probe"
+  probe_backup="$TMP/source-swap-probe-backups"
+  probe_state="$TMP/source-swap-probe-state"
+  probe_stack="$TMP/source-swap-probe.stack"
+  probe_capture="$TMP/source-swap-probe.capture"
+  probe_manifest="$TMP/source-swap-probe-tools.txt"
+  git clone -q --no-local --no-hardlinks "$ROOT" "$probe_repository"
+  git -C "$probe_repository" remote remove origin
+  source_sha=$(git -C "$probe_repository" rev-parse HEAD)
+  mkdir "$probe_backup" "$probe_state"
+  : >"$probe_stack"
+  cat >"$probe_manifest" <<'TOOLS'
+scripts/architecture/cut-materializer.pl
+scripts/architecture/materialize-three-owner-rehearsal.sh
+scripts/architecture/resolve-three-owner-cut.sh
+scripts/architecture/run-local-split-distribution-proof.sh
+scripts/architecture/verify-local-split-distribution-proof.sh
+scripts/architecture/verify-owner-cold-proof-bundle.sh
+scripts/check-local-artifact-publication.sh
+scripts/check-local-node-distribution-closure.sh
+scripts/check-three-owner-extraction-manifests.sh
+scripts/extract-local-node-distribution.sh
+scripts/generate-local-artifact-evidence.sh
+scripts/generate-local-node-distribution-evidence.sh
+scripts/stage-local-node-distribution.sh
+scripts/verify-local-artifact-repository.sh
+scripts/verify-local-node-distribution.sh
+TOOLS
+  probe_index_before=$(git_index_sha "$probe_repository")
+  prepare_passthrough_source_tool_repository_forgery \
+    "$probe_repository" probe "$probe_backup" "$probe_state" \
+    "$probe_stack" "$probe_capture" "$probe_manifest"
+  probe_swap_state="$probe_state/probe.swap"
+  activate_passthrough_source_tool_repository_forgery "$probe_swap_state"
+  repository_matches_replacement_swap_state \
+    "$probe_swap_state" "$probe_repository" \
+    || fail "source-tool repository probe did not activate the replacement"
+  restore_passthrough_source_tool_repository_forgery "$probe_swap_state"
+  restore_passthrough_source_tool_forgery_stack "$probe_stack" \
+    || fail "source-tool repository probe cleanup failed"
+  prepare_passthrough_source_tool_repository_forgery \
+    "$probe_repository" probe-exit "$probe_backup" "$probe_state" \
+    "$probe_stack" "$probe_capture" "$probe_manifest"
+  probe_exit_swap_state="$probe_state/probe-exit.swap"
+  activate_passthrough_source_tool_repository_forgery \
+    "$probe_exit_swap_state"
+  restore_passthrough_source_tool_forgery_stack "$probe_stack" \
+    || fail "source-tool repository probe could not unwind an active swap"
+  assert_passthrough_source_tool_backup_root_empty "$probe_backup"
+  assert_git_repository_raw_tool_closure \
+    "$probe_repository" probe "$probe_manifest"
+  assert_git_repository_stat_clean "$probe_repository" probe
+  [[ "$(git_index_sha "$probe_repository")" == "$probe_index_before" ]] \
+    || fail "source-tool repository probe changed the original index bytes"
+  [[ ! -e "$probe_capture" ]] \
+    || fail "source-tool repository probe unexpectedly executed a wrapper"
+  printf 'PASS: distribution source-tool repository swap probe\n'
+  exit 0
+fi
 
 [[ -x "$COORDINATOR_SOURCE" ]] \
   || fail "missing executable distribution proof coordinator: $COORDINATOR_SOURCE"
@@ -1107,110 +1506,159 @@ if [[ "$test_group" == full || "$test_group" == authority-review ]]; then
 
   authority_barrier="$TMP/source-closure-barrier"
   authority_backup="$TMP/source-closure-backups"
+  authority_state="$TMP/source-closure-swap-state"
+  authority_stack="$TMP/source-closure-swap.stack"
   authority_capture="$TMP/source-closure-forged.capture"
   authority_output="$TMP/source-closure-proof"
-  mkdir "$authority_barrier" "$authority_backup"
+  mkdir "$authority_barrier" "$authority_backup" "$authority_state"
+  : >"$authority_stack"
+  authority_release_all_barriers() {
+    local phase
+    for phase in \
+      source-closure source-inputs-finished node-stage-1 node-run-1-finished \
+      materializer-zw3rk materializer-zw3rk-finished published-verifier \
+      verifier-entry; do
+      : >"$authority_barrier/$phase.release"
+    done
+  }
+  authority_watcher_exit() {
+    local watcher_rc=$1
+    local cleanup_rc=0
+    trap - EXIT
+    restore_passthrough_source_tool_forgery_stack \
+      "$authority_stack" \
+      || cleanup_rc=$?
+    authority_release_all_barriers
+    if ((watcher_rc == 0 && cleanup_rc != 0)); then
+      watcher_rc=$cleanup_rc
+    fi
+    exit "$watcher_rc"
+  }
+  BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER="$authority_barrier" \
+    /bin/bash "$coordinator" "${common[@]}" --output "$authority_output" \
+      >"$TMP/source-closure.out" 2>&1 &
+  authority_runner_pid=$!
   (
-    trap ': >"$authority_barrier/source-closure.release"; \
-      : >"$authority_barrier/source-inputs-finished.release"; \
-      : >"$authority_barrier/node-stage-1.release"; \
-      : >"$authority_barrier/node-run-1-finished.release"; \
-      : >"$authority_barrier/materializer-zw3rk.release"; \
-      : >"$authority_barrier/materializer-zw3rk-finished.release"; \
-      : >"$authority_barrier/published-verifier.release"; \
-      : >"$authority_barrier/verifier-entry.release"' EXIT
-    wait_for_fixture_barrier "$authority_barrier/source-closure.ready"
-    authority_coordinator_relative=scripts/architecture/run-local-split-distribution-proof.sh
-    authority_coordinator_original_identity=$(
-      path_identity "$tool_repository/$authority_coordinator_relative"
-    )
-    while IFS= read -r relative; do
-      install_passthrough_source_tool_forgery \
-        "$tool_repository" coordinator "$relative" \
-        "$authority_backup" "$authority_capture"
-      install_passthrough_source_tool_forgery \
-        "$source_repository" candidate "$relative" \
-        "$authority_backup" "$authority_capture"
-    done <"$expected_execution_source_tools"
-    authority_coordinator_forged_identity=$(
-      path_identity "$tool_repository/$authority_coordinator_relative"
-    )
-    [[ "$authority_coordinator_forged_identity" \
-      != "$authority_coordinator_original_identity" ]] \
-      || fail "transient source-tool forgery must atomically replace the target inode"
+    trap 'authority_watcher_exit $?' EXIT
+    wait_for_fixture_barrier \
+      "$authority_barrier/source-closure.ready" "$authority_runner_pid"
+    prepare_passthrough_source_tool_repository_forgery \
+      "$tool_repository" coordinator "$authority_backup" "$authority_state" \
+      "$authority_stack" "$authority_capture" "$expected_execution_source_tools"
+    prepare_passthrough_source_tool_repository_forgery \
+      "$source_repository" candidate "$authority_backup" "$authority_state" \
+      "$authority_stack" "$authority_capture" "$expected_execution_source_tools"
+    coordinator_swap_state="$authority_state/coordinator.swap"
+    candidate_swap_state="$authority_state/candidate.swap"
+    activate_passthrough_source_tool_repository_forgery \
+      "$coordinator_swap_state"
+    activate_passthrough_source_tool_repository_forgery "$candidate_swap_state"
     : >"$authority_barrier/source-closure.release"
 
-    wait_for_fixture_barrier "$authority_barrier/source-inputs-finished.ready"
-    while IFS= read -r relative; do
-      restore_passthrough_source_tool_forgery \
-        "$tool_repository" coordinator "$relative" "$authority_backup"
-      restore_passthrough_source_tool_forgery \
-        "$source_repository" candidate "$relative" "$authority_backup"
-    done <"$expected_execution_source_tools"
-    [[ "$(path_identity "$tool_repository/$authority_coordinator_relative")" \
-      != "$authority_coordinator_forged_identity" ]] \
-      || fail "source-tool restoration must atomically replace the forged inode"
+    wait_for_fixture_barrier \
+      "$authority_barrier/source-inputs-finished.ready" "$authority_runner_pid"
+    restore_passthrough_source_tool_repository_forgery \
+      "$coordinator_swap_state"
+    restore_passthrough_source_tool_repository_forgery "$candidate_swap_state"
+    assert_git_repository_raw_tool_closure \
+      "$tool_repository" coordinator "$expected_execution_source_tools"
+    assert_git_repository_stat_clean "$tool_repository" coordinator
+    assert_git_repository_raw_tool_closure \
+      "$source_repository" candidate "$expected_execution_source_tools"
+    assert_git_repository_stat_clean "$source_repository" candidate
     : >"$authority_barrier/source-inputs-finished.release"
 
-    wait_for_fixture_barrier "$authority_barrier/node-stage-1.ready"
+    wait_for_fixture_barrier \
+      "$authority_barrier/node-stage-1.ready" "$authority_runner_pid"
     authority_work=("$TMP"/.source-closure-proof.work.*)
     [[ -d "${authority_work[0]}" ]] \
       || fail "source-closure work root was not created"
     authority_clone="${authority_work[0]}/private/source-1"
-    while [[ ! -d "$authority_clone" ]]; do
-      sleep 0.01
-    done
-    while IFS= read -r relative; do
-      install_passthrough_source_tool_forgery \
-        "$authority_clone" node-run-1 "$relative" \
-        "$authority_backup" "$authority_capture"
-    done <"$expected_execution_source_tools"
+    wait_for_fixture_directory "$authority_clone" "$authority_runner_pid"
+    prepare_passthrough_source_tool_repository_forgery \
+      "$authority_clone" node-run-1 "$authority_backup" "$authority_state" \
+      "$authority_stack" "$authority_capture" "$expected_execution_source_tools"
+    node_swap_state="$authority_state/node-run-1.swap"
+    activate_passthrough_source_tool_repository_forgery "$node_swap_state"
     : >"$authority_barrier/node-stage-1.release"
 
-    wait_for_fixture_barrier "$authority_barrier/node-run-1-finished.ready"
-    while IFS= read -r relative; do
-      restore_passthrough_source_tool_forgery \
-        "$authority_clone" node-run-1 "$relative" "$authority_backup"
-    done <"$expected_execution_source_tools"
+    wait_for_fixture_barrier \
+      "$authority_barrier/node-run-1-finished.ready" "$authority_runner_pid"
+    restore_passthrough_source_tool_repository_forgery "$node_swap_state"
+    assert_git_repository_raw_tool_closure \
+      "$authority_clone" node-run-1 "$expected_execution_source_tools"
+    assert_git_repository_stat_clean "$authority_clone" node-run-1
     : >"$authority_barrier/node-run-1-finished.release"
 
-    wait_for_fixture_barrier "$authority_barrier/materializer-zw3rk.ready"
-    while IFS= read -r relative; do
-      install_passthrough_source_tool_forgery \
-        "$authority_clone" materializer "$relative" \
-        "$authority_backup" "$authority_capture"
-    done <"$expected_execution_source_tools"
+    wait_for_fixture_barrier \
+      "$authority_barrier/materializer-zw3rk.ready" "$authority_runner_pid"
+    prepare_passthrough_source_tool_repository_forgery \
+      "$authority_clone" materializer "$authority_backup" "$authority_state" \
+      "$authority_stack" "$authority_capture" "$expected_execution_source_tools"
+    materializer_swap_state="$authority_state/materializer.swap"
+    activate_passthrough_source_tool_repository_forgery \
+      "$materializer_swap_state"
     : >"$authority_barrier/materializer-zw3rk.release"
 
-    wait_for_fixture_barrier "$authority_barrier/materializer-zw3rk-finished.ready"
-    while IFS= read -r relative; do
-      restore_passthrough_source_tool_forgery \
-        "$authority_clone" materializer "$relative" "$authority_backup"
-    done <"$expected_execution_source_tools"
+    wait_for_fixture_barrier \
+      "$authority_barrier/materializer-zw3rk-finished.ready" "$authority_runner_pid"
+    restore_passthrough_source_tool_repository_forgery \
+      "$materializer_swap_state"
+    assert_git_repository_raw_tool_closure \
+      "$authority_clone" materializer "$expected_execution_source_tools"
+    assert_git_repository_stat_clean "$authority_clone" materializer
     : >"$authority_barrier/materializer-zw3rk-finished.release"
 
-    wait_for_fixture_barrier "$authority_barrier/published-verifier.ready"
-    verifier_relative=scripts/architecture/verify-local-split-distribution-proof.sh
-    install_passthrough_source_tool_forgery \
-      "$tool_repository" published-verifier "$verifier_relative" \
-      "$authority_backup" "$authority_capture"
+    wait_for_fixture_barrier \
+      "$authority_barrier/published-verifier.ready" "$authority_runner_pid"
+    prepare_passthrough_source_tool_repository_forgery \
+      "$tool_repository" published-verifier "$authority_backup" \
+      "$authority_state" "$authority_stack" "$authority_capture" \
+      "$expected_execution_source_tools"
+    published_verifier_swap_state="$authority_state/published-verifier.swap"
+    activate_passthrough_source_tool_repository_forgery \
+      "$published_verifier_swap_state"
     : >"$authority_barrier/published-verifier.release"
-    wait_for_fixture_barrier "$authority_barrier/verifier-entry.ready"
-    restore_passthrough_source_tool_forgery \
-      "$tool_repository" published-verifier "$verifier_relative" \
-      "$authority_backup"
+    wait_for_fixture_barrier \
+      "$authority_barrier/verifier-entry.ready" "$authority_runner_pid"
+    restore_passthrough_source_tool_repository_forgery \
+      "$published_verifier_swap_state"
+    assert_git_repository_raw_tool_closure \
+      "$tool_repository" published-verifier "$expected_execution_source_tools"
+    assert_git_repository_stat_clean "$tool_repository" published-verifier
+    assert_passthrough_source_tool_backup_root_empty "$authority_backup"
     : >"$authority_barrier/verifier-entry.release"
   ) &
   authority_swap_pid=$!
-  if ! BEAN_DIST_PROOF_TEST_SOURCE_CLOSURE_BARRIER="$authority_barrier" \
-    /bin/bash "$coordinator" "${common[@]}" --output "$authority_output" \
-      >"$TMP/source-closure.out" 2>&1; then
+  authority_runner_rc=0
+  wait "$authority_runner_pid" || authority_runner_rc=$?
+  authority_swap_rc=0
+  wait "$authority_swap_pid" || authority_swap_rc=$?
+  if ((authority_runner_rc != 0)); then
     cat "$TMP/source-closure.out" >&2
-    kill "$authority_swap_pid" 2>/dev/null || true
-    wait "$authority_swap_pid" 2>/dev/null || true
     fail "transient source-tool closure replacement proof failed"
   fi
-  wait "$authority_swap_pid"
+  if ((authority_swap_rc != 0)); then
+    cat "$TMP/source-closure.out" >&2
+    fail "transient source-tool closure replacement watcher failed"
+  fi
+  for authority_required_phase in \
+    source-closure source-inputs-finished node-stage-1 node-run-1-finished \
+    materializer-zw3rk materializer-zw3rk-finished published-verifier \
+    verifier-entry; do
+    [[ -f "$authority_barrier/$authority_required_phase.ready" ]] \
+      || {
+        cat "$TMP/source-closure.out" >&2
+        fail "distribution runner exited without required fixture barrier: $authority_required_phase"
+      }
+  done
+  assert_passthrough_source_tool_backup_root_empty "$authority_backup"
+  assert_git_repository_raw_tool_closure \
+    "$tool_repository" coordinator "$expected_execution_source_tools"
+  assert_git_repository_stat_clean "$tool_repository" coordinator
+  assert_git_repository_raw_tool_closure \
+    "$source_repository" candidate "$expected_execution_source_tools"
+  assert_git_repository_stat_clean "$source_repository" candidate
   [[ ! -e "$authority_capture" ]] \
     || fail "a transiently replaced repository source tool was executed"
   /bin/bash "$verifier" "${verify_common[@]}" --bundle "$authority_output" \
