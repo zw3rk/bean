@@ -4,13 +4,68 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 COORDINATOR_SOURCE="$ROOT/scripts/architecture/run-local-split-distribution-proof.sh"
 VERIFIER_SOURCE="$ROOT/scripts/architecture/verify-local-split-distribution-proof.sh"
+STAGE_SOURCE="$ROOT/scripts/stage-local-node-distribution.sh"
+MATERIALIZER_SOURCE="$ROOT/scripts/architecture/materialize-three-owner-rehearsal.sh"
 # Test-only focused reruns may skip the already-proven pre-Git rejection group. The default and
 # release gate remain the complete corpus.
 test_group=${BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP:-full}
 case "$test_group" in
-  full|git-tail|system-cleanup|authority-review|authority-review-static|authority-swap-probe) ;;
+  full|git-tail|system-cleanup|authority-review|authority-review-static|authority-swap-probe|shellcheck) ;;
   *) printf 'FAIL: unsupported test group: %s\n' "$test_group" >&2; exit 1 ;;
 esac
+
+run_distribution_shellcheck() {
+  local status=0
+  shellcheck --severity=warning "$@" || status=$?
+  if ((status != 0)); then
+    printf 'FAIL: focused distribution ShellCheck (status %s)\n' "$status" >&2
+    return "$status"
+  fi
+  printf 'PASS: focused distribution ShellCheck (%s scripts)\n' "$#"
+}
+
+verify_distribution_shellcheck_fail_closed() {
+  local negative_output negative_status=0
+  negative_output=$(
+    printf '%s\n' '#!/usr/bin/env bash' 'deliberately_unused=1' \
+      | run_distribution_shellcheck -s bash - 2>&1
+  ) || negative_status=$?
+  if ((negative_status == 0)); then
+    printf 'FAIL: focused distribution ShellCheck accepted deliberate SC2034\n' >&2
+    return 1
+  fi
+  case "$negative_output" in
+    *SC2034*) ;;
+    *)
+      printf 'FAIL: focused distribution ShellCheck negative omitted SC2034\n' >&2
+      return 1
+      ;;
+  esac
+  case "$negative_output" in
+    *"FAIL: focused distribution ShellCheck"*) ;;
+    *)
+      printf 'FAIL: focused distribution ShellCheck negative omitted FAIL\n' >&2
+      return 1
+      ;;
+  esac
+  case "$negative_output" in
+    *"PASS: focused distribution ShellCheck"*)
+      printf 'FAIL: focused distribution ShellCheck negative emitted PASS\n' >&2
+      return 1
+      ;;
+  esac
+  printf 'PASS: focused distribution ShellCheck fail-closed regression\n'
+}
+
+run_focused_distribution_shellcheck() {
+  run_distribution_shellcheck \
+    "$COORDINATOR_SOURCE" \
+    "$VERIFIER_SOURCE" \
+    "$STAGE_SOURCE" \
+    "$MATERIALIZER_SOURCE" \
+    "${BASH_SOURCE[0]}"
+}
+
 if [[ "$test_group" == authority-review-static ]]; then
   test_source=${BASH_SOURCE[0]}
   grep -Fq 'execution-source-tools.tsv' "$COORDINATOR_SOURCE" \
@@ -118,6 +173,11 @@ if [[ "$test_group" == authority-review-static ]]; then
   done
   printf 'PASS: distribution authority-review static contracts\n'
   exit 0
+fi
+if [[ "$test_group" == shellcheck || "$test_group" == full ]]; then
+  verify_distribution_shellcheck_fail_closed
+  run_focused_distribution_shellcheck
+  [[ "$test_group" == full ]] || exit 0
 fi
 keep_test_tmp=${BEAN_LOCAL_SPLIT_PROOF_TEST_KEEP_TMP:-0}
 case "$keep_test_tmp" in
@@ -368,6 +428,7 @@ git_index_sha() {
 repository_matches_original_swap_state() {
   local state=$1
   local repository=$2
+  local candidate=${3:-$repository}
   local repository_state="$state/repository.tsv"
   local targets="$state/targets.tsv"
   local expected_root original_backup replacement retired
@@ -380,18 +441,19 @@ repository_matches_original_swap_state() {
     expected_root original_backup replacement retired \
     original_root_identity replacement_root_identity original_index_sha \
     <"$repository_state" || return 1
-  [[ -d "$repository" && ! -L "$repository" \
-    && "$(path_identity "$repository")" == "$original_root_identity" \
-    && "$(git_index_sha "$repository")" == "$original_index_sha" ]] \
+  [[ "$expected_root" == "$repository" \
+    && -d "$candidate" && ! -L "$candidate" \
+    && "$(path_identity "$candidate")" == "$original_root_identity" \
+    && "$(git_index_sha "$candidate")" == "$original_index_sha" ]] \
     || return 1
   while IFS=$'\t' read -r \
     relative original_identity original_mode original_ctime \
     replacement_identity replacement_mode; do
     [[ "$relative" != path ]] || continue
-    [[ -f "$repository/$relative" && ! -L "$repository/$relative" \
-      && "$(path_identity "$repository/$relative")" == "$original_identity" \
-      && "$(path_mode "$repository/$relative")" == "$original_mode" \
-      && "$(path_ctime "$repository/$relative")" == "$original_ctime" ]] \
+    [[ -f "$candidate/$relative" && ! -L "$candidate/$relative" \
+      && "$(path_identity "$candidate/$relative")" == "$original_identity" \
+      && "$(path_mode "$candidate/$relative")" == "$original_mode" \
+      && "$(path_ctime "$candidate/$relative")" == "$original_ctime" ]] \
       || return 1
   done <"$targets"
   return 0
@@ -412,7 +474,8 @@ repository_matches_replacement_swap_state() {
     expected_root original_backup replacement retired \
     original_root_identity replacement_root_identity original_index_sha \
     <"$repository_state" || return 1
-  [[ -d "$repository" && ! -L "$repository" \
+  [[ "$expected_root" == "$repository" \
+    && -d "$repository" && ! -L "$repository" \
     && "$(path_identity "$repository")" == "$replacement_root_identity" ]] \
     || return 1
   while IFS=$'\t' read -r \
@@ -504,7 +567,7 @@ activate_passthrough_source_tool_repository_forgery() {
   repository_matches_original_swap_state "$state" "$repository" \
     || fail "source-tool repository changed before swap activation"
   mv "$repository" "$original_backup"
-  repository_matches_original_swap_state "$state" "$original_backup" \
+  repository_matches_original_swap_state "$state" "$repository" "$original_backup" \
     || fail "source-tool repository backup changed during swap activation"
   mv "$replacement" "$repository"
   repository_matches_replacement_swap_state "$state" "$repository" \
@@ -558,7 +621,8 @@ restore_passthrough_source_tool_forgery_stack() {
       continue
     fi
     if [[ -e "$original_backup" || -L "$original_backup" ]]; then
-      if ! repository_matches_original_swap_state "$state" "$original_backup"; then
+      if ! repository_matches_original_swap_state \
+        "$state" "$repository" "$original_backup"; then
         if ((diagnostic_reported == 0)); then
           printf 'FAIL: source-tool swap cleanup rejected changed backup: %s\n' \
             "$original_backup" >&2
@@ -736,7 +800,26 @@ TOOLS
     "$probe_repository" probe "$probe_backup" "$probe_state" \
     "$probe_stack" "$probe_capture" "$probe_manifest"
   probe_swap_state="$probe_state/probe.swap"
+  probe_repository_state="$probe_swap_state/repository.tsv"
+  probe_valid_repository_state=$(<"$probe_repository_state")
+  probe_repository_state_tail=${probe_valid_repository_state#*$'\t'}
+  printf '%s\t%s\n' \
+    "$TMP/not-the-probe-repository" "$probe_repository_state_tail" \
+    >"$probe_repository_state"
+  if repository_matches_original_swap_state \
+    "$probe_swap_state" "$probe_repository"; then
+    fail "source-tool original swap matcher accepted a mismatched expected root"
+  fi
+  printf '%s\n' "$probe_valid_repository_state" >"$probe_repository_state"
   activate_passthrough_source_tool_repository_forgery "$probe_swap_state"
+  printf '%s\t%s\n' \
+    "$TMP/not-the-probe-repository" "$probe_repository_state_tail" \
+    >"$probe_repository_state"
+  if repository_matches_replacement_swap_state \
+    "$probe_swap_state" "$probe_repository"; then
+    fail "source-tool replacement swap matcher accepted a mismatched expected root"
+  fi
+  printf '%s\n' "$probe_valid_repository_state" >"$probe_repository_state"
   repository_matches_replacement_swap_state \
     "$probe_swap_state" "$probe_repository" \
     || fail "source-tool repository probe did not activate the replacement"

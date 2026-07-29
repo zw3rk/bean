@@ -89,7 +89,7 @@ C_CY  := \033[36m
 
 .PHONY: help env build test test-unit test-property test-integration test-watch \
         conformance-upstream conformance-ogmios \
-        cut-materializer-check \
+        cut-materializer-check distribution-proof-shellcheck \
         lint format jextract run relay forge-serve dist dist-index dist-linux-aarch64 clean docs docs-check notebook \
         dist-verify dist-extract dist-test dist-consumer-test \
         repo-init ci-local tech-debt-check license-check commit-check verify-rules verify-rejects \
@@ -260,7 +260,11 @@ fuzz: ## 🎯 Blast a running node's N2C tx-submission with adversarial txs (SOC
 	$(GRADLE) :tx-fuzzer:fuzz $(if $(SOCKET),-PfuzzArgs="--socket $(SOCKET) --count $(or $(COUNT),100000) --magic $(or $(MAGIC),2)",)
 
 #=== Quality ===================================================================
-shellcheck-check: ## 🐚 shellcheck every shell script (enforced by verify-rules)
+distribution-proof-shellcheck: ## 🧷 Fail-closed warning gate for the local split proof scripts
+	$(NIX) env BEAN_LOCAL_SPLIT_PROOF_TEST_GROUP=shellcheck \
+		bash scripts/test/local-split-distribution-proof-test.sh
+
+shellcheck-check: distribution-proof-shellcheck ## 🐚 shellcheck every shell script (enforced by verify-rules)
 	$(NIX) bash -c 'shopt -s nullglob; shellcheck scripts/*.sh scripts/test/*.sh scripts/hooks/*'
 
 lint: shellcheck-check ## 🔎 shellcheck + nix fmt --check + test-pairing (rule 8)

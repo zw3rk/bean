@@ -83,13 +83,11 @@ for required in repository artifact_repository artifact_tuple \
   [[ -n "${!required}" ]] || fail "--${required//_/-} is required"
 done
 
-production_ancestry_required=1
 ownership_descendant_required=1
 ownership_forbidden_uid=
 ownership_forbidden_path=
 ownership_forbidden_label=
 if ((fixture_mode == 1)); then
-  production_ancestry_required=0
   ownership_descendant_required=0
   if [[ -n "${BEAN_DIST_PROOF_TEST_FORBIDDEN_UID:-}" ]]; then
     [[ "$BEAN_DIST_PROOF_TEST_FORBIDDEN_UID" =~ ^[0-9]+$ ]] \
