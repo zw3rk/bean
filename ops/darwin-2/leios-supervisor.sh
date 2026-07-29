@@ -22,7 +22,7 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-fdffda349-darwin-arm64        # fdffda349: all of 2ab253341 (anti-wedge #20-#28 + relay-serve #26 + UTxO reorg-corruption + RESUME-volatile + adopt-throughput batch-prune A/B + ahead-fork veto enforce) PLUS adopt-throughput C (lock-free N2N serve) + D (no idle-sleep during catch-up, -Dcardano.bean.follow.catchupFastPath defaults ON); keep in SYNC with bean-node.sh leios
+BUNDLE=$BASE/cardano-bean-efdb9be7b-darwin-arm64        # efdb9be7b: fdffda349 + the w30 pool_params leios_key decoder fix (optional leios_key tolerated in both positional readers) — unwedges the slot-2222845 CborException that froze the adopted tip at 2222761 for ~58h; keep in SYNC with the other launcher
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
