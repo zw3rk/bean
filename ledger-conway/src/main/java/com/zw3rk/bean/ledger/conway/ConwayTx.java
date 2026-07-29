@@ -587,6 +587,10 @@ public final class ConwayTx {
               byte[] operator = hashOfSize(r, 28, "pool operator key-hash");
               witnesses.add(operator);
               byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
+              // OPTIONAL leios_key (Leios prototype-2026w30, protocol version >= 12 => Dijkstra):
+              // consume it before pledge, else every later field shifts by one. See
+              // PoolParameters#skipOptionalLeiosKey and lode/research/leios/w30-delta.md.
+              int leiosKeyFields = PoolParameters.skipOptionalLeiosKey(r);
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
               long cost = r.readUInt();
@@ -618,10 +622,11 @@ public final class ConwayTx {
                       owners,
                       relays));
               // 9 params consumed (operator, vrf, pledge, cost, margin, reward, owners, relays,
-              // metadata). Drain any trailing field a future era might append, so the reader stays
-              // positioned for the next cert — the same defensive skip every sibling case does
-              // (forward-compat, ADR-0012 era-agnostic). rest == 9 for deployed Conway → a no-op.
-              skipItems(r, rest - 9);
+              // metadata) plus the optional leios_key slot. Drain any trailing field a future era
+              // might append, so the reader stays positioned for the next cert — the same defensive
+              // skip every sibling case does (forward-compat, ADR-0012 era-agnostic). rest == 9 for
+              // deployed Conway → a no-op; rest == 10 for a pv-12 cert carrying a leios_key.
+              skipItems(r, rest - 9 - leiosKeyFields);
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
               byte[] pool = hashOfSize(r, 28, "pool cold key-hash");

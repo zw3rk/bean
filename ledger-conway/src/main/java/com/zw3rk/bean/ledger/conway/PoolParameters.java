@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import java.util.List;
 import java.util.Optional;
 
@@ -34,17 +35,17 @@ import java.util.Optional;
  *
  * <p><b>Byte-exact re-emission ({@code rawRelays}/{@code rawMetadata}).</b> For the N2C {@code
  * GetStakePoolParams}/{@code GetPoolState} replies to be <em>byte-identical</em> to a stock
- * cardano-node, the {@code relays} and {@code metadata} fields must re-emit the exact CBOR bytes the
- * pool registered with — not a re-encoding of bean's normalised {@link Relay} model (which splits a
- * dual-stack {@code single_host_addr}, drops a nil-port relay, and carries no metadata at all). So a
- * pool-registration cert (and the bootstrap snapshot's {@code StakePoolState}) captures the verbatim
- * sub-CBOR of the {@code relays} array and the {@code metadata} field ({@code [url, hash] / null});
- * the codec emits those bytes unchanged. The cardano-ledger {@code EncCBORGroup StakePoolParams}
- * shape ({@code … relays, encodeNullStrictMaybe metadata}) is identical to the {@code
- * pool_registration} cert's wire shape for these two fields, so the captured bytes drop in verbatim.
- * Both are {@link Optional}: a 5-/6-arg constructor (snapshot reward-state row, tests, callers that
- * do not need byte-exactness) leaves them absent and the codec falls back to re-encoding {@link
- * #relays} + a {@code null} metadata.
+ * cardano-node, the {@code relays} and {@code metadata} fields must re-emit the exact CBOR bytes
+ * the pool registered with — not a re-encoding of bean's normalised {@link Relay} model (which
+ * splits a dual-stack {@code single_host_addr}, drops a nil-port relay, and carries no metadata at
+ * all). So a pool-registration cert (and the bootstrap snapshot's {@code StakePoolState}) captures
+ * the verbatim sub-CBOR of the {@code relays} array and the {@code metadata} field ({@code [url,
+ * hash] / null}); the codec emits those bytes unchanged. The cardano-ledger {@code EncCBORGroup
+ * StakePoolParams} shape ({@code … relays, encodeNullStrictMaybe metadata}) is identical to the
+ * {@code pool_registration} cert's wire shape for these two fields, so the captured bytes drop in
+ * verbatim. Both are {@link Optional}: a 5-/6-arg constructor (snapshot reward-state row, tests,
+ * callers that do not need byte-exactness) leaves them absent and the codec falls back to
+ * re-encoding {@link #relays} + a {@code null} metadata.
  *
  * <p>The {@code rawRelays}/{@code rawMetadata} accessors return the stored array directly (a
  * reference, not a copy) for the hot re-emit path; callers must not mutate it. The compact
@@ -63,15 +64,16 @@ public record PoolParameters(
   public PoolParameters {
     owners = List.copyOf(owners);
     relays = List.copyOf(relays);
-    // Defensive copy of the verbatim sub-CBOR (a reference into the cert/snapshot buffer otherwise).
+    // Defensive copy of the verbatim sub-CBOR (a reference into the cert/snapshot buffer
+    // otherwise).
     rawRelays = rawRelays == null ? Optional.empty() : rawRelays.map(byte[]::clone);
     rawMetadata = rawMetadata == null ? Optional.empty() : rawMetadata.map(byte[]::clone);
   }
 
   /**
    * The verbatim {@code relays} array CBOR captured at registration, if any. <b>The returned array
-   * is the stored reference, not a copy</b> — do not mutate it (the byte-exact re-emit path reads it
-   * directly).
+   * is the stored reference, not a copy</b> — do not mutate it (the byte-exact re-emit path reads
+   * it directly).
    */
   @Override
   public Optional<byte[]> rawRelays() {
@@ -116,5 +118,38 @@ public record PoolParameters(
   public PoolParameters withRawWire(Optional<byte[]> rawRelays, Optional<byte[]> rawMetadata) {
     return new PoolParameters(
         pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata);
+  }
+
+  /**
+   * Consume the OPTIONAL {@code leios_key} slot of {@code pool_params} if present, returning the
+   * number of CBOR items consumed (0 or 1).
+   *
+   * <p>The Leios {@code prototype-2026w30} ledger (cardano-ledger {@code fb8d6f8a8}) inserted
+   * {@code ? leios_key : leios_key/ nil} between {@code vrf_keyhash} and {@code pledge}, gated on
+   * protocol version ≥ 12 (Dijkstra). The flattened {@code pool_registration} cert is therefore 10
+   * or 11 elements. Upstream's {@code decodeStakePoolParamsFlat} disambiguates by peeking the token
+   * at this position; we do the same:
+   *
+   * <ul>
+   *   <li><b>array</b> (major type 4) ⇒ {@code leios_key = [pubkey96, pop48]} — consume it;
+   *   <li><b>null</b> (major type 7) ⇒ the slot is present but empty — consume it. Upstream's
+   *       decoder accepts this even though its encoder never emits it;
+   *   <li><b>anything else</b> (an unsigned integer ⇒ {@code pledge}) ⇒ the slot is absent; consume
+   *       nothing.
+   * </ul>
+   *
+   * <p>The key itself is not modelled: bean does not yet use the on-chain Leios key (upstream's
+   * committee still derives each pool's voting key from its pool id, and no era rule validates the
+   * possession proof), so tolerating the slot is sufficient to keep the fold advancing. Capturing
+   * it — needed before {@code GetStakePoolParams} can stay byte-exact against a stock node for a
+   * key-bearing pool — is tracked in {@code lode/research/leios/w30-delta.md}.
+   */
+  static int skipOptionalLeiosKey(CborReader r) {
+    int major = r.peekMajorType();
+    if (major == 4 || major == 7) {
+      r.skipValue();
+      return 1;
+    }
+    return 0;
   }
 }

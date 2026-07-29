@@ -241,20 +241,15 @@ public final class StakeDelegationCerts {
 
     public static final TxStakeCerts EMPTY =
         new TxStakeCerts(
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            java.util.Map.of(),
-            List.of());
+            List.of(), List.of(), List.of(), List.of(), List.of(), java.util.Map.of(), List.of());
 
     /**
      * Without an explicit ordered list (back-compat for callers that construct from the
      * type-bucketed lists — e.g. synthetic tests): the ordered list is <b>derived</b> from the
      * buckets in the historical grouped order (registrations, delegations, pool registrations, pool
-     * retirements, de-registrations, MIR) so those callers keep their exact previous fold behaviour.
-     * The wire decoder ({@link #decodeCertificates}) instead supplies the true transaction order.
+     * retirements, de-registrations, MIR) so those callers keep their exact previous fold
+     * behaviour. The wire decoder ({@link #decodeCertificates}) instead supplies the true
+     * transaction order.
      */
     public TxStakeCerts(
         List<PoolDelegation> poolDelegations,
@@ -482,6 +477,10 @@ public final class StakeDelegationCerts {
             case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)
               byte[] poolId = bytes(r.readByteString()); // operator (= pool id)
               byte[] vrf = bytes(r.readByteString()); // vrf_keyhash
+              // OPTIONAL leios_key (Leios prototype-2026w30, protocol version ≥ 12 ⇒ Dijkstra).
+              // Must be consumed BEFORE pledge or every later field shifts by one; reading pledge
+              // positionally here is what wedged the live magic-164 producer for ~58h.
+              int leiosKeyFields = PoolParameters.skipOptionalLeiosKey(r);
               long pledge = r.readUInt();
               long cost = r.readUInt();
               Ratio margin = readUnitInterval(r); // tag 30 [num, den]
@@ -501,7 +500,7 @@ public final class StakeDelegationCerts {
               // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so
               // it
               // is present iff the cert array has more than 9 elements.
-              byte[] rawMetadata = (read + 8) < n ? bytes(r.readRawItem()) : null;
+              byte[] rawMetadata = (read + 8 + leiosKeyFields) < n ? bytes(r.readRawItem()) : null;
               PoolRegistration p =
                   new PoolRegistration(
                       poolId,
@@ -510,7 +509,8 @@ public final class StakeDelegationCerts {
                           .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata)));
               poolRegistrations.add(p);
               ordered.add(p);
-              read += rawMetadata != null ? 9 : 8; // 7 params + relays (+ metadata) read here
+              // 7 params + relays (+ metadata) (+ the optional leios_key slot) read here
+              read += (rawMetadata != null ? 9 : 8) + leiosKeyFields;
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
               byte[] poolId = bytes(r.readByteString());
