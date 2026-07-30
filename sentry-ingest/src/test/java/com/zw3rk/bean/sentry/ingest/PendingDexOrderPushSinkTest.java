@@ -317,7 +317,7 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
-  void datumHashAndAbsentDatumAreNotTreatedAsInlinePendingOrders() throws InterruptedException {
+  void datumHashAndAbsentDatumStayVisibleWithoutInlineIntent() throws InterruptedException {
     try (PendingDexOrderPushSink sink = sink()) {
       for (byte[] transaction :
           List.of(
@@ -332,7 +332,15 @@ final class PendingDexOrderPushSinkTest {
         sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
 
         assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
-        assertNoHubPost();
+        assertTrue(hubHit.await(5, TimeUnit.SECONDS), "address-matched order stays visible");
+        Recorded post =
+            requests.stream()
+                .filter(r -> r.path().equals("/v1/stream/pending-order"))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(post.body().contains("\"status\":\"pending\""), post.body());
+        assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
+        assertFalse(post.body().contains("\"intent\""), post.body());
       }
     }
   }
