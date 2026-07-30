@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -127,10 +128,15 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
               List.of())) {
         outbound.start();
 
+        awaitTrue(
+            () -> sink.firstOfKind("peer_handshake_complete").isPresent(),
+            "the provider peer must complete its owner-visible handshake");
         assertTrue(
             chain.awaitPositioned(),
             "the provider must park at the synthetic tip before the fixture is revealed");
-        assertEquals(1, outbound.activePeers(), "the positioned provider connection is active");
+        awaitTrue(
+            () -> outbound.activePeers() == 1,
+            "the positioned provider peer must become active before the fixture is revealed");
         chain.reveal();
 
         SentryPayload.BlockHeaderSeen seen = null;
@@ -161,6 +167,15 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+  }
+
+  private static void awaitTrue(BooleanSupplier condition, String message)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+      Thread.sleep(25);
+    }
+    assertTrue(condition.getAsBoolean(), message);
   }
 
   /**
