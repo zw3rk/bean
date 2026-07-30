@@ -1422,6 +1422,178 @@ if rg -q 'from-genesis-indexer' "$CHECKER" "$REFRESH"; then
   fail "retired from-genesis-indexer policy exception remains"
 fi
 
+# A proposed nested symbol can be the intentional API seam even when its enclosing source shell is
+# not proposed. Close only its provider-owned API signature to a fixed point: Output reaches Value,
+# which reaches Asset. Value deliberately also has an adapter-needed consumer row; that consumer
+# classification must not suppress the exact provider closure. Unrelated stays outside the surface.
+git clone -q --no-hardlinks "$ROOT" "$TMP/r12-signature-fixed-point-repository"
+signature_repository="$TMP/r12-signature-fixed-point-repository"
+cp "$CHECKER" "$signature_repository/scripts/check-bean-supported-api.sh"
+cp "$REFRESH" "$signature_repository/scripts/refresh-bean-supported-api.sh"
+printf 'bean-supported-api synthetic fixture v1\n' \
+  >"$signature_repository/.bean-supported-api-synthetic-fixture"
+{
+  head -n 1 "$signature_repository/config/architecture/kalxas-extraction.paths"
+  {
+    tail -n +2 "$signature_repository/config/architecture/kalxas-extraction.paths"
+    printf 'classify\tgenerated/shared-contract\tliteral\t.bean-supported-api-synthetic-fixture\t-\tsplit-coordinator\t-\t-\t-\n'
+  } | LC_ALL=C sort
+} >"$TMP/r12-signature-kalxas.paths"
+mv "$TMP/r12-signature-kalxas.paths" \
+  "$signature_repository/config/architecture/kalxas-extraction.paths"
+signature_source="$signature_repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java"
+cat >"$signature_source" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+public final class Transaction {
+  public record Output(Value value) {}
+  public record Value(Asset asset) {}
+  public record Asset(long amount) {}
+  public record Unrelated(String value) {}
+}
+EOF
+signature_previous="$signature_repository/config/architecture/bean-supported-api.tsv"
+signature_previous_base=$(awk -F '\t' '$2 == "meta" { print $3 }' "$signature_previous")
+{
+  head -n 1 "$signature_previous"
+  {
+    tail -n +2 "$signature_previous"
+    printf 'API-FIXED-OUTPUT\ttype\t%s\tkalxas\tbean-index\tbean-index/src/main/java/fixture/OutputConsumer.java\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Output\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tproposed-supported\tfixture-neutral-output\tproject::ledger-conway@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime;api-only-jdeps-enforced\tfixture-direct-output\t-\tD-02A\tPROPOSED\n' \
+      "$signature_previous_base"
+    printf 'API-FIXED-VALUE\ttype\t%s\tkalxas\tbean-index\tbean-index/src/main/java/fixture/ValueConsumer.java\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Value\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tadapter-needed\tfixture-raw-value-consumer\tproject::ledger-conway@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime;api-only-jdeps-enforced\tfixture-direct-value\tPKG-14\tD-02A\tREMEDIATION-REQUIRED\n' \
+      "$signature_previous_base"
+  } | LC_ALL=C sort
+} >"$TMP/r12-signature-previous.tsv"
+mv "$TMP/r12-signature-previous.tsv" "$signature_previous"
+git -C "$signature_repository" add \
+  .bean-supported-api-synthetic-fixture \
+  config/architecture/bean-supported-api.tsv \
+  config/architecture/kalxas-extraction.paths \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java \
+  scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
+git -C "$signature_repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: install nested signature fixed-point fixture'
+signature_base=$(git -C "$signature_repository" rev-parse HEAD)
+signature_classes="$signature_repository/ledger-conway/build/classes/java/main"
+mkdir -p "$signature_classes"
+javac -d "$signature_classes" "$signature_source"
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/fixture/OutputConsumer.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Output\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tfixture-proposed-output\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/fixture/ValueConsumer.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Value\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tfixture-adapter-value\n'
+} >"$TMP/r12-signature-observations.tsv"
+"$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_base" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-table-1.tsv" >/dev/null
+signature_closure=$(awk -F '\t' '
+  $2 == "closure" &&
+    ($8 == "com.zw3rk.bean.ledger.conway.Transaction.Asset" ||
+     $8 == "com.zw3rk.bean.ledger.conway.Transaction.Value") {
+    print $8 "\t" $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-signature-table-1.tsv" | LC_ALL=C sort)
+[[ "$signature_closure" == \
+    $'com.zw3rk.bean.ledger.conway.Transaction.Asset\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.conway.Transaction.Value\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
+  || fail "refresh did not close the proposed Output(Value)->Asset signature: $signature_closure"
+if awk -F '\t' '
+    ($2 == "type" || $2 == "closure") &&
+      $10 == "proposed-supported" &&
+      ($8 == "com.zw3rk.bean.ledger.conway.Transaction" ||
+       $8 == "com.zw3rk.bean.ledger.conway.Transaction.Unrelated") {
+      found=1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$TMP/r12-signature-table-1.tsv"; then
+  fail "nested signature closure promoted the Transaction shell or unrelated sibling"
+fi
+signature_value_types=$(awk -F '\t' '
+  $2 == "type" &&
+    $8 == "com.zw3rk.bean.ledger.conway.Transaction.Value" {
+    print $10 "\t" $18
+  }
+' "$TMP/r12-signature-table-1.tsv")
+[[ "$signature_value_types" == $'adapter-needed\tREMEDIATION-REQUIRED' ]] \
+  || fail "provider closure erased the adapter-needed Value consumer: $signature_value_types"
+
+"$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_base" \
+  --previous "$TMP/r12-signature-table-1.tsv" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-table-2.tsv" >/dev/null
+cmp -s "$TMP/r12-signature-table-1.tsv" "$TMP/r12-signature-table-2.tsv" \
+  || fail "nested signature closure is not byte-identical on a second refresh"
+
+# Removing Output's edge retires both generated closure rows on the next exact-base refresh.
+cat >"$signature_source" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+public final class Transaction {
+  public record Output(long amount) {}
+  public record Value(Asset asset) {}
+  public record Asset(long amount) {}
+  public record Unrelated(String value) {}
+}
+EOF
+git -C "$signature_repository" add \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java
+git -C "$signature_repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: retire nested signature edge'
+signature_retired_base=$(git -C "$signature_repository" rev-parse HEAD)
+rm -rf "$signature_classes"
+mkdir -p "$signature_classes"
+javac -d "$signature_classes" "$signature_source"
+"$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_retired_base" \
+  --previous "$TMP/r12-signature-table-1.tsv" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-retired.tsv" >/dev/null
+if awk -F '\t' '
+    $2 == "closure" &&
+      ($8 == "com.zw3rk.bean.ledger.conway.Transaction.Asset" ||
+       $8 == "com.zw3rk.bean.ledger.conway.Transaction.Value") {
+      found=1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$TMP/r12-signature-retired.tsv"; then
+  fail "nested signature refresh retained closure after its reachable edge disappeared"
+fi
+
+# A reachable hard-denied type is never made proposed by the provider fixed point.
+cat >"$signature_source" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+public final class Transaction {
+  public record Output(Mempool state) {}
+  public record Mempool(long size) {}
+  public record Unrelated(String value) {}
+}
+EOF
+git -C "$signature_repository" add \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java
+git -C "$signature_repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: expose hard-denied nested signature'
+signature_denied_base=$(git -C "$signature_repository" rev-parse HEAD)
+rm -rf "$signature_classes"
+mkdir -p "$signature_classes"
+javac -d "$signature_classes" "$signature_source"
+if output=$("$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_denied_base" \
+  --previous "$TMP/r12-signature-retired.tsv" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-denied.tsv" 2>&1); then
+  fail "nested signature fixed point accepted a hard-denied type"
+fi
+assert_contains "nested signature fixed-point hard deny" "$output" \
+  "generated nested API leaks hard-denied signature"
+[[ ! -e "$TMP/r12-signature-denied.tsv" ]] \
+  || fail "failed hard-denied signature refresh published an output"
+
+if [[ "${BEAN_SUPPORTED_API_SIGNATURE_FIXED_POINT_ONLY:-0}" == "1" ]]; then
+  echo "PASS: bean supported API nested signature fixed-point fixture"
+  exit 0
+fi
+
 # A direct consumer observation can disappear while the top-level provider remains supported by a
 # different consumer. The refresh must still inventory every generated nested class under that
 # exact proposed source. Model Cert.RegStaking with fixture bytecode so this regression stays fast
