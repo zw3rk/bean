@@ -36,6 +36,7 @@ final class KalxasHttpValueBoundaryTest {
           "com.zw3rk.bean.index.http.KupoJson",
           "com.zw3rk.bean.index.http.MinswapV2PoolPairApi",
           "com.zw3rk.bean.index.http.OgmiosRpc",
+          "com.zw3rk.bean.index.node.ConwayGenTx",
           "com.zw3rk.bean.index.http.RichHttpServer",
           "com.zw3rk.bean.index.http.scan.ScanAddressApi",
           "com.zw3rk.bean.index.http.scan.ScanAssetApi",
@@ -57,6 +58,18 @@ final class KalxasHttpValueBoundaryTest {
         assertFalse(
             constantPool.contains("com/zw3rk/bean/ledger/conway/MultiAsset"),
             () -> className + " observes the private ledger MultiAsset");
+        assertFalse(
+            constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayApplyTxErr"),
+            () -> className + " observes the private ledger rejection hierarchy");
+        assertFalse(
+            constantPool.contains("com/zw3rk/bean/ledger/conway/HardForkApplyTxErrCodec"),
+            () -> className + " observes the private ledger rejection codec");
+        assertFalse(
+            constantPool.contains("com/zw3rk/bean/ledger/conway/Transaction$Input"),
+            () -> className + " observes the private ledger transaction input");
+        assertFalse(
+            constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayTx"),
+            () -> className + " observes the private Conway transaction implementation");
       }
     }
   }
