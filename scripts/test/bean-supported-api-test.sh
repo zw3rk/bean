@@ -70,6 +70,22 @@ expect_r12_failure() {
   assert_contains "$label authority" "$output" "AUTHORITY PROPOSES_D02B_NOT_ACCEPTED"
 }
 
+expect_source_closed_failure() {
+  local label=$1
+  local expected=$2
+  local table=$3
+  local observations=$4
+  shift 4
+  local output
+  if output=$(BEAN_SUPPORTED_API_TABLE="$table" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$observations" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+    "$CHECKER" --epoch R12 --require-source-closed "$@" 2>&1); then
+    fail "$label unexpectedly passed"
+  fi
+  assert_contains "$label" "$output" "$expected"
+}
+
 resort_table() {
   local table=$1
   {
@@ -106,6 +122,26 @@ add_internal_node_closure() {
   printf '%s\tclosure\t%s\tzw3rk\tnode-diffusion\t%s\tnode-diffusion\t%s\t%s\tcurrent-closure\tapi-nested-internal\t-\tlockstep-0.x\tapi-only-jdeps-enforced\tnonpublic-generated-nested+jdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' \
     "$id" "$BASE" "$provider_source" "$provider_symbol" "$provider_source" \
     >>"$directory/api.tsv"
+  resort_table "$directory/api.tsv"
+}
+
+write_source_closed_fixture() {
+  local directory=$1
+  write_fixture "$directory"
+  perl -ni -e 'print unless /^API-0002\t/' "$directory/api.tsv"
+  perl -ni -e 'print unless /^bitgongjakso\twallet\t/' "$directory/observations.tsv"
+  {
+    printf 'ARTIFACT-CBOR\tartifact\t%s\tkalxas\tanalytics\t-\tcbor\tcandidate-artifact\tcbor/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
+      "$BASE"
+    printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-16C,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+      "$BASE"
+    printf 'CONFIG-ANALYTICS-COMPILECLASSPATH\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tcompileClasspath\tanalytics/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+      "$BASE"
+    printf 'DIST-KALXAS\tdistribution\t%s\tkalxas\tanalytics\t-\tgradle\tapplication+installDist\t-\toverapproximation\tdestination-closure-not-measured\t-\tlockstep-0.x\truntimeClasspath\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+      "$BASE"
+    printf 'NATIVE-CRYPTO\tnative\t%s\tzw3rk\tcrypto\tcrypto/build.gradle.kts\tnix\tlibsodium+blst\tflake.nix\trequired\tnative-runtime-bundle\t-\tlockstep-0.x\truntime\tfixture\tPKG-16,PKG-16B\tD-02A\tBLOCKED-D06\n' \
+      "$BASE"
+  } >>"$directory/api.tsv"
   resort_table "$directory/api.tsv"
 }
 
@@ -511,6 +547,100 @@ if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
 fi
 assert_contains "remediated authority" "$(<"$TMP/remediated.out")" \
   "NOT_D02B_NOT_PUBLICATION_AUTHORITY"
+
+write_source_closed_fixture "$TMP/source-closed"
+source_closed=$(BEAN_SUPPORTED_API_TABLE="$TMP/source-closed/api.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/source-closed/observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" \
+  "$CHECKER" --epoch R12 --require-source-closed)
+assert_contains "source-closed status" "$source_closed" "STATUS SOURCE_CLOSED"
+assert_contains "source-closed counts" "$source_closed" \
+  "source_remediation_rows=0 evidence_deferred_rows=5 unexpected_non_source_rows=0"
+assert_contains "source-closed evidence counts" "$source_closed" \
+  "evidence_deferrals artifact=1 native=1 configuration=1 distribution=1 closure-current=1"
+assert_contains "source-closed evidence status" "$source_closed" \
+  "EVIDENCE_STATUS DEFERRED_NOT_EVALUATED"
+assert_contains "source-closed D02B authority" "$source_closed" \
+  "NOT_D02B_NOT_PUBLICATION_AUTHORITY"
+assert_contains "source-closed cut authority" "$source_closed" \
+  "NOT_EVIDENCE_NOT_CUT_AUTHORITY"
+
+expect_source_closed_failure "source-closed is R12-only" \
+  "--require-source-closed requires --epoch R12" \
+  "$TMP/source-closed/api.tsv" "$TMP/source-closed/observations.tsv" --epoch R10
+expect_source_closed_failure "source-closed and remediated are exclusive" \
+  "--require-source-closed cannot be combined with --require-remediated" \
+  "$TMP/source-closed/api.tsv" "$TMP/source-closed/observations.tsv" \
+  --require-remediated
+expect_source_closed_failure "source-closed cannot emit observations" \
+  "--require-source-closed validates only the normal frozen table" \
+  "$TMP/source-closed/api.tsv" "$TMP/source-closed/observations.tsv" \
+  --emit-observations
+expect_source_closed_failure "source-closed cannot select an observation base" \
+  "--require-source-closed validates only the normal frozen table" \
+  "$TMP/source-closed/api.tsv" "$TMP/source-closed/observations.tsv" \
+  --emit-observations --observations-base HEAD
+expect_source_closed_failure "source-closed cannot validate generated output" \
+  "--require-source-closed validates only the normal frozen table" \
+  "$TMP/source-closed/api.tsv" "$TMP/source-closed/observations.tsv" \
+  --validate-generated "$TMP/source-closed/generated.paths"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-type-red"
+sed -n '/^API-0002\t/p' "$TMP/positive/api.tsv" \
+  >>"$TMP/source-closed-type-red/api.tsv"
+sed -n '/^bitgongjakso\twallet\t/p' "$TMP/positive/observations.tsv" \
+  >>"$TMP/source-closed-type-red/observations.tsv"
+resort_table "$TMP/source-closed-type-red/api.tsv"
+expect_source_closed_failure "source-closed rejects type remediation" \
+  "--require-source-closed: 1 kind=type remediation rows remain" \
+  "$TMP/source-closed-type-red/api.tsv" \
+  "$TMP/source-closed-type-red/observations.tsv"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-artifact-shape"
+perl -0pi -e \
+  's/ARTIFACT-CBOR\tartifact\t/ARTIFACT-CBOR\tservice\t/' \
+  "$TMP/source-closed-artifact-shape/api.tsv"
+expect_source_closed_failure "source-closed rejects artifact-shaped service deferral" \
+  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "$TMP/source-closed-artifact-shape/api.tsv" \
+  "$TMP/source-closed-artifact-shape/observations.tsv"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-native-shape"
+perl -0pi -e \
+  's/^(NATIVE-CRYPTO\t.*\t)BLOCKED-D06$/${1}REMEDIATION-REQUIRED/m' \
+  "$TMP/source-closed-native-shape/api.tsv"
+expect_source_closed_failure "source-closed rejects non-deferred native red" \
+  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "$TMP/source-closed-native-shape/api.tsv" \
+  "$TMP/source-closed-native-shape/observations.tsv"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-config-shape"
+perl -0pi -e \
+  's/^(CONFIG-ANALYTICS-COMPILECLASSPATH\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
+  "$TMP/source-closed-config-shape/api.tsv"
+expect_source_closed_failure "source-closed rejects blocked configuration deferral" \
+  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "$TMP/source-closed-config-shape/api.tsv" \
+  "$TMP/source-closed-config-shape/observations.tsv"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-distribution-shape"
+perl -0pi -e \
+  's/^(DIST-KALXAS\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
+  "$TMP/source-closed-distribution-shape/api.tsv"
+expect_source_closed_failure "source-closed rejects blocked distribution deferral" \
+  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "$TMP/source-closed-distribution-shape/api.tsv" \
+  "$TMP/source-closed-distribution-shape/observations.tsv"
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-closure-shape"
+perl -0pi -e \
+  's/^(CLOSURE-CURRENT\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
+  "$TMP/source-closed-closure-shape/api.tsv"
+expect_source_closed_failure "source-closed rejects blocked global closure deferral" \
+  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "$TMP/source-closed-closure-shape/api.tsv" \
+  "$TMP/source-closed-closure-shape/observations.tsv"
+
 if "$CHECKER" --local-split-acceptance-bundle "$TMP/positive" \
   >"$TMP/removed-waiver.out" 2>&1; then
   fail "removed local split acceptance waiver unexpectedly passed"

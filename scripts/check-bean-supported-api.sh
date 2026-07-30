@@ -134,7 +134,8 @@ PERL_BARRIER
 
 usage() {
   cat <<'EOF'
-usage: check-bean-supported-api.sh [--epoch R10|R12] [--require-remediated]
+usage: check-bean-supported-api.sh [--epoch R10|R12]
+                                   [--require-remediated|--require-source-closed]
                                    [--emit-observations]
                                    [--observations-base COMMIT]
                                    [--validate-generated MANIFEST] [REPOSITORY]
@@ -143,6 +144,9 @@ The default mode validates the exact proposal census and permits explicitly reco
 The default epoch is the immutable R10 census. R12 must be selected explicitly.
 --require-remediated rejects every adapter/prohibited/overapproximation row, but still grants no
 D-02B, publication, source-cut, remote, or deployment authority.
+--require-source-closed is R12-only. It rejects every type remediation and permits only the
+artifact, native, configuration, distribution, and CLOSURE-CURRENT evidence deferrals. It validates
+only the normal frozen table and grants no evidence, D-02B, publication, or source-cut authority.
 --observations-base is a refresh-only input for --emit-observations. It extracts observations from
 the named committed tree without relaxing the default pinned-census validation path.
 --validate-generated is a refresh-only validation path. It applies the full real-census checks
@@ -151,6 +155,7 @@ EOF
 }
 
 REQUIRE_REMEDIATED=0
+REQUIRE_SOURCE_CLOSED=0
 EMIT_OBSERVATIONS=0
 OBSERVATIONS_BASE=
 GENERATED_MANIFEST=
@@ -169,6 +174,7 @@ while (($#)); do
       EPOCH=$1
       ;;
     --require-remediated) REQUIRE_REMEDIATED=1 ;;
+    --require-source-closed) REQUIRE_SOURCE_CLOSED=1 ;;
     --emit-observations) EMIT_OBSERVATIONS=1 ;;
     --observations-base)
       shift
@@ -213,6 +219,20 @@ case "$EPOCH" in
     ;;
 esac
 
+if [[ "$REQUIRE_SOURCE_CLOSED" -eq 1 && "$EPOCH" != R12 ]]; then
+  printf '✗ --require-source-closed requires --epoch R12\n' >&2
+  exit 2
+fi
+if [[ "$REQUIRE_SOURCE_CLOSED" -eq 1 && "$REQUIRE_REMEDIATED" -eq 1 ]]; then
+  printf '✗ --require-source-closed cannot be combined with --require-remediated\n' >&2
+  exit 2
+fi
+if [[ "$REQUIRE_SOURCE_CLOSED" -eq 1 \
+    && ("$EMIT_OBSERVATIONS" -eq 1 || -n "$OBSERVATIONS_BASE" \
+      || -n "$GENERATED_MANIFEST") ]]; then
+  printf '✗ --require-source-closed validates only the normal frozen table\n' >&2
+  exit 2
+fi
 if [[ -n "$OBSERVATIONS_BASE" && "$EMIT_OBSERVATIONS" -ne 1 ]]; then
   printf '✗ --observations-base requires --emit-observations\n' >&2
   exit 2
@@ -518,7 +538,8 @@ run_validation() {
       --emit-symbol-closure "$validation_root"
   )
   perl - "$validation_root" "$TABLE" "$OBSERVATIONS" "$FIXTURE_BASE" \
-  "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
+  "$REQUIRE_REMEDIATED" "$REQUIRE_SOURCE_CLOSED" "$EMIT_OBSERVATIONS" \
+  "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
   "$FIXTURE_PROJECT_EDGES" "$node_diagnostics_supported_symbols" "$EPOCH" \
   "$GENERATED_MANIFEST" "$preflight_only" <<'PERL'
@@ -531,10 +552,10 @@ use File::Find qw(find);
 $| = 1;
 
 my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
-    $emit_observations, $fixture_changed_paths, $fixture_universal_base,
-    $fixture_universal_current, $observations_base, $fixture_project_edges,
-    $node_diagnostics_supported_symbols, $epoch, $generated_manifest,
-    $preflight_only) = @ARGV;
+    $require_source_closed, $emit_observations, $fixture_changed_paths,
+    $fixture_universal_base, $fixture_universal_current, $observations_base,
+    $fixture_project_edges, $node_diagnostics_supported_symbols, $epoch,
+    $generated_manifest, $preflight_only) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -1960,6 +1981,39 @@ my @remediation = grep {
     || $_->{status} eq "OVERAPPROXIMATION"
 } @rows;
 
+sub evidence_deferral_shape {
+  my ($row) = @_;
+  return "artifact"
+    if $row->{kind} eq "artifact" && $row->{status} eq "BLOCKED-D06";
+  return "native"
+    if $row->{kind} eq "native" && $row->{status} eq "BLOCKED-D06";
+  return "configuration"
+    if $row->{kind} eq "configuration"
+      && $row->{classification} eq "overapproximation"
+      && $row->{status} eq "OVERAPPROXIMATION";
+  return "distribution"
+    if $row->{kind} eq "distribution"
+      && $row->{classification} eq "overapproximation"
+      && $row->{status} eq "OVERAPPROXIMATION";
+  return "closure-current"
+    if $row->{kind} eq "closure"
+      && $row->{id} eq "CLOSURE-CURRENT"
+      && $row->{classification} eq "overapproximation"
+      && $row->{status} eq "OVERAPPROXIMATION";
+  return "";
+}
+
+my @source_remediation =
+  grep { $_->{kind} eq "type" } @remediation;
+my @evidence_deferred =
+  grep { evidence_deferral_shape($_) ne "" } @remediation;
+my @unexpected_non_source = grep {
+  $_->{kind} ne "type" && evidence_deferral_shape($_) eq ""
+} @remediation;
+my %evidence_deferral_count;
+++ $evidence_deferral_count{evidence_deferral_shape($_)}
+  for @evidence_deferred;
+
 my @type_rows = grep { $_->{kind} eq "type" } @rows;
 my %symbol;
 my %owner_symbol;
@@ -1971,7 +2025,7 @@ for my $row (@type_rows) {
 }
 
 print "BASE $base\n";
-print "STATUS PROPOSAL_ONLY\n";
+print "STATUS " . ($require_source_closed ? "SOURCE_CLOSURE_CHECK" : "PROPOSAL_ONLY") . "\n";
 print "types=" . scalar(@type_rows)
   . " distinct_symbols=" . scalar(keys %symbol)
   . " owner_symbols=" . scalar(keys %owner_symbol);
@@ -1994,6 +2048,26 @@ if ($require_remediated) {
   fail("--require-remediated: " . scalar(@remediation)
     . " remediation/blocked/overapproximation rows remain") if @remediation;
   print "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";
+}
+if ($require_source_closed) {
+  print "source_remediation_rows=" . scalar(@source_remediation)
+    . " evidence_deferred_rows=" . scalar(@evidence_deferred)
+    . " unexpected_non_source_rows=" . scalar(@unexpected_non_source) . "\n";
+  print "evidence_deferrals"
+    . " artifact=" . ($evidence_deferral_count{artifact} // 0)
+    . " native=" . ($evidence_deferral_count{native} // 0)
+    . " configuration=" . ($evidence_deferral_count{configuration} // 0)
+    . " distribution=" . ($evidence_deferral_count{distribution} // 0)
+    . " closure-current=" . ($evidence_deferral_count{"closure-current"} // 0)
+    . "\n";
+  print "EVIDENCE_STATUS DEFERRED_NOT_EVALUATED\n";
+  print "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";
+  print "NOT_EVIDENCE_NOT_CUT_AUTHORITY\n";
+  fail("--require-source-closed: " . scalar(@source_remediation)
+    . " kind=type remediation rows remain") if @source_remediation;
+  fail("--require-source-closed: " . scalar(@unexpected_non_source)
+    . " unexpected non-source red rows remain") if @unexpected_non_source;
+  print "STATUS SOURCE_CLOSED\n";
 }
 PERL
 }
