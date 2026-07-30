@@ -89,6 +89,45 @@ final class LedgerStateEventProjectionTest {
   }
 
   @Test
+  void projectsVoteDelegationAndUnregistrationInCertificateOrder() {
+    Credential stake = Credential.keyHash(filled(28, 0x11));
+    Credential drep = Credential.scriptHash(filled(28, 0x22));
+    byte[] pool = filled(28, 0x33);
+
+    LedgerStateEventProjection.Events events =
+        LedgerStateEventProjection.fromBlockTransaction(
+            transaction(
+                true,
+                new Cert.DelegStaking(stake, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drep))),
+                new Cert.UnRegStaking(stake, OptionalLong.of(2_000_000L)),
+                new Cert.RegDeleg(
+                    stake,
+                    new Cert.Delegatee.StakeVote(pool, new Cert.DRep.AlwaysAbstain()),
+                    2_000_000L),
+                new Cert.DelegStaking(stake, new Cert.Delegatee.Stake(pool)),
+                new Cert.DelegStaking(
+                    stake, new Cert.Delegatee.Vote(new Cert.DRep.AlwaysNoConfidence()))));
+
+    assertEquals(4, events.vote().size(), "pool-only delegation carries no vote event");
+
+    LedgerStateEventProjection.VoteDelegated credentialDelegation =
+        assertInstanceOf(LedgerStateEventProjection.VoteDelegated.class, events.vote().getFirst());
+    LedgerStateEventProjection.CredentialDRep credentialDRep =
+        assertInstanceOf(
+            LedgerStateEventProjection.CredentialDRep.class, credentialDelegation.drep());
+    assertArrayEquals(stake.hash(), credentialDelegation.credential().hash());
+    assertArrayEquals(drep.hash(), credentialDRep.credential().hash());
+
+    assertInstanceOf(LedgerStateEventProjection.VoteDelegationCleared.class, events.vote().get(1));
+    LedgerStateEventProjection.VoteDelegated abstain =
+        assertInstanceOf(LedgerStateEventProjection.VoteDelegated.class, events.vote().get(2));
+    assertInstanceOf(LedgerStateEventProjection.AlwaysAbstain.class, abstain.drep());
+    LedgerStateEventProjection.VoteDelegated noConfidence =
+        assertInstanceOf(LedgerStateEventProjection.VoteDelegated.class, events.vote().get(3));
+    assertInstanceOf(LedgerStateEventProjection.AlwaysNoConfidence.class, noConfidence.drep());
+  }
+
+  @Test
   void phaseTwoInvalidTransactionProjectsNoLedgerStateChanges() {
     Credential stake = Credential.keyHash(filled(28, 0x55));
     LedgerStateEventProjection.Events events =
@@ -100,6 +139,7 @@ final class LedgerStateEventProjectionTest {
 
     assertEquals(List.of(), events.stake());
     assertEquals(List.of(), events.committee());
+    assertEquals(List.of(), events.vote());
   }
 
   @Test
