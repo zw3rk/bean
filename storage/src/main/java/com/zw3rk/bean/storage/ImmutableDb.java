@@ -601,9 +601,9 @@ public final class ImmutableDb implements AutoCloseable {
           throw new StorageException(
               "discontinuous immutable block numbers: " + previousBlock + " then " + loc.blockNo());
         }
-        if (strict && previousSlot != null && loc.slotNo() <= previousSlot) {
+        if (strict && previousSlot != null && loc.slotNo() < previousSlot) {
           throw new StorageException(
-              "non-increasing immutable slots: " + previousSlot + " then " + loc.slotNo());
+              "decreasing immutable slots: " + previousSlot + " then " + loc.slotNo());
         }
         attemptedRecords++;
         indexLocated(id, loc);
