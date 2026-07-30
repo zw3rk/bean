@@ -41,7 +41,8 @@ import java.util.function.Consumer;
  * Opens the zw3rk-owned inbound N2N responder bundle behind an owner-neutral, session-owned facade.
  *
  * <p>The supplied {@link ChainView} is strictly read-only: every method returns an immutable value
- * or owned byte snapshot. Lifecycle/violation observations use a bounded, loss-accounted queue.
+ * or owned byte snapshot. Optional lifecycle/violation telemetry uses a bounded, loss-accounted
+ * queue; owner resource accounting can instead use the direct, lossless {@link ConnectionObserver}.
  * Transactions either apply synchronous backpressure through an explicit copied {@link
  * TransactionDelivery} capability or use the queue's lossless-while-running fallback.
  */
@@ -86,12 +87,42 @@ public final class InboundN2nListener {
       ChainViewFactory peerChains,
       PeerAdvertisement peerAdvertisement)
       throws IOException {
+    return open(
+        settings,
+        sharedChain,
+        peerChains,
+        peerAdvertisement,
+        new ConnectionObserver() {
+          @Override
+          public void onConnected(String peer) {}
+
+          @Override
+          public void onDisconnected(String peer) {}
+        });
+  }
+
+  /**
+   * Open a bound listener with direct, lossless connection lifecycle callbacks.
+   *
+   * <p>The observer is called synchronously by the provider's connection lifecycle and is
+   * independent of the bounded {@link N2nResponderSession.Event} telemetry queue. Implementations
+   * must be thread-safe, fast, and non-throwing.
+   */
+  public static N2nResponderSession open(
+      Settings settings,
+      ChainView sharedChain,
+      ChainViewFactory peerChains,
+      PeerAdvertisement peerAdvertisement,
+      ConnectionObserver connectionObserver)
+      throws IOException {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(sharedChain, "sharedChain");
     Objects.requireNonNull(peerChains, "peerChains");
     Objects.requireNonNull(peerAdvertisement, "peerAdvertisement");
+    Objects.requireNonNull(connectionObserver, "connectionObserver");
     return fromController(
-        new RelayController(settings, sharedChain, peerChains, peerAdvertisement));
+        new RelayController(
+            settings, sharedChain, peerChains, peerAdvertisement, connectionObserver));
   }
 
   /** Listener limits and fixed peer-sharing advertisement. */
@@ -249,6 +280,17 @@ public final class InboundN2nListener {
   @FunctionalInterface
   public interface PeerAdvertisement {
     List<PeerDeliveryObserver.Peer> peers(int limit);
+  }
+
+  /**
+   * Direct connection lifecycle capability for owner-local resource accounting.
+   *
+   * <p>Unlike optional session telemetry, these callbacks never pass through a bounded queue.
+   */
+  public interface ConnectionObserver {
+    void onConnected(String peer);
+
+    void onDisconnected(String peer);
   }
 
   /**
@@ -531,7 +573,8 @@ public final class InboundN2nListener {
         Settings settings,
         ChainView sharedChain,
         ChainViewFactory peerChains,
-        PeerAdvertisement peerAdvertisement)
+        PeerAdvertisement peerAdvertisement,
+        ConnectionObserver connectionObserver)
         throws IOException {
       events = new ArrayBlockingQueue<>(settings.eventBufferCapacity());
       ChainReader reader = adapt(sharedChain, "?", this::emit);
@@ -548,8 +591,14 @@ public final class InboundN2nListener {
                           peerChains.forPeer(peer), "peerChains returned a null view"),
                       peer,
                       this::emit),
-              peer -> emit(new N2nResponderSession.Event.Connected(peer, Instant.now())),
-              peer -> emit(new N2nResponderSession.Event.Disconnected(peer, Instant.now())),
+              peer -> {
+                emit(new N2nResponderSession.Event.Connected(peer, Instant.now()));
+                connectionObserver.onConnected(peer);
+              },
+              peer -> {
+                emit(new N2nResponderSession.Event.Disconnected(peer, Instant.now()));
+                connectionObserver.onDisconnected(peer);
+              },
               settings.maxConnections(),
               settings.forwardedInbound(),
               settings.expectProxyHeader());

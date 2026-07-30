@@ -258,7 +258,6 @@ public final class RelayService implements AutoCloseable {
   private volatile RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
-  private volatile Thread relayEvents;
   // 2026-07-17 freshness: optional network-follow of the bootstrap(s) into the served window (keeps
   // it fresh between the producer's block-pushes). A FANOUT of follows (one per resolved upstream
   // IP)
@@ -510,11 +509,7 @@ public final class RelayService implements AutoCloseable {
         InboundN2nListener.open(
             listenerSettings,
             sharedView,
-            peer -> {
-              peerRegistry.onConnect(peer);
-              System.out.printf("📡 relay peer connected: %s%n", peer);
-              return chainView(perPeerDiffusionReader(window, peer, peerRegistry, relayDiffusion));
-            },
+            peer -> chainView(perPeerDiffusionReader(window, peer, peerRegistry, relayDiffusion)),
             limit -> {
               java.util.function.IntFunction<List<PeerAddress>> source = advertisePeerSource;
               return source == null
@@ -522,6 +517,19 @@ public final class RelayService implements AutoCloseable {
                   : source.apply(limit).stream()
                       .map(peer -> new PeerDeliveryObserver.Peer(peer.addressBytes(), peer.port()))
                       .toList();
+            },
+            new InboundN2nListener.ConnectionObserver() {
+              @Override
+              public void onConnected(String peer) {
+                peerRegistry.onConnect(peer);
+                System.out.printf("📡 relay peer connected: %s%n", peer);
+              }
+
+              @Override
+              public void onDisconnected(String peer) {
+                peerRegistry.onDisconnect(peer);
+                System.out.printf("📴 relay peer disconnected: %s%n", peer);
+              }
             });
     // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
     // plumbing) and emits one scrapable line per interval; started/stopped with the service. When
@@ -650,7 +658,6 @@ public final class RelayService implements AutoCloseable {
     // else: no direct upstream — a pure-swarm fan-out machine gets its chain from peer machines
     // only.
     relay.start();
-    relayEvents = Thread.ofVirtual().name("relay-inbound-events").start(this::observeRelayEvents);
     heartbeat.start(); // begin emitting the relay-fleet health line (peer counts + tip + parked)
     // #89: outbound peering — dial the configured public bootstrap relays so real pools discover +
     // dial us and pull our chain. Requires an advertise address (the reachable PeerSharing answer);
@@ -707,33 +714,6 @@ public final class RelayService implements AutoCloseable {
       System.out.printf(
           "🌐 relay: network-follow %d upstream(s) of %s into the window%n",
           followers.size(), bootstrap.get(0).host());
-    }
-  }
-
-  private void observeRelayEvents() {
-    while (running.get() && !relay.isClosed()) {
-      try {
-        Optional<N2nResponderSession.Event> next = relay.poll(Duration.ofSeconds(1));
-        if (next.isEmpty()) {
-          continue;
-        }
-        switch (next.orElseThrow()) {
-          case N2nResponderSession.Event.Connected ignored -> {}
-          case N2nResponderSession.Event.Disconnected disconnected -> {
-            peerRegistry.onDisconnect(disconnected.peer());
-            System.out.printf("📴 relay peer disconnected: %s%n", disconnected.peer());
-          }
-          case N2nResponderSession.Event.Closed ignored -> {
-            return;
-          }
-          default -> {
-            // Per-peer readers own diffusion telemetry; other session events need no relay action.
-          }
-        }
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return;
-      }
     }
   }
 

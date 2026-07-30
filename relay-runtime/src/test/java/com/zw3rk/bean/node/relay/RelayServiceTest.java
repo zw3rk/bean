@@ -138,6 +138,7 @@ final class RelayServiceTest {
         assertInstanceOf(
             HandshakeResult.Accepted.class,
             HandshakeClient.negotiate(peer.channel(MiniProtocolId.HANDSHAKE), MAGIC));
+        await(() -> relay.peerRegistry().snapshot().activeConnections() == 1, 5_000);
 
         ChainSyncClient chainSync = new ChainSyncClient(peer.channel(MiniProtocolId.CHAIN_SYNC));
         assertInstanceOf(
@@ -162,6 +163,7 @@ final class RelayServiceTest {
               "block " + i + " byte-exact from the relay");
         }
         peer.close();
+        await(() -> relay.peerRegistry().snapshot().activeConnections() == 0, 5_000);
       }
     }
     upstreamDb.close();
