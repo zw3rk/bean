@@ -23,8 +23,7 @@ import com.zw3rk.bean.dex.pending.PendingOrderDetector;
 import com.zw3rk.bean.dex.pending.PendingOrderOutput;
 import com.zw3rk.bean.dex.pending.PendingOrders;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.SentryEvent;
@@ -144,17 +143,16 @@ public final class PendingDexOrderPushSink implements MetadataSink {
       if (resp.statusCode() != 200) {
         return;
       }
-      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(resp.body());
-      LedgerTransactionProjection.TransactionView projected =
-          LedgerTransactionProjection.fromEraNeutralStandalone(resp.body());
-      String txId = HexFormat.of().formatHex(ConwayTx.txId(decoded.rawBody()));
+      LedgerIndexingProjection.IndexingView projected =
+          LedgerIndexingProjection.fromEraNeutralStandalone(resp.body());
+      String txId = HexFormat.of().formatHex(projected.transaction().txId());
       if (seenTx.txId().length > 0 && !txId.equals(HexFormat.of().formatHex(seenTx.txId()))) {
         return; // do not stream an order for a body whose announced id disagrees
       }
-      reconcileConsumed(network, decoded.body(), observedAtUnixNanos);
+      reconcileConsumed(network, projected.transaction().inputs(), observedAtUnixNanos);
       for (var order :
           new PendingOrderDetector(registryFactory.apply(network))
-              .detect(pendingOutputs(decoded.body(), projected), txId)) {
+              .detect(pendingOutputs(projected), txId)) {
         String key = network + ":" + PendingOrders.key(order);
         synchronized (seen) {
           if (seen.putIfAbsent(key, Boolean.TRUE) != null) {
@@ -180,28 +178,34 @@ public final class PendingDexOrderPushSink implements MetadataSink {
   }
 
   private static List<PendingOrderOutput> pendingOutputs(
-      Transaction transaction, LedgerTransactionProjection.TransactionView projected) {
-    List<Transaction.Output> rawOutputs = transaction.outputs();
-    List<LedgerTransactionProjection.Output> projectedOutputs = projected.outputs();
-    if (rawOutputs.size() != projectedOutputs.size()) {
-      throw new IllegalArgumentException("raw and projected output counts disagree");
-    }
-    List<PendingOrderOutput> outputs = new ArrayList<>(rawOutputs.size());
-    for (int i = 0; i < rawOutputs.size(); i++) {
-      Transaction.Output raw = rawOutputs.get(i);
-      LedgerTransactionProjection.Value value = projectedOutputs.get(i).value();
+      LedgerIndexingProjection.IndexingView projected) {
+    List<LedgerIndexingProjection.Output> declaredOutputs = projected.declared().outputs();
+    List<PendingOrderOutput> outputs = new ArrayList<>(declaredOutputs.size());
+    for (LedgerIndexingProjection.Output output : declaredOutputs) {
+      LedgerTransactionProjection.Value value = output.value();
       outputs.add(
           new PendingOrderOutput(
-              raw.address(),
+              output.address(),
               LedgerValueAdapter.multiAsset(value),
               value.lovelace(),
-              Optional.ofNullable(raw.datum() == null ? null : raw.datum().inline())));
+              inlineDatum(output.datum())));
     }
     return List.copyOf(outputs);
   }
 
-  private void reconcileConsumed(String network, Transaction tx, long observedAtUnixNanos) {
-    for (Transaction.Input input : tx.inputs()) {
+  private static Optional<byte[]> inlineDatum(
+      Optional<LedgerIndexingProjection.OutputDatum> datum) {
+    return datum.flatMap(
+        value ->
+            switch (value) {
+              case LedgerIndexingProjection.InlineDatum inline -> Optional.of(inline.cbor());
+              case LedgerIndexingProjection.DatumHash ignored -> Optional.empty();
+            });
+  }
+
+  private void reconcileConsumed(
+      String network, List<LedgerTransactionProjection.Input> inputs, long observedAtUnixNanos) {
+    for (LedgerTransactionProjection.Input input : inputs) {
       String key = network + ":" + PendingOrders.key(input.txId(), input.index());
       PendingDexOrder filled;
       synchronized (pending) {

@@ -89,6 +89,18 @@ public final class LedgerIndexingProjection {
   }
 
   /**
+   * Project one exact Conway or Dijkstra standalone transaction envelope.
+   *
+   * <p>The owner-neutral transaction projection admits exactly the definite three-element Dijkstra
+   * and four-element Conway forms, consumes the complete input, and preserves the exact transaction
+   * components. This facade then derives the same declared body, applied effects, and witness
+   * artifacts as its Conway-only entry.
+   */
+  public static IndexingView fromEraNeutralStandalone(byte[] standaloneCbor) {
+    return projectTrusted(LedgerTransactionProjection.fromEraNeutralStandalone(standaloneCbor));
+  }
+
+  /**
    * Project one transaction from its exact raw block components.
    *
    * <p>Each supplied component must contain exactly one complete CBOR item. All bytes are
