@@ -1442,14 +1442,25 @@ printf 'bean-supported-api synthetic fixture v1\n' \
 mv "$TMP/r12-signature-kalxas.paths" \
   "$signature_repository/config/architecture/kalxas-extraction.paths"
 signature_source="$signature_repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java"
+signature_cbor_source="$signature_repository/cbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java"
+signature_crypto_source="$signature_repository/crypto/src/main/java/com/zw3rk/bean/crypto/FixtureCrypto.java"
 cat >"$signature_source" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
+import com.zw3rk.bean.cbor.CborReader;
 public final class Transaction {
-  public record Output(Value value) {}
+  public record Output(Value value, CborReader reader) {}
   public record Value(Asset asset) {}
   public record Asset(long amount) {}
   public record Unrelated(String value) {}
 }
+EOF
+cat >"$signature_cbor_source" <<'EOF'
+package com.zw3rk.bean.cbor;
+public final class CborReader {}
+EOF
+cat >"$signature_crypto_source" <<'EOF'
+package com.zw3rk.bean.crypto;
+public final class FixtureCrypto {}
 EOF
 signature_previous="$signature_repository/config/architecture/bean-supported-api.tsv"
 signature_previous_base=$(awk -F '\t' '$2 == "meta" { print $3 }' "$signature_previous")
@@ -1466,8 +1477,10 @@ signature_previous_base=$(awk -F '\t' '$2 == "meta" { print $3 }' "$signature_pr
 mv "$TMP/r12-signature-previous.tsv" "$signature_previous"
 git -C "$signature_repository" add \
   .bean-supported-api-synthetic-fixture \
+  cbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java \
   config/architecture/bean-supported-api.tsv \
   config/architecture/kalxas-extraction.paths \
+  crypto/src/main/java/com/zw3rk/bean/crypto/FixtureCrypto.java \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 git -C "$signature_repository" \
@@ -1475,8 +1488,12 @@ git -C "$signature_repository" \
   commit -q -m 'test: install nested signature fixed-point fixture'
 signature_base=$(git -C "$signature_repository" rev-parse HEAD)
 signature_classes="$signature_repository/ledger-conway/build/classes/java/main"
-mkdir -p "$signature_classes"
-javac -d "$signature_classes" "$signature_source"
+signature_cbor_classes="$signature_repository/cbor/build/classes/java/main"
+signature_crypto_classes="$signature_repository/crypto/build/classes/java/main"
+mkdir -p "$signature_classes" "$signature_cbor_classes" "$signature_crypto_classes"
+javac -d "$signature_cbor_classes" "$signature_cbor_source"
+javac -d "$signature_crypto_classes" "$signature_crypto_source"
+javac -cp "$signature_cbor_classes" -d "$signature_classes" "$signature_source"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/fixture/OutputConsumer.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Output\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tfixture-proposed-output\n'
@@ -1506,6 +1523,15 @@ if awk -F '\t' '
     END { exit found ? 0 : 1 }
   ' "$TMP/r12-signature-table-1.tsv"; then
   fail "nested signature closure promoted the Transaction shell or unrelated sibling"
+fi
+if awk -F '\t' '
+    $2 == "closure" &&
+      $8 == "com.zw3rk.bean.cbor.CborReader" {
+      found=1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$TMP/r12-signature-table-1.tsv"; then
+  fail "nested signature closure copied a dependency carried by an exact project api edge"
 fi
 signature_value_types=$(awk -F '\t' '
   $2 == "type" &&
@@ -1558,6 +1584,36 @@ if awk -F '\t' '
   ' "$TMP/r12-signature-retired.tsv"; then
   fail "nested signature refresh retained closure after its reachable edge disappeared"
 fi
+
+# A foreign Bean signature behind only an implementation dependency remains fatal.
+cat >"$signature_source" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+import com.zw3rk.bean.crypto.FixtureCrypto;
+public final class Transaction {
+  public record Output(FixtureCrypto crypto) {}
+  public record Unrelated(String value) {}
+}
+EOF
+git -C "$signature_repository" add \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java
+git -C "$signature_repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: expose implementation-only nested signature'
+signature_implementation_base=$(git -C "$signature_repository" rev-parse HEAD)
+rm -rf "$signature_classes"
+mkdir -p "$signature_classes"
+javac -cp "$signature_crypto_classes" -d "$signature_classes" "$signature_source"
+if output=$("$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_implementation_base" \
+  --previous "$TMP/r12-signature-retired.tsv" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-implementation.tsv" 2>&1); then
+  fail "nested signature fixed point accepted an implementation-only Bean type"
+fi
+assert_contains "nested signature implementation edge" "$output" \
+  "generated nested API leaks foreign/unclassified signature"
+[[ ! -e "$TMP/r12-signature-implementation.tsv" ]] \
+  || fail "failed implementation-only signature refresh published an output"
 
 # A reachable hard-denied type is never made proposed by the provider fixed point.
 cat >"$signature_source" <<'EOF'

@@ -1517,10 +1517,14 @@ for my $row (@type) {
     if defined($downstream{$project}) && $downstream{$project} ne $owner;
   $downstream{$project} = $owner;
 }
-my %cross_owner_test_edge;
+my (%cross_owner_test_edge, %main_api_edge);
 if ($epoch eq "R12") {
   my $dependency_graph = slurp($dependency_graph_path);
   for my $line (split(/\n/, $dependency_graph)) {
+    if ($line =~ /\AMAIN\t([^\t]+)\tapi\t([^\t]+)\z/) {
+      $main_api_edge{"$1\t$2"} = 1;
+      next;
+    }
     next unless $line =~ /\ATEST\t([^\t]+)\t([^\t]+)\t([^\t]+)\z/;
     my ($consumer, $configuration, $provider) = ($1, $2, $3);
     fail("declared test edge names an unclassified consumer: $consumer")
@@ -1698,8 +1702,33 @@ sub top_symbol_for_source {
   return $symbol;
 }
 
-sub verify_public_api_dependencies {
+my %compiled_symbol_project;
+sub compiled_project_for_symbol {
+  my ($symbol) = @_;
+  return $compiled_symbol_project{$symbol}
+    if exists $compiled_symbol_project{$symbol};
+  my @part = split(/[.]/, $symbol);
+  for my $classes (sort glob("$root/*/build/classes/java/main")) {
+    next unless -d $classes;
+    for my $split (reverse 1 .. scalar(@part)) {
+      my $relative = join("/", @part[0 .. $split - 1]);
+      $relative .= "\$" . join("\$", @part[$split .. $#part])
+        if $split <= $#part;
+      next unless -f "$classes/$relative.class";
+      (my $project = $classes) =~ s{\A\Q$root/\E}{};
+      $project =~ s{/build/classes/java/main\z}{};
+      return $compiled_symbol_project{$symbol} = $project;
+    }
+  }
+  return $compiled_symbol_project{$symbol} = "";
+}
+
+my %public_api_dependency;
+sub public_api_dependencies {
   my ($source, $symbol, $class_file, $description) = @_;
+  return @{$public_api_dependency{$class_file}}
+    if exists $public_api_dependency{$class_file};
+  my %dependency;
   open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
     "-filter:none", $class_file
     or fail("cannot run jdeps --api-only for $symbol: $!");
@@ -1710,6 +1739,7 @@ sub verify_public_api_dependencies {
     next if $dependency eq $symbol;
     fail("$description leaks hard-denied signature: $symbol -> $dependency")
       if hard_denied("-", $dependency);
+    $dependency{$dependency} = 1;
     my ($reviewed_top, $reviewed_error);
     if ($source eq $reviewed_ledger_state_event_source) {
       ($reviewed_top, $reviewed_error) = (
@@ -1730,18 +1760,30 @@ sub verify_public_api_dependencies {
     }
   }
   close $jdeps or fail("jdeps --api-only failed for $symbol");
+  $public_api_dependency{$class_file} = [sort keys %dependency];
+  return @{$public_api_dependency{$class_file}};
 }
 
-my %closure_source;
-for my $row (@type) {
-  next unless $row->{classification} eq "proposed-supported";
+my (%closure_source, %closure_seed, %whole_source_closure);
+for my $row (@rows) {
+  next unless $row->{classification} eq "proposed-supported"
+    && ($row->{kind} eq "type"
+      || ($row->{kind} eq "closure"
+        && ($row->{purpose} eq "api-provider-signature"
+          || $row->{purpose} eq "api-nested-signature")));
   my $top_symbol =
     top_symbol_for_source($row->{provider_project}, $row->{provider_source});
-  next unless $row->{provider_symbol} eq $top_symbol;
+  fail("proposed provider symbol is outside its exact source family: "
+      . "$row->{provider_symbol}")
+    unless $row->{provider_symbol} eq $top_symbol
+      || index($row->{provider_symbol}, "$top_symbol.") == 0;
   fail("conflicting projects for proposed provider source: $row->{provider_source}")
     if exists($closure_source{$row->{provider_source}})
       && $closure_source{$row->{provider_source}} ne $row->{provider_project};
   $closure_source{$row->{provider_source}} = $row->{provider_project};
+  $closure_seed{$row->{provider_source}}{$row->{provider_symbol}} = 1;
+  $whole_source_closure{$row->{provider_source}} = 1
+    if $row->{provider_symbol} eq $top_symbol;
 }
 if (!$fixture_mode) {
   for my $symbol (sort keys %approved_node_diagnostics_symbol) {
@@ -1751,9 +1793,11 @@ if (!$fixture_mode) {
     fail("cannot map supported diagnostics symbol to a facade source: $symbol")
       unless defined $top_symbol;
     (my $simple = $top_symbol) =~ s/.*[.]//;
-    $closure_source{
-      "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$simple.java"
-    } = "node-diagnostics";
+    my $source =
+      "node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/$simple.java";
+    $closure_source{$source} = "node-diagnostics";
+    $closure_seed{$source}{$symbol} = 1;
+    $whole_source_closure{$source} = 1;
   }
 }
 my $closure_index = 0;
@@ -1764,29 +1808,96 @@ for my $source (sort keys %closure_source) {
   my $top_class = "$root/$project/build/classes/java/main/$relative.class";
   next if $fixture_mode && !-f $top_class;
   fail("missing compiled class for $source") unless -f $top_class;
+  my $top_symbol = top_symbol_for_source($project, $source);
   if ($source eq $reviewed_ledger_state_event_source) {
-    verify_public_api_dependencies(
+    public_api_dependencies(
       $source, $reviewed_ledger_state_event_top, $top_class,
       "reviewed ledger state-event API");
   }
   if ($source eq $reviewed_byron_transaction_source) {
-    verify_public_api_dependencies(
+    public_api_dependencies(
       $source, $reviewed_byron_transaction_top, $top_class,
       "reviewed Byron transaction API");
   }
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
+  my (%class_file, %class_public);
+  for my $candidate ($top_class, sort glob($glob)) {
+    (my $class_relative = $candidate) =~
+      s{\A\Q$root/$project/build/classes/java/main/\E}{};
+    $class_relative =~ s/[.]class\z//;
+    (my $symbol = $class_relative) =~ s{/}{.}g;
+    $symbol =~ s/\$/./g;
+    $class_file{$symbol} = $candidate;
+    open my $javap, "-|", "javap", "-p", $candidate
+      or fail("cannot javap $candidate");
+    my $declaration = do { local $/; <$javap> };
+    close $javap or fail("javap failed for $candidate");
+    $class_public{$symbol} =
+      $declaration =~ /(?:\A|\n)public\s+(?:(?:static|final|sealed|abstract)\s+)*
+        (?:class|interface|record|enum)\s+/x ? 1 : 0;
+  }
+
+  # Start at the exact proposed symbols, not at their source shell. Recursively close only
+  # provider-owned nested DTOs that their public signatures reach. A consumer's adapter-needed row
+  # for the same symbol remains intact; this closure describes the provider API, not that consumer.
+  my %visited;
+  my @pending = sort keys %{$closure_seed{$source} // {}};
+  while (@pending) {
+    my $symbol = shift @pending;
+    next if $visited{$symbol}++;
+    fail("proposed provider API lacks its exact compiled class: $symbol")
+      unless exists $class_file{$symbol};
+    fail("proposed provider API is not public: $symbol")
+      unless $class_public{$symbol};
+    fail("generated nested API is hard-denied: $symbol")
+      if hard_denied($project, $symbol);
+    for my $dependency (public_api_dependencies(
+        $source, $symbol, $class_file{$symbol}, "generated nested API")) {
+      next if $dependency eq $symbol;
+      if (exists $class_file{$dependency}
+          && index($dependency, "$top_symbol.") == 0) {
+        fail("reachable provider API is not public: $symbol -> $dependency")
+          unless $class_public{$dependency};
+        if (!$proposed_classified_symbol{$dependency}) {
+          ++$closure_index;
+          push @rows, {
+            id => sprintf("CLOSURE-%s-NODE-%03d", $epoch, $closure_index),
+            kind => "closure", base => $base, consumer_owner => "zw3rk",
+            consumer_project => $project, consumer_path => $source,
+            provider_project => $project, provider_symbol => $dependency,
+            provider_source => $source, classification => "proposed-supported",
+            purpose => "api-nested-signature",
+            artifact => "project::$project\@0.0.1-SNAPSHOT",
+            compatibility => "lockstep-0.x", closure => "api-only-jdeps-enforced",
+            evidence => "public-generated-nested+jdeps-api-only-exact-class",
+            remediation => "-", decision => "D-02A", status => "PROPOSED",
+          };
+          $classified_symbol{$dependency} = 1;
+          $proposed_classified_symbol{$dependency} = 1;
+        }
+        push @pending, $dependency unless $visited{$dependency};
+        @pending = sort @pending;
+        next;
+      }
+      my $dependency_project = compiled_project_for_symbol($dependency);
+      next if $dependency_project ne ""
+        && $main_api_edge{"$project\t$dependency_project"};
+      fail("generated nested API leaks foreign/unclassified signature: "
+          . "$symbol -> $dependency")
+        unless $proposed_classified_symbol{$dependency};
+    }
+  }
+
+  # A proposed top-level symbol retains the established whole-source inventory. A nested-only seed
+  # deliberately does not: its enclosing shell and unrelated public siblings stay unproposed.
+  next unless $whole_source_closure{$source};
   for my $class_file (sort glob($glob)) {
     (my $class_relative = $class_file) =~
       s{\A\Q$root/$project/build/classes/java/main/\E}{};
     $class_relative =~ s/[.]class\z//;
     (my $symbol = $class_relative) =~ s{/}{.}g;
     $symbol =~ s/\$/./g;
-    open my $javap, "-|", "javap", "-p", $class_file
-      or fail("cannot javap $class_file");
-    my $declaration = do { local $/; <$javap> };
-    close $javap or fail("javap failed for $class_file");
-    my $public = $declaration =~ /(?:\A|\n)public\s+(?:(?:static|final|sealed|abstract)\s+)*
-      (?:class|interface|record|enum)\s+/x;
+    my $public = $class_public{$symbol};
     my $already_classified = $classified_symbol{$symbol};
     my $proposed_public =
       $public
@@ -1794,7 +1905,7 @@ for my $source (sort keys %closure_source) {
     if ($proposed_public) {
       fail("generated nested API is hard-denied: $symbol")
         if hard_denied($project, $symbol);
-      verify_public_api_dependencies(
+      public_api_dependencies(
         $source, $symbol, $class_file, "generated nested API");
     }
     next if $already_classified;
