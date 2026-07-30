@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -115,14 +118,34 @@ final class Regression_w30_pool_params_leios_key {
    *     pop48]} array (the 11-element form that wedged the node).
    */
   private static byte[] poolRegistrationCert(String leiosKeySlot) {
-    int fields = leiosKeySlot == null ? 10 : 11;
+    byte[] encodedSlot = null;
+    if ("key".equals(leiosKeySlot)) {
+      encodedSlot =
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeBytes(LEIOS_PUBKEY)
+              .writeBytes(LEIOS_POP)
+              .toByteArray();
+    } else if ("nil".equals(leiosKeySlot)) {
+      encodedSlot = new CborWriter().writeNull().toByteArray();
+    }
+    return poolRegistrationCertWithEncodedLeiosKey(encodedSlot);
+  }
+
+  /**
+   * Build the same certificate with an exact pre-encoded optional slot; {@code null} omits it.
+   *
+   * <p>This entry point deliberately permits malformed encodings so the negative corpus can prove
+   * that the production readers reject them rather than treating every array/simple value as a
+   * valid optional key.
+   */
+  private static byte[] poolRegistrationCertWithEncodedLeiosKey(byte[] encodedSlot) {
+    int fields = encodedSlot == null ? 10 : 11;
     CborWriter w = new CborWriter().writeArrayHeader(1);
     w.writeArrayHeader(fields).writeUInt(3);
     w.writeBytes(POOL_ID).writeBytes(VRF);
-    if ("key".equals(leiosKeySlot)) {
-      w.writeArrayHeader(2).writeBytes(LEIOS_PUBKEY).writeBytes(LEIOS_POP);
-    } else if ("nil".equals(leiosKeySlot)) {
-      w.writeNull();
+    if (encodedSlot != null) {
+      w.writeEncoded(encodedSlot);
     }
     w.writeUInt(1_000_000L).writeUInt(340L); // pledge, cost
     w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50); // margin 1/50
@@ -155,6 +178,21 @@ final class Regression_w30_pool_params_leios_key {
   }
 
   @Test
+  @DisplayName("an indefinite-length [pubkey96, pop48] leios_key decodes")
+  void decodesIndefiniteLengthLeiosKey() {
+    byte[] slot =
+        new CborWriter()
+            .beginIndefiniteArray()
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(LEIOS_POP)
+            .writeBreak()
+            .toByteArray();
+    assertPoolParamsIntact(
+        StakeDelegationCerts.decodeCertificates(
+            reader(poolRegistrationCertWithEncodedLeiosKey(slot))));
+  }
+
+  @Test
   @DisplayName("pv-12 pool_registration with an explicit nil leios_key slot decodes")
   void decodesElevenElementCertWithNilLeiosKey() {
     assertPoolParamsIntact(
@@ -184,6 +222,67 @@ final class Regression_w30_pool_params_leios_key {
         .writeUInt(4)
         .writeEncoded(certificatesArray) // certificates
         .toByteArray();
+  }
+
+  private static void assertMalformedLeiosKeyRejected(byte[] encodedSlot) {
+    byte[] certs = poolRegistrationCertWithEncodedLeiosKey(encodedSlot);
+    assertAll(
+        "both live pool_params readers must reject the malformed optional key",
+        () ->
+            assertThrows(
+                CborException.class,
+                () -> StakeDelegationCerts.decodeCertificates(reader(certs)),
+                "stake/pool fold reader"),
+        () ->
+            assertThrows(
+                CborException.class,
+                () -> ConwayTx.decodeBody(txBodyWithCerts(certs)),
+                "witness/deposit reader"));
+  }
+
+  @Test
+  @DisplayName("non-null major-type-7 values are not accepted as an absent leios_key")
+  void rejectsNonNullSimpleValuesInLeiosKeySlot() {
+    assertMalformedLeiosKeyRejected(new byte[] {(byte) 0xF4}); // false
+    assertMalformedLeiosKeyRejected(new byte[] {(byte) 0xF5}); // true
+    assertMalformedLeiosKeyRejected(new byte[] {(byte) 0xF7}); // undefined
+  }
+
+  @Test
+  @DisplayName("leios_key must be exactly a two-element array")
+  void rejectsWrongLeiosKeyArrayShape() {
+    assertMalformedLeiosKeyRejected(
+        new CborWriter().writeArrayHeader(1).writeBytes(LEIOS_PUBKEY).toByteArray());
+    assertMalformedLeiosKeyRejected(
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(LEIOS_POP)
+            .writeBytes(new byte[] {0x01})
+            .toByteArray());
+    assertMalformedLeiosKeyRejected(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeText("not-a-verification-key")
+            .writeBytes(LEIOS_POP)
+            .toByteArray());
+  }
+
+  @Test
+  @DisplayName("leios_key components must be bstr96 and bstr48")
+  void rejectsWrongLeiosKeyComponentLengths() {
+    assertMalformedLeiosKeyRejected(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(filled(95, 0xC1))
+            .writeBytes(LEIOS_POP)
+            .toByteArray());
+    assertMalformedLeiosKeyRejected(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(filled(47, 0xD2))
+            .toByteArray());
   }
 
   @Test
