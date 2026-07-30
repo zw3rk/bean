@@ -72,9 +72,10 @@ public final class LedgerGovernanceProjection {
     if (preConway && transaction.hasGovernanceActions()) {
       throw new IllegalArgumentException("pre-Conway transaction body carries governance keys");
     }
+    TransactionGovernance projected = project(transaction);
     return phase2Valid
-        ? project(transaction)
-        : new TransactionGovernance(transaction.txId(), List.of(), List.of(), List.of());
+        ? projected
+        : new TransactionGovernance(projected.txId(), List.of(), List.of(), List.of());
   }
 
   private static TransactionGovernance project(Transaction transaction) {

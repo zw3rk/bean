@@ -100,11 +100,12 @@ final class ScanGovNetworkEpochTest {
             new GovAction.InfoAction(),
             Optional.of(new Cert.Anchor("https://prop.example/why", Fixtures.hash32(0x77))));
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    actionId = HEX.formatHex(propTx.txId()) + "#0";
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    actionId = HEX.formatHex(projectedAction.txId()) + "#" + projectedAction.index();
 
-    GovActionId action = new GovActionId(propTx.txId(), 0);
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
             new Voter(Role.DREP_KEY, drepHash), Map.of(action, Vote.YES),

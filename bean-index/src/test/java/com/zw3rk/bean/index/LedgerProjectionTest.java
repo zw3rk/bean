@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.HexFormat;
@@ -130,7 +129,7 @@ final class LedgerProjectionTest {
     assertTrue(p.isRegisteredDRep(neutral(drep)));
     assertEquals(1, p.delegatorCount());
     assertArrayEquals(poolId, p.delegationOf(neutral(staker)).orElseThrow());
-    assertEquals(GovState.EMPTY, p.governance());
+    assertEquals(LedgerProjection.GovernanceState.EMPTY, p.governance());
   }
 
   @Test
@@ -160,12 +159,16 @@ final class LedgerProjectionTest {
             List.of(Fixtures.btxStateEvents(proposeAndVote), Fixtures.btxStateEvents(vote))));
 
     assertEquals(1, p.tabledProposalCount());
-    assertEquals(2, p.governance().votesFor(actionId).size());
-    assertEquals(Governance.Vote.YES, p.governance().votesFor(actionId).get(d1));
-    assertEquals(Governance.Vote.NO, p.governance().votesFor(actionId).get(d2));
+    assertEquals(2, p.governance().votesFor(neutral(actionId)).size());
+    assertEquals(
+        com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote.YES,
+        p.governance().votesFor(neutral(actionId)).get(neutral(d1)));
+    assertEquals(
+        com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote.NO,
+        p.governance().votesFor(neutral(actionId)).get(neutral(d2)));
 
     p.rollbackToOrigin();
-    assertEquals(GovState.EMPTY, p.governance());
+    assertEquals(LedgerProjection.GovernanceState.EMPTY, p.governance());
     assertEquals(0, p.tabledProposalCount());
   }
 
@@ -288,7 +291,9 @@ final class LedgerProjectionTest {
 
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
     Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
-    assertEquals(Governance.Vote.YES, restored.governance().votesFor(actionId).get(voter));
+    assertEquals(
+        com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote.YES,
+        restored.governance().votesFor(neutral(actionId)).get(neutral(voter)));
     assertEquals(1, restored.governance().votes().size());
   }
 
@@ -355,5 +360,19 @@ final class LedgerProjectionTest {
       neutral(Credential credential) {
     return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
         credential.isScript(), credential.hash());
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId neutral(
+      Governance.GovActionId actionId) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+        actionId.txId(), actionId.index());
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter neutral(
+      Governance.Voter voter) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter(
+        com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Role.valueOf(
+            voter.role().name()),
+        voter.hash());
   }
 }

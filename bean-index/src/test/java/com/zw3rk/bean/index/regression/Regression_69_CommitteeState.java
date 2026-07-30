@@ -57,7 +57,11 @@ final class Regression_69_CommitteeState {
     Map<Credential, Long> seed = new LinkedHashMap<>();
     seed.put(coldA, 500L);
     CommitteeStateTracker committee = new CommitteeStateTracker(seed, Ratio.of(2, 3));
-    ScanGovApi api = new ScanGovApi(new LedgerProjection(), null, null, committee, () -> 400L);
+    LedgerProjection ledger = new LedgerProjection();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(ledger, null, null, committee, () -> 400L, null));
 
     // Baseline: the member exists but has not authorized a hot credential.
     assertTrue(api.committeeState().contains("\"status\":\"notAuthorized\""));

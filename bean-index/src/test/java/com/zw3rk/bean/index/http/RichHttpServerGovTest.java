@@ -100,7 +100,7 @@ final class RichHttpServerGovTest {
                                 500_000L,
                                 Optional.of(drepAnchor))))))));
 
-    // Block 2: table an InfoAction proposal. Its GovActionId is (propTx.txId(), 0).
+    // Block 2: table an InfoAction proposal. Its GovActionId comes from the exact body hash.
     Cert.Anchor propAnchor = new Cert.Anchor("https://prop.example/why", Fixtures.hash32(0x77));
     ProposalProcedure prop =
         new ProposalProcedure(
@@ -109,12 +109,13 @@ final class RichHttpServerGovTest {
             new GovAction.InfoAction(),
             Optional.of(propAnchor));
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    propTxHex = HEX.formatHex(propTx.txId());
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    propTxHex = HEX.formatHex(projectedAction.txId());
 
     // Block 3: a DRep (yes), CC (no), and SPO (abstain) vote on that proposal.
-    GovActionId action = new GovActionId(propTx.txId(), 0);
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
             new Voter(Role.DREP_KEY, drepHash), Map.of(action, Vote.YES),

@@ -113,7 +113,11 @@ final class CommitteeEnactmentWiringTest {
     assertEquals(Ratio.of(3, 5), committee.threshold(), "quorum enacted");
 
     // The /governance/committee surface serves the new membership.
-    ScanGovApi api = new ScanGovApi(new LedgerProjection(), null, null, committee, () -> 400L);
+    LedgerProjection ledger = new LedgerProjection();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(ledger, null, null, committee, () -> 400L, null));
     String json = api.committeeState();
     assertTrue(json.contains("\"memberCount\":2"), json);
     assertTrue(json.contains(HEX.formatHex(COLD_ADD.hash())), json);

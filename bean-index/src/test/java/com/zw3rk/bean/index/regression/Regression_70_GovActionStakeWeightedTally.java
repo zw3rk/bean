@@ -133,9 +133,10 @@ final class Regression_70_GovActionStakeWeightedTally {
     ProposalProcedure prop =
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
             new Voter(Role.DREP_KEY, drepA.hash()), Map.of(action, Vote.YES),
@@ -153,9 +154,21 @@ final class Regression_70_GovActionStakeWeightedTally {
     GovActionId action = seedLedger(ledger);
     LedgerAccountingProjection accounting = accounting();
     ScanGovApi api =
-        new ScanGovApi(ledger, tracker(), accounting.ledger()::setSnapshotStakeOf, accounting);
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                null,
+                null,
+                accounting));
 
-    String json = api.action(action).orElseThrow();
+    String json =
+        api.action(
+                new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+                    action.txId(), action.index()))
+            .orElseThrow();
     // The old bug: votingPower was always null. Now it carries the stake-weighted tally.
     assertFalse(json.contains("\"votingPower\":null"), json);
     // DRep 300/400 → 3/4 (B's ABSTAIN stake removed from the total, not counted as a No).

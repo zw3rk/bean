@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.lang.reflect.RecordComponent;
@@ -109,7 +108,7 @@ final class LedgerProjectionRegistryBoundaryTest {
             Map.of(),
             Map.of(),
             Map.of(),
-            GovState.EMPTY);
+            LedgerProjection.GovernanceState.EMPTY);
 
     List<Credential> expected = List.of(keyLow, keyHigh, scriptLow, scriptHigh);
     assertEquals(expected, snapshot.delegations().keySet().stream().toList());
@@ -134,7 +133,7 @@ final class LedgerProjectionRegistryBoundaryTest {
             Map.of(),
             Map.of(),
             Map.of(),
-            GovState.EMPTY));
+            LedgerProjection.GovernanceState.EMPTY));
 
     projection.dreps().iterator().next().hash()[0] ^= 0x7F;
     projection.drepAnchors().get(drep).hash()[0] ^= 0x7F;

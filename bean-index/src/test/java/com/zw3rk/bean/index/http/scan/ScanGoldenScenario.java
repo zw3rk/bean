@@ -414,19 +414,24 @@ final class ScanGoldenScenario {
 
   private static String govAction(Map<String, Object> in) {
     LedgerProjection ledger = new LedgerProjection();
+    String anchorUrl = str(in, "anchorUrl");
+    Optional<Cert.Anchor> anchor =
+        anchorUrl == null
+            ? Optional.empty()
+            : Optional.of(
+                new Cert.Anchor(
+                    anchorUrl, Fixtures.hash32((int) longVal(in, "anchorHashFill", 0x77))));
     ProposalProcedure prop =
         new ProposalProcedure(
             longVal(in, "deposit", 0),
             Fixtures.bytes(29, (int) longVal(in, "rewardAccountFill", 0xE0)),
             new GovAction.InfoAction(),
-            Optional.of(
-                new Cert.Anchor(
-                    str(in, "anchorUrl"),
-                    Fixtures.hash32((int) longVal(in, "anchorHashFill", 0x77)))));
+            anchor);
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     Map<Voter, Map<GovActionId, Vote>> votes = new LinkedHashMap<>();
     votes.put(
         new Voter(Role.DREP_KEY, Fixtures.hash28((int) longVal(in, "drepFill", 0x44))),
@@ -441,7 +446,11 @@ final class ScanGoldenScenario {
             List.of(
                 Fixtures.btxStateEvents(
                     Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
-    return new ScanGovApi(ledger).action(action).orElseThrow();
+    return new ScanGovApi(ledger)
+        .action(
+            new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+                action.txId(), action.index()))
+        .orElseThrow();
   }
 
   private static String drep(Map<String, Object> in) {
@@ -479,7 +488,8 @@ final class ScanGoldenScenario {
                 Map.of()));
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     Role role = isScript ? Role.DREP_SCRIPT : Role.DREP_KEY;
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(new Voter(role, hash), Map.of(action, Vote.YES));

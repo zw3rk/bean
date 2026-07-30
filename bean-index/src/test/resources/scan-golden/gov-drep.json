@@ -2,7 +2,7 @@
   "name": "drep-registered-with-vote",
   "entity": "drep",
   "provenance": "synthetic",
-  "note": "A registered key-hash DRep with an anchor, having cast a YES vote on the tabled action 0x30#0. votingPower is stub-masked (needs the accounting stake snapshot).",
+  "note": "A registered key-hash DRep with an anchor, having cast a YES vote on the tabled exact-body action. votingPower is stub-masked (needs the accounting stake snapshot).",
   "input": {
     "drepFill": 68,
     "deposit": 500000,
@@ -19,7 +19,7 @@
       "hash": "6666666666666666666666666666666666666666666666666666666666666666"
     },
     "votes": [
-      { "actionId": "3030303030303030303030303030303030303030303030303030303030303030#0", "vote": "YES" }
+      { "actionId": "2fd1a596797dc2c04b245b273ec51f8ef486103e3b68d72f054d9bbed04c7d39#0", "vote": "YES" }
     ]
   }
 }

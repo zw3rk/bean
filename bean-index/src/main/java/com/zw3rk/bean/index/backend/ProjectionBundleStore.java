@@ -22,16 +22,20 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.LedgerProjection.GovernanceState;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTrade;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -204,11 +208,10 @@ public final class ProjectionBundleStore {
         r,
         "ledger drep anchors",
         () -> drepAnchors.put(readRegistryCredential(r), readRegistryAnchor(r)));
-    Map<String, Cert.Anchor> proposalAnchors = readStringAnchorMap(r, "ledger proposal anchors");
-    Map<String, Cert.Anchor> constitutionAnchors =
-        readStringAnchorMap(r, "ledger constitution anchors");
-    Map<String, Cert.Anchor> voteAnchors = readStringAnchorMap(r, "ledger vote anchors");
-    GovState gov = readGovState(r);
+    Map<String, Anchor> proposalAnchors = readStringAnchorMap(r, "ledger proposal anchors");
+    Map<String, Anchor> constitutionAnchors = readStringAnchorMap(r, "ledger constitution anchors");
+    Map<String, Anchor> voteAnchors = readStringAnchorMap(r, "ledger vote anchors");
+    GovernanceState governance = readGovernanceState(r);
     requireConsumed(r);
     return new LedgerProjection.Snapshot(
         tip,
@@ -221,7 +224,7 @@ public final class ProjectionBundleStore {
         proposalAnchors,
         constitutionAnchors,
         voteAnchors,
-        gov);
+        governance);
   }
 
   private interface Writer {
@@ -398,7 +401,7 @@ public final class ProjectionBundleStore {
     writeStringAnchorMap(w, snapshot.proposalAnchors());
     writeStringAnchorMap(w, snapshot.constitutionAnchors());
     writeStringAnchorMap(w, snapshot.voteAnchors());
-    writeGovState(w, snapshot.gov());
+    writeGovernanceState(w, snapshot.governance());
   }
 
   private static byte[] encodePoolState(PoolState state) {
@@ -537,15 +540,15 @@ public final class ProjectionBundleStore {
     return new LedgerStateEventProjection.Anchor(r.readTextString(), readBytes(r));
   }
 
-  private static byte[] encodeAnchor(Cert.Anchor anchor) {
+  private static byte[] encodeAnchor(Anchor anchor) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeText(anchor.url()).writeBytes(anchor.hash());
     return w.toByteArray();
   }
 
-  private static Cert.Anchor readAnchor(CborReader r) {
+  private static Anchor readAnchor(CborReader r) {
     requireArray(r, 2, "anchor");
-    return new Cert.Anchor(r.readTextString(), readBytes(r));
+    return new Anchor(r.readTextString(), readBytes(r));
   }
 
   private static HandleIndex.Move readHandleMove(CborReader r) {
@@ -553,20 +556,22 @@ public final class ProjectionBundleStore {
     return new HandleIndex.Move(readBytes(r), r.readUInt());
   }
 
-  private static void writeGovState(CborWriter w, GovState gov) {
+  private static void writeGovernanceState(CborWriter w, GovernanceState governance) {
     w.writeArrayHeader(2);
-    w.writeMapHeader(gov.tabledProposals().size());
-    gov.tabledProposals()
+    w.writeMapHeader(governance.tabledProposals().size());
+    governance
+        .tabledProposals()
         .forEach(
             (id, proposal) -> {
-              writeGovActionId(w, id);
+              writeActionId(w, id);
               writeProposal(w, proposal);
             });
-    w.writeMapHeader(gov.votes().size());
-    gov.votes()
+    w.writeMapHeader(governance.votes().size());
+    governance
+        .votes()
         .forEach(
             (id, byVoter) -> {
-              writeGovActionId(w, id);
+              writeActionId(w, id);
               w.writeMapHeader(byVoter.size());
               byVoter.forEach(
                   (voter, vote) -> {
@@ -576,67 +581,76 @@ public final class ProjectionBundleStore {
             });
   }
 
-  private static GovState readGovState(CborReader r) {
+  private static GovernanceState readGovernanceState(CborReader r) {
     requireArray(r, 2, "gov state");
-    Map<Governance.GovActionId, Governance.ProposalProcedure> tabled = new LinkedHashMap<>();
-    readMap(r, "gov tabled proposals", () -> tabled.put(readGovActionId(r), readProposal(r)));
-    Map<Governance.GovActionId, Map<Governance.Voter, Governance.Vote>> votes =
-        new LinkedHashMap<>();
+    Map<ActionId, Proposal> tabled = new LinkedHashMap<>();
+    readMap(
+        r,
+        "gov tabled proposals",
+        () -> {
+          ActionId id = readActionId(r);
+          tabled.put(id, readProposal(r, id));
+        });
+    Map<ActionId, Map<Voter, Vote>> votes = new LinkedHashMap<>();
     readMap(
         r,
         "gov votes",
         () -> {
-          Governance.GovActionId id = readGovActionId(r);
-          Map<Governance.Voter, Governance.Vote> perVoter = new LinkedHashMap<>();
+          ActionId id = readActionId(r);
+          Map<Voter, Vote> perVoter = new LinkedHashMap<>();
           readMap(
               r,
               "gov votes per voter",
-              () -> perVoter.put(readVoter(r), Governance.Vote.valueOf(r.readTextString())));
+              () -> perVoter.put(readVoter(r), Vote.valueOf(r.readTextString())));
           votes.put(id, perVoter);
         });
-    return GovState.seeded(tabled, votes);
+    return new GovernanceState(tabled, votes);
   }
 
-  private static void writeProposal(CborWriter w, Governance.ProposalProcedure proposal) {
+  private static void writeProposal(CborWriter w, Proposal proposal) {
     w.writeArrayHeader(4).writeUInt(proposal.deposit()).writeBytes(proposal.rewardAccount());
     writeGovAction(w, proposal.action());
     writeOptionalAnchor(w, proposal.anchor());
   }
 
-  private static Governance.ProposalProcedure readProposal(CborReader r) {
+  private static Proposal readProposal(CborReader r, ActionId id) {
     requireArray(r, 4, "gov proposal");
-    return new Governance.ProposalProcedure(
-        r.readUInt(), readBytes(r), readGovAction(r), readOptionalAnchor(r));
+    return new Proposal(id, r.readUInt(), readBytes(r), readGovAction(r), readOptionalAnchor(r));
   }
 
-  private static void writeGovAction(CborWriter w, Governance.GovAction action) {
+  private static void writeGovAction(
+      CborWriter w, LedgerGovernanceProjection.GovernanceAction action) {
     switch (action) {
-      case Governance.GovAction.ParameterChange a -> {
+      case LedgerGovernanceProjection.ParameterChange a -> {
         w.writeArrayHeader(4).writeUInt(0);
-        writeOptionalGovActionId(w, a.prevActionId());
-        w.writeBytes(a.protocolParamUpdate());
+        writeOptionalActionId(w, a.previousActionId());
+        w.writeBytes(a.protocolParameterUpdate());
         writeOptionalBytes(w, a.guardrailScriptHash());
       }
-      case Governance.GovAction.HardForkInitiation a -> {
+      case LedgerGovernanceProjection.HardForkInitiation a -> {
         w.writeArrayHeader(4).writeUInt(1);
-        writeOptionalGovActionId(w, a.prevActionId());
+        writeOptionalActionId(w, a.previousActionId());
         w.writeUInt(a.protocolVersion().major()).writeUInt(a.protocolVersion().minor());
       }
-      case Governance.GovAction.TreasuryWithdrawals a -> {
+      case LedgerGovernanceProjection.TreasuryWithdrawals a -> {
         w.writeArrayHeader(5).writeUInt(2);
-        writeBytesList(w, a.rewardAccounts());
-        w.writeArrayHeader(a.coins().size());
-        a.coins().forEach(w::writeUInt);
-        w.writeUInt(a.totalWithdrawal());
+        writeBytesList(
+            w,
+            a.withdrawals().stream()
+                .map(LedgerGovernanceProjection.Withdrawal::rewardAccount)
+                .toList());
+        w.writeArrayHeader(a.withdrawals().size());
+        a.withdrawals().forEach(withdrawal -> w.writeUInt(withdrawal.coin()));
+        w.writeUInt(treasuryTotal(a.withdrawals()));
         writeOptionalBytes(w, a.guardrailScriptHash());
       }
-      case Governance.GovAction.NoConfidence a -> {
+      case LedgerGovernanceProjection.NoConfidence a -> {
         w.writeArrayHeader(2).writeUInt(3);
-        writeOptionalGovActionId(w, a.prevActionId());
+        writeOptionalActionId(w, a.previousActionId());
       }
-      case Governance.GovAction.UpdateCommittee a -> {
+      case LedgerGovernanceProjection.UpdateCommittee a -> {
         w.writeArrayHeader(5).writeUInt(4);
-        writeOptionalGovActionId(w, a.prevActionId());
+        writeOptionalActionId(w, a.previousActionId());
         w.writeArrayHeader(a.removed().size());
         a.removed().forEach(c -> writeCredential(w, c));
         w.writeArrayHeader(a.added().size());
@@ -651,88 +665,112 @@ public final class ProjectionBundleStore {
             .writeInteger(a.quorum().numerator())
             .writeInteger(a.quorum().denominator());
       }
-      case Governance.GovAction.NewConstitution a -> {
+      case LedgerGovernanceProjection.NewConstitution a -> {
         w.writeArrayHeader(4).writeUInt(5);
-        writeOptionalGovActionId(w, a.prevActionId());
-        writeOptionalBytes(w, a.scriptHash());
+        writeOptionalActionId(w, a.previousActionId());
+        writeOptionalBytes(w, a.guardrailScriptHash());
         writeOptionalAnchor(w, a.anchor());
       }
-      case Governance.GovAction.InfoAction ignored -> w.writeArrayHeader(1).writeUInt(6);
+      case LedgerGovernanceProjection.InfoAction ignored -> w.writeArrayHeader(1).writeUInt(6);
     }
   }
 
-  private static Governance.GovAction readGovAction(CborReader r) {
+  private static LedgerGovernanceProjection.GovernanceAction readGovAction(CborReader r) {
     long n = r.readArrayHeader();
-    long tag = r.readUInt();
-    return switch ((int) tag) {
+    int tag = Math.toIntExact(r.readUInt());
+    return switch (tag) {
       case 0 -> {
         requireCount(n, 4, "parameter change");
-        yield new Governance.GovAction.ParameterChange(
-            readOptionalGovActionId(r), readBytes(r), readOptionalBytes(r));
+        yield new LedgerGovernanceProjection.ParameterChange(
+            readOptionalActionId(r), readBytes(r), readOptionalBytes(r));
       }
       case 1 -> {
         requireCount(n, 4, "hard fork initiation");
-        yield new Governance.GovAction.HardForkInitiation(
-            readOptionalGovActionId(r), new Governance.ProtocolVersion(r.readUInt(), r.readUInt()));
+        yield new LedgerGovernanceProjection.HardForkInitiation(
+            readOptionalActionId(r),
+            new LedgerGovernanceProjection.ProtocolVersion(r.readUInt(), r.readUInt()));
       }
       case 2 -> {
         requireCount(n, 5, "treasury withdrawals");
         List<byte[]> rewards = readBytesList(r);
         List<Long> coins = new ArrayList<>();
         readArray(r, "treasury withdrawal coins", () -> coins.add(r.readUInt()));
-        yield new Governance.GovAction.TreasuryWithdrawals(
-            rewards, coins, r.readUInt(), readOptionalBytes(r));
+        long storedTotal = r.readUInt();
+        if (rewards.size() != coins.size()) {
+          throw new IllegalStateException(
+              "treasury withdrawal accounts and coins have different cardinality");
+        }
+        List<LedgerGovernanceProjection.Withdrawal> withdrawals = new ArrayList<>(rewards.size());
+        for (int index = 0; index < rewards.size(); index++) {
+          withdrawals.add(
+              new LedgerGovernanceProjection.Withdrawal(rewards.get(index), coins.get(index)));
+        }
+        long derivedTotal = treasuryTotal(withdrawals);
+        if (storedTotal != derivedTotal) {
+          throw new IllegalStateException(
+              "treasury total " + storedTotal + " does not match derived total " + derivedTotal);
+        }
+        yield new LedgerGovernanceProjection.TreasuryWithdrawals(withdrawals, readOptionalBytes(r));
       }
       case 3 -> {
         requireCount(n, 2, "no confidence");
-        yield new Governance.GovAction.NoConfidence(readOptionalGovActionId(r));
+        yield new LedgerGovernanceProjection.NoConfidence(readOptionalActionId(r));
       }
       case 4 -> {
         requireCount(n, 5, "update committee");
-        Optional<Governance.GovActionId> prev = readOptionalGovActionId(r);
+        Optional<ActionId> prev = readOptionalActionId(r);
         List<Credential> removed = new ArrayList<>();
         readArray(r, "removed committee credentials", () -> removed.add(readCredential(r)));
-        List<Governance.CommitteeMember> added = new ArrayList<>();
+        List<LedgerGovernanceProjection.CommitteeMember> added = new ArrayList<>();
         readArray(
             r,
             "added committee credentials",
             () -> {
               requireArray(r, 2, "committee member");
-              added.add(new Governance.CommitteeMember(readCredential(r), r.readUInt()));
+              added.add(
+                  new LedgerGovernanceProjection.CommitteeMember(readCredential(r), r.readUInt()));
             });
         requireArray(r, 2, "committee quorum");
-        yield new Governance.GovAction.UpdateCommittee(
+        yield new LedgerGovernanceProjection.UpdateCommittee(
             prev,
             removed,
             added,
-            new Governance.UnitInterval(r.readBigInteger(), r.readBigInteger()));
+            new LedgerGovernanceProjection.Rational(r.readBigInteger(), r.readBigInteger()));
       }
       case 5 -> {
         requireCount(n, 4, "new constitution");
-        yield new Governance.GovAction.NewConstitution(
-            readOptionalGovActionId(r), readOptionalBytes(r), readOptionalAnchor(r));
+        yield new LedgerGovernanceProjection.NewConstitution(
+            readOptionalActionId(r), readOptionalBytes(r), readOptionalAnchor(r));
       }
       case 6 -> {
         requireCount(n, 1, "info action");
-        yield new Governance.GovAction.InfoAction();
+        yield new LedgerGovernanceProjection.InfoAction();
       }
       default -> throw new IllegalStateException("unsupported governance action tag " + tag);
     };
   }
 
-  private static void writeStringAnchorMap(CborWriter w, Map<String, Cert.Anchor> anchors) {
+  private static long treasuryTotal(List<LedgerGovernanceProjection.Withdrawal> withdrawals) {
+    long total = 0;
+    for (LedgerGovernanceProjection.Withdrawal withdrawal : withdrawals) {
+      total = Math.addExact(total, withdrawal.coin());
+    }
+    return total;
+  }
+
+  private static void writeStringAnchorMap(CborWriter w, Map<String, Anchor> anchors) {
     w.writeMapHeader(anchors.size());
     anchors.forEach((id, anchor) -> w.writeText(id).writeEncoded(encodeAnchor(anchor)));
   }
 
-  private static Map<String, Cert.Anchor> readStringAnchorMap(CborReader r, String what) {
-    Map<String, Cert.Anchor> anchors = new LinkedHashMap<>();
+  private static Map<String, Anchor> readStringAnchorMap(CborReader r, String what) {
+    Map<String, Anchor> anchors = new LinkedHashMap<>();
     readMap(r, what, () -> anchors.put(r.readTextString(), readAnchor(r)));
     return anchors;
   }
 
   private static void writeCredential(CborWriter w, Credential credential) {
-    w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
+    w.writeArrayHeader(2).writeBool(credential.script()).writeBytes(credential.hash());
   }
 
   private static Credential readCredential(CborReader r) {
@@ -750,37 +788,37 @@ public final class ProjectionBundleStore {
     return new LedgerStateEventProjection.Credential(r.readBool(), readBytes(r));
   }
 
-  private static void writeGovActionId(CborWriter w, Governance.GovActionId id) {
+  private static void writeActionId(CborWriter w, ActionId id) {
     w.writeArrayHeader(2).writeBytes(id.txId()).writeUInt(id.index());
   }
 
-  private static Governance.GovActionId readGovActionId(CborReader r) {
+  private static ActionId readActionId(CborReader r) {
     requireArray(r, 2, "gov action id");
-    return new Governance.GovActionId(readBytes(r), Math.toIntExact(r.readUInt()));
+    return new ActionId(readBytes(r), Math.toIntExact(r.readUInt()));
   }
 
-  private static void writeVoter(CborWriter w, Governance.Voter voter) {
+  private static void writeVoter(CborWriter w, Voter voter) {
     w.writeArrayHeader(2).writeText(voter.role().name()).writeBytes(voter.hash());
   }
 
-  private static Governance.Voter readVoter(CborReader r) {
+  private static Voter readVoter(CborReader r) {
     requireArray(r, 2, "voter");
-    return new Governance.Voter(Governance.Role.valueOf(r.readTextString()), readBytes(r));
+    return new Voter(LedgerGovernanceProjection.Role.valueOf(r.readTextString()), readBytes(r));
   }
 
-  private static void writeOptionalGovActionId(CborWriter w, Optional<Governance.GovActionId> id) {
+  private static void writeOptionalActionId(CborWriter w, Optional<ActionId> id) {
     if (id.isEmpty()) {
       w.writeNull();
     } else {
-      writeGovActionId(w, id.get());
+      writeActionId(w, id.get());
     }
   }
 
-  private static Optional<Governance.GovActionId> readOptionalGovActionId(CborReader r) {
+  private static Optional<ActionId> readOptionalActionId(CborReader r) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }
-    return Optional.of(readGovActionId(r));
+    return Optional.of(readActionId(r));
   }
 
   private static void writeAsset(CborWriter w, Optional<AssetId> asset) {
@@ -829,7 +867,7 @@ public final class ProjectionBundleStore {
             r.readTextString()));
   }
 
-  private static void writeOptionalAnchor(CborWriter w, Optional<Cert.Anchor> anchor) {
+  private static void writeOptionalAnchor(CborWriter w, Optional<Anchor> anchor) {
     if (anchor.isEmpty()) {
       w.writeNull();
     } else {
@@ -837,7 +875,7 @@ public final class ProjectionBundleStore {
     }
   }
 
-  private static Optional<Cert.Anchor> readOptionalAnchor(CborReader r) {
+  private static Optional<Anchor> readOptionalAnchor(CborReader r) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }

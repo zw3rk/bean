@@ -18,6 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.http.scan.ScanGovApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -39,6 +40,8 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 
 /** Small deterministic builders shared across bean-index tests. */
 public final class Fixtures {
@@ -50,6 +53,21 @@ public final class Fixtures {
       registryCredential(Credential credential) {
     return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
         credential.isScript(), credential.hash());
+  }
+
+  /**
+   * Exercise the real package-private legacy governance adapter while exposing only its neutral
+   * query service to HTTP-package and regression tests.
+   */
+  public static ScanGovApi.GovernanceQueryService legacyGovernanceQueries(
+      LedgerProjection ledger,
+      GovernanceStateTracker governance,
+      ToLongFunction<Credential> stakeOf,
+      CommitteeStateTracker committee,
+      LongSupplier currentEpoch,
+      LedgerAccountingProjection accounting) {
+    return LegacyGovernanceAccountingAdapter.createForTesting(
+        ledger, governance, stakeOf, committee, currentEpoch, accounting);
   }
 
   public static byte[] bytes(int len, int fill) {
@@ -226,8 +244,7 @@ public final class Fixtures {
   /** A projection restored from an owner-neutral governance/registry snapshot. */
   public static LedgerProjection neutralGovernanceLedger(
       LedgerProjection.GovernanceState governance,
-      java.util.Set<
-              com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential>
+      java.util.Set<com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential>
           dreps) {
     LedgerProjection ledger = new LedgerProjection();
     ledger.restore(
@@ -271,7 +288,7 @@ public final class Fixtures {
    */
   public static BlockTransaction btxStateEvents(
       Transaction tx, WitnessSet wits, byte[] aux, boolean valid) {
-    byte[] body = stateEventBody(tx.certificates().certs());
+    byte[] body = stateEventBody(tx.certificates().certs(), tx.governance());
     return new BlockTransaction(tx, body, wits, new byte[0], aux, valid);
   }
 
@@ -288,13 +305,141 @@ public final class Fixtures {
   }
 
   private static byte[] stateEventBody(List<Cert> certificates) {
-    if (certificates.isEmpty()) {
-      return new CborWriter().writeMapHeader(0).toByteArray();
+    return stateEventBody(certificates, Governance.TxGovernance.EMPTY);
+  }
+
+  /** Exact transaction-body CBOR carrying the supplied certificate and governance fields. */
+  private static byte[] stateEventBody(
+      List<Cert> certificates, Governance.TxGovernance governance) {
+    int fields =
+        (certificates.isEmpty() ? 0 : 1)
+            + (governance.votes().isEmpty() ? 0 : 1)
+            + (governance.proposals().isEmpty() ? 0 : 1);
+    CborWriter writer = new CborWriter().writeMapHeader(fields);
+    if (!certificates.isEmpty()) {
+      writer.writeUInt(4).writeArrayHeader(certificates.size());
+      certificates.forEach(cert -> writeCert(writer, cert));
     }
-    CborWriter writer =
-        new CborWriter().writeMapHeader(1).writeUInt(4).writeArrayHeader(certificates.size());
-    certificates.forEach(cert -> writeCert(writer, cert));
+    if (!governance.votes().isEmpty()) {
+      writer.writeUInt(19);
+      writeGovernanceVotes(writer, governance);
+    }
+    if (!governance.proposals().isEmpty()) {
+      writer.writeUInt(20).writeArrayHeader(governance.proposals().size());
+      governance.proposals().forEach(proposal -> writeProposal(writer, proposal));
+    }
     return writer.toByteArray();
+  }
+
+  private static void writeGovernanceVotes(CborWriter writer, Governance.TxGovernance governance) {
+    writer.writeMapHeader(governance.votes().size());
+    governance
+        .votes()
+        .forEach(
+            (voter, votes) -> {
+              writer.writeArrayHeader(2).writeUInt(voter.role().ordinal()).writeBytes(voter.hash());
+              writer.writeMapHeader(votes.size());
+              votes.forEach(
+                  (actionId, vote) -> {
+                    writeActionId(writer, actionId);
+                    writer.writeArrayHeader(2).writeUInt(vote.ordinal());
+                    Cert.Anchor anchor =
+                        governance.voteAnchors().getOrDefault(voter, Map.of()).get(actionId);
+                    if (anchor == null) {
+                      writer.writeNull();
+                    } else {
+                      writeAnchor(writer, anchor);
+                    }
+                  });
+            });
+  }
+
+  private static void writeProposal(CborWriter writer, Governance.ProposalProcedure proposal) {
+    writer.writeArrayHeader(4).writeUInt(proposal.deposit()).writeBytes(proposal.rewardAccount());
+    writeGovernanceAction(writer, proposal.action());
+    proposal.anchor().ifPresentOrElse(anchor -> writeAnchor(writer, anchor), writer::writeNull);
+  }
+
+  private static void writeGovernanceAction(CborWriter writer, Governance.GovAction action) {
+    switch (action) {
+      case Governance.GovAction.ParameterChange parameter -> {
+        writer.writeArrayHeader(4).writeUInt(0);
+        writeOptionalActionId(writer, parameter.prevActionId());
+        writer.writeEncoded(parameter.protocolParamUpdate());
+        writeOptionalBytes(writer, parameter.guardrailScriptHash());
+      }
+      case Governance.GovAction.HardForkInitiation hardFork -> {
+        writer.writeArrayHeader(3).writeUInt(1);
+        writeOptionalActionId(writer, hardFork.prevActionId());
+        writer
+            .writeArrayHeader(2)
+            .writeUInt(hardFork.protocolVersion().major())
+            .writeUInt(hardFork.protocolVersion().minor());
+      }
+      case Governance.GovAction.TreasuryWithdrawals treasury -> {
+        writer.writeArrayHeader(3).writeUInt(2);
+        writer.writeMapHeader(treasury.rewardAccounts().size());
+        for (int index = 0; index < treasury.rewardAccounts().size(); index++) {
+          writer.writeBytes(treasury.rewardAccounts().get(index));
+          long coin =
+              index < treasury.coins().size()
+                  ? treasury.coins().get(index)
+                  : treasury.totalWithdrawal();
+          writer.writeUInt(coin);
+        }
+        writeOptionalBytes(writer, treasury.guardrailScriptHash());
+      }
+      case Governance.GovAction.NoConfidence noConfidence -> {
+        writer.writeArrayHeader(2).writeUInt(3);
+        writeOptionalActionId(writer, noConfidence.prevActionId());
+      }
+      case Governance.GovAction.UpdateCommittee committee -> {
+        writer.writeArrayHeader(5).writeUInt(4);
+        writeOptionalActionId(writer, committee.prevActionId());
+        writer.writeTag(258).writeArrayHeader(committee.removed().size());
+        committee.removed().forEach(credential -> writeCredential(writer, credential));
+        writer.writeMapHeader(committee.added().size());
+        committee
+            .added()
+            .forEach(
+                member -> {
+                  writeCredential(writer, member.coldCredential());
+                  writer.writeUInt(member.epoch());
+                });
+        writeUnitInterval(writer, committee.quorum());
+      }
+      case Governance.GovAction.NewConstitution constitution -> {
+        writer.writeArrayHeader(3).writeUInt(5);
+        writeOptionalActionId(writer, constitution.prevActionId());
+        writer.writeArrayHeader(2);
+        constitution
+            .anchor()
+            .ifPresentOrElse(anchor -> writeAnchor(writer, anchor), writer::writeNull);
+        writeOptionalBytes(writer, constitution.scriptHash());
+      }
+      case Governance.GovAction.InfoAction ignored -> writer.writeArrayHeader(1).writeUInt(6);
+    }
+  }
+
+  private static void writeActionId(CborWriter writer, Governance.GovActionId actionId) {
+    writer.writeArrayHeader(2).writeBytes(actionId.txId()).writeUInt(actionId.index());
+  }
+
+  private static void writeOptionalActionId(
+      CborWriter writer, java.util.Optional<Governance.GovActionId> actionId) {
+    actionId.ifPresentOrElse(id -> writeActionId(writer, id), writer::writeNull);
+  }
+
+  private static void writeOptionalBytes(CborWriter writer, java.util.Optional<byte[]> bytes) {
+    bytes.ifPresentOrElse(writer::writeBytes, writer::writeNull);
+  }
+
+  private static void writeUnitInterval(CborWriter writer, Governance.UnitInterval interval) {
+    writer
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeInteger(interval.numerator())
+        .writeInteger(interval.denominator());
   }
 
   private static void writeCert(CborWriter writer, Cert cert) {

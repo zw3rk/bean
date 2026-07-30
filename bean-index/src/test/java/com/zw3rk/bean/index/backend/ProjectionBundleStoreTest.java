@@ -446,10 +446,11 @@ final class ProjectionBundleStoreTest {
     assertFalse(committee.removed().get(0).script());
     assertTrue(committee.removed().get(1).script());
     assertArrayEquals(committee.removed().get(0).hash(), committee.removed().get(1).hash());
-    assertFalse(committee.added().get(0).credential().script());
-    assertTrue(committee.added().get(1).credential().script());
+    assertFalse(committee.added().get(0).coldCredential().script());
+    assertTrue(committee.added().get(1).coldCredential().script());
     assertArrayEquals(
-        committee.added().get(0).credential().hash(), committee.added().get(1).credential().hash());
+        committee.added().get(0).coldCredential().hash(),
+        committee.added().get(1).coldCredential().hash());
 
     Path rewritten = tmp.resolve("all-governance-v1-rewritten");
     List<ProjectionSnapshot> rewrittenSnapshots =

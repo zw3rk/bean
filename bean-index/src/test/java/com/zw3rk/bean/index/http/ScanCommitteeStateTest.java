@@ -63,7 +63,11 @@ final class ScanCommitteeStateTest {
 
   @Test
   void committeeStateServedWhenWired() {
-    ScanGovApi api = new ScanGovApi(new LedgerProjection(), null, null, committee(), () -> 400L);
+    LedgerProjection ledger = new LedgerProjection();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(ledger, null, null, committee(), () -> 400L, null));
     String json = api.committeeState();
     assertTrue(json.contains("\"confidence\":true"), json);
     assertTrue(json.contains("\"asOfEpoch\":400"), json);
@@ -84,7 +88,11 @@ final class ScanCommitteeStateTest {
 
   @Test
   void memberIsExpiredPastItsTermEpoch() {
-    ScanGovApi api = new ScanGovApi(new LedgerProjection(), null, null, committee(), () -> 600L);
+    LedgerProjection ledger = new LedgerProjection();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(ledger, null, null, committee(), () -> 600L, null));
     String json = api.committeeState();
     // Past the term end epoch (500), every member is expired and none counts.
     assertTrue(json.contains("\"status\":\"expired\""), json);

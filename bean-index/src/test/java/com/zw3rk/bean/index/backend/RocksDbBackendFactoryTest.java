@@ -29,7 +29,6 @@ import com.zw3rk.bean.index.RocksDbIndex;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -218,6 +217,6 @@ final class RocksDbBackendFactoryTest {
             Map.of(),
             Map.of(),
             Map.of(),
-            GovState.EMPTY));
+            LedgerProjection.GovernanceState.EMPTY));
   }
 }

@@ -150,9 +150,10 @@ final class ScanGovActionTallyTest {
     ProposalProcedure prop =
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     // Block 3: DRep A votes YES, pool P votes YES (B and Q abstain from voting).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
@@ -170,9 +171,17 @@ final class ScanGovActionTallyTest {
     GovActionId action = seedLedger(ledger);
     LedgerAccountingProjection accounting = accounting();
     ScanGovApi api =
-        new ScanGovApi(ledger, tracker(), accounting.ledger()::setSnapshotStakeOf, accounting);
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                null,
+                null,
+                accounting));
 
-    String json = api.action(action).orElseThrow();
+    String json = api.action(neutral(action)).orElseThrow();
     // DRep accepted ratio 350/500 → reduced 7/10 (A yes, B non-voting counts as No).
     assertTrue(
         json.contains("\"drep\":{\"numerator\":7,\"denominator\":10,\"ratio\":\"0.700000\"}"),
@@ -194,15 +203,17 @@ final class ScanGovActionTallyTest {
     GovActionId action = seedLedger(ledger);
     // Tracker present but no accounting projection → honest null stub (cannot weight without
     // stake).
-    ScanGovApi noAccounting = new ScanGovApi(ledger, tracker(), null);
-    String json = noAccounting.action(action).orElseThrow();
+    ScanGovApi noAccounting =
+        new ScanGovApi(
+            ledger, Fixtures.legacyGovernanceQueries(ledger, tracker(), null, null, null, null));
+    String json = noAccounting.action(neutral(action)).orElseThrow();
     assertTrue(json.contains("\"votingPower\":null"), json);
     // The raw counts are still served.
     assertTrue(json.contains("\"tally\":{\"yes\":2,\"no\":0,\"abstain\":0}"), json);
 
     // No tracker either (the default single-arg constructor path) → still null.
     ScanGovApi bare = new ScanGovApi(ledger);
-    assertTrue(bare.action(action).orElseThrow().contains("\"votingPower\":null"));
+    assertTrue(bare.action(neutral(action)).orElseThrow().contains("\"votingPower\":null"));
   }
 
   // ---- committee accepted ratio (task #77) ----------------------------------------------------
@@ -256,9 +267,10 @@ final class ScanGovActionTallyTest {
     ProposalProcedure prop =
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     // Block 3: DRep A + pool P vote YES; committee hot1 YES, hot2 NO, hot3 YES (hot3 resigned).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
@@ -282,13 +294,15 @@ final class ScanGovActionTallyTest {
     ScanGovApi api =
         new ScanGovApi(
             ledger,
-            tracker(),
-            accounting.ledger()::setSnapshotStakeOf,
-            committeeTracker(),
-            () -> 300L,
-            accounting);
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                committeeTracker(),
+                () -> 300L,
+                accounting));
 
-    String json = api.action(action).orElseThrow();
+    String json = api.action(neutral(action)).orElseThrow();
     // DRep + SPO ratios unchanged by the committee votes (7/10, 1/2).
     assertTrue(
         json.contains("\"drep\":{\"numerator\":7,\"denominator\":10,\"ratio\":\"0.700000\"}"),
@@ -311,12 +325,26 @@ final class ScanGovActionTallyTest {
     LedgerAccountingProjection accounting = accounting();
     // Graph + accounting wired but NO committee tracker → DRep/SPO served, committee honestly null.
     ScanGovApi api =
-        new ScanGovApi(ledger, tracker(), accounting.ledger()::setSnapshotStakeOf, accounting);
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                null,
+                null,
+                accounting));
 
-    String json = api.action(action).orElseThrow();
+    String json = api.action(neutral(action)).orElseThrow();
     assertTrue(
         json.contains("\"drep\":{\"numerator\":7,\"denominator\":10,\"ratio\":\"0.700000\"}"),
         json);
     assertTrue(json.contains("\"committee\":null"), json);
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId neutral(
+      GovActionId action) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+        action.txId(), action.index());
   }
 }

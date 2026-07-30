@@ -16,12 +16,13 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.ledger.conway.Governance;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
@@ -45,9 +46,9 @@ import java.util.Set;
 /**
  * The Tier-2 ledger-accounting projection (ADR-0011) — the chain-derivable ledger state an explorer
  * /Ogmios {@code queryLedgerState/*} surfaces beyond UTxO: registered stake pools, stake
- * delegations (credential → pool), registered DReps, and governance state (proposals + votes, via
- * {@link GovState}). It folds the same blocks as the index, decoupled from the node's follow loop,
- * and is rollback-aware (the inverse-op journal mirrors {@link InMemoryIndex}).
+ * delegations (credential → pool), registered DReps, and neutral governance state (proposals +
+ * votes). It folds the same blocks as the index, decoupled from the node's follow loop, and is
+ * rollback-aware (the inverse-op journal mirrors {@link InMemoryIndex}).
  *
  * <p><b>Scope.</b> This is the on-chain-event-derivable half. Reward <em>amounts</em>, the
  * per-epoch stake-distribution snapshot, and treasury/reserve evolution require the full ledger
@@ -71,10 +72,10 @@ public final class LedgerProjection {
       Map<Credential, byte[]> delegations,
       Set<Credential> dreps,
       Map<Credential, Anchor> drepAnchors,
-      Map<String, Cert.Anchor> proposalAnchors,
-      Map<String, Cert.Anchor> constitutionAnchors,
-      Map<String, Cert.Anchor> voteAnchors,
-      GovState gov) {
+      Map<String, Anchor> proposalAnchors,
+      Map<String, Anchor> constitutionAnchors,
+      Map<String, Anchor> voteAnchors,
+      GovernanceState governance) {
     public Snapshot {
       pools = copyByteMap(Objects.requireNonNull(pools, "pools"));
       poolMetadata = copyMetadataMap(Objects.requireNonNull(poolMetadata, "poolMetadata"));
@@ -86,8 +87,69 @@ public final class LedgerProjection {
       constitutionAnchors =
           copyAnchorMap(Objects.requireNonNull(constitutionAnchors, "constitutionAnchors"));
       voteAnchors = copyAnchorMap(Objects.requireNonNull(voteAnchors, "voteAnchors"));
-      gov = copyGovState(Objects.requireNonNull(gov, "gov"));
+      governance = copyGovernanceState(Objects.requireNonNull(governance, "governance"));
     }
+  }
+
+  /**
+   * Immutable, owner-neutral governance accumulated by the index.
+   *
+   * <p>Both maps preserve table/voter insertion order. A proposal must be stored under its embedded
+   * action id; accepting a mismatched key would make persistence and HTTP lookup disagree.
+   */
+  public record GovernanceState(
+      Map<ActionId, Proposal> tabledProposals, Map<ActionId, Map<Voter, Vote>> votes) {
+
+    public static final GovernanceState EMPTY = new GovernanceState(Map.of(), Map.of());
+
+    public GovernanceState {
+      Objects.requireNonNull(tabledProposals, "tabledProposals");
+      Objects.requireNonNull(votes, "votes");
+      Map<ActionId, Proposal> tabledCopy = new LinkedHashMap<>();
+      tabledProposals.forEach(
+          (id, proposal) -> {
+            if (!id.equals(proposal.id())) {
+              throw new IllegalArgumentException("proposal map key does not match Proposal.id");
+            }
+            tabledCopy.put(id, proposal);
+          });
+      Map<ActionId, Map<Voter, Vote>> votesCopy = new LinkedHashMap<>();
+      votes.forEach(
+          (id, byVoter) ->
+              votesCopy.put(
+                  Objects.requireNonNull(id, "vote action id"),
+                  Collections.unmodifiableMap(
+                      new LinkedHashMap<>(Objects.requireNonNull(byVoter, "votes by voter")))));
+      tabledProposals = Collections.unmodifiableMap(tabledCopy);
+      votes = Collections.unmodifiableMap(votesCopy);
+    }
+
+    public Optional<Proposal> proposal(ActionId id) {
+      return Optional.ofNullable(tabledProposals.get(id));
+    }
+
+    public Map<Voter, Vote> votesFor(ActionId id) {
+      return votes.getOrDefault(id, Map.of());
+    }
+
+    public int tabledCount() {
+      return tabledProposals.size();
+    }
+  }
+
+  /** One persisted governance metadata anchor, in archive traversal order. */
+  public record GovernanceAnchor(GovernanceAnchorKind kind, String subjectId, Anchor anchor) {
+    public GovernanceAnchor {
+      Objects.requireNonNull(kind, "kind");
+      Objects.requireNonNull(subjectId, "subjectId");
+      Objects.requireNonNull(anchor, "anchor");
+    }
+  }
+
+  public enum GovernanceAnchorKind {
+    PROPOSAL,
+    CONSTITUTION,
+    VOTE
   }
 
   private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
@@ -100,14 +162,14 @@ public final class LedgerProjection {
   private final Map<Credential, Anchor> drepAnchors =
       new HashMap<>(); // DRep cred -> registration metadata anchor (url + hash), for the archive
   // Governance anchors for the metadata archive, keyed by a subject string (rollback-aware):
-  private final Map<String, Cert.Anchor> proposalAnchors = new HashMap<>(); // "txIdHex#index"
-  private final Map<String, Cert.Anchor> constitutionAnchors = new HashMap<>(); // "txIdHex#index"
-  private final Map<String, Cert.Anchor> voteAnchors = new HashMap<>(); // "voterHex@txIdHex#index"
-  private GovState gov = GovState.EMPTY;
+  private final Map<String, Anchor> proposalAnchors = new LinkedHashMap<>(); // "txIdHex#index"
+  private final Map<String, Anchor> constitutionAnchors = new LinkedHashMap<>(); // "txIdHex#index"
+  private final Map<String, Anchor> voteAnchors = new LinkedHashMap<>(); // "voterHex@txIdHex#index"
+  private final Map<ActionId, Proposal> tabledProposals = new LinkedHashMap<>();
+  private final Map<ActionId, Map<Voter, Vote>> votes = new LinkedHashMap<>();
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private final int maxRollbackDepth;
-  private int blocksSinceGovCompact;
   private IndexPoint tip;
 
   public LedgerProjection() {
@@ -190,34 +252,27 @@ public final class LedgerProjection {
       throw new IllegalArgumentException(
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
-    Undo undo = new Undo(tip, gov);
-    List<GovState.TxGov> govs = new ArrayList<>();
+    List<Optional<LedgerGovernanceProjection.TransactionGovernance>> projectedGovernance =
+        new ArrayList<>(block.transactions().size());
     List<Optional<LedgerStateEventProjection.Events>> projectedEvents =
         new ArrayList<>(block.transactions().size());
     for (int i = 0; i < block.transactions().size(); i++) {
       BlockTransaction btx = block.transactions().get(i);
       projectedEvents.add(btx.valid() ? LedgerStateEvents.project(block, i) : Optional.empty());
+      projectedGovernance.add(LedgerGovernanceEvents.project(block, i));
     }
+    Undo undo = new Undo(tip);
     for (int i = 0; i < block.transactions().size(); i++) {
       BlockTransaction btx = block.transactions().get(i);
       if (!btx.valid()) {
         continue; // phase-2-failed txs apply no certificates/governance (only collateral)
       }
       projectedEvents.get(i).ifPresent(events -> foldCertificateEvents(undo, events));
-      Transaction tx = btx.tx();
-      if (!tx.governance().isEmpty()) {
-        govs.add(new GovState.TxGov(tx.txId(), tx.governance()));
-      }
-      foldGovAnchors(undo, tx);
+      projectedGovernance.get(i).ifPresent(governance -> foldGovernance(undo, governance));
     }
-    gov = gov.applyAll(govs);
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
       undoLog.removeFirst();
-    }
-    if (++blocksSinceGovCompact >= maxRollbackDepth) {
-      gov = gov.compactVotes();
-      blocksSinceGovCompact = 0;
     }
     tip = block.point();
   }
@@ -325,39 +380,68 @@ public final class LedgerProjection {
    * Capture a tx's governance anchors — proposal rationale, constitution document, vote rationale —
    * into the rollback-aware archive-feed maps. Script-invisible metadata; the platform archives it.
    */
-  private void foldGovAnchors(Undo undo, Transaction tx) {
-    String txHex = HEX.formatHex(tx.txId());
-    List<Governance.ProposalProcedure> proposals = tx.governance().proposals();
-    for (int i = 0; i < proposals.size(); i++) {
-      Governance.ProposalProcedure p = proposals.get(i);
-      String id = txHex + "#" + i; // the GovActionId this proposal tables
-      p.anchor()
-          .ifPresent(
-              a -> {
-                Cert.Anchor prev = proposalAnchors.put(id, a);
-                undo.add(() -> putOrRemove(proposalAnchors, id, prev));
-              });
-      if (p.action() instanceof Governance.GovAction.NewConstitution nc) {
-        nc.anchor()
-            .ifPresent(
-                a -> {
-                  Cert.Anchor prev = constitutionAnchors.put(id, a);
-                  undo.add(() -> putOrRemove(constitutionAnchors, id, prev));
-                });
-      }
-    }
-    tx.governance()
-        .voteAnchors()
+  private void foldGovernance(
+      Undo undo, LedgerGovernanceProjection.TransactionGovernance governance) {
+    governance
+        .proposals()
         .forEach(
-            (voter, byAction) -> {
-              String voterHex = HEX.formatHex(voter.hash());
-              byAction.forEach(
-                  (gid, anchor) -> {
-                    String key = voterHex + "@" + HEX.formatHex(gid.txId()) + "#" + gid.index();
-                    Cert.Anchor prev = voteAnchors.put(key, anchor);
-                    undo.add(() -> putOrRemove(voteAnchors, key, prev));
+            proposal -> {
+              ActionId id = proposal.id();
+              Proposal previous = tabledProposals.put(id, proposal);
+              undo.add(() -> putOrRemove(tabledProposals, id, previous));
+            });
+    governance
+        .votes()
+        .forEach(
+            vote -> {
+              ActionId id = vote.actionId();
+              boolean actionWasAbsent = !votes.containsKey(id);
+              Map<Voter, Vote> byVoter =
+                  votes.computeIfAbsent(id, ignored -> new LinkedHashMap<>());
+              boolean voterWasPresent = byVoter.containsKey(vote.voter());
+              Vote previous = byVoter.put(vote.voter(), vote.vote());
+              undo.add(
+                  () -> {
+                    if (voterWasPresent) {
+                      byVoter.put(vote.voter(), previous);
+                    } else {
+                      byVoter.remove(vote.voter());
+                    }
+                    if (actionWasAbsent) {
+                      votes.remove(id);
+                    }
                   });
             });
+    governance.anchorEvents().forEach(anchorEvent -> foldGovernanceAnchor(undo, anchorEvent));
+  }
+
+  private void foldGovernanceAnchor(Undo undo, LedgerGovernanceProjection.AnchorEvent anchorEvent) {
+    switch (anchorEvent) {
+      case LedgerGovernanceProjection.ProposalAnchor proposal ->
+          putAnchor(undo, proposalAnchors, actionSubject(proposal.actionId()), proposal.anchor());
+      case LedgerGovernanceProjection.ConstitutionAnchor constitution ->
+          putAnchor(
+              undo,
+              constitutionAnchors,
+              actionSubject(constitution.actionId()),
+              constitution.anchor());
+      case LedgerGovernanceProjection.VoteAnchor vote ->
+          putAnchor(undo, voteAnchors, voterSubject(vote.voter(), vote.actionId()), vote.anchor());
+    }
+  }
+
+  private static void putAnchor(
+      Undo undo, Map<String, Anchor> anchors, String subject, Anchor anchor) {
+    Anchor previous = anchors.put(subject, anchor);
+    undo.add(() -> putOrRemove(anchors, subject, previous));
+  }
+
+  private static String actionSubject(ActionId id) {
+    return HEX.formatHex(id.txId()) + "#" + id.index();
+  }
+
+  private static String voterSubject(Voter voter, ActionId id) {
+    return HEX.formatHex(voter.hash()) + "@" + actionSubject(id);
   }
 
   // ================================ rollback ====================================================
@@ -367,9 +451,7 @@ public final class LedgerProjection {
     while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
       Undo undo = undoLog.removeLast();
       undo.undoAll();
-      gov = undo.previousGov;
       tip = undo.previousTip;
-      blocksSinceGovCompact = 0;
     }
     if (!target.equals(tip)) {
       throw new IllegalArgumentException(
@@ -381,10 +463,8 @@ public final class LedgerProjection {
     while (!undoLog.isEmpty()) {
       Undo undo = undoLog.removeLast();
       undo.undoAll();
-      gov = undo.previousGov;
     }
     tip = null;
-    blocksSinceGovCompact = 0;
   }
 
   // ================================ queries =====================================================
@@ -409,7 +489,7 @@ public final class LedgerProjection {
         proposalAnchors,
         constitutionAnchors,
         voteAnchors,
-        gov);
+        governance());
   }
 
   /** Restore a settled baseline snapshot and clear the live rollback journal. */
@@ -437,16 +517,23 @@ public final class LedgerProjection {
         .forEach(
             (drep, anchor) -> drepAnchors.put(copyCredential(drep), copyNeutralAnchor(anchor)));
     proposalAnchors.clear();
-    snapshot.proposalAnchors().forEach((id, anchor) -> proposalAnchors.put(id, copyAnchor(anchor)));
+    snapshot
+        .proposalAnchors()
+        .forEach((id, anchor) -> proposalAnchors.put(id, copyNeutralAnchor(anchor)));
     constitutionAnchors.clear();
     snapshot
         .constitutionAnchors()
-        .forEach((id, anchor) -> constitutionAnchors.put(id, copyAnchor(anchor)));
+        .forEach((id, anchor) -> constitutionAnchors.put(id, copyNeutralAnchor(anchor)));
     voteAnchors.clear();
-    snapshot.voteAnchors().forEach((id, anchor) -> voteAnchors.put(id, copyAnchor(anchor)));
-    gov = copyGovState(snapshot.gov());
+    snapshot.voteAnchors().forEach((id, anchor) -> voteAnchors.put(id, copyNeutralAnchor(anchor)));
+    tabledProposals.clear();
+    tabledProposals.putAll(snapshot.governance().tabledProposals());
+    votes.clear();
+    snapshot
+        .governance()
+        .votes()
+        .forEach((id, byVoter) -> votes.put(id, new LinkedHashMap<>(byVoter)));
     undoLog.clear();
-    blocksSinceGovCompact = 0;
     tip = snapshot.tip();
   }
 
@@ -511,18 +598,38 @@ public final class LedgerProjection {
   }
 
   /** Governance proposal-rationale anchors, keyed by {@code txIdHex#index}. Unmodifiable. */
-  public Map<String, Cert.Anchor> proposalAnchors() {
+  public Map<String, Anchor> proposalAnchors() {
     return copyAnchorMap(proposalAnchors);
   }
 
   /** New-constitution document anchors, keyed by the proposing {@code txIdHex#index}. */
-  public Map<String, Cert.Anchor> constitutionAnchors() {
+  public Map<String, Anchor> constitutionAnchors() {
     return copyAnchorMap(constitutionAnchors);
   }
 
   /** Vote-rationale anchors, keyed by {@code voterHex@txIdHex#index}. Unmodifiable. */
-  public Map<String, Cert.Anchor> voteAnchors() {
+  public Map<String, Anchor> voteAnchors() {
     return copyAnchorMap(voteAnchors);
+  }
+
+  /** Every governance anchor in the legacy archive traversal order. */
+  public List<GovernanceAnchor> governanceAnchors() {
+    List<GovernanceAnchor> anchors =
+        new ArrayList<>(proposalAnchors.size() + constitutionAnchors.size() + voteAnchors.size());
+    proposalAnchors()
+        .forEach(
+            (subject, anchor) ->
+                anchors.add(new GovernanceAnchor(GovernanceAnchorKind.PROPOSAL, subject, anchor)));
+    constitutionAnchors()
+        .forEach(
+            (subject, anchor) ->
+                anchors.add(
+                    new GovernanceAnchor(GovernanceAnchorKind.CONSTITUTION, subject, anchor)));
+    voteAnchors()
+        .forEach(
+            (subject, anchor) ->
+                anchors.add(new GovernanceAnchor(GovernanceAnchorKind.VOTE, subject, anchor)));
+    return List.copyOf(anchors);
   }
 
   /** The pool a stake credential currently delegates to, if any. Returns a copy. */
@@ -560,12 +667,12 @@ public final class LedgerProjection {
   }
 
   /** The accumulated governance state (tabled proposals + votes). */
-  public GovState governance() {
-    return gov;
+  public GovernanceState governance() {
+    return new GovernanceState(tabledProposals, votes);
   }
 
   public int tabledProposalCount() {
-    return gov.tabledCount();
+    return tabledProposals.size();
   }
 
   private static Map<String, byte[]> copyByteMap(Map<String, byte[]> input) {
@@ -614,20 +721,16 @@ public final class LedgerProjection {
     return Collections.unmodifiableMap(copy);
   }
 
-  private static Map<String, Cert.Anchor> copyAnchorMap(Map<String, Cert.Anchor> input) {
-    Map<String, Cert.Anchor> copy = new LinkedHashMap<>();
+  private static Map<String, Anchor> copyAnchorMap(Map<String, Anchor> input) {
+    Map<String, Anchor> copy = new LinkedHashMap<>();
     input.entrySet().stream()
         .sorted(Map.Entry.comparingByKey())
-        .forEach(e -> copy.put(e.getKey(), copyAnchor(e.getValue())));
+        .forEach(e -> copy.put(e.getKey(), copyNeutralAnchor(e.getValue())));
     return Collections.unmodifiableMap(copy);
   }
 
   private static Anchor copyNeutralAnchor(Anchor anchor) {
     return new Anchor(anchor.url(), anchor.hash());
-  }
-
-  private static Cert.Anchor copyAnchor(Cert.Anchor anchor) {
-    return new Cert.Anchor(anchor.url(), anchor.hash());
   }
 
   private static PoolParams copyPoolParams(PoolParams params) {
@@ -645,96 +748,33 @@ public final class LedgerProjection {
     return new Credential(credential.script(), credential.hash());
   }
 
-  private static GovState copyGovState(GovState state) {
-    Map<Governance.GovActionId, Governance.ProposalProcedure> tabled = new LinkedHashMap<>();
+  private static GovernanceState copyGovernanceState(GovernanceState state) {
+    Map<ActionId, Proposal> tabled = new LinkedHashMap<>();
     state.tabledProposals().entrySet().stream()
-        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareGovActionId))
-        .forEach(e -> tabled.put(copyGovActionId(e.getKey()), copyProposal(e.getValue())));
-
-    Map<Governance.GovActionId, Map<Governance.Voter, Governance.Vote>> votes =
-        new LinkedHashMap<>();
+        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareActionId))
+        .forEach(entry -> tabled.put(entry.getKey(), entry.getValue()));
+    Map<ActionId, Map<Voter, Vote>> sortedVotes = new LinkedHashMap<>();
     state.votes().entrySet().stream()
-        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareGovActionId))
+        .sorted(Map.Entry.comparingByKey(LedgerProjection::compareActionId))
         .forEach(
-            e -> {
-              Map<Governance.Voter, Governance.Vote> perVoter = new LinkedHashMap<>();
-              e.getValue().entrySet().stream()
+            entry -> {
+              Map<Voter, Vote> byVoter = new LinkedHashMap<>();
+              entry.getValue().entrySet().stream()
                   .sorted(Map.Entry.comparingByKey(LedgerProjection::compareVoter))
-                  .forEach(v -> perVoter.put(copyVoter(v.getKey()), v.getValue()));
-              votes.put(copyGovActionId(e.getKey()), perVoter);
+                  .forEach(vote -> byVoter.put(vote.getKey(), vote.getValue()));
+              sortedVotes.put(entry.getKey(), byVoter);
             });
-    return GovState.seeded(tabled, votes);
+    return new GovernanceState(tabled, sortedVotes);
   }
 
-  private static Governance.ProposalProcedure copyProposal(Governance.ProposalProcedure proposal) {
-    return new Governance.ProposalProcedure(
-        proposal.deposit(),
-        proposal.rewardAccount(),
-        copyGovAction(proposal.action()),
-        proposal.anchor().map(LedgerProjection::copyAnchor));
+  private static int compareActionId(ActionId left, ActionId right) {
+    int transaction = Arrays.compareUnsigned(left.txId(), right.txId());
+    return transaction != 0 ? transaction : Integer.compare(left.index(), right.index());
   }
 
-  private static Governance.GovAction copyGovAction(Governance.GovAction action) {
-    return switch (action) {
-      case Governance.GovAction.ParameterChange a ->
-          new Governance.GovAction.ParameterChange(
-              a.prevActionId().map(LedgerProjection::copyGovActionId),
-              a.protocolParamUpdate(),
-              a.guardrailScriptHash().map(byte[]::clone));
-      case Governance.GovAction.HardForkInitiation a ->
-          new Governance.GovAction.HardForkInitiation(
-              a.prevActionId().map(LedgerProjection::copyGovActionId), a.protocolVersion());
-      case Governance.GovAction.TreasuryWithdrawals a ->
-          new Governance.GovAction.TreasuryWithdrawals(
-              a.rewardAccounts().stream().map(byte[]::clone).toList(),
-              new ArrayList<>(a.coins()),
-              a.totalWithdrawal(),
-              a.guardrailScriptHash().map(byte[]::clone));
-      case Governance.GovAction.NoConfidence a ->
-          new Governance.GovAction.NoConfidence(
-              a.prevActionId().map(LedgerProjection::copyGovActionId));
-      case Governance.GovAction.UpdateCommittee a ->
-          new Governance.GovAction.UpdateCommittee(
-              a.prevActionId().map(LedgerProjection::copyGovActionId),
-              a.removed().stream().map(LedgerProjection::copyRawCredential).toList(),
-              a.added().stream()
-                  .map(
-                      m ->
-                          new Governance.CommitteeMember(
-                              copyRawCredential(m.coldCredential()), m.epoch()))
-                  .toList(),
-              a.quorum());
-      case Governance.GovAction.NewConstitution a ->
-          new Governance.GovAction.NewConstitution(
-              a.prevActionId().map(LedgerProjection::copyGovActionId),
-              a.scriptHash().map(byte[]::clone),
-              a.anchor().map(LedgerProjection::copyAnchor));
-      case Governance.GovAction.InfoAction ignored -> new Governance.GovAction.InfoAction();
-    };
-  }
-
-  private static Governance.GovActionId copyGovActionId(Governance.GovActionId id) {
-    return new Governance.GovActionId(id.txId(), id.index());
-  }
-
-  private static Governance.Voter copyVoter(Governance.Voter voter) {
-    return new Governance.Voter(voter.role(), voter.hash());
-  }
-
-  private static com.zw3rk.bean.ledger.conway.Credential copyRawCredential(
-      com.zw3rk.bean.ledger.conway.Credential credential) {
-    return new com.zw3rk.bean.ledger.conway.Credential(
-        credential.isScript(), credential.hash());
-  }
-
-  private static int compareGovActionId(Governance.GovActionId a, Governance.GovActionId b) {
-    int tx = HEX.formatHex(a.txId()).compareTo(HEX.formatHex(b.txId()));
-    return tx != 0 ? tx : Integer.compare(a.index(), b.index());
-  }
-
-  private static int compareVoter(Governance.Voter a, Governance.Voter b) {
-    int role = a.role().compareTo(b.role());
-    return role != 0 ? role : HEX.formatHex(a.hash()).compareTo(HEX.formatHex(b.hash()));
+  private static int compareVoter(Voter left, Voter right) {
+    int role = left.role().compareTo(right.role());
+    return role != 0 ? role : Arrays.compareUnsigned(left.hash(), right.hash());
   }
 
   private static <K> void restore(Map<K, byte[]> map, K key, byte[] prev) {
@@ -753,15 +793,13 @@ public final class LedgerProjection {
     }
   }
 
-  /** A block's inverse-op journal + the governance/tip to restore. */
+  /** A block's inverse-op journal + the tip to restore. */
   private static final class Undo {
     private final IndexPoint previousTip;
-    private final GovState previousGov;
     private final Deque<Runnable> inverse = new ArrayDeque<>();
 
-    Undo(IndexPoint previousTip, GovState previousGov) {
+    Undo(IndexPoint previousTip) {
       this.previousTip = previousTip;
-      this.previousGov = previousGov;
     }
 
     void add(Runnable r) {

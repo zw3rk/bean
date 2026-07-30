@@ -68,7 +68,9 @@ final class GovAnchorFeedTest {
 
     Governance.TxGovernance gov =
         new Governance.TxGovernance(
-            List.of(prop, constProp), Map.of(), Map.of(voter, Map.of(actionId, voteAnchor)));
+            List.of(prop, constProp),
+            Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
+            Map.of(voter, Map.of(actionId, voteAnchor)));
     Transaction tx = Fixtures.txGov(0x30, gov);
 
     LedgerProjection proj = new LedgerProjection();
@@ -78,7 +80,9 @@ final class GovAnchorFeedTest {
     assertEquals(3, govAnchors.size(), "proposal + constitution + vote anchors");
     Map<String, AnchorRecord> byKind =
         govAnchors.stream().collect(Collectors.toMap(AnchorRecord::kind, r -> r));
-    String txHex = HexFormat.of().formatHex(tx.txId());
+    String txHex =
+        HexFormat.of()
+            .formatHex(proj.governance().tabledProposals().keySet().iterator().next().txId());
 
     assertEquals(txHex + "#0", byKind.get("gov_action").subjectId());
     assertEquals("https://prop.example/rationale", byKind.get("gov_action").url());

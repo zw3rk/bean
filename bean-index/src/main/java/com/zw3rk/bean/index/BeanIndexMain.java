@@ -69,7 +69,6 @@ import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -98,7 +97,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
-import java.util.function.ToLongFunction;
 
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
@@ -1008,17 +1006,15 @@ public final class BeanIndexMain {
     Predicate<Credential> dRepExpired = credential -> false;
     CommitteeState committee =
         BeanRatifyInputs.committeeStateFrom(committeeTracker, accounting.currentEpoch());
-    ToLongFunction<GovActionId> expiresAfter = actionId -> Long.MAX_VALUE;
     accounting.withRatifyEnactment(
-        RatifyEnactment.fromIndexState(
-            ledgerProjection::governance,
+        LegacyGovernanceAccountingAdapter.createRatifyEnactment(
+            ledgerProjection,
             initialRelation,
             governanceTracker,
             accounting,
             registeredDReps,
             dRepExpired,
             committee,
-            expiresAfter,
             enforce));
     // #80 (COV-R4): install the enacted-committee-action sink so each boundary's enacted
     // UpdateCommittee / NoConfidence flow to the committee tracker (via the bridge) for the SAME
@@ -3407,12 +3403,12 @@ public final class BeanIndexMain {
               networkId,
               epochToFirstSlot,
               optimalPoolCount,
-              governanceTracker,
               withdrawalTracker,
               txMetadata,
               assetMetadata,
-              committeeTracker,
-              offChain);
+              offChain,
+              LegacyGovernanceAccountingAdapter.create(
+                  ledgerProjection, governanceTracker, accounting, committeeTracker));
       return new Servers(
           kupo,
           ogmios,

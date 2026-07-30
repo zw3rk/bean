@@ -18,9 +18,7 @@ package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.AssetMetadataProjection;
 import com.zw3rk.bean.index.BlockStore;
-import com.zw3rk.bean.index.CommitteeStateTracker;
 import com.zw3rk.bean.index.EpochTime;
-import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.HandleIndex;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
@@ -45,8 +43,8 @@ import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -138,7 +136,11 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         networkId,
         epochToFirstSlot,
         optimalPoolCount,
-        null);
+        null,
+        null,
+        null,
+        OffChainTokenMetadataSource.NONE,
+        ScanGovApi.GovernanceQueryService.EMPTY);
   }
 
   public CardanoscanHttpServer(
@@ -161,13 +163,16 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         networkId,
         epochToFirstSlot,
         optimalPoolCount,
-        null);
+        null,
+        null,
+        null,
+        OffChainTokenMetadataSource.NONE,
+        ScanGovApi.GovernanceQueryService.EMPTY);
   }
 
   /**
-   * With the governance vote-delegation graph ({@code govTracker}) so a DRep's {@code votingPower}
-   * is served (weighted by the accounting stake snapshot). {@code govTracker} is nullable — absent,
-   * the DRep voting-power field stays null-stubbed. Delegates with no withdrawal tracker.
+   * Owner-neutral governance-query form. The temporary root adapter supplies legacy accounting
+   * values without exposing raw Conway governance types to this HTTP surface.
    */
   public CardanoscanHttpServer(
       QueryIndex index,
@@ -179,189 +184,11 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       int networkId,
       LongUnaryOperator epochToFirstSlot,
       long optimalPoolCount,
-      GovernanceStateTracker govTracker) {
-    this(
-        index,
-        blockStore,
-        ledger,
-        accounting,
-        history,
-        handleIndex,
-        networkId,
-        epochToFirstSlot,
-        optimalPoolCount,
-        govTracker,
-        null);
-  }
-
-  /**
-   * With the {@link WithdrawalTracker} ({@code withdrawalTracker}) backing a reward account's
-   * {@code rewardsWithdrawn}. Nullable — absent, that field stays null-stubbed. Delegates with no
-   * per-tx metadata index (the tx {@code metadata} field then stays null).
-   */
-  public CardanoscanHttpServer(
-      QueryIndex index,
-      BlockStore blockStore,
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      HandleIndex handleIndex,
-      int networkId,
-      LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      GovernanceStateTracker govTracker,
-      WithdrawalTracker withdrawalTracker) {
-    this(
-        index,
-        blockStore,
-        ledger,
-        accounting,
-        history,
-        handleIndex,
-        networkId,
-        epochToFirstSlot,
-        optimalPoolCount,
-        govTracker,
-        withdrawalTracker,
-        null);
-  }
-
-  /**
-   * With the {@link TxMetadataProjection} ({@code txMetadata}) backing a transaction's {@code
-   * metadata} field (its rendered auxiliary-data label map). Nullable — absent, that field stays
-   * null. Delegates with no per-asset CIP-25 metadata index (the asset {@code metadata} field then
-   * serves only the live CIP-68 datum path).
-   */
-  public CardanoscanHttpServer(
-      QueryIndex index,
-      BlockStore blockStore,
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      HandleIndex handleIndex,
-      int networkId,
-      LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      GovernanceStateTracker govTracker,
-      WithdrawalTracker withdrawalTracker,
-      TxMetadataProjection txMetadata) {
-    this(
-        index,
-        blockStore,
-        ledger,
-        accounting,
-        history,
-        handleIndex,
-        networkId,
-        epochToFirstSlot,
-        optimalPoolCount,
-        govTracker,
-        withdrawalTracker,
-        txMetadata,
-        null);
-  }
-
-  /**
-   * Fullest form: also with the {@link AssetMetadataProjection} ({@code assetMetadata}) backing an
-   * asset's {@code metadata} field (its mint-time CIP-25 label-721 snapshot). Nullable — absent,
-   * the asset {@code metadata} field serves only the live CIP-68 reference-NFT datum path. The
-   * default build wires no off-chain (CIP-26) source; a deployment supplies its own {@link
-   * com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource} by constructing the {@link
-   * ScanAssetApi} directly.
-   */
-  public CardanoscanHttpServer(
-      QueryIndex index,
-      BlockStore blockStore,
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      HandleIndex handleIndex,
-      int networkId,
-      LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      GovernanceStateTracker govTracker,
-      WithdrawalTracker withdrawalTracker,
-      TxMetadataProjection txMetadata,
-      AssetMetadataProjection assetMetadata) {
-    this(
-        index,
-        blockStore,
-        ledger,
-        accounting,
-        history,
-        handleIndex,
-        networkId,
-        epochToFirstSlot,
-        optimalPoolCount,
-        govTracker,
-        withdrawalTracker,
-        txMetadata,
-        assetMetadata,
-        null);
-  }
-
-  /**
-   * Fullest form: also with the constitutional-committee fold ({@code committeeTracker}) backing
-   * the {@code /governance/committee} route (the members + quorum + standing). Nullable — absent,
-   * the committee state stays null-stubbed. Member term-expiry statuses are evaluated against the
-   * accounting projection's current epoch when one is wired (task #69).
-   */
-  public CardanoscanHttpServer(
-      QueryIndex index,
-      BlockStore blockStore,
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      HandleIndex handleIndex,
-      int networkId,
-      LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      GovernanceStateTracker govTracker,
       WithdrawalTracker withdrawalTracker,
       TxMetadataProjection txMetadata,
       AssetMetadataProjection assetMetadata,
-      CommitteeStateTracker committeeTracker) {
-    this(
-        index,
-        blockStore,
-        ledger,
-        accounting,
-        history,
-        handleIndex,
-        networkId,
-        epochToFirstSlot,
-        optimalPoolCount,
-        govTracker,
-        withdrawalTracker,
-        txMetadata,
-        assetMetadata,
-        committeeTracker,
-        OffChainTokenMetadataSource.NONE);
-  }
-
-  /**
-   * Fullest form: also with an off-chain <b>CIP-26</b> token-registry source ({@code offChain})
-   * backing the asset {@code metadata} field's off-chain ticker/decimals/logo/url enrichment.
-   * {@link OffChainTokenMetadataSource#NONE} keeps the deterministic network-free default; a
-   * deployment wires a {@link com.zw3rk.bean.index.cnt.Cip26TokenRegistrySource} via {@code
-   * --token-registry} (see {@code BeanIndexMain}).
-   */
-  public CardanoscanHttpServer(
-      QueryIndex index,
-      BlockStore blockStore,
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      HandleIndex handleIndex,
-      int networkId,
-      LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      GovernanceStateTracker govTracker,
-      WithdrawalTracker withdrawalTracker,
-      TxMetadataProjection txMetadata,
-      AssetMetadataProjection assetMetadata,
-      CommitteeStateTracker committeeTracker,
-      OffChainTokenMetadataSource offChain) {
+      OffChainTokenMetadataSource offChain,
+      ScanGovApi.GovernanceQueryService governanceQueries) {
     this.index = Objects.requireNonNull(index, "index");
     this.blockStore = blockStore;
     this.ledger = ledger;
@@ -378,25 +205,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
     this.accountApi =
         ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);
-    // A DRep's voting power weights each vote-delegator's stake by the ledger set-snapshot stake
-    // (the per-epoch distribution ratification uses); served only when both the graph + accounting
-    // stake source are present, else the field stays null-stubbed. The accounting projection also
-    // backs a gov action's per-action stake-weighted RATIFY tally (DRep + SPO accepted ratios on
-    // /govAction/:x's votingPower — task #70): the DRep distribution + per-pool set stake. The
-    // committee fold (task #69) is served on /governance/committee with each member's status
-    // evaluated against the accounting projection's current epoch when one is wired (else without
-    // an
-    // epoch-relative status).
-    this.govApi =
-        ledger == null
-            ? null
-            : new ScanGovApi(
-                ledger,
-                govTracker,
-                accounting == null ? null : accounting.ledger()::setSnapshotStakeOf,
-                committeeTracker,
-                accounting == null ? null : accounting::currentEpoch,
-                accounting);
+    this.govApi = ledger == null ? null : new ScanGovApi(ledger, governanceQueries);
     // Protocol parameters (task #57/#59): the accounting projection carries the decoded
     // ProtocolParams (installed at bootstrap via LedgerAccountingProjection.withProtocolParams) —
     // read them here so /api/v1/network/protocolParams serves the real values, else null-stubbed.
@@ -892,12 +701,12 @@ public final class CardanoscanHttpServer implements AutoCloseable {
   }
 
   /** A governance action id: {@code txIdHex#index}. */
-  private static GovActionId govActionId(String s) {
+  private static ActionId govActionId(String s) {
     int hash = s.indexOf('#');
     if (hash < 0) {
       throw new IllegalArgumentException("gov action id must be txIdHex#index");
     }
-    return new GovActionId(
+    return new ActionId(
         HEX.parseHex(s.substring(0, hash)), Integer.parseInt(s.substring(hash + 1)));
   }
 

@@ -45,7 +45,6 @@ import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -872,11 +871,17 @@ final class BeanIndexProjectionAssemblyTest {
     assertEquals(expectedLedger.drepCount(), actualLedger.drepCount());
     assertEquals(expectedLedger.tabledProposalCount(), actualLedger.tabledProposalCount());
     assertProposalEquals(
-        expectedLedger.governance().proposal(fixture.actionId()),
-        actualLedger.governance().proposal(fixture.actionId()));
+        expectedLedger.governance().proposal(neutral(fixture.actionId())),
+        actualLedger.governance().proposal(neutral(fixture.actionId())));
     assertEquals(
-        expectedLedger.governance().votesFor(fixture.actionId()).get(fixture.voter()),
-        actualLedger.governance().votesFor(fixture.actionId()).get(fixture.voter()));
+        expectedLedger
+            .governance()
+            .votesFor(neutral(fixture.actionId()))
+            .get(neutral(fixture.voter())),
+        actualLedger
+            .governance()
+            .votesFor(neutral(fixture.actionId()))
+            .get(neutral(fixture.voter())));
     assertAnchorMapEquals(expectedLedger.proposalAnchors(), actualLedger.proposalAnchors());
     assertAnchorMapEquals(expectedLedger.constitutionAnchors(), actualLedger.constitutionAnchors());
     assertAnchorMapEquals(expectedLedger.voteAnchors(), actualLedger.voteAnchors());
@@ -1012,14 +1017,14 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   private static void assertProposalEquals(
-      Optional<Governance.ProposalProcedure> expected,
-      Optional<Governance.ProposalProcedure> actual) {
+      Optional<com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal> expected,
+      Optional<com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal> actual) {
     assertEquals(expected.isPresent(), actual.isPresent());
     if (expected.isEmpty()) {
       return;
     }
-    Governance.ProposalProcedure left = expected.orElseThrow();
-    Governance.ProposalProcedure right = actual.orElseThrow();
+    var left = expected.orElseThrow();
+    var right = actual.orElseThrow();
     assertEquals(left.deposit(), right.deposit());
     assertArrayEquals(left.rewardAccount(), right.rewardAccount());
     assertEquals(left.action().getClass(), right.action().getClass());
@@ -1027,18 +1032,24 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   private static void assertAnchorMapEquals(
-      Map<String, Cert.Anchor> expected, Map<String, Cert.Anchor> actual) {
+      Map<String, com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor>
+          expected,
+      Map<String, com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor>
+          actual) {
     assertEquals(expected.keySet(), actual.keySet());
     expected.forEach((key, anchor) -> assertAnchorEquals(anchor, actual.get(key)));
   }
 
   private static void assertAnchorEquals(
-      Optional<Cert.Anchor> expected, Optional<Cert.Anchor> actual) {
+      Optional<com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor> expected,
+      Optional<com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor> actual) {
     assertEquals(expected.isPresent(), actual.isPresent());
     expected.ifPresent(anchor -> assertAnchorEquals(anchor, actual.orElseThrow()));
   }
 
-  private static void assertAnchorEquals(Cert.Anchor expected, Cert.Anchor actual) {
+  private static void assertAnchorEquals(
+      com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor expected,
+      com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor actual) {
     assertEquals(expected.url(), actual.url());
     assertArrayEquals(expected.hash(), actual.hash());
   }
@@ -1057,6 +1068,20 @@ final class BeanIndexProjectionAssemblyTest {
         credential.isScript(), credential.hash());
   }
 
+  private static com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId neutral(
+      Governance.GovActionId actionId) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+        actionId.txId(), actionId.index());
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter neutral(
+      Governance.Voter voter) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter(
+        com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Role.valueOf(
+            voter.role().name()),
+        voter.hash());
+  }
+
   private static ProjectionBundleStore.Bundle emptyBundleAt(IndexPoint tip) {
     return new ProjectionBundleStore.Bundle(
         new HandleIndex.Snapshot(AdaHandle.allPolicies(), tip, Map.of()),
@@ -1073,7 +1098,7 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of(),
             Map.of(),
             Map.of(),
-            GovState.EMPTY));
+            LedgerProjection.GovernanceState.EMPTY));
   }
 
   private static IngestBlock dexPoolBlock(

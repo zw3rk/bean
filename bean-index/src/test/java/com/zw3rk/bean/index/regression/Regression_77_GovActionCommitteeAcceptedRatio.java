@@ -145,9 +145,10 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
     ProposalProcedure prop =
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    GovActionId action = new GovActionId(propTx.txId(), 0);
     ledger.apply(
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
+    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
+    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
     // hot1 YES, hot2 NO, hot3 YES (hot3's cold has resigned, so it does not count).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
@@ -168,13 +169,19 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
     ScanGovApi api =
         new ScanGovApi(
             ledger,
-            tracker(),
-            accounting.ledger()::setSnapshotStakeOf,
-            committeeTracker(),
-            () -> 300L,
-            accounting);
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                committeeTracker(),
+                () -> 300L,
+                accounting));
 
-    String json = api.action(action).orElseThrow();
+    String json =
+        api.action(
+                new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+                    action.txId(), action.index()))
+            .orElseThrow();
     // The old bug: committee was always null. Now it carries the head-count accepted ratio.
     assertFalse(json.contains("\"committee\":null"), json);
     // 1/2: cold1 YES + cold2 NO count; cold3 resigned → excluded (its YES is ignored).
@@ -192,17 +199,30 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
     ScanGovApi noEpoch =
         new ScanGovApi(
             ledger,
-            tracker(),
-            accounting.ledger()::setSnapshotStakeOf,
-            committeeTracker(),
-            null,
-            accounting);
-    assertTrue(noEpoch.action(action).orElseThrow().contains("\"committee\":null"));
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                committeeTracker(),
+                null,
+                accounting));
+    var neutralAction =
+        new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+            action.txId(), action.index());
+    assertTrue(noEpoch.action(neutralAction).orElseThrow().contains("\"committee\":null"));
 
     // No committee tracker at all ⇒ null too.
     ScanGovApi noCommittee =
-        new ScanGovApi(ledger, tracker(), accounting.ledger()::setSnapshotStakeOf, accounting);
-    assertTrue(noCommittee.action(action).orElseThrow().contains("\"committee\":null"));
+        new ScanGovApi(
+            ledger,
+            Fixtures.legacyGovernanceQueries(
+                ledger,
+                tracker(),
+                accounting.ledger()::setSnapshotStakeOf,
+                null,
+                null,
+                accounting));
+    assertTrue(noCommittee.action(neutralAction).orElseThrow().contains("\"committee\":null"));
   }
 
   @Test

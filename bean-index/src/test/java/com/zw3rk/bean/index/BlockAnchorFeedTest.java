@@ -57,7 +57,9 @@ final class BlockAnchorFeedTest {
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x99), 3);
     Governance.TxGovernance governance =
         new Governance.TxGovernance(
-            List.of(proposal), Map.of(), Map.of(voter, Map.of(actionId, voteAnchor)));
+            List.of(proposal),
+            Map.of(voter, Map.of(actionId, Governance.Vote.YES)),
+            Map.of(voter, Map.of(actionId, voteAnchor)));
 
     IngestBlock block =
         new IngestBlock(

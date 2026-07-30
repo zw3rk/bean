@@ -17,17 +17,17 @@
 package com.zw3rk.bean.index.http;
 
 import com.zw3rk.bean.index.LedgerProjection;
+import com.zw3rk.bean.index.LedgerProjection.GovernanceState;
 import com.zw3rk.bean.index.LedgerProjection.PoolParams;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.ledger.conway.Governance.GovAction;
-import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
-import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
-import com.zw3rk.bean.ledger.conway.Governance.Role;
-import com.zw3rk.bean.ledger.conway.Governance.Vote;
-import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.GovernanceAction;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Role;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Vote;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.HexFormat;
@@ -187,8 +187,8 @@ public final class LedgerEntityApi {
    * tally is a raw <em>vote count</em>, not stake-weighted power (which needs ledger state).
    */
   public String govProposals() {
-    GovState gov = ledger.governance();
-    Map<GovActionId, Map<Voter, Vote>> allVotes = gov.votes();
+    GovernanceState gov = ledger.governance();
+    Map<ActionId, Map<Voter, Vote>> allVotes = gov.votes();
     Json.Arr arr = Json.arr();
     gov.tabledProposals()
         .forEach(
@@ -239,10 +239,11 @@ public final class LedgerEntityApi {
 
   /** Votes cast by one DRep (Koios {@code drep_votes}). Empty when the DRep is not registered. */
   public Optional<String> drepVotes(byte[] hash) {
-    if (matchingDrep(hash) == null) {
+    Credential drep = matchingDrep(hash);
+    if (drep == null) {
       return Optional.empty();
     }
-    return Optional.of(votesByVoter(v -> isDrep(v.role()) && matchesHash(v.hash(), hash)));
+    return Optional.of(votesByVoter(v -> matchesDrep(v, drep)));
   }
 
   /**
@@ -263,8 +264,7 @@ public final class LedgerEntityApi {
 
   // ---- governance helpers ----
 
-  private static String proposalJson(
-      GovActionId id, ProposalProcedure proc, Map<Voter, Vote> votes) {
+  private static String proposalJson(ActionId id, Proposal proc, Map<Voter, Vote> votes) {
     int yes = 0;
     int no = 0;
     int abstain = 0;
@@ -290,7 +290,7 @@ public final class LedgerEntityApi {
     return o.raw("voting_summary", summary.build()).raw("votes", voteArr.build()).build();
   }
 
-  private static String voteJson(GovActionId id, Voter voter, Vote vote) {
+  private static String voteJson(ActionId id, Voter voter, Vote vote) {
     return Json.obj()
         .str("proposal_id", proposalId(id))
         .str("voter_role", voter.role().name().toLowerCase())
@@ -307,31 +307,35 @@ public final class LedgerEntityApi {
         .build();
   }
 
-  private static Json.Obj actionJson(GovAction a) {
+  private static Json.Obj actionJson(GovernanceAction a) {
     Json.Obj o = Json.obj();
     switch (a) {
-      case GovAction.ParameterChange pc ->
+      case LedgerGovernanceProjection.ParameterChange pc ->
           o.str("type", "parameter_change")
-              .str("param_update_cbor", HEX.formatHex(pc.protocolParamUpdate()));
-      case GovAction.HardForkInitiation hf ->
+              .str("param_update_cbor", HEX.formatHex(pc.protocolParameterUpdate()));
+      case LedgerGovernanceProjection.HardForkInitiation hf ->
           o.str("type", "hard_fork_initiation")
               .num("major", hf.protocolVersion().major())
               .num("minor", hf.protocolVersion().minor());
-      case GovAction.TreasuryWithdrawals tw ->
+      case LedgerGovernanceProjection.TreasuryWithdrawals tw ->
           o.str("type", "treasury_withdrawals")
-              .num("total_withdrawal", tw.totalWithdrawal())
-              .num("withdrawal_count", tw.rewardAccounts().size());
-      case GovAction.NoConfidence nc -> o.str("type", "no_confidence");
-      case GovAction.UpdateCommittee uc ->
+              .num(
+                  "total_withdrawal",
+                  tw.withdrawals().stream()
+                      .mapToLong(LedgerGovernanceProjection.Withdrawal::coin)
+                      .reduce(0L, Math::addExact))
+              .num("withdrawal_count", tw.withdrawals().size());
+      case LedgerGovernanceProjection.NoConfidence ignored -> o.str("type", "no_confidence");
+      case LedgerGovernanceProjection.UpdateCommittee uc ->
           o.str("type", "update_committee")
               .num("added", uc.added().size())
               .num("removed", uc.removed().size());
-      case GovAction.NewConstitution ncn -> {
+      case LedgerGovernanceProjection.NewConstitution ncn -> {
         o.str("type", "new_constitution");
-        ncn.scriptHash().ifPresent(h -> o.str("guardrail_script_hash", HEX.formatHex(h)));
+        ncn.guardrailScriptHash().ifPresent(h -> o.str("guardrail_script_hash", HEX.formatHex(h)));
         ncn.anchor().ifPresent(an -> o.raw("constitution_anchor", anchorJson(an)));
       }
-      case GovAction.InfoAction ia -> o.str("type", "info_action");
+      case LedgerGovernanceProjection.InfoAction ignored -> o.str("type", "info_action");
     }
     return o;
   }
@@ -381,20 +385,17 @@ public final class LedgerEntityApi {
     return ledger.dreps().contains(script) ? script : null;
   }
 
-  private static boolean isDrep(Role role) {
-    return role == Role.DREP_KEY || role == Role.DREP_SCRIPT;
+  private static boolean matchesDrep(Voter voter, Credential drep) {
+    Role expected = drep.script() ? Role.DREP_SCRIPT : Role.DREP_KEY;
+    return voter.role() == expected && matchesHash(voter.hash(), drep.hash());
   }
 
   private static boolean matchesHash(byte[] a, byte[] b) {
     return java.util.Arrays.equals(a, b);
   }
 
-  private static String proposalId(GovActionId id) {
+  private static String proposalId(ActionId id) {
     return HEX.formatHex(id.txId()) + "#" + id.index();
-  }
-
-  private static String anchorJson(Cert.Anchor anchor) {
-    return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
   }
 
   private static String anchorJson(Anchor anchor) {

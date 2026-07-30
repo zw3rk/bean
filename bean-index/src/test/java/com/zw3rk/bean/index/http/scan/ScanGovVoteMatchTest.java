@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Governance.Role;
-import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Role;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Voter;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 

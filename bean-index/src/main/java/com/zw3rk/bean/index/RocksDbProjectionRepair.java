@@ -26,7 +26,6 @@ import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import com.zw3rk.bean.storage.api.SettledBlockReader.Block;
 import java.io.IOException;
@@ -230,7 +229,7 @@ public final class RocksDbProjectionRepair {
             Map.of(),
             Map.of(),
             Map.of(),
-            GovState.EMPTY));
+            LedgerProjection.GovernanceState.EMPTY));
   }
 
   private static ProjectionFolders projectionFolders(

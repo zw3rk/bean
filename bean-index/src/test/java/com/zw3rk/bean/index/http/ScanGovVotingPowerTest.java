@@ -81,7 +81,10 @@ final class ScanGovVotingPowerTest {
 
   @Test
   void servesStakeWeightedVotingPower() {
-    ScanGovApi api = new ScanGovApi(ledger(), tracker(), stake);
+    LedgerProjection ledger = ledger();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger, Fixtures.legacyGovernanceQueries(ledger, tracker(), stake, null, null, null));
     String drep = api.drep(Fixtures.registryCredential(drepA)).orElseThrow();
     // s1 (12M) + s2 (8M) = 20M.
     assertTrue(drep.contains("\"votingPower\":20000000"), drep);
@@ -89,7 +92,10 @@ final class ScanGovVotingPowerTest {
 
   @Test
   void registeredDRepWithNoDelegatorsHasZeroPower() {
-    ScanGovApi api = new ScanGovApi(ledger(), tracker(), stake);
+    LedgerProjection ledger = ledger();
+    ScanGovApi api =
+        new ScanGovApi(
+            ledger, Fixtures.legacyGovernanceQueries(ledger, tracker(), stake, null, null, null));
     String drep = api.drep(Fixtures.registryCredential(drepEmpty)).orElseThrow();
     assertTrue(drep.contains("\"votingPower\":0"), drep);
   }
@@ -104,7 +110,11 @@ final class ScanGovVotingPowerTest {
             .orElseThrow()
             .contains("\"votingPower\":null"));
     // Tracker present but no stake source → still null (cannot weight without stake).
-    ScanGovApi noStake = new ScanGovApi(ledger(), tracker(), null);
+    LedgerProjection noStakeLedger = ledger();
+    ScanGovApi noStake =
+        new ScanGovApi(
+            noStakeLedger,
+            Fixtures.legacyGovernanceQueries(noStakeLedger, tracker(), null, null, null, null));
     assertTrue(
         noStake
             .drep(Fixtures.registryCredential(drepA))

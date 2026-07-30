@@ -17,11 +17,10 @@
 package com.zw3rk.bean.index.anchor;
 
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.LedgerGovernanceEvents;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.LedgerStateEvents;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Governance;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
@@ -60,7 +59,8 @@ public final class AnchorFeed {
       }
       LedgerStateEvents.project(block, i)
           .ifPresent(events -> collectCertificateAnchors(out, events, network));
-      collectGovernanceAnchors(out, btx.tx(), network);
+      LedgerGovernanceEvents.project(block, i)
+          .ifPresent(governance -> collectGovernanceAnchors(out, governance, network));
     }
     return out;
   }
@@ -100,47 +100,44 @@ public final class AnchorFeed {
   }
 
   private static void collectGovernanceAnchors(
-      List<MetadataArchive.AnchorRecord> out, Transaction tx, String network) {
-    String txHex = HexFormat.of().formatHex(tx.txId());
-    List<Governance.ProposalProcedure> proposals = tx.governance().proposals();
-    for (int i = 0; i < proposals.size(); i++) {
-      Governance.ProposalProcedure proposal = proposals.get(i);
-      String subjectId = txHex + "#" + i;
-      proposal
-          .anchor()
-          .ifPresent(
-              anchor ->
-                  out.add(
-                      new MetadataArchive.AnchorRecord(
-                          network, "gov_action", subjectId, anchor.url(), anchor.hash())));
-      if (proposal.action() instanceof Governance.GovAction.NewConstitution nc) {
-        nc.anchor()
-            .ifPresent(
-                anchor ->
-                    out.add(
-                        new MetadataArchive.AnchorRecord(
-                            network, "constitution", subjectId, anchor.url(), anchor.hash())));
-      }
-    }
-    tx.governance()
-        .voteAnchors()
+      List<MetadataArchive.AnchorRecord> out,
+      LedgerGovernanceProjection.TransactionGovernance governance,
+      String network) {
+    governance
+        .anchorEvents()
         .forEach(
-            (voter, byAction) -> {
-              String voterHex = HexFormat.of().formatHex(voter.hash());
-              byAction.forEach(
-                  (gid, anchor) ->
-                      out.add(
-                          new MetadataArchive.AnchorRecord(
-                              network,
-                              "vote",
-                              voterHex
-                                  + "@"
-                                  + HexFormat.of().formatHex(gid.txId())
-                                  + "#"
-                                  + gid.index(),
-                              anchor.url(),
-                              anchor.hash())));
+            event -> {
+              String kind;
+              String subject;
+              Anchor anchor;
+              switch (event) {
+                case LedgerGovernanceProjection.ProposalAnchor proposal -> {
+                  kind = "gov_action";
+                  subject = actionSubject(proposal.actionId());
+                  anchor = proposal.anchor();
+                }
+                case LedgerGovernanceProjection.ConstitutionAnchor constitution -> {
+                  kind = "constitution";
+                  subject = actionSubject(constitution.actionId());
+                  anchor = constitution.anchor();
+                }
+                case LedgerGovernanceProjection.VoteAnchor vote -> {
+                  kind = "vote";
+                  subject =
+                      HexFormat.of().formatHex(vote.voter().hash())
+                          + "@"
+                          + actionSubject(vote.actionId());
+                  anchor = vote.anchor();
+                }
+              }
+              out.add(
+                  new MetadataArchive.AnchorRecord(
+                      network, kind, subject, anchor.url(), anchor.hash()));
             });
+  }
+
+  private static String actionSubject(LedgerGovernanceProjection.ActionId id) {
+    return HexFormat.of().formatHex(id.txId()) + "#" + id.index();
   }
 
   /** Every registered DRep's metadata anchor as an archive record for {@code network}. */
@@ -168,20 +165,22 @@ public final class AnchorFeed {
   public static List<MetadataArchive.AnchorRecord> govAnchors(
       LedgerProjection projection, String network) {
     List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
-    collect(out, network, "gov_action", projection.proposalAnchors());
-    collect(out, network, "constitution", projection.constitutionAnchors());
-    collect(out, network, "vote", projection.voteAnchors());
+    projection
+        .governanceAnchors()
+        .forEach(
+            event ->
+                out.add(
+                    new MetadataArchive.AnchorRecord(
+                        network,
+                        switch (event.kind()) {
+                          case PROPOSAL -> "gov_action";
+                          case CONSTITUTION -> "constitution";
+                          case VOTE -> "vote";
+                        },
+                        event.subjectId(),
+                        event.anchor().url(),
+                        event.anchor().hash())));
     return out;
-  }
-
-  private static void collect(
-      List<MetadataArchive.AnchorRecord> out,
-      String network,
-      String kind,
-      Map<String, Cert.Anchor> anchors) {
-    anchors.forEach(
-        (subject, a) ->
-            out.add(new MetadataArchive.AnchorRecord(network, kind, subject, a.url(), a.hash())));
   }
 
   /** Union of every anchor kind (pool, DRep, governance) — the feed the archive job drains. */
