@@ -72,6 +72,37 @@ final class ProjectionBundleStoreTest {
           + "a1696164617c746f6b656e82186401a1696164617c746f6b656e818a6a4d494e535741"
           + "505f56316170f6186482581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           + "aaaaaaaa45544f4b454e0a186401627478f6";
+  private static final String LEDGER_V1_HASH =
+      "cd007f0175952db3ab45d00b2d6f7dce2a29887b25cf20ffa647ff0700005b7e";
+  private static final String LEDGER_V1_FILENAME =
+      "ledger-cd007f0175952db3ab45d00b2d6f7dce2a29887b25cf20ffa647ff0700005b7e.cbor";
+  private static final String LEDGER_V1_HEX =
+      "85756265616e2d696e6465782d70726f6a656374696f6e01666c65646765728218645820a1a1a1a1a1a1a1a1"
+          + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a18b8218645820a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          + "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a178383062306230623062306230623062306230623062306230"
+          + "62306230623062306230623062306230623062306230623062306230623062306258200c0c0c0c0c0c0c0c0c"
+          + "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0ca17838306230623062306230623062306230623062"
+          + "3062306230623062306230623062306230623062306230623062306230623062306230623062827468747470"
+          + "733a2f2f706f6f6c2e6578616d706c6558200f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+          + "0f0f0f0f0f0fa178383062306230623062306230623062306230623062306230623062306230623062306230"
+          + "623062306230623062306230623062306230623062871a000f4240190154743078312e656238353165623835"
+          + "31656238702d36581d444444444444444444444444444444444444444444444444444444444481581c777777"
+          + "77777777777777777777777777777777777777777777777777816d72656c61792e6578616d706c6519012ca1"
+          + "82f4581c0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e581c0b0b0b0b0b0b0b0b0b0b"
+          + "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b8182f4581c0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+          + "0d0d0d0d0d0d0da182f4581c0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d82781a68"
+          + "747470733a2f2f616e63686f722e6578616d706c652f646f6358202121212121212121212121212121212121"
+          + "212121212121212121212121212121a16870726f706f73616c82781a68747470733a2f2f616e63686f722e65"
+          + "78616d706c652f646f6358202121212121212121212121212121212121212121212121212121212121212121"
+          + "a16c636f6e737469747574696f6e82781a68747470733a2f2f616e63686f722e6578616d706c652f646f6358"
+          + "202121212121212121212121212121212121212121212121212121212121212121a164766f746582781a6874"
+          + "7470733a2f2f616e63686f722e6578616d706c652f646f635820212121212121212121212121212121212121"
+          + "212121212121212121212121212182a182582030303030303030303030303030303030303030303030303030"
+          + "3030303030303000841a000f4240581de0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+          + "e0810682781a68747470733a2f2f616e63686f722e6578616d706c652f646f63582021212121212121212121"
+          + "21212121212121212121212121212121212121212121a1825820303030303030303030303030303030303030"
+          + "303030303030303030303030303000a18268445245505f4b4559581c44444444444444444444444444444444"
+          + "44444444444444444444444463594553";
 
   @TempDir Path tmp;
 
@@ -247,6 +278,44 @@ final class ProjectionBundleStoreTest {
         ProjectionBundleStore.DEX_TRADES,
         DEX_TRADES_V1_HASH,
         DEX_TRADES_V1_HEX);
+  }
+
+  @Test
+  void ledgerRegistryProjectionV1BytesAndRoundTripStayCompatible() throws Exception {
+    ProjectionBundleStore.Bundle original = bundle();
+    Path first = tmp.resolve("ledger-v1-first");
+    List<ProjectionSnapshot> firstSnapshots = ProjectionBundleStore.writeBundle(first, original);
+    ProjectionSnapshot firstLedger =
+        firstSnapshots.stream()
+            .filter(snapshot -> snapshot.name().equals(ProjectionBundleStore.LEDGER))
+            .findFirst()
+            .orElseThrow();
+    byte[] firstBytes = Files.readAllBytes(first.resolve(firstLedger.path()));
+
+    assertEquals(1, ProjectionBundleStore.FORMAT_VERSION);
+    assertEquals(1, firstLedger.version());
+    assertEquals(LEDGER_V1_HASH, firstLedger.contentHash());
+    assertEquals(LEDGER_V1_FILENAME, firstLedger.path());
+    assertEquals(LEDGER_V1_HEX, HEX.formatHex(firstBytes));
+    assertArrayEquals(HEX.parseHex(LEDGER_V1_HEX), firstBytes);
+
+    ProjectionBundleStore.Bundle restored = ProjectionBundleStore.readBundle(first, firstSnapshots);
+    assertEquals(original.ledger().tip(), restored.ledger().tip());
+    assertEquals(original.ledger().poolParams().keySet(), restored.ledger().poolParams().keySet());
+    assertEquals(original.ledger().dreps(), restored.ledger().dreps());
+    assertEquals(original.ledger().gov().tabledCount(), restored.ledger().gov().tabledCount());
+
+    Path rewritten = tmp.resolve("ledger-v1-rewritten");
+    List<ProjectionSnapshot> rewrittenSnapshots =
+        ProjectionBundleStore.writeBundle(rewritten, restored);
+    ProjectionSnapshot rewrittenLedger =
+        rewrittenSnapshots.stream()
+            .filter(snapshot -> snapshot.name().equals(ProjectionBundleStore.LEDGER))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(LEDGER_V1_HASH, rewrittenLedger.contentHash());
+    assertEquals(LEDGER_V1_FILENAME, rewrittenLedger.path());
+    assertArrayEquals(firstBytes, Files.readAllBytes(rewritten.resolve(rewrittenLedger.path())));
   }
 
   @Test
