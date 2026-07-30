@@ -129,6 +129,29 @@ public final class PreConwayUpdateState {
   }
 
   /**
+   * Restore an exact checkpointed state without re-deriving its network parameters or replaying
+   * proposals through the epoch-routing rule.
+   *
+   * <p>The proposal maps are defensively copied by the constructor. This factory deliberately has
+   * no defaults: all four state fields must be supplied by the checkpoint decoder.
+   */
+  public static PreConwayUpdateState restore(
+      long stabilityWindow,
+      long updateQuorum,
+      Map<String, ParamsUpdate> proposals,
+      Map<String, ParamsUpdate> futureProposals) {
+    if (stabilityWindow <= 0) {
+      throw new IllegalArgumentException("stabilityWindow must be positive: " + stabilityWindow);
+    }
+    if (updateQuorum <= 0) {
+      throw new IllegalArgumentException("updateQuorum must be positive: " + updateQuorum);
+    }
+    Objects.requireNonNull(proposals, "proposals");
+    Objects.requireNonNull(futureProposals, "futureProposals");
+    return new PreConwayUpdateState(stabilityWindow, updateQuorum, proposals, futureProposals);
+  }
+
+  /**
    * {@code ceiling(3k / f)} in slots, mirroring {@code computeStabilityWindow} ({@code
    * Shelley/StabilityWindow.hs:19-20}). With {@code f = num/den} the exact ceiling of {@code 3k·den
    * / num} is computed over {@link BigInteger} so no rounding creeps in for a non-integral ratio.

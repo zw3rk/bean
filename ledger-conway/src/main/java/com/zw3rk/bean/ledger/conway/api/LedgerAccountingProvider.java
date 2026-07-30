@@ -24,24 +24,19 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
-import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
@@ -80,7 +75,8 @@ import java.util.Set;
  */
 public final class LedgerAccountingProvider {
 
-  private static final int CHECKPOINT_PAYLOAD_ARITY = 17;
+  private static final int LEGACY_CHECKPOINT_PAYLOAD_ARITY = 17;
+  private static final int CHECKPOINT_PAYLOAD_ARITY = 20;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
   private static final Comparator<Credential> CREDENTIAL_ORDER =
@@ -100,6 +96,7 @@ public final class LedgerAccountingProvider {
 
   private String era;
   private Frontier frontier = Frontier.origin();
+  private Frontier rollbackFloor = Frontier.origin();
   private byte[] lastBlockFingerprint;
   private long txThisEpoch;
   private byte[] rawProtocol;
@@ -107,7 +104,10 @@ public final class LedgerAccountingProvider {
   private GovState govState;
   private VoteDelegationState voteDelegation;
   private GovRelation relation;
+  private LedgerAccountingGovernanceState governanceState;
   private long pendingTreasuryDonation;
+  private LedgerAccountingPreConwayState preConwayState;
+  private byte[] genesisSeedCheckpoint;
 
   private LedgerAccountingProvider(
       ChainIdentity identity,
@@ -128,6 +128,8 @@ public final class LedgerAccountingProvider {
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
+    this.governanceState =
+        LedgerAccountingGovernanceState.unavailable(govState, voteDelegation, relation);
     validateProtocol(this.rawProtocol, protocolComplete);
     if (this.rawProtocol != null) {
       ledger.seedPoolDeposit(
@@ -138,10 +140,9 @@ public final class LedgerAccountingProvider {
 
   /**
    * Convert an exact legacy ledger checkpoint. The settled frontier becomes the parent and rollback
-   * floor; the boundary seed is reconstructed solely from raw standalone transactions, and the
-   * streamed UTxO supplies both the aggregate and per-output spend index.
+   * floor; the streamed UTxO supplies both the aggregate and per-output spend index.
    */
-  public static LedgerAccountingProvider fromLedgerCheckpoint(
+  static LedgerAccountingProvider fromLedgerCheckpoint(
       ChainIdentity identity,
       String era,
       Configuration configuration,
@@ -149,12 +150,10 @@ public final class LedgerAccountingProvider {
       byte[] rawProtocol,
       boolean protocolComplete,
       Frontier settledFrontier,
-      BoundaryStateSeed boundarySeed,
       Iterable<UtxoSeed> liveUtxo,
       long pendingTreasuryDonation) {
     Objects.requireNonNull(ledgerCheckpoint, "ledgerCheckpoint");
     Objects.requireNonNull(settledFrontier, "settledFrontier");
-    Objects.requireNonNull(boundarySeed, "boundarySeed");
     Objects.requireNonNull(liveUtxo, "liveUtxo");
     if (pendingTreasuryDonation < 0) {
       throw new IllegalArgumentException("pending treasury donation must be non-negative");
@@ -163,8 +162,6 @@ public final class LedgerAccountingProvider {
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint.clone()));
     Map<Transaction.Input, Long> liveOutputCoins =
         LedgerAccountingSnapshotSeed.seedExactUtxo(ledger, liveUtxo, null);
-    LedgerAccountingSnapshotSeed.BoundaryState boundary =
-        LedgerAccountingSnapshotSeed.fromBoundarySeed(boundarySeed);
     LedgerAccountingProvider provider =
         new LedgerAccountingProvider(
             identity,
@@ -173,12 +170,59 @@ public final class LedgerAccountingProvider {
             ledger,
             rawProtocol,
             protocolComplete,
-            boundary.govState(),
-            boundary.voteDelegation(),
-            boundary.relation());
+            GovState.EMPTY,
+            VoteDelegationState.EMPTY,
+            new GovRelation(
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
     provider.frontier = settledFrontier;
+    provider.rollbackFloor = settledFrontier;
     provider.liveOutputCoins.putAll(liveOutputCoins);
     provider.pendingTreasuryDonation = pendingTreasuryDonation;
+    return provider;
+  }
+
+  /**
+   * Construct the complete accounting fold at the Byron genesis boundary.
+   *
+   * <p>The exact Byron genesis UTxO is derived from both funding maps and retained so protocol
+   * versions 0 and 1 can spend it before the provider observes the version-2 Shelley transition.
+   * The caller-supplied identity must itself be derived from these exact genesis inputs.
+   */
+  public static LedgerAccountingProvider fromGenesis(
+      ChainIdentity identity, Configuration configuration, GenesisInputs genesisInputs) {
+    Objects.requireNonNull(genesisInputs, "genesisInputs");
+    requireIdentityGenesis(identity, genesisInputs);
+    LedgerAccountingGenesisSeed.Seeded seed =
+        LedgerAccountingGenesisSeed.seed(
+            "BYRON",
+            genesisInputs.byronJson(),
+            genesisInputs.shelleyJson(),
+            genesisInputs.alonzoJson(),
+            genesisInputs.conwayJson(),
+            configuration,
+            internalSchedule(genesisInputs.epochSchedule()));
+    byte[] genesisCheckpoint = LedgerAccountingGenesisSeed.encode(seed);
+    LedgerAccountingProvider provider =
+        new LedgerAccountingProvider(
+            identity,
+            seed.initialEra(),
+            seed.configuration(),
+            seed.ledger(),
+            seed.rawProtocol(),
+            false,
+            GovState.EMPTY,
+            VoteDelegationState.EMPTY,
+            new GovRelation(
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+    provider.preConwayState = seed.preConway();
+    provider.governanceState =
+        LedgerAccountingGovernanceState.fromGenesis(genesisInputs.conwayJson());
+    provider.genesisSeedCheckpoint = genesisCheckpoint;
+    seed.liveUtxo()
+        .forEach(
+            (input, coin) ->
+                provider.liveOutputCoins.put(
+                    new Transaction.Input(input.transactionId(), input.index()), coin));
     return provider;
   }
 
@@ -187,6 +231,25 @@ public final class LedgerAccountingProvider {
    * object and retains only the raw protocol array needed for later epoch enactment.
    */
   public static LedgerAccountingProvider fromSnapshotState(
+      ChainIdentity identity,
+      Configuration configuration,
+      GenesisInputs genesisInputs,
+      byte[] snapshotState,
+      Frontier expectedFrontier,
+      Iterable<UtxoSeed> liveUtxo) {
+    Objects.requireNonNull(genesisInputs, "genesisInputs");
+    requireIdentityGenesis(identity, genesisInputs);
+    LedgerAccountingGenesisSeed.Seeded genesis = seedGenesis(configuration, genesisInputs);
+    LedgerAccountingProvider provider =
+        fromSnapshotState(
+            identity, "CONWAY", configuration, snapshotState, expectedFrontier, liveUtxo);
+    provider.genesisSeedCheckpoint = LedgerAccountingGenesisSeed.encode(genesis);
+    requireSnapshotSchedule(
+        genesisInputs.epochSchedule(), provider.frontier, provider.ledger.currentEpoch());
+    return provider;
+  }
+
+  static LedgerAccountingProvider fromSnapshotState(
       ChainIdentity identity,
       String era,
       Configuration configuration,
@@ -198,6 +261,18 @@ public final class LedgerAccountingProvider {
     Objects.requireNonNull(liveUtxo, "liveUtxo");
     LedgerAccountingSnapshotSeed.Seeded seed =
         LedgerAccountingSnapshotSeed.fromSnapshot(snapshotState, liveUtxo);
+    if (!era.equals(seed.era())) {
+      throw new IllegalArgumentException(
+          "snapshot era " + seed.era() + " does not match requested era " + era);
+    }
+    String protocolEra = eraForProtocol(protocolMajorOf(seed.rawProtocol()));
+    if (!seed.era().equals(protocolEra)) {
+      throw new IllegalArgumentException(
+          "snapshot frontier era "
+              + seed.era()
+              + " disagrees with protocol-parameter era "
+              + protocolEra);
+    }
     LedgerAccountingProvider provider =
         new LedgerAccountingProvider(
             identity,
@@ -206,9 +281,10 @@ public final class LedgerAccountingProvider {
             seed.ledger(),
             seed.rawProtocol(),
             true,
-            seed.govState(),
-            seed.voteDelegation(),
-            seed.relation());
+            seed.governanceState().govState(),
+            seed.governanceState().voteDelegation(),
+            seed.governanceState().relation());
+    provider.governanceState = seed.governanceState();
     if (!expectedFrontier.equals(seed.frontier())) {
       throw new IllegalArgumentException(
           "snapshot frontier "
@@ -217,9 +293,91 @@ public final class LedgerAccountingProvider {
               + expectedFrontier);
     }
     provider.frontier = seed.frontier();
+    provider.rollbackFloor = seed.frontier();
     provider.liveOutputCoins.putAll(seed.liveOutputCoins());
     provider.pendingTreasuryDonation = seed.pendingTreasuryDonation();
     return provider;
+  }
+
+  /**
+   * Convert a frozen provider-v2 checkpoint only when an exact complete node snapshot proves every
+   * facet omitted by v2 at the same chain tip.
+   */
+  public static LedgerAccountingProvider convertProviderV2(
+      ChainIdentity identity,
+      byte[] v2Checkpoint,
+      Frontier exactTip,
+      GenesisInputs genesisInputs,
+      byte[] completeSupplementalSnapshot,
+      Iterable<UtxoSeed> liveUtxo) {
+    Objects.requireNonNull(exactTip, "exactTip");
+    Objects.requireNonNull(genesisInputs, "genesisInputs");
+    LedgerAccountingCheckpointCodec.Decoded framing =
+        LedgerAccountingCheckpointCodec.unwrap(
+            Objects.requireNonNull(v2Checkpoint, "v2Checkpoint"));
+    if (framing.version() != 2) {
+      throw new IllegalArgumentException("convertProviderV2 requires a provider-v2 checkpoint");
+    }
+    LedgerAccountingProvider legacy = restoreCheckpoint(identity, v2Checkpoint, true);
+    if (!legacy.frontier.equals(exactTip)) {
+      throw new IllegalArgumentException(
+          "provider-v2 frontier " + legacy.frontier + " does not match exact tip " + exactTip);
+    }
+    LedgerAccountingProvider supplemental =
+        fromSnapshotState(
+            identity,
+            legacy.configuration,
+            genesisInputs,
+            completeSupplementalSnapshot,
+            exactTip,
+            liveUtxo);
+    requireSameCore(legacy, supplemental, "provider-v2");
+    supplemental.txThisEpoch = legacy.txThisEpoch;
+    supplemental.lifetimeBlocks.putAll(legacy.lifetimeBlocks);
+    supplemental.lifetimePoolRewards.putAll(legacy.lifetimePoolRewards);
+    supplemental.lastBlockFingerprint = copy(legacy.lastBlockFingerprint);
+    supplemental.pendingTreasuryDonation = legacy.pendingTreasuryDonation;
+    supplemental.rollbackFloor = exactTip;
+    return supplemental;
+  }
+
+  /**
+   * Convert a legacy ledger checkpoint only when a complete node snapshot proves the same exact
+   * core state and supplies every later governance/genesis facet.
+   */
+  public static LedgerAccountingProvider fromLegacyLedgerCheckpoint(
+      ChainIdentity identity,
+      Configuration configuration,
+      GenesisInputs genesisInputs,
+      byte[] legacyLedgerCheckpoint,
+      byte[] completeSupplementalSnapshot,
+      Frontier exactTip,
+      Iterable<UtxoSeed> liveUtxo,
+      LegacyAccumulators accumulators) {
+    Objects.requireNonNull(legacyLedgerCheckpoint, "legacyLedgerCheckpoint");
+    Objects.requireNonNull(exactTip, "exactTip");
+    Objects.requireNonNull(accumulators, "accumulators");
+    LedgerAccountingProvider supplemental =
+        fromSnapshotState(
+            identity,
+            configuration,
+            genesisInputs,
+            completeSupplementalSnapshot,
+            exactTip,
+            liveUtxo);
+    LedgerState legacyLedger = new LedgerState();
+    legacyLedger.restore(LedgerStateCheckpointCodec.decode(legacyLedgerCheckpoint.clone()));
+    byte[] legacyCore = LedgerStateCheckpointCodec.encode(legacyLedger.snapshot());
+    byte[] supplementalCore = LedgerStateCheckpointCodec.encode(supplemental.ledger.snapshot());
+    if (!MessageDigest.isEqual(legacyCore, supplementalCore)) {
+      throw new IllegalArgumentException(
+          "legacy ledger checkpoint does not match complete supplemental snapshot");
+    }
+    supplemental.txThisEpoch = accumulators.txThisEpoch();
+    supplemental.lifetimeBlocks.putAll(accumulators.lifetimeBlocks());
+    supplemental.lifetimePoolRewards.putAll(accumulators.lifetimePoolRewards());
+    supplemental.rollbackFloor = exactTip;
+    return supplemental;
   }
 
   /**
@@ -230,12 +388,27 @@ public final class LedgerAccountingProvider {
    */
   public static LedgerAccountingProvider restore(
       ChainIdentity expectedIdentity, byte[] checkpoint) {
+    return restoreCheckpoint(expectedIdentity, checkpoint, false);
+  }
+
+  private static LedgerAccountingProvider restoreCheckpoint(
+      ChainIdentity expectedIdentity, byte[] checkpoint, boolean allowLegacyV2) {
     Objects.requireNonNull(expectedIdentity, "expectedIdentity");
-    byte[] payload =
+    LedgerAccountingCheckpointCodec.Decoded decodedCheckpoint =
         LedgerAccountingCheckpointCodec.unwrap(Objects.requireNonNull(checkpoint, "checkpoint"));
+    if (decodedCheckpoint.version() == 2 && !allowLegacyV2) {
+      throw new IllegalArgumentException(
+          "provider checkpoint v2 requires convertProviderV2 with exact supplemental state");
+    }
+    byte[] payload = decodedCheckpoint.payload();
 
     CborReader r = reader(payload);
-    requireArray(r, CHECKPOINT_PAYLOAD_ARITY, "accounting provider checkpoint payload");
+    requireArray(
+        r,
+        decodedCheckpoint.version() == 2
+            ? LEGACY_CHECKPOINT_PAYLOAD_ARITY
+            : CHECKPOINT_PAYLOAD_ARITY,
+        "accounting provider checkpoint payload");
     ChainIdentity identity = readIdentity(r);
     if (!expectedIdentity.equals(identity)) {
       throw new IllegalArgumentException(
@@ -263,15 +436,35 @@ public final class LedgerAccountingProvider {
     }
     byte[] lastBlockFingerprint = readOptionalBytes(r);
     byte[] boundaryCheckpoint = bytes(r.readByteString());
+    Frontier rollbackFloor = decodedCheckpoint.version() == 2 ? frontier : readFrontier(r);
+    byte[] preConwayCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
+    byte[] genesisSeedCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
     requireConsumed(r, "accounting provider checkpoint payload");
+    if (!rollbackFloor.equals(frontier)) {
+      throw new IllegalStateException(
+          "checkpoint restore floor must equal its frontier because no rollback journal is"
+              + " serialized");
+    }
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     LedgerAccountingCheckpointCodec.validateLiveStake(liveStake, liveIndex, liveOutputCoins);
 
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
     ledger.restoreIncrementalStake(liveStake, liveIndex);
-    GovStateCheckpointCodec.GovStateCheckpoint boundaryState =
-        GovStateCheckpointCodec.decode(boundaryCheckpoint);
+    LedgerAccountingGovernanceState restoredGovernance;
+    if (decodedCheckpoint.version() == 2) {
+      GovStateCheckpointCodec.GovStateCheckpoint boundaryState =
+          GovStateCheckpointCodec.decode(boundaryCheckpoint);
+      restoredGovernance =
+          LedgerAccountingGovernanceState.unavailable(
+              boundaryState.gov(), boundaryState.voteDelegation(), relation);
+    } else {
+      restoredGovernance = LedgerAccountingGovernanceState.decode(boundaryCheckpoint);
+      if (!restoredGovernance.relation().equals(relation)) {
+        throw new IllegalStateException(
+            "provider checkpoint governance relation disagrees with its core relation");
+      }
+    }
     LedgerAccountingProvider provider =
         new LedgerAccountingProvider(
             identity,
@@ -280,22 +473,37 @@ public final class LedgerAccountingProvider {
             ledger,
             rawProtocol,
             protocolComplete,
-            boundaryState.gov(),
-            boundaryState.voteDelegation(),
-            relation);
+            restoredGovernance.govState(),
+            restoredGovernance.voteDelegation(),
+            restoredGovernance.relation());
+    provider.governanceState = restoredGovernance;
     provider.frontier = frontier;
+    provider.rollbackFloor = rollbackFloor;
     provider.txThisEpoch = txThisEpoch;
     provider.lifetimeBlocks.putAll(lifetimeBlocks);
     provider.lifetimePoolRewards.putAll(lifetimeRewards);
     provider.lastBlockFingerprint = lastBlockFingerprint;
     provider.liveOutputCoins.putAll(liveOutputCoins);
     provider.pendingTreasuryDonation = pendingTreasuryDonation;
+    provider.preConwayState =
+        preConwayCheckpoint == null
+            ? null
+            : LedgerAccountingPreConwayState.decode(preConwayCheckpoint);
+    if (genesisSeedCheckpoint != null) {
+      LedgerAccountingGenesisSeed.Seeded genesis =
+          LedgerAccountingGenesisSeed.decode(genesisSeedCheckpoint);
+      if (!genesis.configuration().equals(configuration)) {
+        throw new IllegalStateException(
+            "provider checkpoint genesis configuration disagrees with its core configuration");
+      }
+    }
+    provider.genesisSeedCheckpoint = genesisSeedCheckpoint;
     return provider;
   }
 
   /**
-   * Fold one ordered block. Epoch rotation, rewards, stake certificates, fee accounting, optional
-   * boundary evaluation, and the rollback journal are one atomic provider operation.
+   * Fold one ordered block. Epoch rotation, rewards, stake certificates, fee accounting, governance
+   * enactment, and the rollback journal are one atomic provider operation.
    */
   public ApplyResult apply(Block block) {
     Objects.requireNonNull(block, "block");
@@ -303,9 +511,10 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException(
           "block chain identity " + block.chain() + " does not match provider " + identity);
     }
-    if (!era.equals(block.era())) {
+    String blockEra = eraForProtocol(block.protocolMajor());
+    if (blockEra != null && eraOrder(blockEra) < eraOrder(era)) {
       throw new IllegalArgumentException(
-          "block era " + block.era() + " does not match provider era " + era);
+          "block protocol era " + blockEra + " precedes provider era " + era);
     }
     byte[] fingerprint = blockFingerprint(block);
     long currentBlockNo = frontier.blockNo().orElse(-1L);
@@ -316,7 +525,7 @@ public final class LedgerAccountingProvider {
           && tip.equals(block.point())
           && lastBlockFingerprint != null
           && MessageDigest.isEqual(lastBlockFingerprint, fingerprint)) {
-        return new ApplyResult(state(), List.of());
+        return new ApplyResult(state(), List.of(), List.of(), List.of());
       }
       throw new IllegalArgumentException(
           "block "
@@ -324,6 +533,8 @@ public final class LedgerAccountingProvider {
               + " is not an exact redelivery of provider tip block "
               + currentBlockNo);
     }
+    boolean droppedByronEbb =
+        isDroppedByronEbbGap(block, blockEra, currentBlockNo, tip, ledger.currentEpoch(), era);
     Optional<Point> expectedParent = Optional.ofNullable(tip);
     if (!block.parent().equals(expectedParent)) {
       throw new IllegalArgumentException(
@@ -334,7 +545,7 @@ public final class LedgerAccountingProvider {
           "block slot " + block.point().slot() + " is not strictly after tip slot " + tip.slot());
     }
     long expectedBlockNo = Math.addExact(currentBlockNo, 1L);
-    if (block.blockNo() != expectedBlockNo) {
+    if (block.blockNo() != expectedBlockNo && !droppedByronEbb) {
       throw new IllegalArgumentException(
           "non-contiguous block " + block.blockNo() + " after " + currentBlockNo);
     }
@@ -343,33 +554,26 @@ public final class LedgerAccountingProvider {
           "block epoch " + block.epoch() + " precedes accounting epoch " + ledger.currentEpoch());
     }
 
-    Map<Long, BoundaryInput> boundaries = boundaryMap(block.boundaries());
-    if (ledger.currentEpoch() >= 0) {
-      for (long epoch : boundaries.keySet()) {
-        if (epoch <= ledger.currentEpoch() || epoch > block.epoch()) {
-          throw new IllegalArgumentException(
-              "boundary input epoch "
-                  + epoch
-                  + " is outside ("
-                  + ledger.currentEpoch()
-                  + ","
-                  + block.epoch()
-                  + "]");
-        }
-      }
-    } else if (!boundaries.isEmpty()) {
-      throw new IllegalArgumentException("an unseeded provider cannot consume boundary inputs");
-    }
-
     List<DecodedEffects> transactions = decodeTransactions(block);
+    if (block.protocolMajor() >= 2 && block.protocolMajor() <= 8 && preConwayState == null) {
+      throw new IllegalStateException(
+          "known pre-Conway replay requires exact genesis/update state");
+    }
     Frontier appliedFrontier = Frontier.at(block.point(), block.blockNo());
     LocalUndo before = snapshotLocal(appliedFrontier, transactions);
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
     try {
+      if (preConwayState != null && block.protocolMajor() >= 0) {
+        preConwayState.observeBlockEra(block.protocolMajor());
+      }
       List<BoundaryResult> boundaryResults = new ArrayList<>();
+      List<RewardDelta> rewardDeltas = new ArrayList<>();
       while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
         long completedEpoch = ledger.currentEpoch();
         Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
+        Optional<Pots> completedPots = ledger.pots();
+        Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> distribution =
+            ledger.poolDistributionForEpoch(completedEpoch);
         RewardsCalculator.Result rewards = rewardUpdate();
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
@@ -377,22 +581,108 @@ public final class LedgerAccountingProvider {
               .poolRewards()
               .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
         }
+        if (preConwayState != null && !preConwayState.arrayIsConway()) {
+          LedgerAccountingPreConwayState.BoundaryResult preConwayBoundary =
+              preConwayState.atEpochBoundary(completedEpoch);
+          if (preConwayBoundary.changed()) {
+            rawProtocol = preConwayState.currentArray();
+            protocolComplete = preConwayBoundary.conwayReached();
+            ledger.seedPoolDeposit(
+                SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+          }
+          if (preConwayBoundary.conwayReached()) {
+            governanceState = governanceState.activateGenesis(completedEpoch + 1L);
+            govState = governanceState.govState();
+            voteDelegation = governanceState.voteDelegation();
+            relation = governanceState.relation();
+          }
+        }
+        long completedTransactions = txThisEpoch;
         txThisEpoch = 0;
         ledger.tickEpoch(rewards);
         transferPendingTreasuryDonation();
-        BoundaryInput input = boundaries.get(completedEpoch + 1);
-        if (input != null) {
-          boundaryResults.add(evaluateBoundary(input));
+        List<RewardDelta> emitted =
+            rewards == null
+                ? List.of()
+                : rewards.rewards().entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
+                    .map(
+                        entry ->
+                            new RewardDelta(neutralCredential(entry.getKey()), entry.getValue()))
+                    .toList();
+        rewardDeltas.addAll(emitted);
+        EpochView completed =
+            new EpochView(
+                completedEpoch,
+                completedPots
+                    .map(value -> new PotsView(value.treasury(), value.reserves(), value.fees()))
+                    .orElse(new PotsView(0L, 0L, 0L)),
+                distribution
+                    .map(com.zw3rk.bean.ledger.conway.PoolDistribution::totalActiveStake)
+                    .orElse(0L),
+                distribution.map(value -> value.pools().size()).orElse(0),
+                emitted.stream().mapToLong(RewardDelta::amount).sum(),
+                distribution
+                    .map(
+                        value -> {
+                          Map<String, Long> stakes = new LinkedHashMap<>();
+                          value
+                              .pools()
+                              .forEach(
+                                  pool ->
+                                      stakes.put(HEX.formatHex(pool.poolId()), pool.totalStake()));
+                          return Map.copyOf(stakes);
+                        })
+                    .orElse(Map.of()),
+                completedBlocks,
+                completedTransactions);
+        if (rawProtocol == null) {
+          throw new IllegalStateException(
+              "cannot emit exact epoch history without protocol parameters");
         }
+        List<LedgerGovernanceProjection.ActionId> enacted = List.of();
+        List<LedgerGovernanceProjection.ActionId> expired = List.of();
+        boolean installed = false;
+        if (governanceState.supplementalAvailable()) {
+          LedgerAccountingGovernanceState.Boundary governanceBoundary =
+              governanceState.enact(ledger, rawProtocol, completedEpoch + 1, true);
+          governanceState = governanceBoundary.state();
+          govState = governanceState.govState();
+          voteDelegation = governanceState.voteDelegation();
+          relation = governanceState.relation();
+          rawProtocol = governanceBoundary.candidateProtocol();
+          protocolComplete = true;
+          ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+          enacted =
+              governanceBoundary.enacted().stream()
+                  .map(LedgerAccountingProvider::neutralActionId)
+                  .toList();
+          expired =
+              governanceBoundary.expired().stream()
+                  .map(LedgerAccountingProvider::neutralActionId)
+                  .toList();
+          installed = true;
+        }
+        boundaryResults.add(
+            new BoundaryResult(
+                completedEpoch + 1,
+                new ProtocolIdentity(
+                    blockEra == null ? era : blockEra, sha256(rawProtocol), protocolComplete),
+                enacted,
+                expired,
+                installed,
+                completed,
+                emitted));
       }
       if (block.issuerPoolId() != null) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
       txThisEpoch += transactions.size();
+      List<WithdrawalDelta> withdrawals = new ArrayList<>();
+      List<LedgerTransactionProjection.TransactionView> transactionViews = new ArrayList<>();
       for (DecodedEffects effects : transactions) {
-        ConwayTx.DecodedTransaction decoded = effects.transaction();
-        if (decoded.valid()) {
-          Transaction transaction = decoded.body();
+        Transaction transaction = effects.transaction();
+        if (effects.valid()) {
           ledger.applyTransaction(transaction);
           ledger.accrueFees(transaction.fee());
           foldValidOutputs(transaction);
@@ -401,29 +691,98 @@ public final class LedgerAccountingProvider {
           if (!certificates.isEmpty()) {
             ledger.applyStakeCerts(certificates);
           }
-          govState = govState.applyTx(transaction.txId(), effects.governance());
-          voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
+          if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {
+            long drepActivity =
+                governanceState.supplementalAvailable()
+                    ? requireProtocolUInt(29, "dRepActivity")
+                    : 0L;
+            long govActionLifetime =
+                governanceState.supplementalAvailable()
+                    ? requireProtocolUInt(26, "govActionLifetime")
+                    : 0L;
+            governanceState =
+                governanceState.apply(
+                    transaction.txId(),
+                    effects.governance(),
+                    effects.voteDelegations(),
+                    effects.events(),
+                    Math.max(0L, ledger.currentEpoch()),
+                    drepActivity,
+                    govActionLifetime);
+            govState = governanceState.govState();
+            voteDelegation = governanceState.voteDelegation();
+            relation = governanceState.relation();
+          } else {
+            govState = govState.applyTx(transaction.txId(), effects.governance());
+            voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
+          }
+          withdrawals.addAll(effects.withdrawals());
+          if (effects.preConwayUpdate().isPresent()) {
+            if (preConwayState == null) {
+              throw new IllegalStateException(
+                  "pre-Conway update requires exact genesis/update state");
+            }
+            preConwayState.collect(
+                effects.preConwayUpdate().orElseThrow(), block.point().slot(), block.epoch());
+          }
         } else {
           long collateralFee = collateralFee(effects);
-          ledger.applyInvalidTransactionCollateral(decoded.body());
+          ledger.applyInvalidTransactionCollateral(transaction);
           ledger.accrueFees(collateralFee);
-          foldInvalidCollateral(decoded.body());
+          foldInvalidCollateral(transaction);
+        }
+        if (effects.projection() != null) {
+          transactionViews.add(effects.projection());
         }
       }
       ledger.commitBlock();
 
       localJournal.addLast(before);
       while (localJournal.size() > configuration.maxRollbackDepth()) {
-        localJournal.removeFirst();
+        rollbackFloor = localJournal.removeFirst().appliedFrontier();
       }
       frontier = appliedFrontier;
       lastBlockFingerprint = fingerprint;
-      return new ApplyResult(state(), boundaryResults);
+      if (blockEra != null) {
+        era = blockEra;
+      }
+      return new ApplyResult(state(), boundaryResults, withdrawals, transactionViews);
     } catch (RuntimeException | Error failure) {
       ledger.rollbackTo(new LedgerPoint(block.point().slot(), block.point().hash()));
       restoreLocal(before);
       throw failure;
     }
+  }
+
+  /**
+   * Whether the incoming block has the one audited contiguity exception: the Byron EBB omitted by
+   * the projection decoder.
+   *
+   * <p>A Byron epoch-boundary block is empty and shares a slot with its successor. The decoder
+   * therefore omits the EBB to preserve a strictly increasing projection, leaving the provider to
+   * observe annotated block {@code N} followed by {@code N+2}. The accounting wrapper has no
+   * decoded EBB parent and therefore retains ordinary provenance by naming the current provider
+   * frontier as the incoming block's parent. The block advances into exactly the next epoch and
+   * retains its true point and block number. Every part of the Byron/number/epoch signature is
+   * required; a same-epoch, larger, or non-Byron gap remains invalid.
+   */
+  private static boolean isDroppedByronEbbGap(
+      Block block,
+      String blockEra,
+      long currentBlockNo,
+      Point tip,
+      long currentEpoch,
+      String currentEra) {
+    return currentBlockNo >= 0
+        && currentBlockNo <= Long.MAX_VALUE - 2
+        && tip != null
+        && "BYRON".equals(currentEra)
+        && "BYRON".equals(blockEra)
+        && (block.protocolMajor() == 0 || block.protocolMajor() == 1)
+        && block.blockNo() == currentBlockNo + 2
+        && currentEpoch >= 0
+        && currentEpoch < Long.MAX_VALUE
+        && block.epoch() == currentEpoch + 1;
   }
 
   /**
@@ -440,6 +799,10 @@ public final class LedgerAccountingProvider {
     }
     if (target.equals(frontier)) {
       return;
+    }
+    if (compareFrontierPosition(target, rollbackFloor) < 0) {
+      throw new IllegalStateException(
+          "rollback target " + target + " is older than rollback floor " + rollbackFloor);
     }
     boolean represented = false;
     for (var iterator = localJournal.descendingIterator(); iterator.hasNext(); ) {
@@ -496,9 +859,22 @@ public final class LedgerAccountingProvider {
     writeInputLongMap(payload, liveOutputCoins);
     payload.writeUInt(pendingTreasuryDonation);
     writeOptionalBytes(payload, lastBlockFingerprint);
-    payload.writeBytes(GovStateCheckpointCodec.encode(govState, voteDelegation));
+    payload.writeBytes(governanceState.encode());
+    // The in-memory rollback journal is intentionally not serialized. A restored provider can
+    // therefore roll back no farther than the checkpoint frontier, regardless of the live
+    // instance's retained rollback window.
+    writeFrontier(payload, frontier);
+    if (eraOrder(era) < eraOrder("CONWAY") && preConwayState == null) {
+      throw new IllegalStateException(
+          "cannot checkpoint pre-Conway accounting without exact pre-Conway update state");
+    }
+    writeOptionalBytes(payload, preConwayState == null ? null : preConwayState.encode());
+    writeOptionalBytes(payload, genesisSeedCheckpoint);
     byte[] payloadBytes = payload.toByteArray();
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
+    if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
+      throw new IllegalStateException("provider rollback floor is after its frontier");
+    }
     LedgerAccountingCheckpointCodec.validateLiveStake(
         ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex(), liveOutputCoins);
     return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
@@ -528,8 +904,8 @@ public final class LedgerAccountingProvider {
   }
 
   /** Immutable accounting data for one staking credential. */
-  public AccountView account(CredentialRef credential) {
-    Credential internal = credential.toInternal();
+  public AccountView account(LedgerStateEventProjection.Credential credential) {
+    Credential internal = internalCredential(credential);
     return new AccountView(
         credential,
         ledger.isRegistered(internal),
@@ -586,69 +962,90 @@ public final class LedgerAccountingProvider {
             protocolComplete ? params.maxCollateralInputs() : null,
             protocolComplete ? priceMemory : null,
             protocolComplete ? priceSteps : null,
-            protocolComplete ? params.govActionDeposit() : null));
+            protocolComplete ? params.govActionDeposit() : null,
+            optimalPoolCount()));
   }
 
-  private BoundaryResult evaluateBoundary(BoundaryInput input) {
-    if (input.enteredEpoch() != ledger.currentEpoch()) {
-      throw new IllegalArgumentException(
-          "boundary input epoch "
-              + input.enteredEpoch()
-              + " does not match entered epoch "
-              + ledger.currentEpoch());
+  /** Current live and set-snapshot accounting for one registered pool. */
+  public Optional<CurrentPoolView> currentPool(byte[] poolId) {
+    Objects.requireNonNull(poolId, "poolId");
+    if (poolId.length != 28) {
+      throw new IllegalArgumentException("poolId must be 28 bytes");
     }
-    if (rawProtocol == null) {
-      throw new IllegalStateException(
-          "cannot evaluate a boundary without exact raw protocol parameters");
+    String poolHex = HEX.formatHex(poolId);
+    com.zw3rk.bean.ledger.conway.PoolParameters params =
+        ledger.currentPoolParams().get(poolHex);
+    if (params == null) {
+      params = ledger.snapshot().poolParams().get(poolHex);
     }
-    Map<Credential, Long> stake = credentialAmounts(input.stakeByCredential());
-    Map<Credential, Long> pools = credentialAmounts(input.poolStakeByCredential());
-    Set<Credential> expired = new LinkedHashSet<>();
-    input.expiredDReps().forEach(value -> expired.add(value.toInternal()));
-    Map<GovActionId, Long> expiry = new HashMap<>();
-    input
-        .actionExpiries()
-        .forEach(value -> expiry.put(value.actionId().toInternal(), value.expiresAfter()));
+    if (params == null) {
+      return Optional.empty();
+    }
+    long delegated = 0L;
+    long ownerDelegated = 0L;
+    Set<Credential> owners = Set.copyOf(params.owners());
+    for (Map.Entry<Credential, byte[]> entry : ledger.snapshot().delegations().entrySet()) {
+      if (!poolHex.equals(HEX.formatHex(entry.getValue()))) {
+        continue;
+      }
+      long stake =
+          Math.addExact(ledger.utxoStakeOf(entry.getKey()), ledger.rewardBalanceOf(entry.getKey()));
+      delegated = Math.addExact(delegated, stake);
+      if (owners.contains(entry.getKey())) {
+        ownerDelegated = Math.addExact(ownerDelegated, stake);
+      }
+    }
+    OptionalLong setStake =
+        ledger.snapshot().snapshots().isEmpty()
+            ? OptionalLong.empty()
+            : OptionalLong.of(
+                ledger
+                    .snapshot()
+                    .snapshots()
+                    .orElseThrow()
+                    .set()
+                    .stakeByPool()
+                    .getOrDefault(poolHex, 0L));
+    return Optional.of(
+        new CurrentPoolView(poolId, delegated, ownerDelegated, setStake, optimalPoolCount()));
+  }
 
-    CommitteeState committee =
-        new CommitteeState(
-            input.committee().members().stream()
-                .map(
-                    member ->
-                        new CommitteeMember(
-                            member.hotCredential().map(CredentialRef::toInternal), member.active()))
-                .toList(),
-            new Ratio(input.committee().quorumNumerator(), input.committee().quorumDenominator()),
-            input.committee().elected(),
-            input.committee().healthy());
-    GovernanceEnactment.Inputs inputs =
-        LiveRatifyInputs.assemble(
-            voteDelegation,
-            credential -> stake.getOrDefault(credential, 0L),
-            pools,
-            expired::contains,
-            committee,
-            action -> expiry.getOrDefault(action, Long.MAX_VALUE));
-    RatifyLoop.Outcome outcome =
-        GovernanceEnactment.enactForEpoch(
-            govState, rawProtocol, relation, input.enteredEpoch(), inputs);
-    ledger.returnEnactedProposalDeposits(outcome.enactedIds());
-    relation = outcome.enacted();
-    List<GovActionId> removed = new ArrayList<>(outcome.enactedIds());
-    removed.addAll(outcome.expiredIds());
-    govState = govState.removeProposals(removed);
-    byte[] candidate = outcome.pparams().clone();
-    if (input.enforce()) {
-      rawProtocol = candidate.clone();
-      protocolComplete = true;
-      ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(candidate).poolDeposit());
+  /** Committee state is absent when the source checkpoint did not contain that facet. */
+  public Optional<CommitteeView> committee() {
+    return governanceState.committee();
+  }
+
+  /** Governance tallies are absent when the source checkpoint did not contain that facet. */
+  public Optional<ActionTallyView> actionTally(LedgerGovernanceProjection.ActionId actionId) {
+    Objects.requireNonNull(actionId, "actionId");
+    return governanceState.actionTally(actionId, ledger, rawProtocol);
+  }
+
+  /**
+   * Return the set-snapshot voting power of a currently registered credential. Empty means either
+   * that the checkpoint had no set snapshot or the DRep is unknown.
+   */
+  public OptionalLong drepVotingPower(LedgerStateEventProjection.Credential credential) {
+    Objects.requireNonNull(credential, "credential");
+    if (governanceState.supplementalAvailable()) {
+      return governanceState.drepVotingPower(credential, ledger);
     }
-    return new BoundaryResult(
-        input.enteredEpoch(),
-        new ProtocolIdentity(era, sha256(candidate), true),
-        outcome.enactedIds().stream().map(ActionId::fromInternal).toList(),
-        outcome.expiredIds().stream().map(ActionId::fromInternal).toList(),
-        input.enforce());
+    if (ledger.snapshot().snapshots().isEmpty()) {
+      return OptionalLong.empty();
+    }
+    Credential internal = internalCredential(credential);
+    if (!voteDelegation.isRegistered(internal)) {
+      return OptionalLong.empty();
+    }
+    long power = 0L;
+    for (Map.Entry<Credential, DelegationCerts.DRep> delegation :
+        voteDelegation.delegations().entrySet()) {
+      if (delegation.getValue() instanceof DelegationCerts.DRep.Credentialed target
+          && target.credential().equals(internal)) {
+        power = Math.addExact(power, ledger.setSnapshotStakeOf(delegation.getKey()));
+      }
+    }
+    return OptionalLong.of(power);
   }
 
   private RewardsCalculator.Result rewardUpdate() {
@@ -681,7 +1078,7 @@ public final class LedgerAccountingProvider {
   }
 
   private long collateralFee(DecodedEffects effects) {
-    Transaction transaction = effects.transaction().body();
+    Transaction transaction = effects.transaction();
     long collateralInputs = 0;
     for (Transaction.Input input : transaction.collateral().inputs()) {
       Long coin = liveOutputCoins.get(input);
@@ -729,8 +1126,8 @@ public final class LedgerAccountingProvider {
   private LocalUndo snapshotLocal(Frontier appliedFrontier, List<DecodedEffects> transactions) {
     Set<Transaction.Input> touched = new LinkedHashSet<>();
     for (DecodedEffects effects : transactions) {
-      Transaction transaction = effects.transaction().body();
-      if (effects.transaction().valid()) {
+      Transaction transaction = effects.transaction();
+      if (effects.valid()) {
         touched.addAll(transaction.inputs());
         for (int index = 0; index < transaction.outputs().size(); index++) {
           touched.add(new Transaction.Input(transaction.txId(), index));
@@ -764,10 +1161,12 @@ public final class LedgerAccountingProvider {
         govState,
         voteDelegation,
         relation,
+        governanceState,
         copy(lastBlockFingerprint),
         pendingTreasuryDonation,
         ledger.pots(),
         ledger.poolDeposit(),
+        preConwayState == null ? null : preConwayState.snapshot(),
         Map.copyOf(priorOutputCoins),
         Set.copyOf(absentOutputCoins));
   }
@@ -785,33 +1184,90 @@ public final class LedgerAccountingProvider {
     govState = undo.govState();
     voteDelegation = undo.voteDelegation();
     relation = undo.relation();
+    governanceState = undo.governanceState();
     lastBlockFingerprint = copy(undo.lastBlockFingerprint());
     pendingTreasuryDonation = undo.pendingTreasuryDonation();
     undo.pots().ifPresent(ledger::seedPots);
     ledger.seedPoolDeposit(undo.poolDeposit());
+    if (preConwayState != null && undo.preConwaySnapshot() != null) {
+      preConwayState.restore(undo.preConwaySnapshot());
+    } else if (undo.preConwaySnapshot() == null) {
+      preConwayState = null;
+    }
     undo.absentOutputCoins().forEach(liveOutputCoins::remove);
     liveOutputCoins.putAll(undo.priorOutputCoins());
   }
 
-  private static List<DecodedEffects> decodeTransactions(Block block) {
-    List<DecodedEffects> decoded = new ArrayList<>(block.standaloneTransactions().size());
-    for (byte[] bytes : block.standaloneTransactions()) {
-      CborReader envelope = reader(bytes);
-      long arity = envelope.readArrayHeader();
-      if (arity != 4) {
-        throw new IllegalStateException(
-            "Conway standalone transaction must have 4 items, was " + arity);
+  private List<DecodedEffects> decodeTransactions(Block block) {
+    List<DecodedEffects> decoded = new ArrayList<>(block.transactions().size());
+    for (BlockTransaction input : block.transactions()) {
+      if (input instanceof BodyTransaction body) {
+        boolean preConway = body.bodyFormat() == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
+        Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
+        byte[] rawBody = body.bodyCbor();
+        decoded.add(
+            new DecodedEffects(
+                transaction,
+                body.phase2Valid(),
+                LedgerTransactionProjection.fromBody(
+                    rawBody, body.phase2Valid(), body.bodyFormat()),
+                StakeDelegationCerts.fromTxBody(rawBody),
+                DelegationCerts.fromTxBody(rawBody),
+                Governance.fromTxBody(rawBody),
+                LedgerStateEventProjection.fromBody(rawBody, body.phase2Valid(), body.bodyFormat()),
+                body.bodyFormat(),
+                explicitTotalCollateral(rawBody),
+                withdrawalDeltas(transaction),
+                preConway ? UpdateProposals.fromTxBody(rawBody) : Optional.empty()));
+      } else if (input instanceof ByronTransaction byron) {
+        List<Transaction.Input> inputs =
+            byron.inputs().stream()
+                .map(value -> new Transaction.Input(value.transactionId(), value.index()))
+                .toList();
+        List<Transaction.Output> outputs =
+            byron.outputs().stream()
+                .map(
+                    value ->
+                        new Transaction.Output(
+                            value.address(), Transaction.Value.ada(value.value().lovelace())))
+                .toList();
+        long inputCoin = 0L;
+        Set<Transaction.Input> unique = new LinkedHashSet<>();
+        for (Transaction.Input ref : inputs) {
+          if (!unique.add(ref)) {
+            throw new IllegalArgumentException("Byron transaction contains duplicate input " + ref);
+          }
+          Long coin = liveOutputCoins.get(ref);
+          if (coin == null) {
+            throw new IllegalArgumentException(
+                "Byron transaction consumes missing live output " + ref);
+          }
+          inputCoin = Math.addExact(inputCoin, coin);
+        }
+        long outputCoin = 0L;
+        for (Transaction.Output output : outputs) {
+          outputCoin = Math.addExact(outputCoin, output.value().coin());
+        }
+        long fee = Math.subtractExact(inputCoin, outputCoin);
+        if (fee < 0) {
+          throw new IllegalArgumentException("Byron outputs exceed consumed inputs");
+        }
+        decoded.add(
+            new DecodedEffects(
+                new Transaction(byron.transactionId(), inputs, outputs, fee),
+                true,
+                null,
+                TxStakeCerts.EMPTY,
+                DelegationCerts.TxDelegations.EMPTY,
+                Governance.TxGovernance.EMPTY,
+                LedgerStateEventProjection.Events.EMPTY,
+                null,
+                OptionalLong.empty(),
+                List.of(),
+                Optional.empty()));
+      } else {
+        throw new IllegalStateException("unsupported block transaction arm " + input.getClass());
       }
-      requireSingleItem(bytes, "standalone transaction");
-      ConwayTx.DecodedTransaction transaction = ConwayTx.decodeTransaction(bytes);
-      byte[] rawBody = transaction.rawBody();
-      decoded.add(
-          new DecodedEffects(
-              transaction,
-              StakeDelegationCerts.fromTxBody(rawBody),
-              DelegationCerts.fromTxBody(rawBody),
-              Governance.fromTxBody(rawBody),
-              explicitTotalCollateral(rawBody)));
     }
     return List.copyOf(decoded);
   }
@@ -839,7 +1295,6 @@ public final class LedgerAccountingProvider {
   private static byte[] blockFingerprint(Block block) {
     CborWriter writer = new CborWriter().writeArrayHeader(9);
     writeIdentity(writer, block.chain());
-    writer.writeText(block.era());
     writer.writeUInt(block.blockNo());
     if (block.parent().isPresent()) {
       writer.writeArrayHeader(1);
@@ -849,81 +1304,35 @@ public final class LedgerAccountingProvider {
     }
     writePoint(writer, block.point());
     writer.writeUInt(block.epoch());
+    writer.writeUInt(block.protocolMajor() + 1L);
+    writer.writeUInt(block.protocolMinor() + 1L);
     writeOptionalBytes(writer, block.issuerPoolId());
-    List<byte[]> transactions = block.standaloneTransactions();
+    List<BlockTransaction> transactions = block.transactions();
     writer.writeArrayHeader(transactions.size());
-    transactions.forEach(writer::writeBytes);
-    writer.writeArrayHeader(block.boundaries().size());
-    block.boundaries().forEach(boundary -> writeBoundaryFingerprint(writer, boundary));
+    for (BlockTransaction transaction : transactions) {
+      if (transaction instanceof BodyTransaction body) {
+        writer
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeBytes(body.bodyCbor())
+            .writeBool(body.phase2Valid())
+            .writeUInt(body.bodyFormat().ordinal());
+      } else if (transaction instanceof ByronTransaction byron) {
+        writer.writeArrayHeader(4).writeUInt(1).writeBytes(byron.transactionId());
+        writer.writeArrayHeader(byron.inputs().size());
+        for (LedgerDryRun.InputRef input : byron.inputs()) {
+          writer.writeArrayHeader(2).writeBytes(input.transactionId()).writeUInt(input.index());
+        }
+        writer.writeArrayHeader(byron.outputs().size());
+        for (LedgerTransactionProjection.Output output : byron.outputs()) {
+          writer
+              .writeArrayHeader(2)
+              .writeBytes(output.address())
+              .writeUInt(output.value().lovelace());
+        }
+      }
+    }
     return sha256(writer.toByteArray());
-  }
-
-  private static void writeBoundaryFingerprint(CborWriter writer, BoundaryInput boundary) {
-    writer.writeArrayHeader(7);
-    writer.writeUInt(boundary.enteredEpoch());
-    writeCredentialAmounts(writer, boundary.stakeByCredential());
-    writeCredentialAmounts(writer, boundary.poolStakeByCredential());
-    List<CredentialRef> expired = new ArrayList<>(boundary.expiredDReps());
-    expired.sort(
-        Comparator.comparing(CredentialRef::script)
-            .thenComparing(CredentialRef::hash, UNSIGNED_BYTES));
-    writer.writeArrayHeader(expired.size());
-    expired.forEach(value -> writeCredentialRef(writer, value));
-    CommitteeInput committee = boundary.committee();
-    writer.writeArrayHeader(5).writeArrayHeader(committee.members().size());
-    for (CommitteeMemberInput member : committee.members()) {
-      writer.writeArrayHeader(2);
-      if (member.hotCredential().isPresent()) {
-        writer.writeArrayHeader(1);
-        writeCredentialRef(writer, member.hotCredential().orElseThrow());
-      } else {
-        writer.writeArrayHeader(0);
-      }
-      writer.writeBool(member.active());
-    }
-    writer.writeBytes(committee.quorumNumerator().toByteArray());
-    writer.writeBytes(committee.quorumDenominator().toByteArray());
-    writer.writeBool(committee.elected());
-    writer.writeBool(committee.healthy());
-    writer.writeArrayHeader(boundary.actionExpiries().size());
-    for (ActionExpiry expiry : boundary.actionExpiries()) {
-      writer.writeArrayHeader(2);
-      writeActionId(writer, expiry.actionId());
-      writer.writeUInt(expiry.expiresAfter());
-    }
-    writer.writeBool(boundary.enforce());
-  }
-
-  private static void writeCredentialAmounts(
-      CborWriter writer, List<CredentialAmount> credentialAmounts) {
-    writer.writeArrayHeader(credentialAmounts.size());
-    for (CredentialAmount amount : credentialAmounts) {
-      writer.writeArrayHeader(2);
-      writeCredentialRef(writer, amount.credential());
-      writer.writeUInt(amount.lovelace());
-    }
-  }
-
-  private static void writeCredentialRef(CborWriter writer, CredentialRef credential) {
-    writer.writeArrayHeader(2).writeBool(credential.script()).writeBytes(credential.hash());
-  }
-
-  private static void writeActionId(CborWriter writer, ActionId action) {
-    writer.writeArrayHeader(2).writeBytes(action.transactionId()).writeUInt(action.index());
-  }
-
-  private static Map<Long, BoundaryInput> boundaryMap(List<BoundaryInput> inputs) {
-    Map<Long, BoundaryInput> out = new LinkedHashMap<>();
-    long previous = -1;
-    for (BoundaryInput input : inputs) {
-      if (input.enteredEpoch() <= previous) {
-        throw new IllegalArgumentException(
-            "boundary inputs must be strictly ordered by entered epoch");
-      }
-      previous = input.enteredEpoch();
-      out.put(input.enteredEpoch(), input);
-    }
-    return out;
   }
 
   private static int compareFrontierPosition(Frontier left, Frontier right) {
@@ -936,15 +1345,92 @@ public final class LedgerAccountingProvider {
     return Long.compare(left.blockNo().orElseThrow(), right.blockNo().orElseThrow());
   }
 
-  private static Map<Credential, Long> credentialAmounts(List<CredentialAmount> amounts) {
-    Map<Credential, Long> out = new LinkedHashMap<>();
-    for (CredentialAmount amount : amounts) {
-      Credential credential = amount.credential().toInternal();
-      if (out.putIfAbsent(credential, amount.lovelace()) != null) {
-        throw new IllegalArgumentException("duplicate credential amount: " + amount.credential());
-      }
+  static void requireSameCore(
+      LedgerAccountingProvider legacy, LedgerAccountingProvider supplemental, String sourceLabel) {
+    if (!legacy.identity.equals(supplemental.identity)
+        || !legacy.frontier.equals(supplemental.frontier)
+        || !legacy.configuration.equals(supplemental.configuration)
+        || !legacy.era.equals(supplemental.era)
+        || legacy.protocolComplete != supplemental.protocolComplete
+        || !Arrays.equals(legacy.rawProtocol, supplemental.rawProtocol)
+        || !MessageDigest.isEqual(
+            GovStateCheckpointCodec.encode(legacy.govState, legacy.voteDelegation),
+            GovStateCheckpointCodec.encode(supplemental.govState, supplemental.voteDelegation))
+        || !legacy.relation.equals(supplemental.relation)
+        || legacy.pendingTreasuryDonation != supplemental.pendingTreasuryDonation
+        || !legacy.liveOutputCoins.equals(supplemental.liveOutputCoins)
+        || !legacy
+            .ledger
+            .incrementalStakeByCredential()
+            .equals(supplemental.ledger.incrementalStakeByCredential())
+        || !legacy
+            .ledger
+            .incrementalStakeIndex()
+            .equals(supplemental.ledger.incrementalStakeIndex())
+        || !MessageDigest.isEqual(
+            LedgerStateCheckpointCodec.encode(legacy.ledger.snapshot()),
+            LedgerStateCheckpointCodec.encode(supplemental.ledger.snapshot()))) {
+      throw new IllegalArgumentException(
+          sourceLabel + " core state does not match complete supplemental snapshot");
     }
-    return out;
+  }
+
+  private static LedgerAccountingGenesisSeed.Seeded seedGenesis(
+      Configuration configuration, GenesisInputs genesisInputs) {
+    return LedgerAccountingGenesisSeed.seed(
+        "BYRON",
+        genesisInputs.byronJson(),
+        genesisInputs.shelleyJson(),
+        genesisInputs.alonzoJson(),
+        genesisInputs.conwayJson(),
+        configuration,
+        internalSchedule(genesisInputs.epochSchedule()));
+  }
+
+  private static void requireIdentityGenesis(ChainIdentity identity, GenesisInputs genesisInputs) {
+    Objects.requireNonNull(identity, "identity");
+    ChainIdentity derived =
+        ChainIdentity.fromGenesis(
+            identity.network(), identity.networkId(), identity.networkMagic(), genesisInputs);
+    if (!MessageDigest.isEqual(identity.genesisHash(), derived.genesisHash())) {
+      throw new IllegalArgumentException(
+          "chain identity genesis hash does not match the exact genesis inputs");
+    }
+  }
+
+  private static LedgerAccountingPreConwayState.EpochSchedule internalSchedule(
+      EpochSchedule schedule) {
+    return new LedgerAccountingPreConwayState.EpochSchedule(
+        schedule.transitionEpoch(),
+        schedule.transitionSlot(),
+        schedule.beforeEpochSlots(),
+        schedule.afterEpochSlots());
+  }
+
+  private static void requireSnapshotSchedule(
+      EpochSchedule schedule, Frontier frontier, long currentEpoch) {
+    Point tip =
+        frontier
+            .point()
+            .orElseThrow(
+                () -> new IllegalArgumentException("a snapshot-state seed must have a chain tip"));
+    if (currentEpoch < 0) {
+      throw new IllegalArgumentException("snapshot-state has no current epoch");
+    }
+    long first = schedule.firstSlotOf(currentEpoch);
+    long next = schedule.firstSlotOf(Math.addExact(currentEpoch, 1L));
+    if (tip.slot() < first || tip.slot() >= next) {
+      throw new IllegalArgumentException(
+          "snapshot tip slot "
+              + tip.slot()
+              + " is outside genesis epoch "
+              + currentEpoch
+              + " range ["
+              + first
+              + ", "
+              + next
+              + ")");
+    }
   }
 
   private static void validateProtocol(byte[] rawProtocol, boolean protocolComplete) {
@@ -957,12 +1443,158 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  private static String requireEra(String era) {
+  static String requireEra(String era) {
     Objects.requireNonNull(era, "era");
-    if (!"CONWAY".equals(era)) {
-      throw new IllegalArgumentException("ledger accounting provider supports only era CONWAY");
+    if (eraOrder(era) < 0) {
+      throw new IllegalArgumentException("unsupported accounting era " + era);
     }
     return era;
+  }
+
+  private static int eraOrder(String era) {
+    return switch (era) {
+      case "BYRON" -> 0;
+      case "SHELLEY" -> 1;
+      case "ALLEGRA" -> 2;
+      case "MARY" -> 3;
+      case "ALONZO" -> 4;
+      case "BABBAGE" -> 5;
+      case "CONWAY" -> 6;
+      default -> -1;
+    };
+  }
+
+  private static String eraForProtocol(int protocolMajor) {
+    if (protocolMajor < 0) {
+      return null;
+    }
+    return switch (protocolMajor) {
+      case 0, 1 -> "BYRON";
+      case 2 -> "SHELLEY";
+      case 3 -> "ALLEGRA";
+      case 4 -> "MARY";
+      case 5, 6 -> "ALONZO";
+      case 7, 8 -> "BABBAGE";
+      default -> "CONWAY";
+    };
+  }
+
+  private static int protocolMajorOf(byte[] rawProtocol) {
+    CborReader protocol = reader(rawProtocol);
+    long arity = protocol.readArrayHeader();
+    int majorIndex =
+        switch (Math.toIntExact(arity)) {
+          case 18, 25 -> 14;
+          case 23, 30, 31 -> 12;
+          default ->
+              throw new IllegalArgumentException(
+                  "unsupported protocol-parameter shape with " + arity + " fields");
+        };
+    for (int index = 0; index < majorIndex; index++) {
+      protocol.skipValue();
+    }
+    if (arity >= 30) {
+      requireArray(protocol, 2, "protocol version");
+    }
+    return Math.toIntExact(protocol.readUInt());
+  }
+
+  private static void validateProtocolVersion(int major, int minor) {
+    if ((major == -1) != (minor == -1)) {
+      throw new IllegalArgumentException(
+          "protocol major and minor must either both be unknown or both be known");
+    }
+    if (major < -1 || minor < -1) {
+      throw new IllegalArgumentException("protocol version components must be non-negative");
+    }
+  }
+
+  private static void validateTransactionArms(
+      int protocolMajor, List<BlockTransaction> transactions) {
+    for (BlockTransaction transaction : transactions) {
+      Objects.requireNonNull(transaction, "transaction");
+      if (protocolMajor < 0) {
+        if (transaction instanceof ByronTransaction) {
+          throw new IllegalArgumentException(
+              "unknown protocol cannot safely identify a Byron transaction");
+        }
+        continue;
+      }
+      if (protocolMajor <= 1) {
+        if (!(transaction instanceof ByronTransaction)) {
+          throw new IllegalArgumentException("Byron protocol requires explicit Byron transactions");
+        }
+      } else if (protocolMajor <= 8) {
+        if (!(transaction instanceof BodyTransaction body)
+            || body.bodyFormat() != LedgerStateEventProjection.BodyFormat.PRE_CONWAY) {
+          throw new IllegalArgumentException(
+              "pre-Conway protocol requires PRE_CONWAY body transactions");
+        }
+      } else if (!(transaction instanceof BodyTransaction body)
+          || body.bodyFormat() != LedgerStateEventProjection.BodyFormat.CONWAY) {
+        throw new IllegalArgumentException("Conway protocol requires CONWAY body transactions");
+      }
+    }
+  }
+
+  private static Credential internalCredential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
+  }
+
+  private static LedgerStateEventProjection.Credential neutralCredential(Credential credential) {
+    return new LedgerStateEventProjection.Credential(credential.isScript(), credential.hash());
+  }
+
+  private static LedgerGovernanceProjection.ActionId neutralActionId(GovActionId actionId) {
+    return new LedgerGovernanceProjection.ActionId(actionId.txId(), actionId.index());
+  }
+
+  private static List<WithdrawalDelta> withdrawalDeltas(Transaction transaction) {
+    List<WithdrawalDelta> withdrawals = new ArrayList<>(transaction.withdrawalEntries().size());
+    for (Transaction.Withdrawal withdrawal : transaction.withdrawalEntries()) {
+      byte[] reward = withdrawal.rewardAccount();
+      if (reward.length != 29) {
+        throw new IllegalArgumentException("reward account must be 29 bytes");
+      }
+      int kind = Byte.toUnsignedInt(reward[0]) >>> 4;
+      if (kind != 0xe && kind != 0xf) {
+        throw new IllegalArgumentException("unsupported reward-account credential kind");
+      }
+      withdrawals.add(
+          new WithdrawalDelta(
+              new LedgerStateEventProjection.Credential(
+                  kind == 0xf, Arrays.copyOfRange(reward, 1, reward.length)),
+              withdrawal.coin()));
+    }
+    return List.copyOf(withdrawals);
+  }
+
+  private OptionalLong optimalPoolCount() {
+    return protocolUIntAt(8);
+  }
+
+  private OptionalLong protocolUIntAt(int field) {
+    if (rawProtocol == null) {
+      return OptionalLong.empty();
+    }
+    CborReader protocol = reader(rawProtocol);
+    long arity = protocol.readArrayHeader();
+    if (arity >= 0 && arity <= field) {
+      return OptionalLong.empty();
+    }
+    for (int index = 0; index < field; index++) {
+      protocol.skipValue();
+    }
+    return OptionalLong.of(protocol.readUInt());
+  }
+
+  private long requireProtocolUInt(int field, String label) {
+    OptionalLong value = protocolUIntAt(field);
+    if (value.isEmpty()) {
+      throw new IllegalStateException(
+          "exact " + label + " is absent from the current protocol parameters");
+    }
+    return value.orElseThrow();
   }
 
   private static void requireSingleItem(byte[] value, String label) {
@@ -1256,11 +1888,17 @@ public final class LedgerAccountingProvider {
   }
 
   private record DecodedEffects(
-      ConwayTx.DecodedTransaction transaction,
+      Transaction transaction,
+      boolean valid,
+      LedgerTransactionProjection.TransactionView projection,
       TxStakeCerts stakeCertificates,
       DelegationCerts.TxDelegations voteDelegations,
       Governance.TxGovernance governance,
-      OptionalLong explicitTotalCollateral) {}
+      LedgerStateEventProjection.Events events,
+      LedgerStateEventProjection.BodyFormat bodyFormat,
+      OptionalLong explicitTotalCollateral,
+      List<WithdrawalDelta> withdrawals,
+      Optional<UpdateProposals.Update> preConwayUpdate) {}
 
   private record LocalUndo(
       Frontier appliedFrontier,
@@ -1274,10 +1912,12 @@ public final class LedgerAccountingProvider {
       GovState govState,
       VoteDelegationState voteDelegation,
       GovRelation relation,
+      LedgerAccountingGovernanceState governanceState,
       byte[] lastBlockFingerprint,
       long pendingTreasuryDonation,
       Optional<Pots> pots,
       long poolDeposit,
+      LedgerAccountingPreConwayState.Snapshot preConwaySnapshot,
       Map<Transaction.Input, Long> priorOutputCoins,
       Set<Transaction.Input> absentOutputCoins) {
 
@@ -1321,6 +1961,45 @@ public final class LedgerAccountingProvider {
             "genesisHash must be 32 bytes, was " + genesisHash.length);
       }
       genesisHash = genesisHash.clone();
+    }
+
+    /**
+     * Derive the checkpoint identity from the exact network coordinates and genesis inputs.
+     *
+     * <p>The digest is domain-separated canonical CBOR, so consumers never invent an otherwise
+     * unavailable genesis-hash literal.
+     */
+    public static ChainIdentity fromGenesis(
+        String network, int networkId, long networkMagic, GenesisInputs genesisInputs) {
+      Objects.requireNonNull(genesisInputs, "genesisInputs");
+      long genesisMagic =
+          LedgerAccountingGenesisSeed.parseByronProtocolMagic(genesisInputs.byronJson());
+      if (networkMagic != genesisMagic) {
+        throw new IllegalArgumentException(
+            "networkMagic "
+                + networkMagic
+                + " does not match Byron genesis protocolMagic "
+                + genesisMagic);
+      }
+      CborWriter identity =
+          new CborWriter()
+              .writeArrayHeader(9)
+              .writeText("bean-ledger-accounting-chain-identity-v1")
+              .writeText(Objects.requireNonNull(network, "network"))
+              .writeUInt(networkId)
+              .writeUInt(networkMagic)
+              .writeText(genesisInputs.byronJson())
+              .writeText(genesisInputs.shelleyJson())
+              .writeText(genesisInputs.alonzoJson())
+              .writeText(genesisInputs.conwayJson());
+      EpochSchedule schedule = genesisInputs.epochSchedule();
+      identity
+          .writeArrayHeader(4)
+          .writeUInt(schedule.transitionEpoch())
+          .writeUInt(schedule.transitionSlot())
+          .writeUInt(schedule.beforeEpochSlots())
+          .writeUInt(schedule.afterEpochSlots());
+      return new ChainIdentity(network, networkId, networkMagic, sha256(identity.toByteArray()));
     }
 
     @Override
@@ -1432,296 +2111,193 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  /**
+   * Piecewise-constant epoch schedule spanning one hard-fork transition. The transition slot is the
+   * first slot of {@code transitionEpoch}.
+   */
+  public record EpochSchedule(
+      long transitionEpoch, long transitionSlot, long beforeEpochSlots, long afterEpochSlots) {
+
+    public EpochSchedule {
+      if (transitionEpoch < 0 || transitionSlot < 0) {
+        throw new IllegalArgumentException("epoch transition coordinates must be non-negative");
+      }
+      if (beforeEpochSlots <= 0 || afterEpochSlots <= 0) {
+        throw new IllegalArgumentException("epoch lengths must be positive");
+      }
+      long impliedPrefix = Math.multiplyExact(transitionEpoch, beforeEpochSlots);
+      if (impliedPrefix != transitionSlot) {
+        throw new IllegalArgumentException(
+            "transition slot "
+                + transitionSlot
+                + " does not equal transitionEpoch * beforeEpochSlots "
+                + impliedPrefix);
+      }
+    }
+
+    long firstSlotOf(long epoch) {
+      if (epoch < 0) {
+        throw new IllegalArgumentException("epoch must be non-negative");
+      }
+      if (epoch < transitionEpoch) {
+        return Math.multiplyExact(epoch, beforeEpochSlots);
+      }
+      return Math.addExact(
+          transitionSlot, Math.multiplyExact(epoch - transitionEpoch, afterEpochSlots));
+    }
+  }
+
+  /** Exact immutable genesis inputs used to create and later prove a provider checkpoint. */
+  public record GenesisInputs(
+      String byronJson,
+      String shelleyJson,
+      String alonzoJson,
+      String conwayJson,
+      EpochSchedule epochSchedule) {
+
+    public GenesisInputs {
+      byronJson = requireJson(byronJson, "byronJson");
+      shelleyJson = requireJson(shelleyJson, "shelleyJson");
+      alonzoJson = requireJson(alonzoJson, "alonzoJson");
+      conwayJson = requireJson(conwayJson, "conwayJson");
+      Objects.requireNonNull(epochSchedule, "epochSchedule");
+    }
+
+    private static String requireJson(String value, String label) {
+      Objects.requireNonNull(value, label);
+      if (value.isBlank()) {
+        throw new IllegalArgumentException(label + " must not be blank");
+      }
+      return value;
+    }
+  }
+
+  /**
+   * Exact non-ledger counters required when importing a legacy accounting checkpoint.
+   *
+   * <p>Pending treasury donation is deliberately absent: legacy checkpoints did not source it, so
+   * conversion retains the exact value decoded from the supplemental node snapshot.
+   */
+  public record LegacyAccumulators(
+      long txThisEpoch, Map<String, Long> lifetimeBlocks, Map<String, Long> lifetimePoolRewards) {
+
+    public LegacyAccumulators {
+      if (txThisEpoch < 0) {
+        throw new IllegalArgumentException("legacy accounting counters must be non-negative");
+      }
+      lifetimeBlocks = nonNegativeStringLongMap(lifetimeBlocks, "lifetimeBlocks");
+      lifetimePoolRewards = nonNegativeStringLongMap(lifetimePoolRewards, "lifetimePoolRewards");
+    }
+
+    private static Map<String, Long> nonNegativeStringLongMap(
+        Map<String, Long> values, String label) {
+      Objects.requireNonNull(values, label);
+      Map<String, Long> copy = new LinkedHashMap<>();
+      values.forEach(
+          (key, value) -> {
+            if (key == null || key.isBlank() || value == null || value < 0) {
+              throw new IllegalArgumentException(label + " contains an invalid entry");
+            }
+            copy.put(key, value);
+          });
+      return Map.copyOf(copy);
+    }
+  }
+
+  /** One transaction arm accepted by the accounting fold. */
+  public sealed interface BlockTransaction permits BodyTransaction, ByronTransaction {}
+
+  /** A Shelley-family transaction body paired with its phase-2 result and decoder format. */
+  public record BodyTransaction(
+      byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat)
+      implements BlockTransaction {
+
+    public BodyTransaction {
+      bodyCbor = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+      Objects.requireNonNull(bodyFormat, "bodyFormat");
+    }
+
+    @Override
+    public byte[] bodyCbor() {
+      return bodyCbor.clone();
+    }
+  }
+
+  /** A Byron transaction represented without pretending that it has Shelley witnesses. */
+  public record ByronTransaction(
+      byte[] transactionId,
+      List<LedgerDryRun.InputRef> inputs,
+      List<LedgerTransactionProjection.Output> outputs)
+      implements BlockTransaction {
+
+    public ByronTransaction {
+      transactionId = Objects.requireNonNull(transactionId, "transactionId").clone();
+      inputs = List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+      outputs = List.copyOf(Objects.requireNonNull(outputs, "outputs"));
+      if (transactionId.length != 32) {
+        throw new IllegalArgumentException("Byron transaction id must be 32 bytes");
+      }
+      for (LedgerTransactionProjection.Output output : outputs) {
+        if (output.address().length == 0) {
+          throw new IllegalArgumentException("Byron output address must not be empty");
+        }
+        if (!output.value().assets().isEmpty()) {
+          throw new IllegalArgumentException("Byron output cannot contain multi-assets");
+        }
+      }
+    }
+
+    @Override
+    public byte[] transactionId() {
+      return transactionId.clone();
+    }
+  }
+
   /** One ordered block input; every byte array is copied at construction and access. */
   public record Block(
       ChainIdentity chain,
-      String era,
       long blockNo,
       Optional<Point> parent,
       Point point,
       long epoch,
+      int protocolMajor,
+      int protocolMinor,
       byte[] issuerPoolId,
-      List<byte[]> standaloneTransactions,
-      List<BoundaryInput> boundaries) {
+      List<BlockTransaction> transactions) {
 
     public Block {
       Objects.requireNonNull(chain, "chain");
-      era = requireEra(era);
       parent = parent == null ? Optional.empty() : parent;
       Objects.requireNonNull(point, "point");
-      Objects.requireNonNull(standaloneTransactions, "standaloneTransactions");
-      Objects.requireNonNull(boundaries, "boundaries");
+      Objects.requireNonNull(transactions, "transactions");
       if (blockNo < 0 || epoch < 0) {
         throw new IllegalArgumentException("blockNo and epoch must be non-negative");
       }
+      validateProtocolVersion(protocolMajor, protocolMinor);
       if (issuerPoolId != null && issuerPoolId.length != 28) {
         throw new IllegalArgumentException(
             "issuerPoolId must be 28 bytes, was " + issuerPoolId.length);
       }
       issuerPoolId = copy(issuerPoolId);
-      standaloneTransactions =
-          standaloneTransactions.stream()
-              .map(value -> Objects.requireNonNull(value, "standalone transaction").clone())
-              .toList();
-      boundaries = List.copyOf(boundaries);
+      transactions = List.copyOf(transactions);
+      validateTransactionArms(protocolMajor, transactions);
     }
 
     @Override
     public byte[] issuerPoolId() {
       return copy(issuerPoolId);
     }
-
-    @Override
-    public List<byte[]> standaloneTransactions() {
-      return standaloneTransactions.stream().map(byte[]::clone).toList();
-    }
   }
 
   /** One exact live UTxO output used to seed the continuable per-output stake index. */
-  public record UtxoSeed(byte[] transactionId, long index, byte[] address, long lovelace) {
+  public record UtxoSeed(LedgerDryRun.InputRef input, LedgerTransactionProjection.Output output) {
 
     public UtxoSeed {
-      transactionId = Objects.requireNonNull(transactionId, "transactionId").clone();
-      address = Objects.requireNonNull(address, "address").clone();
-      if (transactionId.length != 32) {
-        throw new IllegalArgumentException("seed transaction id must be 32 bytes");
-      }
-      if (index < 0 || lovelace < 0) {
-        throw new IllegalArgumentException("seed output index and lovelace must be non-negative");
-      }
-      if (address.length == 0) {
+      Objects.requireNonNull(input, "input");
+      Objects.requireNonNull(output, "output");
+      if (output.address().length == 0) {
         throw new IllegalArgumentException("seed output address must not be empty");
       }
-    }
-
-    @Override
-    public byte[] transactionId() {
-      return transactionId.clone();
-    }
-
-    @Override
-    public byte[] address() {
-      return address.clone();
-    }
-  }
-
-  /** A raw standalone Conway transaction used to reconstruct current boundary state. */
-  public record SeedTransaction(byte[] transactionId, byte[] standaloneTransaction) {
-
-    public SeedTransaction {
-      transactionId = Objects.requireNonNull(transactionId, "transactionId").clone();
-      standaloneTransaction =
-          Objects.requireNonNull(standaloneTransaction, "standaloneTransaction").clone();
-      if (transactionId.length != 32) {
-        throw new IllegalArgumentException("seed transaction id must be 32 bytes");
-      }
-    }
-
-    @Override
-    public byte[] transactionId() {
-      return transactionId.clone();
-    }
-
-    @Override
-    public byte[] standaloneTransaction() {
-      return standaloneTransaction.clone();
-    }
-  }
-
-  /** Owner-neutral enacted-action roots needed when converting a legacy boundary state. */
-  public record ActionRelation(
-      Optional<ActionId> committee,
-      Optional<ActionId> constitution,
-      Optional<ActionId> hardFork,
-      Optional<ActionId> protocolParameters) {
-
-    public ActionRelation {
-      committee = committee == null ? Optional.empty() : committee;
-      constitution = constitution == null ? Optional.empty() : constitution;
-      hardFork = hardFork == null ? Optional.empty() : hardFork;
-      protocolParameters = protocolParameters == null ? Optional.empty() : protocolParameters;
-    }
-
-    public static ActionRelation root() {
-      return new ActionRelation(
-          Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
-    }
-
-    GovRelation toInternal() {
-      return new GovRelation(
-          committee.map(ActionId::toInternal),
-          constitution.map(ActionId::toInternal),
-          hardFork.map(ActionId::toInternal),
-          protocolParameters.map(ActionId::toInternal));
-    }
-  }
-
-  /**
-   * Owner-neutral legacy boundary seed. Transactions must be the current proposal/vote/delegation
-   * fold in chain order; provider checkpoints retain the resulting private state directly.
-   */
-  public record BoundaryStateSeed(List<SeedTransaction> transactions, ActionRelation relation) {
-
-    public BoundaryStateSeed {
-      transactions = List.copyOf(Objects.requireNonNull(transactions, "transactions"));
-      Objects.requireNonNull(relation, "relation");
-    }
-
-    public static BoundaryStateSeed empty() {
-      return new BoundaryStateSeed(List.of(), ActionRelation.root());
-    }
-
-    public static BoundaryStateSeed fromTransactions(List<SeedTransaction> transactions) {
-      return new BoundaryStateSeed(transactions, ActionRelation.root());
-    }
-  }
-
-  /** One staking/key credential represented without exposing the ledger's credential type. */
-  public record CredentialRef(boolean script, byte[] hash) {
-
-    public CredentialRef {
-      Objects.requireNonNull(hash, "hash");
-      if (hash.length != 28) {
-        throw new IllegalArgumentException("credential hash must be 28 bytes, was " + hash.length);
-      }
-      hash = hash.clone();
-    }
-
-    @Override
-    public byte[] hash() {
-      return hash.clone();
-    }
-
-    private Credential toInternal() {
-      return new Credential(script, hash);
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other instanceof CredentialRef value
-          && script == value.script
-          && Arrays.equals(hash, value.hash);
-    }
-
-    @Override
-    public int hashCode() {
-      return 31 * Boolean.hashCode(script) + Arrays.hashCode(hash);
-    }
-  }
-
-  /** An immutable governance action id. */
-  public record ActionId(byte[] transactionId, int index) {
-
-    public ActionId {
-      Objects.requireNonNull(transactionId, "transactionId");
-      if (transactionId.length != 32) {
-        throw new IllegalArgumentException(
-            "action transaction id must be 32 bytes, was " + transactionId.length);
-      }
-      if (index < 0) {
-        throw new IllegalArgumentException("action index must be non-negative");
-      }
-      transactionId = transactionId.clone();
-    }
-
-    @Override
-    public byte[] transactionId() {
-      return transactionId.clone();
-    }
-
-    private GovActionId toInternal() {
-      return new GovActionId(transactionId, index);
-    }
-
-    private static ActionId fromInternal(GovActionId value) {
-      return new ActionId(value.txId(), value.index());
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other instanceof ActionId value
-          && index == value.index
-          && Arrays.equals(transactionId, value.transactionId);
-    }
-
-    @Override
-    public int hashCode() {
-      return 31 * Arrays.hashCode(transactionId) + index;
-    }
-  }
-
-  /** One credential's active stake at an epoch boundary. */
-  public record CredentialAmount(CredentialRef credential, long lovelace) {
-
-    public CredentialAmount {
-      Objects.requireNonNull(credential, "credential");
-      if (lovelace < 0) {
-        throw new IllegalArgumentException("lovelace must be non-negative");
-      }
-    }
-  }
-
-  /** One action's expiry epoch. */
-  public record ActionExpiry(ActionId actionId, long expiresAfter) {
-
-    public ActionExpiry {
-      Objects.requireNonNull(actionId, "actionId");
-      if (expiresAfter < 0) {
-        throw new IllegalArgumentException("expiresAfter must be non-negative");
-      }
-    }
-  }
-
-  /** Committee member input for one boundary. */
-  public record CommitteeMemberInput(Optional<CredentialRef> hotCredential, boolean active) {
-
-    public CommitteeMemberInput {
-      hotCredential = hotCredential == null ? Optional.empty() : hotCredential;
-    }
-  }
-
-  /** Exact committee input for one boundary. */
-  public record CommitteeInput(
-      List<CommitteeMemberInput> members,
-      BigInteger quorumNumerator,
-      BigInteger quorumDenominator,
-      boolean elected,
-      boolean healthy) {
-
-    public CommitteeInput {
-      members = List.copyOf(Objects.requireNonNull(members, "members"));
-      Objects.requireNonNull(quorumNumerator, "quorumNumerator");
-      Objects.requireNonNull(quorumDenominator, "quorumDenominator");
-      if (quorumNumerator.signum() < 0 || quorumDenominator.signum() <= 0) {
-        throw new IllegalArgumentException("committee quorum must be a non-negative ratio");
-      }
-    }
-  }
-
-  /**
-   * Value-only boundary input. Proposals, votes, and vote delegations are folded privately from the
-   * block stream; stake, expiry, and committee inputs are explicit values rather than callbacks.
-   */
-  public record BoundaryInput(
-      long enteredEpoch,
-      List<CredentialAmount> stakeByCredential,
-      List<CredentialAmount> poolStakeByCredential,
-      Set<CredentialRef> expiredDReps,
-      CommitteeInput committee,
-      List<ActionExpiry> actionExpiries,
-      boolean enforce) {
-
-    public BoundaryInput {
-      if (enteredEpoch < 0) {
-        throw new IllegalArgumentException("enteredEpoch must be non-negative");
-      }
-      stakeByCredential =
-          List.copyOf(Objects.requireNonNull(stakeByCredential, "stakeByCredential"));
-      poolStakeByCredential =
-          List.copyOf(Objects.requireNonNull(poolStakeByCredential, "poolStakeByCredential"));
-      expiredDReps = Set.copyOf(Objects.requireNonNull(expiredDReps, "expiredDReps"));
-      Objects.requireNonNull(committee, "committee");
-      actionExpiries = List.copyOf(Objects.requireNonNull(actionExpiries, "actionExpiries"));
     }
   }
 
@@ -1729,23 +2305,33 @@ public final class LedgerAccountingProvider {
   public record BoundaryResult(
       long enteredEpoch,
       ProtocolIdentity candidateProtocol,
-      List<ActionId> enactedActionIds,
-      List<ActionId> expiredActionIds,
-      boolean installed) {
+      List<LedgerGovernanceProjection.ActionId> enactedActionIds,
+      List<LedgerGovernanceProjection.ActionId> expiredActionIds,
+      boolean installed,
+      EpochView completedEpoch,
+      List<RewardDelta> rewardDeltas) {
 
     public BoundaryResult {
       Objects.requireNonNull(candidateProtocol, "candidateProtocol");
       enactedActionIds = List.copyOf(enactedActionIds);
       expiredActionIds = List.copyOf(expiredActionIds);
+      Objects.requireNonNull(completedEpoch, "completedEpoch");
+      rewardDeltas = List.copyOf(rewardDeltas);
     }
   }
 
   /** Result of one block fold. */
-  public record ApplyResult(StateView state, List<BoundaryResult> boundaries) {
+  public record ApplyResult(
+      StateView state,
+      List<BoundaryResult> boundaries,
+      List<WithdrawalDelta> withdrawals,
+      List<LedgerTransactionProjection.TransactionView> transactions) {
 
     public ApplyResult {
       Objects.requireNonNull(state, "state");
       boundaries = List.copyOf(boundaries);
+      withdrawals = List.copyOf(withdrawals);
+      transactions = List.copyOf(transactions);
     }
   }
 
@@ -1807,7 +2393,8 @@ public final class LedgerAccountingProvider {
       Long maxCollateralInputs,
       RationalView priceMemory,
       RationalView priceSteps,
-      Long govActionDeposit) {
+      Long govActionDeposit,
+      OptionalLong optimalPoolCount) {
 
     public ProtocolView {
       Objects.requireNonNull(identity, "identity");
@@ -1816,6 +2403,108 @@ public final class LedgerAccountingProvider {
 
   /** Immutable ada pots. */
   public record PotsView(long treasury, long reserves, long fees) {}
+
+  /** One ordered withdrawal emitted only by the block that contains it. */
+  public record WithdrawalDelta(LedgerStateEventProjection.Credential credential, long amount) {
+
+    public WithdrawalDelta {
+      Objects.requireNonNull(credential, "credential");
+      if (amount < 0) {
+        throw new IllegalArgumentException("withdrawal amount must be non-negative");
+      }
+    }
+  }
+
+  /** One ordered reward credit emitted at an epoch boundary. */
+  public record RewardDelta(LedgerStateEventProjection.Credential credential, long amount) {
+
+    public RewardDelta {
+      Objects.requireNonNull(credential, "credential");
+      if (amount < 0) {
+        throw new IllegalArgumentException("reward amount must be non-negative");
+      }
+    }
+  }
+
+  /** Accounting totals for the epoch completed by a boundary. */
+  public record EpochView(
+      long epoch,
+      PotsView pots,
+      long totalActiveStake,
+      int poolCount,
+      long rewardsPaid,
+      Map<String, Long> activeStakePerPool,
+      Map<String, Long> blocksPerPool,
+      long transactions) {
+
+    public EpochView {
+      Objects.requireNonNull(pots, "pots");
+      activeStakePerPool = Map.copyOf(activeStakePerPool);
+      blocksPerPool = Map.copyOf(blocksPerPool);
+    }
+  }
+
+  /** Current accounting for a pool without operational metadata. */
+  public record CurrentPoolView(
+      byte[] poolId,
+      long delegatedStake,
+      long ownerDelegatedStake,
+      OptionalLong setSnapshotStake,
+      OptionalLong optimalPoolCount) {
+
+    public CurrentPoolView {
+      poolId = Objects.requireNonNull(poolId, "poolId").clone();
+      setSnapshotStake = setSnapshotStake == null ? OptionalLong.empty() : setSnapshotStake;
+      optimalPoolCount = optimalPoolCount == null ? OptionalLong.empty() : optimalPoolCount;
+    }
+
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+  }
+
+  /** Current constitutional-committee accounting state. */
+  public record CommitteeView(
+      boolean present,
+      OptionalLong currentEpoch,
+      RationalView threshold,
+      List<CommitteeMemberView> members) {
+
+    public CommitteeView {
+      currentEpoch = currentEpoch == null ? OptionalLong.empty() : currentEpoch;
+      Objects.requireNonNull(threshold, "threshold");
+      members = List.copyOf(members);
+    }
+  }
+
+  /** One constitutional-committee member. */
+  public record CommitteeMemberView(
+      LedgerStateEventProjection.Credential cold,
+      Optional<LedgerStateEventProjection.Credential> hot,
+      long termEpoch,
+      boolean resigned) {
+
+    public CommitteeMemberView {
+      Objects.requireNonNull(cold, "cold");
+      hot = hot == null ? Optional.empty() : hot;
+    }
+  }
+
+  /** Current ratification ratios for one governance action. */
+  public record ActionTallyView(
+      LedgerGovernanceProjection.ActionId actionId,
+      RationalView drep,
+      RationalView spo,
+      Optional<RationalView> committee) {
+
+    public ActionTallyView {
+      Objects.requireNonNull(actionId, "actionId");
+      Objects.requireNonNull(drep, "drep");
+      Objects.requireNonNull(spo, "spo");
+      committee = committee == null ? Optional.empty() : committee;
+    }
+  }
 
   /** Immutable current state and checkpoint provenance. */
   public record StateView(
@@ -1857,7 +2546,10 @@ public final class LedgerAccountingProvider {
 
   /** Immutable account accounting view. */
   public record AccountView(
-      CredentialRef credential, boolean registered, long utxoStake, long rewards) {
+      LedgerStateEventProjection.Credential credential,
+      boolean registered,
+      long utxoStake,
+      long rewards) {
 
     public AccountView {
       Objects.requireNonNull(credential, "credential");

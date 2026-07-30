@@ -1,0 +1,1054 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Sha3;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.HardForkPParams;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.InputRef;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.zip.CRC32;
+
+/**
+ * Ledger-owned parsing and assembly of the genesis values needed to seed the accounting provider.
+ *
+ * <p>This helper deliberately stays package-private: the public owner-neutral boundary is {@link
+ * LedgerAccountingProvider}, while genesis JSON is internal construction input. The implementation
+ * keeps genesis accounting inside the ledger owner without introducing an upward dependency from
+ * {@code ledger-conway}.
+ */
+final class LedgerAccountingGenesisSeed {
+
+  private static final String CHECKPOINT_MAGIC = "bean-accounting-genesis-seed";
+  private static final int CHECKPOINT_VERSION = 2;
+  private static final int CHECKPOINT_ARITY = 8;
+
+  private static final String[] POOL_VOTING_ORDER = {
+    "motionNoConfidence",
+    "committeeNormal",
+    "committeeNoConfidence",
+    "hardForkInitiation",
+    "ppSecurityGroup"
+  };
+
+  private static final String[] DREP_VOTING_ORDER = {
+    "motionNoConfidence",
+    "committeeNormal",
+    "committeeNoConfidence",
+    "updateToConstitution",
+    "hardForkInitiation",
+    "ppNetworkGroup",
+    "ppEconomicGroup",
+    "ppTechnicalGroup",
+    "ppGovGroup",
+    "treasuryWithdrawal"
+  };
+  private static final HexFormat HEX = HexFormat.of();
+
+  private LedgerAccountingGenesisSeed() {}
+
+  /** Scalars required to initialize the accounting fold before the Shelley boundary. */
+  record ShelleyParams(
+      long maxLovelaceSupply, long epochLength, long slotCoeffInverse, RewardParams rewardParams) {}
+
+  /** Shelley UPEC configuration required by the pre-Conway parameter-update fold. */
+  record PreConwayConfig(long securityParam, Ratio activeSlotCoeff, long updateQuorum) {}
+
+  /** Exact constitutional-committee seed carried by the Conway genesis document. */
+  record ConwayGovernance(Map<Credential, Long> committeeMembers, Ratio committeeThreshold) {
+    ConwayGovernance {
+      committeeMembers = Map.copyOf(committeeMembers);
+      Objects.requireNonNull(committeeThreshold, "committeeThreshold");
+    }
+  }
+
+  /** Exact result of seeding the accounting ledger from both Shelley and Byron genesis. */
+  record SeedResult(long reserves, boolean reservesApproximate) {}
+
+  /**
+   * Complete, restartable pre-Conway accounting seed produced from the network genesis inputs.
+   *
+   * <p>The ledger and pre-Conway fold are deliberately mutable continuation engines owned by this
+   * immutable carrier. The raw protocol bytes are copied both at construction and access. Conway
+   * constitutional-committee continuation is checkpointed separately by {@link
+   * LedgerAccountingGovernanceState}; this carrier does not model the constitution.
+   */
+  record Seeded(
+      LedgerState ledger,
+      LedgerAccountingProvider.Configuration configuration,
+      String initialEra,
+      byte[] rawProtocol,
+      Map<InputRef, Long> liveUtxo,
+      LedgerAccountingPreConwayState preConway) {
+
+    Seeded {
+      Objects.requireNonNull(ledger, "ledger");
+      Objects.requireNonNull(configuration, "configuration");
+      initialEra = requireInitialEra(initialEra);
+      rawProtocol = Objects.requireNonNull(rawProtocol, "rawProtocol").clone();
+      requireShelleyProtocol(rawProtocol);
+      liveUtxo = immutableLiveUtxo(liveUtxo);
+      Objects.requireNonNull(preConway, "preConway");
+    }
+
+    @Override
+    public byte[] rawProtocol() {
+      return rawProtocol.clone();
+    }
+  }
+
+  static ShelleyParams parseShelley(String json) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "shelley-genesis");
+    Map<String, Object> protocol = obj(genesis, "protocolParams");
+    RewardParams rewardParams =
+        new RewardParams(
+            exactRatio(doubleField(protocol, "rho")),
+            exactRatio(doubleField(protocol, "tau")),
+            exactRatio(doubleField(protocol, "a0")),
+            longField(protocol, "nOpt"),
+            exactRatio(doubleField(protocol, "decentralisationParam")));
+    return new ShelleyParams(
+        longField(genesis, "maxLovelaceSupply"),
+        longField(genesis, "epochLength"),
+        slotCoeffInverse(doubleField(genesis, "activeSlotsCoeff")),
+        rewardParams);
+  }
+
+  static ProtocolParams parseShelleyProtocolParams(String json) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "shelley-genesis");
+    Map<String, Object> protocol = obj(genesis, "protocolParams");
+    return new ProtocolParams(
+        longField(protocol, "minFeeA"),
+        longField(protocol, "minFeeB"),
+        longField(protocol, "keyDeposit"),
+        longField(protocol, "poolDeposit"),
+        longField(protocol, "maxTxSize"));
+  }
+
+  static byte[] assembleShelleyPParamsArray(String shelleyJson) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    Map<String, Object> protocol = obj(genesis, "protocolParams");
+    Map<String, Object> version = obj(protocol, "protocolVersion");
+    CborWriter writer = new CborWriter(128).writeArrayHeader(18);
+    writer.writeUInt(longField(protocol, "minFeeA"));
+    writer.writeUInt(longField(protocol, "minFeeB"));
+    writer.writeUInt(longField(protocol, "maxBlockBodySize"));
+    writer.writeUInt(longField(protocol, "maxTxSize"));
+    writer.writeUInt(longField(protocol, "maxBlockHeaderSize"));
+    writer.writeUInt(longField(protocol, "keyDeposit"));
+    writer.writeUInt(longField(protocol, "poolDeposit"));
+    writer.writeUInt(longField(protocol, "eMax"));
+    writer.writeUInt(longField(protocol, "nOpt"));
+    writeRational(writer, exactRatio(doubleField(protocol, "a0")));
+    writeRational(writer, exactRatio(doubleField(protocol, "rho")));
+    writeRational(writer, exactRatio(doubleField(protocol, "tau")));
+    writeRational(writer, exactRatio(doubleField(protocol, "decentralisationParam")));
+    writer.writeArrayHeader(1).writeUInt(0);
+    writer.writeUInt(longField(version, "major"));
+    writer.writeUInt(longField(version, "minor"));
+    writer.writeUInt(longField(protocol, "minUTxOValue"));
+    writer.writeUInt(longField(protocol, "minPoolCost"));
+    return writer.toByteArray();
+  }
+
+  static PreConwayConfig parsePreConwayConfig(String shelleyJson) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    return new PreConwayConfig(
+        longField(genesis, "securityParam"),
+        exactRatio(doubleField(genesis, "activeSlotsCoeff")),
+        longField(genesis, "updateQuorum"));
+  }
+
+  static HardForkPParams.AlonzoGenesisParams alonzoGenesisParams(String alonzoJson) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(alonzoJson), "alonzo-genesis");
+    Map<String, Object> prices = obj(genesis, "executionPrices");
+    Map<String, Object> transactionUnits = obj(genesis, "maxTxExUnits");
+    Map<String, Object> blockUnits = obj(genesis, "maxBlockExUnits");
+    return new HardForkPParams.AlonzoGenesisParams(
+        longField(genesis, "lovelacePerUTxOWord"),
+        HardForkPParams.emptyCostModels(),
+        ratioObject(obj(prices, "prMem")),
+        ratioObject(obj(prices, "prSteps")),
+        longField(transactionUnits, "exUnitsMem"),
+        longField(transactionUnits, "exUnitsSteps"),
+        longField(blockUnits, "exUnitsMem"),
+        longField(blockUnits, "exUnitsSteps"),
+        longField(genesis, "maxValueSize"),
+        longField(genesis, "collateralPercentage"),
+        longField(genesis, "maxCollateralInputs"));
+  }
+
+  static HardForkPParams.ConwayGenesisParams conwayGenesisParams(String conwayJson) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(conwayJson), "conway-genesis");
+    return new HardForkPParams.ConwayGenesisParams(
+        thresholdList(obj(genesis, "poolVotingThresholds"), POOL_VOTING_ORDER),
+        thresholdList(obj(genesis, "dRepVotingThresholds"), DREP_VOTING_ORDER),
+        longField(genesis, "committeeMinSize"),
+        longField(genesis, "committeeMaxTermLength"),
+        longField(genesis, "govActionLifetime"),
+        longField(genesis, "govActionDeposit"),
+        longField(genesis, "dRepDeposit"),
+        longField(genesis, "dRepActivity"));
+  }
+
+  /**
+   * Parse the constitutional committee that becomes live at the Conway hard-fork boundary.
+   *
+   * <p>The credential text format is the canonical cardano-ledger JSON form ({@code keyHash-} or
+   * {@code scriptHash-} followed by a 28-byte hexadecimal hash). Missing, malformed, duplicated, or
+   * out-of-range values fail closed. The threshold accepts both cardano-ledger's rational object
+   * and node tooling's bare JSON number, which is converted from its decimal spelling without a
+   * floating-point approximation. An explicitly empty member map remains a valid committee.
+   */
+  static ConwayGovernance conwayGovernance(String conwayJson) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(conwayJson), "conway-genesis");
+    Map<String, Object> committee = obj(genesis, "committee");
+    Map<String, Object> encodedMembers = obj(committee, "members");
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    encodedMembers.forEach(
+        (encoded, value) -> {
+          Credential credential = parseCommitteeCredential(encoded);
+          long termEpoch = exactNonNegativeInteger(value, "committee member term for " + encoded);
+          if (members.putIfAbsent(credential, termEpoch) != null) {
+            throw new IllegalArgumentException(
+                "conway-genesis: duplicate committee credential " + encoded);
+          }
+        });
+
+    Ratio threshold = committeeThreshold(require(committee, "threshold"));
+    if (threshold.numerator().signum() < 0 || threshold.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalArgumentException(
+          "conway-genesis: committee threshold must be within [0,1]");
+    }
+    return new ConwayGovernance(members, threshold);
+  }
+
+  static long parseByronTotalLovelace(String json) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
+    return sumBalances(genesis.get("nonAvvmBalances")) + sumBalances(genesis.get("avvmDistr"));
+  }
+
+  /** The exact Byron network magic declared by {@code protocolConsts.protocolMagic}. */
+  static long parseByronProtocolMagic(String json) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
+    long magic = longField(obj(genesis, "protocolConsts"), "protocolMagic");
+    if (magic < 0L) {
+      throw new IllegalArgumentException(
+          "byron-genesis: protocolMagic must be non-negative: " + magic);
+    }
+    return magic;
+  }
+
+  /**
+   * Derive the exact live Byron genesis UTxO from both funding maps, omitting zero-valued
+   * placeholders.
+   */
+  static Map<InputRef, Long> parseByronGenesisUtxo(String json) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
+    Map<InputRef, Long> liveUtxo = new LinkedHashMap<>();
+    for (Map.Entry<String, Object> balance :
+        optionalObject(genesis, "nonAvvmBalances").entrySet()) {
+      long coin = fundedCoin(balance.getValue(), "nonAvvmBalances", balance.getKey());
+      if (coin == 0L) {
+        continue;
+      }
+      addGenesisEntry(liveUtxo, decodeByronAddress(balance.getKey()), coin);
+    }
+    for (Map.Entry<String, Object> balance : optionalObject(genesis, "avvmDistr").entrySet()) {
+      long coin = fundedCoin(balance.getValue(), "avvmDistr", balance.getKey());
+      if (coin == 0L) {
+        continue;
+      }
+      byte[] redeemPublicKey;
+      try {
+        redeemPublicKey = Base64.getUrlDecoder().decode(balance.getKey());
+      } catch (IllegalArgumentException malformed) {
+        throw new IllegalArgumentException(
+            "byron-genesis: invalid avvmDistr redeem public key: " + balance.getKey(), malformed);
+      }
+      addGenesisEntry(liveUtxo, deriveByronAvvmAddress(redeemPublicKey), coin);
+    }
+    return immutableLiveUtxo(liveUtxo);
+  }
+
+  static SeedResult seed(LedgerState ledger, ShelleyParams shelley, long byronTotalLovelace) {
+    long reserves = shelley.maxLovelaceSupply() - byronTotalLovelace;
+    ledger.seedPots(new Pots(0L, reserves, 0L));
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ledger.seedSnapshots(empty, empty, empty, 0L);
+    ledger.seedRewardParams(shelley.rewardParams());
+    return new SeedResult(reserves, false);
+  }
+
+  /**
+   * Parse all genesis inputs and create a complete accounting seed without callbacks or defaults.
+   *
+   * <p>The caller-supplied provider configuration must match the reward-driving Shelley genesis
+   * scalars exactly. Every genesis document is parsed before mutable state escapes, so malformed or
+   * inconsistent input fails closed.
+   */
+  static Seeded seed(
+      String initialEra,
+      String byronJson,
+      String shelleyJson,
+      String alonzoJson,
+      String conwayJson,
+      LedgerAccountingProvider.Configuration configuration,
+      LedgerAccountingPreConwayState.EpochSchedule epochSchedule) {
+    String era = requireInitialEra(initialEra);
+    Objects.requireNonNull(configuration, "configuration");
+    Objects.requireNonNull(epochSchedule, "epochSchedule");
+
+    ShelleyParams shelley = parseShelley(shelleyJson);
+    requireMatchingConfiguration(configuration, shelley);
+    parseByronProtocolMagic(byronJson);
+    Map<InputRef, Long> liveUtxo = parseByronGenesisUtxo(byronJson);
+    long byronTotal = sumLiveUtxo(liveUtxo);
+    byte[] rawProtocol = assembleShelleyPParamsArray(shelleyJson);
+    PreConwayConfig preConwayConfig = parsePreConwayConfig(shelleyJson);
+    HardForkPParams.AlonzoGenesisParams alonzo = alonzoGenesisParams(alonzoJson);
+    HardForkPParams.ConwayGenesisParams conway = conwayGenesisParams(conwayJson);
+    LedgerAccountingPreConwayState preConway =
+        LedgerAccountingPreConwayState.seed(
+            rawProtocol,
+            preConwayConfig.securityParam(),
+            preConwayConfig.activeSlotCoeff(),
+            preConwayConfig.updateQuorum(),
+            alonzo,
+            conway,
+            epochSchedule);
+
+    LedgerState ledger = new LedgerState();
+    seed(ledger, shelley, byronTotal);
+    return new Seeded(ledger, configuration, era, rawProtocol, liveUtxo, preConway);
+  }
+
+  /** Encode the complete genesis continuation state as canonical self-describing CBOR. */
+  static byte[] encode(Seeded seeded) {
+    Objects.requireNonNull(seeded, "seeded");
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(CHECKPOINT_ARITY)
+            .writeText(CHECKPOINT_MAGIC)
+            .writeUInt(CHECKPOINT_VERSION)
+            .writeBytes(LedgerStateCheckpointCodec.encode(seeded.ledger().snapshot()));
+    writeConfiguration(writer, seeded.configuration());
+    writer.writeText(seeded.initialEra()).writeBytes(seeded.rawProtocol());
+    writeLiveUtxo(writer, seeded.liveUtxo());
+    writer.writeBytes(seeded.preConway().encode());
+    return writer.toByteArray();
+  }
+
+  /**
+   * Decode a complete genesis continuation state, rejecting malformed, trailing, or non-canonical
+   * bytes and every unsupported magic/version/arity.
+   */
+  static Seeded decode(byte[] bytes) {
+    Objects.requireNonNull(bytes, "bytes");
+    CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
+    requireArray(reader, CHECKPOINT_ARITY, "accounting genesis seed");
+    String magic = reader.readTextString();
+    if (!CHECKPOINT_MAGIC.equals(magic)) {
+      throw new IllegalStateException("unsupported accounting genesis seed magic: " + magic);
+    }
+    long version = reader.readUInt();
+    if (version != CHECKPOINT_VERSION) {
+      throw new IllegalStateException("unsupported accounting genesis seed version: " + version);
+    }
+
+    byte[] ledgerCheckpoint = readBytes(reader);
+    LedgerAccountingProvider.Configuration configuration = readConfiguration(reader);
+    String initialEra = reader.readTextString();
+    byte[] rawProtocol = readBytes(reader);
+    Map<InputRef, Long> liveUtxo = readLiveUtxo(reader);
+    byte[] preConwayCheckpoint = readBytes(reader);
+    requireConsumed(reader, "accounting genesis seed");
+
+    LedgerState ledger = new LedgerState();
+    ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
+    LedgerAccountingPreConwayState preConway =
+        LedgerAccountingPreConwayState.decode(preConwayCheckpoint);
+    Seeded decoded =
+        new Seeded(ledger, configuration, initialEra, rawProtocol, liveUtxo, preConway);
+    if (!Arrays.equals(bytes, encode(decoded))) {
+      throw new IllegalStateException("non-canonical accounting genesis seed CBOR");
+    }
+    return decoded;
+  }
+
+  private static void requireMatchingConfiguration(
+      LedgerAccountingProvider.Configuration configuration, ShelleyParams shelley) {
+    if (configuration.maxLovelaceSupply() != shelley.maxLovelaceSupply()) {
+      throw new IllegalArgumentException(
+          "configuration maxLovelaceSupply does not match Shelley genesis");
+    }
+    if (configuration.slotCoefficientInverse() != shelley.slotCoeffInverse()) {
+      throw new IllegalArgumentException(
+          "configuration slotCoefficientInverse does not match Shelley genesis");
+    }
+    if (configuration.epochLength() != shelley.epochLength()) {
+      throw new IllegalArgumentException(
+          "configuration epochLength does not match Shelley genesis");
+    }
+  }
+
+  private static String requireInitialEra(String era) {
+    Objects.requireNonNull(era, "initialEra");
+    if (!"BYRON".equals(era)) {
+      throw new IllegalArgumentException("accounting genesis seed must start in era BYRON: " + era);
+    }
+    return era;
+  }
+
+  private static void requireShelleyProtocol(byte[] rawProtocol) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawProtocol));
+    requireArray(reader, 18L, "Shelley protocol parameters");
+    for (int index = 0; index < 18; index++) {
+      reader.skipValue();
+    }
+    requireConsumed(reader, "Shelley protocol parameters");
+  }
+
+  private static void writeConfiguration(
+      CborWriter writer, LedgerAccountingProvider.Configuration configuration) {
+    writer
+        .writeArrayHeader(4)
+        .writeUInt(configuration.maxLovelaceSupply())
+        .writeUInt(configuration.slotCoefficientInverse())
+        .writeUInt(configuration.epochLength())
+        .writeUInt(configuration.maxRollbackDepth());
+  }
+
+  private static LedgerAccountingProvider.Configuration readConfiguration(CborReader reader) {
+    requireArray(reader, 4L, "accounting configuration");
+    return new LedgerAccountingProvider.Configuration(
+        reader.readUInt(),
+        reader.readUInt(),
+        reader.readUInt(),
+        Math.toIntExact(reader.readUInt()));
+  }
+
+  private static void writeLiveUtxo(CborWriter writer, Map<InputRef, Long> liveUtxo) {
+    List<Map.Entry<InputRef, Long>> entries = new ArrayList<>(liveUtxo.entrySet());
+    entries.sort(
+        (left, right) -> {
+          int transaction =
+              Arrays.compareUnsigned(left.getKey().transactionId(), right.getKey().transactionId());
+          return transaction != 0
+              ? transaction
+              : Long.compare(left.getKey().index(), right.getKey().index());
+        });
+    writer.writeArrayHeader(entries.size());
+    for (Map.Entry<InputRef, Long> entry : entries) {
+      writer
+          .writeArrayHeader(3)
+          .writeBytes(entry.getKey().transactionId())
+          .writeUInt(entry.getKey().index())
+          .writeUInt(entry.getValue());
+    }
+  }
+
+  private static Map<InputRef, Long> readLiveUtxo(CborReader reader) {
+    long count = reader.readArrayHeader();
+    if (count < 0L) {
+      throw new IllegalStateException("Byron genesis live UTxO must be definite-length");
+    }
+    Map<InputRef, Long> liveUtxo = new LinkedHashMap<>(Math.toIntExact(count));
+    for (long index = 0L; index < count; index++) {
+      requireArray(reader, 3L, "Byron genesis live UTxO entry");
+      InputRef input = new InputRef(readBytes(reader), reader.readUInt());
+      long coin = reader.readUInt();
+      if (coin <= 0L) {
+        throw new IllegalStateException("Byron genesis live UTxO coin must be positive: " + coin);
+      }
+      if (liveUtxo.putIfAbsent(input, coin) != null) {
+        throw new IllegalStateException("duplicate Byron genesis live UTxO input");
+      }
+    }
+    return immutableLiveUtxo(liveUtxo);
+  }
+
+  private static byte[] readBytes(CborReader reader) {
+    return reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static void requireArray(CborReader reader, long expected, String what) {
+    long actual = reader.readArrayHeader();
+    if (actual != expected) {
+      throw new IllegalStateException(
+          what + " expected " + expected + " entries but found " + actual);
+    }
+  }
+
+  private static void requireConsumed(CborReader reader, String what) {
+    if (reader.hasRemaining()) {
+      throw new IllegalStateException("trailing data after " + what);
+    }
+  }
+
+  private static List<Ratio> thresholdList(Map<String, Object> group, String[] order) {
+    List<Ratio> thresholds = new ArrayList<>(order.length);
+    for (String name : order) {
+      thresholds.add(exactRatio(doubleField(group, name)));
+    }
+    return thresholds;
+  }
+
+  private static void writeRational(CborWriter writer, Ratio ratio) {
+    writer
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeInteger(ratio.numerator())
+        .writeInteger(ratio.denominator());
+  }
+
+  private static Ratio ratioObject(Map<String, Object> object) {
+    return Ratio.of(longField(object, "numerator"), longField(object, "denominator"));
+  }
+
+  private static long sumBalances(Object mapValue) {
+    if (!(mapValue instanceof Map<?, ?> balances)) {
+      return 0L;
+    }
+    long total = 0L;
+    for (Object value : balances.values()) {
+      total += lovelaceOf(value);
+    }
+    return total;
+  }
+
+  private static Map<String, Object> optionalObject(Map<String, Object> object, String key) {
+    Object value = object.get(key);
+    return value == null ? Map.of() : asObject(value, "byron-genesis field '" + key + "'");
+  }
+
+  private static long fundedCoin(Object value, String group, String key) {
+    long coin = lovelaceOf(value);
+    if (coin < 0L) {
+      throw new IllegalArgumentException(
+          "byron-genesis: negative " + group + " balance for " + key);
+    }
+    return coin;
+  }
+
+  private static void addGenesisEntry(Map<InputRef, Long> liveUtxo, byte[] address, long coin) {
+    InputRef input = new InputRef(Blake2b.hash256(address), 0L);
+    if (liveUtxo.putIfAbsent(input, coin) != null) {
+      throw new IllegalArgumentException("byron-genesis: duplicate derived genesis input");
+    }
+  }
+
+  /**
+   * Decode and structurally validate one Base58 Byron address while preserving its original CBOR
+   * bytes for the genesis transaction-id hash.
+   */
+  static byte[] decodeByronAddress(String base58) {
+    byte[] address = decodeBase58(base58);
+    try {
+      CborReader outer = new CborReader(MemorySegment.ofArray(address));
+      if (outer.readArrayHeader() != 2L) {
+        throw new IllegalArgumentException("Byron address must be a 2-element array");
+      }
+      byte[] payload = outer.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+      long encodedCrc = outer.readUInt();
+      if (outer.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after Byron address");
+      }
+
+      CRC32 crc = new CRC32();
+      crc.update(payload);
+      if (crc.getValue() != encodedCrc) {
+        throw new IllegalArgumentException(
+            "Byron address CRC32 mismatch: encoded "
+                + encodedCrc
+                + " but payload hashes to "
+                + crc.getValue());
+      }
+
+      CborReader decodedPayload = new CborReader(MemorySegment.ofArray(payload));
+      if (decodedPayload.readArrayHeader() != 3L) {
+        throw new IllegalArgumentException("Byron address payload must be a 3-element array");
+      }
+      byte[] root = decodedPayload.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (root.length != 28) {
+        throw new IllegalArgumentException(
+            "Byron address root must be 28 bytes, got " + root.length);
+      }
+      decodedPayload.readRawItem();
+      Math.toIntExact(decodedPayload.readUInt());
+      if (decodedPayload.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes in Byron address payload");
+      }
+      return address;
+    } catch (IllegalArgumentException malformed) {
+      throw malformed;
+    } catch (RuntimeException malformed) {
+      throw new IllegalArgumentException("malformed Byron address CBOR", malformed);
+    }
+  }
+
+  /** Derive the canonical CRC-protected Byron redeem address for one AVVM public key. */
+  static byte[] deriveByronAvvmAddress(byte[] redeemPublicKey) {
+    Objects.requireNonNull(redeemPublicKey, "redeemPublicKey");
+    if (redeemPublicKey.length != 32) {
+      throw new IllegalArgumentException(
+          "redeem public key must be 32 bytes: " + redeemPublicKey.length);
+    }
+    byte[] addressPrime =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(2L)
+            .writeArrayHeader(2)
+            .writeUInt(2L)
+            .writeBytes(redeemPublicKey)
+            .writeMapHeader(0)
+            .toByteArray();
+    byte[] root = Blake2b.hash224(Sha3.hash256(addressPrime));
+    byte[] payload =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(root)
+            .writeMapHeader(0)
+            .writeUInt(2L)
+            .toByteArray();
+    CRC32 crc = new CRC32();
+    crc.update(payload);
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeCborInCbor(payload)
+        .writeUInt(crc.getValue())
+        .toByteArray();
+  }
+
+  private static byte[] decodeBase58(String input) {
+    Objects.requireNonNull(input, "input");
+    String alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    BigInteger value = BigInteger.ZERO;
+    BigInteger base = BigInteger.valueOf(58L);
+    for (int index = 0; index < input.length(); index++) {
+      int digit = alphabet.indexOf(input.charAt(index));
+      if (digit < 0) {
+        throw new IllegalArgumentException(
+            "invalid Base58 character '" + input.charAt(index) + "' at index " + index);
+      }
+      value = value.multiply(base).add(BigInteger.valueOf(digit));
+    }
+    byte[] magnitude = value.toByteArray();
+    int offset = 0;
+    while (offset < magnitude.length && magnitude[offset] == 0) {
+      offset++;
+    }
+    int zeroPrefix = 0;
+    while (zeroPrefix < input.length() && input.charAt(zeroPrefix) == '1') {
+      zeroPrefix++;
+    }
+    byte[] decoded = new byte[zeroPrefix + magnitude.length - offset];
+    System.arraycopy(magnitude, offset, decoded, zeroPrefix, magnitude.length - offset);
+    return decoded;
+  }
+
+  private static Map<InputRef, Long> immutableLiveUtxo(Map<InputRef, Long> liveUtxo) {
+    Objects.requireNonNull(liveUtxo, "liveUtxo");
+    Map<InputRef, Long> copied = new LinkedHashMap<>(liveUtxo.size());
+    liveUtxo.forEach(
+        (input, coin) -> {
+          Objects.requireNonNull(input, "liveUtxo input");
+          Objects.requireNonNull(coin, "liveUtxo coin");
+          if (coin <= 0L) {
+            throw new IllegalArgumentException(
+                "Byron genesis live UTxO coin must be positive: " + coin);
+          }
+          InputRef owned = new InputRef(input.transactionId(), input.index());
+          if (copied.putIfAbsent(owned, coin) != null) {
+            throw new IllegalArgumentException("duplicate Byron genesis live UTxO input");
+          }
+        });
+    return Map.copyOf(copied);
+  }
+
+  private static long sumLiveUtxo(Map<InputRef, Long> liveUtxo) {
+    long total = 0L;
+    for (long coin : liveUtxo.values()) {
+      total = Math.addExact(total, coin);
+    }
+    return total;
+  }
+
+  private static long lovelaceOf(Object value) {
+    if (value instanceof Number number) {
+      return number.longValue();
+    }
+    if (value instanceof String text) {
+      try {
+        return Long.parseLong(text.trim());
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("byron-genesis: not a numeric balance: " + text, e);
+      }
+    }
+    throw new IllegalArgumentException(
+        "byron-genesis: expected a number or numeric string balance");
+  }
+
+  private static long slotCoeffInverse(double activeSlotsCoeff) {
+    BigDecimal coefficient = BigDecimal.valueOf(activeSlotsCoeff);
+    return BigInteger.TEN.pow(coefficient.scale()).longValueExact()
+        / coefficient.unscaledValue().longValueExact();
+  }
+
+  private static Ratio exactRatio(double value) {
+    BigDecimal decimal = BigDecimal.valueOf(value);
+    return Ratio.of(
+        decimal.unscaledValue().longValueExact(),
+        BigInteger.TEN.pow(decimal.scale()).longValueExact());
+  }
+
+  private static double doubleField(Map<String, Object> object, String key) {
+    return number(object, key).doubleValue();
+  }
+
+  private static long longField(Map<String, Object> object, String key) {
+    return number(object, key).longValue();
+  }
+
+  private static long exactNonNegativeInteger(Object value, String description) {
+    long result = exactInteger(value, description);
+    if (result < 0L) {
+      throw new IllegalArgumentException(
+          "conway-genesis: " + description + " must be non-negative");
+    }
+    return result;
+  }
+
+  private static long exactPositiveInteger(Object value, String description) {
+    long result = exactInteger(value, description);
+    if (result <= 0L) {
+      throw new IllegalArgumentException("conway-genesis: " + description + " must be positive");
+    }
+    return result;
+  }
+
+  private static long exactInteger(Object value, String description) {
+    if (value instanceof Long integer) {
+      return integer;
+    }
+    throw new IllegalArgumentException(
+        "conway-genesis: " + description + " must be an exact integer");
+  }
+
+  private static Ratio committeeThreshold(Object encoded) {
+    if (encoded instanceof Map<?, ?>) {
+      Map<String, Object> object = asObject(encoded, "committee threshold");
+      long numerator =
+          exactNonNegativeInteger(require(object, "numerator"), "committee threshold numerator");
+      long denominator =
+          exactPositiveInteger(require(object, "denominator"), "committee threshold denominator");
+      return Ratio.of(numerator, denominator);
+    }
+    if (encoded instanceof Long integer) {
+      return Ratio.of(integer, 1L);
+    }
+    if (encoded instanceof BigDecimal decimal) {
+      BigDecimal canonical = decimal.stripTrailingZeros();
+      BigInteger numerator = canonical.unscaledValue();
+      int scale = canonical.scale();
+      BigInteger denominator = BigInteger.ONE;
+      if (scale > 0) {
+        denominator = BigInteger.TEN.pow(scale);
+      } else if (scale < 0) {
+        numerator = numerator.multiply(BigInteger.TEN.pow(-scale));
+      }
+      return new Ratio(numerator, denominator);
+    }
+    throw new IllegalArgumentException(
+        "conway-genesis: committee threshold must be a rational object or exact JSON number");
+  }
+
+  private static Credential parseCommitteeCredential(String encoded) {
+    boolean script;
+    String hash;
+    if (encoded.startsWith("keyHash-")) {
+      script = false;
+      hash = encoded.substring("keyHash-".length());
+    } else if (encoded.startsWith("scriptHash-")) {
+      script = true;
+      hash = encoded.substring("scriptHash-".length());
+    } else {
+      throw new IllegalArgumentException(
+          "conway-genesis: unsupported committee credential " + encoded);
+    }
+    if (hash.length() != 56
+        || hash.chars().anyMatch(character -> Character.digit(character, 16) < 0)
+        || !hash.equals(hash.toLowerCase(java.util.Locale.ROOT))) {
+      throw new IllegalArgumentException(
+          "conway-genesis: committee credential must use 56 lowercase hexadecimal digits: "
+              + encoded);
+    }
+    byte[] decoded;
+    try {
+      decoded = HEX.parseHex(hash);
+    } catch (IllegalArgumentException malformed) {
+      throw new IllegalArgumentException(
+          "conway-genesis: malformed committee credential " + encoded, malformed);
+    }
+    if (decoded.length != 28) {
+      throw new IllegalArgumentException(
+          "conway-genesis: committee credential must contain a 28-byte hash: " + encoded);
+    }
+    return new Credential(script, decoded);
+  }
+
+  private static Number number(Map<String, Object> object, String key) {
+    Object value = require(object, key);
+    if (value instanceof Number number) {
+      return number;
+    }
+    throw new IllegalArgumentException("genesis: expected a number for '" + key + "'");
+  }
+
+  private static Map<String, Object> obj(Map<String, Object> object, String key) {
+    return asObject(require(object, key), "genesis field '" + key + "'");
+  }
+
+  private static Object require(Map<String, Object> object, String key) {
+    Object value = object.get(key);
+    if (value == null) {
+      throw new IllegalArgumentException("genesis: missing required field '" + key + "'");
+    }
+    return value;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> asObject(Object value, String description) {
+    if (value instanceof Map<?, ?> map) {
+      return (Map<String, Object>) map;
+    }
+    throw new IllegalArgumentException(description + " must be a JSON object");
+  }
+
+  /** Minimal dependency-free parser for the trusted network genesis JSON documents. */
+  private static final class JsonParser {
+    private final String source;
+    private int position;
+
+    private JsonParser(String source) {
+      this.source = source;
+    }
+
+    static Object parse(String json) {
+      JsonParser parser = new JsonParser(json);
+      parser.skipWhitespace();
+      Object value = parser.value();
+      parser.skipWhitespace();
+      if (parser.position != parser.source.length()) {
+        throw parser.error("trailing characters");
+      }
+      return value;
+    }
+
+    private Object value() {
+      skipWhitespace();
+      return switch (peek()) {
+        case '{' -> object();
+        case '[' -> array();
+        case '"' -> string();
+        case 't', 'f' -> bool();
+        case 'n' -> nil();
+        default -> number();
+      };
+    }
+
+    private Map<String, Object> object() {
+      expect('{');
+      Map<String, Object> values = new LinkedHashMap<>();
+      skipWhitespace();
+      if (peek() == '}') {
+        position++;
+        return values;
+      }
+      while (true) {
+        skipWhitespace();
+        String key = string();
+        skipWhitespace();
+        expect(':');
+        Object value = value();
+        if (values.containsKey(key)) {
+          throw error("duplicate object key '" + key + "'");
+        }
+        values.put(key, value);
+        skipWhitespace();
+        char separator = next();
+        if (separator == '}') {
+          return values;
+        }
+        if (separator != ',') {
+          throw error("expected ',' or '}'");
+        }
+      }
+    }
+
+    private List<Object> array() {
+      expect('[');
+      List<Object> values = new ArrayList<>();
+      skipWhitespace();
+      if (peek() == ']') {
+        position++;
+        return values;
+      }
+      while (true) {
+        values.add(value());
+        skipWhitespace();
+        char separator = next();
+        if (separator == ']') {
+          return values;
+        }
+        if (separator != ',') {
+          throw error("expected ',' or ']'");
+        }
+      }
+    }
+
+    private String string() {
+      expect('"');
+      StringBuilder result = new StringBuilder();
+      while (true) {
+        char character = next();
+        if (character == '"') {
+          return result.toString();
+        }
+        if (character == '\\') {
+          char escape = next();
+          switch (escape) {
+            case '"' -> result.append('"');
+            case '\\' -> result.append('\\');
+            case '/' -> result.append('/');
+            case 'n' -> result.append('\n');
+            case 'r' -> result.append('\r');
+            case 't' -> result.append('\t');
+            case 'b' -> result.append('\b');
+            case 'f' -> result.append('\f');
+            case 'u' -> {
+              if (position + 4 > source.length()) {
+                throw error("incomplete unicode escape");
+              }
+              try {
+                result.append(
+                    (char) Integer.parseInt(source.substring(position, position + 4), 16));
+              } catch (NumberFormatException e) {
+                throw error("bad unicode escape");
+              }
+              position += 4;
+            }
+            default -> throw error("bad escape \\" + escape);
+          }
+        } else {
+          result.append(character);
+        }
+      }
+    }
+
+    private Object number() {
+      int start = position;
+      while (position < source.length()
+          && "+-0123456789.eE".indexOf(source.charAt(position)) >= 0) {
+        position++;
+      }
+      String text = source.substring(start, position);
+      if (text.isEmpty()) {
+        throw error("expected value");
+      }
+      try {
+        if (text.indexOf('.') < 0 && text.indexOf('e') < 0 && text.indexOf('E') < 0) {
+          return Long.parseLong(text);
+        }
+        return new BigDecimal(text);
+      } catch (NumberFormatException e) {
+        throw error("bad number");
+      }
+    }
+
+    private Boolean bool() {
+      if (source.startsWith("true", position)) {
+        position += 4;
+        return Boolean.TRUE;
+      }
+      if (source.startsWith("false", position)) {
+        position += 5;
+        return Boolean.FALSE;
+      }
+      throw error("expected boolean");
+    }
+
+    private Object nil() {
+      if (source.startsWith("null", position)) {
+        position += 4;
+        return null;
+      }
+      throw error("expected null");
+    }
+
+    private void skipWhitespace() {
+      while (position < source.length() && Character.isWhitespace(source.charAt(position))) {
+        position++;
+      }
+    }
+
+    private char peek() {
+      if (position >= source.length()) {
+        throw error("unexpected end of input");
+      }
+      return source.charAt(position);
+    }
+
+    private char next() {
+      if (position >= source.length()) {
+        throw error("unexpected end of input");
+      }
+      return source.charAt(position++);
+    }
+
+    private void expect(char expected) {
+      if (next() != expected) {
+        throw error("expected '" + expected + "'");
+      }
+    }
+
+    private IllegalArgumentException error(String message) {
+      return new IllegalArgumentException("JSON parse error at " + position + ": " + message);
+    }
+  }
+}

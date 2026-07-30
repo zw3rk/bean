@@ -229,7 +229,7 @@ final class EnactTest {
     Enact.PreConwayUpdateResult result = Enact.applyPreConwayUpdate(original, up);
     // none of the three keys is a served field → the array is byte-identical.
     assertArrayEquals(original, result.pparamsArray());
-    // d (key 12) surfaced verbatim so T5.4-F can feed the DecentralisationSchedule.
+    // d (key 12) surfaces verbatim so the pre-Conway accounting fold can apply it by epoch.
     assertTrue(result.decentralisationParam().isPresent());
     assertArrayEquals(dValue, result.decentralisationParam().get());
   }

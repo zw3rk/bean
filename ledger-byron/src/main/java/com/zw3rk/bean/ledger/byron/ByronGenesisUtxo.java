@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.byron;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
 import java.io.ByteArrayOutputStream;
+import java.util.Objects;
 import java.util.zip.CRC32;
 
 /**
@@ -122,6 +123,20 @@ public final class ByronGenesisUtxo {
    */
   public static GenesisEntry avvmEntry(byte[] redeemPubKey, long coin) {
     byte[] address = redeemAddress(redeemPubKey);
+    return addressEntry(address, coin);
+  }
+
+  /**
+   * The genesis UTxO entry for one non-AVVM balance whose CRC-validated Byron address is already
+   * decoded. Its input uses the same empirically pinned {@code Blake2b256(CBOR address)} derivation
+   * as an AVVM redeem output.
+   */
+  public static GenesisEntry addressEntry(ByronAddress address, long coin) {
+    Objects.requireNonNull(address, "address");
+    return addressEntry(address.toCbor(), coin);
+  }
+
+  private static GenesisEntry addressEntry(byte[] address, long coin) {
     return new GenesisEntry(
         new ByronTx.Input(txIdOfAddress(address), 0), new ByronTx.Output(address, coin));
   }

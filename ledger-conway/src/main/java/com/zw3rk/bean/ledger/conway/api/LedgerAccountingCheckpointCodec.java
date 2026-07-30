@@ -32,7 +32,8 @@ import java.util.Map;
 final class LedgerAccountingCheckpointCodec {
 
   private static final String MAGIC = "bean-ledger-accounting-provider";
-  private static final int VERSION = 2;
+  private static final int VERSION = 3;
+  private static final int LEGACY_VERSION = 2;
   private static final int WRAPPER_ARITY = 4;
 
   private LedgerAccountingCheckpointCodec() {}
@@ -48,7 +49,7 @@ final class LedgerAccountingCheckpointCodec {
         .toByteArray();
   }
 
-  static byte[] unwrap(byte[] checkpoint) {
+  static Decoded unwrap(byte[] checkpoint) {
     byte[] input = checkpoint.clone();
     CborReader reader = new CborReader(MemorySegment.ofArray(input));
     requireArray(reader, WRAPPER_ARITY, "accounting provider checkpoint");
@@ -57,7 +58,7 @@ final class LedgerAccountingCheckpointCodec {
       throw new IllegalStateException("unsupported accounting provider checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(reader.readUInt());
-    if (version != VERSION) {
+    if (version != VERSION && version != LEGACY_VERSION) {
       throw new IllegalStateException(
           "unsupported accounting provider checkpoint version: " + version);
     }
@@ -67,7 +68,19 @@ final class LedgerAccountingCheckpointCodec {
     if (!MessageDigest.isEqual(claimedHash, sha256(payload))) {
       throw new IllegalStateException("accounting provider checkpoint payload hash mismatch");
     }
-    return payload;
+    return new Decoded(version, payload);
+  }
+
+  record Decoded(int version, byte[] payload) {
+
+    Decoded {
+      payload = payload.clone();
+    }
+
+    @Override
+    public byte[] payload() {
+      return payload.clone();
+    }
   }
 
   static void validateFrontier(

@@ -33,13 +33,13 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression (task #20): the ledger-accounting projection seeded a single genesis decentralisation
- * parameter {@code d} (via {@code GenesisAccounting}, {@code d = 1.0} at Shelley launch) and never
- * updated it per epoch, so a pre-Conway epoch whose real {@code d} had ramped down was rewarded
- * with the frozen {@code d = 1.0} — which forces {@code η = 1} (the {@code d ≥ 0.8} cap), draining
- * the <em>full</em> monetary expansion instead of the {@code (1 − d)}-scaled amount. This pins the
- * fix: {@link LedgerState#setDecentralisation} feeds the epoch's effective {@code d} before the
- * boundary calc, so the reward update matches the hand-computed correct value, not the frozen one.
+ * Regression (task #20): the ledger-accounting projection seeded a single Shelley-genesis
+ * decentralisation parameter {@code d = 1.0} and never updated it per epoch, so a pre-Conway epoch
+ * whose real {@code d} had ramped down was rewarded with the frozen {@code d = 1.0} — which forces
+ * {@code η = 1} (the {@code d ≥ 0.8} cap), draining the <em>full</em> monetary expansion instead of
+ * the {@code (1 − d)}-scaled amount. This pins the fix: {@link LedgerState#setDecentralisation}
+ * feeds the epoch's effective {@code d} before the boundary calc, so the reward update matches the
+ * hand-computed correct value, not the frozen one.
  *
  * <p>Scenario (hand-computable): {@code epochLength = 100}, {@code slotCoeffInverse = 20} (f =
  * 0.05), {@code reserves = 1e9}, {@code ρ = 1/10}, {@code τ = 1/5}, one block made, a pool with no

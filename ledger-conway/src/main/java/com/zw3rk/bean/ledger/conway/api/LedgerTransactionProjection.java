@@ -144,6 +144,28 @@ public final class LedgerTransactionProjection {
         snapshot);
   }
 
+  /**
+   * Project one exact transaction body when the block source has already separated the envelope
+   * components.
+   *
+   * <p>The provider uses this for Shelley-through-Conway historical replay. The body is decoded
+   * under the caller's explicit wire format, while the synthetic empty witness set and absent
+   * auxiliary data merely complete the neutral {@link Components} value; the original body bytes
+   * and transaction identity remain exact.
+   */
+  public static TransactionView fromBody(
+      byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat) {
+    byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+    Objects.requireNonNull(bodyFormat, "bodyFormat");
+    requireSingleCborItem(snapshot, "bodyCbor");
+    Transaction decoded =
+        ConwayTx.decodeBody(
+            snapshot, bodyFormat == LedgerStateEventProjection.BodyFormat.PRE_CONWAY);
+    byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] standalone = standalone(snapshot, witnesses, phase2Valid, null);
+    return project(decoded, snapshot, witnesses, null, phase2Valid, standalone);
+  }
+
   static TransactionView projectBlockTransaction(ConwayBlockBody.BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
     byte[] standalone =
@@ -309,6 +331,9 @@ public final class LedgerTransactionProjection {
 
     /** Snapshot the asset vector. */
     public Value {
+      if (lovelace < 0) {
+        throw new IllegalArgumentException("lovelace must be non-negative");
+      }
       assets = List.copyOf(Objects.requireNonNull(assets, "assets"));
     }
   }

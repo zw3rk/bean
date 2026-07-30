@@ -17,20 +17,14 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.DelegationCerts;
-import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -40,15 +34,15 @@ final class LedgerAccountingSnapshotSeed {
   record Seeded(
       LedgerState ledger,
       byte[] rawProtocol,
-      GovState govState,
-      VoteDelegationState voteDelegation,
-      GovRelation relation,
+      String era,
+      LedgerAccountingGovernanceState governanceState,
       LedgerAccountingProvider.Frontier frontier,
       Map<Transaction.Input, Long> liveOutputCoins,
       long pendingTreasuryDonation) {
 
     Seeded {
       rawProtocol = rawProtocol.clone();
+      era = LedgerAccountingProvider.requireEra(era);
       liveOutputCoins = Map.copyOf(liveOutputCoins);
       if (pendingTreasuryDonation < 0) {
         throw new IllegalArgumentException(
@@ -62,14 +56,12 @@ final class LedgerAccountingSnapshotSeed {
     }
   }
 
-  record BoundaryState(
-      GovState govState, VoteDelegationState voteDelegation, GovRelation relation) {}
-
   private LedgerAccountingSnapshotSeed() {}
 
   static Seeded fromSnapshot(
       byte[] snapshotState, Iterable<LedgerAccountingProvider.UtxoSeed> liveUtxo) {
     byte[] state = snapshotState.clone();
+    SnapshotTip tip = loadSnapshotTip(state);
     LedgerState ledger = new LedgerState();
     long epoch = SnapshotLoader.loadEpoch(state);
     ledger.seedSnapshots(
@@ -114,13 +106,18 @@ final class LedgerAccountingSnapshotSeed {
     VoteDelegationState voteDelegation =
         VoteDelegationState.restore(
             SnapshotLoader.loadVoteDelegations(state), gov.dRepExpiry().keySet());
+    LedgerAccountingGovernanceState governanceState =
+        LedgerAccountingGovernanceState.fromSnapshot(
+            gov,
+            voteDelegation,
+            SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
+            epoch);
     return new Seeded(
         ledger,
         rawProtocol,
-        gov.govState(),
-        voteDelegation,
-        gov.govRelation(),
-        loadSnapshotFrontier(state),
+        tip.era(),
+        governanceState,
+        tip.frontier(),
         liveOutputCoins,
         loadPendingTreasuryDonation(state));
   }
@@ -131,11 +128,13 @@ final class LedgerAccountingSnapshotSeed {
       Map<Credential, Long> expectedAggregate) {
     Map<Transaction.Input, Long> liveOutputCoins = new HashMap<>();
     for (LedgerAccountingProvider.UtxoSeed seed : liveUtxo) {
-      Transaction.Input input = new Transaction.Input(seed.transactionId(), seed.index());
-      if (liveOutputCoins.putIfAbsent(input, seed.lovelace()) != null) {
+      Transaction.Input input =
+          new Transaction.Input(seed.input().transactionId(), seed.input().index());
+      long lovelace = seed.output().value().lovelace();
+      if (liveOutputCoins.putIfAbsent(input, lovelace) != null) {
         throw new IllegalArgumentException("streamed live UTxO contains duplicate " + input);
       }
-      ledger.seedUtxo(input, seed.address(), seed.lovelace());
+      ledger.seedUtxo(input, seed.output().address(), lovelace);
     }
     if (expectedAggregate != null
         && !normalize(expectedAggregate).equals(normalize(ledger.incrementalStakeByCredential()))) {
@@ -145,26 +144,6 @@ final class LedgerAccountingSnapshotSeed {
     LedgerAccountingCheckpointCodec.validateLiveStake(
         ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex(), liveOutputCoins);
     return Map.copyOf(liveOutputCoins);
-  }
-
-  static BoundaryState fromBoundarySeed(LedgerAccountingProvider.BoundaryStateSeed seed) {
-    GovState govState = GovState.EMPTY;
-    VoteDelegationState voteDelegation = VoteDelegationState.EMPTY;
-    for (LedgerAccountingProvider.SeedTransaction transaction : seed.transactions()) {
-      ConwayTx.DecodedTransaction decoded =
-          ConwayTx.decodeTransaction(transaction.standaloneTransaction());
-      if (!decoded.valid()) {
-        throw new IllegalArgumentException("a boundary seed transaction must be phase-2 valid");
-      }
-      if (!Arrays.equals(decoded.body().txId(), transaction.transactionId())) {
-        throw new IllegalArgumentException(
-            "boundary seed transaction id does not match its body hash");
-      }
-      govState =
-          govState.applyTx(transaction.transactionId(), Governance.fromTxBody(decoded.rawBody()));
-      voteDelegation = voteDelegation.applyTx(DelegationCerts.fromTxBody(decoded.rawBody()));
-    }
-    return new BoundaryState(govState, voteDelegation, seed.relation().toInternal());
   }
 
   private static Map<Credential, Long> normalize(Map<Credential, Long> values) {
@@ -178,7 +157,9 @@ final class LedgerAccountingSnapshotSeed {
     return normalized;
   }
 
-  private static LedgerAccountingProvider.Frontier loadSnapshotFrontier(byte[] state) {
+  private record SnapshotTip(LedgerAccountingProvider.Frontier frontier, String era) {}
+
+  private static SnapshotTip loadSnapshotTip(byte[] state) {
     CborReader reader = new CborReader(MemorySegment.ofArray(state));
     requireArray(reader, 2, "snapshot state");
     reader.readUInt();
@@ -187,7 +168,7 @@ final class LedgerAccountingSnapshotSeed {
     requireArray(reader, 2, "snapshot header state");
     long withOrigin = reader.readArrayHeader();
     if (withOrigin == 0) {
-      return LedgerAccountingProvider.Frontier.origin();
+      throw new IllegalStateException("a snapshot-state seed must carry an annotated chain tip");
     }
     if (withOrigin != 1) {
       throw new IllegalStateException(
@@ -197,14 +178,16 @@ final class LedgerAccountingSnapshotSeed {
     long eraIndex = reader.readUInt();
     if (eraIndex != 6L) {
       throw new IllegalStateException(
-          "snapshot frontier era index " + eraIndex + " is not Conway (6)");
+          "accounting snapshot-state must be exact Conway era index 6, got " + eraIndex);
     }
     requireArray(reader, 3, "snapshot annotated tip");
     long slot = reader.readUInt();
     byte[] hash = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
     long blockNo = reader.readUInt();
-    return LedgerAccountingProvider.Frontier.at(
-        new LedgerAccountingProvider.Point(slot, hash), blockNo);
+    return new SnapshotTip(
+        LedgerAccountingProvider.Frontier.at(
+            new LedgerAccountingProvider.Point(slot, hash), blockNo),
+        "CONWAY");
   }
 
   private static long loadPendingTreasuryDonation(byte[] state) {

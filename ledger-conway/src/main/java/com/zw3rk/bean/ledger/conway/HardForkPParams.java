@@ -68,9 +68,8 @@ import java.util.List;
  * fork until Babbage, so Alonzo-era update proposals (protocol_param_update key 17 = {@code
  * coinsPerUTxOWord}) overwrite it in the same per-word units, and the ÷8 happens <b>exactly
  * once</b>, at {@link #alonzoToBabbage}. Sanity: {@code 34482 / 8 = 4310}. Do <em>not</em> seed the
- * fold from an already-per-byte Conway array (e.g. {@code
- * GenesisAccounting.assembleConwayPParamsArray}, which pre-divides): running it through {@link
- * #alonzoToBabbage} would divide a second time.
+ * fold from an already-per-byte Conway launch array: running it through {@link #alonzoToBabbage}
+ * would divide a second time.
  *
  * <p><b>{@code minFeeRefScriptCostPerByte} is out of scope here.</b> It is a <em>later</em> Conway
  * addition (protocol version 10, enacted via a {@code ParameterChange} — that path owns it), not
@@ -81,12 +80,12 @@ import java.util.List;
  * defaults as {@link AlonzoGenesisParams} / {@link ConwayGenesisParams}. These mirror the ledger's
  * {@code UpgradeAlonzoPParams} / {@code UpgradeConwayPParams} (which the era-genesis files
  * <em>are</em>: {@code AlonzoGenesis == UpgradeAlonzoPParams}; Conway's {@code cgUpgradePParams}).
- * They are declared here rather than reusing {@code bean-index}'s {@code
- * GenesisAccounting.AlonzoParams}/{@code ConwayParams} for two hard reasons: (1) {@code bean-index}
- * depends on {@code ledger-conway}, so importing it here would be an illegal upward module edge
- * (rejected by {@code check-dependency-direction.sh}); and (2) that record already carries the
- * <em>divided</em> per-byte value, which would break the per-word-until-Babbage invariant above.
- * The from-genesis fold adapts its parsed genesis into these records.
+ * They are declared here rather than importing similarly shaped index-layer records for two hard
+ * reasons: (1) {@code bean-index} depends on {@code ledger-conway}, so importing it here would be
+ * an illegal upward module edge (rejected by {@code check-dependency-direction.sh}); and (2) those
+ * records already carry the <em>divided</em> per-byte value, which would break the
+ * per-word-until-Babbage invariant above. The from-genesis fold adapts its parsed genesis into
+ * these records.
  */
 public final class HardForkPParams {
 
@@ -108,9 +107,8 @@ public final class HardForkPParams {
    * {@code coinsPerUtxoWord} is the <b>undivided</b> per-word value ({@code lovelacePerUTxOWord});
    * the ÷8 to per-byte happens later, once, at {@link #alonzoToBabbage}. {@code costModelsCbor} is
    * the raw CBOR for the cost-models map slot — the from-genesis accounting path does no phase-2
-   * evaluation, so it passes {@link #emptyCostModels()} (an empty map, matching {@code
-   * GenesisAccounting.assembleConwayPParamsArray}); a caller that needs real cost models supplies
-   * the genesis-encoded map.
+   * evaluation, so it passes {@link #emptyCostModels()} (an empty map, matching the accounting
+   * genesis assembler); a caller that needs real cost models supplies the genesis-encoded map.
    */
   public record AlonzoGenesisParams(
       long coinsPerUtxoWord,

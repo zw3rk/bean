@@ -114,6 +114,11 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
     assertRecord(
         UtxoSeed.class, component("input", InputRef.class), component("output", Output.class));
     assertRecord(
+        LedgerAccountingProvider.LegacyAccumulators.class,
+        component("txThisEpoch", long.class),
+        component("lifetimeBlocks", Map.class),
+        component("lifetimePoolRewards", Map.class));
+    assertRecord(
         WithdrawalDelta.class,
         component("credential", Credential.class),
         component("amount", long.class));
@@ -442,7 +447,21 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
   }
 
   @Test
-  void restoresTheFrozenProviderV2CheckpointAtItsExactFrontier() throws Exception {
+  void conversionCoreProofRejectsDifferentGovernanceAtTheSameLedgerTip() {
+    LedgerAccountingProvider legacy = provider("CONWAY", ledgerWithRewards(false), List.of());
+    LedgerAccountingProvider supplemental = provider("CONWAY", ledgerWithRewards(false), List.of());
+
+    legacy.apply(
+        block(0L, 9, 0, List.of(body(drepRegistrationDelegationBody(), BodyFormat.CONWAY))));
+    supplemental.apply(block(0L, 9, 0, List.of(body(emptyBody(), BodyFormat.CONWAY))));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LedgerAccountingProvider.requireSameCore(legacy, supplemental, "provider-v2"));
+  }
+
+  @Test
+  void frozenProviderV2CheckpointRequiresExplicitCompleteConversion() throws Exception {
     byte[] checkpoint = resource(PROVIDER_V2_FIXTURE);
     Properties metadata = properties(PROVIDER_V2_METADATA);
 
@@ -458,16 +477,11 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
         Long.parseLong(metadata.getProperty("payloadArity")),
         new CborReader(MemorySegment.ofArray(payload)).readArrayHeader());
 
-    LedgerAccountingProvider restored = LedgerAccountingProvider.restore(identity(), checkpoint);
-    assertEquals(
-        Long.parseLong(metadata.getProperty("frontierSlot")),
-        restored.state().frontier().point().orElseThrow().slot());
-    assertEquals(
-        Long.parseLong(metadata.getProperty("frontierBlockNo")),
-        restored.state().frontier().blockNo().orElseThrow());
-    assertEquals(
-        metadata.getProperty("frontierHash"),
-        HexFormat.of().formatHex(restored.state().frontier().point().orElseThrow().hash()));
+    IllegalArgumentException conversionRequired =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> LedgerAccountingProvider.restore(identity(), checkpoint));
+    assertTrue(conversionRequired.getMessage().contains("convertProviderV2"));
   }
 
   @Test
@@ -492,7 +506,6 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
         null,
         false,
         LedgerAccountingProvider.Frontier.origin(),
-        LedgerAccountingProvider.BoundaryStateSeed.empty(),
         liveUtxo,
         0L);
   }
@@ -531,7 +544,7 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
     ledger.seedPoolParams(
         Map.of(
             HexFormat.of().formatHex(poolId),
-            new PoolParameters(0L, 340L, Ratio.ZERO, owner, List.of(bytes(28, 0x71)))));
+            new PoolParameters(0L, 340L, Ratio.ZERO, owner, List.of(owner))));
     ledger.seedDelegations(Map.of(owner, poolId, delegator, poolId));
     ledger.seedRewards(Map.of(owner, 1L, delegator, 1L));
     return ledger;

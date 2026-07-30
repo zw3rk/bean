@@ -1,0 +1,1068 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.conway.VoteTally;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ActionTallyView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CommitteeMemberView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CommitteeView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.RationalView;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.CommitteeColdResigned;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.CommitteeHotAuthorized;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.CredentialDRep;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.DRepRegistered;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.DRepUnregistered;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Events;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.VoteDelegated;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.VoteDelegationCleared;
+import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+
+/**
+ * Immutable governance state owned by the accounting provider.
+ *
+ * <p>The public provider exposes only canonical value views; all Conway implementation types and
+ * the deterministic checkpoint representation remain package-private here. A legacy provider-v2
+ * checkpoint restores through {@link #unavailable} and therefore answers supplemental queries with
+ * absence instead of fabricating an empty committee or zero voting power.
+ */
+final class LedgerAccountingGovernanceState {
+
+  private static final String MAGIC = "bean-ledger-accounting-governance";
+  private static final int FORMAT_VERSION = 1;
+  private static final int TOP_ARITY = 12;
+
+  private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
+  private static final Comparator<Credential> CREDENTIAL_ORDER =
+      Comparator.comparing(Credential::isScript).thenComparing(Credential::hash, UNSIGNED_BYTES);
+  private static final Comparator<GovActionId> ACTION_ORDER =
+      Comparator.comparing(GovActionId::txId, UNSIGNED_BYTES).thenComparingInt(GovActionId::index);
+  private static final Comparator<DRep> DREP_ORDER =
+      Comparator.comparingInt(LedgerAccountingGovernanceState::drepTag)
+          .thenComparing(
+              value ->
+                  value instanceof DRep.Credentialed credentialed
+                      ? credentialed.credential().hash()
+                      : new byte[0],
+              UNSIGNED_BYTES);
+
+  private final GovState govState;
+  private final VoteDelegationState voteDelegation;
+  private final GovRelation relation;
+  private final boolean supplementalAvailable;
+  private final boolean committeePresent;
+  private final Ratio committeeThreshold;
+  private final Map<Credential, Member> committeeMembers;
+  private final long currentEpoch;
+  private final Map<Credential, Long> drepExpiry;
+  private final Map<GovActionId, Long> proposalExpiry;
+  private final DRepStakeDistribution seededDrepDistribution;
+
+  private LedgerAccountingGovernanceState(
+      GovState govState,
+      VoteDelegationState voteDelegation,
+      GovRelation relation,
+      boolean supplementalAvailable,
+      boolean committeePresent,
+      Ratio committeeThreshold,
+      Map<Credential, Member> committeeMembers,
+      long currentEpoch,
+      Map<Credential, Long> drepExpiry,
+      Map<GovActionId, Long> proposalExpiry,
+      DRepStakeDistribution seededDrepDistribution) {
+    this.govState = Objects.requireNonNull(govState, "govState");
+    this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
+    this.relation = Objects.requireNonNull(relation, "relation");
+    this.supplementalAvailable = supplementalAvailable;
+    this.committeePresent = committeePresent;
+    this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
+    this.committeeMembers = Map.copyOf(committeeMembers);
+    this.currentEpoch = currentEpoch;
+    this.drepExpiry = Map.copyOf(drepExpiry);
+    this.proposalExpiry = Map.copyOf(proposalExpiry);
+    this.seededDrepDistribution = seededDrepDistribution;
+    validate();
+  }
+
+  static LedgerAccountingGovernanceState unavailable(
+      GovState govState, VoteDelegationState voteDelegation, GovRelation relation) {
+    return new LedgerAccountingGovernanceState(
+        govState,
+        voteDelegation,
+        relation,
+        false,
+        false,
+        Ratio.ZERO,
+        Map.of(),
+        -1L,
+        Map.of(),
+        Map.of(),
+        null);
+  }
+
+  /**
+   * Build the exact Conway-genesis governance seed while keeping it invisible before the hard fork.
+   *
+   * <p>A pending seed deliberately reports supplemental state as unavailable. The provider
+   * activates it atomically with the Babbage-to-Conway protocol translation, so Byron and every
+   * pre-Conway era expose no fabricated committee.
+   */
+  static LedgerAccountingGovernanceState fromGenesis(String conwayJson) {
+    LedgerAccountingGenesisSeed.ConwayGovernance genesis =
+        LedgerAccountingGenesisSeed.conwayGovernance(conwayJson);
+    Map<Credential, Member> members = new LinkedHashMap<>();
+    genesis
+        .committeeMembers()
+        .forEach(
+            (cold, termEpoch) -> members.put(cold, new Member(Optional.empty(), termEpoch, false)));
+    return new LedgerAccountingGovernanceState(
+        GovState.EMPTY,
+        VoteDelegationState.EMPTY,
+        GovRelation.ROOT,
+        false,
+        true,
+        genesis.committeeThreshold(),
+        members,
+        -1L,
+        Map.of(),
+        Map.of(),
+        null);
+  }
+
+  /** Activate a pending Conway-genesis seed at the exact entered epoch. */
+  LedgerAccountingGovernanceState activateGenesis(long enteredEpoch) {
+    if (!genesisPending()) {
+      throw new IllegalStateException("Conway genesis governance is not pending");
+    }
+    if (enteredEpoch < 0L) {
+      throw new IllegalArgumentException("enteredEpoch must be non-negative");
+    }
+    return new LedgerAccountingGovernanceState(
+        govState,
+        voteDelegation,
+        relation,
+        true,
+        true,
+        committeeThreshold,
+        committeeMembers,
+        enteredEpoch,
+        drepExpiry,
+        proposalExpiry,
+        seededDrepDistribution);
+  }
+
+  static LedgerAccountingGovernanceState fromSnapshot(
+      SnapshotGovStateLoader.SnapshotGovState snapshot,
+      VoteDelegationState snapshotVoteDelegation,
+      Map<Credential, Optional<Credential>> committeeAuthorizations,
+      long currentEpoch) {
+    Objects.requireNonNull(snapshot, "snapshot");
+    Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
+    Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
+    if (currentEpoch < 0) {
+      throw new IllegalArgumentException("currentEpoch must be non-negative");
+    }
+
+    Map<Credential, Member> members = new LinkedHashMap<>();
+    snapshot
+        .committeeMembers()
+        .forEach(
+            (cold, termEpoch) -> {
+              boolean authorized = committeeAuthorizations.containsKey(cold);
+              Optional<Credential> hot =
+                  committeeAuthorizations.getOrDefault(cold, Optional.empty());
+              members.put(cold, new Member(hot, termEpoch, authorized && hot.isEmpty()));
+            });
+    return new LedgerAccountingGovernanceState(
+        snapshot.govState(),
+        snapshotVoteDelegation,
+        snapshot.govRelation(),
+        true,
+        !snapshot.committeeMembers().isEmpty(),
+        snapshot.committeeThreshold(),
+        members,
+        currentEpoch,
+        snapshot.dRepExpiry(),
+        snapshot.expiresAfter(),
+        snapshot.dRepDistribution());
+  }
+
+  GovState govState() {
+    return govState;
+  }
+
+  VoteDelegationState voteDelegation() {
+    return voteDelegation;
+  }
+
+  GovRelation relation() {
+    return relation;
+  }
+
+  boolean supplementalAvailable() {
+    return supplementalAvailable;
+  }
+
+  LedgerAccountingGovernanceState apply(
+      byte[] txId,
+      Governance.TxGovernance governance,
+      DelegationCerts.TxDelegations delegations,
+      Events events,
+      long currentEpoch,
+      long drepActivity,
+      long govActionLifetime) {
+    Objects.requireNonNull(txId, "txId");
+    Objects.requireNonNull(governance, "governance");
+    Objects.requireNonNull(delegations, "delegations");
+    Objects.requireNonNull(events, "events");
+    if (txId.length != 32) {
+      throw new IllegalArgumentException("transaction id must be 32 bytes");
+    }
+    if (currentEpoch < 0 || drepActivity < 0 || govActionLifetime < 0) {
+      throw new IllegalArgumentException(
+          "epoch, DRep activity, and governance-action lifetime must be non-negative");
+    }
+
+    GovState nextGov = govState.applyTx(txId, governance);
+    VoteDelegationState foldedDelegation = voteDelegation.applyTx(delegations);
+    Map<Credential, DRep> votes = new LinkedHashMap<>(foldedDelegation.delegations());
+    Set<Credential> registered = new LinkedHashSet<>(foldedDelegation.registeredDReps());
+    for (var vote : events.vote()) {
+      if (vote instanceof VoteDelegated delegated) {
+        votes.put(internal(delegated.credential()), internal(delegated.drep()));
+      } else if (vote instanceof VoteDelegationCleared cleared) {
+        votes.remove(internal(cleared.credential()));
+      }
+    }
+    for (var drep : events.drep()) {
+      if (drep instanceof DRepRegistered registeredEvent) {
+        registered.add(internal(registeredEvent.credential()));
+      } else if (drep instanceof DRepUnregistered unregisteredEvent) {
+        registered.remove(internal(unregisteredEvent.credential()));
+      }
+    }
+    VoteDelegationState nextDelegation = VoteDelegationState.restore(votes, registered);
+
+    if (!supplementalAvailable) {
+      if (genesisPending()) {
+        throw new IllegalStateException(
+            "cannot apply Conway governance before the Conway hard-fork boundary");
+      }
+      return new LedgerAccountingGovernanceState(
+          nextGov,
+          nextDelegation,
+          relation,
+          false,
+          false,
+          Ratio.ZERO,
+          Map.of(),
+          -1L,
+          Map.of(),
+          Map.of(),
+          null);
+    }
+
+    Map<Credential, Member> nextMembers = new LinkedHashMap<>(committeeMembers);
+    for (var event : events.committee()) {
+      if (event instanceof CommitteeHotAuthorized authorized) {
+        Credential cold = internal(authorized.cold());
+        Member existing = nextMembers.get(cold);
+        if (existing != null) {
+          nextMembers.put(
+              cold,
+              new Member(Optional.of(internal(authorized.hot())), existing.termEpoch(), false));
+        }
+      } else if (event instanceof CommitteeColdResigned resigned) {
+        Credential cold = internal(resigned.cold());
+        Member existing = nextMembers.get(cold);
+        if (existing != null) {
+          nextMembers.put(cold, new Member(Optional.empty(), existing.termEpoch(), true));
+        }
+      }
+    }
+
+    Map<Credential, Long> nextDrepExpiry = new LinkedHashMap<>(drepExpiry);
+    long registrationExpiry = Math.addExact(currentEpoch, drepActivity);
+    delegations
+        .dRepRegistrations()
+        .forEach(credential -> nextDrepExpiry.put(credential, registrationExpiry));
+    delegations.dRepUnregistrations().forEach(nextDrepExpiry::remove);
+    for (var event : events.drep()) {
+      if (event instanceof DRepRegistered registeredEvent) {
+        nextDrepExpiry.put(internal(registeredEvent.credential()), registrationExpiry);
+      } else if (event instanceof DRepUnregistered unregisteredEvent) {
+        nextDrepExpiry.remove(internal(unregisteredEvent.credential()));
+      }
+    }
+
+    Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
+    long tabledExpiry = Math.addExact(currentEpoch, govActionLifetime);
+    for (int index = 0; index < governance.proposals().size(); index++) {
+      nextProposalExpiry.put(new GovActionId(txId, index), tabledExpiry);
+    }
+    return new LedgerAccountingGovernanceState(
+        nextGov,
+        nextDelegation,
+        relation,
+        true,
+        committeePresent,
+        committeeThreshold,
+        nextMembers,
+        currentEpoch,
+        nextDrepExpiry,
+        nextProposalExpiry,
+        seededDrepDistribution);
+  }
+
+  Boundary enact(LedgerState ledger, byte[] rawProtocol, long enteredEpoch, boolean install) {
+    Objects.requireNonNull(ledger, "ledger");
+    Objects.requireNonNull(rawProtocol, "rawProtocol");
+    if (!supplementalAvailable) {
+      return new Boundary(this, rawProtocol, List.of(), List.of());
+    }
+    if (enteredEpoch < 0) {
+      throw new IllegalArgumentException("enteredEpoch must be non-negative");
+    }
+    Inputs inputs =
+        inputs(ledger, rawProtocol, enteredEpoch)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "cannot enact without the exact epoch stake distribution"));
+    RatifyLoop.Outcome outcome =
+        GovernanceEnactment.enactForEpoch(govState, rawProtocol, relation, enteredEpoch, inputs);
+
+    ledger.returnEnactedProposalDeposits(outcome.enactedIds());
+    List<GovActionId> removed = new ArrayList<>(outcome.enactedIds());
+    removed.addAll(outcome.expiredIds());
+    GovState nextGov = govState.removeProposals(removed);
+    Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
+    removed.forEach(nextProposalExpiry::remove);
+
+    CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
+    LedgerAccountingGovernanceState next =
+        new LedgerAccountingGovernanceState(
+            nextGov,
+            voteDelegation,
+            outcome.enacted(),
+            true,
+            committee.present(),
+            committee.threshold(),
+            committee.members(),
+            enteredEpoch,
+            drepExpiry,
+            nextProposalExpiry,
+            null);
+    // The provider owns rawProtocol. Monitor mode deliberately advances the real RATIFY state just
+    // like enforce mode; install controls only whether the returned candidate replaces those bytes.
+    if (install) {
+      Objects.requireNonNull(outcome.pparams(), "candidate protocol");
+    }
+    return new Boundary(next, outcome.pparams(), outcome.enactedIds(), outcome.expiredIds());
+  }
+
+  Optional<CommitteeView> committee() {
+    if (!supplementalAvailable) {
+      return Optional.empty();
+    }
+    List<CommitteeMemberView> members =
+        committeeMembers.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
+            .map(
+                entry ->
+                    new CommitteeMemberView(
+                        neutral(entry.getKey()),
+                        entry.getValue().hot().map(LedgerAccountingGovernanceState::neutral),
+                        entry.getValue().termEpoch(),
+                        entry.getValue().resigned()))
+            .toList();
+    return Optional.of(
+        new CommitteeView(
+            committeePresent,
+            currentEpoch < 0 ? OptionalLong.empty() : OptionalLong.of(currentEpoch),
+            rational(committeeThreshold),
+            members));
+  }
+
+  Optional<ActionTallyView> actionTally(
+      LedgerGovernanceProjection.ActionId actionId, LedgerState ledger, byte[] rawProtocol) {
+    Objects.requireNonNull(actionId, "actionId");
+    Objects.requireNonNull(ledger, "ledger");
+    if (!supplementalAvailable || rawProtocol == null || currentEpoch < 0) {
+      return Optional.empty();
+    }
+    GovActionId internalId = internal(actionId);
+    if (govState.proposal(internalId).isEmpty()) {
+      return Optional.empty();
+    }
+    Optional<Inputs> inputs = inputs(ledger, rawProtocol, currentEpoch);
+    if (inputs.isEmpty()) {
+      return Optional.empty();
+    }
+    return GovernanceEnactment.explain(govState, rawProtocol, relation, inputs.orElseThrow())
+        .stream()
+        .filter(diagnostic -> diagnostic.id().equals(internalId))
+        .findFirst()
+        .map(
+            diagnostic ->
+                new ActionTallyView(
+                    actionId,
+                    rational(diagnostic.dRepRatio()),
+                    rational(diagnostic.spoRatio()),
+                    committeePresent
+                        ? Optional.of(rational(diagnostic.committeeRatio()))
+                        : Optional.empty()));
+  }
+
+  OptionalLong drepVotingPower(
+      LedgerStateEventProjection.Credential credential, LedgerState ledger) {
+    Objects.requireNonNull(credential, "credential");
+    Objects.requireNonNull(ledger, "ledger");
+    if (!supplementalAvailable || currentEpoch < 0 || ledger.stakeSnapshots().isEmpty()) {
+      return OptionalLong.empty();
+    }
+    Credential internal = internal(credential);
+    Long expiry = drepExpiry.get(internal);
+    if (!voteDelegation.isRegistered(internal) || expiry == null || currentEpoch > expiry) {
+      return OptionalLong.empty();
+    }
+    long votingPower = 0L;
+    DRep target = new DRep.Credentialed(internal);
+    for (Map.Entry<Credential, DRep> delegation : voteDelegation.delegations().entrySet()) {
+      if (target.equals(delegation.getValue())) {
+        votingPower = Math.addExact(votingPower, ledger.setSnapshotStakeOf(delegation.getKey()));
+      }
+    }
+    return OptionalLong.of(votingPower);
+  }
+
+  byte[] encode() {
+    CborWriter writer = new CborWriter();
+    writer
+        .writeArrayHeader(TOP_ARITY)
+        .writeText(MAGIC)
+        .writeUInt(FORMAT_VERSION)
+        .writeBool(supplementalAvailable)
+        .writeBytes(GovStateCheckpointCodec.encode(govState, voteDelegation));
+    writeRelation(writer, relation);
+    writer.writeInt(currentEpoch).writeBool(committeePresent);
+    writeRatio(writer, committeeThreshold);
+    writeMembers(writer, committeeMembers);
+    writeCredentialEpochs(writer, drepExpiry);
+    writeActionEpochs(writer, proposalExpiry);
+    writeOptionalDistribution(writer, seededDrepDistribution);
+    return writer.toByteArray();
+  }
+
+  static LedgerAccountingGovernanceState decode(byte[] bytes) {
+    Objects.requireNonNull(bytes, "bytes");
+    CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
+    requireArray(reader, TOP_ARITY, "accounting governance state");
+    String magic = reader.readTextString();
+    if (!MAGIC.equals(magic)) {
+      throw new IllegalStateException("unsupported accounting governance magic: " + magic);
+    }
+    long version = reader.readUInt();
+    if (version != FORMAT_VERSION) {
+      throw new IllegalStateException("unsupported accounting governance version: " + version);
+    }
+    boolean available = reader.readBool();
+    GovStateCheckpointCodec.GovStateCheckpoint checkpoint =
+        GovStateCheckpointCodec.decode(readBytes(reader));
+    GovRelation relation = readRelation(reader);
+    long currentEpoch = reader.readInt();
+    boolean committeePresent = reader.readBool();
+    Ratio threshold = readRatio(reader);
+    Map<Credential, Member> members = readMembers(reader);
+    Map<Credential, Long> drepExpiry = readCredentialEpochs(reader);
+    Map<GovActionId, Long> proposalExpiry = readActionEpochs(reader);
+    DRepStakeDistribution distribution = readOptionalDistribution(reader);
+    requireConsumed(reader);
+    LedgerAccountingGovernanceState decoded =
+        new LedgerAccountingGovernanceState(
+            checkpoint.gov(),
+            checkpoint.voteDelegation(),
+            relation,
+            available,
+            committeePresent,
+            threshold,
+            members,
+            currentEpoch,
+            drepExpiry,
+            proposalExpiry,
+            distribution);
+    if (!Arrays.equals(bytes, decoded.encode())) {
+      throw new IllegalStateException(
+          "accounting governance checkpoint is not canonically encoded");
+    }
+    return decoded;
+  }
+
+  private Optional<Inputs> inputs(LedgerState ledger, byte[] rawProtocol, long epoch) {
+    var poolDistribution = ledger.poolDistributionForEpoch(epoch);
+    if (poolDistribution.isEmpty()) {
+      return Optional.empty();
+    }
+    Map<Credential, Long> poolStakes = new LinkedHashMap<>();
+    poolDistribution
+        .orElseThrow()
+        .pools()
+        .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
+    CommitteeState committee = committeeState(epoch, committeeMinSize(rawProtocol));
+    ensureProposalExpiries();
+    if (seededDrepDistribution == null) {
+      return Optional.of(
+          LiveRatifyInputs.assemble(
+              voteDelegation,
+              ledger::setSnapshotStakeOf,
+              poolStakes,
+              credential -> drepExpired(credential, epoch),
+              committee,
+              action -> proposalExpiry.get(action)));
+    }
+
+    List<SpoStake> pools = new ArrayList<>(poolStakes.size());
+    long totalActiveStake = 0L;
+    for (Map.Entry<Credential, Long> pool : poolStakes.entrySet()) {
+      pools.add(new SpoStake(pool.getKey(), pool.getValue(), VoteTally.DefaultVote.NO));
+      totalActiveStake = Math.addExact(totalActiveStake, pool.getValue());
+    }
+    return Optional.of(
+        new Inputs(
+            seededDrepDistribution,
+            credential -> drepExpired(credential, epoch),
+            pools,
+            totalActiveStake,
+            committee,
+            action -> proposalExpiry.get(action)));
+  }
+
+  private CommitteeState committeeState(long epoch, long minimumSize) {
+    List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
+    long active = 0L;
+    for (Member member : committeeMembers.values()) {
+      boolean counts =
+          committeePresent
+              && !member.resigned()
+              && member.hot().isPresent()
+              && epoch <= member.termEpoch();
+      if (counts) {
+        active++;
+      }
+      members.add(new CommitteeMember(member.hot(), counts));
+    }
+    return new CommitteeState(
+        List.copyOf(members),
+        committeeThreshold,
+        committeePresent,
+        committeePresent && active >= minimumSize);
+  }
+
+  private CommitteeEvolution evolveCommittee(List<GovActionId> enacted) {
+    boolean present = committeePresent;
+    Ratio threshold = committeeThreshold;
+    Map<Credential, Member> members = new LinkedHashMap<>(committeeMembers);
+    for (GovActionId id : enacted) {
+      GovAction action = govState.proposal(id).orElseThrow().action();
+      if (action instanceof GovAction.NoConfidence) {
+        present = false;
+        threshold = Ratio.ZERO;
+        members.clear();
+      } else if (action instanceof GovAction.UpdateCommittee update) {
+        present = true;
+        update.removed().forEach(members::remove);
+        for (Governance.CommitteeMember added : update.added()) {
+          members.put(added.coldCredential(), new Member(Optional.empty(), added.epoch(), false));
+        }
+        threshold = new Ratio(update.quorum().numerator(), update.quorum().denominator());
+      }
+    }
+    return new CommitteeEvolution(present, threshold, members);
+  }
+
+  private boolean drepExpired(Credential credential, long epoch) {
+    Long expiry = drepExpiry.get(credential);
+    return expiry == null || epoch > expiry;
+  }
+
+  private void ensureProposalExpiries() {
+    for (GovActionId id : govState.tabledProposals().keySet()) {
+      if (!proposalExpiry.containsKey(id)) {
+        throw new IllegalStateException("missing expiry for tabled governance action " + id);
+      }
+    }
+  }
+
+  private void validate() {
+    if (currentEpoch < -1) {
+      throw new IllegalArgumentException("currentEpoch must be -1 or non-negative");
+    }
+    if (committeeThreshold.numerator().signum() < 0
+        || committeeThreshold.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalArgumentException("committee threshold must be within [0,1]");
+    }
+    committeeMembers.forEach(
+        (credential, member) -> {
+          Objects.requireNonNull(credential, "committee credential");
+          Objects.requireNonNull(member, "committee member");
+          if (member.termEpoch() < 0) {
+            throw new IllegalArgumentException("committee term must be non-negative");
+          }
+          if (member.resigned() && member.hot().isPresent()) {
+            throw new IllegalArgumentException(
+                "a resigned committee member cannot retain a hot key");
+          }
+        });
+    validateEpochs(drepExpiry, "DRep expiry");
+    validateEpochs(proposalExpiry, "proposal expiry");
+    if (supplementalAvailable) {
+      if (currentEpoch < 0) {
+        throw new IllegalArgumentException("available supplemental state requires a current epoch");
+      }
+      if (!proposalExpiry.keySet().equals(govState.tabledProposals().keySet())) {
+        throw new IllegalArgumentException(
+            "proposal expiry keys must exactly match the tabled governance actions");
+      }
+      if (!committeePresent && !committeeMembers.isEmpty()) {
+        throw new IllegalArgumentException("an absent committee cannot carry committee members");
+      }
+    }
+    if (!supplementalAvailable) {
+      if (genesisPending()) {
+        if (currentEpoch != -1
+            || !govState.tabledProposals().isEmpty()
+            || !govState.votes().isEmpty()
+            || !voteDelegation.delegations().isEmpty()
+            || !voteDelegation.registeredDReps().isEmpty()
+            || !relation.equals(GovRelation.ROOT)
+            || !drepExpiry.isEmpty()
+            || !proposalExpiry.isEmpty()
+            || seededDrepDistribution != null) {
+          throw new IllegalArgumentException(
+              "pending Conway genesis state may carry only its constitutional committee");
+        }
+      } else if (currentEpoch != -1
+          || !committeeThreshold.equals(Ratio.ZERO)
+          || !committeeMembers.isEmpty()
+          || !drepExpiry.isEmpty()
+          || !proposalExpiry.isEmpty()
+          || seededDrepDistribution != null) {
+        throw new IllegalArgumentException(
+            "unavailable supplemental state must not carry supplemental values");
+      }
+    }
+  }
+
+  private boolean genesisPending() {
+    return !supplementalAvailable && committeePresent;
+  }
+
+  private static void validateEpochs(Map<?, Long> values, String label) {
+    values.forEach(
+        (key, epoch) -> {
+          Objects.requireNonNull(key, label + " key");
+          if (epoch == null || epoch < 0) {
+            throw new IllegalArgumentException(label + " must be non-negative");
+          }
+        });
+  }
+
+  private static long committeeMinSize(byte[] rawProtocol) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawProtocol));
+    long arity = reader.readArrayHeader();
+    if (arity >= 0 && arity <= 24) {
+      throw new IllegalArgumentException(
+          "protocol parameters do not contain committee minimum size");
+    }
+    for (int index = 0; index < 24; index++) {
+      reader.skipValue();
+    }
+    return reader.readUInt();
+  }
+
+  private static Credential internal(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
+  }
+
+  private static LedgerStateEventProjection.Credential neutral(Credential credential) {
+    return new LedgerStateEventProjection.Credential(credential.isScript(), credential.hash());
+  }
+
+  private static DRep internal(LedgerStateEventProjection.DRep drep) {
+    if (drep instanceof CredentialDRep credentialed) {
+      return new DRep.Credentialed(internal(credentialed.credential()));
+    }
+    if (drep instanceof LedgerStateEventProjection.AlwaysAbstain) {
+      return new DRep.Abstain();
+    }
+    if (drep instanceof LedgerStateEventProjection.AlwaysNoConfidence) {
+      return new DRep.NoConfidence();
+    }
+    throw new IllegalStateException("unsupported DRep value " + drep.getClass());
+  }
+
+  private static GovActionId internal(LedgerGovernanceProjection.ActionId actionId) {
+    return new GovActionId(actionId.txId(), actionId.index());
+  }
+
+  private static RationalView rational(Ratio ratio) {
+    return new RationalView(ratio.numerator(), ratio.denominator());
+  }
+
+  private static void writeRelation(CborWriter writer, GovRelation relation) {
+    writer.writeArrayHeader(4);
+    writeOptionalAction(writer, relation.committee());
+    writeOptionalAction(writer, relation.constitution());
+    writeOptionalAction(writer, relation.hardFork());
+    writeOptionalAction(writer, relation.pparams());
+  }
+
+  private static GovRelation readRelation(CborReader reader) {
+    requireArray(reader, 4, "governance relation");
+    return new GovRelation(
+        readOptionalAction(reader),
+        readOptionalAction(reader),
+        readOptionalAction(reader),
+        readOptionalAction(reader));
+  }
+
+  private static void writeOptionalAction(CborWriter writer, Optional<GovActionId> actionId) {
+    writer.writeArrayHeader(actionId.isPresent() ? 1 : 0);
+    actionId.ifPresent(value -> writeAction(writer, value));
+  }
+
+  private static Optional<GovActionId> readOptionalAction(CborReader reader) {
+    long arity = reader.readArrayHeader();
+    if (arity == 0) {
+      return Optional.empty();
+    }
+    if (arity != 1) {
+      throw new IllegalStateException("optional action id expected zero or one item");
+    }
+    return Optional.of(readAction(reader));
+  }
+
+  private static void writeRatio(CborWriter writer, Ratio ratio) {
+    writer.writeArrayHeader(2).writeInteger(ratio.numerator()).writeInteger(ratio.denominator());
+  }
+
+  private static Ratio readRatio(CborReader reader) {
+    requireArray(reader, 2, "ratio");
+    return new Ratio(reader.readBigInteger(), reader.readBigInteger());
+  }
+
+  private static void writeMembers(CborWriter writer, Map<Credential, Member> members) {
+    List<Credential> credentials = new ArrayList<>(members.keySet());
+    credentials.sort(CREDENTIAL_ORDER);
+    writer.writeArrayHeader(credentials.size());
+    for (Credential credential : credentials) {
+      writer.writeArrayHeader(4);
+      writeCredential(writer, credential);
+      writeOptionalCredential(writer, members.get(credential).hot());
+      writer.writeUInt(members.get(credential).termEpoch());
+      writer.writeBool(members.get(credential).resigned());
+    }
+  }
+
+  private static Map<Credential, Member> readMembers(CborReader reader) {
+    long count = requireDefiniteArray(reader, "committee members");
+    Map<Credential, Member> members = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      requireArray(reader, 4, "committee member");
+      Credential cold = readCredential(reader);
+      Member member =
+          new Member(readOptionalCredential(reader), reader.readUInt(), reader.readBool());
+      if (members.putIfAbsent(cold, member) != null) {
+        throw new IllegalStateException("duplicate committee credential");
+      }
+    }
+    return members;
+  }
+
+  private static void writeCredentialEpochs(CborWriter writer, Map<Credential, Long> values) {
+    List<Credential> credentials = new ArrayList<>(values.keySet());
+    credentials.sort(CREDENTIAL_ORDER);
+    writer.writeMapHeader(credentials.size());
+    for (Credential credential : credentials) {
+      writeCredential(writer, credential);
+      writer.writeUInt(values.get(credential));
+    }
+  }
+
+  private static Map<Credential, Long> readCredentialEpochs(CborReader reader) {
+    long count = requireDefiniteMap(reader, "credential epochs");
+    Map<Credential, Long> values = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      Credential credential = readCredential(reader);
+      if (values.putIfAbsent(credential, reader.readUInt()) != null) {
+        throw new IllegalStateException("duplicate credential epoch");
+      }
+    }
+    return values;
+  }
+
+  private static void writeActionEpochs(CborWriter writer, Map<GovActionId, Long> values) {
+    List<GovActionId> actions = new ArrayList<>(values.keySet());
+    actions.sort(ACTION_ORDER);
+    writer.writeMapHeader(actions.size());
+    for (GovActionId action : actions) {
+      writeAction(writer, action);
+      writer.writeUInt(values.get(action));
+    }
+  }
+
+  private static Map<GovActionId, Long> readActionEpochs(CborReader reader) {
+    long count = requireDefiniteMap(reader, "action epochs");
+    Map<GovActionId, Long> values = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      GovActionId action = readAction(reader);
+      if (values.putIfAbsent(action, reader.readUInt()) != null) {
+        throw new IllegalStateException("duplicate governance action expiry");
+      }
+    }
+    return values;
+  }
+
+  private static void writeOptionalDistribution(
+      CborWriter writer, DRepStakeDistribution distribution) {
+    writer.writeArrayHeader(distribution == null ? 0 : 1);
+    if (distribution == null) {
+      return;
+    }
+    List<DRep> dreps = new ArrayList<>(distribution.perDRep().keySet());
+    dreps.sort(DREP_ORDER);
+    writer.writeMapHeader(dreps.size());
+    for (DRep drep : dreps) {
+      writeDrep(writer, drep);
+      writer.writeUInt(distribution.perDRep().get(drep));
+    }
+  }
+
+  private static DRepStakeDistribution readOptionalDistribution(CborReader reader) {
+    long present = reader.readArrayHeader();
+    if (present == 0) {
+      return null;
+    }
+    if (present != 1) {
+      throw new IllegalStateException("optional DRep distribution expected zero or one item");
+    }
+    long count = requireDefiniteMap(reader, "DRep distribution");
+    Map<DRep, Long> values = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      DRep drep = readDrep(reader);
+      long amount = reader.readUInt();
+      if (amount < 0 || values.putIfAbsent(drep, amount) != null) {
+        throw new IllegalStateException("invalid or duplicate DRep distribution entry");
+      }
+    }
+    return new DRepStakeDistribution(values);
+  }
+
+  private static void writeCredential(CborWriter writer, Credential credential) {
+    writer.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
+  }
+
+  private static Credential readCredential(CborReader reader) {
+    requireArray(reader, 2, "credential");
+    return new Credential(reader.readBool(), readBytes(reader));
+  }
+
+  private static void writeOptionalCredential(CborWriter writer, Optional<Credential> credential) {
+    writer.writeArrayHeader(credential.isPresent() ? 1 : 0);
+    credential.ifPresent(value -> writeCredential(writer, value));
+  }
+
+  private static Optional<Credential> readOptionalCredential(CborReader reader) {
+    long present = reader.readArrayHeader();
+    if (present == 0) {
+      return Optional.empty();
+    }
+    if (present != 1) {
+      throw new IllegalStateException("optional credential expected zero or one item");
+    }
+    return Optional.of(readCredential(reader));
+  }
+
+  private static void writeAction(CborWriter writer, GovActionId action) {
+    writer.writeArrayHeader(2).writeBytes(action.txId()).writeUInt(action.index());
+  }
+
+  private static GovActionId readAction(CborReader reader) {
+    requireArray(reader, 2, "governance action id");
+    return new GovActionId(readBytes(reader), Math.toIntExact(reader.readUInt()));
+  }
+
+  private static void writeDrep(CborWriter writer, DRep drep) {
+    int tag = drepTag(drep);
+    writer.writeArrayHeader(drep instanceof DRep.Credentialed ? 2 : 1).writeUInt(tag);
+    if (drep instanceof DRep.Credentialed credentialed) {
+      writer.writeBytes(credentialed.credential().hash());
+    }
+  }
+
+  private static DRep readDrep(CborReader reader) {
+    long arity = reader.readArrayHeader();
+    int tag = Math.toIntExact(reader.readUInt());
+    return switch (tag) {
+      case 0 -> {
+        if (arity != 2) {
+          throw new IllegalStateException("key DRep must contain a hash");
+        }
+        yield new DRep.Credentialed(Credential.keyHash(readBytes(reader)));
+      }
+      case 1 -> {
+        if (arity != 2) {
+          throw new IllegalStateException("script DRep must contain a hash");
+        }
+        yield new DRep.Credentialed(Credential.scriptHash(readBytes(reader)));
+      }
+      case 2 -> {
+        if (arity != 1) {
+          throw new IllegalStateException("always-abstain DRep has no payload");
+        }
+        yield new DRep.Abstain();
+      }
+      case 3 -> {
+        if (arity != 1) {
+          throw new IllegalStateException("always-no-confidence DRep has no payload");
+        }
+        yield new DRep.NoConfidence();
+      }
+      default -> throw new IllegalStateException("unsupported DRep tag " + tag);
+    };
+  }
+
+  private static int drepTag(DRep drep) {
+    if (drep instanceof DRep.Credentialed credentialed) {
+      return credentialed.credential().isScript() ? 1 : 0;
+    }
+    if (drep instanceof DRep.Abstain) {
+      return 2;
+    }
+    if (drep instanceof DRep.NoConfidence) {
+      return 3;
+    }
+    throw new IllegalStateException("unsupported DRep " + drep.getClass());
+  }
+
+  private static byte[] readBytes(CborReader reader) {
+    return reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static void requireArray(CborReader reader, long expected, String label) {
+    long actual = reader.readArrayHeader();
+    if (actual != expected) {
+      throw new IllegalStateException(label + " expected " + expected + " items, got " + actual);
+    }
+  }
+
+  private static long requireDefiniteArray(CborReader reader, String label) {
+    long count = reader.readArrayHeader();
+    if (count < 0) {
+      throw new IllegalStateException(label + " must be a definite-length array");
+    }
+    return count;
+  }
+
+  private static long requireDefiniteMap(CborReader reader, String label) {
+    long count = reader.readMapHeader();
+    if (count < 0) {
+      throw new IllegalStateException(label + " must be a definite-length map");
+    }
+    return count;
+  }
+
+  private static int capacity(long count) {
+    if (count > Integer.MAX_VALUE / 2L) {
+      throw new IllegalStateException("checkpoint collection is too large");
+    }
+    return Math.max(16, Math.toIntExact(count * 2L));
+  }
+
+  private static void requireConsumed(CborReader reader) {
+    if (reader.hasRemaining()) {
+      throw new IllegalStateException("accounting governance checkpoint has trailing bytes");
+    }
+  }
+
+  private record Member(Optional<Credential> hot, long termEpoch, boolean resigned) {
+    private Member {
+      hot = hot == null ? Optional.empty() : hot;
+    }
+  }
+
+  private record CommitteeEvolution(
+      boolean present, Ratio threshold, Map<Credential, Member> members) {
+    private CommitteeEvolution {
+      members = Map.copyOf(members);
+    }
+  }
+
+  record Boundary(
+      LedgerAccountingGovernanceState state,
+      byte[] candidateProtocol,
+      List<GovActionId> enacted,
+      List<GovActionId> expired) {
+
+    Boundary {
+      Objects.requireNonNull(state, "state");
+      candidateProtocol = Objects.requireNonNull(candidateProtocol, "candidateProtocol").clone();
+      enacted = List.copyOf(enacted);
+      expired = List.copyOf(expired);
+    }
+
+    @Override
+    public byte[] candidateProtocol() {
+      return candidateProtocol.clone();
+    }
+  }
+}
