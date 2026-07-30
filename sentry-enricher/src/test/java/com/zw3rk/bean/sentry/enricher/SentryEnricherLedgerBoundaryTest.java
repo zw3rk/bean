@@ -34,17 +34,34 @@ final class SentryEnricherLedgerBoundaryTest {
 
   private static final List<BoundaryRow> REMAINING_R12_ROWS =
       List.of(
-          new BoundaryRow("API-R12-1347", "BlockEnricher.java", "ConwayBlockBody"),
           new BoundaryRow(
-              "API-R12-1348", "BlockEnricher.java", "ConwayBlockBody.BlockTransaction"),
-          new BoundaryRow("API-R12-1349", "BlockEnricher.java", "ConwayTx"),
-          new BoundaryRow("API-R12-1352", "SentryValidator.java", "ConwayBlockBody"),
+              "API-R12-1347",
+              "BlockEnricher.java",
+              "import com.zw3rk.bean.ledger.conway.ConwayBlockBody;"),
+          new BoundaryRow("API-R12-1348", "BlockEnricher.java", "ConwayBlockBody.BlockTransaction"),
+          new BoundaryRow(
+              "API-R12-1349",
+              "BlockEnricher.java",
+              "import com.zw3rk.bean.ledger.conway.ConwayTx;"),
+          new BoundaryRow(
+              "API-R12-1352",
+              "SentryValidator.java",
+              "import com.zw3rk.bean.ledger.conway.ConwayBlockBody;"),
           new BoundaryRow(
               "API-R12-1353", "SentryValidator.java", "ConwayBlockBody.BlockTransaction"),
-          new BoundaryRow("API-R12-1354", "SentryValidator.java", "ConwayTx"),
-          new BoundaryRow("API-R12-1355", "SentryValidator.java", "Transaction"),
+          new BoundaryRow(
+              "API-R12-1354",
+              "SentryValidator.java",
+              "import com.zw3rk.bean.ledger.conway.ConwayTx;"),
+          new BoundaryRow(
+              "API-R12-1355",
+              "SentryValidator.java",
+              "import com.zw3rk.bean.ledger.conway.Transaction;"),
           new BoundaryRow("API-R12-1356", "SentryValidator.java", "Transaction.Input"),
-          new BoundaryRow("API-R12-1359", "TxEnricher.java", "ConwayTx"));
+          new BoundaryRow(
+              "API-R12-1359",
+              "TxEnricher.java",
+              "import com.zw3rk.bean.ledger.conway.ConwayTx;"));
 
   @Test
   void enricherUsesOnlyTheLedgerTransactionProjection() throws IOException {
@@ -52,8 +69,8 @@ final class SentryEnricherLedgerBoundaryTest {
     List<String> violations = new ArrayList<>();
     for (BoundaryRow row : REMAINING_R12_ROWS) {
       String source = Files.readString(repository.resolve(SOURCE_ROOT + row.file()));
-      if (source.contains(row.symbol())) {
-        violations.add(row.id() + "=" + row.file() + ":" + row.symbol());
+      if (source.contains(row.forbidden())) {
+        violations.add(row.id() + "=" + row.file() + ":" + row.forbidden());
       }
     }
     assertTrue(
@@ -64,7 +81,8 @@ final class SentryEnricherLedgerBoundaryTest {
       String source = Files.readString(repository.resolve(SOURCE_ROOT + file));
       assertEquals(
           1,
-          source.lines()
+          source
+              .lines()
               .filter(
                   line ->
                       line.equals(
@@ -86,5 +104,5 @@ final class SentryEnricherLedgerBoundaryTest {
     return current;
   }
 
-  private record BoundaryRow(String id, String file, String symbol) {}
+  private record BoundaryRow(String id, String file, String forbidden) {}
 }

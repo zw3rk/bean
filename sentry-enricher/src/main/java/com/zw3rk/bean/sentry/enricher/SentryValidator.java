@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
@@ -43,8 +41,8 @@ import java.util.Optional;
 /**
  * The <b>quarantined accept/reject-at-tip validator</b> (Phase 3.4). It replays the captured {@code
  * events.cbor.log} in order, fetches each block body from the coordinator (R2), decodes it with
- * bean's <em>own</em> ledger codec ({@link BlockView} + {@link ConwayBlockBody} + {@link
- * ConwayTx#decodeBody}), and runs every tx through a per-network {@link LedgerView} — the
+ * bean's <em>own</em> ledger codec through {@link BlockView} and the immutable {@link
+ * LedgerTransactionProjection}, and runs every tx through a per-network {@link LedgerView} — the
  * param-free UTXO rule (input-existence + double-spend) over a self-accumulated, bounded UTxO. It
  * never touches the live node: its ledger view is built solely from the captured stream and
  * influences nothing.
@@ -203,18 +201,18 @@ public final class SentryValidator {
       if (!view.isConway()) {
         return Optional.empty(); // only Conway is decodable here
       }
-      ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+      List<LedgerTransactionProjection.TransactionView> transactions =
+          LedgerTransactionProjection.fromBlockSegments(view.bodySegments());
       LedgerView ledger = views.computeIfAbsent(network, k -> new LedgerView());
       String blockHash = HexFormat.of().formatHex(view.headerHash());
       long slot = view.header().slot();
       int accepted = 0;
       int doubleSpent = 0;
       int unresolved = 0;
-      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        Transaction tx = ConwayTx.decodeBody(bt.bodyBytes());
+      for (LedgerTransactionProjection.TransactionView tx : transactions) {
         String txId = HexFormat.of().formatHex(tx.txId());
         List<String> inputRefs = new ArrayList<>(tx.inputs().size());
-        for (Transaction.Input in : tx.inputs()) {
+        for (LedgerTransactionProjection.Input in : tx.inputs()) {
           inputRefs.add(HexFormat.of().formatHex(in.txId()) + "#" + in.index());
         }
         LedgerView.Result r = ledger.classify(blockHash, txId, inputRefs, tx.outputs().size());
@@ -235,7 +233,7 @@ public final class SentryValidator {
               blockHash,
               slot,
               view.header().blockNo(),
-              body.transactions().size(),
+              transactions.size(),
               accepted,
               doubleSpent,
               unresolved));

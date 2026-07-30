@@ -16,9 +16,8 @@
  */
 package com.zw3rk.bean.sentry.enricher;
 
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.HexFormat;
-import java.util.List;
 
 /**
  * Computes a captured transaction's real Cardano txid centrally — the verification the edge defers
@@ -36,9 +35,9 @@ public final class TxEnricher {
   /** Compute the {@link TxIdentity} of {@code rawTx} (a standalone Conway tx CBOR). */
   public static TxIdentity enrich(String txCborSha256, byte[] rawTx) {
     try {
-      List<byte[]> parts = ConwayTx.rawItems(rawTx); // [body, witnessSet, isValid, auxData]
-      byte[] txId = ConwayTx.txId(parts.get(0));
-      return new TxIdentity(txCborSha256, HexFormat.of().formatHex(txId), true);
+      LedgerTransactionProjection.TransactionView transaction =
+          LedgerTransactionProjection.fromStandalone(rawTx);
+      return new TxIdentity(txCborSha256, HexFormat.of().formatHex(transaction.txId()), true);
     } catch (RuntimeException undecodable) {
       return new TxIdentity(txCborSha256, "", false);
     }
