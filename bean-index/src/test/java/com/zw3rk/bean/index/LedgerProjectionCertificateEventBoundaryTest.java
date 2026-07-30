@@ -39,7 +39,10 @@ final class LedgerProjectionCertificateEventBoundaryTest {
   private static final byte[] VRF = filled(32, 0x22);
   private static final byte[] STAKE = filled(28, 0x33);
   private static final byte[] METADATA_HASH = filled(32, 0x44);
+  private static final byte[] DREP = filled(28, 0x55);
+  private static final byte[] DREP_METADATA_HASH = filled(32, 0x56);
   private static final String METADATA_URL = "https://pool.example/pre-conway";
+  private static final String DREP_METADATA_URL = "https://drep.example/conway";
 
   @Test
   void knownShelleyAndBabbageBlocksProjectTheirExactHistoricalBodyBytes() {
@@ -99,6 +102,13 @@ final class LedgerProjectionCertificateEventBoundaryTest {
     assertEquals(HexFormat.of().formatHex(POOL), anchors.getFirst().subjectId());
     assertEquals(METADATA_URL, anchors.getFirst().url());
     assertArrayEquals(METADATA_HASH, anchors.getFirst().hash());
+  }
+
+  @Test
+  void blockAnchorFeedPreservesCrossDomainCertificateOrder() {
+    var anchors = AnchorFeed.blockAnchors(block(9, bodyWithDRepThenPool()), "preview");
+
+    assertEquals(List.of("drep", "pool"), anchors.stream().map(anchor -> anchor.kind()).toList());
   }
 
   @Test
@@ -185,6 +195,22 @@ final class LedgerProjectionCertificateEventBoundaryTest {
             .writeArrayHeader(2);
     writePoolRegistration(writer);
     writeStakeDelegation(writer);
+    return writer.toByteArray();
+  }
+
+  private static byte[] bodyWithDRepThenPool() {
+    CborWriter writer = new CborWriter().writeMapHeader(1).writeUInt(4).writeArrayHeader(2);
+    writer
+        .writeArrayHeader(4)
+        .writeUInt(16)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(DREP)
+        .writeUInt(500)
+        .writeArrayHeader(2)
+        .writeText(DREP_METADATA_URL)
+        .writeBytes(DREP_METADATA_HASH);
+    writePoolRegistration(writer);
     return writer.toByteArray();
   }
 
