@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,13 +36,14 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
-import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CurrentPoolView;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -227,14 +229,18 @@ final class ScanPoolAccountTest {
   void ownerNeutralAccountViewPreservesCredentialKindAndAccounting() {
     LedgerAccountingProjection accounting = accounting();
 
-    CredentialRef key = new CredentialRef(false, delegator);
+    var key =
+        new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+            false, delegator);
     AccountView registered = accounting.account(key);
     assertEquals(key, registered.credential());
     assertTrue(registered.registered());
     assertEquals(5_000_000L, registered.utxoStake());
     assertEquals(1_000L, registered.rewards());
 
-    CredentialRef script = new CredentialRef(true, Fixtures.hash28(0x55));
+    var script =
+        new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+            true, Fixtures.hash28(0x55));
     AccountView unknown = accounting.account(script);
     assertEquals(script, unknown.credential());
     assertFalse(unknown.registered());
@@ -368,8 +374,18 @@ final class ScanPoolAccountTest {
             Map.of(ownerCred, poolA, delegatorCred, poolA));
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ls.seedSnapshots(empty, set, empty, 0L); // poolDistributionForEpoch(0) = distributionOf(set)
+    ls.seedRewardParams(new RewardParams(Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.of(3, 10), 100L));
     LedgerAccountingProjection acct =
         new LedgerAccountingProjection(ls, s -> s / 86_400L, MAX_SUPPLY, 8);
+
+    // The temporary bean-index wrapper delegates this exact accounting-only view to the provider.
+    // Pool registration/params/owners/retirement remain sourced from the C1 registry above.
+    CurrentPoolView current = acct.currentPool(poolA).orElseThrow();
+    assertArrayEquals(poolA, current.poolId());
+    assertEquals(30_001_500L, current.delegatedStake());
+    assertEquals(10_000_500L, current.ownerDelegatedStake());
+    assertEquals(7_000_000L, current.setSnapshotStake().orElseThrow());
+    assertEquals(100L, current.optimalPoolCount().orElseThrow());
 
     ScanPoolApi api = new ScanPoolApi(reg, acct, 100);
     String a = api.pool(poolA).orElseThrow();

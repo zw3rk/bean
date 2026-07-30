@@ -19,11 +19,11 @@ package com.zw3rk.bean.index.http;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
-import com.zw3rk.bean.ledger.conway.Transaction.Withdrawal;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.WithdrawalDelta;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -41,24 +41,16 @@ final class ScanAccountWithdrawalTest {
   private WithdrawalTracker tracker() {
     WithdrawalTracker t = new WithdrawalTracker();
     t.apply(
-        new IngestBlock(
-            Fixtures.point(100, 0x11),
-            1,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txWithdraw(
-                        0x11,
-                        List.of(
-                            new Withdrawal(acctA, 5_000_000L),
-                            new Withdrawal(acctB, 3_000_000L)))))));
-    t.apply(
-        new IngestBlock(
-            Fixtures.point(200, 0x22),
-            2,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txWithdraw(0x22, List.of(new Withdrawal(acctA, 2_000_000L)))))));
+        Fixtures.point(100, 0x11),
+        List.of(
+            new WithdrawalDelta(credential(0x01), 5_000_000L),
+            new WithdrawalDelta(credential(0x02), 3_000_000L)));
+    t.apply(Fixtures.point(200, 0x22), List.of(new WithdrawalDelta(credential(0x01), 2_000_000L)));
     return t;
+  }
+
+  private static Credential credential(int fill) {
+    return new Credential(false, Fixtures.hash28(fill));
   }
 
   @Test

@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +57,8 @@ final class ScanEpochPoolStatsTest {
   /** The Preview epoch wall-clock: 1s slots from 2022-10-25, 86400-slot epochs. */
   private static EpochTime epochTime() {
     return new EpochTime(
-        Instant.parse("2022-10-25T00:00:00Z"), 1_000L, EpochSlots.forNetwork("preview"));
+        new SlotClock(Instant.parse("2022-10-25T00:00:00Z").toEpochMilli(), 0L, 1_000L, 1_000L),
+        EpochSlots.forNetwork("preview"));
   }
 
   private static ConwayBlockBody.BlockTransaction btx(int txByte) {

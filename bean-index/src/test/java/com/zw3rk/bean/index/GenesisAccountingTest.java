@@ -155,6 +155,9 @@ final class GenesisAccountingTest {
         GenesisAccounting.parseEpochTime(SHELLEY_TIME_JSON, EpochSlots.forNetwork("preview"));
     assertEquals(Instant.parse("2022-10-25T00:00:00Z"), et.systemStart());
     assertEquals(1_000L, et.slotLengthMillis(), "1s slot → 1000ms");
+    assertEquals(0L, et.clock().shelleyFirstSlot(), "Preview has no Byron-prefix segment");
+    assertEquals(1_000L, et.clock().byronSlotMilliseconds());
+    assertEquals(1_000L, et.clock().shelleySlotMilliseconds());
     // Epoch 0 starts at the system start; epoch 1 one 86400-slot day later; end = next start.
     assertEquals(Instant.parse("2022-10-25T00:00:00Z"), et.startOf(0));
     assertEquals(Instant.parse("2022-10-26T00:00:00Z"), et.startOf(1), "firstSlot(1)=86400 × 1s");

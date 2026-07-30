@@ -129,6 +129,20 @@ final class BeanIndexProjectionAssemblyTest {
     assertTrue(
         projections.accounting().rawProtocolParams().isEmpty(),
         "no raw pparams seeded here ⇒ enactment stays a no-op (served values unchanged)");
+    assertTrue(
+        projections.accounting().currentPool(Fixtures.hash28(0x55)).isEmpty(),
+        "an unregistered pool must not acquire fabricated provider accounting");
+    assertTrue(
+        projections.accounting().committee().isEmpty(),
+        "an unseeded committee remains honestly absent at the neutral wrapper boundary");
+    assertTrue(
+        projections
+            .accounting()
+            .actionTally(
+                new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
+                    Fixtures.txId(0x66), 0))
+            .isEmpty(),
+        "an unknown action remains honestly absent at the neutral wrapper boundary");
   }
 
   @Test

@@ -23,7 +23,7 @@ import com.zw3rk.bean.index.EpochSlots;
 import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.GenesisAccounting;
 import com.zw3rk.bean.index.http.scan.ScanBlockApi;
-import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.time.Instant;
 import java.util.Arrays;
@@ -35,9 +35,9 @@ import org.junit.jupiter.api.Test;
  * Regression for task&nbsp;#64 (the mainnet era-schedule wall-clock). Mainnet's <b>Byron prefix</b>
  * runs 20s slots until the Shelley hard-fork slot (4&nbsp;492&nbsp;800), then 1s slots — so a
  * single {@code slotLength} cannot map a slot to its wall-clock. Before #64 mainnet block/tx/epoch
- * times were left null-stubbed for exactly this reason. The fix reuses the era-aware ledger-conway
- * {@code SlotTime} (Byron-prefix schedule) via {@link GenesisAccounting#parseEpochTime(String,
- * String, java.util.function.LongUnaryOperator)}.
+ * times were left null-stubbed for exactly this reason. The fix reuses the owner-neutral
+ * ledger-conway {@link SlotClock} (Byron-prefix schedule) via {@link
+ * GenesisAccounting#parseEpochTime(String, String, java.util.function.LongUnaryOperator)}.
  *
  * <p>This pins the piecewise conversion at both ends of the boundary, driven through the production
  * {@link ScanBlockApi} reshaper + the {@link EpochTime} epoch clock, and cross-checks two <b>real,
@@ -93,9 +93,9 @@ final class Regression_64_MainnetEraSlotTime {
   @Test
   void byronPrefixSlotUses20sLength() {
     // Byron slot 21600 (mainnet epoch 1 first slot): systemStart + 21600 · 20s = +5 days.
-    SlotTime clock = mainnetClock().slotTime();
-    assertEquals(
-        Instant.parse("2017-09-28T21:44:51Z"), Instant.ofEpochMilli(clock.posixMillis(21_600)));
+    EpochTime epochTime = mainnetClock();
+    SlotClock clock = epochTime.clock();
+    assertEquals(Instant.parse("2017-09-28T21:44:51Z"), epochTime.at(21_600));
 
     String json =
         ScanBlockApi.block(
@@ -106,10 +106,9 @@ final class Regression_64_MainnetEraSlotTime {
   @Test
   void shelleySlotUses1sLengthPastTheBoundary() {
     // The boundary slot 4492800 is the Shelley hard fork — a real, documented mainnet wall-clock.
-    SlotTime clock = mainnetClock().slotTime();
-    assertEquals(
-        Instant.parse("2020-07-29T21:44:51Z"),
-        Instant.ofEpochMilli(clock.posixMillis(SHELLEY_FIRST_SLOT)));
+    EpochTime epochTime = mainnetClock();
+    SlotClock clock = epochTime.clock();
+    assertEquals(Instant.parse("2020-07-29T21:44:51Z"), epochTime.at(SHELLEY_FIRST_SLOT));
     // 3600 slots past the boundary = +3600 · 1s = +1h (NOT +20h, which a single 20s length would
     // give) — the piecewise length is exercised at the Shelley side.
     String json =
