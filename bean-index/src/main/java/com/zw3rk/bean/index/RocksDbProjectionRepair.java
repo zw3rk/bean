@@ -27,8 +27,8 @@ import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
+import com.zw3rk.bean.storage.api.SettledBlockReader.Block;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -90,10 +90,8 @@ public final class RocksDbProjectionRepair {
 
     long started = System.nanoTime();
     long applied;
-    try (ImmutableDb db = new ImmutableDb(Path.of(immutableDb))) {
-      applied =
-          ImmutableDbBackfill.runUntil(
-              db, folders::apply, decoder, manifestTip, indexTip);
+    try (SettledBlockReader db = SettledBlockReader.open(Path.of(immutableDb))) {
+      applied = ImmutableDbBackfill.runUntil(db, folders::apply, decoder, manifestTip, indexTip);
     }
 
     ProjectionBundleStore.Bundle repaired = folders.snapshot();
@@ -109,7 +107,8 @@ public final class RocksDbProjectionRepair {
             rocksDbDir, network, immutableDb, indexTip, repaired);
     System.out.printf(
         java.util.Locale.ROOT,
-        "[bean-index] repaired RocksDB projection bundle from %s to %s; applied=%d; elapsedMs=%.1f%n",
+        "[bean-index] repaired RocksDB projection bundle from %s to %s; applied=%d;"
+            + " elapsedMs=%.1f%n",
         manifestTip,
         indexTip,
         applied,
@@ -154,7 +153,7 @@ public final class RocksDbProjectionRepair {
     ProjectionFolders folders = projectionFolders(opts, index, network);
     long started = System.nanoTime();
     long applied;
-    try (ImmutableDb db = new ImmutableDb(Path.of(immutableDb))) {
+    try (SettledBlockReader db = SettledBlockReader.open(Path.of(immutableDb))) {
       requireOriginRetained(db, indexTip);
       applied = ImmutableDbBackfill.runUntil(db, folders::apply, decoder, null, indexTip);
     }
@@ -171,7 +170,8 @@ public final class RocksDbProjectionRepair {
             rocksDbDir, network, immutableDb, indexTip, rebuilt);
     System.out.printf(
         java.util.Locale.ROOT,
-        "[bean-index] rebuilt RocksDB projection bundle from retained origin to %s; applied=%d; elapsedMs=%.1f%n",
+        "[bean-index] rebuilt RocksDB projection bundle from retained origin to %s; applied=%d;"
+            + " elapsedMs=%.1f%n",
         indexTip,
         applied,
         (System.nanoTime() - started) / 1_000_000.0);
@@ -186,21 +186,21 @@ public final class RocksDbProjectionRepair {
     return immutableDb;
   }
 
-  private static void requireOriginRetained(ImmutableDb db, IndexPoint indexTip) {
-    StoredBlock first =
-        db.next(null)
+  private static void requireOriginRetained(SettledBlockReader db, IndexPoint indexTip) {
+    Block first =
+        db.first()
             .orElseThrow(
                 () ->
                     new IllegalStateException(
                         "cannot rebuild RocksDB projection bundle to "
                             + indexTip
                             + ": ImmutableDB is empty"));
-    if (first.blockNo() != 0) {
+    if (first.blockNumber() != 0) {
       throw new IllegalStateException(
           "cannot rebuild RocksDB projection bundle to "
               + indexTip
               + ": retained ImmutableDB starts at block "
-              + first.blockNo()
+              + first.blockNumber()
               + " instead of origin block 0");
     }
   }

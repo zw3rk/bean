@@ -18,19 +18,17 @@ package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
  * The fast offline backfill (ADR-0011, Tier&nbsp;0): scan a co-located bean node's settled block
- * store ({@link ImmutableDb} — already offset-indexed on disk) in block order and roll each block
- * forward into the index, far cheaper than re-streaming over the network. The live tip + rollbacks
- * are then followed via chain-sync (the same {@link ChainEvent} pipeline). Block decode is
- * pluggable ({@link BlockDecoder}); {@link #conway()} parses the era-tagged block via {@link
- * BlockView}.
+ * store (already offset-indexed on disk) in block order and roll each block forward into the index,
+ * far cheaper than re-streaming over the network. The live tip + rollbacks are then followed via
+ * chain-sync (the same {@link ChainEvent} pipeline). Block decode is pluggable ({@link
+ * BlockDecoder}); {@link #conway()} parses the era-tagged block via {@link BlockView}.
  */
 public final class ImmutableDbBackfill {
 
@@ -39,7 +37,7 @@ public final class ImmutableDbBackfill {
   /** Decode a stored block into an {@link IngestBlock}, or empty to skip it (e.g. non-Conway). */
   @FunctionalInterface
   public interface BlockDecoder {
-    Optional<IngestBlock> decode(StoredBlock block);
+    Optional<IngestBlock> decode(SettledBlockReader.Block block);
   }
 
   /**
@@ -52,34 +50,37 @@ public final class ImmutableDbBackfill {
 
   /**
    * The canonical Cardano decoder: Conway + guarded Dijkstra ranking-block carriers via {@link
-   * CardanoBlockDecode} (capturing the staged Leios ranking block), enriched with the block-producer
-   * pool id (the ledger-accounting reward-calc input) so the from-genesis backfill still tallies
-   * per-pool blocks-produced — the header carries it, so historical blocks get an issuer like the
-   * live-follow path.
+   * CardanoBlockDecode} (capturing the staged Leios ranking block), enriched with the
+   * block-producer pool id (the ledger-accounting reward-calc input) so the from-genesis backfill
+   * still tallies per-pool blocks-produced — the header carries it, so historical blocks get an
+   * issuer like the live-follow path.
    */
   public static BlockDecoder cardano() {
-    return sb ->
-        CardanoBlockDecode.decode(sb.body(), new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo())
-            .map(
-                b ->
-                    new IngestBlock(
-                        b.point(),
-                        b.blockNo(),
-                        b.transactions(),
-                        b.protoMajor(),
-                        b.protoMinor(),
-                        MultiEraBlockDecoder.issuerPoolId(sb.body()),
-                        b.rbLeios()));
+    return block -> {
+      byte[] body = block.bodyCbor();
+      return CardanoBlockDecode.decode(
+              body, new IndexPoint(block.point().slot(), block.point().hash()), block.blockNumber())
+          .map(
+              decoded ->
+                  new IngestBlock(
+                      decoded.point(),
+                      decoded.blockNo(),
+                      decoded.transactions(),
+                      decoded.protoMajor(),
+                      decoded.protoMinor(),
+                      MultiEraBlockDecoder.issuerPoolId(body),
+                      decoded.rbLeios()));
+    };
   }
 
   /** Backfill every settled block with the default Conway decoder; returns the count applied. */
-  public static long run(ImmutableDb db, IndexIngestor ingestor) {
-    return run(db, ingestor, conway());
+  public static long run(SettledBlockReader reader, IndexIngestor ingestor) {
+    return run(reader, ingestor, conway());
   }
 
   /** Backfill every settled block in block-number order; returns the count rolled forward. */
-  public static long run(ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder) {
-    return run(db, ingestor, decoder, null);
+  public static long run(SettledBlockReader reader, IndexIngestor ingestor, BlockDecoder decoder) {
+    return run(reader, ingestor, decoder, null);
   }
 
   /**
@@ -91,8 +92,11 @@ public final class ImmutableDbBackfill {
    * local store's post-snapshot tail folded (far cheaper than re-streaming it over the network).
    */
   public static long run(
-      ImmutableDb db, IndexIngestor ingestor, BlockDecoder decoder, IndexPoint resumeAfter) {
-    return run(db, ingestor::ingestBackfill, decoder, resumeAfter);
+      SettledBlockReader reader,
+      IndexIngestor ingestor,
+      BlockDecoder decoder,
+      IndexPoint resumeAfter) {
+    return run(reader, ingestor::ingestBackfill, decoder, resumeAfter);
   }
 
   /**
@@ -101,11 +105,11 @@ public final class ImmutableDbBackfill {
    * block-order, resume-after, and decode semantics as the {@link IndexIngestor} overload.
    */
   public static long run(
-      ImmutableDb db,
+      SettledBlockReader reader,
       java.util.function.Consumer<IngestBlock> sink,
       BlockDecoder decoder,
       IndexPoint resumeAfter) {
-    return run(db, sink, decoder, resumeAfter, null);
+    return run(reader, sink, decoder, resumeAfter, null);
   }
 
   /**
@@ -123,49 +127,63 @@ public final class ImmutableDbBackfill {
    * upToInclusive}.
    */
   public static long run(
-      ImmutableDb db,
+      SettledBlockReader reader,
       java.util.function.Consumer<IngestBlock> sink,
       BlockDecoder decoder,
       IndexPoint resumeAfter,
       IndexPoint upToInclusive) {
-    Optional<StoredBlock> tip = db.tip();
+    Optional<SettledBlockReader.Block> tip = reader.tip();
     if (tip.isEmpty()) {
       return 0;
     }
-    IndexPoint tipPoint = new IndexPoint(tip.get().slotNo(), tip.get().hash());
+    IndexPoint tipPoint =
+        new IndexPoint(tip.orElseThrow().point().slot(), tip.orElseThrow().point().hash());
     if (resumeAfter != null && tipPoint.compareTo(resumeAfter) <= 0) {
       return 0;
     }
-    long tipNo = tip.get().blockNo();
-    long firstNo = tipNo - db.size() + 1; // blocks are contiguous (append enforces +1)
-    long total = tipNo - firstNo + 1;
+    long total = reader.size();
     long startNanos = System.nanoTime();
     long applied = 0;
+    long scanned = 0;
     long lastLogged = 0;
     long lastSlot = 0;
-    for (long n = firstNo; n <= tipNo; n++) {
-      long scanned = n - firstNo + 1;
+    SettledBlockReader.Cursor cursor = reader.firstCursor();
+    while (true) {
+      SettledBlockReader.CursorRead cursorRead = reader.read(cursor);
+      SettledBlockReader.Block stored;
+      SettledBlockReader.Cursor following = null;
+      if (cursorRead instanceof SettledBlockReader.Next next) {
+        stored = next.block();
+        following = next.nextCursor();
+      } else if (cursorRead instanceof SettledBlockReader.TerminalBlock terminal) {
+        stored = terminal.block();
+      } else if (cursorRead instanceof SettledBlockReader.EndOfStream) {
+        break;
+      } else {
+        throw new IllegalStateException("settled scan started before its retained floor");
+      }
+      scanned++;
       if (scanned - lastLogged >= PROGRESS_BLOCKS) {
         lastLogged = scanned;
         logProgress(scanned, total, applied, lastSlot, startNanos);
       }
-      Optional<StoredBlock> sb = db.atNumber(n);
-      if (sb.isEmpty()) {
-        continue;
-      }
-      Optional<IngestBlock> block = decoder.decode(sb.get());
+      Optional<IngestBlock> block = decoder.decode(stored);
       if (block.isPresent()) {
         IndexPoint point = block.get().point();
         if (resumeAfter != null && point.compareTo(resumeAfter) <= 0) {
-          continue; // already covered by the snapshot prefix the index was seeded with
-        }
-        if (upToInclusive != null && point.compareTo(upToInclusive) > 0) {
+          // already covered by the snapshot prefix the index was seeded with
+        } else if (upToInclusive != null && point.compareTo(upToInclusive) > 0) {
           break; // reached the upper bound; the tail beyond it is the caller's to continue
+        } else {
+          sink.accept(block.get());
+          applied++;
+          lastSlot = point.slot();
         }
-        sink.accept(block.get());
-        applied++;
-        lastSlot = point.slot();
       }
+      if (following == null) {
+        break;
+      }
+      cursor = following;
     }
     return applied;
   }
@@ -173,27 +191,27 @@ public final class ImmutableDbBackfill {
   /**
    * Fold only the canonical tail {@code (resumeAfter, stopAt]} from the settled store.
    *
-   * <p>This is used to repair projection bundles whose persisted tip lags the already-durable
-   * chain index. Both boundary points must be present in the retained ImmutableDB window so a
-   * repair cannot silently skip a pruned gap.
+   * <p>This is used to repair projection bundles whose persisted tip lags the already-durable chain
+   * index. Both boundary points must be present in the retained ImmutableDB window so a repair
+   * cannot silently skip a pruned gap.
    */
   public static long runUntil(
-      ImmutableDb db,
+      SettledBlockReader reader,
       java.util.function.Consumer<IngestBlock> sink,
       BlockDecoder decoder,
       IndexPoint resumeAfter,
       IndexPoint stopAt) {
-    Objects.requireNonNull(db, "db");
+    Objects.requireNonNull(reader, "reader");
     Objects.requireNonNull(sink, "sink");
     Objects.requireNonNull(decoder, "decoder");
     Objects.requireNonNull(stopAt, "stopAt");
-    Optional<StoredBlock> tip = db.tip();
+    Optional<SettledBlockReader.Block> tip = reader.tip();
     if (tip.isEmpty()) {
       throw new IllegalStateException("cannot fold projection tail: ImmutableDB is empty");
     }
-    long tipNo = tip.get().blockNo();
-    long firstNo = tipNo - db.size() + 1;
-    long stopNo = requireBlockNo(db, stopAt, "target");
+    long tipNo = tip.orElseThrow().blockNumber();
+    long firstNo = reader.firstCursor().nextBlockNumber();
+    long stopNo = requireBlockNo(reader, stopAt, "target");
     if (stopNo < firstNo || stopNo > tipNo) {
       throw new IllegalStateException(
           "cannot fold projection tail to "
@@ -205,7 +223,7 @@ public final class ImmutableDbBackfill {
     }
     long startNo = firstNo;
     if (resumeAfter != null) {
-      long resumeNo = requireBlockNo(db, resumeAfter, "resume");
+      long resumeNo = requireBlockNo(reader, resumeAfter, "resume");
       if (resumeNo < firstNo || resumeNo > tipNo) {
         throw new IllegalStateException(
             "cannot fold projection tail after "
@@ -222,20 +240,30 @@ public final class ImmutableDbBackfill {
     }
     long applied = 0;
     boolean reachedStop = false;
-    for (long n = startNo; n <= stopNo; n++) {
-      Optional<StoredBlock> sb = db.atNumber(n);
-      if (sb.isEmpty()) {
-        throw new IllegalStateException("ImmutableDB is missing retained block number " + n);
-      }
-      Optional<IngestBlock> block = decoder.decode(sb.get());
+    long blockNumber = startNo;
+    while (true) {
+      long currentBlockNumber = blockNumber;
+      SettledBlockReader.Block stored =
+          reader
+              .read(currentBlockNumber)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "ImmutableDB is missing retained block number " + currentBlockNumber));
+      Optional<IngestBlock> block = decoder.decode(stored);
       if (block.isEmpty()) {
-        continue;
+        // The target still has to be produced by the decoder; intermediate unsupported blocks skip.
+      } else {
+        sink.accept(block.get());
+        applied++;
+        if (block.get().point().equals(stopAt)) {
+          reachedStop = true;
+        }
       }
-      sink.accept(block.get());
-      applied++;
-      if (block.get().point().equals(stopAt)) {
-        reachedStop = true;
+      if (blockNumber == stopNo) {
+        break;
       }
+      blockNumber = Math.addExact(blockNumber, 1);
     }
     if (!reachedStop) {
       throw new IllegalStateException(
@@ -246,14 +274,15 @@ public final class ImmutableDbBackfill {
     return applied;
   }
 
-  private static long requireBlockNo(ImmutableDb db, IndexPoint point, String label) {
-    OptionalLong blockNo = db.blockNo(point.hash());
+  private static long requireBlockNo(SettledBlockReader reader, IndexPoint point, String label) {
+    OptionalLong blockNo = reader.blockNumber(point.hash());
     if (blockNo.isEmpty()) {
       throw new IllegalStateException(
           "cannot fold projection tail: " + label + " point " + point + " is not in ImmutableDB");
     }
-    StoredBlock block =
-        db.atNumber(blockNo.getAsLong())
+    SettledBlockReader.Block block =
+        reader
+            .read(blockNo.getAsLong())
             .orElseThrow(
                 () ->
                     new IllegalStateException(
@@ -262,7 +291,7 @@ public final class ImmutableDbBackfill {
                             + " point "
                             + point
                             + " index entry has no block bytes"));
-    IndexPoint actual = new IndexPoint(block.slotNo(), block.hash());
+    IndexPoint actual = new IndexPoint(block.point().slot(), block.point().hash());
     if (!actual.equals(point)) {
       throw new IllegalStateException(
           "cannot fold projection tail: "
@@ -273,85 +302,6 @@ public final class ImmutableDbBackfill {
               + actual);
     }
     return blockNo.getAsLong();
-  }
-
-  /**
-   * Live-following backfill (#129, ADR-0021): fold blocks as the {@link ImmutableDb} <b>grows</b> —
-   * a concurrent {@code FromGenesisSyncMain} writes (and, with {@code --history-retention},
-   * truncates <em>behind</em>) the db while this folds the window into the index. This is
-   * "fold-during-sync": the index never needs the whole chain on disk at once, only the retention
-   * window.
-   *
-   * <p>Each pass folds {@code max(lastFolded+1, firstNo) .. tip}, then re-reads the (grown) tip; it
-   * returns when {@code syncing} reports the writer is done <em>and</em> the fold has caught the
-   * tip. The fold is decode-only and outruns the validating writer, so with an adequate window it
-   * stays ahead of the prune horizon; if it ever falls behind ({@code lastFolded+1 < firstNo}) the
-   * pruned blocks are irrecoverable and it throws, telling the operator to widen the window.
-   *
-   * @param syncing true while the writer is still appending; once it returns false and the fold has
-   *     reached the tip, the live fold completes.
-   * @param pollMillis idle sleep between tip re-reads when caught up but still syncing.
-   */
-  public static long runLive(
-      ImmutableDb db,
-      java.util.function.Consumer<IngestBlock> sink,
-      BlockDecoder decoder,
-      java.util.function.BooleanSupplier syncing,
-      long pollMillis) {
-    long startNanos = System.nanoTime();
-    long lastFolded = -1; // highest block number folded so far (-1 = none)
-    long applied = 0;
-    long lastSlot = 0;
-    long lastLogged = 0;
-    while (true) {
-      Optional<StoredBlock> tip = db.tip();
-      long tipNo = tip.map(StoredBlock::blockNo).orElse(-1L);
-      if (tipNo <= lastFolded) {
-        if (!syncing.getAsBoolean()) {
-          return applied; // writer done and we are caught up
-        }
-        sleep(pollMillis); // caught up but more is coming
-        continue;
-      }
-      long firstNo = tipNo - db.size() + 1; // blocks are contiguous (append enforces +1)
-      if (lastFolded >= 0 && lastFolded + 1 < firstNo) {
-        throw new IllegalStateException(
-            "live backfill fell behind the prune horizon: folded through "
-                + lastFolded
-                + " but the db now starts at "
-                + firstNo
-                + " — widen --history-retention");
-      }
-      for (long n = Math.max(lastFolded + 1, firstNo); n <= tipNo; n++) {
-        lastFolded = n;
-        Optional<StoredBlock> sb = db.atNumber(n);
-        if (sb.isEmpty()) {
-          continue;
-        }
-        Optional<IngestBlock> block = decoder.decode(sb.get());
-        if (block.isPresent()) {
-          sink.accept(block.get());
-          applied++;
-          lastSlot = block.get().point().slot();
-          if (applied - lastLogged >= PROGRESS_BLOCKS) {
-            lastLogged = applied;
-            logProgress(applied, tipNo, applied, lastSlot, startNanos);
-          }
-        }
-      }
-    }
-  }
-
-  private static void sleep(long millis) {
-    if (millis <= 0) {
-      return;
-    }
-    try {
-      Thread.sleep(millis);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException("interrupted while live-following the block store", e);
-    }
   }
 
   /**

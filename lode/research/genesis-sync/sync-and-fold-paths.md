@@ -9,8 +9,7 @@ title: "From-genesis: the sync paths and the fold paths (disambiguated)"
 > `from-genesis-indexer` application and its `FromGenesisLiveMain` entrypoint. The one-process rows
 > below remain historical performance/design evidence. Supported operation is the normal two-phase
 > Bean Index backfill (`ImmutableDbBackfill.run`) followed by `BeanIndexMain.liveFollow`; the
-> `runLive` library method remains tested, but no supported application currently composes it with
-> node sync.
+> unused `runLive` library method was removed on 2026-07-30 with its three application-free tests.
 
 A single reference, because "turbo sync" is overloaded and the build vs project stages are easy to
 conflate. Two independent axes: **how you build the `ImmutableDb`** (sync) and **how you project it
@@ -41,12 +40,11 @@ slower). With both: 13.59 M mainnet blocks validated in ~1h32m, 0 violations.
 | path | what it does | disk footprint |
 |---|---|---|
 | **`ImmutableDbBackfill.run`** | two-phase: fold a **complete** `ImmutableDb` once | needs the whole chain on disk (mainnet ~225 GB) |
-| **`ImmutableDbBackfill.runLive`** | **historical fold-during-sync library path**: fold a *growing* db as a caller writes it | only the retention window + the index; former application wiring retired by ADR-0041 |
 | **`BeanIndexMain.liveFollow`** (`--relay-host`) | N2N relay live-**tip** follow: fold NEW blocks to stay current after the backfill | bounded window |
 
 `run` is the supported historical fold and `liveFollow` keeps it current: backfill the history,
-then `--relay-host` follows the tip. `runLive` remains a tested library primitive, not a supported
-fold-during-sync application.
+then `--relay-host` follows the tip. The former `runLive` fold-during-sync primitive had no
+supported application after ADR-0041 and has been removed.
 
 ## Era gotcha — Byron EBBs (the index projection)
 
@@ -97,6 +95,7 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
 - **Historical one-phase (retired)** — the former `from-genesis-indexer` module
   (`FromGenesisLiveMain`, #143) ran the sync (writer thread) + `runLive` fold (main thread) over one
   shared `ImmutableDb`, so the whole chain never landed on disk at once. ADR-0041 retired that
-  optional composition; a future disk-lean product requires a new bounded settled-block/sync stream
-  contract and cannot revive the `node-app` source edge.
+  optional composition, and the now-unused `runLive` primitive was subsequently removed; a future
+  disk-lean product requires a new bounded settled-block/sync stream contract and cannot revive the
+  `node-app` source edge.
 - **Why idx and not ingest:** ingest had only 132 GB free; idx's secondary disk has ~5.3 TB.

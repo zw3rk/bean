@@ -34,7 +34,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -102,8 +102,7 @@ final class DijkstraIngestTest {
 
   @Test
   void n2nBlockSourceRejectsFetchedBodyNotBoundToTheRollForwardHeader() {
-    byte[] announced =
-        dijkstraBlock(canonicalSegments(cborUInt(1), cborUInt(2)), Optional.empty());
+    byte[] announced = dijkstraBlock(canonicalSegments(cborUInt(1), cborUInt(2)), Optional.empty());
     byte[] substituted =
         dijkstraBlock(canonicalSegments(cborUInt(3), cborUInt(4)), Optional.empty());
     BlockView announcedView = BlockView.decode(announced);
@@ -133,9 +132,12 @@ final class DijkstraIngestTest {
             canonicalSegments(leiosCert, new CborWriter().writeNull().toByteArray()),
             Optional.empty());
     BlockView view = BlockView.decode(block);
-    StoredBlock stored =
-        new StoredBlock(
-            99, view.header().slot(), view.headerHash(), view.header().rawHeader(), block);
+    SettledBlockReader.Block stored =
+        new SettledBlockReader.Block(
+            99,
+            new SettledBlockReader.Point(view.header().slot(), view.headerHash()),
+            view.header().rawHeader(),
+            block);
 
     IngestBlock decoded = ImmutableDbBackfill.cardano().decode(stored).orElseThrow();
 
@@ -154,8 +156,11 @@ final class DijkstraIngestTest {
     IngestBlock dijkstra =
         MultiEraBlockDecoder.allEras()
             .decode(
-                new StoredBlock(
-                    2, view.header().slot(), view.headerHash(), view.header().rawHeader(), block))
+                new SettledBlockReader.Block(
+                    2,
+                    new SettledBlockReader.Point(view.header().slot(), view.headerHash()),
+                    view.header().rawHeader(),
+                    block))
             .orElseThrow();
     InMemoryIndex index = new InMemoryIndex();
     ChainEventBus bus = new ChainEventBus();

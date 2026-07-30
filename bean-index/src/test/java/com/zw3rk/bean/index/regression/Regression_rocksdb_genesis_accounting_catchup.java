@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -112,6 +113,20 @@ final class Regression_rocksdb_genesis_accounting_catchup {
     return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, POOL_A);
   }
 
+  private static SettledBlockReader reader(Path root, List<IngestBlock> chain) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      for (IngestBlock block : chain) {
+        db.append(
+            block.blockNo(),
+            block.point().slot(),
+            block.point().hash(),
+            new byte[] {1},
+            new byte[] {2});
+      }
+    }
+    return SettledBlockReader.open(root);
+  }
+
   @Test
   void rocksDbGenesisInstanceCatchesAccountingUpToTheIndexTip() throws Exception {
     // A two-block hand-computable chain: an epoch-0 block (slot 10) then a slot-90000 block.
@@ -136,12 +151,10 @@ final class Regression_rocksdb_genesis_accounting_catchup {
             "--byron-genesis", byron.toString());
 
     // Build the settled store the catch-up folds from (the injected decoder maps blocks by number).
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
 
       // Persist the index at T (as a prior run would have), WITHOUT feeding accounting.
       IndexIngestor seeder = new IndexIngestor(backend.liveIndex());

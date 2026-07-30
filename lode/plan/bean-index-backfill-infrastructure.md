@@ -18,7 +18,7 @@ Package: `com.zw3rk.bean.index.backfill`.
 
 | Concern | Already existed | What #72 adds |
 |---|---|---|
-| Fold every settled block | `ingest/ImmutableDbBackfill.run(db, sink, decoder, resumeAfter, upToInclusive)` — block-order fold over the offset-indexed `ImmutableDb`, decode-pluggable, resume/bounded, concurrency-safe reads (`runLive` folds a growing db). | Reused unchanged as the fold engine. |
+| Fold every settled block | `ingest/ImmutableDbBackfill.run(reader, sink, decoder, resumeAfter, upToInclusive)` — block-order fold through the read-only `SettledBlockReader`, decode-pluggable and resume/bounded. | Reused through the owner-safe provider boundary as the fold engine. |
 | Progress | `ImmutableDbBackfill` **logs** a `[backfill] N/total · blk/s · ETA` line every 250k blocks — not queryable, not structured. | `BackfillProgress` (structured, with `compute()` deriving pct/rate/eta) published to a `BackfillProgressSink`: in-memory status board **and/or** `sentry.backfill_progress` (a `ReplacingMergeTree(updated_at)` upsert keyed on `(job, network)`). |
 | Checkpoint / resume | `AccountingCheckpointStore` / `ProjectionBundleStore` persist projection bundles via atomic file writes; `AccountingBootstrapCatchup` folds the settled delta. | Orthogonal — this wraps the fold, not the checkpoint. |
 | ClickHouse push | `JsonEachRowSinks.{DirectorySink,ClickHouseSink}` + `ClickHouseAnchorSink` — Java POSTs `INSERT … FORMAT JSONEachRow`. **No DDL from Java.** Atomic swap existed only in shell (`scripts/cip26-cnt-reload.sh`: `RENAME TABLE live TO backup, stage TO live`). | `ClickHouseClient` (reusable HTTP: `execute(ddl)` + `insertJsonEachRow`) and `ClickHouseTableTarget` — shadow `<table>__shadow` via `CREATE … AS`, swap via `EXCHANGE TABLES` from Java. |
@@ -27,7 +27,7 @@ Package: `com.zw3rk.bean.index.backfill`.
 
 ## API shape
 
-A concrete backfill supplies a `BackfillJob.Spec`: `{ name, network, db, decoder, resumeAfter,
+A concrete backfill supplies a `BackfillJob.Spec`: `{ name, network, reader, decoder, resumeAfter,
 upToInclusive, foldSink, finishShadow?, target, progress?, progressEveryBlocks, commitOnEmpty }`.
 
 - `BackfillTarget` (open SPI): `beginShadow()` → fold → exactly one of `commit()` / `abort()`.

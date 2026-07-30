@@ -224,6 +224,11 @@ repetition.
 
 ## Fold-during-sync (#129)
 
+> **Historical design, superseded 2026-07-30.** ADR-0041 retired the only application composition,
+> and the owner-safe split boundary now exposes a read-only `SettledBlockReader` over a fixed
+> settled store. The unused `ImmutableDbBackfill.runLive` primitive and its three tests were
+> removed; the paragraphs below record the former design rather than a current capability.
+
 To avoid landing the whole chain on disk before folding, `bean-index` folds **as the sync runs**.
 `ImmutableDbBackfill.runLive` (tested) is the index-side primitive: it folds `max(lastFolded+1,
 firstNo) .. tip`, re-reads the (grown) tip, and returns when the writer signals done and the fold has

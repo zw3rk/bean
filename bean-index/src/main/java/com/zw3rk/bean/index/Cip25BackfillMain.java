@@ -18,7 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -52,7 +52,7 @@ public final class Cip25BackfillMain {
 
     long start = System.nanoTime();
     try (RocksDbIndex rocks = RocksDbIndex.open(rocksDir);
-        ImmutableDb db = new ImmutableDb(immutableDir)) {
+        SettledBlockReader db = SettledBlockReader.open(immutableDir)) {
       rocks.markCip25ProjectionRebuildingPublic();
       long applied =
           ImmutableDbBackfill.run(db, rocks::backfillCip25, MultiEraBlockDecoder.allEras(), null);

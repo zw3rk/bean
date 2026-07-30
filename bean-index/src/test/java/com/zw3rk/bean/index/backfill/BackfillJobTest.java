@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -48,7 +48,10 @@ final class BackfillJobTest {
   private static final ImmutableDbBackfill.BlockDecoder STUB =
       sb ->
           Optional.of(
-              new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
+              new IngestBlock(
+                  new IndexPoint(sb.point().slot(), sb.point().hash()),
+                  sb.blockNumber(),
+                  List.of()));
 
   /**
    * A target that mirrors the ClickHouse/dir contract: shadow rows are invisible to "live" until
@@ -88,17 +91,27 @@ final class BackfillJobTest {
     }
   }
 
-  private ImmutableDb db(String name, int n) {
-    ImmutableDb db = new ImmutableDb(dir.resolve(name));
-    for (int i = 0; i < n; i++) {
-      db.append(i, i * 10L, Fixtures.hash32(i), new byte[] {1}, new byte[] {2});
+  private SettledBlockReader db(String name, int n) {
+    Path root = dir.resolve(name);
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      for (int i = 0; i < n; i++) {
+        db.append(i, i * 10L, uniqueHash(i), new byte[] {1}, new byte[] {2});
+      }
     }
-    return db;
+    return SettledBlockReader.open(root);
+  }
+
+  private static byte[] uniqueHash(long value) {
+    byte[] hash = new byte[32];
+    for (int byteIndex = 0; byteIndex < Long.BYTES; byteIndex++) {
+      hash[hash.length - 1 - byteIndex] = (byte) (value >>> (byteIndex * Byte.SIZE));
+    }
+    return hash;
   }
 
   @Test
   void runFoldsEveryBlockIntoShadowThenSwapsAndReportsDone() {
-    try (ImmutableDb db = db("job-run.dat", 5)) {
+    try (SettledBlockReader db = db("job-run.dat", 5)) {
       RecordingTarget target = new RecordingTarget();
       InMemoryBackfillProgressSink progress = new InMemoryBackfillProgressSink();
 
@@ -134,7 +147,7 @@ final class BackfillJobTest {
   @Test
   void liveIsUntouchedUntilTheSwap() {
     // While the fold runs, the target's "live" list must stay empty; only commit populates it.
-    try (ImmutableDb db = db("job-live.dat", 3)) {
+    try (SettledBlockReader db = db("job-live.dat", 3)) {
       RecordingTarget target = new RecordingTarget();
       List<Integer> liveSizeDuringFold = new CopyOnWriteArrayList<>();
 
@@ -165,7 +178,7 @@ final class BackfillJobTest {
 
   @Test
   void abortMidFoldLeavesLiveIntactAndReportsAborted() throws InterruptedException {
-    try (ImmutableDb db = db("job-abort.dat", 10_000)) {
+    try (SettledBlockReader db = db("job-abort.dat", 10_000)) {
       RecordingTarget target = new RecordingTarget();
       // Seed a pre-existing "live" set so we can prove abort does not touch it.
       target.live.add("pre-existing");
@@ -212,7 +225,7 @@ final class BackfillJobTest {
   @Test
   void emptyFoldAbortsRatherThanSwappingAnEmptyIndexOverLive() {
     // Safety: an empty shadow must not be swapped over a populated live table (would wipe it).
-    try (ImmutableDb db = db("job-empty.dat", 0)) {
+    try (SettledBlockReader db = db("job-empty.dat", 0)) {
       RecordingTarget target = new RecordingTarget();
       target.live.add("keep-me");
 
@@ -240,7 +253,7 @@ final class BackfillJobTest {
 
   @Test
   void emptyFoldCommitsWhenExplicitlyAllowed() {
-    try (ImmutableDb db = db("job-empty-ok.dat", 0)) {
+    try (SettledBlockReader db = db("job-empty-ok.dat", 0)) {
       RecordingTarget target = new RecordingTarget();
       target.live.add("stale");
 
@@ -268,7 +281,7 @@ final class BackfillJobTest {
 
   @Test
   void finishHookRunsAfterFoldAndBeforeCommit() {
-    try (ImmutableDb db = db("job-finish.dat", 3)) {
+    try (SettledBlockReader db = db("job-finish.dat", 3)) {
       RecordingTarget target = new RecordingTarget();
       List<String> order = new CopyOnWriteArrayList<>();
 

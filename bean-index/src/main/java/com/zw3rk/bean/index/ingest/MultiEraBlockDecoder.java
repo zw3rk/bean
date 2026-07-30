@@ -30,7 +30,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -125,25 +125,31 @@ public final class MultiEraBlockDecoder {
     // capture
     // — the all-era path previously dropped the header, so from-genesis reward tallies were empty
     // (W1b of lode/plan/from-genesis-accounting-and-checkpoint.md).
-    return sb ->
-        block(sb)
-            .map(
-                b ->
-                    new IngestBlock(
-                        b.point(),
-                        b.blockNo(),
-                        b.transactions(),
-                        b.protoMajor(),
-                        b.protoMinor(),
-                        issuerPoolId(sb.body()),
-                        b.rbLeios()));
+    return stored -> {
+      byte[] body = stored.bodyCbor();
+      return block(stored, body)
+          .map(
+              decoded ->
+                  new IngestBlock(
+                      decoded.point(),
+                      decoded.blockNo(),
+                      decoded.transactions(),
+                      decoded.protoMajor(),
+                      decoded.protoMinor(),
+                      issuerPoolId(body),
+                      decoded.rbLeios()));
+    };
   }
 
-  public static Optional<IngestBlock> block(StoredBlock sb) {
-    int arm = blockArm(sb.body());
-    IndexPoint point = new IndexPoint(sb.slotNo(), sb.hash());
+  public static Optional<IngestBlock> block(SettledBlockReader.Block block) {
+    return block(block, block.bodyCbor());
+  }
+
+  private static Optional<IngestBlock> block(SettledBlockReader.Block block, byte[] body) {
+    int arm = blockArm(body);
+    IndexPoint point = new IndexPoint(block.point().slot(), block.point().hash());
     if (arm == Era.CONWAY.blockArm() || arm == Era.DIJKSTRA.blockArm()) {
-      return CardanoBlockDecode.decode(sb.body(), point, sb.blockNo());
+      return CardanoBlockDecode.decode(body, point, block.blockNumber());
     }
     // Carry the block's era as its protocol-major tag (T5.4-E) so the ledger-accounting projection
     // can observe hard-fork crossings (T5.4-F) on the pre-Conway path too. This path previously
@@ -153,8 +159,8 @@ public final class MultiEraBlockDecoder {
     // an
     // era-transition observer needs. Minor is the era-floor 0 (the header minor is not read here).
     int protoMajor = eraProtoMajorForArm(arm);
-    return transactions(sb.body())
-        .map(txs -> new IngestBlock(point, sb.blockNo(), txs, protoMajor, 0));
+    return transactions(body)
+        .map(txs -> new IngestBlock(point, block.blockNumber(), txs, protoMajor, 0));
   }
 
   static int blockArm(byte[] blockBytes) {

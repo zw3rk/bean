@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -130,6 +131,18 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
         "--byron-genesis", byron.toString());
   }
 
+  private SettledBlockReader settledReader(Path root) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(
+          settled.blockNo(),
+          settled.point().slot(),
+          settled.point().hash(),
+          new byte[] {1},
+          new byte[] {2});
+    }
+    return SettledBlockReader.open(root);
+  }
+
   @Test
   void immutableDbLaggingTheIndexTipReachesItViaTheRelayAndCheckpoints() throws Exception {
     IndexPoint tImm = settled.point();
@@ -139,18 +152,12 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts = opts(rocksDir, shelley, byron);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
       // The settled store holds ONLY the epoch-0 block (the periodic build lagged): T_imm.
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       // Stage-1 decoder maps the (single) stored block back by number.
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       // Persist the index at T_idx (as a prior live-follow run would have), WITHOUT feeding
       // accounting — index ahead of the settled store.
@@ -204,16 +211,10 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts = opts(rocksDir, shelley, byron);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
       seeder.ingestBackfill(settled);

@@ -28,7 +28,7 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
@@ -123,9 +123,12 @@ final class MultiEraBlockDecoderTest {
                 leiosCert, new CborWriter().writeNull().toByteArray()),
             Optional.empty());
     BlockView view = BlockView.decode(block);
-    StoredBlock stored =
-        new StoredBlock(
-            500, view.header().slot(), view.headerHash(), view.header().rawHeader(), block);
+    SettledBlockReader.Block stored =
+        new SettledBlockReader.Block(
+            500,
+            new SettledBlockReader.Point(view.header().slot(), view.headerHash()),
+            view.header().rawHeader(),
+            block);
 
     IngestBlock decoded = MultiEraBlockDecoder.allEras().decode(stored).orElseThrow();
 
@@ -145,9 +148,12 @@ final class MultiEraBlockDecoderTest {
                 DijkstraIngestTest.cborUInt(5), new CborWriter().writeNull().toByteArray()),
             Optional.of(wrongHash));
     BlockView view = BlockView.decode(block);
-    StoredBlock stored =
-        new StoredBlock(
-            501, view.header().slot(), view.headerHash(), view.header().rawHeader(), block);
+    SettledBlockReader.Block stored =
+        new SettledBlockReader.Block(
+            501,
+            new SettledBlockReader.Point(view.header().slot(), view.headerHash()),
+            view.header().rawHeader(),
+            block);
 
     assertTrue(MultiEraBlockDecoder.allEras().decode(stored).isEmpty());
   }
@@ -239,7 +245,7 @@ final class MultiEraBlockDecoderTest {
 
   @Test
   void preConwayBlockCarriesEraProtoMajorNotUnknown() throws IOException {
-    // T5.4-E end-to-end: the pre-Conway ingest path (block(StoredBlock)) now tags the block with
+    // T5.4-E end-to-end: the pre-Conway ingest path now tags the block with
     // its
     // era's protocol major instead of UNKNOWN_PROTO, so a from-genesis fold can see the era change.
     // block() reads only the body/slot/hash/blockNo, so a dummy header/hash is sufficient here.
@@ -256,8 +262,9 @@ final class MultiEraBlockDecoderTest {
     assertEquals(5, alonzo.protoMajor(), "Alonzo segwit block (arm 5) tags Alonzo floor major 5");
   }
 
-  /** A {@link StoredBlock} carrying only the era-tag-relevant fields (body/slot/hash/blockNo). */
-  private static StoredBlock storedBody(byte[] body, long blockNo, long slotNo) {
-    return new StoredBlock(blockNo, slotNo, new byte[32], new byte[0], body);
+  /** A provider block carrying only the era-tag-relevant fields (body/slot/hash/block number). */
+  private static SettledBlockReader.Block storedBody(byte[] body, long blockNo, long slotNo) {
+    return new SettledBlockReader.Block(
+        blockNo, new SettledBlockReader.Point(slotNo, new byte[32]), new byte[0], body);
   }
 }

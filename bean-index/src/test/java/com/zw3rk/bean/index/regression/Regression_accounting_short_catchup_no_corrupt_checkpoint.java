@@ -44,6 +44,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -191,6 +192,18 @@ final class Regression_accounting_short_catchup_no_corrupt_checkpoint {
         "--byron-genesis", byron.toString());
   }
 
+  private SettledBlockReader settledReader(Path root) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(
+          settled.blockNo(),
+          settled.point().slot(),
+          settled.point().hash(),
+          new byte[] {1},
+          new byte[] {2});
+    }
+    return SettledBlockReader.open(root);
+  }
+
   // ---- real path: a short stage-1 catch-up freezes accounting; no corrupt checkpoint ----------
 
   @Test
@@ -202,17 +215,11 @@ final class Regression_accounting_short_catchup_no_corrupt_checkpoint {
     Map<String, String> opts = opts(rocksDir, shelley, byron);
     IndexPoint tImm = settled.point();
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
       // Settled store holds ONLY the epoch-0 block (the periodic build lagged): T_imm.
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       // Persist the index at T_idx (as a prior live-follow run would have), WITHOUT feeding
       // accounting — the index is ahead of the settled store.
@@ -292,16 +299,10 @@ final class Regression_accounting_short_catchup_no_corrupt_checkpoint {
     Map<String, String> opts = new HashMap<>(opts(rocksDir, shelley, byron));
     opts.put("--relay-catchup-timeout-sec", "1"); // a lagging relay must not wedge startup
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
       seeder.ingestBackfill(settled);

@@ -23,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
-import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -35,16 +35,24 @@ final class BlockStoreTest {
 
   @Test
   void immutableDbBackedServesBlocksFromDisk() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"))) {
+    Path root = dir.resolve("imm.dat");
+    try (ImmutableDb db = new ImmutableDb(root)) {
       db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {0x11, 0x22});
       db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {0x33});
-      BlockStore store = new ImmutableDbBlockStore(db);
+    }
+    try (SettledBlockReader reader = SettledBlockReader.open(root)) {
+      BlockStore store = new ImmutableDbBlockStore(reader);
 
-      assertArrayEquals(new byte[] {0x11, 0x22}, store.blockByHash(Fixtures.hash32(0xA)).orElseThrow());
+      assertArrayEquals(
+          new byte[] {0x11, 0x22}, store.blockByHash(Fixtures.hash32(0xA)).orElseThrow());
       assertArrayEquals(new byte[] {0x33}, store.blockByHeight(11).orElseThrow());
       assertArrayEquals(new byte[] {0x33}, store.tipBlock().orElseThrow());
       assertEquals(2, store.range(10, 5).size(), "range stops at the tip");
       assertTrue(store.blockByHash(Fixtures.hash32(0xFF)).isEmpty());
+      assertTrue(store.blockByHeight(999).isEmpty());
+      assertTrue(store.blockByHash(new byte[31]).isEmpty(), "invalid hashes are rejected");
+      assertTrue(store.blockByHeight(-1).isEmpty(), "invalid heights are rejected");
+      assertTrue(reader.tip().isPresent(), "the borrowing block store must not close its reader");
     }
   }
 

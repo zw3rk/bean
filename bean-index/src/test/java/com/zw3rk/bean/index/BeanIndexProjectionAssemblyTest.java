@@ -78,7 +78,10 @@ final class BeanIndexProjectionAssemblyTest {
   private static final ImmutableDbBackfill.BlockDecoder STUB_DECODER =
       sb ->
           Optional.of(
-              new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
+              new IngestBlock(
+                  new IndexPoint(sb.point().slot(), sb.point().hash()),
+                  sb.blockNumber(),
+                  List.of()));
 
   @Test
   void restoredProjectionBundleSubscribesToLiveFollowAndRollback() throws Exception {

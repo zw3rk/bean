@@ -19,7 +19,7 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -39,7 +39,7 @@ import java.util.Optional;
  * would lag from its seed point all the way to {@code T} and every accounting-derived field would
  * stay stubbed. This folds the settled store from the seed point up to {@code T} to close that gap.
  *
- * <p><b>Reuse, not reinvention.</b> The fold is {@link ImmutableDbBackfill#run(ImmutableDb,
+ * <p><b>Reuse, not reinvention.</b> The fold is {@link ImmutableDbBackfill#run(SettledBlockReader,
  * java.util.function.Consumer, ImmutableDbBackfill.BlockDecoder, IndexPoint, IndexPoint)} with
  * {@code accounting::apply} as the sink (bounded above at {@code T} so the live-follow tail then
  * continues the projection past {@code T} through the same bus, with no double-apply). The
@@ -83,7 +83,7 @@ public final class AccountingBootstrapCatchup {
   }
 
   /**
-   * Fold {@code db} into {@code accounting} from {@code resumeAfter} (exclusive; {@code null} =
+   * Fold {@code reader} into {@code accounting} from {@code resumeAfter} (exclusive; {@code null} =
    * from origin, i.e. the genesis seed) up to and including {@code indexTip}, then — if {@code
    * checkpointDir} is non-null and the fold reached {@code indexTip} — checkpoint the settled
    * accounting state there.
@@ -93,7 +93,7 @@ public final class AccountingBootstrapCatchup {
    * stubbed; catching up an unseeded projection is meaningless) or is <b>already at/after</b>
    * {@code indexTip} (a checkpoint restore, or a prior catch-up — there is no gap to close).
    *
-   * @param db the settled block store to fold from (the co-located from-genesis store)
+   * @param reader the settled block store to fold from (the co-located from-genesis store)
    * @param accounting the freshly-seeded accounting projection to catch up (mutated in place)
    * @param decoder the block decoder — {@code MultiEraBlockDecoder.allEras()} in production, so the
    *     issuer pool id the reward calc needs is carried on every era
@@ -102,7 +102,7 @@ public final class AccountingBootstrapCatchup {
    * @param checkpointDir the projections dir to checkpoint into, or {@code null} to skip the write
    */
   public static Result run(
-      ImmutableDb db,
+      SettledBlockReader reader,
       LedgerAccountingProjection accounting,
       ImmutableDbBackfill.BlockDecoder decoder,
       IndexPoint indexTip,
@@ -111,20 +111,21 @@ public final class AccountingBootstrapCatchup {
       throws IOException {
     // Back-compat (pre-#73): a genesis fold (resumeAfter == null) captures the whole UTxO, so its
     // checkpoint is complete; a snapshot fold is not. The wiring overload below is explicit.
-    return run(db, accounting, decoder, indexTip, resumeAfter, checkpointDir, resumeAfter == null);
+    return run(
+        reader, accounting, decoder, indexTip, resumeAfter, checkpointDir, resumeAfter == null);
   }
 
   /**
-   * As {@link #run(ImmutableDb, LedgerAccountingProjection, ImmutableDbBackfill.BlockDecoder,
-   * IndexPoint, IndexPoint, Path)} but with an explicit {@code captureCompleteStake}
-   * (task&nbsp;#73): when {@code true} the checkpoint written at {@code indexTip} carries the FULL
-   * from-genesis state (the complete incremental stake + projection accumulators), so a next
-   * restart folds only the settled delta rather than re-folding from genesis. When {@code false} it
-   * writes the σ/pots-only snapshot-style checkpoint whose incremental stake the restore re-derives
-   * from the index.
+   * As {@link #run(SettledBlockReader, LedgerAccountingProjection,
+   * ImmutableDbBackfill.BlockDecoder, IndexPoint, IndexPoint, Path)} but with an explicit {@code
+   * captureCompleteStake} (task&nbsp;#73): when {@code true} the checkpoint written at {@code
+   * indexTip} carries the FULL from-genesis state (the complete incremental stake + projection
+   * accumulators), so a next restart folds only the settled delta rather than re-folding from
+   * genesis. When {@code false} it writes the σ/pots-only snapshot-style checkpoint whose
+   * incremental stake the restore re-derives from the index.
    */
   public static Result run(
-      ImmutableDb db,
+      SettledBlockReader reader,
       LedgerAccountingProjection accounting,
       ImmutableDbBackfill.BlockDecoder decoder,
       IndexPoint indexTip,
@@ -132,7 +133,7 @@ public final class AccountingBootstrapCatchup {
       Path checkpointDir,
       boolean captureCompleteStake)
       throws IOException {
-    Objects.requireNonNull(db, "db");
+    Objects.requireNonNull(reader, "reader");
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(decoder, "decoder");
     Objects.requireNonNull(indexTip, "indexTip");
@@ -146,7 +147,8 @@ public final class AccountingBootstrapCatchup {
       return Result.noop();
     }
     // Truncated-store guard (task #41): a genesis seed (resumeAfter == null) folds from origin, so
-    // ImmutableDbBackfill starts at firstNo = tipNo − db.size() + 1. If the settled store has been
+    // ImmutableDbBackfill starts at the reader's first retained block. If the settled store has
+    // been
     // truncated (--history-retention) its first retained block is ABOVE genesis, so folding it into
     // an epoch-0 (genesis) seed would silently apply mid-chain blocks as if continuing from genesis
     // — a silent prefix gap that corrupts σ / UTxO stake / pots. Detect it (a non-empty store that
@@ -155,17 +157,17 @@ public final class AccountingBootstrapCatchup {
     // fold nothing. A snapshot seed (resumeAfter != null) resumes after a known point, so a
     // truncated
     // store that still holds the post-snapshot tail is fine and not guarded here.
-    if (resumeAfter == null && db.tip().isPresent() && !db.holdsGenesis()) {
+    Optional<SettledBlockReader.Block> first = reader.first();
+    if (resumeAfter == null && first.isPresent() && first.orElseThrow().blockNumber() != 0) {
       accounting.markDegraded(
           "settled store is truncated (first retained block "
-              + db.tipNumber().orElse(-1L)
-              + "−"
-              + db.size()
-              + "+1 is above genesis) but the projection was genesis-seeded — folding it would"
+              + first.orElseThrow().blockNumber()
+              + " is above genesis) but the projection was genesis-seeded — folding it would"
               + " silently skip the pre-store prefix; refusing to mis-fold");
       return Result.truncatedStore();
     }
-    long folded = ImmutableDbBackfill.run(db, accounting::apply, decoder, resumeAfter, indexTip);
+    long folded =
+        ImmutableDbBackfill.run(reader, accounting::apply, decoder, resumeAfter, indexTip);
     // Checkpoint only if the fold actually reached T. If the settled store did not hold a block at
     // T (truncated history), the projection stops short — leave it uncheckpointed so the tail is
     // re-folded next start rather than pinning a checkpoint at a tip the projection never reached.

@@ -16,35 +16,43 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * A {@link BlockStore} over a co-located bean node's settled block store ({@link ImmutableDb}) —
- * serves whole blocks straight from disk with no extra heap (ADR-0011, footprint goal). The block
- * bytes returned are {@link ImmutableDb.StoredBlock#body()} verbatim (the era-tagged CBOR).
+ * A {@link BlockStore} over a co-located bean node's settled block store — serves whole blocks
+ * straight from disk with no persistent extra heap (ADR-0011, footprint goal). The returned body
+ * bytes are verbatim era-tagged CBOR owned by the caller. This adapter borrows the supplied reader:
+ * its caller owns that reader, must keep it open for the adapter's lifetime, and closes it.
  */
 public final class ImmutableDbBlockStore implements BlockStore {
 
-  private final ImmutableDb db;
+  private final SettledBlockReader reader;
 
-  public ImmutableDbBlockStore(ImmutableDb db) {
-    this.db = Objects.requireNonNull(db, "db");
+  /** Construct a non-owning adapter over {@code reader}; closing remains the caller's duty. */
+  public ImmutableDbBlockStore(SettledBlockReader reader) {
+    this.reader = Objects.requireNonNull(reader, "reader");
   }
 
   @Override
   public Optional<byte[]> blockByHash(byte[] hash) {
-    return db.get(hash).map(ImmutableDb.StoredBlock::body);
+    if (hash == null || hash.length != 32) {
+      return Optional.empty();
+    }
+    return reader.find(hash).map(SettledBlockReader.Block::bodyCbor);
   }
 
   @Override
   public Optional<byte[]> blockByHeight(long blockNo) {
-    return db.atNumber(blockNo).map(ImmutableDb.StoredBlock::body);
+    if (blockNo < 0) {
+      return Optional.empty();
+    }
+    return reader.read(blockNo).map(SettledBlockReader.Block::bodyCbor);
   }
 
   @Override
   public Optional<byte[]> tipBlock() {
-    return db.tip().map(ImmutableDb.StoredBlock::body);
+    return reader.tip().map(SettledBlockReader.Block::bodyCbor);
   }
 }

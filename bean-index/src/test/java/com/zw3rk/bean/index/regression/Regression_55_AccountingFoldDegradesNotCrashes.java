@@ -32,6 +32,7 @@ import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -113,18 +114,21 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
         "--byron-genesis", byron.toString());
   }
 
-  private void seedIndexAndStore(ImmutableDb db, IndexBackend backend) throws Exception {
-    db.append(
-        settled.blockNo(),
-        settled.point().slot(),
-        settled.point().hash(),
-        new byte[] {1},
-        new byte[] {2});
+  private SettledBlockReader seedIndexAndStore(Path root, IndexBackend backend) throws Exception {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(
+          settled.blockNo(),
+          settled.point().slot(),
+          settled.point().hash(),
+          new byte[] {1},
+          new byte[] {2});
+    }
     // Persist the index at T (= the settled tip), so the freshly seeded accounting is behind it and
     // a catch-up is needed.
     IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
     seeder.ingestBackfill(settled);
     seeder.finishBackfill();
+    return SettledBlockReader.open(root);
   }
 
   /**
@@ -140,9 +144,8 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
     Path projectionsDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir, shelley, byron);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
-        IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      seedIndexAndStore(db, backend);
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts);
+        SettledBlockReader db = seedIndexAndStore(dir.resolve("imm.dat"), backend)) {
       BeanIndexMain.RuntimeProjections projections =
           BeanIndexMain.assembleRuntimeProjections(
               opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
@@ -180,9 +183,8 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts = opts(rocksDir, shelley, byron);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
-        IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      seedIndexAndStore(db, backend);
+    try (IndexBackend backend = new RocksDbBackendFactory().open(opts);
+        SettledBlockReader db = seedIndexAndStore(dir.resolve("imm.dat"), backend)) {
       BeanIndexMain.RuntimeProjections projections =
           BeanIndexMain.assembleRuntimeProjections(
               opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
@@ -190,7 +192,7 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
 
       // A clean decoder that folds the settled block: the catch-up reaches the index tip.
       ImmutableDbBackfill.BlockDecoder clean =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       assertDoesNotThrow(
           () ->

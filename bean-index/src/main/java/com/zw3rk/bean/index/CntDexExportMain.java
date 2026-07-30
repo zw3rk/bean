@@ -32,8 +32,8 @@ import com.zw3rk.bean.index.projection.ProjectionContext;
 import com.zw3rk.bean.index.projection.ProjectionRunners;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
+import com.zw3rk.bean.storage.api.SettledBlockReader.Block;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -165,7 +165,7 @@ public final class CntDexExportMain {
                 "--sundae-v3-fast-backfill requires a pre-built candidate index:"
                     + " --rocksdb-index=<dir> (secondary) or --off-heap-index=<dir> (LSM)");
           }
-          try (ImmutableDb db = new ImmutableDb(immutableDb);
+          try (SettledBlockReader db = SettledBlockReader.open(immutableDb);
               OffHeapIndex offHeap =
                   offHeapIndex != null ? OffHeapIndex.openExisting(offHeapIndex) : null) {
             QueryIndex index = offHeap != null ? offHeap : rocksView;
@@ -173,12 +173,12 @@ public final class CntDexExportMain {
                 new SundaeV3FastBackfill.BlockLookup() {
                   @Override
                   public Optional<IngestBlock> block(long blockNo) {
-                    return db.atNumber(blockNo).flatMap(MultiEraBlockDecoder.allEras()::decode);
+                    return db.read(blockNo).flatMap(MultiEraBlockDecoder.allEras()::decode);
                   }
 
                   @Override
                   public OptionalLong blockNo(IndexPoint point) {
-                    return db.blockNo(point.hash());
+                    return db.blockNumber(point.hash());
                   }
                 };
             SundaeV3FastBackfill.Result result =
@@ -209,7 +209,7 @@ public final class CntDexExportMain {
                     + result.swapRows());
           }
         } else {
-          try (ImmutableDb db = new ImmutableDb(immutableDb);
+          try (SettledBlockReader db = SettledBlockReader.open(immutableDb);
               OffHeapIndex contextOffHeap =
                   (offHeapIndex != null && (sundaeContextTrades || needsPoolDatumIndex(dexFilter)))
                       ? OffHeapIndex.openExisting(offHeapIndex)
@@ -617,15 +617,15 @@ public final class CntDexExportMain {
   }
 
   private static long runDexBackfill(
-      ImmutableDb db, java.util.function.Consumer<IngestBlock> sink, BlockRange blockRange) {
+      SettledBlockReader db, java.util.function.Consumer<IngestBlock> sink, BlockRange blockRange) {
     if (blockRange.isEmpty()) {
       return ImmutableDbBackfill.run(db, sink, MultiEraBlockDecoder.allEras(), null);
     }
-    Optional<StoredBlock> tip = db.tip();
+    Optional<Block> tip = db.tip();
     if (tip.isEmpty()) {
       return 0;
     }
-    long tipNo = tip.get().blockNo();
+    long tipNo = tip.get().blockNumber();
     long firstNo = tipNo - db.size() + 1;
     long from = blockRange.from().orElse(firstNo);
     long to = blockRange.to().orElse(tipNo);
@@ -642,16 +642,20 @@ public final class CntDexExportMain {
     }
     long applied = 0;
     ImmutableDbBackfill.BlockDecoder decoder = MultiEraBlockDecoder.allEras();
-    for (long n = from; n <= to; n++) {
-      Optional<StoredBlock> sb = db.atNumber(n);
-      if (sb.isEmpty()) {
-        continue;
+    long n = from;
+    while (true) {
+      Optional<Block> sb = db.read(n);
+      if (sb.isPresent()) {
+        Optional<IngestBlock> block = decoder.decode(sb.orElseThrow());
+        if (block.isPresent()) {
+          sink.accept(block.orElseThrow());
+          applied++;
+        }
       }
-      Optional<IngestBlock> block = decoder.decode(sb.get());
-      if (block.isPresent()) {
-        sink.accept(block.get());
-        applied++;
+      if (n == to) {
+        break;
       }
+      n = Math.addExact(n, 1);
     }
     return applied;
   }

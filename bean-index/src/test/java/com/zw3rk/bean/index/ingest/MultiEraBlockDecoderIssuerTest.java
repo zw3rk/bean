@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.util.Arrays;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -145,10 +145,11 @@ final class MultiEraBlockDecoderIssuerTest {
             new CborWriter().writeArrayHeader(0).toByteArray(), // tx_bodies
             new CborWriter().writeArrayHeader(0).toByteArray(), // tx_witness_sets
             new CborWriter().writeMapHeader(0).toByteArray()); // auxiliary_data_set
-    ImmutableDb.StoredBlock sb =
-        new ImmutableDb.StoredBlock(1L, 100L, filled(32, 0x01), tpraosHeader(), blockBytes);
+    SettledBlockReader.Block stored =
+        new SettledBlockReader.Block(
+            1L, new SettledBlockReader.Point(100L, filled(32, 0x01)), tpraosHeader(), blockBytes);
 
-    Optional<IngestBlock> decoded = MultiEraBlockDecoder.allEras().decode(sb);
+    Optional<IngestBlock> decoded = MultiEraBlockDecoder.allEras().decode(stored);
 
     assertTrue(decoded.isPresent(), "the Shelley block decodes");
     IngestBlock ib = decoded.orElseThrow();

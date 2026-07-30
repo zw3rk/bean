@@ -18,7 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -51,7 +51,7 @@ public final class OracleSoakMain {
 
     InMemoryIndex index = new InMemoryIndex();
     IndexIngestor ingestor = new IndexIngestor(index);
-    try (ImmutableDb db = new ImmutableDb(Path.of(dbPath))) {
+    try (SettledBlockReader db = SettledBlockReader.open(Path.of(dbPath))) {
       long applied = ImmutableDbBackfill.run(db, ingestor);
       System.out.println("[soak] backfilled " + applied + " blocks; tip=" + index.tip());
     }

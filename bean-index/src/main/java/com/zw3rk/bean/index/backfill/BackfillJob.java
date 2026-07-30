@@ -19,8 +19,7 @@ package com.zw3rk.bean.index.backfill;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
-import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,9 +34,9 @@ import java.util.function.Consumer;
  * against a live indexer:
  *
  * <ol>
- *   <li><b>Parallel / shadow.</b> The fold reads the same settled {@link ImmutableDb} the live
- *       system reads (concurrency-safe: synchronized append, lock-free reads) and writes only into
- *       a {@link BackfillTarget}'s <em>shadow</em> output — zero disruption to live reads.
+ *   <li><b>Parallel / shadow.</b> The fold reads the same settled store the live system reads and
+ *       writes only into a {@link BackfillTarget}'s <em>shadow</em> output — zero disruption to
+ *       live reads.
  *   <li><b>Atomic swap.</b> On completion the shadow is swapped in atomically ({@code EXCHANGE
  *       TABLES} for ClickHouse, a pointer flip for a projection dir); readers never observe a
  *       half-built index, and an abort/failure leaves live exactly as it was.
@@ -65,7 +64,7 @@ public final class BackfillJob {
    * @param name the job name (the {@code sentry.backfill_progress} key together with {@code
    *     network})
    * @param network the network tag (may be empty)
-   * @param db the settled block store to re-fold (shared with the live system, read concurrently)
+   * @param reader the settled block store to re-fold (borrowed from the caller)
    * @param decoder how to decode each stored block ({@link ImmutableDbBackfill#cardano()} in prod)
    * @param resumeAfter fold only blocks after this point (nullable = from the start)
    * @param upToInclusive fold only through this point (nullable = through the settled tip)
@@ -81,7 +80,7 @@ public final class BackfillJob {
   public record Spec(
       String name,
       String network,
-      ImmutableDb db,
+      SettledBlockReader reader,
       ImmutableDbBackfill.BlockDecoder decoder,
       IndexPoint resumeAfter,
       IndexPoint upToInclusive,
@@ -94,7 +93,7 @@ public final class BackfillJob {
 
     public Spec {
       Objects.requireNonNull(name, "name");
-      Objects.requireNonNull(db, "db");
+      Objects.requireNonNull(reader, "reader");
       Objects.requireNonNull(decoder, "decoder");
       Objects.requireNonNull(foldSink, "foldSink");
       Objects.requireNonNull(target, "target");
@@ -150,7 +149,10 @@ public final class BackfillJob {
     }
   }
 
-  /** Run the backfill on the calling thread, returning when the swap (or abort) is done. */
+  /**
+   * Run the backfill on the calling thread, returning when the swap (or abort) is done. The caller
+   * retains ownership of {@link Spec#reader()}.
+   */
   public static Result run(Spec spec) {
     AtomicReference<BackfillProgress> progress = new AtomicReference<>(initial(spec));
     return execute(spec, new AtomicBoolean(false), progress);
@@ -158,6 +160,8 @@ public final class BackfillJob {
 
   /**
    * Start the backfill on a virtual thread; the {@link Handle} exposes progress + abort + await.
+   * The caller retains ownership of {@link Spec#reader()} and must keep it open through {@link
+   * Handle#await()}.
    */
   public static Handle start(Spec spec) {
     AtomicBoolean aborted = new AtomicBoolean(false);
@@ -196,10 +200,10 @@ public final class BackfillJob {
     long startedAt = Instant.now().getEpochSecond();
     long startNanos = System.nanoTime();
 
-    Optional<StoredBlock> tip = spec.db().tip();
-    long tipNo = tip.map(StoredBlock::blockNo).orElse(-1L);
-    long total = tip.isEmpty() ? 0L : spec.db().size();
-    long firstNo = tip.isEmpty() ? 0L : tipNo - spec.db().size() + 1;
+    Optional<SettledBlockReader.Block> tip = spec.reader().tip();
+    long tipNo = tip.map(SettledBlockReader.Block::blockNumber).orElse(-1L);
+    long total = tip.isEmpty() ? 0L : spec.reader().size();
+    long firstNo = tip.isEmpty() ? 0L : tipNo - spec.reader().size() + 1;
 
     long[] folded = {0};
     long[] scanPos = {0}; // last folded block's position within the range (1-based)
@@ -233,7 +237,7 @@ public final class BackfillJob {
       spec.target().beginShadow();
       long applied =
           ImmutableDbBackfill.run(
-              spec.db(), wrapped, spec.decoder(), spec.resumeAfter(), spec.upToInclusive());
+              spec.reader(), wrapped, spec.decoder(), spec.resumeAfter(), spec.upToInclusive());
       if (spec.finishShadow() != null) {
         spec.finishShadow().run();
       }

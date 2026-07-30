@@ -17,36 +17,36 @@
 package com.zw3rk.bean.index.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
+import com.zw3rk.bean.index.analytics.JsonEachRowSinks;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * TDD suite for {@link BlockVersionBackfill}: the header-only ImmutableDb scan that populates
+ * TDD suite for {@link BlockVersionBackfill}: the header-only settled-store scan that populates
  * {@code sentry.block_version} for historical protocol-version analytics (task #70). Tests cover:
  *
  * <ul>
  *   <li>Header→row extraction: a known {@link IngestBlock} maps to a correct {@link
  *       BlockVersionRecord} with all columns.
- *   <li>JSON rendering: the JSONEachRow output matches the {@code sentry.block_version} column order
- *       and is well-formed.
+ *   <li>JSON rendering: the JSONEachRow output matches the {@code sentry.block_version} column
+ *       order and is well-formed.
  *   <li>Header-only decoder on a real Conway fixture: only the header is parsed — no body decode.
  *       The fixture's known {@code protocol_major = 11} is asserted.
  *   <li>Idempotent re-push: two runs over the same store produce identical rows (safe for
@@ -97,8 +97,8 @@ final class BlockVersionBackfillTest {
     assertTrue(json.contains("\"slot_no\":5000"), json);
     assertTrue(json.contains("\"protocol_major\":9"), json);
     assertTrue(json.contains("\"protocol_minor\":0"), json);
-    assertTrue(json.contains("\"issuer_vkey_hash\":\"" + HexFormat.of().formatHex(issuer) + "\""),
-        json);
+    assertTrue(
+        json.contains("\"issuer_vkey_hash\":\"" + HexFormat.of().formatHex(issuer) + "\""), json);
     assertTrue(json.contains("\"block_hash\":\"" + HexFormat.of().formatHex(hash) + "\""), json);
   }
 
@@ -108,12 +108,14 @@ final class BlockVersionBackfillTest {
     // ReplacingMergeTree replay (the ORDER BY (network, block_no) deduplicates).
     byte[] issuer = Fixtures.hash28(0x77);
     byte[] hash = Fixtures.hash32(0x88);
-    IngestBlock block = new IngestBlock(new IndexPoint(1234L, hash), 100L, List.of(), 10, 0, issuer);
+    IngestBlock block =
+        new IngestBlock(new IndexPoint(1234L, hash), 100L, List.of(), 10, 0, issuer);
 
     String json1 = BlockVersionRecord.from(block, "preprod").toJson();
     String json2 = BlockVersionRecord.from(block, "preprod").toJson();
 
-    assertEquals(json1, json2, "identical blocks must produce identical JSON for idempotent replay");
+    assertEquals(
+        json1, json2, "identical blocks must produce identical JSON for idempotent replay");
   }
 
   @Test
@@ -141,11 +143,11 @@ final class BlockVersionBackfillTest {
     BlockView view = BlockView.decode(blockBytes);
     assertTrue(view.isConway(), "fixture must be a Conway block");
 
-    // Build a StoredBlock as the backfill engine would deliver (header + body = same block bytes).
+    // Build a provider-owned block as the backfill engine would deliver it.
     long slotNo = view.header().slot();
     byte[] hash = view.headerHash();
-    StoredBlock sb = new StoredBlock(4288243L, slotNo, hash, blockBytes, blockBytes);
-    Optional<IngestBlock> decoded = BlockVersionBackfill.headerOnly().decode(sb);
+    SettledBlockReader.Block stored = block(4_288_243L, slotNo, hash, blockBytes, blockBytes);
+    Optional<IngestBlock> decoded = BlockVersionBackfill.headerOnly().decode(stored);
 
     assertTrue(decoded.isPresent(), "header-only decoder must decode a valid Conway block");
     IngestBlock block = decoded.get();
@@ -162,9 +164,9 @@ final class BlockVersionBackfillTest {
   void headerOnlyDecoderSkipsByronEbb() {
     // A Byron EBB (arm 0) must produce Optional.empty — just like the full decoder.
     byte[] ebb = new byte[] {(byte) 0x82, 0x00, (byte) 0x80}; // CBOR [0, []] — cardanoBlock arm 0
-    StoredBlock sb = new StoredBlock(1L, 0L, new byte[32], ebb, ebb);
+    SettledBlockReader.Block stored = block(1L, 0L, new byte[32], ebb, ebb);
     assertTrue(
-        BlockVersionBackfill.headerOnly().decode(sb).isEmpty(),
+        BlockVersionBackfill.headerOnly().decode(stored).isEmpty(),
         "Byron EBB (arm 0) must be skipped by the header-only decoder");
   }
 
@@ -172,9 +174,9 @@ final class BlockVersionBackfillTest {
   void headerOnlyDecoderReturnsEmptyForMalformedBytes() {
     // Garbled block bytes must not throw — they produce Optional.empty (skip and continue).
     byte[] garbage = new byte[] {0x01, 0x02, 0x03, 0x04};
-    StoredBlock sb = new StoredBlock(1L, 100L, new byte[32], garbage, garbage);
+    SettledBlockReader.Block stored = block(1L, 100L, new byte[32], garbage, garbage);
     assertTrue(
-        BlockVersionBackfill.headerOnly().decode(sb).isEmpty(),
+        BlockVersionBackfill.headerOnly().decode(stored).isEmpty(),
         "malformed block bytes must be skipped");
   }
 
@@ -188,31 +190,34 @@ final class BlockVersionBackfillTest {
     long slot = view.header().slot();
     byte[] hash = view.headerHash();
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("bv.dat"))) {
-      // Append three blocks with the same body bytes but different block numbers / hashes.
-      // The decoder reads the block bytes to extract the protocol version; we reuse the fixture
-      // bytes for all three (the backfill is idempotent — block_no is the sort key).
-      db.append(1L, slot, Fixtures.hash32(0x01), blockBytes, blockBytes);
-      db.append(2L, slot + 1, Fixtures.hash32(0x02), blockBytes, blockBytes);
-      db.append(3L, slot + 2, Fixtures.hash32(0x03), blockBytes, blockBytes);
-
+    try (SettledBlockReader reader =
+        reader(
+            "bv.dat",
+            db -> {
+              // Reuse the fixture bytes; block_no is the idempotent sort key.
+              db.append(1L, slot, Fixtures.hash32(0x01), blockBytes, blockBytes);
+              db.append(2L, slot + 1, Fixtures.hash32(0x02), blockBytes, blockBytes);
+              db.append(3L, slot + 2, Fixtures.hash32(0x03), blockBytes, blockBytes);
+            })) {
       List<BlockVersionRecord> rows = new ArrayList<>();
-      long count = BlockVersionBackfill.run(db, "preview", rows::add);
+      long count = BlockVersionBackfill.run(reader, "preview", rows::add);
 
       assertEquals(3, count, "must scan all 3 blocks");
       assertEquals(3, rows.size(), "must push one row per block");
-      rows.forEach(r -> {
-        assertEquals("preview", r.network());
-        assertEquals(11, r.protocolMajor(), "each row must carry protocol_major from the fixture");
-      });
+      rows.forEach(
+          r -> {
+            assertEquals("preview", r.network());
+            assertEquals(
+                11, r.protocolMajor(), "each row must carry protocol_major from the fixture");
+          });
     }
   }
 
   @Test
   void runOnEmptyDbReturnsZero() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("empty.dat"))) {
-      long count = BlockVersionBackfill.run(db, "preview", row -> {});
-      assertEquals(0, count, "empty ImmutableDb must produce 0 rows");
+    try (SettledBlockReader reader = reader("empty.dat", db -> {})) {
+      long count = BlockVersionBackfill.run(reader, "preview", row -> {});
+      assertEquals(0, count, "empty settled store must produce 0 rows");
     }
   }
 
@@ -222,20 +227,27 @@ final class BlockVersionBackfillTest {
     BlockView view = BlockView.decode(blockBytes);
     long slot = view.header().slot();
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("json.dat"))) {
-      db.append(1L, slot, Fixtures.hash32(0x10), blockBytes, blockBytes);
-
+    try (SettledBlockReader reader =
+        reader(
+            "json.dat", db -> db.append(1L, slot, Fixtures.hash32(0x10), blockBytes, blockBytes))) {
       // Capture via the RowSink overload (the ClickHouse push path).
       // RowSink has two abstract methods so it is NOT a functional interface — use anon class.
       List<String> lines = new ArrayList<>();
-      long count = BlockVersionBackfill.runToSink(db, "preview",
-          new JsonEachRowSinks.RowSink() {
-            @Override public void accept(String table, String json) {
-              assertEquals(BlockVersionBackfill.TABLE, table, "must target block_version table");
-              lines.add(json);
-            }
-            @Override public void close() {}
-          });
+      long count =
+          BlockVersionBackfill.runToSink(
+              reader,
+              "preview",
+              new JsonEachRowSinks.RowSink() {
+                @Override
+                public void accept(String table, String json) {
+                  assertEquals(
+                      BlockVersionBackfill.TABLE, table, "must target block_version table");
+                  lines.add(json);
+                }
+
+                @Override
+                public void close() {}
+              });
 
       assertEquals(1, count);
       assertEquals(1, lines.size());
@@ -252,5 +264,19 @@ final class BlockVersionBackfillTest {
       assertNotNull(in, "test fixture not found: " + resource);
       return in.readAllBytes();
     }
+  }
+
+  private SettledBlockReader reader(String name, Consumer<ImmutableDb> seed) {
+    Path root = dir.resolve(name);
+    try (ImmutableDb writer = new ImmutableDb(root)) {
+      seed.accept(writer);
+    }
+    return SettledBlockReader.open(root);
+  }
+
+  private static SettledBlockReader.Block block(
+      long blockNumber, long slot, byte[] hash, byte[] header, byte[] body) {
+    return new SettledBlockReader.Block(
+        blockNumber, new SettledBlockReader.Point(slot, hash), header, body);
   }
 }

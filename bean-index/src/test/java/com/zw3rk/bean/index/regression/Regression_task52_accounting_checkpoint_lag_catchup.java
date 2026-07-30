@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -60,8 +61,9 @@ import org.junit.jupiter.api.io.TempDir;
  * two-stage bootstrap catch-up the genesis path uses (here the gap blocks are in the settled store,
  * so the ImmutableDB stage closes it) — <b>without re-seeding from genesis / re-folding from epoch
  * 0</b>. (Task&nbsp;#73 later made this from-genesis checkpoint <em>complete</em>: the catch-up now
- * restores the incremental stake + lifetime accumulators from the checkpoint rather than re-deriving
- * the stake from the index and losing the accumulators — the assertions below reflect that.)
+ * restores the incremental stake + lifetime accumulators from the checkpoint rather than
+ * re-deriving the stake from the index and losing the accumulators — the assertions below reflect
+ * that.)
  *
  * <p>The two phases model a real restart: a prior run persists the index at {@code checkpointTip}
  * and checkpoints accounting there; the live follow then advances the (durable) index past it to
@@ -123,6 +125,20 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
     return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, POOL_A);
   }
 
+  private static SettledBlockReader reader(Path root, List<IngestBlock> chain) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      for (IngestBlock block : chain) {
+        db.append(
+            block.blockNo(),
+            block.point().slot(),
+            block.point().hash(),
+            new byte[] {1},
+            new byte[] {2});
+      }
+    }
+    return SettledBlockReader.open(root);
+  }
+
   @Test
   void laggingCheckpointRestoresAndCatchesUpWithoutReSeedingFromGenesis() throws Exception {
     // Preview epochs are 86400 slots. block0 @ 10 (epoch 0) then block1 @ 90000 (epoch 1 — one
@@ -146,13 +162,11 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
             "--shelley-genesis", shelley.toString(),
             "--byron-genesis", byron.toString());
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
       // The settled store holds the whole chain (the ImmutableDB stage folds the gap).
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
 
       // --- PRIOR RUN: persist the index at checkpointTip and checkpoint accounting there. ---
@@ -186,7 +200,8 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
               opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
 
       // Restored at the checkpoint epoch (1), NOT re-seeded to genesis (epoch 0): the catch-up
-      // resumes FROM the checkpoint tip (not null = genesis). Task #73: this from-genesis checkpoint
+      // resumes FROM the checkpoint tip (not null = genesis). Task #73: this from-genesis
+      // checkpoint
       // is COMPLETE, so the catch-up restores the incremental stake rather than re-deriving it, and
       // re-checkpoints the full state at the new index tip.
       assertEquals(
@@ -218,7 +233,8 @@ final class Regression_task52_accounting_checkpoint_lag_catchup {
 
       // No genesis re-fold: the catch-up resumed FROM the checkpoint tip (asserted above), not from
       // genesis. Task #73: the monotone lifetime count (POOL_A's block at the epoch-0 boundary) is
-      // now RESTORED from the checkpoint's accumulators (= its correct value 1), rather than reset to
+      // now RESTORED from the checkpoint's accumulators (= its correct value 1), rather than reset
+      // to
       // 0 as #52 did — the served lifetime surfaces no longer restart under-counted.
       assertEquals(
           1L,

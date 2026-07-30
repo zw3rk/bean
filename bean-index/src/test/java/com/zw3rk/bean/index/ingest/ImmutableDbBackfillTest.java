@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.ingest;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -25,39 +26,45 @@ import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Offline backfill from the settled block store, exercised over a real {@link ImmutableDb}. */
+/** Offline backfill from the settled block store through its read-only provider boundary. */
 final class ImmutableDbBackfillTest {
 
   @TempDir Path dir;
 
   /** A test decoder that turns a stored block into an empty-bodied IngestBlock from its header. */
   private static final ImmutableDbBackfill.BlockDecoder STUB =
-      sb ->
+      block ->
           Optional.of(
-              new IngestBlock(new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
+              new IngestBlock(
+                  new IndexPoint(block.point().slot(), block.point().hash()),
+                  block.blockNumber(),
+                  List.of()));
 
   @Test
   void backfillsEverySettledBlockInOrder() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+            })) {
 
       InMemoryIndex idx = new InMemoryIndex();
-      long applied = ImmutableDbBackfill.run(db, new IndexIngestor(idx), STUB);
+      long applied = ImmutableDbBackfill.run(reader, new IndexIngestor(idx), STUB);
 
       assertEquals(3, applied);
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
@@ -65,89 +72,38 @@ final class ImmutableDbBackfillTest {
   }
 
   @Test
-  void liveFollowFoldsTheWholeDbWhenAlreadyCaughtUp() {
-    // #129: runLive with the writer already done folds the existing window and terminates.
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-live1.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
-
-      List<IngestBlock> folded = new ArrayList<>();
-      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, () -> false, 0);
-
-      assertEquals(3, applied);
-      assertEquals(3, folded.size());
-      assertEquals(300, folded.get(2).point().slot());
-    }
-  }
-
-  @Test
-  void liveFollowFoldsBlocksAppendedAfterTheFoldStarts() {
-    // #129: the heart of fold-during-sync — blocks that land WHILE the fold is running get folded.
-    // Drive the growth deterministically through the `syncing` poll (a block appended per poll),
-    // so the test exercises the multi-pass live loop with no threads / no timing flakiness.
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-live2.dat"))) {
-      db.append(
-          0, 0, Fixtures.hash32(0), new byte[] {1}, new byte[] {2}); // 1 block before the fold
-
-      List<IngestBlock> folded = new ArrayList<>();
-      int[] toAppend = {3}; // append 3 more, one per "still syncing" poll, then signal done
-      BooleanSupplier syncing =
-          () -> {
-            if (toAppend[0] == 0) {
-              return false;
-            }
-            long n = 4 - toAppend[0]; // 1, 2, 3
-            db.append(n, n * 10, Fixtures.hash32((int) n), new byte[] {1}, new byte[] {2});
-            toAppend[0]--;
-            return true;
+  void passesWholeBlockBytesVerbatimAndLeavesTheBorrowedReaderOpen() {
+    byte[] tag24Body = new byte[] {(byte) 0xD8, 0x18, 0x41, 0x00};
+    try (SettledBlockReader reader =
+        reader(
+            "imm-verbatim.dat",
+            db -> db.append(10, 100, Fixtures.hash32(0xA), new byte[] {(byte) 0x81}, tag24Body))) {
+      List<byte[]> seen = new ArrayList<>();
+      ImmutableDbBackfill.BlockDecoder capture =
+          block -> {
+            seen.add(block.bodyCbor());
+            return STUB.decode(block);
           };
 
-      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, syncing, 0);
-
-      assertEquals(4, applied); // the pre-existing block + the 3 appended during the live fold
-      assertEquals(List.of(0L, 1L, 2L, 3L), folded.stream().map(b -> b.blockNo()).toList());
+      assertEquals(
+          1, ImmutableDbBackfill.run(reader, new IndexIngestor(new InMemoryIndex()), capture));
+      assertArrayEquals(tag24Body, seen.getFirst());
+      assertEquals(1, reader.size(), "the backfill borrows and must not close the reader");
     }
   }
 
   @Test
-  void liveFollowFoldsBlocksFromAConcurrentWriter() throws InterruptedException {
-    // #143 (fold-during-sync): a WRITER thread appends to the ImmutableDb — as the from-genesis
-    // sync
-    // does — while runLive folds it CONCURRENTLY on this thread. Proves the shared-instance design
-    // is
-    // safe: ImmutableDb's synchronized append + lock-free atNumber/tip/size reads, and runLive
-    // following the growing tip. The outcome is deterministic (every appended block folded, in
-    // order)
-    // however the two threads interleave.
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-concurrent.dat"))) {
-      int n = 3000;
-      AtomicBoolean syncing = new AtomicBoolean(true);
-      Thread writer =
-          new Thread(
-              () -> {
-                for (long i = 0; i < n; i++) {
-                  db.append(i, i * 10, Fixtures.hash32((int) i), new byte[] {1}, new byte[] {2});
-                  if (i % 200 == 0) {
-                    try {
-                      Thread.sleep(1); // pace the writer so the reader truly follows a growing tip
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                    }
-                  }
-                }
-                syncing.set(false);
-              });
-      List<IngestBlock> folded = Collections.synchronizedList(new ArrayList<>());
-      writer.start();
-      long applied = ImmutableDbBackfill.runLive(db, folded::add, STUB, syncing::get, 1);
-      writer.join();
+  void foldsATerminalLongMaxValueBlockNumberWithoutOverflow() {
+    try (SettledBlockReader reader =
+        reader(
+            "imm-terminal.dat",
+            db ->
+                db.append(
+                    Long.MAX_VALUE, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2}))) {
+      List<IngestBlock> folded = new ArrayList<>();
 
-      assertEquals(n, applied, "every concurrently-appended block was folded live");
-      assertEquals(n, folded.size());
-      for (int i = 0; i < n; i++) {
-        assertEquals((long) i, folded.get(i).blockNo(), "folded in contiguous block order");
-      }
+      assertEquals(1, ImmutableDbBackfill.run(reader, folded::add, STUB, null));
+      assertEquals(Long.MAX_VALUE, folded.getFirst().blockNo());
     }
   }
 
@@ -155,13 +111,16 @@ final class ImmutableDbBackfillTest {
   void foldsEverySettledBlockIntoAnOffHeapIndexThroughTheSink() throws IOException {
     // The --off-heap-dir core: the backfill folds into an OffHeapIndex via the Consumer sink
     // (no on-heap IndexIngestor), bounded heap (#115).
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-off.dat"));
+    try (SettledBlockReader reader =
+            reader(
+                "imm-off.dat",
+                db -> {
+                  db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+                  db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+                  db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+                });
         OffHeapIndex off = new OffHeapIndex(dir.resolve("offheap"), 1024)) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
-
-      long applied = ImmutableDbBackfill.run(db, off::apply, STUB, null);
+      long applied = ImmutableDbBackfill.run(reader, off::apply, STUB, null);
 
       assertEquals(3, applied);
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), off.tip().orElseThrow());
@@ -170,29 +129,39 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void skipsBlocksTheDecoderRejects() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm2.dat"))) {
-      db.append(0, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(1, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm2.dat",
+            db -> {
+              db.append(0, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(1, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+            })) {
 
       InMemoryIndex idx = new InMemoryIndex();
       ImmutableDbBackfill.BlockDecoder skipFirst =
-          sb ->
-              sb.blockNo() == 0
+          block ->
+              block.blockNumber() == 0
                   ? Optional.empty()
                   : Optional.of(
                       new IngestBlock(
-                          new IndexPoint(sb.slotNo(), sb.hash()), sb.blockNo(), List.of()));
-      assertEquals(1, ImmutableDbBackfill.run(db, new IndexIngestor(idx), skipFirst));
+                          new IndexPoint(block.point().slot(), block.point().hash()),
+                          block.blockNumber(),
+                          List.of()));
+      assertEquals(1, ImmutableDbBackfill.run(reader, new IndexIngestor(idx), skipFirst));
       assertEquals(new IndexPoint(200, Fixtures.hash32(0xB)), idx.tip().orElseThrow());
     }
   }
 
   @Test
   void resumeAfterFoldsOnlyThePostSnapshotTail() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm4.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm4.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+            })) {
 
       // The index was seeded from a snapshot anchored at slot 200 (block 0xB): skip ≤ 200.
       InMemoryIndex idx = new InMemoryIndex();
@@ -200,7 +169,7 @@ final class ImmutableDbBackfillTest {
           List.of(), new IndexPoint(200, Fixtures.hash32(0xB)), Map.of(), Map.of(), Map.of());
       IndexPoint resumeAfter = new IndexPoint(200, Fixtures.hash32(0xB));
 
-      long applied = ImmutableDbBackfill.run(db, new IndexIngestor(idx), STUB, resumeAfter);
+      long applied = ImmutableDbBackfill.run(reader, new IndexIngestor(idx), STUB, resumeAfter);
 
       assertEquals(1, applied, "only the slot-300 block follows the snapshot point");
       assertEquals(new IndexPoint(300, Fixtures.hash32(0xC)), idx.tip().orElseThrow());
@@ -209,10 +178,14 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void resumeAfterAtSettledTipSkipsScanWithoutDecoding() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-caught-up.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-caught-up.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+            })) {
 
       AtomicInteger decoded = new AtomicInteger();
       ImmutableDbBackfill.BlockDecoder counting =
@@ -223,7 +196,7 @@ final class ImmutableDbBackfillTest {
 
       long applied =
           ImmutableDbBackfill.run(
-              db,
+              reader,
               new IndexIngestor(new InMemoryIndex()),
               counting,
               new IndexPoint(300, Fixtures.hash32(0xC)));
@@ -235,15 +208,19 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void runUntilFoldsOnlyTheRequestedTail() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-until.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+            })) {
 
       List<IngestBlock> folded = new ArrayList<>();
       long applied =
           ImmutableDbBackfill.runUntil(
-              db,
+              reader,
               folded::add,
               STUB,
               new IndexPoint(100, Fixtures.hash32(0xA)),
@@ -256,14 +233,16 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void runUntilRequiresTheTargetPointInImmutableDb() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until-missing.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-until-missing.dat",
+            db -> db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2}))) {
 
       assertThrows(
           IllegalStateException.class,
           () ->
               ImmutableDbBackfill.runUntil(
-                  db,
+                  reader,
                   block -> {},
                   STUB,
                   new IndexPoint(100, Fixtures.hash32(0xA)),
@@ -272,18 +251,37 @@ final class ImmutableDbBackfillTest {
   }
 
   @Test
-  void runUntilRequiresDecoderToProduceTheTargetBlock() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-until-skipped-target.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      ImmutableDbBackfill.BlockDecoder skipTarget =
-          sb -> sb.blockNo() == 11 ? Optional.empty() : STUB.decode(sb);
+  void runUntilRejectsAHashAtTheWrongSlot() {
+    try (SettledBlockReader reader =
+        reader(
+            "imm-until-slot-mismatch.dat",
+            db -> db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2}))) {
 
       assertThrows(
           IllegalStateException.class,
           () ->
               ImmutableDbBackfill.runUntil(
-                  db,
+                  reader, block -> {}, STUB, null, new IndexPoint(101, Fixtures.hash32(0xA))));
+    }
+  }
+
+  @Test
+  void runUntilRequiresDecoderToProduceTheTargetBlock() {
+    try (SettledBlockReader reader =
+        reader(
+            "imm-until-skipped-target.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+            })) {
+      ImmutableDbBackfill.BlockDecoder skipTarget =
+          block -> block.blockNumber() == 11 ? Optional.empty() : STUB.decode(block);
+
+      assertThrows(
+          IllegalStateException.class,
+          () ->
+              ImmutableDbBackfill.runUntil(
+                  reader,
                   block -> {},
                   skipTarget,
                   null,
@@ -293,8 +291,8 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void emptyStoreBackfillsNothing() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm3.dat"))) {
-      assertEquals(0, ImmutableDbBackfill.run(db, new IndexIngestor(new InMemoryIndex())));
+    try (SettledBlockReader reader = reader("imm3.dat", db -> {})) {
+      assertEquals(0, ImmutableDbBackfill.run(reader, new IndexIngestor(new InMemoryIndex())));
     }
   }
 
@@ -302,15 +300,19 @@ final class ImmutableDbBackfillTest {
   void boundedRunFoldsOnlyUpToTheInclusiveUpperBound() {
     // The accounting bootstrap catch-up (§W2c): fold the settled store only up to a persisted index
     // tip T (here the slot-200 block), leaving the tail beyond T for the caller's continuation.
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-bounded.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+            })) {
 
       List<IngestBlock> folded = new ArrayList<>();
       long applied =
           ImmutableDbBackfill.run(
-              db,
+              reader,
               folded::add,
               STUB, /* resumeAfter */
               null,
@@ -324,16 +326,20 @@ final class ImmutableDbBackfillTest {
 
   @Test
   void boundedRunHonoursBothResumeAfterAndUpperBound() {
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded2.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
-      db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
-      db.append(13, 400, Fixtures.hash32(0xD), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-bounded2.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+              db.append(12, 300, Fixtures.hash32(0xC), new byte[] {1}, new byte[] {2});
+              db.append(13, 400, Fixtures.hash32(0xD), new byte[] {1}, new byte[] {2});
+            })) {
 
       List<IngestBlock> folded = new ArrayList<>();
       long applied =
           ImmutableDbBackfill.run(
-              db,
+              reader,
               folded::add,
               STUB,
               new IndexPoint(100, Fixtures.hash32(0xA)), // resumeAfter (exclusive)
@@ -347,15 +353,27 @@ final class ImmutableDbBackfillTest {
   @Test
   void boundedRunWithNullUpperBoundFoldsTheWholeTail() {
     // upToInclusive == null is the plain overload: fold through the settled tip.
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-bounded3.dat"))) {
-      db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
-      db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+    try (SettledBlockReader reader =
+        reader(
+            "imm-bounded3.dat",
+            db -> {
+              db.append(10, 100, Fixtures.hash32(0xA), new byte[] {1}, new byte[] {2});
+              db.append(11, 200, Fixtures.hash32(0xB), new byte[] {1}, new byte[] {2});
+            })) {
 
       List<IngestBlock> folded = new ArrayList<>();
-      long applied = ImmutableDbBackfill.run(db, folded::add, STUB, null, null);
+      long applied = ImmutableDbBackfill.run(reader, folded::add, STUB, null, null);
 
       assertEquals(2, applied);
       assertEquals(List.of(100L, 200L), folded.stream().map(b -> b.point().slot()).toList());
     }
+  }
+
+  private SettledBlockReader reader(String name, Consumer<ImmutableDb> seed) {
+    Path root = dir.resolve(name);
+    try (ImmutableDb writer = new ImmutableDb(root)) {
+      seed.accept(writer);
+    }
+    return SettledBlockReader.open(root);
   }
 }

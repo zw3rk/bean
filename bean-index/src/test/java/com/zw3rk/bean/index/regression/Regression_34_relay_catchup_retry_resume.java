@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -124,6 +125,18 @@ final class Regression_34_relay_catchup_retry_resume {
   private final IngestBlock gap1 = block(20, 0xA2, 1);
   private final IngestBlock gap2 = block(90_000, 0xB1, 2);
 
+  private SettledBlockReader settledReader(Path root) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(
+          settled.blockNo(),
+          settled.point().slot(),
+          settled.point().hash(),
+          new byte[] {1},
+          new byte[] {2});
+    }
+    return SettledBlockReader.open(root);
+  }
+
   private Map<String, String> opts(Path rocksDir, Path shelley, Path byron, long maxRetries) {
     return Map.of(
         "--backend", "rocksdb",
@@ -174,16 +187,10 @@ final class Regression_34_relay_catchup_retry_resume {
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts = opts(rocksDir, shelley, byron, 5);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       // Persist the index at T_idx (as a prior live-follow run would), WITHOUT feeding accounting.
       IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
@@ -224,16 +231,10 @@ final class Regression_34_relay_catchup_retry_resume {
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts = opts(rocksDir, shelley, byron, 2); // 3 attempts total
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      db.append(
-          settled.blockNo(),
-          settled.point().slot(),
-          settled.point().hash(),
-          new byte[] {1},
-          new byte[] {2});
       ImmutableDbBackfill.BlockDecoder decoder =
-          sb -> sb.blockNo() == 0 ? Optional.of(settled) : Optional.empty();
+          sb -> sb.blockNumber() == 0 ? Optional.of(settled) : Optional.empty();
 
       IndexIngestor seeder = new IndexIngestor(backend.liveIndex());
       seeder.ingestBackfill(settled);

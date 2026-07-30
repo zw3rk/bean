@@ -31,8 +31,8 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
-import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
+import com.zw3rk.bean.storage.api.SettledBlockReader.Block;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -98,9 +98,9 @@ public final class WingRidersV2ImmutableDbProbeMain {
 
   static String probe(Path dbPath) {
     StringBuilder report = new StringBuilder();
-    try (ImmutableDb db = new ImmutableDb(dbPath)) {
-      Optional<StoredBlock> tip = db.tip();
-      long firstNo = tip.map(t -> t.blockNo() - db.size() + 1).orElse(0L);
+    try (SettledBlockReader db = SettledBlockReader.open(dbPath)) {
+      Optional<Block> tip = db.tip();
+      long firstNo = tip.map(t -> t.blockNumber() - db.size() + 1).orElse(0L);
       report
           .append("probe_mode=diagnostic_single_block\n")
           .append("production_export_evidence=false\n")
@@ -114,7 +114,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
           .append("range=")
           .append(firstNo)
           .append("..")
-          .append(tip.map(StoredBlock::blockNo).orElse(-1L))
+          .append(tip.map(Block::blockNumber).orElse(-1L))
           .append('\n');
 
       ImmutableDbBackfill.BlockDecoder decoder = MultiEraBlockDecoder.allEras();
@@ -164,7 +164,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
 
   private static void probeTarget(
       StringBuilder report,
-      ImmutableDb db,
+      SettledBlockReader db,
       ImmutableDbBackfill.BlockDecoder decoder,
       Target target) {
     report
@@ -181,28 +181,28 @@ public final class WingRidersV2ImmutableDbProbeMain {
         .append(target.txIdHex())
         .append('\n');
 
-    OptionalLong byHash = db.blockNo(HEX.parseHex(target.blockHashHex()));
+    OptionalLong byHash = db.blockNumber(HEX.parseHex(target.blockHashHex()));
     report
         .append("block_hash_lookup=")
         .append(byHash.isPresent() ? byHash.getAsLong() : "missing")
         .append('\n');
-    Optional<StoredBlock> stored = db.atNumber(target.blockNo());
+    Optional<Block> stored = db.read(target.blockNo());
     if (stored.isEmpty()) {
       report.append("block_at_number=missing\n");
       return;
     }
 
-    StoredBlock sb = stored.get();
+    Block sb = stored.get();
     report
         .append("block_at_number=present\n")
         .append("actual_block_hash=")
-        .append(HEX.formatHex(sb.hash()))
+        .append(HEX.formatHex(sb.point().hash()))
         .append('\n')
         .append("actual_slot=")
-        .append(sb.slotNo())
+        .append(sb.point().slot())
         .append('\n')
         .append("block_hash_matches_expected=")
-        .append(Arrays.equals(sb.hash(), HEX.parseHex(target.blockHashHex())))
+        .append(Arrays.equals(sb.point().hash(), HEX.parseHex(target.blockHashHex())))
         .append('\n');
 
     Optional<IngestBlock> decoded = decoder.decode(sb);

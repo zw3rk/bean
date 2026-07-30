@@ -17,6 +17,8 @@
 package com.zw3rk.bean.index;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.backfill.BackfillJob;
@@ -24,11 +26,16 @@ import com.zw3rk.bean.index.dex.WingRidersV2ImmutableDbProbeMain;
 import com.zw3rk.bean.index.ingest.BlockVersionBackfill;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
+import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class SettledBlockBoundaryTest {
 
@@ -36,6 +43,8 @@ final class SettledBlockBoundaryTest {
   private static final String RAW_STORED_BLOCK_TYPE = "com/zw3rk/bean/storage/StoredBlock";
   private static final String SETTLED_READER_TYPE =
       "com/zw3rk/bean/storage/api/SettledBlockReader";
+
+  @TempDir Path temporaryDirectory;
 
   @Test
   void staticSettledBlockConsumersUseOnlyTheOwnerSafeReader() throws IOException {
@@ -58,6 +67,30 @@ final class SettledBlockBoundaryTest {
       assertOwnerSafe(consumer, true);
       assertNestedOwnerSafe(consumer);
     }
+  }
+
+  @Test
+  void beanIndexRuntimeClosesItsReaderWhenStartupFails() {
+    Path root = temporaryDirectory.resolve("startup-failure");
+    try (ImmutableDb ignored = new ImmutableDb(root)) {
+      // establish a valid settled store
+    }
+    AtomicReference<SettledBlockReader> opened = new AtomicReference<>();
+    IllegalStateException startupFailure = new IllegalStateException("synthetic startup failure");
+
+    IllegalStateException thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                BeanIndexMain.withSettledReader(
+                    root.toString(),
+                    reader -> {
+                      opened.set(reader);
+                      throw startupFailure;
+                    }));
+
+    assertSame(startupFailure, thrown);
+    assertThrows(SettledBlockReader.ClosedStoreException.class, opened.get()::size);
   }
 
   private static void assertNestedOwnerSafe(Class<?> enclosing) throws IOException {

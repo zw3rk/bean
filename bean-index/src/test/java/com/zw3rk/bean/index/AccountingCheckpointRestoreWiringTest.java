@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -132,6 +133,20 @@ final class AccountingCheckpointRestoreWiringTest {
         opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
   }
 
+  private static SettledBlockReader reader(Path root, List<IngestBlock> chain) {
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      for (IngestBlock block : chain) {
+        db.append(
+            block.blockNo(),
+            block.point().slot(),
+            block.point().hash(),
+            new byte[] {1},
+            new byte[] {2});
+      }
+    }
+    return SettledBlockReader.open(root);
+  }
+
   // block0 @ 10 (epoch 0), block1 @ 90000 (epoch 1), block2 @ 95000 (epoch 1).
   private final IngestBlock block0 =
       block(10, 0xA1, 0, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L));
@@ -146,12 +161,10 @@ final class AccountingCheckpointRestoreWiringTest {
     Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
       chain.forEach(ingestor::ingestBackfill);
       ingestor.finishBackfill();
@@ -224,12 +237,10 @@ final class AccountingCheckpointRestoreWiringTest {
     Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
 
       // Prior run: a from-genesis fold writes a COMPLETE checkpoint at block1 (epoch 1).
@@ -315,12 +326,10 @@ final class AccountingCheckpointRestoreWiringTest {
     Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
 
       // A from-genesis fold to block2 writes a COMPLETE checkpoint there…
       IndexIngestor full = new IndexIngestor(backend.liveIndex());
@@ -373,12 +382,10 @@ final class AccountingCheckpointRestoreWiringTest {
     Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
       chain.forEach(ingestor::ingestBackfill);
       ingestor.finishBackfill();
@@ -416,12 +423,10 @@ final class AccountingCheckpointRestoreWiringTest {
     Path projDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
     Map<String, String> opts = opts(rocksDir);
 
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm.dat"));
+    try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
-      for (IngestBlock b : chain) {
-        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
-      }
-      ImmutableDbBackfill.BlockDecoder decoder = sb -> Optional.of(chain.get((int) sb.blockNo()));
+      ImmutableDbBackfill.BlockDecoder decoder =
+          sb -> Optional.of(chain.get((int) sb.blockNumber()));
       IndexIngestor ingestor = new IndexIngestor(backend.liveIndex());
       chain.forEach(ingestor::ingestBackfill);
       ingestor.finishBackfill();

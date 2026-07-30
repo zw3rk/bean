@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -165,16 +166,17 @@ final class Regression_73_from_genesis_accounting_checkpoint_delta {
         block(120, 0xC1, 2, spend(0xC1, 0xA1, 0x33, 50L)));
   }
 
-  private static ImmutableDb storeOf(Path file, List<IngestBlock> chain) {
-    ImmutableDb db = new ImmutableDb(file);
-    for (IngestBlock b : chain) {
-      db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+  private static SettledBlockReader storeOf(Path file, List<IngestBlock> chain) {
+    try (ImmutableDb db = new ImmutableDb(file)) {
+      for (IngestBlock b : chain) {
+        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+      }
     }
-    return db;
+    return SettledBlockReader.open(file);
   }
 
   private static ImmutableDbBackfill.BlockDecoder decoderFor(List<IngestBlock> chain) {
-    return sb -> Optional.of(chain.get((int) sb.blockNo()));
+    return sb -> Optional.of(chain.get((int) sb.blockNumber()));
   }
 
   private static void registerPoolAndDelegations(LedgerState ls) {
@@ -255,7 +257,7 @@ final class Regression_73_from_genesis_accounting_checkpoint_delta {
     IndexPoint tip = chain.get(2).point(); // the settled tip (epoch 1)
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       // (Oracle) a single continuous from-genesis fold of the whole chain.
       LedgerAccountingProjection oracle = genesisSeeded();
       chain.forEach(oracle::apply);
@@ -309,7 +311,7 @@ final class Regression_73_from_genesis_accounting_checkpoint_delta {
     IndexPoint tip = chain.get(2).point();
     Path checkpointDir = dir.resolve("projections-v1");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm-v1.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm-v1.dat"), chain)) {
       LedgerAccountingProjection oracle = genesisSeeded();
       chain.forEach(oracle::apply);
 

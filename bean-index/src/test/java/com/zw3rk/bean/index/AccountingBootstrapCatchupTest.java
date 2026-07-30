@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -130,17 +131,18 @@ final class AccountingBootstrapCatchupTest {
   }
 
   /** Append the chain to a settled store; the injected decoder maps each block back by number. */
-  private static ImmutableDb storeOf(Path file, List<IngestBlock> chain) {
-    ImmutableDb db = new ImmutableDb(file);
-    for (IngestBlock b : chain) {
-      db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+  private static SettledBlockReader storeOf(Path file, List<IngestBlock> chain) {
+    try (ImmutableDb db = new ImmutableDb(file)) {
+      for (IngestBlock b : chain) {
+        db.append(b.blockNo(), b.point().slot(), b.point().hash(), new byte[] {1}, new byte[] {2});
+      }
     }
-    return db;
+    return SettledBlockReader.open(file);
   }
 
   /** A decoder that returns the pre-built {@link IngestBlock} for each stored block (by number). */
   private static ImmutableDbBackfill.BlockDecoder decoderFor(List<IngestBlock> chain) {
-    return sb -> Optional.of(chain.get((int) sb.blockNo()));
+    return sb -> Optional.of(chain.get((int) sb.blockNumber()));
   }
 
   /** Register pool A and delegate D1/D2 to it (the live cert state the fold would carry). */
@@ -196,7 +198,7 @@ final class AccountingBootstrapCatchupTest {
     IndexPoint tip = chain.get(1).point(); // T — the persisted index tip
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       LedgerAccountingProjection accounting = genesisSeeded();
       long seedReserves = accounting.pots().orElseThrow().reserves();
       assertEquals(0L, accounting.currentEpoch(), "genesis-seeded at epoch 0");
@@ -241,7 +243,7 @@ final class AccountingBootstrapCatchupTest {
     IndexPoint tip = chain.get(1).point();
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       LedgerAccountingProjection accounting = genesisSeeded();
       // Fold the whole chain directly so the projection already sits at T.
       chain.forEach(accounting::apply);
@@ -267,7 +269,7 @@ final class AccountingBootstrapCatchupTest {
     IndexPoint tip = chain.get(1).point();
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       // No genesis seed ⇒ currentEpoch stays -1: catching up a stubbed projection is meaningless.
       LedgerState ls = new LedgerState();
       registerPoolAndDelegations(ls);
@@ -295,7 +297,11 @@ final class AccountingBootstrapCatchupTest {
   @Test
   void emptyStoreFoldsNothing() throws Exception {
     Path checkpointDir = dir.resolve("projections");
-    try (ImmutableDb db = new ImmutableDb(dir.resolve("imm-empty.dat"))) {
+    Path empty = dir.resolve("imm-empty.dat");
+    try (ImmutableDb ignored = new ImmutableDb(empty)) {
+      // The writable fixture owns creation and closes before the reader borrows the store.
+    }
+    try (SettledBlockReader db = SettledBlockReader.open(empty)) {
       LedgerAccountingProjection accounting = genesisSeeded();
       IndexPoint bogusTip = new IndexPoint(999, filled(32, 0xEE));
 
@@ -320,7 +326,7 @@ final class AccountingBootstrapCatchupTest {
 
   /** A decoder that maps a stored block back by its (possibly non-zero-based) block number. */
   private static ImmutableDbBackfill.BlockDecoder decoderByNumber(List<IngestBlock> chain) {
-    return sb -> chain.stream().filter(b -> b.blockNo() == sb.blockNo()).findFirst();
+    return sb -> chain.stream().filter(b -> b.blockNo() == sb.blockNumber()).findFirst();
   }
 
   @Test
@@ -329,9 +335,10 @@ final class AccountingBootstrapCatchupTest {
     IndexPoint tip = chain.get(1).point();
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm-trunc.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm-trunc.dat"), chain)) {
       assertFalse(
-          db.holdsGenesis(), "pre-condition: settled store starts above genesis (truncated)");
+          db.first().orElseThrow().blockNumber() == 0,
+          "pre-condition: settled store starts above genesis (truncated)");
       LedgerAccountingProjection accounting = genesisSeeded();
       assertEquals(0L, accounting.currentEpoch(), "genesis-seeded at epoch 0");
 
@@ -359,7 +366,7 @@ final class AccountingBootstrapCatchupTest {
     IndexPoint tip = chain.get(1).point();
     Path checkpointDir = dir.resolve("projections");
 
-    try (ImmutableDb db = storeOf(dir.resolve("imm-trunc2.dat"), chain)) {
+    try (SettledBlockReader db = storeOf(dir.resolve("imm-trunc2.dat"), chain)) {
       LedgerAccountingProjection accounting = genesisSeeded();
       // resumeAfter != null models a snapshot seed: the guard is scoped to the genesis (null) path,
       // so a truncated store that holds the post-seed tail is legitimate and must NOT trip it.

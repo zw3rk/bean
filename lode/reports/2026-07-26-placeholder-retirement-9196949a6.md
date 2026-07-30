@@ -38,9 +38,10 @@ Retirement removes current build/source roots, not their provenance:
   backfill design.
 
 Supported Bean Index operation remains the two-phase `ImmutableDbBackfill.run` backfill followed by
-`BeanIndexMain.liveFollow`. The `ImmutableDbBackfill.runLive` library primitive remains and its
-concurrent-writer/live-follow tests remain green; only the unsupported application that directly
-composed six `node-app` implementation types is gone.
+`BeanIndexMain.liveFollow`. At this report's cut, the unsupported application was gone while its
+unused `ImmutableDbBackfill.runLive` primitive remained. That statement was superseded on
+2026-07-30: the read-only settled-reader boundary removed the primitive and exactly its three
+concurrent-writer/live-follow tests.
 
 ## Exact graph and manifest delta
 

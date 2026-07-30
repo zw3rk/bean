@@ -77,7 +77,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -165,192 +165,222 @@ public final class BeanIndexMain {
           elapsedMillis(projectionAssemblyStarted));
       System.out.println("[bean-index] " + leios.describe());
 
-      ImmutableDb db = null;
-      BlockStore blockStore = backend.blockStore();
       String dbPath = opts.get("--immutabledb");
-      if (dbPath != null) {
-        db = new ImmutableDb(Path.of(dbPath));
-        // Bootstrap accounting catch-up (§W2c): a persisted index already at tip T is ahead of the
-        // freshly genesis/snapshot-seeded accounting projection. Fold the settled store into the
-        // accounting projection from its seed point up to T, then checkpoint at T — BEFORE the main
-        // backfill (which resumes after index.tip()==T and carries accounting past T via the bus).
-        // Paid once: the next restart restores the checkpoint instead of re-folding.
-        catchUpAccounting(opts, db, index, projections);
-        ImmutableDbBackfill.BlockDecoder decoder =
-            opts.containsKey("--from-genesis")
-                ? MultiEraBlockDecoder.allEras()
-                : ImmutableDbBackfill.conway();
-        long backfillStarted = System.nanoTime();
-        long applied = ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
-        ingestor.finishBackfill();
-        blockStore = new ImmutableDbBlockStore(db);
-        System.out.printf(
-            Locale.ROOT,
-            "[bean-index] backfilled %d blocks in %.1fms; tip=%s%n",
-            applied,
-            elapsedMillis(backfillStarted),
-            index.tip());
-        persistRuntimeProjections(opts, index, network, projections);
-        projections.enableAnchorArchive();
-        if (opts.containsKey("--mem-report") && index instanceof InMemoryIndex memoryIndex) {
-          System.out.print(memoryIndex.memoryReport().format());
-        }
-      } else if (index.tip().isEmpty()) {
-        System.out.println(
-            "[bean-index] no backend seed/--immutabledb given; serving an empty index");
-      }
+      withSettledReader(
+          dbPath,
+          db -> {
+            BlockStore blockStore = backend.blockStore();
+            if (db != null) {
+              // Bootstrap accounting catch-up (§W2c): a persisted index already at tip T is ahead
+              // of the
+              // freshly genesis/snapshot-seeded accounting projection. Fold the settled store into
+              // the
+              // accounting projection from its seed point up to T, then checkpoint at T — BEFORE
+              // the main
+              // backfill (which resumes after index.tip()==T and carries accounting past T via the
+              // bus).
+              // Paid once: the next restart restores the checkpoint instead of re-folding.
+              catchUpAccounting(opts, db, index, projections);
+              ImmutableDbBackfill.BlockDecoder decoder =
+                  opts.containsKey("--from-genesis")
+                      ? MultiEraBlockDecoder.allEras()
+                      : ImmutableDbBackfill.conway();
+              long backfillStarted = System.nanoTime();
+              long applied =
+                  ImmutableDbBackfill.run(db, ingestor, decoder, index.tip().orElse(null));
+              ingestor.finishBackfill();
+              blockStore = new ImmutableDbBlockStore(db);
+              System.out.printf(
+                  Locale.ROOT,
+                  "[bean-index] backfilled %d blocks in %.1fms; tip=%s%n",
+                  applied,
+                  elapsedMillis(backfillStarted),
+                  index.tip());
+              persistRuntimeProjections(opts, index, network, projections);
+              projections.enableAnchorArchive();
+              if (opts.containsKey("--mem-report") && index instanceof InMemoryIndex memoryIndex) {
+                System.out.print(memoryIndex.memoryReport().format());
+              }
+            } else if (index.tip().isEmpty()) {
+              System.out.println(
+                  "[bean-index] no backend seed/--immutabledb given; serving an empty index");
+            }
 
-      InMemoryBlockStore tipBlocks = null;
-      AutoCloseable tipBlockRollbackSubscription = null;
-      if (opts.get("--relay-host") != null) {
-        tipBlocks = new InMemoryBlockStore(10_000);
-        tipBlockRollbackSubscription = subscribeTipBlockRollback(archiveBus, tipBlocks);
-        blockStore =
-            blockStore == null ? tipBlocks : new CompositeBlockStore(blockStore, tipBlocks);
-      }
+            InMemoryBlockStore tipBlocks = null;
+            AutoCloseable tipBlockRollbackSubscription = null;
+            if (opts.get("--relay-host") != null) {
+              tipBlocks = new InMemoryBlockStore(10_000);
+              tipBlockRollbackSubscription = subscribeTipBlockRollback(archiveBus, tipBlocks);
+              blockStore =
+                  blockStore == null ? tipBlocks : new CompositeBlockStore(blockStore, tipBlocks);
+            }
 
-      TxSubmitter submitter = submitterFor(opts);
-      // Opt-in off-chain CIP-26 token-registry enrichment (task #79):
-      // --token-registry=<mirror-dir|url>
-      // wires a signature-verifying source for the asset metadata's ticker/decimals/logo/url;
-      // absent,
-      // the build stays deterministic + network-free (NONE). A mirror-dir keeps lookups egress-free
-      // (the host syncs the registry clone out of band); a URL uses an SSRF-guarded metadata
-      // server.
-      OffChainTokenMetadataSource offChain = OffChainTokenMetadataSource.NONE;
-      String tokenRegistry = opts.get("--token-registry");
-      if (tokenRegistry != null && !tokenRegistry.isBlank()) {
-        offChain = Cip26TokenRegistrySource.fromConfig(tokenRegistry);
-        System.out.printf(
-            Locale.ROOT, "[bean-index] off-chain CIP-26 token registry: %s%n", tokenRegistry);
-      }
-      long serverStarted = System.nanoTime();
-      Servers servers =
-          Servers.start(
-              index,
-              blockStore,
-              submitter,
-              new Ports(
-                  port(opts, "--kupo-port", 1442),
-                  port(opts, "--ogmios-port", 1337),
-                  port(opts, "--ogmios-ws-port", 1338),
-                  port(opts, "--utxorpc-port", 50051),
-                  port(opts, "--rich-port", 1443),
-                  port(opts, "--cardanoscan-port", 1444),
-                  opts.getOrDefault("--bind-host", ""),
-                  opts.containsKey("--legacy-http"),
-                  opts.containsKey("--public-bind")),
-              projections.handleIndex(),
-              projections.ledgerProjection(),
-              projections.dexApi(),
-              "mainnet".equalsIgnoreCase(network) ? 1 : 0,
-              EpochSlots.forNetwork(network),
-              projections.accounting(),
-              projections.optimalPoolCount(),
-              projections.accountingHistory(),
-              projections.governanceTracker(),
-              projections.withdrawalTracker(),
-              leios.index(),
-              projections::projectionApisReady,
-              projections.txMetadata(),
-              projections.assetMetadata(),
-              projections.committeeTracker(),
-              offChain);
-      System.out.printf(
-          Locale.ROOT,
-          "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
-          elapsedMillis(serverStarted),
-          elapsedMillis(startupStarted));
-      AutoCloseable projectionCheckpointSubscription =
-          subscribeRuntimeProjectionCheckpoints(opts, archiveBus, index, network, projections);
-      leios.startFollower();
+            TxSubmitter submitter = submitterFor(opts);
+            // Opt-in off-chain CIP-26 token-registry enrichment (task #79):
+            // --token-registry=<mirror-dir|url>
+            // wires a signature-verifying source for the asset metadata's ticker/decimals/logo/url;
+            // absent,
+            // the build stays deterministic + network-free (NONE). A mirror-dir keeps lookups
+            // egress-free
+            // (the host syncs the registry clone out of band); a URL uses an SSRF-guarded metadata
+            // server.
+            OffChainTokenMetadataSource offChain = OffChainTokenMetadataSource.NONE;
+            String tokenRegistry = opts.get("--token-registry");
+            if (tokenRegistry != null && !tokenRegistry.isBlank()) {
+              offChain = Cip26TokenRegistrySource.fromConfig(tokenRegistry);
+              System.out.printf(
+                  Locale.ROOT, "[bean-index] off-chain CIP-26 token registry: %s%n", tokenRegistry);
+            }
+            long serverStarted = System.nanoTime();
+            Servers servers =
+                Servers.start(
+                    index,
+                    blockStore,
+                    submitter,
+                    new Ports(
+                        port(opts, "--kupo-port", 1442),
+                        port(opts, "--ogmios-port", 1337),
+                        port(opts, "--ogmios-ws-port", 1338),
+                        port(opts, "--utxorpc-port", 50051),
+                        port(opts, "--rich-port", 1443),
+                        port(opts, "--cardanoscan-port", 1444),
+                        opts.getOrDefault("--bind-host", ""),
+                        opts.containsKey("--legacy-http"),
+                        opts.containsKey("--public-bind")),
+                    projections.handleIndex(),
+                    projections.ledgerProjection(),
+                    projections.dexApi(),
+                    "mainnet".equalsIgnoreCase(network) ? 1 : 0,
+                    EpochSlots.forNetwork(network),
+                    projections.accounting(),
+                    projections.optimalPoolCount(),
+                    projections.accountingHistory(),
+                    projections.governanceTracker(),
+                    projections.withdrawalTracker(),
+                    leios.index(),
+                    projections::projectionApisReady,
+                    projections.txMetadata(),
+                    projections.assetMetadata(),
+                    projections.committeeTracker(),
+                    offChain);
+            System.out.printf(
+                Locale.ROOT,
+                "[bean-index] API serving ready in %.1fms; startup total %.1fms%n",
+                elapsedMillis(serverStarted),
+                elapsedMillis(startupStarted));
+            AutoCloseable projectionCheckpointSubscription =
+                subscribeRuntimeProjectionCheckpoints(
+                    opts, archiveBus, index, network, projections);
+            leios.startFollower();
 
-      Thread follow = liveFollow(opts, ingestor, tipBlocks);
-      // ADR-0036: the bounded, non-destructive UNFETCHABLE/MISMATCH re-resolution pass(es) —
-      // a one-shot recovery trigger and/or a periodic low-cadence self-heal. Reads the failed set
-      // from ClickHouse (not the projection) and re-archives through the same sink. No-op unless a
-      // retry flag is set.
-      startAnchorRetry(opts, network);
-      // ADR-0039 §5.2: the node-side RocksDB checkpoint trigger (off by default). Only bound when
-      // --backend=rocksdb (index is a RocksDbIndex) and --rocksdb-checkpoint-admin-port is set — it
-      // lets the offline export freeze a tip-aligned snapshot to diff byte-for-byte against the
-      // LSM.
-      AutoCloseable checkpointAdmin = maybeStartCheckpointAdmin(opts, index);
-      ImmutableDb dbToClose = db;
-      AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
-      AutoCloseable projectionCheckpointSubscriptionToClose = projectionCheckpointSubscription;
-      AutoCloseable checkpointAdminToClose = checkpointAdmin;
-      Runtime.getRuntime()
-          .addShutdownHook(
-              new Thread(
-                  () -> {
-                    stopIngest(follow, ingestor);
-                    if (checkpointAdminToClose != null) {
-                      try {
-                        checkpointAdminToClose.close();
-                      } catch (Exception ignored) {
-                        // shutting down
-                      }
-                    }
-                    if (projectionCheckpointSubscriptionToClose != null) {
-                      try {
-                        projectionCheckpointSubscriptionToClose.close();
-                      } catch (Exception e) {
-                        System.err.println(
-                            "[bean-index] WARNING: failed to close projection checkpointing: "
-                                + e.getMessage());
-                      }
-                    }
-                    if (tipBlockRollbackSubscriptionToClose != null) {
-                      try {
-                        tipBlockRollbackSubscriptionToClose.close();
-                      } catch (Exception ignored) {
-                        // shutting down
-                      }
-                    }
-                    servers.close();
-                    try {
-                      persistRuntimeProjections(opts, index, network, projections);
-                    } catch (Exception e) {
-                      System.err.println(
-                          "[bean-index] WARNING: failed to persist projection bundle: "
-                              + e.getMessage());
-                    }
-                    try {
-                      leios.close();
-                    } catch (Exception ignored) {
-                      // shutting down
-                    }
-                    if (dbToClose != null) {
-                      try {
-                        dbToClose.close();
-                      } catch (Exception ignored) {
-                        // shutting down
-                      }
-                    }
-                    try {
-                      backend.close();
-                    } catch (Exception ignored) {
-                      // shutting down
-                    }
-                  }));
+            Thread follow = liveFollow(opts, ingestor, tipBlocks);
+            // ADR-0036: the bounded, non-destructive UNFETCHABLE/MISMATCH re-resolution pass(es) —
+            // a one-shot recovery trigger and/or a periodic low-cadence self-heal. Reads the failed
+            // set
+            // from ClickHouse (not the projection) and re-archives through the same sink. No-op
+            // unless a
+            // retry flag is set.
+            startAnchorRetry(opts, network);
+            // ADR-0039 §5.2: the node-side RocksDB checkpoint trigger (off by default). Only bound
+            // when
+            // --backend=rocksdb (index is a RocksDbIndex) and --rocksdb-checkpoint-admin-port is
+            // set — it
+            // lets the offline export freeze a tip-aligned snapshot to diff byte-for-byte against
+            // the
+            // LSM.
+            AutoCloseable checkpointAdmin = maybeStartCheckpointAdmin(opts, index);
+            SettledBlockReader dbToClose = db;
+            AutoCloseable tipBlockRollbackSubscriptionToClose = tipBlockRollbackSubscription;
+            AutoCloseable projectionCheckpointSubscriptionToClose =
+                projectionCheckpointSubscription;
+            AutoCloseable checkpointAdminToClose = checkpointAdmin;
+            Runtime.getRuntime()
+                .addShutdownHook(
+                    new Thread(
+                        () -> {
+                          stopIngest(follow, ingestor);
+                          if (checkpointAdminToClose != null) {
+                            try {
+                              checkpointAdminToClose.close();
+                            } catch (Exception ignored) {
+                              // shutting down
+                            }
+                          }
+                          if (projectionCheckpointSubscriptionToClose != null) {
+                            try {
+                              projectionCheckpointSubscriptionToClose.close();
+                            } catch (Exception e) {
+                              System.err.println(
+                                  "[bean-index] WARNING: failed to close projection checkpointing: "
+                                      + e.getMessage());
+                            }
+                          }
+                          if (tipBlockRollbackSubscriptionToClose != null) {
+                            try {
+                              tipBlockRollbackSubscriptionToClose.close();
+                            } catch (Exception ignored) {
+                              // shutting down
+                            }
+                          }
+                          servers.close();
+                          try {
+                            persistRuntimeProjections(opts, index, network, projections);
+                          } catch (Exception e) {
+                            System.err.println(
+                                "[bean-index] WARNING: failed to persist projection bundle: "
+                                    + e.getMessage());
+                          }
+                          try {
+                            leios.close();
+                          } catch (Exception ignored) {
+                            // shutting down
+                          }
+                          if (dbToClose != null) {
+                            try {
+                              dbToClose.close();
+                            } catch (Exception ignored) {
+                              // shutting down
+                            }
+                          }
+                          try {
+                            backend.close();
+                          } catch (Exception ignored) {
+                            // shutting down
+                          }
+                        }));
 
-      System.out.println(
-          "[bean-index] backend="
-              + backend.capabilities().name()
-              + "; settledTip="
-              + backend.settledTip()
-              + "; projections="
-              + (backend.projections().complete() ? "seeded" : "empty/degraded"));
-      System.out.println("[bean-index] " + servers.describe());
-      System.out.println(
-          "[bean-index] submitTransaction "
-              + (submitter == null
-                  ? "disabled (set --n2c-socket=… to enable)"
-                  : "→ N2C LocalTxSubmission")
-              + "; live N2N follow "
-              + (follow == null ? "off (set --relay-host=… to enable)" : "on"));
-      Thread.currentThread().join();
+            System.out.println(
+                "[bean-index] backend="
+                    + backend.capabilities().name()
+                    + "; settledTip="
+                    + backend.settledTip()
+                    + "; projections="
+                    + (backend.projections().complete() ? "seeded" : "empty/degraded"));
+            System.out.println("[bean-index] " + servers.describe());
+            System.out.println(
+                "[bean-index] submitTransaction "
+                    + (submitter == null
+                        ? "disabled (set --n2c-socket=… to enable)"
+                        : "→ N2C LocalTxSubmission")
+                    + "; live N2N follow "
+                    + (follow == null ? "off (set --relay-host=… to enable)" : "on"));
+            Thread.currentThread().join();
+          });
+    }
+  }
+
+  @FunctionalInterface
+  interface SettledReaderRuntime {
+    void run(SettledBlockReader reader) throws Exception;
+  }
+
+  static void withSettledReader(String path, SettledReaderRuntime runtime) throws Exception {
+    if (path == null) {
+      runtime.run(null);
+      return;
+    }
+    try (SettledBlockReader reader = SettledBlockReader.open(Path.of(path))) {
+      runtime.run(reader);
     }
   }
 
@@ -1768,21 +1798,24 @@ public final class BeanIndexMain {
    * within it).
    */
   private static void catchUpAccounting(
-      Map<String, String> opts, ImmutableDb db, LiveIndex index, RuntimeProjections projections)
+      Map<String, String> opts,
+      SettledBlockReader db,
+      LiveIndex index,
+      RuntimeProjections projections)
       throws IOException {
     // The all-era decoder carries the block issuer the reward calc needs (like the LSM build path).
     catchUpAccounting(opts, db, index, projections, MultiEraBlockDecoder.allEras());
   }
 
   /**
-   * As {@link #catchUpAccounting(Map, ImmutableDb, LiveIndex, RuntimeProjections)} but with an
-   * injectable {@code decoder} — the production caller passes {@code
+   * As {@link #catchUpAccounting(Map, SettledBlockReader, LiveIndex, RuntimeProjections)} but with
+   * an injectable {@code decoder} — the production caller passes {@code
    * MultiEraBlockDecoder.allEras()}; tests inject a synthetic decoder to drive a hand-verifiable
    * settled history. Uses the production relay source ({@link #relayGapSource}) for stage&nbsp;2.
    */
   public static void catchUpAccounting(
       Map<String, String> opts,
-      ImmutableDb db,
+      SettledBlockReader db,
       LiveIndex index,
       RuntimeProjections projections,
       ImmutableDbBackfill.BlockDecoder decoder)
@@ -1805,7 +1838,7 @@ public final class BeanIndexMain {
    */
   public static void catchUpAccounting(
       Map<String, String> opts,
-      ImmutableDb db,
+      SettledBlockReader db,
       LiveIndex index,
       RuntimeProjections projections,
       ImmutableDbBackfill.BlockDecoder decoder,
@@ -2108,7 +2141,7 @@ public final class BeanIndexMain {
     }
     Path lsmDir = Path.of(dir);
     String network = opts.getOrDefault("--network", "preview");
-    try (ImmutableDb db = new ImmutableDb(Path.of(dbPath));
+    try (SettledBlockReader db = SettledBlockReader.open(Path.of(dbPath));
         OffHeapIndex index = new OffHeapIndex(lsmDir)) {
       HandleIndex handleIndex = new HandleIndex();
       DexRegistry dexRegistry = DexRegistry.forNetwork(network);
