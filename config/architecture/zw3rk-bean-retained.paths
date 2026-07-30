@@ -166,6 +166,7 @@ classify	zw3rk-retained	literal	lode/reports/2026-07-24-repository-boundary-post
 classify	zw3rk-retained	literal	lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	lode/reports/2026-07-26-pkg-14-txref-9196949a6.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-27-artifact-bom-v0-readiness.md	lode/reports/2026-07-27-artifact-bom-v0-readiness.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/2026-07-27-tech-debt-sweep-75.md	lode/reports/2026-07-27-tech-debt-sweep-75.md	zw3rk	-	-	-
+classify	zw3rk-retained	literal	lode/reports/2026-07-30-split-semantic-change-audit.md	lode/reports/2026-07-30-split-semantic-change-audit.md	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/command-status.tsv	lode/reports/local-verification-only-20260630T044434Z/command-status.tsv	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/logs/01-wingriders-v2-backfill-load.log	lode/reports/local-verification-only-20260630T044434Z/logs/01-wingriders-v2-backfill-load.log	zw3rk	-	-	-
 classify	zw3rk-retained	literal	lode/reports/local-verification-only-20260630T044434Z/logs/09-public-mempool-recheck.log	lode/reports/local-verification-only-20260630T044434Z/logs/09-public-mempool-recheck.log	zw3rk	-	-	-
