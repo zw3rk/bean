@@ -44,8 +44,8 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -107,6 +107,37 @@ final class ProjectionBundleStoreTest {
           + "21212121212121212121212121212121212121212121a1825820303030303030303030303030303030303030"
           + "303030303030303030303030303000a18268445245505f4b4559581c44444444444444444444444444444444"
           + "44444444444444444444444463594553";
+  private static final String ALL_GOVERNANCE_LEDGER_V1_HEX =
+      "85756265616e2d696e6465782d70726f6a656374696f6e01666c656467657282095820a9a9a9a9a9a9a9a9a9a9a9a9a9"
+          + "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a98b82095820a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
+          + "a9a9a9a9a9a9a9a9a0a0a0a080a0a0a0a082a78258201010101010101010101010101010101010101010101010101010"
+          + "101010101010028402581de1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e18401825820010101"
+          + "0101010101010101010101010101010101010101010101010101010101010b02f6825820101010101010101010101010"
+          + "1010101010101010101010101010101010101010078401581de0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+          + "e0e0e0e0e0e08400f643a10102581c70707070707070707070707070707070707070707070707070707070f682582020"
+          + "20202020202020202020202020202020202020202020202020202020202020008403581de2e2e2e2e2e2e2e2e2e2e2e2"
+          + "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2850282581d3131313131313131313131313131313131313131313131313131"
+          + "313131581d323232323232323232323232323232323232323232323232323232323282070b12581c7272727272727272"
+          + "7272727272727272727272727272727272727272f6825820303030303030303030303030303030303030303030303030"
+          + "3030303030303030018404581de3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3820382582002"
+          + "0202020202020202020202020202020202020202020202020202020202020219fffff682582040404040404040404040"
+          + "40404040404040404040404040404040404040404040008405581de4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+          + "e4e4e4e4e4e4e4e485048258200303030303030303030303030303030303030303030303030303030303030303038282"
+          + "f4581c5555555555555555555555555555555555555555555555555555555582f5581c55555555555555555555555555"
+          + "555555555555555555555555555555828282f4581c565656565656565656565656565656565656565656565656565656"
+          + "56182a8282f5581c56565656565656565656565656565656565656565656565656565656182b82011bffffffffffffff"
+          + "fff68258205050505050505050505050505050505050505050505050505050505050505050008406581de5e5e5e5e5e5"
+          + "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e584058258200404040404040404040404040404040404040404"
+          + "04040404040404040404040404581c626262626262626262626262626262626262626262626262626262628261635820"
+          + "6363636363636363636363636363636363636363636363636363636363636363f6825820606060606060606060606060"
+          + "606060606060606060606060606060606060606019ffff8407581de6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+          + "e6e6e6e6e6e6e6e68106f6a2825820101010101010101010101010101010101010101010101010101010101010101007"
+          + "a2826a43435f484f545f4b4559581ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1624e4f826d"
+          + "43435f484f545f534352495054581ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a16359455382"
+          + "5820606060606060606060606060606060606060606060606060606060606060606019ffffa38268445245505f4b4559"
+          + "581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2674142535441494e826b445245505f534352"
+          + "495054581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2624e4f8268504f4f4c5f4b4559581c"
+          + "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c363594553";
 
   @TempDir Path tmp;
 
@@ -308,8 +339,7 @@ final class ProjectionBundleStoreTest {
     assertEquals(original.ledger().poolParams().keySet(), restored.ledger().poolParams().keySet());
     assertEquals(original.ledger().dreps(), restored.ledger().dreps());
     assertEquals(
-        original.ledger().governance().tabledCount(),
-        restored.ledger().governance().tabledCount());
+        original.ledger().governance().tabledCount(), restored.ledger().governance().tabledCount());
 
     Path rewritten = tmp.resolve("ledger-v1-rewritten");
     List<ProjectionSnapshot> rewrittenSnapshots =
@@ -344,9 +374,9 @@ final class ProjectionBundleStoreTest {
     assertEquals(
         "ledger-449b205277ca0d2022c54b3fc8a29c8b6f86002859bdc2e2970bc071c79e5d4a.cbor",
         firstLedger.path());
+    assertEquals(ALL_GOVERNANCE_LEDGER_V1_HEX, HEX.formatHex(firstBytes));
 
-    ProjectionBundleStore.Bundle restored =
-        ProjectionBundleStore.readBundle(first, firstSnapshots);
+    ProjectionBundleStore.Bundle restored = ProjectionBundleStore.readBundle(first, firstSnapshots);
     assertEquals(
         List.of(
             LedgerGovernanceProjection.HardForkInitiation.class,
@@ -367,6 +397,8 @@ final class ProjectionBundleStoreTest {
                 .findFirst()
                 .orElseThrow();
     assertEquals(List.of(7L, 11L), treasury.withdrawals().stream().map(w -> w.coin()).toList());
+    assertArrayEquals(Fixtures.bytes(29, 0x31), treasury.withdrawals().get(0).rewardAccount());
+    assertArrayEquals(Fixtures.bytes(29, 0x32), treasury.withdrawals().get(1).rewardAccount());
     assertEquals(
         List.of(LedgerGovernanceProjection.Role.values()),
         restored.ledger().governance().votes().values().stream()
@@ -378,6 +410,27 @@ final class ProjectionBundleStoreTest {
         restored.ledger().governance().votes().values().stream()
             .flatMap(votes -> votes.values().stream())
             .collect(java.util.stream.Collectors.toSet()));
+    List<Voter> parameterVoters =
+        List.copyOf(
+            restored.ledger().governance().votesFor(new ActionId(Fixtures.txId(0x10), 7)).keySet());
+    assertEquals(LedgerGovernanceProjection.Role.CC_HOT_KEY, parameterVoters.get(0).role());
+    assertEquals(LedgerGovernanceProjection.Role.CC_HOT_SCRIPT, parameterVoters.get(1).role());
+    assertArrayEquals(parameterVoters.get(0).hash(), parameterVoters.get(1).hash());
+    List<Voter> drepVoters =
+        restored
+            .ledger()
+            .governance()
+            .votesFor(new ActionId(Fixtures.txId(0x60), 0xffff))
+            .keySet()
+            .stream()
+            .filter(
+                voter ->
+                    voter.role() == LedgerGovernanceProjection.Role.DREP_KEY
+                        || voter.role() == LedgerGovernanceProjection.Role.DREP_SCRIPT)
+            .toList();
+    assertEquals(LedgerGovernanceProjection.Role.DREP_KEY, drepVoters.get(0).role());
+    assertEquals(LedgerGovernanceProjection.Role.DREP_SCRIPT, drepVoters.get(1).role());
+    assertArrayEquals(drepVoters.get(0).hash(), drepVoters.get(1).hash());
     assertTrue(
         restored.ledger().governance().tabledProposals().keySet().stream()
             .anyMatch(id -> id.index() == 0xffff));
@@ -388,7 +441,15 @@ final class ProjectionBundleStoreTest {
                 .filter(LedgerGovernanceProjection.UpdateCommittee.class::isInstance)
                 .findFirst()
                 .orElseThrow();
-    assertEquals(BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE), committee.quorum().denominator());
+    assertEquals(
+        BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE), committee.quorum().denominator());
+    assertFalse(committee.removed().get(0).script());
+    assertTrue(committee.removed().get(1).script());
+    assertArrayEquals(committee.removed().get(0).hash(), committee.removed().get(1).hash());
+    assertFalse(committee.added().get(0).credential().script());
+    assertTrue(committee.added().get(1).credential().script());
+    assertArrayEquals(
+        committee.added().get(0).credential().hash(), committee.added().get(1).credential().hash());
 
     Path rewritten = tmp.resolve("all-governance-v1-rewritten");
     List<ProjectionSnapshot> rewrittenSnapshots =
@@ -400,6 +461,30 @@ final class ProjectionBundleStoreTest {
             .orElseThrow();
     assertEquals(firstLedger.contentHash(), rewrittenLedger.contentHash());
     assertArrayEquals(firstBytes, Files.readAllBytes(rewritten.resolve(rewrittenLedger.path())));
+  }
+
+  @Test
+  void rejectsStoredTreasuryTotalThatDoesNotMatchItsWithdrawals() throws Exception {
+    Path dir = tmp.resolve("treasury-total-mismatch");
+    List<ProjectionSnapshot> snapshots =
+        ProjectionBundleStore.writeBundle(dir, allGovernanceV1Bundle());
+    ProjectionSnapshot ledger =
+        snapshots.stream()
+            .filter(snapshot -> snapshot.name().equals(ProjectionBundleStore.LEDGER))
+            .findFirst()
+            .orElseThrow();
+    Path file = dir.resolve(ledger.path());
+    byte[] bytes = Files.readAllBytes(file);
+    byte[] treasury =
+        HEX.parseHex("82070b12581c72727272727272727272727272727272727272727272727272727272");
+    int at = indexOf(bytes, treasury);
+    assertTrue(at >= 0, "treasury tuple marker");
+    bytes[at + 3] = 0x11;
+    Files.write(file, bytes);
+
+    IllegalStateException failure =
+        assertThrows(IllegalStateException.class, () -> ProjectionBundleStore.readLedger(file));
+    assertTrue(failure.getMessage().contains("treasury total"), failure.getMessage());
   }
 
   @Test
@@ -466,9 +551,7 @@ final class ProjectionBundleStoreTest {
     ActionId constitutionId = new ActionId(Fixtures.txId(0x50), 0);
     ActionId infoId = new ActionId(Fixtures.txId(0x60), 0xffff);
     Map<ActionId, Proposal> tabled = new LinkedHashMap<>();
-    tabled.put(
-        infoId,
-        proposal(infoId, 7, 0xE6, new LedgerGovernanceProjection.InfoAction()));
+    tabled.put(infoId, proposal(infoId, 7, 0xE6, new LedgerGovernanceProjection.InfoAction()));
     tabled.put(
         constitutionId,
         proposal(
@@ -478,8 +561,7 @@ final class ProjectionBundleStoreTest {
             new LedgerGovernanceProjection.NewConstitution(
                 Optional.of(new ActionId(Fixtures.txId(0x04), 4)),
                 Optional.of(Fixtures.hash28(0x62)),
-                Optional.of(
-                    new LedgerStateEventProjection.Anchor("c", Fixtures.hash32(0x63))))));
+                Optional.of(new LedgerStateEventProjection.Anchor("c", Fixtures.hash32(0x63))))));
     tabled.put(
         committeeId,
         proposal(
@@ -493,11 +575,11 @@ final class ProjectionBundleStoreTest {
                     new LedgerStateEventProjection.Credential(true, Fixtures.hash28(0x55))),
                 List.of(
                     new LedgerGovernanceProjection.CommitteeMember(
-                        new LedgerStateEventProjection.Credential(
-                            false, Fixtures.hash28(0x56)),
+                        new LedgerStateEventProjection.Credential(false, Fixtures.hash28(0x56)),
                         42),
                     new LedgerGovernanceProjection.CommitteeMember(
-                        new LedgerStateEventProjection.Credential(true, Fixtures.hash28(0x56)), 43)),
+                        new LedgerStateEventProjection.Credential(true, Fixtures.hash28(0x56)),
+                        43)),
                 new LedgerGovernanceProjection.Rational(
                     BigInteger.ONE, BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)))));
     tabled.put(
@@ -540,8 +622,7 @@ final class ProjectionBundleStoreTest {
                 new LedgerGovernanceProjection.ProtocolVersion(11, 2))));
     Map<Voter, Vote> parameterVotes = new LinkedHashMap<>();
     parameterVotes.put(
-        new Voter(LedgerGovernanceProjection.Role.CC_HOT_SCRIPT, Fixtures.hash28(0xA1)),
-        Vote.YES);
+        new Voter(LedgerGovernanceProjection.Role.CC_HOT_SCRIPT, Fixtures.hash28(0xA1)), Vote.YES);
     parameterVotes.put(
         new Voter(LedgerGovernanceProjection.Role.CC_HOT_KEY, Fixtures.hash28(0xA1)), Vote.NO);
     Map<Voter, Vote> infoVotes = new LinkedHashMap<>();
@@ -579,8 +660,7 @@ final class ProjectionBundleStoreTest {
       long deposit,
       int rewardFill,
       LedgerGovernanceProjection.GovernanceAction action) {
-    return new Proposal(
-        id, deposit, Fixtures.bytes(29, rewardFill), action, Optional.empty());
+    return new Proposal(id, deposit, Fixtures.bytes(29, rewardFill), action, Optional.empty());
   }
 
   private static LedgerProjection.Snapshot ledger(IndexPoint tip) {
@@ -590,13 +670,11 @@ final class ProjectionBundleStoreTest {
     LedgerStateEventProjection.Credential drep =
         new LedgerStateEventProjection.Credential(false, Fixtures.hash28(0x0D));
     LedgerStateEventProjection.Anchor anchor =
-        new LedgerStateEventProjection.Anchor(
-            "https://anchor.example/doc", Fixtures.hash32(0x21));
+        new LedgerStateEventProjection.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
     LedgerStateEventProjection.Anchor registryAnchor =
         new LedgerStateEventProjection.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
     ActionId actionId = new ActionId(Fixtures.txId(0x30), 0);
-    Voter voter =
-        new Voter(LedgerGovernanceProjection.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Voter voter = new Voter(LedgerGovernanceProjection.Role.DREP_KEY, Fixtures.hash28(0x44));
     LedgerProjection.GovernanceState governance =
         new LedgerProjection.GovernanceState(
             Map.of(
@@ -726,6 +804,19 @@ final class ProjectionBundleStoreTest {
 
   private static String poolHex() {
     return java.util.HexFormat.of().formatHex(Fixtures.hash28(0x0B));
+  }
+
+  private static int indexOf(byte[] haystack, byte[] needle) {
+    outer:
+    for (int at = 0; at <= haystack.length - needle.length; at++) {
+      for (int offset = 0; offset < needle.length; offset++) {
+        if (haystack[at + offset] != needle[offset]) {
+          continue outer;
+        }
+      }
+      return at;
+    }
+    return -1;
   }
 
   private static void assertProjectionGolden(

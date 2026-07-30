@@ -109,6 +109,33 @@ final class ScanGovApiGovernanceQueryServiceTest {
     assertTrue(api.committeeState().contains("\"committeeState\":null"));
   }
 
+  @Test
+  void absentNestedCommitteeRatioDoesNotErasePresentDrepAndSpoRatios() {
+    ScanGovApi.GovernanceQueryService service =
+        new ScanGovApi.GovernanceQueryService() {
+          @Override
+          public OptionalLong drepVotingPower(Credential drep) {
+            return OptionalLong.empty();
+          }
+
+          @Override
+          public Optional<ScanGovApi.ActionVotingPower> actionVotingPower(ActionId action) {
+            return Optional.of(
+                new ScanGovApi.ActionVotingPower(ratio(1, 2), ratio(2, 3), Optional.empty()));
+          }
+
+          @Override
+          public Optional<ScanGovApi.CommitteeSnapshot> committeeState() {
+            return Optional.empty();
+          }
+        };
+    String action = new ScanGovApi(ledger(), service).action(ACTION).orElseThrow();
+
+    assertTrue(action.contains("\"drep\":{\"numerator\":1,\"denominator\":2"), action);
+    assertTrue(action.contains("\"spo\":{\"numerator\":2,\"denominator\":3"), action);
+    assertTrue(action.contains("\"committee\":null"), action);
+  }
+
   private static LedgerProjection ledger() {
     Proposal proposal =
         new Proposal(
