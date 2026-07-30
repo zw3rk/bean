@@ -31,6 +31,8 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,26 @@ import org.junit.jupiter.api.Test;
  * node-app}.
  */
 final class MultiEraBlockDecoderTest {
+
+  @Test
+  void byronAdaptationDelegatesPrivateValueConstructionToTheProvider() throws IOException {
+    Path source = repositoryRoot().resolve(
+        "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java");
+    String content = Files.readString(source);
+
+    assertFalse(
+        content.contains("import com.zw3rk.bean.ledger.conway.ConwayTx;"),
+        "the consumer must not decode or manufacture a private transaction");
+    assertFalse(
+        content.contains("import com.zw3rk.bean.ledger.conway.Transaction;"),
+        "the consumer must not name the private transaction value family");
+    assertFalse(
+        content.contains("import com.zw3rk.bean.ledger.conway.WitnessSet;"),
+        "the consumer must not manufacture a private witness set");
+    assertFalse(content.contains("new Transaction("), "no private transaction construction");
+    assertFalse(content.contains("new Transaction."), "no private nested value construction");
+    assertFalse(content.contains("new BlockTransaction("), "no private block wrapper construction");
+  }
 
   @Test
   void skipsByronEbbBoundaryBlocks() {
@@ -61,6 +83,17 @@ final class MultiEraBlockDecoderTest {
     try (InputStream in = MultiEraBlockDecoderTest.class.getResourceAsStream("/blocks/" + name)) {
       return in.readAllBytes();
     }
+  }
+
+  private static Path repositoryRoot() {
+    Path current = Path.of("").toAbsolutePath();
+    while (current != null && !Files.isDirectory(current.resolve("bean-index"))) {
+      current = current.getParent();
+    }
+    if (current == null) {
+      throw new IllegalStateException("cannot locate repository root");
+    }
+    return current;
   }
 
   @Test
