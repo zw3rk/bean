@@ -21,6 +21,9 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.api.N2nResponderSession;
+import com.zw3rk.bean.network.protocols.api.OutboundN2nCaptureTransport;
+import com.zw3rk.bean.network.protocols.api.PeerDeliveryObserver;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -45,26 +48,25 @@ import java.util.function.BooleanSupplier;
  *
  * <p>Both capture stacks delegate here so the capture semantics live <b>exactly once</b> (REUSE-2 /
  * SENTRY-6 in {@code lode/reports/2026-07-13-node-relay-sentry-deep-review.md}; previously ~120-180
- * lines were verbatim-duplicated across {@link SentryFollower} and {@link CapturePeerConnection},
- * so every capture-semantics change — e.g. the #173 Dijkstra header fields, the SENTRY-9 tolerant
- * decode — had to land twice or the fleet forked on the {@code peerselection} toggle):
+ * lines were verbatim-duplicated, so every capture-semantics change — e.g. the #173 Dijkstra header
+ * fields, the SENTRY-9 tolerant decode — had to land twice or the fleet forked on the {@code
+ * peerselection} toggle):
  *
  * <ul>
  *   <li>the legacy {@link SentryFollower} owns its own connect/reconnect loop and calls {@link
  *       #followChain} on its foreground thread;
- *   <li>the peer-selection {@link CapturePeerConnection} is driven by the {@code PeerSelectionLoop}
- *       + governor and calls {@link #followChain} from an activate() thread.
+ *   <li>the provider-backed {@link PeerSelectionOutbound} receives copied capture events and calls
+ *       {@link #deliver} without borrowing the provider's mux, protocol clients, or mutable
+ *       governor.
  * </ul>
  *
  * <p>This holds only the capture dependencies shared by both stacks (network tag for keys, the
  * event sink, the bounded seen-state, the policy config, and the optional GLOBAL_DEDUP body
  * coordinator). The genuinely per-stack differences are passed in per call, not baked in: the
  * per-connection {@link Mux}, {@link PeerContext} and {@code running} predicate; the {@code
- * onRollForward} hook (the peer-selection stack marks upstream delivery on its {@code
- * MutablePeerMetrics}, the legacy stack passes a no-op); and the KeepAlive {@code
- * probeImmediately}/{@code onClose} wiring (the legacy stack probes once eagerly then loops with
- * {@code mux::close}; the peer-selection stack probes immediately in-loop and closes via its
- * lifecycle {@code close()}).
+ * onRollForward} hook (the legacy stack passes a no-op); and the KeepAlive {@code
+ * probeImmediately}/{@code onClose} wiring. The provider-backed stack owns those lifecycle concerns
+ * and gives this class only copied facade values.
  */
 final class CaptureFollow {
 
@@ -145,6 +147,36 @@ final class CaptureFollow {
     }
   }
 
+  /**
+   * Deliver one lossless provider-owned capture event through the same owner event semantics as
+   * {@link #followChain}. The provider retains every mux/protocol task and supplies only copied
+   * values plus a one-block fetch capability.
+   */
+  void deliver(
+      OutboundN2nCaptureTransport.CaptureEvent event,
+      PeerContext ctx,
+      OutboundN2nCaptureTransport transport,
+      PeerDeliveryObserver observer) {
+    switch (event) {
+      case OutboundN2nCaptureTransport.CaptureEvent.RollForward forward -> {
+        // Preserve the old upstreamyness signal: any fresh, provider-validated roll-forward marks
+        // the peer served before owner decoding/publishing.
+        observer.observe(new PeerDeliveryObserver.Delivery(forward.peer(), 0, forward.at()));
+        Optional<BlockHeader> decoded = BlockHeader.tryDecode(forward.rawHeaderCbor());
+        if (decoded.isEmpty() || !decoded.get().isParsed()) {
+          return;
+        }
+        BlockHeader header = decoded.get();
+        emitHeaderSeen(header, ctx);
+        if (config.blockPolicy().fetchBody(header.headerHash(), state.seenBlocks())) {
+          fetchAndEmitBody(transport, forward.peer(), forward.point(), header, ctx);
+        }
+      }
+      case OutboundN2nCaptureTransport.CaptureEvent.Rollback rollback ->
+          emitRollback(rollback.point(), rollback.tip(), ctx);
+    }
+  }
+
   /** The peer's current tip (via a findIntersect at origin, which always reports the tip). */
   static Tip peerTip(ChainSyncClient chainSync) {
     ChainSyncMessage atOrigin = chainSync.findIntersect(List.of(Point.ORIGIN));
@@ -192,6 +224,15 @@ final class CaptureFollow {
         ctx);
   }
 
+  /** Emit a rollback from copied provider-owned values. */
+  private void emitRollback(
+      N2nResponderSession.Point to, N2nResponderSession.Tip tip, PeerContext ctx) {
+    sink.publish(
+        new SentryPayload.ChainRollback(
+            to.hash(), to.slot(), tip.point().hash(), tip.point().slot()),
+        ctx);
+  }
+
   /** Fetch a single block body and emit {@code block_body_seen} (edge body-hash verified). */
   private void fetchAndEmitBody(BlockFetchClient blockFetch, BlockHeader header, PeerContext ctx) {
     try {
@@ -200,47 +241,61 @@ final class CaptureFollow {
       if (blocks.isEmpty()) {
         return;
       }
-      byte[] raw = blocks.get(0);
-      VerifyStatus bodyHashOk = VerifyStatus.UNKNOWN;
-      try {
-        BlockView view = BlockView.decode(raw);
-        // ACCEPT-EITHER (#199): verify-and-FLAG under verbatim OR definite-rewrite framing so the
-        // sentry does not false-flag the indefinite-committed half of the mixed magic-164 chain.
-        bodyHashOk =
-            view.bodyHashMatches(view.header().bodyHash())
-                ? VerifyStatus.OK
-                : VerifyStatus.MISMATCH;
-      } catch (RuntimeException undecodable) {
-        bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
-      }
-      byte[] sha = Sha256.of(raw);
-      String ref;
-      if (bodyCoordinator != null) {
-        // GLOBAL_DEDUP: route the block body to the coordinator (claim → direct-R2 PUT), keyed by
-        // the block hash, so each block is stored once fleet-wide.
-        bodyCoordinator.submit(network.tag(), RawObject.Kind.BLOCK, header.headerHash(), raw);
-        ref = "raw/" + network.tag() + "/block/" + HexFormat.of().formatHex(header.headerHash());
-      } else {
-        ref = sink.publishRawObject(new RawObject(RawObject.Kind.BLOCK, sha, raw));
-      }
-      // txCount is left 0 at the edge — extracting the block's tx ids needs the ledger decoder,
-      // which the lightweight edge does not link; the central enricher fills it from the raw bytes.
-      sink.publish(
-          new SentryPayload.BlockBodySeen(
-              header.headerHash(), sha, header.slot(), header.blockNo(), 0, ref, bodyHashOk),
-          ctx);
+      emitBody(blocks.getFirst(), header, ctx);
     } catch (RuntimeException captureFailed) {
       // Best-effort body capture: a fetch error must not abort the header follow.
     }
   }
 
+  /** Fetch a single block through the provider capability and emit it through the owner sink. */
+  private void fetchAndEmitBody(
+      OutboundN2nCaptureTransport transport,
+      PeerDeliveryObserver.Peer peer,
+      N2nResponderSession.Point point,
+      BlockHeader header,
+      PeerContext ctx) {
+    try {
+      transport.fetchBlock(peer, point).ifPresent(raw -> emitBody(raw, header, ctx));
+    } catch (RuntimeException captureFailed) {
+      // Best-effort body capture: a fetch error must not reject the lossless header delivery.
+    }
+  }
+
+  /** Verify, store, and publish one fetched block body independent of its transport. */
+  private void emitBody(byte[] raw, BlockHeader header, PeerContext ctx) {
+    VerifyStatus bodyHashOk = VerifyStatus.UNKNOWN;
+    try {
+      BlockView view = BlockView.decode(raw);
+      // ACCEPT-EITHER (#199): verify-and-FLAG under verbatim OR definite-rewrite framing so the
+      // sentry does not false-flag the indefinite-committed half of the mixed magic-164 chain.
+      bodyHashOk =
+          view.bodyHashMatches(view.header().bodyHash()) ? VerifyStatus.OK : VerifyStatus.MISMATCH;
+    } catch (RuntimeException undecodable) {
+      bodyHashOk = VerifyStatus.MISMATCH; // captured anyway; central decodes the raw bytes
+    }
+    byte[] sha = Sha256.of(raw);
+    String ref;
+    if (bodyCoordinator != null) {
+      // GLOBAL_DEDUP: route the block body to the coordinator (claim → direct-R2 PUT), keyed by
+      // the block hash, so each block is stored once fleet-wide.
+      bodyCoordinator.submit(network.tag(), RawObject.Kind.BLOCK, header.headerHash(), raw);
+      ref = "raw/" + network.tag() + "/block/" + HexFormat.of().formatHex(header.headerHash());
+    } else {
+      ref = sink.publishRawObject(new RawObject(RawObject.Kind.BLOCK, sha, raw));
+    }
+    // txCount is left 0 at the edge — extracting the block's tx ids needs the ledger decoder,
+    // which the lightweight edge does not link; the central enricher fills it from the raw bytes.
+    sink.publish(
+        new SentryPayload.BlockBodySeen(
+            header.headerHash(), sha, header.slot(), header.blockNo(), 0, ref, bodyHashOk),
+        ctx);
+  }
+
   /**
    * Periodically probe the peer over KeepAlive so the relay keeps us hot, tearing the link down on
-   * a probe failure. {@code probeImmediately} sends a first probe before looping (the
-   * peer-selection stack, which starts this on its own thread) or defers to the loop (the legacy
-   * stack, which already probed once eagerly in {@code runConnection}); {@code onClose} is how this
-   * caller tears the connection down ({@code mux::close} for the legacy follower, the lifecycle
-   * {@code close()} for the peer-selection connection).
+   * a probe failure. {@code probeImmediately} controls whether the first probe precedes the sleep;
+   * {@code onClose} tears the legacy connection down. Provider-backed outbound owns its keepalive
+   * lifecycle behind the network facade.
    */
   void periodicKeepAlive(
       KeepAliveClient keepAlive,

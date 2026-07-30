@@ -81,7 +81,8 @@ final class PeerSelectionOutboundNetworkBoundaryTest {
         violations.isEmpty(),
         () -> "sentry outbound still names private network implementation types: " + violations);
 
-    String outbound = Files.readString(repository.resolve(SOURCE_ROOT + "PeerSelectionOutbound.java"));
+    String outbound =
+        Files.readString(repository.resolve(SOURCE_ROOT + "PeerSelectionOutbound.java"));
     for (String facade :
         List.of("OutboundN2nCaptureTransport", "PeerDeliveryObserver", "PeerSelectionRuntime")) {
       assertEquals(
@@ -91,9 +92,7 @@ final class PeerSelectionOutboundNetworkBoundaryTest {
               .filter(
                   line ->
                       line.equals(
-                          "import com.zw3rk.bean.network.protocols.api."
-                              + facade
-                              + ";"))
+                          "import com.zw3rk.bean.network.protocols.api." + facade + ";"))
               .count(),
           () -> "PeerSelectionOutbound.java must import exactly one " + facade + " facade");
     }
