@@ -124,7 +124,7 @@ final class ScanEpochPoolStatsTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(reg))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(reg))))));
     return ledger;
   }
 

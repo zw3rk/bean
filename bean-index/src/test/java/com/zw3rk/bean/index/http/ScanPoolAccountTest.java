@@ -104,14 +104,14 @@ final class ScanPoolAccountTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(0x10, List.of(registration(poolA), registration(poolB)))))));
     ledger.apply(
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x20,
                         List.of(
@@ -122,7 +122,8 @@ final class ScanPoolAccountTest {
             Fixtures.point(300, 0xC3),
             3,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x30, List.of(new Cert.PoolRetire(poolB, 500L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x30, List.of(new Cert.PoolRetire(poolB, 500L)))))));
     return ledger;
   }
 
@@ -322,7 +323,7 @@ final class ScanPoolAccountTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(r))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(r))))));
 
     // Accounting: pool A registered; owner + delegator both registered and delegating to A.
     LedgerState ls = new LedgerState();

@@ -49,7 +49,7 @@ final class LedgerProjectionTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -74,7 +74,8 @@ final class LedgerProjectionTest {
             List.of(Fixtures.hash28(0x77)),
             List.of("relay.example"));
 
-    Cert.Anchor drepAnchor = new Cert.Anchor("https://drep.example/meta.json", Fixtures.hash32(0x21));
+    Cert.Anchor drepAnchor =
+        new Cert.Anchor("https://drep.example/meta.json", Fixtures.hash32(0x21));
     Cert.Anchor proposalAnchor =
         new Cert.Anchor("https://prop.example/rationale", Fixtures.hash32(0x22));
     Cert.Anchor constitutionAnchor =
@@ -92,8 +93,7 @@ final class LedgerProjectionTest {
     Governance.ProposalProcedure constitutionProposal =
         new Governance.ProposalProcedure(
             2_000_000L, Fixtures.bytes(29, 0xE1), constitution, Optional.empty());
-    Governance.Voter voter =
-        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
     Transaction govTx =
         Fixtures.txGov(
@@ -109,14 +109,14 @@ final class LedgerProjectionTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
                             poolRegistration,
                             new Cert.RegDRep(drep, 500L, Optional.of(drepAnchor)),
                             new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
-                Fixtures.btx(govTx))));
+                Fixtures.btxStateEvents(govTx))));
     return p;
   }
 
@@ -157,7 +157,7 @@ final class LedgerProjectionTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(proposeAndVote), Fixtures.btx(vote))));
+            List.of(Fixtures.btxStateEvents(proposeAndVote), Fixtures.btxStateEvents(vote))));
 
     assertEquals(1, p.tabledProposalCount());
     assertEquals(2, p.governance().votesFor(actionId).size());
@@ -177,7 +177,7 @@ final class LedgerProjectionTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x20,
                         List.of(
@@ -209,7 +209,7 @@ final class LedgerProjectionTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
     assertEquals("https://pool.example/meta.json", p.poolMetadata(poolId).orElseThrow().url());
     assertArrayEquals(hash, p.poolMetadata(poolId).orElseThrow().hash());
@@ -220,7 +220,8 @@ final class LedgerProjectionTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
     assertTrue(p.poolMetadata(poolId).isEmpty(), "retirement clears the metadata anchor");
     p.rollbackTo(Fixtures.point(100, 0xA1));
     assertEquals(
@@ -251,7 +252,9 @@ final class LedgerProjectionTest {
         new IngestBlock(
             Fixtures.point(6_000, 0xB6),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x30, List.of(new Cert.RegDRep(drep, 500L)))))));
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x30, List.of(new Cert.RegDRep(drep, 500L)))))));
     assertEquals(6_000, p.tip().orElseThrow().slot());
     assertEquals(1, p.poolAnchors().size(), "the seeded pool anchor survives a follow-on apply");
   }
@@ -266,7 +269,8 @@ final class LedgerProjectionTest {
     assertEquals(p.tip(), restored.tip());
     assertEquals(1, restored.registeredPoolCount());
     assertArrayEquals(vrf, restored.poolVrf(poolId).orElseThrow());
-    assertEquals("https://pool.example/meta.json", restored.poolMetadata(poolId).orElseThrow().url());
+    assertEquals(
+        "https://pool.example/meta.json", restored.poolMetadata(poolId).orElseThrow().url());
     assertEquals(1_000_000L, restored.poolParams().get(poolHex).pledge());
     assertArrayEquals(poolId, restored.delegationOf(staker).orElseThrow());
     assertEquals(1, restored.delegations().size());
@@ -278,8 +282,7 @@ final class LedgerProjectionTest {
     assertEquals(2, restored.tabledProposalCount());
 
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
-    Governance.Voter voter =
-        new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
+    Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
     assertEquals(Governance.Vote.YES, restored.governance().votesFor(actionId).get(voter));
     assertEquals(1, restored.governance().votes().size());
   }
@@ -295,7 +298,9 @@ final class LedgerProjectionTest {
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.UnRegDRep(drep, 500L)))))));
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.UnRegDRep(drep, 500L)))))));
 
     restored.rollbackTo(baseline);
     assertTrue(restored.isRegisteredDRep(drep));
@@ -333,7 +338,7 @@ final class LedgerProjectionTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf))),
                     Fixtures.emptyWits(),
                     null,

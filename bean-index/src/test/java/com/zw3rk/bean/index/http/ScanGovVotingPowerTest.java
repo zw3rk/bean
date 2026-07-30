@@ -54,7 +54,7 @@ final class ScanGovVotingPowerTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(

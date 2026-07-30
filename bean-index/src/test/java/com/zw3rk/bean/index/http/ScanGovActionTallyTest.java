@@ -140,7 +140,7 @@ final class ScanGovActionTallyTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -151,14 +151,16 @@ final class ScanGovActionTallyTest {
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     GovActionId action = new GovActionId(propTx.txId(), 0);
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     // Block 3: DRep A votes YES, pool P votes YES (B and Q abstain from voting).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
             new Voter(Role.DREP_KEY, drepA.hash()), Map.of(action, Vote.YES),
             new Voter(Role.POOL_KEY, poolP), Map.of(action, Vote.YES));
     Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
     return action;
   }
 
@@ -244,7 +246,7 @@ final class ScanGovActionTallyTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -255,7 +257,8 @@ final class ScanGovActionTallyTest {
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     GovActionId action = new GovActionId(propTx.txId(), 0);
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     // Block 3: DRep A + pool P vote YES; committee hot1 YES, hot2 NO, hot3 YES (hot3 resigned).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
@@ -265,7 +268,8 @@ final class ScanGovActionTallyTest {
             new Voter(Role.CC_HOT_KEY, hot2.hash()), Map.of(action, Vote.NO),
             new Voter(Role.CC_HOT_KEY, hot3.hash()), Map.of(action, Vote.YES));
     Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
     return action;
   }
 

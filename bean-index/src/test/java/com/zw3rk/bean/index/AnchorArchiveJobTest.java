@@ -71,7 +71,7 @@ final class AnchorArchiveJobTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
 
     Map<String, byte[]> stored = new HashMap<>();
@@ -140,7 +140,7 @@ final class AnchorArchiveJobTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(

@@ -64,15 +64,15 @@ final class BlockAnchorFeedTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
                             new Cert.PoolRegister(
                                 Fixtures.hash28(0x0B), Fixtures.hash32(0x0C), poolRef),
                             new Cert.RegDRep(drep, 500L, Optional.of(drepAnchor))))),
-                Fixtures.btx(Fixtures.txGov(0x30, governance)),
-                Fixtures.btx(
+                Fixtures.btxStateEvents(Fixtures.txGov(0x30, governance)),
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x40,
                         List.of(
@@ -80,8 +80,7 @@ final class BlockAnchorFeedTest {
                                 Fixtures.hash28(0x55),
                                 Fixtures.hash32(0x56),
                                 new Cert.PoolRegister.MetadataRef(
-                                    "https://invalid.example/meta.json",
-                                    Fixtures.hash32(0x57))))),
+                                    "https://invalid.example/meta.json", Fixtures.hash32(0x57))))),
                     Fixtures.emptyWits(),
                     null,
                     false)));
@@ -92,8 +91,7 @@ final class BlockAnchorFeedTest {
     Map<String, AnchorRecord> byKind =
         anchors.stream().collect(Collectors.toMap(AnchorRecord::kind, r -> r));
     assertEquals("https://pool.example/meta.json", byKind.get("pool").url());
-    assertEquals(
-        "key:" + HexFormat.of().formatHex(drep.hash()), byKind.get("drep").subjectId());
+    assertEquals("key:" + HexFormat.of().formatHex(drep.hash()), byKind.get("drep").subjectId());
     assertEquals("https://proposal.example/rationale", byKind.get("gov_action").url());
     assertEquals("https://constitution.example/doc", byKind.get("constitution").url());
     assertEquals(

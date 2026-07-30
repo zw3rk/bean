@@ -20,12 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
@@ -47,10 +46,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Koios-parity governance routes ({@code /gov/*}) served from {@link LedgerProjection} (WS-2). Seeds a
- * pool + DRep registration, an InfoAction proposal, and a DRep/CC/SPO vote on it, then exercises
- * proposal_list (with embedded votes + tally), vote_list, drep_list/info/metadata, drep_votes,
- * committee_votes, and pool_votes. Negative: unknown drep/pool 404, malformed hash 400.
+ * Koios-parity governance routes ({@code /gov/*}) served from {@link LedgerProjection} (WS-2).
+ * Seeds a pool + DRep registration, an InfoAction proposal, and a DRep/CC/SPO vote on it, then
+ * exercises proposal_list (with embedded votes + tally), vote_list, drep_list/info/metadata,
+ * drep_votes, committee_votes, and pool_votes. Negative: unknown drep/pool 404, malformed hash 400.
  */
 final class RichHttpServerGovTest {
 
@@ -91,22 +90,28 @@ final class RichHttpServerGovTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
                             poolReg(),
                             new Cert.RegDRep(
-                                Credential.keyHash(drepHash), 500_000L, Optional.of(drepAnchor))))))));
+                                Credential.keyHash(drepHash),
+                                500_000L,
+                                Optional.of(drepAnchor))))))));
 
     // Block 2: table an InfoAction proposal. Its GovActionId is (propTx.txId(), 0).
     Cert.Anchor propAnchor = new Cert.Anchor("https://prop.example/why", Fixtures.hash32(0x77));
     ProposalProcedure prop =
         new ProposalProcedure(
-            1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction(), Optional.of(propAnchor));
+            1_000_000L,
+            Fixtures.bytes(29, 0xE0),
+            new GovAction.InfoAction(),
+            Optional.of(propAnchor));
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     propTxHex = HEX.formatHex(propTx.txId());
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
 
     // Block 3: a DRep (yes), CC (no), and SPO (abstain) vote on that proposal.
     GovActionId action = new GovActionId(propTx.txId(), 0);
@@ -116,7 +121,8 @@ final class RichHttpServerGovTest {
             new Voter(Role.CC_HOT_KEY, ccHash), Map.of(action, Vote.NO),
             new Voter(Role.POOL_KEY, poolId), Map.of(action, Vote.ABSTAIN));
     Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
 
     server = new RichHttpServer(new InMemoryIndex(), null, null, ledger);
     base = "http://127.0.0.1:" + server.start(0);

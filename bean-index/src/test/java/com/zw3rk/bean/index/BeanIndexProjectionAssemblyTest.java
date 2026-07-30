@@ -765,7 +765,7 @@ final class BeanIndexProjectionAssemblyTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txMint(
                         0x20,
                         List.of(),
@@ -777,14 +777,14 @@ final class BeanIndexProjectionAssemblyTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x30,
                         List.of(
                             poolRegistration,
                             new Cert.RegDRep(drep, 500L),
                             new Cert.DelegStaking(staker, new Cert.Delegatee.Stake(poolId))))),
-                Fixtures.btx(govTx)));
+                Fixtures.btxStateEvents(govTx)));
     IngestBlock dexBlock = dexPoolBlock(300, 0xC3, 3, 0x40, "pool-a", 1_000_000L, 1000L);
     IngestBlock dexTradeBlock = dexPoolBlock(400, 0xD4, 4, 0x41, "pool-a", 1_100_000L, 900L);
     return new ProjectionFixture(
@@ -1082,7 +1082,7 @@ final class BeanIndexProjectionAssemblyTest {
     return new IngestBlock(
         Fixtures.point(slot, hashFill),
         blockNo,
-        List.of(Fixtures.btx(Fixtures.tx(txid, List.of(), List.of(out)))));
+        List.of(Fixtures.btxStateEvents(Fixtures.tx(txid, List.of(), List.of(out)))));
   }
 
   private static byte[] validAllEraBlockBytes() throws Exception {
@@ -1116,7 +1116,7 @@ final class BeanIndexProjectionAssemblyTest {
         point,
         1,
         List.of(
-            Fixtures.btx(
+            Fixtures.btxStateEvents(
                 Fixtures.txCerts(txIdFill, List.of(new Cert.PoolRegister(poolId, vrf, ref))))));
   }
 }

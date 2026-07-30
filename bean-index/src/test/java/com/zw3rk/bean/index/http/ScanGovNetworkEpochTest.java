@@ -85,7 +85,7 @@ final class ScanGovNetworkEpochTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -101,7 +101,8 @@ final class ScanGovNetworkEpochTest {
             Optional.of(new Cert.Anchor("https://prop.example/why", Fixtures.hash32(0x77))));
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     actionId = HEX.formatHex(propTx.txId()) + "#0";
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
 
     GovActionId action = new GovActionId(propTx.txId(), 0);
     Map<Voter, Map<GovActionId, Vote>> votes =
@@ -112,7 +113,9 @@ final class ScanGovNetworkEpochTest {
         new IngestBlock(
             Fixtures.point(300, 0xC3),
             3,
-            List.of(Fixtures.btx(Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
     return ledger;
   }
 

@@ -72,7 +72,7 @@ final class GovAnchorFeedTest {
     Transaction tx = Fixtures.txGov(0x30, gov);
 
     LedgerProjection proj = new LedgerProjection();
-    proj.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btx(tx))));
+    proj.apply(new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of(Fixtures.btxStateEvents(tx))));
 
     List<AnchorRecord> govAnchors = AnchorFeed.govAnchors(proj, "preview");
     assertEquals(3, govAnchors.size(), "proposal + constitution + vote anchors");

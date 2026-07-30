@@ -57,7 +57,7 @@ final class LedgerProjectionPoolParamsTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(registration()))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(registration()))))));
     return p;
   }
 
@@ -82,7 +82,8 @@ final class LedgerProjectionPoolParamsTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
 
     LedgerProjection.PoolParams retired = p.poolParams().get(idHex);
     assertEquals(
@@ -105,12 +106,13 @@ final class LedgerProjectionPoolParamsTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
     p.apply(
         new IngestBlock(
             Fixtures.point(300, 0xC3),
             3,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x30, List.of(registration()))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x30, List.of(registration()))))));
     assertTrue(
         p.poolParams().get(idHex).retiredEpoch().isEmpty(),
         "a later re-registration cancels the scheduled retirement");
@@ -124,7 +126,8 @@ final class LedgerProjectionPoolParamsTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 300L)))))));
 
     LedgerProjection restored = new LedgerProjection();
     restored.restore(p.snapshot());

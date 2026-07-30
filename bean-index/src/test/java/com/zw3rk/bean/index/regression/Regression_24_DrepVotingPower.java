@@ -55,7 +55,7 @@ final class Regression_24_DrepVotingPower {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10, List.of(new Cert.RegDRep(drep, 500_000L, Optional.empty())))))));
 

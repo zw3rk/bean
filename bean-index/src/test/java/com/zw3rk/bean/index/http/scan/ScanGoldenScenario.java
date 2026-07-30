@@ -327,7 +327,7 @@ final class ScanGoldenScenario {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(reg))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(reg))))));
     OptionalLong retire = optLong(in, "retireEpoch");
     if (retire.isPresent()) {
       ledger.apply(
@@ -335,7 +335,7 @@ final class ScanGoldenScenario {
               Fixtures.point(200, 0xB2),
               2,
               List.of(
-                  Fixtures.btx(
+                  Fixtures.btxStateEvents(
                       Fixtures.txCerts(
                           0x20, List.of(new Cert.PoolRetire(poolId, retire.getAsLong())))))));
     }
@@ -350,7 +350,9 @@ final class ScanGoldenScenario {
       }
       ledger.apply(
           new IngestBlock(
-              Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(Fixtures.txCerts(0x30, delegs)))));
+              Fixtures.point(300, 0xC3),
+              3,
+              List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x30, delegs)))));
     }
     return new ScanPoolApi(ledger, null, 0).pool(poolId).orElseThrow();
   }
@@ -397,7 +399,7 @@ final class ScanGoldenScenario {
               Fixtures.point(100, 0xA1),
               1,
               List.of(
-                  Fixtures.btx(
+                  Fixtures.btxStateEvents(
                       Fixtures.txCerts(
                           0x10,
                           List.of(
@@ -420,7 +422,8 @@ final class ScanGoldenScenario {
                     str(in, "anchorUrl"),
                     Fixtures.hash32((int) longVal(in, "anchorHashFill", 0x77)))));
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     GovActionId action = new GovActionId(propTx.txId(), 0);
     Map<Voter, Map<GovActionId, Vote>> votes = new LinkedHashMap<>();
     votes.put(
@@ -433,7 +436,9 @@ final class ScanGoldenScenario {
         new IngestBlock(
             Fixtures.point(300, 0xC3),
             3,
-            List.of(Fixtures.btx(Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
     return new ScanGovApi(ledger).action(action).orElseThrow();
   }
 
@@ -447,7 +452,7 @@ final class ScanGoldenScenario {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -471,7 +476,8 @@ final class ScanGoldenScenario {
                         new GovAction.InfoAction(),
                         Optional.empty())),
                 Map.of()));
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     GovActionId action = new GovActionId(propTx.txId(), 0);
     Role role = isScript ? Role.DREP_SCRIPT : Role.DREP_KEY;
     Map<Voter, Map<GovActionId, Vote>> votes =
@@ -480,7 +486,9 @@ final class ScanGoldenScenario {
         new IngestBlock(
             Fixtures.point(300, 0xC3),
             3,
-            List.of(Fixtures.btx(Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
     return new ScanGovApi(ledger).drep(cred).orElseThrow();
   }
 

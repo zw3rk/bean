@@ -57,7 +57,7 @@ final class PoolDimFeedTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(reg))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(reg))))));
     return p;
   }
 
@@ -102,13 +102,14 @@ final class PoolDimFeedTest {
         new IngestBlock(
             Fixtures.point(100, 0xA1),
             1,
-            List.of(Fixtures.btx(Fixtures.txCerts(0x10, List.of(reg))))));
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(reg))))));
     p.apply(
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 412L)))))));
+                Fixtures.btxStateEvents(
+                    Fixtures.txCerts(0x20, List.of(new Cert.PoolRetire(poolId, 412L)))))));
 
     PoolDimFeed.PoolDimRecord r =
         PoolDimFeed.fromProjection(p, "preview", 411L, 1_700_000_000L).get(0);

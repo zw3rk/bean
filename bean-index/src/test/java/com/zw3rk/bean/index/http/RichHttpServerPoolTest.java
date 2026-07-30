@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.ledger.conway.Cert;
@@ -38,9 +38,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Koios-parity pool-registry routes ({@code /pool/*}, {@code /pools}) served from {@link
- * LedgerProjection} (WS-1, lode/plan/koios-parity-roadmap.md). Positive: pool_info (by hex + bech32),
- * pool_list, pool_delegators, pool_updates, pool_retirements. Negative: unknown pool 404, malformed id
- * 400, and a "ledger not enabled" 400 when the server is wired without a projection.
+ * LedgerProjection} (WS-1, lode/plan/koios-parity-roadmap.md). Positive: pool_info (by hex +
+ * bech32), pool_list, pool_delegators, pool_updates, pool_retirements. Negative: unknown pool 404,
+ * malformed id 400, and a "ledger not enabled" 400 when the server is wired without a projection.
  */
 final class RichHttpServerPoolTest {
 
@@ -71,7 +71,8 @@ final class RichHttpServerPoolTest {
     return new Cert.PoolRegister(
         poolId,
         vrf,
-        new Cert.PoolRegister.MetadataRef("https://pool.example/meta.json", com.zw3rk.bean.index.Fixtures.hash32(0x0F)),
+        new Cert.PoolRegister.MetadataRef(
+            "https://pool.example/meta.json", com.zw3rk.bean.index.Fixtures.hash32(0x0F)),
         1_000_000L,
         340L,
         0.03,
@@ -89,7 +90,7 @@ final class RichHttpServerPoolTest {
             com.zw3rk.bean.index.Fixtures.point(100, 0xA1),
             1,
             List.of(
-                com.zw3rk.bean.index.Fixtures.btx(
+                com.zw3rk.bean.index.Fixtures.btxStateEvents(
                     com.zw3rk.bean.index.Fixtures.txCerts(
                         0x10, List.of(registration(poolA), registration(poolB)))))));
     // Block 2: delegate one stake credential to pool A.
@@ -98,7 +99,7 @@ final class RichHttpServerPoolTest {
             com.zw3rk.bean.index.Fixtures.point(200, 0xB2),
             2,
             List.of(
-                com.zw3rk.bean.index.Fixtures.btx(
+                com.zw3rk.bean.index.Fixtures.btxStateEvents(
                     com.zw3rk.bean.index.Fixtures.txCerts(
                         0x20,
                         List.of(
@@ -111,7 +112,7 @@ final class RichHttpServerPoolTest {
             com.zw3rk.bean.index.Fixtures.point(300, 0xC3),
             3,
             List.of(
-                com.zw3rk.bean.index.Fixtures.btx(
+                com.zw3rk.bean.index.Fixtures.btxStateEvents(
                     com.zw3rk.bean.index.Fixtures.txCerts(
                         0x30, List.of(new Cert.PoolRetire(poolB, 500L)))))));
 
@@ -168,7 +169,10 @@ final class RichHttpServerPoolTest {
     assertTrue(r.body().contains("\"delegator_count\":1"), r.body());
     assertTrue(r.body().contains(HEX.formatHex(delegator)), r.body());
     // Pool B has no delegators.
-    assertTrue(get("/pool/" + HEX.formatHex(poolB) + "/delegators").body().contains("\"delegator_count\":0"));
+    assertTrue(
+        get("/pool/" + HEX.formatHex(poolB) + "/delegators")
+            .body()
+            .contains("\"delegator_count\":0"));
   }
 
   @Test

@@ -123,7 +123,7 @@ final class Regression_70_GovActionStakeWeightedTally {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
                         List.of(
@@ -134,14 +134,16 @@ final class Regression_70_GovActionStakeWeightedTally {
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     GovActionId action = new GovActionId(propTx.txId(), 0);
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
             new Voter(Role.DREP_KEY, drepA.hash()), Map.of(action, Vote.YES),
             new Voter(Role.DREP_KEY, drepB.hash()), Map.of(action, Vote.ABSTAIN),
             new Voter(Role.POOL_KEY, poolP), Map.of(action, Vote.YES));
     Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
     return action;
   }
 

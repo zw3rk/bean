@@ -57,7 +57,7 @@ final class PoolAnchorFeedTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(0x10, List.of(new Cert.PoolRegister(poolId, vrf, ref)))))));
 
     List<AnchorRecord> anchors = AnchorFeed.poolAnchors(proj, "preview");
@@ -95,7 +95,7 @@ final class PoolAnchorFeedTest {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10, List.of(new Cert.RegDRep(drep, 500L, Optional.of(anchor))))))));
 

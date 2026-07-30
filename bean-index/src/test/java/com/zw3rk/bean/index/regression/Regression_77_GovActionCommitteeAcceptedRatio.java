@@ -139,14 +139,15 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
             Fixtures.point(100, 0xA1),
             1,
             List.of(
-                Fixtures.btx(
+                Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10, List.of(new Cert.RegDRep(drepA, 500_000L, Optional.empty())))))));
     ProposalProcedure prop =
         new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
     Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
     GovActionId action = new GovActionId(propTx.txId(), 0);
-    ledger.apply(new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btx(propTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
     // hot1 YES, hot2 NO, hot3 YES (hot3's cold has resigned, so it does not count).
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
@@ -154,7 +155,8 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
             new Voter(Role.CC_HOT_KEY, hot2.hash()), Map.of(action, Vote.NO),
             new Voter(Role.CC_HOT_KEY, hot3.hash()), Map.of(action, Vote.YES));
     Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btx(voteTx))));
+    ledger.apply(
+        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
     return action;
   }
 
