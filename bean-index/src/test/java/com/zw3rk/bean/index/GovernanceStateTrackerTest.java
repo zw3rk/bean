@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -59,15 +59,14 @@ final class GovernanceStateTrackerTest {
         staker, new Cert.Delegatee.StakeVote(pool, new Cert.DRep.Cred(drep)), 2_000_000L);
   }
 
-  private static Cert.DRep cred(Credential c) {
-    return new Cert.DRep.Cred(c);
+  private static LedgerStateEventProjection.DRep cred(Credential credential) {
+    return new LedgerStateEventProjection.CredentialDRep(
+        new LedgerStateEventProjection.Credential(credential.isScript(), credential.hash()));
   }
 
   private static IngestBlock block(long slot, int hash, long blockNo, Cert... certs) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, certs)));
   }
 
   // -------------------------------------------------------------------- positive
@@ -138,12 +137,7 @@ final class GovernanceStateTrackerTest {
   @Test
   void invalidTransactionsAreNotFolded() {
     GovernanceStateTracker t = new GovernanceStateTracker();
-    BlockTransaction invalid =
-        Fixtures.btx(
-            Fixtures.txCerts(0x11, List.of(voteDeleg(s1, drepA))),
-            Fixtures.emptyWits(),
-            null,
-            false);
+    var invalid = Fixtures.btxCerts(false, voteDeleg(s1, drepA));
     t.apply(new IngestBlock(Fixtures.point(100, 0x11), 1, List.of(invalid)));
     assertEquals(0L, t.votingPowerOf(cred(drepA), stake)); // phase-2-failed tx applies no certs
   }
@@ -166,5 +160,26 @@ final class GovernanceStateTrackerTest {
     t.rollbackToOrigin();
     assertEquals(0L, t.votingPowerOf(cred(drepA), stake));
     assertTrue(t.tip().isEmpty());
+  }
+
+  @Test
+  void certificateOrderWithinABlockIsPreservedAndRollsBackAsOneUnit() {
+    GovernanceStateTracker t = new GovernanceStateTracker();
+    t.apply(block(100, 0x11, 1, voteDeleg(s1, drepA)));
+
+    t.apply(
+        block(
+            200,
+            0x22,
+            2,
+            voteDeleg(s1, drepB),
+            new Cert.UnRegStaking(s1, OptionalLong.empty()),
+            voteDeleg(s1, drepB)));
+    assertEquals(10_000_000L, t.votingPowerOf(cred(drepB), stake));
+    assertEquals(0L, t.votingPowerOf(cred(drepA), stake));
+
+    t.rollbackTo(Fixtures.point(100, 0x11));
+    assertEquals(10_000_000L, t.votingPowerOf(cred(drepA), stake));
+    assertEquals(0L, t.votingPowerOf(cred(drepB), stake));
   }
 }

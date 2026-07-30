@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.CredentialDRep;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.DRep;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
@@ -39,12 +39,12 @@ import java.util.function.ToLongFunction;
  * the DRep) tracks. It folds the same blocks the index does, off the same {@link ChainEventBus},
  * and is rollback-aware (an inverse-op journal mirroring {@link LedgerProjection}).
  *
- * <p><b>What it tracks:</b> for every stake credential, the {@link Cert.DRep} it currently
+ * <p><b>What it tracks:</b> for every stake credential, the owner-neutral {@link DRep} it currently
  * delegates its <em>vote</em> to — set by a {@code vote_deleg}/{@code stake_vote_deleg} certificate
  * (Conway on-chain tags 9/10) or a {@code (stake_)vote_reg_deleg} certificate (tags 12/13), and
- * cleared when the credential deregisters ({@code unreg_staking}). Pool-only delegations ({@code
- * Delegatee.Stake}) carry no vote target and are ignored. A reverse index (DRep → its delegating
- * credentials) makes {@link #votingPowerOf} an O(delegators) fold.
+ * cleared when the credential deregisters ({@code unreg_staking}). Pool-only delegations carry no
+ * vote target and are ignored. A reverse index (DRep → its delegating credentials) makes {@link
+ * #votingPowerOf} an O(delegators) fold.
  *
  * <p><b>Voting power</b> = the total <em>active</em> stake of the credentials that vote-delegate to
  * a DRep. This class only owns the delegation graph; the per-credential stake is supplied by the
@@ -66,10 +66,10 @@ import java.util.function.ToLongFunction;
 public final class GovernanceStateTracker {
 
   /** Stake credential → the DRep it currently vote-delegates to. */
-  private final Map<Credential, Cert.DRep> voteDelegation = new HashMap<>();
+  private final Map<Credential, DRep> voteDelegation = new HashMap<>();
 
   /** Reverse index: DRep → the set of stake credentials that vote-delegate to it. */
-  private final Map<Cert.DRep, Set<Credential>> delegatorsByDrep = new HashMap<>();
+  private final Map<DRep, Set<Credential>> delegatorsByDrep = new HashMap<>();
 
   private final Deque<Undo> undoLog = new ArrayDeque<>();
   private final int maxRollbackDepth;
@@ -96,13 +96,11 @@ public final class GovernanceStateTracker {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip);
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue; // phase-2-failed txs apply no certificates (only collateral)
-      }
-      Transaction tx = btx.tx();
-      for (Cert cert : tx.certificates().certs()) {
-        foldCert(undo, cert);
+    for (var transaction : block.transactions()) {
+      for (LedgerStateEventProjection.VoteEvent event :
+          LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())
+              .vote()) {
+        foldVoteEvent(undo, event);
       }
     }
     undoLog.addLast(undo);
@@ -112,30 +110,22 @@ public final class GovernanceStateTracker {
     tip = block.point();
   }
 
-  private void foldCert(Undo undo, Cert cert) {
-    switch (cert) {
-      case Cert.DelegStaking d ->
-          voteTargetOf(d.delegatee()).ifPresent(dr -> set(undo, d.stake(), dr));
-      case Cert.RegDeleg d -> voteTargetOf(d.delegatee()).ifPresent(dr -> set(undo, d.stake(), dr));
-      case Cert.UnRegStaking u -> clear(undo, u.stake());
-      default -> {
-        /* pool-only delegations + pool/DRep/committee certs carry no vote-delegation edge */
-      }
+  private void foldVoteEvent(Undo undo, LedgerStateEventProjection.VoteEvent event) {
+    switch (event) {
+      case LedgerStateEventProjection.VoteDelegated delegation ->
+          set(undo, credential(delegation.credential()), delegation.drep());
+      case LedgerStateEventProjection.VoteDelegationCleared cleared ->
+          clear(undo, credential(cleared.credential()));
     }
   }
 
-  /** The vote target of a delegatee, if it carries one ({@code Stake}-only delegations do not). */
-  private static Optional<Cert.DRep> voteTargetOf(Cert.Delegatee delegatee) {
-    return switch (delegatee) {
-      case Cert.Delegatee.Vote v -> Optional.of(v.drep());
-      case Cert.Delegatee.StakeVote sv -> Optional.of(sv.drep());
-      case Cert.Delegatee.Stake ignored -> Optional.empty();
-    };
+  private static Credential credential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
   }
 
   /** Point {@code stake}'s vote delegation at {@code drep}, keeping the reverse index in step. */
-  private void set(Undo undo, Credential stake, Cert.DRep drep) {
-    Cert.DRep prev = voteDelegation.put(stake, drep);
+  private void set(Undo undo, Credential stake, DRep drep) {
+    DRep prev = voteDelegation.put(stake, drep);
     if (Objects.equals(prev, drep)) {
       return; // no-op re-delegation to the same DRep: nothing to invert
     }
@@ -157,7 +147,7 @@ public final class GovernanceStateTracker {
 
   /** Drop {@code stake}'s vote delegation (it deregistered), keeping the reverse index in step. */
   private void clear(Undo undo, Credential stake) {
-    Cert.DRep prev = voteDelegation.remove(stake);
+    DRep prev = voteDelegation.remove(stake);
     if (prev == null) {
       return;
     }
@@ -169,11 +159,11 @@ public final class GovernanceStateTracker {
         });
   }
 
-  private void addDelegator(Cert.DRep drep, Credential stake) {
+  private void addDelegator(DRep drep, Credential stake) {
     delegatorsByDrep.computeIfAbsent(drep, k -> new HashSet<>()).add(stake);
   }
 
-  private void removeDelegator(Cert.DRep drep, Credential stake) {
+  private void removeDelegator(DRep drep, Credential stake) {
     Set<Credential> set = delegatorsByDrep.get(drep);
     if (set != null && set.remove(stake) && set.isEmpty()) {
       delegatorsByDrep.remove(drep);
@@ -210,30 +200,29 @@ public final class GovernanceStateTracker {
   }
 
   /** The DRep a stake credential currently vote-delegates to, if any. */
-  public Optional<Cert.DRep> voteDelegationOf(Credential stake) {
+  public Optional<DRep> voteDelegationOf(Credential stake) {
     return Optional.ofNullable(voteDelegation.get(stake));
   }
 
   /**
-   * A read-only view of the whole {@code staker → Cert.DRep} vote-delegation graph — the forward
-   * map this tracker folds. Symmetric with ledger-conway's {@code
-   * VoteDelegationState.delegations()}; {@link BeanRatifyInputs#voteDelegationState} bridges it to
-   * that ledger-conway type so the Conway ratify/enact engine can weight DRep votes by stake. The
-   * returned map is an unmodifiable live view — read it on the writer thread (like every other
-   * query here).
+   * A read-only view of the whole {@code staker → DRep} vote-delegation graph — the forward map
+   * this tracker folds. Symmetric with ledger-conway's {@code VoteDelegationState.delegations()};
+   * {@link BeanRatifyInputs#voteDelegationState} bridges it to that ledger-conway type so the
+   * Conway ratify/enact engine can weight DRep votes by stake. The returned map is an unmodifiable
+   * live view — read it on the writer thread (like every other query here).
    */
-  public Map<Credential, Cert.DRep> voteDelegations() {
+  public Map<Credential, DRep> voteDelegations() {
     return Collections.unmodifiableMap(voteDelegation);
   }
 
   /** The stake credentials that currently vote-delegate to {@code drep}. Returns a copy. */
-  public Set<Credential> delegatorsOf(Cert.DRep drep) {
+  public Set<Credential> delegatorsOf(DRep drep) {
     Set<Credential> set = delegatorsByDrep.get(drep);
     return set == null ? Set.of() : Collections.unmodifiableSet(new HashSet<>(set));
   }
 
   /** How many stake credentials currently vote-delegate to {@code drep}. */
-  public int delegatorCount(Cert.DRep drep) {
+  public int delegatorCount(DRep drep) {
     Set<Credential> set = delegatorsByDrep.get(drep);
     return set == null ? 0 : set.size();
   }
@@ -242,7 +231,7 @@ public final class GovernanceStateTracker {
    * The stake-weighted voting power of {@code drep} = the sum of {@code stakeOf} over every
    * credential that vote-delegates to it. 0 for a DRep with no delegators.
    */
-  public long votingPowerOf(Cert.DRep drep, ToLongFunction<Credential> stakeOf) {
+  public long votingPowerOf(DRep drep, ToLongFunction<Credential> stakeOf) {
     Objects.requireNonNull(stakeOf, "stakeOf");
     Set<Credential> set = delegatorsByDrep.get(drep);
     if (set == null) {
@@ -258,7 +247,11 @@ public final class GovernanceStateTracker {
   /** Convenience: {@link #votingPowerOf} for a credential (non-predefined) DRep. */
   public long votingPowerOfCredential(
       Credential drepCredential, ToLongFunction<Credential> stakeOf) {
-    return votingPowerOf(new Cert.DRep.Cred(drepCredential), stakeOf);
+    return votingPowerOf(
+        new CredentialDRep(
+            new LedgerStateEventProjection.Credential(
+                drepCredential.isScript(), drepCredential.hash())),
+        stakeOf);
   }
 
   /** The number of distinct DReps that currently hold at least one vote delegation. */

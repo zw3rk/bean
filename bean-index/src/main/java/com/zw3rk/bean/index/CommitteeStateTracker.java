@@ -215,7 +215,8 @@ public final class CommitteeStateTracker {
     }
     for (var transaction : block.transactions()) {
       for (LedgerStateEventProjection.CommitteeEvent event :
-          LedgerStateEventProjection.fromBlockTransaction(transaction).committee()) {
+          LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())
+              .committee()) {
         foldCommitteeEvent(undo, event);
       }
     }

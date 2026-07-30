@@ -77,9 +77,7 @@ final class BeanRatifyInputsTest {
 
   private static IngestBlock block(long slot, int hash, long blockNo, Cert... certs) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, certs)));
   }
 
   private static ToLongFunction<Credential> forMap(Map<Credential, Long> m) {

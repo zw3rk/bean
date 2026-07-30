@@ -71,14 +71,11 @@ final class ScanGovVotingPowerTest {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x20,
-                        List.of(
-                            new Cert.DelegStaking(
-                                s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
-                            new Cert.DelegStaking(
-                                s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA)))))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.DelegStaking(s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
+                    new Cert.DelegStaking(
+                        s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA)))))));
     return t;
   }
 

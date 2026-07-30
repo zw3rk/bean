@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,9 +51,10 @@ import java.util.function.ToLongFunction;
  *
  * <ul>
  *   <li>the <b>DRep stake distribution</b> — the {@link GovernanceStateTracker} vote-delegation
- *       graph (staker → {@link Cert.DRep}) bridged to a ledger-conway {@link VoteDelegationState}
- *       (see {@link #voteDelegationState}) and weighted by the ratification {@code set}-snapshot
- *       stake ({@code LedgerAccountingProjection.ledger().setSnapshotStakeOf}); {@link
+ *       graph (staker → {@link LedgerStateEventProjection.DRep}) bridged to a ledger-conway {@link
+ *       VoteDelegationState} (see {@link #voteDelegationState}) and weighted by the ratification
+ *       {@code set}-snapshot stake ({@code
+ *       LedgerAccountingProjection.ledger().setSnapshotStakeOf}); {@link
  *       com.zw3rk.bean.ledger.conway.DRepStakeDistribution#from} then drops stake behind
  *       unregistered DRep credentials (the upstream {@code computeDRepDistr} rule);
  *   <li>the <b>SPO stake</b> — the per-pool {@code set}-snapshot stake ({@link
@@ -68,12 +70,10 @@ import java.util.function.ToLongFunction;
  * passed in), the DRep-expiry predicate, the {@link CommitteeState} (supplied by #69 later; a
  * {@code null} committee is treated as {@link #emptyCommittee()}), and the per-action expiry.
  *
- * <p><b>The {@code Cert.DRep} ↔ {@code DelegationCerts.DRep} mismatch:</b> the bean-index tracker
- * types its graph with {@link Cert.DRep} ({@code Cred}/{@code AlwaysAbstain}/{@code
- * AlwaysNoConfidence}), whereas the ledger-conway {@link VoteDelegationState}/{@code
- * DRepStakeDistribution} use {@link DelegationCerts.DRep} ({@code Credentialed}/{@code
- * Abstain}/{@code NoConfidence}). {@link #toLedgerDRep}/{@link #fromLedgerDRep} are the value-exact
- * bridge; {@link #voteDelegationState} applies it across the whole graph.
+ * <p><b>The projection-DRep ↔ ledger-DRep mismatch:</b> the bean-index tracker types its graph with
+ * the owner-neutral {@link LedgerStateEventProjection.DRep}, whereas the ledger-conway {@link
+ * VoteDelegationState}/{@code DRepStakeDistribution} use {@link DelegationCerts.DRep}. {@link
+ * #voteDelegationState} applies the value-exact bridge across the whole graph.
  *
  * <p>Pure and unit-testable; the recurring boundary trigger + candidate-vs-oracle comparison live
  * in the callers (#70/#71).
@@ -107,15 +107,29 @@ public final class BeanRatifyInputs {
     };
   }
 
+  /** Map the tracker's owner-neutral DRep target to the ledger ratification target. */
+  public static DelegationCerts.DRep toLedgerDRep(LedgerStateEventProjection.DRep drep) {
+    return switch (drep) {
+      case LedgerStateEventProjection.CredentialDRep c ->
+          new DelegationCerts.DRep.Credentialed(credential(c.credential()));
+      case LedgerStateEventProjection.AlwaysAbstain ignored -> new DelegationCerts.DRep.Abstain();
+      case LedgerStateEventProjection.AlwaysNoConfidence ignored ->
+          new DelegationCerts.DRep.NoConfidence();
+    };
+  }
+
+  private static Credential credential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
+  }
+
   /**
    * Bridge the {@link GovernanceStateTracker}'s vote-delegation graph into a ledger-conway {@link
-   * VoteDelegationState}: every {@code staker → Cert.DRep} edge becomes a {@code staker →
-   * DelegationCerts.DRep} delegation (via {@link #toLedgerDRep}), and {@code registeredDReps}
-   * populates the state's registered-DRep set. The registered set is <em>injected</em> because the
-   * tracker owns only delegation state — DRep registration/deregistration is DRep-lifecycle state
-   * it does not fold — so the ratification-correct "drop stake behind an unregistered DRep
-   * credential" rule (applied later by {@code DRepStakeDistribution.from}) needs the registry from
-   * the caller.
+   * VoteDelegationState}: every owner-neutral {@code staker → DRep} edge becomes a {@code staker →
+   * DelegationCerts.DRep} delegation, and {@code registeredDReps} populates the state's
+   * registered-DRep set. The registered set is <em>injected</em> because the tracker owns only
+   * delegation state — DRep registration/deregistration is DRep-lifecycle state it does not fold —
+   * so the ratification-correct "drop stake behind an unregistered DRep credential" rule (applied
+   * later by {@code DRepStakeDistribution.from}) needs the registry from the caller.
    *
    * <p>Uses only ledger-conway's public API ({@link VoteDelegationState#applyAll} over a single
    * synthetic {@link TxDelegations} carrying all delegations + registrations), so it stays a thin,
@@ -123,7 +137,7 @@ public final class BeanRatifyInputs {
    */
   public static VoteDelegationState voteDelegationState(
       GovernanceStateTracker govTracker, Set<Credential> registeredDReps) {
-    Map<Credential, Cert.DRep> graph = govTracker.voteDelegations();
+    Map<Credential, LedgerStateEventProjection.DRep> graph = govTracker.voteDelegations();
     List<VoteDelegation> delegations = new ArrayList<>(graph.size());
     graph.forEach(
         (staker, drep) -> delegations.add(new VoteDelegation(staker, toLedgerDRep(drep))));
@@ -201,7 +215,7 @@ public final class BeanRatifyInputs {
    * committee / per-action-expiry are supplied by the caller (a {@code null} committee ⇒ {@link
    * #emptyCommittee()}).
    *
-   * @param govTracker the vote-delegation graph (staker → {@link Cert.DRep})
+   * @param govTracker the owner-neutral vote-delegation graph
    * @param accounting the ledger-accounting projection (the {@code set}-snapshot stake + per-pool
    *     distribution)
    * @param registeredDReps the currently-registered DRep credentials (the DRep registry — a

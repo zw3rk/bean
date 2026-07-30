@@ -57,9 +57,7 @@ final class ScanCommitteeStateTest {
         new IngestBlock(
             Fixtures.point(100, 0x11),
             1,
-            List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(0x11, List.of(new Cert.AuthHotCommittee(coldA, hotA)))))));
+            List.of(Fixtures.btxCerts(true, new Cert.AuthHotCommittee(coldA, hotA)))));
     return t;
   }
 

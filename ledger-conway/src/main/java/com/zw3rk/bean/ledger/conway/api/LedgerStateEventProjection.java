@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -41,9 +44,24 @@ public final class LedgerStateEventProjection {
    * Project one trusted decoded block transaction. A phase-2-invalid transaction has no ledger
    * state events because only its collateral effects apply.
    */
-  public static Events fromBlockTransaction(BlockTransaction transaction) {
+  static Events fromBlockTransaction(BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
     return transaction.valid() ? fromTransaction(transaction.tx()) : Events.EMPTY;
+  }
+
+  /**
+   * Project one exact Conway transaction body and its phase-2 validity.
+   *
+   * <p>The body must contain exactly one complete CBOR item with no trailing bytes. It is decoded
+   * even when {@code phase2Valid} is false, so malformed input never degrades to an apparently
+   * valid empty event set. A well-formed phase-2-invalid body produces no state events because only
+   * its collateral effects apply.
+   */
+  public static Events fromBody(byte[] bodyCbor, boolean phase2Valid) {
+    byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+    requireSingleCborItem(snapshot, "bodyCbor");
+    Transaction transaction = ConwayTx.decodeBody(snapshot);
+    return phase2Valid ? fromTransaction(transaction) : Events.EMPTY;
   }
 
   /**
@@ -61,22 +79,30 @@ public final class LedgerStateEventProjection {
     Objects.requireNonNull(transaction, "transaction");
     List<StakeEvent> stake = new ArrayList<>();
     List<CommitteeEvent> committee = new ArrayList<>();
+    List<VoteEvent> vote = new ArrayList<>();
     for (Cert certificate : transaction.certificates().certs()) {
       switch (certificate) {
         case Cert.RegStaking registration ->
             stake.add(
                 new StakeRegistered(credential(registration.stake()), registration.deposit()));
-        case Cert.UnRegStaking deregistration ->
-            stake.add(
-                new StakeUnregistered(credential(deregistration.stake()), deregistration.refund()));
-        case Cert.DelegStaking delegation ->
-            stake.add(
-                new StakeDelegated(credential(delegation.stake()), pool(delegation.delegatee())));
+        case Cert.UnRegStaking deregistration -> {
+          Credential projected = credential(deregistration.stake());
+          stake.add(new StakeUnregistered(projected, deregistration.refund()));
+          vote.add(new VoteDelegationCleared(projected));
+        }
+        case Cert.DelegStaking delegation -> {
+          Credential projected = credential(delegation.stake());
+          stake.add(new StakeDelegated(projected, pool(delegation.delegatee())));
+          voteTarget(delegation.delegatee())
+              .ifPresent(target -> vote.add(new VoteDelegated(projected, target)));
+        }
         case Cert.RegDeleg registrationAndDelegation -> {
           Credential projected = credential(registrationAndDelegation.stake());
           stake.add(
               new StakeRegistered(projected, OptionalLong.of(registrationAndDelegation.deposit())));
           stake.add(new StakeDelegated(projected, pool(registrationAndDelegation.delegatee())));
+          voteTarget(registrationAndDelegation.delegatee())
+              .ifPresent(target -> vote.add(new VoteDelegated(projected, target)));
         }
         case Cert.AuthHotCommittee authorization ->
             committee.add(
@@ -89,7 +115,7 @@ public final class LedgerStateEventProjection {
         }
       }
     }
-    return new Events(stake, committee);
+    return new Events(stake, committee, vote);
   }
 
   private static Credential credential(com.zw3rk.bean.ledger.conway.Credential credential) {
@@ -104,14 +130,40 @@ public final class LedgerStateEventProjection {
     };
   }
 
-  /** Ordered state events grouped by independently consumed state domains. */
-  public record Events(List<StakeEvent> stake, List<CommitteeEvent> committee) {
+  private static Optional<DRep> voteTarget(Cert.Delegatee delegatee) {
+    return switch (delegatee) {
+      case Cert.Delegatee.Stake ignored -> Optional.empty();
+      case Cert.Delegatee.Vote vote -> Optional.of(drep(vote.drep()));
+      case Cert.Delegatee.StakeVote stakeAndVote -> Optional.of(drep(stakeAndVote.drep()));
+    };
+  }
 
-    static final Events EMPTY = new Events(List.of(), List.of());
+  private static DRep drep(Cert.DRep drep) {
+    return switch (drep) {
+      case Cert.DRep.Cred credentialed -> new CredentialDRep(credential(credentialed.credential()));
+      case Cert.DRep.AlwaysAbstain ignored -> new AlwaysAbstain();
+      case Cert.DRep.AlwaysNoConfidence ignored -> new AlwaysNoConfidence();
+    };
+  }
+
+  private static void requireSingleCborItem(byte[] bytes, String label) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
+    reader.readRawItem();
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException(label + " has trailing bytes");
+    }
+  }
+
+  /** Ordered state events grouped by independently consumed state domains. */
+  public record Events(
+      List<StakeEvent> stake, List<CommitteeEvent> committee, List<VoteEvent> vote) {
+
+    static final Events EMPTY = new Events(List.of(), List.of(), List.of());
 
     public Events {
       stake = List.copyOf(Objects.requireNonNull(stake, "stake"));
       committee = List.copyOf(Objects.requireNonNull(committee, "committee"));
+      vote = List.copyOf(Objects.requireNonNull(vote, "vote"));
     }
   }
 
@@ -145,6 +197,43 @@ public final class LedgerStateEventProjection {
       pool = pool == null ? Optional.empty() : pool;
     }
   }
+
+  /** A vote-delegation graph change, in certificate order. */
+  public sealed interface VoteEvent permits VoteDelegated, VoteDelegationCleared {}
+
+  /** A stake credential delegates its voting power to a DRep target. */
+  public record VoteDelegated(Credential credential, DRep drep) implements VoteEvent {
+
+    public VoteDelegated {
+      Objects.requireNonNull(credential, "credential");
+      Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  /** A stake credential deregisters, clearing any existing vote delegation. */
+  public record VoteDelegationCleared(Credential credential) implements VoteEvent {
+
+    public VoteDelegationCleared {
+      Objects.requireNonNull(credential, "credential");
+    }
+  }
+
+  /** An owner-neutral DRep delegation target. */
+  public sealed interface DRep permits CredentialDRep, AlwaysAbstain, AlwaysNoConfidence {}
+
+  /** A registered DRep identified by a key- or script-based credential. */
+  public record CredentialDRep(Credential credential) implements DRep {
+
+    public CredentialDRep {
+      Objects.requireNonNull(credential, "credential");
+    }
+  }
+
+  /** The predefined DRep that always abstains. */
+  public record AlwaysAbstain() implements DRep {}
+
+  /** The predefined DRep that always votes no-confidence. */
+  public record AlwaysNoConfidence() implements DRep {}
 
   /** A constitutional-committee authorization or resignation. */
   public sealed interface CommitteeEvent permits CommitteeHotAuthorized, CommitteeColdResigned {}
@@ -180,6 +269,18 @@ public final class LedgerStateEventProjection {
     public byte[] hash() {
       return hash.clone();
     }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Credential that
+          && script == that.script
+          && Arrays.equals(hash, that.hash);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Boolean.hashCode(script) + Arrays.hashCode(hash);
+    }
   }
 
   /** An immutable stake-pool identifier. */
@@ -195,6 +296,16 @@ public final class LedgerStateEventProjection {
     @Override
     public byte[] id() {
       return id.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Pool that && Arrays.equals(id, that.id);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(id);
     }
   }
 }

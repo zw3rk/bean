@@ -156,6 +156,11 @@ final class LedgerStateEventProjectionTest {
     byte[] exposed = projected.hash();
     exposed[0] = 0;
     assertEquals((byte) 0x66, projected.hash()[0]);
+
+    LedgerStateEventProjection.Credential sameValue =
+        new LedgerStateEventProjection.Credential(false, filled(28, 0x66));
+    assertEquals(projected, sameValue);
+    assertEquals(projected.hashCode(), sameValue.hashCode());
   }
 
   @Test

@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.CommitteeStateTracker.Member;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
@@ -58,9 +57,7 @@ final class CommitteeStateTrackerTest {
 
   private static IngestBlock block(long slot, int hash, long blockNo, Cert... certs) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, certs)));
   }
 
   /** An empty block (no certs) at which an enacted governance action is applied. */
@@ -181,12 +178,7 @@ final class CommitteeStateTrackerTest {
   @Test
   void invalidTransactionsAreNotFolded() {
     CommitteeStateTracker t = seeded();
-    BlockTransaction invalid =
-        Fixtures.btx(
-            Fixtures.txCerts(0x11, List.of(new Cert.AuthHotCommittee(coldA, hotA))),
-            Fixtures.emptyWits(),
-            null,
-            false);
+    var invalid = Fixtures.btxCerts(false, new Cert.AuthHotCommittee(coldA, hotA));
     t.apply(new IngestBlock(Fixtures.point(100, 0x11), 1, List.of(invalid)));
     // phase-2-failed tx applies no certs: coldA still holds no hot credential.
     assertTrue(t.member(coldA).orElseThrow().hotCredential().isEmpty());

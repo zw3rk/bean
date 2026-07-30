@@ -103,12 +103,10 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
             Fixtures.point(150, 0xD1),
             1,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x20,
-                        List.of(
-                            new Cert.DelegStaking(
-                                s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA)))))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.DelegStaking(
+                        s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA)))))));
     return t;
   }
 
@@ -132,9 +130,7 @@ final class Regression_77_GovActionCommitteeAcceptedRatio {
 
   private static IngestBlock committeeBlock(long slot, int hash, long blockNo, Cert... certs) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, certs)));
   }
 
   private GovActionId seedLedger(LedgerProjection ledger) {

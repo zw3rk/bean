@@ -120,16 +120,12 @@ final class ScanGovActionTallyTest {
             Fixtures.point(150, 0xD1),
             1,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x20,
-                        List.of(
-                            new Cert.DelegStaking(
-                                s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
-                            new Cert.DelegStaking(
-                                s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
-                            new Cert.DelegStaking(
-                                s3, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepB)))))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.DelegStaking(s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
+                    new Cert.DelegStaking(s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
+                    new Cert.DelegStaking(
+                        s3, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepB)))))));
     return t;
   }
 
@@ -234,9 +230,7 @@ final class ScanGovActionTallyTest {
 
   private static IngestBlock committeeBlock(long slot, int hash, long blockNo, Cert... certs) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(certs)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, certs)));
   }
 
   /**

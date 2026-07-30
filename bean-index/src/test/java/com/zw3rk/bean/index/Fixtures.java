@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -226,6 +227,112 @@ public final class Fixtures {
   /** A valid block transaction with an empty witness set and no metadata. */
   public static BlockTransaction btx(Transaction tx) {
     return btx(tx, emptyWits(), null, true);
+  }
+
+  /** A validity-tagged block transaction whose exact body bytes carry the given certificates. */
+  public static BlockTransaction btxCerts(boolean valid, Cert... certs) {
+    CborWriter writer =
+        new CborWriter().writeMapHeader(1).writeUInt(4).writeArrayHeader(certs.length);
+    for (Cert cert : certs) {
+      writeCert(writer, cert);
+    }
+    byte[] body = writer.toByteArray();
+    return new BlockTransaction(
+        ConwayTx.decodeBody(body), body, emptyWits(), new byte[0], null, valid);
+  }
+
+  private static void writeCert(CborWriter writer, Cert cert) {
+    switch (cert) {
+      case Cert.RegStaking registration -> {
+        writer.writeArrayHeader(registration.deposit().isPresent() ? 3 : 2);
+        writer.writeUInt(registration.deposit().isPresent() ? 7 : 0);
+        writeCredential(writer, registration.stake());
+        registration.deposit().ifPresent(writer::writeUInt);
+      }
+      case Cert.UnRegStaking deregistration -> {
+        writer.writeArrayHeader(deregistration.refund().isPresent() ? 3 : 2);
+        writer.writeUInt(deregistration.refund().isPresent() ? 8 : 1);
+        writeCredential(writer, deregistration.stake());
+        deregistration.refund().ifPresent(writer::writeUInt);
+      }
+      case Cert.DelegStaking delegation -> {
+        switch (delegation.delegatee()) {
+          case Cert.Delegatee.Stake stake -> {
+            writer.writeArrayHeader(3).writeUInt(2);
+            writeCredential(writer, delegation.stake());
+            writer.writeBytes(stake.poolId());
+          }
+          case Cert.Delegatee.Vote vote -> {
+            writer.writeArrayHeader(3).writeUInt(9);
+            writeCredential(writer, delegation.stake());
+            writeDRep(writer, vote.drep());
+          }
+          case Cert.Delegatee.StakeVote stakeAndVote -> {
+            writer.writeArrayHeader(4).writeUInt(10);
+            writeCredential(writer, delegation.stake());
+            writer.writeBytes(stakeAndVote.poolId());
+            writeDRep(writer, stakeAndVote.drep());
+          }
+        }
+      }
+      case Cert.RegDeleg registrationAndDelegation -> {
+        switch (registrationAndDelegation.delegatee()) {
+          case Cert.Delegatee.Stake stake -> {
+            writer.writeArrayHeader(4).writeUInt(11);
+            writeCredential(writer, registrationAndDelegation.stake());
+            writer.writeBytes(stake.poolId()).writeUInt(registrationAndDelegation.deposit());
+          }
+          case Cert.Delegatee.Vote vote -> {
+            writer.writeArrayHeader(4).writeUInt(12);
+            writeCredential(writer, registrationAndDelegation.stake());
+            writeDRep(writer, vote.drep());
+            writer.writeUInt(registrationAndDelegation.deposit());
+          }
+          case Cert.Delegatee.StakeVote stakeAndVote -> {
+            writer.writeArrayHeader(5).writeUInt(13);
+            writeCredential(writer, registrationAndDelegation.stake());
+            writer.writeBytes(stakeAndVote.poolId());
+            writeDRep(writer, stakeAndVote.drep());
+            writer.writeUInt(registrationAndDelegation.deposit());
+          }
+        }
+      }
+      case Cert.AuthHotCommittee authorization -> {
+        writer.writeArrayHeader(3).writeUInt(14);
+        writeCredential(writer, authorization.cold());
+        writeCredential(writer, authorization.hot());
+      }
+      case Cert.ResignColdCommittee resignation -> {
+        writer.writeArrayHeader(3).writeUInt(15);
+        writeCredential(writer, resignation.cold());
+        writer.writeNull();
+      }
+      default ->
+          throw new IllegalArgumentException(
+              "unsupported certificate fixture: " + cert.getClass().getName());
+    }
+  }
+
+  private static void writeCredential(CborWriter writer, Credential credential) {
+    writer
+        .writeArrayHeader(2)
+        .writeUInt(credential.isScript() ? 1 : 0)
+        .writeBytes(credential.hash());
+  }
+
+  private static void writeDRep(CborWriter writer, Cert.DRep drep) {
+    switch (drep) {
+      case Cert.DRep.Cred credentialed -> {
+        writer.writeArrayHeader(2);
+        writeCredentialTypeAndHash(writer, credentialed.credential());
+      }
+      case Cert.DRep.AlwaysAbstain ignored -> writer.writeArrayHeader(1).writeUInt(2);
+      case Cert.DRep.AlwaysNoConfidence ignored -> writer.writeArrayHeader(1).writeUInt(3);
+    }
+  }
+
+  private static void writeCredentialTypeAndHash(CborWriter writer, Credential credential) {
+    writer.writeUInt(credential.isScript() ? 1 : 0).writeBytes(credential.hash());
   }
 
   // ---- CIP-25 (label 721) auxiliary-data builders ----------------------------------------------

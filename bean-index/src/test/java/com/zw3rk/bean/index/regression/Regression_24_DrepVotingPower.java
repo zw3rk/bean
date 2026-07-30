@@ -66,14 +66,12 @@ final class Regression_24_DrepVotingPower {
             Fixtures.point(200, 0xB2),
             2,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x20,
-                        List.of(
-                            new Cert.RegDeleg(
-                                staker,
-                                new Cert.Delegatee.StakeVote(pool, new Cert.DRep.Cred(drep)),
-                                2_000_000L)))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.RegDeleg(
+                        staker,
+                        new Cert.Delegatee.StakeVote(pool, new Cert.DRep.Cred(drep)),
+                        2_000_000L)))));
 
     ToLongFunction<Credential> stake = c -> Map.of(staker, 42_000_000L).getOrDefault(c, 0L);
     ScanGovApi api = new ScanGovApi(ledger, gov, stake);

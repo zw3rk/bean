@@ -197,12 +197,10 @@ final class RatifyEnactmentWiringTest {
             new IndexPoint(100, f32(0x11)),
             1,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x11,
-                        List.of(
-                            new Cert.DelegStaking(
-                                STAKER, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drep)))))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.DelegStaking(
+                        STAKER, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drep)))))));
 
     // The committee: one authorized member (hot = CC_HOT), term epoch 500, ½ quorum — bridged
     // as-of the seed epoch exactly as installRatifyEnactment does.
@@ -214,10 +212,8 @@ final class RatifyEnactmentWiringTest {
             new IndexPoint(120, f32(0x12)),
             2,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x12,
-                        List.of(new Cert.AuthHotCommittee(cold, Credential.keyHash(CC_HOT))))))));
+                Fixtures.btxCerts(
+                    true, new Cert.AuthHotCommittee(cold, Credential.keyHash(CC_HOT))))));
     CommitteeState committee =
         BeanRatifyInputs.committeeStateFrom(committeeTracker, accounting.currentEpoch());
 

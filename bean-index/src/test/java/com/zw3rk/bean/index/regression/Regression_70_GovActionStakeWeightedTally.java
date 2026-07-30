@@ -108,16 +108,12 @@ final class Regression_70_GovActionStakeWeightedTally {
             Fixtures.point(150, 0xD1),
             1,
             List.of(
-                Fixtures.btx(
-                    Fixtures.txCerts(
-                        0x20,
-                        List.of(
-                            new Cert.DelegStaking(
-                                s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
-                            new Cert.DelegStaking(
-                                s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepB))),
-                            new Cert.DelegStaking(
-                                s3, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepC)))))))));
+                Fixtures.btxCerts(
+                    true,
+                    new Cert.DelegStaking(s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
+                    new Cert.DelegStaking(s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepB))),
+                    new Cert.DelegStaking(
+                        s3, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepC)))))));
     return t;
   }
 

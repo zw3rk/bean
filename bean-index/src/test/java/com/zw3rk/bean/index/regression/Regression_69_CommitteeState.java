@@ -49,9 +49,7 @@ final class Regression_69_CommitteeState {
 
   private static IngestBlock block(long slot, int hash, long blockNo, Cert cert) {
     return new IngestBlock(
-        Fixtures.point(slot, hash),
-        blockNo,
-        List.of(Fixtures.btx(Fixtures.txCerts(hash, List.of(cert)))));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, cert)));
   }
 
   @Test
