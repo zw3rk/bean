@@ -54,7 +54,7 @@ public final class AnchorFeed {
     List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
     for (int i = 0; i < block.transactions().size(); i++) {
       var btx = block.transactions().get(i);
-      if (!btx.valid()) {
+      if (!btx.transaction().phase2Valid()) {
         continue;
       }
       LedgerStateEvents.project(block, i)

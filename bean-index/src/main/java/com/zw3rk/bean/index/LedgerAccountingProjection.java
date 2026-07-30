@@ -242,30 +242,33 @@ public final class LedgerAccountingProjection implements ScanGovApi.GovernanceQu
       var transaction = source.transactions().get(index);
       if (protocolMajor >= 0 && protocolMajor <= 1) {
         List<InputRef> inputs =
-            transaction.tx().inputs().stream()
+            transaction.transaction().inputs().stream()
                 .map(input -> new InputRef(input.txId(), input.index()))
                 .toList();
         List<Output> outputs =
-            transaction.tx().outputs().stream()
+            transaction.transaction().outputs().stream()
                 .map(
                     output -> {
-                      if (output.value().hasMultiAsset()) {
+                      if (!output.value().assets().isEmpty()) {
                         throw new IllegalArgumentException(
                             "Byron transaction output cannot contain native assets");
                       }
                       return new Output(
-                          output.address(), new Value(output.value().coin(), List.of()));
+                          output.address(), new Value(output.value().lovelace(), List.of()));
                     })
                 .toList();
-        mapped.add(new ByronTransaction(transaction.tx().txId(), inputs, outputs));
+        mapped.add(new ByronTransaction(transaction.transaction().txId(), inputs, outputs));
       } else {
-        byte[] body = transaction.bodyBytes();
+        byte[] body = transaction.transaction().components().bodyCbor();
         if (body == null || body.length == 0) {
           throw new IllegalArgumentException(
               "Shelley-family transaction " + index + " has no exact body bytes");
         }
         mapped.add(
-            new BodyTransaction(body, transaction.valid(), bodyFormat(currentEra, protocolMajor)));
+            new BodyTransaction(
+                body,
+                transaction.transaction().phase2Valid(),
+                bodyFormat(currentEra, protocolMajor)));
       }
     }
     return List.copyOf(mapped);

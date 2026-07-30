@@ -17,7 +17,6 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -38,7 +37,7 @@ public final class BlockProjector {
       output.add(
           new IndexMutation.PutBlockProtocol(block.slot(), block.protoMajor(), block.protoMinor()));
     }
-    List<BlockTransaction> transactions = block.transactions();
+    List<LedgerIndexingProjection.IndexingView> transactions = block.transactions();
     for (int index = 0; index < transactions.size(); index++) {
       projectTransaction(output, transactions.get(index), block.point(), block.blockNo(), index);
     }
@@ -47,12 +46,10 @@ public final class BlockProjector {
 
   private static void projectTransaction(
       List<IndexMutation> output,
-      BlockTransaction blockTransaction,
+      LedgerIndexingProjection.IndexingView projected,
       IndexPoint point,
       long blockNumber,
       int blockIndex) {
-    LedgerIndexingProjection.IndexingView projected =
-        LedgerIndexingProjection.fromBlockTransaction(blockTransaction);
     byte[] transactionId = projected.transaction().txId();
 
     output.add(

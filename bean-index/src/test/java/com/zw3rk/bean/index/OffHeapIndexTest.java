@@ -33,12 +33,14 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -65,7 +67,8 @@ final class OffHeapIndexTest {
     }
   }
 
-  private static List<BlockTransaction> txs(String fixture) throws IOException {
+  private static List<LedgerIndexingProjection.IndexingView> txs(String fixture)
+      throws IOException {
     return MultiEraBlockDecoder.transactions(fixture(fixture)).orElseThrow();
   }
 
@@ -550,7 +553,11 @@ final class OffHeapIndexTest {
   }
 
   private static void apply(
-      InMemoryIndex heap, OffHeapIndex off, long slot, long blockNo, List<BlockTransaction> txs) {
+      InMemoryIndex heap,
+      OffHeapIndex off,
+      long slot,
+      long blockNo,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> txs) {
     IndexPoint point = new IndexPoint(slot, hashOf(slot));
     heap.apply(new IngestBlock(point, blockNo, txs));
     off.apply(new IngestBlock(point, blockNo, txs));

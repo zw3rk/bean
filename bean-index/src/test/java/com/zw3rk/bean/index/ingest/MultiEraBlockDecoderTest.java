@@ -25,8 +25,8 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.InMemoryIndex;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The all-era ingest decode ({@link MultiEraBlockDecoder}) on <b>real</b> on-chain blocks: a Byron
  * main block (arm 1), a multi-tx Byron block, and an Alonzo segwit block (arm 5) — proving
- * bean-index can project pre-Conway eras into its {@link BlockTransaction} model, the from-genesis
+ * bean-index can project pre-Conway eras into its neutral transaction model, the from-genesis
  * foundation. Byron is ada-only (no assets/datums/scripts); the segwit eras decode via the {@code
  * preConway} value domain. Fixtures are real chain blocks vendored from {@code ledger-byron}/{@code
  * node-app}.
@@ -100,39 +100,38 @@ final class MultiEraBlockDecoderTest {
 
   @Test
   void decodesByronMainBlock() throws IOException {
-    List<BlockTransaction> txs =
+    List<LedgerIndexingProjection.IndexingView> txs =
         MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-1tx.cbor")).orElseThrow();
     assertEquals(1, txs.size(), "the 1-tx Byron main block");
-    BlockTransaction btx = txs.get(0);
-    assertTrue(btx.valid(), "Byron has no phase-2 — every tx is valid");
-    assertEquals(32, btx.tx().txId().length, "Byron TxId = Blake2b256(verbatim tx)");
-    assertFalse(btx.tx().inputs().isEmpty(), "Byron tx spends inputs");
-    assertFalse(btx.tx().outputs().isEmpty(), "Byron tx produces outputs");
-    Transaction.Output o = btx.tx().outputs().get(0);
+    LedgerIndexingProjection.IndexingView btx = txs.get(0);
+    assertTrue(btx.transaction().phase2Valid(), "Byron has no phase-2 — every tx is valid");
+    assertEquals(32, btx.transaction().txId().length, "Byron TxId = Blake2b256(verbatim tx)");
+    assertFalse(btx.transaction().inputs().isEmpty(), "Byron tx spends inputs");
+    assertFalse(btx.transaction().outputs().isEmpty(), "Byron tx produces outputs");
+    LedgerTransactionProjection.Output o = btx.transaction().outputs().get(0);
     assertTrue(o.address().length > 0, "Byron output carries a bootstrap address");
-    assertTrue(o.value().coin() > 0, "Byron output carries lovelace");
-    assertTrue(
-        o.value().multiAsset().quantities().isEmpty(), "Byron is ada-only — no native assets");
+    assertTrue(o.value().lovelace() > 0, "Byron output carries lovelace");
+    assertTrue(o.value().assets().isEmpty(), "Byron is ada-only — no native assets");
   }
 
   @Test
   void decodesByronMultiTxBlock() throws IOException {
-    List<BlockTransaction> txs =
+    List<LedgerIndexingProjection.IndexingView> txs =
         MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-multitx.cbor"))
             .orElseThrow();
     assertEquals(3, txs.size(), "the multi-tx Byron block (3 txs)");
-    txs.forEach(btx -> assertFalse(btx.tx().outputs().isEmpty()));
+    txs.forEach(btx -> assertFalse(btx.transaction().outputs().isEmpty()));
   }
 
   @Test
   void projectsAByronOutputIntoAQueryableMatch() throws IOException {
     // End-to-end: decode a Byron block, fold it into the index, and resolve the output by its
     // bootstrap address — the from-genesis projection (pre-Conway eras become queryable Matches).
-    List<BlockTransaction> txs =
+    List<LedgerIndexingProjection.IndexingView> txs =
         MultiEraBlockDecoder.transactions(fixture("mainnet-byron-block-1tx.cbor")).orElseThrow();
     InMemoryIndex idx = new InMemoryIndex();
     idx.apply(new IngestBlock(new IndexPoint(1000, new byte[32]), 1, txs));
-    byte[] address = txs.get(0).tx().outputs().get(0).address();
+    byte[] address = txs.get(0).transaction().outputs().get(0).address();
     assertEquals(
         1,
         idx.matchesByAddress(address).size(),
@@ -241,15 +240,15 @@ final class MultiEraBlockDecoderTest {
 
   @Test
   void decodesAlonzoSegwitBlock() throws IOException {
-    List<BlockTransaction> txs =
+    List<LedgerIndexingProjection.IndexingView> txs =
         MultiEraBlockDecoder.transactions(fixture("preview-alonzo-head.cbor")).orElseThrow();
     // The segwit (arm 5) envelope + the preConway tx-body domain decode a real Alonzo block; every
     // tx has a 32-byte id and well-formed outputs (legacy [address, value] form decodes).
-    for (BlockTransaction btx : txs) {
-      assertEquals(32, btx.tx().txId().length, "32-byte txId");
-      for (Transaction.Output out : btx.tx().outputs()) {
+    for (LedgerIndexingProjection.IndexingView btx : txs) {
+      assertEquals(32, btx.transaction().txId().length, "32-byte txId");
+      for (LedgerTransactionProjection.Output out : btx.transaction().outputs()) {
         assertTrue(out.address().length > 0, "output address");
-        assertTrue(out.value().coin() >= 0, "output coin");
+        assertTrue(out.value().lovelace() >= 0, "output coin");
       }
     }
   }

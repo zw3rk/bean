@@ -21,7 +21,7 @@ import com.zw3rk.bean.index.Pattern;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -52,12 +52,14 @@ public final class WatchService {
     return bus.subscribe(
         event -> {
           if (event instanceof ChainEvent.RollForward rollForward) {
-            for (ConwayBlockBody.BlockTransaction btx : rollForward.block().transactions()) {
+            for (LedgerIndexingProjection.IndexingView transaction :
+                rollForward.block().transactions()) {
               // index.createdBy(...) reads the index WITHOUT index.read(): safe only because bus
               // subscribers run synchronously on the single ingest/writer thread, after the write
-              // lock is released and before the next apply — so no writer races this read. Depends on
+              // lock is released and before the next apply — so no writer races this read. Depends
+              // on
               // the single-writer + synchronous-publish invariant, not the read lock.
-              for (Match m : index.createdBy(btx.tx().txId())) {
+              for (Match m : index.createdBy(transaction.transaction().txId())) {
                 if (predicate.matches(m)) {
                   onMatch.accept(m);
                 }

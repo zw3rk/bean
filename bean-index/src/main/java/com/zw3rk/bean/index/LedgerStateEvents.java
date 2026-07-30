@@ -48,7 +48,9 @@ public final class LedgerStateEvents {
     var transaction = block.transactions().get(transactionIndex);
     return Optional.of(
         LedgerStateEventProjection.fromBody(
-            transaction.bodyBytes(), transaction.valid(), bodyFormat(block)));
+            transaction.transaction().components().bodyCbor(),
+            transaction.transaction().phase2Valid(),
+            bodyFormat(block)));
   }
 
   static LedgerStateEventProjection.BodyFormat bodyFormat(IngestBlock block) {

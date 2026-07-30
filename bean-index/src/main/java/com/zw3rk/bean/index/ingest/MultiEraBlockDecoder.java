@@ -21,8 +21,8 @@ import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -35,11 +35,12 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Decode <b>any era's</b> block into the indexer's {@link BlockTransaction}s — the from-genesis
- * complement to {@link ImmutableDbBackfill#conway()} (which is Conway-only). The decoders all exist
- * already (the node validates the whole chain from genesis with them); this is the decode-only
- * <em>projection</em> seam — the indexer projects, it does not validate (no consensus, no ledger
- * rules), so it is much smaller than the node's replay. One decoder set, two consumers.
+ * Decode <b>any era's</b> block into the indexer's owner-neutral transaction views — the
+ * from-genesis complement to {@link ImmutableDbBackfill#conway()} (which is Conway-only). The
+ * decoders all exist already (the node validates the whole chain from genesis with them); this is
+ * the decode-only <em>projection</em> seam — the indexer projects, it does not validate (no
+ * consensus, no ledger rules), so it is much smaller than the node's replay. One decoder set, two
+ * consumers.
  *
  * <ul>
  *   <li><b>Byron</b> — {@link ByronTransactionProjection} (a separate, non-segwit block + tx form).
@@ -47,8 +48,8 @@ import java.util.Optional;
  *       provider-owned historical value transaction with {@code (address, coin)} outputs only,
  *       every tx valid.
  *   <li><b>Shelley → Babbage</b> — the segregated-witness envelope (same shape as Conway); the
- *       segments feed {@link ConwayBlockBody#decode(List, boolean)} with {@code preConway=true}
- *       (the lenient value domain). Shelley/Allegra/Mary carry three segments, Alonzo/Babbage four.
+ *       segments feed the provider with the lenient pre-Conway value domain. Shelley/Allegra/Mary
+ *       carry three segments, Alonzo/Babbage four.
  *   <li><b>Conway</b> — the existing strict path via {@link BlockView#bodySegments()}.
  *   <li><b>Dijkstra</b> — guarded staged path for Praos-shaped ranking blocks: first four body
  *       segments decode like Conway, trailing cert segments remain opaque.
@@ -68,7 +69,8 @@ public final class MultiEraBlockDecoder {
    * era (Dijkstra pre-freeze / unknown). The chain point + block number are taken from the store/
    * header envelope by the caller, not from here.
    */
-  public static Optional<List<BlockTransaction>> transactions(byte[] blockBytes) {
+  public static Optional<List<LedgerIndexingProjection.IndexingView>> transactions(
+      byte[] blockBytes) {
     // Dispatch on the raw cardanoBlock arm, not the Era registry: Byron is arm 0 (EBB) AND arm 1
     // (main block) — the main-block arm 1 is not a registry blockArm — so `era()` returns empty for
     // it. Byron blocks pass through verbatim (the projection reads the whole [arm, block]);
@@ -89,7 +91,7 @@ public final class MultiEraBlockDecoder {
     }
     if (arm == Era.CONWAY.blockArm()) { // 7
       BlockView view = BlockView.decode(blockBytes);
-      return Optional.of(ConwayBlockBody.decode(view.bodySegments()).transactions());
+      return Optional.of(LedgerIndexingProjection.fromBlockSegments(view.bodySegments()));
     }
     if (arm == Era.DIJKSTRA.blockArm()) { // 8
       try {
@@ -99,7 +101,9 @@ public final class MultiEraBlockDecoder {
       }
     }
     if (arm < Era.CONWAY.blockArm()) { // 2-6 — Shelley/Allegra/Mary/Alonzo/Babbage
-      return Optional.of(ConwayBlockBody.decode(segwitSegments(blockBytes), true).transactions());
+      return Optional.of(
+          LedgerIndexingProjection.fromBlockSegments(
+              segwitSegments(blockBytes), LedgerStateEventProjection.BodyFormat.PRE_CONWAY));
     }
     return Optional.empty(); // unknown future era
   }
@@ -242,10 +246,10 @@ public final class MultiEraBlockDecoder {
    * block shape. Byron has no assets/datums/scripts/auxiliary-data, so every adapted transaction is
    * valid and carries an empty witness set.
    */
-  private static List<BlockTransaction> byronTransactions(byte[] blockBytes) {
+  private static List<LedgerIndexingProjection.IndexingView> byronTransactions(byte[] blockBytes) {
     List<ByronTransactionProjection.TransactionView> byronTxs =
         ByronTransactionProjection.fromBlock(blockBytes);
-    List<BlockTransaction> out = new ArrayList<>(byronTxs.size());
+    List<LedgerIndexingProjection.IndexingView> out = new ArrayList<>(byronTxs.size());
     for (ByronTransactionProjection.TransactionView bt : byronTxs) {
       List<LedgerTransactionProjection.Input> inputs =
           bt.inputs().stream()
@@ -258,7 +262,7 @@ public final class MultiEraBlockDecoder {
                       new LedgerTransactionProjection.Output(
                           o.address(), new LedgerTransactionProjection.Value(o.coin(), List.of())))
               .toList();
-      out.add(ConwayBlockBody.valueOnlyHistoricalTransaction(bt.txId(), inputs, outputs));
+      out.add(LedgerIndexingProjection.historicalValueOnly(bt.txId(), inputs, outputs));
     }
     return out;
   }

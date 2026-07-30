@@ -19,7 +19,6 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -167,9 +166,7 @@ public final class HandleIndex {
 
     // The block-end holder of each handle touched here: last output (in block order) wins.
     Map<String, byte[]> blockHolder = new LinkedHashMap<>();
-    for (BlockTransaction btx : block.transactions()) {
-      LedgerIndexingProjection.IndexingView projected =
-          LedgerIndexingProjection.fromBlockTransaction(btx);
+    for (LedgerIndexingProjection.IndexingView projected : block.transactions()) {
       if (!projected.transaction().phase2Valid()) {
         continue; // phase-2-failed txs create only collateral
       }

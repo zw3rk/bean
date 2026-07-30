@@ -20,7 +20,6 @@ import com.zw3rk.bean.index.cnt.Cip25;
 import com.zw3rk.bean.index.cnt.Cip25Metadata;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
@@ -131,9 +130,7 @@ public final class AssetMetadataProjection implements Cip25RecordSource {
    */
   public static void forEachMintedCip25(IngestBlock block, BiConsumer<AssetId, Cip25Record> sink) {
     Objects.requireNonNull(block, "block");
-    for (BlockTransaction btx : block.transactions()) {
-      LedgerIndexingProjection.IndexingView projected =
-          LedgerIndexingProjection.fromBlockTransaction(btx);
+    for (LedgerIndexingProjection.IndexingView projected : block.transactions()) {
       byte[] aux = projected.transaction().components().auxiliaryDataCbor();
       if (aux == null) {
         continue; // the tx declared no auxiliary data — no CIP-25 metadata

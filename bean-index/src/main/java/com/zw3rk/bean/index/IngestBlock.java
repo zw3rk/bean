@@ -17,7 +17,8 @@
 package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.leios.RbLeios;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -25,15 +26,13 @@ import java.util.Optional;
 /**
  * One block handed to the index for folding (ADR-0011, Tier&nbsp;0 ingest): its hash-bearing {@link
  * IndexPoint} (slot + block hash — the resume checkpoint and rollback anchor), its block number,
- * and its already-decoded, validity-tagged transactions ({@link ConwayBlockBody}). The ingest
- * driver (chain-sync / ImmutableDb backfill) produces these; the fold is pure with respect to the
- * network, so it is exercised directly in tests from synthetic {@link
- * ConwayBlockBody.BlockTransaction}s.
+ * and its already-decoded, validity-tagged owner-neutral transaction views. The ingest driver
+ * (chain-sync / ImmutableDb backfill) produces these; the fold is pure with respect to the network.
  */
 public record IngestBlock(
     IndexPoint point,
     long blockNo,
-    List<ConwayBlockBody.BlockTransaction> transactions,
+    List<LedgerIndexingProjection.IndexingView> transactions,
     int protoMajor,
     int protoMinor,
     byte[] issuerPoolId,
@@ -55,11 +54,26 @@ public record IngestBlock(
     issuerPoolId = issuerPoolId == null ? new byte[0] : issuerPoolId.clone();
   }
 
+  /**
+   * Compatibility boundary for provider-owned decoded values. Only their immutable neutral views
+   * are retained.
+   */
+  public IngestBlock(
+      IndexPoint point,
+      long blockNo,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions,
+      int protoMajor,
+      int protoMinor,
+      byte[] issuerPoolId,
+      Optional<RbLeios> rbLeios) {
+    this(point, blockNo, project(transactions), protoMajor, protoMinor, issuerPoolId, rbLeios);
+  }
+
   /** Convenience: with the header protocol version but no captured block issuer or Leios RB. */
   public IngestBlock(
       IndexPoint point,
       long blockNo,
-      List<ConwayBlockBody.BlockTransaction> transactions,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions,
       int protoMajor,
       int protoMinor) {
     this(point, blockNo, transactions, protoMajor, protoMinor, new byte[0], Optional.empty());
@@ -69,7 +83,7 @@ public record IngestBlock(
   public IngestBlock(
       IndexPoint point,
       long blockNo,
-      List<ConwayBlockBody.BlockTransaction> transactions,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions,
       int protoMajor,
       int protoMinor,
       byte[] issuerPoolId) {
@@ -80,7 +94,7 @@ public record IngestBlock(
   public IngestBlock(
       IndexPoint point,
       long blockNo,
-      List<ConwayBlockBody.BlockTransaction> transactions,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions,
       int protoMajor,
       int protoMinor,
       Optional<RbLeios> rbLeios) {
@@ -89,13 +103,17 @@ public record IngestBlock(
 
   /** Convenience: transactions only, with no captured header protocol version (the common case). */
   public IngestBlock(
-      IndexPoint point, long blockNo, List<ConwayBlockBody.BlockTransaction> transactions) {
+      IndexPoint point,
+      long blockNo,
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions) {
     this(point, blockNo, transactions, UNKNOWN_PROTO, UNKNOWN_PROTO);
   }
 
-  /** Convenience: wrap a decoded block body (no captured protocol version). */
-  public IngestBlock(IndexPoint point, long blockNo, ConwayBlockBody body) {
-    this(point, blockNo, body.transactions());
+  private static List<LedgerIndexingProjection.IndexingView> project(
+      Collection<? extends LedgerIndexingProjection.ProjectableTransaction> transactions) {
+    return Objects.requireNonNull(transactions, "transactions").stream()
+        .map(transaction -> Objects.requireNonNull(transaction, "transaction").indexingView())
+        .toList();
   }
 
   /**
@@ -123,7 +141,8 @@ public record IngestBlock(
     return issuerPoolId.length > 0;
   }
 
-  // Value equality over the {@code byte[] issuerPoolId} field: the record's implicit equals/hashCode
+  // Value equality over the {@code byte[] issuerPoolId} field: the record's implicit
+  // equals/hashCode
   // would compare that array by identity, so two otherwise-equal blocks built through the
   // convenience constructors (each defaulting issuerPoolId to a fresh {@code new byte[0]}) would
   // compare unequal — which the dedup/replay paths (ReplaySafeBlockSource) rely on being equal.

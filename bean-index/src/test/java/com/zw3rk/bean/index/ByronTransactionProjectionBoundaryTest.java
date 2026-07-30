@@ -35,7 +35,8 @@ final class ByronTransactionProjectionBoundaryTest {
     String source = Files.readString(sourcePath(relative));
     int methodStart =
         source.indexOf(
-            "private static List<BlockTransaction> byronTransactions(byte[] blockBytes)");
+            "private static List<LedgerIndexingProjection.IndexingView> byronTransactions("
+                + "byte[] blockBytes)");
     assertTrue(methodStart >= 0, "the focused Byron mapping method must remain present");
     String byronMapping = source.substring(methodStart);
 

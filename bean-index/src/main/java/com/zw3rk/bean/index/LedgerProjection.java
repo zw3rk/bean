@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Proposal;
@@ -256,14 +255,14 @@ public final class LedgerProjection {
     List<Optional<LedgerStateEventProjection.Events>> projectedEvents =
         new ArrayList<>(block.transactions().size());
     for (int i = 0; i < block.transactions().size(); i++) {
-      BlockTransaction btx = block.transactions().get(i);
-      projectedEvents.add(btx.valid() ? LedgerStateEvents.project(block, i) : Optional.empty());
+      var transaction = block.transactions().get(i).transaction();
+      projectedEvents.add(
+          transaction.phase2Valid() ? LedgerStateEvents.project(block, i) : Optional.empty());
       projectedGovernance.add(LedgerGovernanceEvents.project(block, i));
     }
     Undo undo = new Undo(tip);
     for (int i = 0; i < block.transactions().size(); i++) {
-      BlockTransaction btx = block.transactions().get(i);
-      if (!btx.valid()) {
+      if (!block.transactions().get(i).transaction().phase2Valid()) {
         continue; // phase-2-failed txs apply no certificates/governance (only collateral)
       }
       projectedEvents.get(i).ifPresent(events -> foldCertificateEvents(undo, events));

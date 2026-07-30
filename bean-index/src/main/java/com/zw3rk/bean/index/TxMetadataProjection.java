@@ -18,7 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.cnt.Cip25;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -46,11 +46,10 @@ import java.util.Optional;
  * flag: a phase-2-failed transaction still commits its auxiliary data on-chain, and cardanoscan
  * surfaces it.
  *
- * <p><b>Scope / honesty:</b> like {@link WithdrawalTracker}, this
- * is <em>not</em> persisted — it re-derives by re-folding the post-bootstrap tail on start, so on a
- * snapshot-bootstrapped index it holds metadata only for transactions seen <em>after</em> the
- * snapshot; a from-genesis fold holds it all. It is rollback-aware via an inverse-op journal
- * mirroring the other trackers.
+ * <p><b>Scope / honesty:</b> like {@link WithdrawalTracker}, this is <em>not</em> persisted — it
+ * re-derives by re-folding the post-bootstrap tail on start, so on a snapshot-bootstrapped index it
+ * holds metadata only for transactions seen <em>after</em> the snapshot; a from-genesis fold holds
+ * it all. It is rollback-aware via an inverse-op journal mirroring the other trackers.
  *
  * <p>Thread-confined: folds on the single index-writer thread, exactly like {@link
  * LedgerProjection}.
@@ -89,8 +88,8 @@ public final class TxMetadataProjection {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip);
-    for (BlockTransaction btx : block.transactions()) {
-      byte[] aux = btx.auxBytes();
+    for (LedgerIndexingProjection.IndexingView projected : block.transactions()) {
+      byte[] aux = projected.transaction().components().auxiliaryDataCbor();
       if (aux == null) {
         continue; // the tx declared no auxiliary data
       }
@@ -98,7 +97,7 @@ public final class TxMetadataProjection {
       if (labels.isEmpty()) {
         continue; // aux data present but no integer-labelled metadata (e.g. scripts only)
       }
-      put(undo, HEX.formatHex(btx.tx().txId()), renderLabelMap(labels));
+      put(undo, HEX.formatHex(projected.transaction().txId()), renderLabelMap(labels));
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {

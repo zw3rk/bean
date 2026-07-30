@@ -34,6 +34,8 @@ public final class LedgerGovernanceEvents {
     var transaction = block.transactions().get(transactionIndex);
     return Optional.of(
         LedgerGovernanceProjection.fromBody(
-            transaction.bodyBytes(), transaction.valid(), LedgerStateEvents.bodyFormat(block)));
+            transaction.transaction().components().bodyCbor(),
+            transaction.transaction().phase2Valid(),
+            LedgerStateEvents.bodyFormat(block)));
   }
 }

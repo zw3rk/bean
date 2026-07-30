@@ -19,8 +19,7 @@ package com.zw3rk.bean.index.ingest;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.leios.RbLeios;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.Arrays;
 import java.util.List;
@@ -56,12 +55,11 @@ final class CardanoBlockDecode {
         return Optional.empty();
       }
       if (view.isConway()) {
-        ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
         return Optional.of(
             new IngestBlock(
                 point,
                 blockNo,
-                body.transactions(),
+                LedgerIndexingProjection.fromBlockSegments(view.bodySegments()),
                 (int) view.header().protocolMajor(),
                 (int) view.header().protocolMinor()));
       }
@@ -71,7 +69,8 @@ final class CardanoBlockDecode {
     }
   }
 
-  static Optional<List<BlockTransaction>> dijkstraTransactions(BlockView view) {
+  static Optional<List<LedgerIndexingProjection.IndexingView>> dijkstraTransactions(
+      BlockView view) {
     try {
       if (!view.isDijkstra()
           || view.header() == null
@@ -79,7 +78,8 @@ final class CardanoBlockDecode {
           || !view.bodyHashMatches(view.header().bodyHash())) {
         return Optional.empty();
       }
-      return Optional.of(ConwayBlockBody.decode(view.bodySegments().subList(0, 4)).transactions());
+      return Optional.of(
+          LedgerIndexingProjection.fromBlockSegments(view.bodySegments().subList(0, 4)));
     } catch (RuntimeException badBlock) {
       return Optional.empty();
     }
@@ -90,7 +90,6 @@ final class CardanoBlockDecode {
     if (view.bodySegments().size() != 6) {
       return Optional.empty();
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments().subList(0, 4));
     RbLeios rbLeios =
         new RbLeios(
             strictMaybe(view.bodySegments().get(4)), strictMaybe(view.bodySegments().get(5)));
@@ -98,7 +97,7 @@ final class CardanoBlockDecode {
         new IngestBlock(
             point,
             blockNo,
-            body.transactions(),
+            LedgerIndexingProjection.fromBlockSegments(view.bodySegments().subList(0, 4)),
             (int) view.header().protocolMajor(),
             (int) view.header().protocolMinor(),
             Optional.of(rbLeios)));
