@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -230,16 +231,40 @@ public final class Fixtures {
     return btx(tx, emptyWits(), null, true);
   }
 
+  /**
+   * A validity-tagged block transaction whose exact body bytes carry {@code tx}'s certificate-state
+   * fields while preserving the supplied decoded transaction, witnesses, auxiliary data, and
+   * validity.
+   *
+   * <p>This is deliberately separate from {@link #btx}: consumers of exact body bytes must opt in,
+   * while tests of the trusted decoded-transaction seam retain their existing fixture.
+   */
+  public static BlockTransaction btxStateEvents(
+      Transaction tx, WitnessSet wits, byte[] aux, boolean valid) {
+    byte[] body = stateEventBody(tx.certificates().certs());
+    return new BlockTransaction(tx, body, wits, new byte[0], aux, valid);
+  }
+
+  /** A valid state-event transaction with an empty witness set and no auxiliary data. */
+  public static BlockTransaction btxStateEvents(Transaction tx) {
+    return btxStateEvents(tx, emptyWits(), null, true);
+  }
+
   /** A validity-tagged block transaction whose exact body bytes carry the given certificates. */
   public static BlockTransaction btxCerts(boolean valid, Cert... certs) {
-    CborWriter writer =
-        new CborWriter().writeMapHeader(1).writeUInt(4).writeArrayHeader(certs.length);
-    for (Cert cert : certs) {
-      writeCert(writer, cert);
-    }
-    byte[] body = writer.toByteArray();
+    byte[] body = stateEventBody(List.of(certs));
     return new BlockTransaction(
         ConwayTx.decodeBody(body), body, emptyWits(), new byte[0], null, valid);
+  }
+
+  private static byte[] stateEventBody(List<Cert> certificates) {
+    if (certificates.isEmpty()) {
+      return new CborWriter().writeMapHeader(0).toByteArray();
+    }
+    CborWriter writer =
+        new CborWriter().writeMapHeader(1).writeUInt(4).writeArrayHeader(certificates.size());
+    certificates.forEach(cert -> writeCert(writer, cert));
+    return writer.toByteArray();
   }
 
   private static void writeCert(CborWriter writer, Cert cert) {
@@ -308,6 +333,41 @@ public final class Fixtures {
         writeCredential(writer, resignation.cold());
         writer.writeNull();
       }
+      case Cert.PoolRegister registration -> {
+        writer
+            .writeArrayHeader(10)
+            .writeUInt(3)
+            .writeBytes(registration.poolId())
+            .writeBytes(registration.vrfKeyHash())
+            .writeUInt(registration.pledge())
+            .writeUInt(registration.cost());
+        writeUnitInterval(writer, registration.margin());
+        writer.writeBytes(registration.rewardAccount());
+        writer.writeArrayHeader(registration.owners().size());
+        registration.owners().forEach(writer::writeBytes);
+        writer.writeArrayHeader(registration.relays().size());
+        registration.relays().forEach(relay -> writeRelay(writer, relay));
+        writePoolMetadata(writer, registration.metadata());
+      }
+      case Cert.PoolRetire retirement ->
+          writer
+              .writeArrayHeader(3)
+              .writeUInt(4)
+              .writeBytes(retirement.poolId())
+              .writeUInt(retirement.epoch());
+      case Cert.RegDRep registration -> {
+        writer.writeArrayHeader(4).writeUInt(16);
+        writeCredential(writer, registration.drep());
+        writer.writeUInt(registration.deposit());
+        registration
+            .anchor()
+            .ifPresentOrElse(anchor -> writeAnchor(writer, anchor), writer::writeNull);
+      }
+      case Cert.UnRegDRep unregistration -> {
+        writer.writeArrayHeader(3).writeUInt(17);
+        writeCredential(writer, unregistration.drep());
+        writer.writeUInt(unregistration.refund());
+      }
       default ->
           throw new IllegalArgumentException(
               "unsupported certificate fixture: " + cert.getClass().getName());
@@ -334,6 +394,70 @@ public final class Fixtures {
 
   private static void writeCredentialTypeAndHash(CborWriter writer, Credential credential) {
     writer.writeUInt(credential.isScript() ? 1 : 0).writeBytes(credential.hash());
+  }
+
+  private static void writeUnitInterval(CborWriter writer, double value) {
+    BigDecimal decimal = BigDecimal.valueOf(value).stripTrailingZeros();
+    BigInteger numerator = decimal.unscaledValue();
+    int scale = decimal.scale();
+    BigInteger denominator = BigInteger.ONE;
+    if (scale > 0) {
+      denominator = BigInteger.TEN.pow(scale);
+    } else if (scale < 0) {
+      numerator = numerator.multiply(BigInteger.TEN.pow(-scale));
+    }
+    writer.writeTag(30).writeArrayHeader(2).writeInteger(numerator).writeInteger(denominator);
+  }
+
+  private static void writePoolMetadata(CborWriter writer, Cert.PoolRegister.MetadataRef metadata) {
+    if (metadata == null) {
+      writer.writeNull();
+      return;
+    }
+    writer.writeArrayHeader(2).writeText(metadata.url()).writeBytes(metadata.hash());
+  }
+
+  private static void writeAnchor(CborWriter writer, Cert.Anchor anchor) {
+    writer.writeArrayHeader(2).writeText(anchor.url()).writeBytes(anchor.hash());
+  }
+
+  private static void writeRelay(CborWriter writer, String relay) {
+    int colon = relay.lastIndexOf(':');
+    if (colon > 0 && colon < relay.length() - 1 && isDecimal(relay.substring(colon + 1))) {
+      String host = relay.substring(0, colon);
+      long port = Long.parseLong(relay.substring(colon + 1));
+      byte[] ipv4 = ipv4(host);
+      if (ipv4 != null) {
+        writer.writeArrayHeader(4).writeUInt(0).writeUInt(port).writeBytes(ipv4).writeNull();
+      } else {
+        writer.writeArrayHeader(3).writeUInt(1).writeUInt(port).writeText(host);
+      }
+      return;
+    }
+    writer.writeArrayHeader(2).writeUInt(2).writeText(relay);
+  }
+
+  private static boolean isDecimal(String value) {
+    return !value.isEmpty() && value.chars().allMatch(Character::isDigit);
+  }
+
+  private static byte[] ipv4(String host) {
+    String[] parts = host.split("\\.", -1);
+    if (parts.length != 4) {
+      return null;
+    }
+    byte[] address = new byte[4];
+    for (int i = 0; i < parts.length; i++) {
+      if (!isDecimal(parts[i])) {
+        return null;
+      }
+      int octet = Integer.parseInt(parts[i]);
+      if (octet > 255) {
+        return null;
+      }
+      address[i] = (byte) octet;
+    }
+    return address;
   }
 
   // ---- CIP-25 (label 721) auxiliary-data builders ----------------------------------------------
