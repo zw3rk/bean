@@ -29,6 +29,7 @@ import com.zw3rk.bean.index.http.scan.ScanTestProjection;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -80,17 +81,14 @@ final class Regression_65_TxScriptDataHash {
 
     String json =
         ScanTxApi.transaction(
-            tx(),
-            ScanTestProjection.of(tx(), true),
-            null,
+            ScanTestProjection.of(tx(), true, new WitnessSet(List.of()), extracted),
             "cc".repeat(32),
             10,
             500,
             0,
             OptionalLong.of(4),
-            extracted,
             null,
-            NO_RESOLVE);
+            input -> NO_RESOLVE.apply(new Transaction.Input(input.txId(), input.index())));
     assertTrue(json.contains("\"scriptDataHash\":\"" + "5d".repeat(32) + "\""), json);
   }
 
@@ -108,17 +106,14 @@ final class Regression_65_TxScriptDataHash {
 
     String json =
         ScanTxApi.transaction(
-            tx(),
             ScanTestProjection.of(tx(), true),
-            null,
             "cc".repeat(32),
             10,
             500,
             0,
             OptionalLong.of(4),
-            ConwayTx.scriptDataHash(body),
             null,
-            NO_RESOLVE);
+            input -> NO_RESOLVE.apply(new Transaction.Input(input.txId(), input.index())));
     assertTrue(json.contains("\"scriptDataHash\":null"), json);
   }
 

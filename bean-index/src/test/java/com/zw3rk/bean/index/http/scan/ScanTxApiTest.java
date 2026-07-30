@@ -102,17 +102,14 @@ final class ScanTxApiTest {
       String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput) {
     return ScanTxApi.transaction(
-        tx,
-        ScanTestProjection.of(tx, valid),
-        witnesses,
+        ScanTestProjection.of(tx, valid, witnesses, scriptDataHash),
         blockHashHex,
         blockHeight,
         slot,
         index,
         epoch,
-        scriptDataHash,
         metadataJson,
-        resolveInput);
+        input -> resolveInput.apply(new Transaction.Input(input.txId(), input.index())));
   }
 
   private static String transaction(
@@ -129,17 +126,14 @@ final class ScanTxApiTest {
       Function<Transaction.Input, Optional<Match>> resolveInput,
       SlotClock slotClock) {
     return ScanTxApi.transaction(
-        tx,
-        ScanTestProjection.of(tx, valid),
-        witnesses,
+        ScanTestProjection.of(tx, valid, witnesses, scriptDataHash),
         blockHashHex,
         blockHeight,
         slot,
         index,
         epoch,
-        scriptDataHash,
         metadataJson,
-        resolveInput,
+        input -> resolveInput.apply(new Transaction.Input(input.txId(), input.index())),
         slotClock);
   }
 

@@ -80,7 +80,8 @@ final class CardanoscanHttpServerTest {
     firstTxIdHex = HEX.formatHex(body.transactions().get(0).tx().txId());
 
     index = new InMemoryIndex();
-    index.apply(new IngestBlock(new IndexPoint(header.slot(), blockHash), blockNo, body));
+    index.apply(
+        new IngestBlock(new IndexPoint(header.slot(), blockHash), blockNo, body.transactions()));
     blocks = new InMemoryBlockStore(4);
     blocks.put(blockNo, blockHash, fixture);
   }

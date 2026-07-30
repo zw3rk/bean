@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -34,10 +35,22 @@ public final class ScanTestProjection {
   private ScanTestProjection() {}
 
   public static LedgerIndexingProjection.IndexingView of(Transaction transaction, boolean valid) {
+    return of(transaction, valid, EMPTY_WITNESSES, null);
+  }
+
+  public static LedgerIndexingProjection.IndexingView of(
+      Transaction transaction, boolean valid, WitnessSet witnesses, byte[] scriptDataHash) {
+    byte[] body =
+        scriptDataHash == null
+            ? EMPTY_MAP
+            : new CborWriter()
+                .writeMapHeader(1)
+                .writeUInt(11)
+                .writeBytes(scriptDataHash)
+                .toByteArray();
     LedgerIndexingProjection.IndexingView projected =
-        LedgerIndexingProjection.fromBlockTransaction(
-            new ConwayBlockBody.BlockTransaction(
-                transaction, EMPTY_MAP, EMPTY_WITNESSES, EMPTY_MAP, null, valid));
+        new ConwayBlockBody.BlockTransaction(transaction, body, witnesses, EMPTY_MAP, null, valid)
+            .indexingView();
     LedgerTransactionProjection.TransactionView view = projected.transaction();
     LedgerTransactionProjection.TransactionView matching =
         new LedgerTransactionProjection.TransactionView(
@@ -49,7 +62,11 @@ public final class ScanTestProjection {
             view.components(),
             view.standaloneCbor());
     return new LedgerIndexingProjection.IndexingView(
-        matching, projected.declared(), projected.effects(), projected.artifacts());
+        matching,
+        projected.declared(),
+        projected.effects(),
+        projected.artifacts(),
+        projected.bodyFacts());
   }
 
   public static List<LedgerIndexingProjection.IndexingView> all(List<Transaction> transactions) {

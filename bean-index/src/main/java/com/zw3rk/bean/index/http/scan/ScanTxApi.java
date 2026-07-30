@@ -19,9 +19,6 @@ package com.zw3rk.bean.index.http.scan;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
@@ -33,9 +30,9 @@ import java.util.OptionalLong;
 import java.util.function.Function;
 
 /**
- * Reshapes a decoded {@link Transaction} (plus its {@link WitnessSet}) into cardanoscan.io's {@code
- * /transaction} JSON. A <b>pure</b> function: the server decodes the tx from its block and supplies
- * an input resolver, so this stays synthetic-testable.
+ * Reshapes an owner-neutral transaction projection into cardanoscan.io's {@code /transaction} JSON.
+ * A <b>pure</b> function: the server projects the transaction from its block and supplies an input
+ * resolver, so this stays synthetic-testable.
  *
  * <p>The bean-index edge over a stateless decoder: transaction <b>inputs are resolved</b> to their
  * source address + value via the UTxO index (the {@code resolveInput} function), which a block-only
@@ -60,44 +57,26 @@ public final class ScanTxApi {
   /**
    * The cardanoscan transaction object.
    *
-   * @param tx the decoded transaction body
-   * @param projected the matching owner-neutral transaction and declared-body value projection
-   * @param wits the transaction's witness set (for redeemers), or {@code null}
+   * @param projected the owner-neutral transaction, body-fact, and indexing projection
    * @param blockHashHex the containing block's hash, hex
    * @param blockHeight the containing block's height
    * @param slot the containing block's slot
    * @param index the transaction's index within the block
    * @param epoch the block's epoch, or empty when unknown
-   * @param scriptDataHash the tx's script-integrity hash (tx_body key 11), or {@code null} when
-   *     none
    * @param metadataJson the tx's rendered auxiliary-data (metadata) JSON, or {@code null} when none
    * @param resolveInput resolves a consumed input to its source UTxO (empty when not indexed)
    */
   public static String transaction(
-      Transaction tx,
       LedgerIndexingProjection.IndexingView projected,
-      WitnessSet wits,
       String blockHashHex,
       long blockHeight,
       long slot,
       int index,
       OptionalLong epoch,
-      byte[] scriptDataHash,
       String metadataJson,
-      Function<Transaction.Input, Optional<Match>> resolveInput) {
+      Function<LedgerTransactionProjection.Input, Optional<Match>> resolveInput) {
     return transaction(
-        tx,
-        projected,
-        wits,
-        blockHashHex,
-        blockHeight,
-        slot,
-        index,
-        epoch,
-        scriptDataHash,
-        metadataJson,
-        resolveInput,
-        null);
+        projected, blockHashHex, blockHeight, slot, index, epoch, metadataJson, resolveInput, null);
   }
 
   /**
@@ -109,20 +88,18 @@ public final class ScanTxApi {
    *     wall-clock is wired
    */
   public static String transaction(
-      Transaction tx,
       LedgerIndexingProjection.IndexingView projected,
-      WitnessSet wits,
       String blockHashHex,
       long blockHeight,
       long slot,
       int index,
       OptionalLong epoch,
-      byte[] scriptDataHash,
       String metadataJson,
-      Function<Transaction.Input, Optional<Match>> resolveInput,
+      Function<LedgerTransactionProjection.Input, Optional<Match>> resolveInput,
       SlotClock slotClock) {
     LedgerTransactionProjection.TransactionView transaction = projected.transaction();
     LedgerIndexingProjection.DeclaredBody declared = projected.declared();
+    LedgerIndexingProjection.BodyFacts facts = projected.bodyFacts();
 
     Json.Obj block =
         Json.obj()
@@ -146,20 +123,22 @@ public final class ScanTxApi {
     } else {
       ScanStubs.TRANSACTION.stub(o, "timestamp");
     }
-    ttl(o, "ttl", tx.validityInterval().end());
-    ttl(o, "invalidBefore", tx.validityInterval().start());
-    o.num("totalCollateral", tx.collateral().total());
+    ttl(o, "ttl", facts.validityEnd());
+    ttl(o, "invalidBefore", facts.validityStart());
+    o.num("totalCollateral", facts.totalCollateral());
     // Script-integrity hash (tx_body key 11), re-parsed from the body CBOR
     // (ConwayTx.scriptDataHash)
     // — null when the tx runs no Plutus scripts, hex otherwise.
-    o.str("scriptDataHash", scriptDataHash == null ? null : HEX.formatHex(scriptDataHash));
-    signedOrNull(o, "treasuryAmount", tx.currentTreasuryValue());
-    o.num("donation", tx.donation());
-    signedOrNull(o, "networkId", tx.networkId());
+    o.str(
+        "scriptDataHash",
+        facts.scriptDataHash() == null ? null : HEX.formatHex(facts.scriptDataHash()));
+    signedOrNull(o, "treasuryAmount", facts.currentTreasuryValue());
+    o.num("donation", facts.donation());
+    signedOrNull(o, "networkId", facts.networkId());
 
-    o.raw("inputs", inputs(tx.inputs(), resolveInput))
-        .raw("referenceInputs", inputs(tx.referenceInputs(), resolveInput))
-        .raw("collateral", inputs(tx.collateral().inputs(), resolveInput));
+    o.raw("inputs", inputs(transaction.inputs(), resolveInput))
+        .raw("referenceInputs", inputs(transaction.referenceInputs(), resolveInput))
+        .raw("collateral", inputs(facts.collateralInputs(), resolveInput));
     o =
         (declared.collateralReturn().isEmpty()
             ? o.nul("collateralOutput")
@@ -171,11 +150,11 @@ public final class ScanTxApi {
             ScanJson.tokens(
                 LedgerValueAdapter.multiAsset(
                     new LedgerTransactionProjection.Value(0, declared.mint()))))
-        .raw("withdrawals", withdrawals(tx.withdrawalEntries()))
-        .raw("certificates", certificates(tx.certificates().certs()))
-        .raw("redeemers", redeemers(wits))
-        .raw("requiredSigners", hexArray(tx.requiredSigners()))
-        .raw("governance", governance(tx));
+        .raw("withdrawals", withdrawals(facts.withdrawals()))
+        .raw("certificates", certificates(facts.certificateTypes()))
+        .raw("redeemers", redeemers(projected.artifacts().redeemers()))
+        .raw("requiredSigners", hexArray(facts.requiredSigners()))
+        .raw("governance", governance(facts));
     // Per-tx auxiliary-data (metadata) from the TxMetadataProjection — null when the tx carries no
     // (integer-labelled) metadata, or the projection is not wired on this index.
     if (metadataJson == null) {
@@ -196,9 +175,10 @@ public final class ScanTxApi {
   }
 
   private static String inputs(
-      List<Transaction.Input> inputs, Function<Transaction.Input, Optional<Match>> resolveInput) {
+      List<LedgerTransactionProjection.Input> inputs,
+      Function<LedgerTransactionProjection.Input, Optional<Match>> resolveInput) {
     Json.Arr arr = Json.arr();
-    for (Transaction.Input in : inputs) {
+    for (LedgerTransactionProjection.Input in : inputs) {
       arr.raw(resolvedInput(in, resolveInput.apply(in)));
     }
     return arr.build();
@@ -207,7 +187,8 @@ public final class ScanTxApi {
   /**
    * A consumed input with its source address+value resolved from the UTxO index (null when absent).
    */
-  private static String resolvedInput(Transaction.Input in, Optional<Match> source) {
+  private static String resolvedInput(
+      LedgerTransactionProjection.Input in, Optional<Match> source) {
     Json.Obj o = Json.obj().str("txId", HEX.formatHex(in.txId())).num("index", in.index());
     if (source.isPresent()) {
       Match m = source.get();
@@ -246,9 +227,9 @@ public final class ScanTxApi {
     return o.str("referenceScriptHash", ScanJson.hexOrNull(out.referenceScriptHash())).build();
   }
 
-  private static String withdrawals(List<Transaction.Withdrawal> withdrawals) {
+  private static String withdrawals(List<LedgerIndexingProjection.Withdrawal> withdrawals) {
     Json.Arr arr = Json.arr();
-    for (Transaction.Withdrawal w : withdrawals) {
+    for (LedgerIndexingProjection.Withdrawal w : withdrawals) {
       arr.raw(
           Json.obj()
               .str("rewardAddress", ScanJson.addressBech32(w.rewardAccount()))
@@ -259,34 +240,31 @@ public final class ScanTxApi {
   }
 
   /**
-   * A minimal certificate summary — {@code {count, items:[{type}]}} using the sealed {@link Cert}
-   * subtype name. The governance/pool reshapers expand each type to its full cardanoscan fields;
-   * here we surface the presence + shape so the tx schema is stable.
+   * A minimal certificate summary — {@code {count, items:[{type}]}} using provider-supplied stable
+   * type names. The governance/pool reshapers expand each type to its full cardanoscan fields.
    */
-  private static String certificates(List<Cert> certs) {
+  private static String certificates(List<String> certificateTypes) {
     Json.Arr items = Json.arr();
-    for (Cert c : certs) {
-      items.raw(Json.obj().str("type", c.getClass().getSimpleName()).build());
+    for (String type : certificateTypes) {
+      items.raw(Json.obj().str("type", type).build());
     }
-    return Json.obj().num("count", certs.size()).raw("items", items.build()).build();
+    return Json.obj().num("count", certificateTypes.size()).raw("items", items.build()).build();
   }
 
   /**
    * Redeemers from the witness set: {@code {purpose, index, mem, cpu}} per redeemer (empty when
    * none).
    */
-  private static String redeemers(WitnessSet wits) {
+  private static String redeemers(List<LedgerIndexingProjection.Redeemer> redeemers) {
     Json.Arr arr = Json.arr();
-    if (wits != null) {
-      for (WitnessSet.Redeemer r : wits.redeemers()) {
-        arr.raw(
-            Json.obj()
-                .str("purpose", r.tag().name().toLowerCase())
-                .num("index", r.index())
-                .num("mem", r.exUnitsMem())
-                .num("cpu", r.exUnitsSteps())
-                .build());
-      }
+    for (LedgerIndexingProjection.Redeemer redeemer : redeemers) {
+      arr.raw(
+          Json.obj()
+              .str("purpose", redeemer.purpose().name().toLowerCase())
+              .num("index", redeemer.index())
+              .num("mem", redeemer.memory())
+              .num("cpu", redeemer.steps())
+              .build());
     }
     return arr.build();
   }
@@ -294,10 +272,11 @@ public final class ScanTxApi {
   /**
    * Governance summary — proposal + vote counts; the governance reshaper serves the full detail.
    */
-  private static String governance(Transaction tx) {
-    int proposals = tx.governance().proposals().size();
-    int voters = tx.governance().votes().size();
-    return Json.obj().num("proposalCount", proposals).num("voterCount", voters).build();
+  private static String governance(LedgerIndexingProjection.BodyFacts facts) {
+    return Json.obj()
+        .num("proposalCount", facts.governanceProposalCount())
+        .num("voterCount", facts.governanceVoterCount())
+        .build();
   }
 
   private static String hexArray(List<byte[]> items) {

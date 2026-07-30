@@ -225,15 +225,12 @@ final class ScanGoldenScenario {
     WitnessSet wits = witnesses(t.get("redeemers"));
     Map<String, Object> b = obj(in, "block");
     return ScanTxApi.transaction(
-        tx,
-        ScanTestProjection.of(tx, bool(in, "valid", true)),
-        wits,
+        ScanTestProjection.of(tx, bool(in, "valid", true), wits, null),
         HEX.formatHex(bytesReq(b, "hash", 32)),
         longVal(b, "height", 0),
         longVal(b, "slot", 0),
         (int) longVal(b, "index", 0),
         optLong(b, "epoch"),
-        null, // scriptDataHash — not modelled in the synthetic golden input (task #65)
         null, // per-tx metadata — not modelled in the synthetic golden input (task #65)
         input -> Optional.empty()); // unresolved inputs ⇒ address/value render as null
   }

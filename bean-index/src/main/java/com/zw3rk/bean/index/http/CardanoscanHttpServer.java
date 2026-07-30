@@ -40,8 +40,6 @@ import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
@@ -485,9 +483,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     }
     BlockHeader h = view.header();
     List<LedgerIndexingProjection.IndexingView> txs =
-        ConwayBlockBody.decode(view.bodySegments()).transactions().stream()
-            .map(LedgerIndexingProjection::fromBlockTransaction)
-            .toList();
+        LedgerIndexingProjection.fromBlockSegments(view.bodySegments());
     return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()), slotClockOrNull());
   }
 
@@ -520,35 +516,30 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     BlockView view = BlockView.decode(raw.get());
     // cardanoscan-compat tx lookup is Conway-shaped (it decodes the four Conway segwit body
     // segments below); a non-Conway block (e.g. a Dijkstra ranking block's six segments) must not
-    // reach ConwayBlockBody.decode. Assert Conway loudly — the era-neutral
+    // reach the Conway transaction projection. Assert Conway loudly — the era-neutral
     // BlockView.requireConway()
     // was renamed requireParsed() (Conway OR Dijkstra), which is too permissive here.
     if (!view.isConway()) {
       throw new IllegalStateException("cardanoscan tx lookup expects a Conway block");
     }
-    List<ConwayBlockBody.BlockTransaction> txs =
-        ConwayBlockBody.decode(view.bodySegments()).transactions();
+    List<LedgerIndexingProjection.IndexingView> txs =
+        LedgerIndexingProjection.fromBlockSegments(view.bodySegments());
     int idx = loc.blockIndex();
     if (idx < 0 || idx >= txs.size()) {
       throw new IllegalStateException(
           "tx index " + idx + " out of range for block " + loc.blockNo());
     }
-    ConwayBlockBody.BlockTransaction bt = txs.get(idx);
-    // scriptDataHash: re-parse the body CBOR (tx_body key 11), not modelled on the decoded tx.
-    byte[] scriptDataHash = ConwayTx.scriptDataHash(bt.bodyBytes());
+    LedgerIndexingProjection.IndexingView transaction = txs.get(idx);
     // metadata: the per-tx auxiliary-data index (null when unwired or the tx carries none).
     String metadataJson = txMetadata == null ? null : txMetadata.metadataJson(txId).orElse(null);
     return Optional.of(
         ScanTxApi.transaction(
-            bt.tx(),
-            LedgerIndexingProjection.fromBlockTransaction(bt),
-            bt.witnessSet(),
+            transaction,
             loc.point().hashHex(),
             loc.blockNo(),
             loc.slot(),
             idx,
             deriveEpoch(loc.slot()),
-            scriptDataHash,
             metadataJson,
             in -> index.getMatch(new OutputRef(in.txId(), in.index())),
             slotClockOrNull()));
