@@ -18,6 +18,9 @@ date: 2026-07-30
 - Reviewed-owner-input RED/GREEN:
   `3468709c3d7e7db97d097357dc08b7caae610044` /
   `b5a6f04d199cdf4f8388366d4ebc0f85b13ef8ed`.
+- Proof-copy/cold-check race RED/GREEN:
+  `034a64f842f524f1757d87ebab3ce259a327a357` /
+  `df55151d3eb44e5eadd06aed32ac30d2a30d9a1a`.
 - No downstream repository, remote, push, deployment, or zw3rk source removal was performed.
 
 ## Decision
@@ -48,7 +51,10 @@ It then invokes the committed history filters, copies `LICENSE` and
 installs the exact reviewed project/buildSrc locks and verification metadata, creates deterministic
 assembled-root commits, and runs owner policy plus separate absent-cache cold checks. Every
 output/evidence path must also be outside the immutable artifact repository and both proof bundles.
-It creates no remote and does not alter zw3rk.
+Proof installation iterates only the hard-coded 8/14 owner payload inventories, binds every copied
+byte to the initially verified manifest SHA, and cannot interpret a later manifest path as a
+destination. After each cold check it rechecks clean status, no remotes, and every installed proof
+byte before writing evidence. It creates no remote and does not alter zw3rk.
 
 The supported-API checker no longer accepts proof inputs that remove remediation rows.
 `--require-remediated` means exactly zero adapter, prohibited, blocked, or overapproximation rows.
@@ -71,7 +77,9 @@ The focused fixture covers waiver-free R12 invocation, all source gates, immutab
 rejection, required and tamper-evident owner proof inputs, exact proof-byte installation,
 byte-exact legal roots, separate cold caches, clean no-remote outputs, protected `www`, source and
 artifact path confinement, dirty source rejection, and deterministic delete-and-rerun comparison
-of all refs, the complete Git tree, and every evidence file.
+of all refs, the complete Git tree, and every evidence file. Deterministic barrier negatives also
+prove that a proof manifest changed after initial verification cannot escape an owner output and
+that a cold target which dirties its repository cannot reach PASS.
 
 The real history filters, Gitleaks scan, full strict R12 closure, immutable artifact builds, and
 owner Gradle builds remain later serialized gates. They are not claimed by the focused fixture.
