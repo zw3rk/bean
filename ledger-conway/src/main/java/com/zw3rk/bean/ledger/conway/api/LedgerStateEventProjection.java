@@ -98,6 +98,7 @@ public final class LedgerStateEventProjection {
     List<VoteEvent> vote = new ArrayList<>();
     List<PoolEvent> pool = new ArrayList<>();
     List<DRepEvent> drep = new ArrayList<>();
+    List<RegistrationAnchorEvent> registrationAnchors = new ArrayList<>();
     for (Cert certificate : transaction.certificates().certs()) {
       switch (certificate) {
         case Cert.RegStaking registration ->
@@ -128,27 +129,33 @@ public final class LedgerStateEventProjection {
                     credential(authorization.cold()), credential(authorization.hot())));
         case Cert.ResignColdCommittee resignation ->
             committee.add(new CommitteeColdResigned(credential(resignation.cold())));
-        case Cert.PoolRegister registration ->
-            pool.add(
-                new PoolRegistered(
-                    new Pool(registration.poolId()),
-                    registration.vrfKeyHash(),
-                    Optional.ofNullable(registration.metadata())
-                        .map(metadata -> anchor(metadata.url(), metadata.hash())),
-                    registration.pledge(),
-                    registration.cost(),
-                    registration.margin(),
-                    registration.rewardAccount(),
-                    registration.owners(),
-                    registration.relays()));
+        case Cert.PoolRegister registration -> {
+          var projected =
+              new PoolRegistered(
+                  new Pool(registration.poolId()),
+                  registration.vrfKeyHash(),
+                  Optional.ofNullable(registration.metadata())
+                      .map(metadata -> anchor(metadata.url(), metadata.hash())),
+                  registration.pledge(),
+                  registration.cost(),
+                  registration.margin(),
+                  registration.rewardAccount(),
+                  registration.owners(),
+                  registration.relays());
+          pool.add(projected);
+          registrationAnchors.add(projected);
+        }
         case Cert.PoolRetire retirement ->
             pool.add(new PoolRetired(new Pool(retirement.poolId()), retirement.epoch()));
-        case Cert.RegDRep registration ->
-            drep.add(
-                new DRepRegistered(
-                    credential(registration.drep()),
-                    registration.deposit(),
-                    registration.anchor().map(a -> anchor(a.url(), a.hash()))));
+        case Cert.RegDRep registration -> {
+          var projected =
+              new DRepRegistered(
+                  credential(registration.drep()),
+                  registration.deposit(),
+                  registration.anchor().map(a -> anchor(a.url(), a.hash())));
+          drep.add(projected);
+          registrationAnchors.add(projected);
+        }
         case Cert.UnRegDRep unregistration ->
             drep.add(
                 new DRepUnregistered(credential(unregistration.drep()), unregistration.refund()));
@@ -157,7 +164,7 @@ public final class LedgerStateEventProjection {
         }
       }
     }
-    return new Events(stake, committee, vote, pool, drep);
+    return new Events(stake, committee, vote, pool, drep, registrationAnchors);
   }
 
   private static Credential credential(com.zw3rk.bean.ledger.conway.Credential credential) {
@@ -216,9 +223,11 @@ public final class LedgerStateEventProjection {
       List<CommitteeEvent> committee,
       List<VoteEvent> vote,
       List<PoolEvent> pool,
-      List<DRepEvent> drep) {
+      List<DRepEvent> drep,
+      List<RegistrationAnchorEvent> registrationAnchors) {
 
-    static final Events EMPTY = new Events(List.of(), List.of(), List.of(), List.of(), List.of());
+    static final Events EMPTY =
+        new Events(List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
 
     public Events {
       stake = List.copyOf(Objects.requireNonNull(stake, "stake"));
@@ -226,8 +235,16 @@ public final class LedgerStateEventProjection {
       vote = List.copyOf(Objects.requireNonNull(vote, "vote"));
       pool = List.copyOf(Objects.requireNonNull(pool, "pool"));
       drep = List.copyOf(Objects.requireNonNull(drep, "drep"));
+      registrationAnchors =
+          List.copyOf(Objects.requireNonNull(registrationAnchors, "registrationAnchors"));
     }
   }
+
+  /**
+   * A pool or DRep registration that can carry an off-chain metadata anchor, in original
+   * certificate order.
+   */
+  public sealed interface RegistrationAnchorEvent permits PoolRegistered, DRepRegistered {}
 
   /** A stake-pool registry change, in certificate order. */
   public sealed interface PoolEvent permits PoolRegistered, PoolRetired {}
@@ -248,7 +265,7 @@ public final class LedgerStateEventProjection {
       byte[] rewardAccount,
       List<byte[]> owners,
       List<String> relays)
-      implements PoolEvent {
+      implements PoolEvent, RegistrationAnchorEvent {
 
     public PoolRegistered {
       Objects.requireNonNull(pool, "pool");
@@ -321,7 +338,7 @@ public final class LedgerStateEventProjection {
 
   /** A DRep registration or re-registration and its optional metadata anchor. */
   public record DRepRegistered(Credential credential, long deposit, Optional<Anchor> anchor)
-      implements DRepEvent {
+      implements DRepEvent, RegistrationAnchorEvent {
 
     public DRepRegistered {
       Objects.requireNonNull(credential, "credential");

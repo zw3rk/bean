@@ -68,38 +68,34 @@ public final class AnchorFeed {
       List<MetadataArchive.AnchorRecord> out,
       LedgerStateEventProjection.Events events,
       String network) {
-    events.pool().stream()
-        .filter(LedgerStateEventProjection.PoolRegistered.class::isInstance)
-        .map(LedgerStateEventProjection.PoolRegistered.class::cast)
-        .forEach(
-            registration ->
-                registration
-                    .metadata()
-                    .ifPresent(
-                        anchor ->
-                            out.add(
-                                new MetadataArchive.AnchorRecord(
-                                    network,
-                                    "pool",
-                                    HexFormat.of().formatHex(registration.pool().id()),
-                                    anchor.url(),
-                                    anchor.hash()))));
-    events.drep().stream()
-        .filter(LedgerStateEventProjection.DRepRegistered.class::isInstance)
-        .map(LedgerStateEventProjection.DRepRegistered.class::cast)
-        .forEach(
-            registration ->
-                registration
-                    .anchor()
-                    .ifPresent(
-                        anchor ->
-                            out.add(
-                                new MetadataArchive.AnchorRecord(
-                                    network,
-                                    "drep",
-                                    credentialSubject(registration.credential()),
-                                    anchor.url(),
-                                    anchor.hash()))));
+    for (var event : events.registrationAnchors()) {
+      switch (event) {
+        case LedgerStateEventProjection.PoolRegistered registration ->
+            registration
+                .metadata()
+                .ifPresent(
+                    anchor ->
+                        out.add(
+                            new MetadataArchive.AnchorRecord(
+                                network,
+                                "pool",
+                                HexFormat.of().formatHex(registration.pool().id()),
+                                anchor.url(),
+                                anchor.hash())));
+        case LedgerStateEventProjection.DRepRegistered registration ->
+            registration
+                .anchor()
+                .ifPresent(
+                    anchor ->
+                        out.add(
+                            new MetadataArchive.AnchorRecord(
+                                network,
+                                "drep",
+                                credentialSubject(registration.credential()),
+                                anchor.url(),
+                                anchor.hash())));
+      }
+    }
   }
 
   private static void collectGovernanceAnchors(
