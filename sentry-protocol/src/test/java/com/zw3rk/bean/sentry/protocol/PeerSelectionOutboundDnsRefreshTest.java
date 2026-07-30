@@ -58,28 +58,28 @@ final class PeerSelectionOutboundDnsRefreshTest {
           Duration.ofSeconds(3),
           () ->
               outbound
-                  .configuredRoots()
+                  .seedRoots()
                   .equals(Set.of(peer("192.0.2.1", 3001), peer("192.0.2.2", 3001))));
 
       addresses.set(List.of("198.51.100.9"));
       outbound.refreshRoots();
       awaitTrue(
           Duration.ofSeconds(3),
-          () -> outbound.configuredRoots().equals(Set.of(peer("198.51.100.9", 3001))));
+          () -> outbound.seedRoots().equals(Set.of(peer("198.51.100.9", 3001))));
 
       addresses.set(List.of()); // transient NXDOMAIN/lookup failure
       outbound.refreshRoots();
       Thread.sleep(100);
       assertEquals(
           Set.of(peer("198.51.100.9", 3001)),
-          outbound.configuredRoots(),
+          outbound.seedRoots(),
           "a failed refresh must retain the seed's last known-good roots");
 
       addresses.set(List.of("203.0.113.7"));
       outbound.refreshRoots();
       awaitTrue(
           Duration.ofSeconds(3),
-          () -> outbound.configuredRoots().equals(Set.of(peer("203.0.113.7", 3001))));
+          () -> outbound.seedRoots().equals(Set.of(peer("203.0.113.7", 3001))));
     }
   }
 
@@ -98,13 +98,13 @@ final class PeerSelectionOutboundDnsRefreshTest {
     try (PeerSelectionOutbound outbound =
         outbound(new PeerAddress("late.example", 3001), resolver)) {
       outbound.start();
-      assertEquals(Set.of(), outbound.configuredRoots());
+      assertEquals(Set.of(), outbound.seedRoots());
 
       addresses.set(List.of("203.0.113.11"));
       outbound.refreshRoots();
       awaitTrue(
           Duration.ofSeconds(3),
-          () -> outbound.configuredRoots().equals(Set.of(peer("203.0.113.11", 3001))));
+          () -> outbound.seedRoots().equals(Set.of(peer("203.0.113.11", 3001))));
     }
   }
 

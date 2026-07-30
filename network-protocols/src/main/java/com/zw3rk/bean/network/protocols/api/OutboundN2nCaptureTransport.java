@@ -34,6 +34,8 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -108,11 +110,11 @@ public final class OutboundN2nCaptureTransport
   /**
    * Construct the real provider-owned transport with lossless capture delivery.
    *
-   * <p>Roll-forward and rollback callbacks run synchronously on that peer's owned follow task, so
-   * one peer is ordered and backpressured while different peers remain concurrent. Capture events
-   * bypass the bounded poll queue; handshake, discovery, violation, disconnect, and the single
-   * terminal {@link Event.Closed} remain available through {@link #poll}. A callback may call
-   * {@link #fetchBlock}, {@link #poll}, or {@link #close}; reentrant close never joins the
+   * <p>Chain and transaction callbacks run synchronously on that peer's owned protocol task, so one
+   * protocol stream is ordered and backpressured while different peers remain concurrent. Capture
+   * events bypass the bounded poll queue; handshake, discovery, violation, disconnect, and the
+   * single terminal {@link Event.Closed} remain available through {@link #poll}. A callback may
+   * call {@link #fetchBlock}, {@link #poll}, or {@link #close}; reentrant close never joins the
    * callback's own task.
    */
   public static OutboundN2nCaptureTransport open(
@@ -137,11 +139,31 @@ public final class OutboundN2nCaptureTransport
       throw new IllegalArgumentException("keepalive responseDeadline must not exceed readTimeout");
     }
     OutboundN2nCaptureTransport[] holder = new OutboundN2nCaptureTransport[1];
+    Optional<TransactionCapture> transactionCapture =
+        captureDelivery.map(
+            ignored ->
+                new TransactionCapture() {
+                  @Override
+                  public boolean hasTransaction(PeerDeliveryObserver.Peer peer, byte[] txId) {
+                    return holder[0].hasTransaction(
+                        new CaptureEvent.TransactionId(peer, txId, Instant.now()));
+                  }
+
+                  @Override
+                  public void receiveTransaction(PeerDeliveryObserver.Peer peer, byte[] raw) {
+                    holder[0].deliver(new CaptureEvent.TransactionBody(peer, raw, Instant.now()));
+                  }
+                });
     OutboundN2nCaptureTransport transport =
         new OutboundN2nCaptureTransport(
             settings,
             (peer, configured) ->
-                RealLink.connect(peer, configured, keepAlivePolicy, event -> holder[0].emit(event)),
+                RealLink.connect(
+                    peer,
+                    configured,
+                    keepAlivePolicy,
+                    event -> holder[0].emit(event),
+                    transactionCapture),
             captureDelivery);
     holder[0] = transport;
     return transport;
@@ -334,6 +356,19 @@ public final class OutboundN2nCaptureTransport
     }
   }
 
+  private boolean hasTransaction(CaptureEvent.TransactionId event) {
+    Thread current = Thread.currentThread();
+    deliveringThreads.add(current);
+    try {
+      return captureDelivery.orElseThrow().hasTransaction(event);
+    } catch (RuntimeException failure) {
+      emit(new Event.Violation(event.peer(), FailureKind.DELIVERY, detail(failure), Instant.now()));
+      throw new DeliveryFailure(failure);
+    } finally {
+      deliveringThreads.remove(current);
+    }
+  }
+
   private void awaitDials() {
     long deadline = System.nanoTime() + settings.shutdownTimeout().toNanos();
     synchronized (lifecycle) {
@@ -486,18 +521,60 @@ public final class OutboundN2nCaptureTransport
         Objects.requireNonNull(at, "at");
       }
     }
+
+    record TransactionId(PeerDeliveryObserver.Peer peer, byte[] txId, Instant at)
+        implements CaptureEvent {
+      public TransactionId {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(txId, "txId");
+        Objects.requireNonNull(at, "at");
+        txId = txId.clone();
+      }
+
+      @Override
+      public byte[] txId() {
+        return txId.clone();
+      }
+    }
+
+    record TransactionBody(PeerDeliveryObserver.Peer peer, byte[] rawTransaction, Instant at)
+        implements CaptureEvent {
+      public TransactionBody {
+        Objects.requireNonNull(peer, "peer");
+        Objects.requireNonNull(rawTransaction, "rawTransaction");
+        Objects.requireNonNull(at, "at");
+        rawTransaction = rawTransaction.clone();
+      }
+
+      @Override
+      public byte[] rawTransaction() {
+        return rawTransaction.clone();
+      }
+    }
   }
 
   /**
    * Synchronous per-peer capture delivery.
    *
-   * <p>Returning acknowledges the event and lets that peer request its next ChainSync update.
+   * <p>Returning acknowledges the event and lets that peer's protocol task advance. Transaction
+   * announcements use {@link #hasTransaction} for the owner's synchronous fetch/skip decision.
    * Throwing fails the link with {@link FailureKind#DELIVERY}; the provider never skips ahead after
    * a rejected event.
    */
   @FunctionalInterface
   public interface CaptureDelivery {
     void deliver(CaptureEvent event);
+
+    /**
+     * Observe an announced transaction id and return whether the owner already holds its body.
+     *
+     * <p>The default delivers the copied announcement and requests the body. Owners with a
+     * seen-cache override this decision while retaining synchronous per-peer ordering.
+     */
+    default boolean hasTransaction(CaptureEvent.TransactionId announcement) {
+      deliver(announcement);
+      return false;
+    }
   }
 
   /** Immutable copied events. */
@@ -608,6 +685,12 @@ public final class OutboundN2nCaptureTransport
     void emit(Event event);
   }
 
+  private interface TransactionCapture {
+    boolean hasTransaction(PeerDeliveryObserver.Peer peer, byte[] txId);
+
+    void receiveTransaction(PeerDeliveryObserver.Peer peer, byte[] raw);
+  }
+
   private final class TrackedLink implements Link {
     private final PeerDeliveryObserver.Peer peer;
     private final Link delegate;
@@ -700,6 +783,7 @@ public final class OutboundN2nCaptureTransport
     private final Settings settings;
     private final KeepAlivePolicy keepAlivePolicy;
     private final EventSink events;
+    private final Optional<TransactionCapture> transactionCapture;
     private final Mux mux;
     private final int negotiatedPeerSharing;
     private final List<PeerAddress> advertised;
@@ -716,12 +800,14 @@ public final class OutboundN2nCaptureTransport
         Settings settings,
         KeepAlivePolicy keepAlivePolicy,
         EventSink events,
+        Optional<TransactionCapture> transactionCapture,
         Mux mux,
         int negotiatedPeerSharing) {
       this.peer = peer;
       this.settings = settings;
       this.keepAlivePolicy = keepAlivePolicy;
       this.events = events;
+      this.transactionCapture = transactionCapture;
       this.mux = mux;
       this.negotiatedPeerSharing = negotiatedPeerSharing;
       advertised =
@@ -732,7 +818,8 @@ public final class OutboundN2nCaptureTransport
         PeerDeliveryObserver.Peer peer,
         Settings settings,
         KeepAlivePolicy keepAlivePolicy,
-        EventSink events) {
+        EventSink events,
+        Optional<TransactionCapture> transactionCapture) {
       Mux mux = null;
       try {
         var address = java.net.InetAddress.getByAddress(peer.address());
@@ -763,7 +850,13 @@ public final class OutboundN2nCaptureTransport
         mux.readTimeoutMillis(millis(settings.readTimeout()));
         RealLink link =
             new RealLink(
-                peer, settings, keepAlivePolicy, events, mux, accepted.data().peerSharing());
+                peer,
+                settings,
+                keepAlivePolicy,
+                events,
+                transactionCapture,
+                mux,
+                accepted.data().peerSharing());
         events.emit(
             new Event.Handshake(
                 peer,
@@ -805,6 +898,15 @@ public final class OutboundN2nCaptureTransport
             task(
                 "serve-keepalive",
                 new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))::run));
+        transactionCapture.ifPresent(
+            capture ->
+                newTasks.add(
+                    task(
+                        "capture-transactions",
+                        new TxSubmission2Server(
+                                mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                                new CaptureTxConsumer(peer, capture))
+                            ::run)));
         if (settings.peerSharingWilling()) {
           newTasks.add(
               task(
@@ -997,6 +1099,31 @@ public final class OutboundN2nCaptureTransport
         throw new IllegalStateException(
             "interrupted while awaiting outbound N2N link", interrupted);
       }
+    }
+  }
+
+  private static final class CaptureTxConsumer implements TxConsumer {
+    private final PeerDeliveryObserver.Peer peer;
+    private final TransactionCapture capture;
+
+    private CaptureTxConsumer(PeerDeliveryObserver.Peer peer, TransactionCapture capture) {
+      this.peer = peer;
+      this.capture = capture;
+    }
+
+    @Override
+    public boolean hasTx(byte[] txId) {
+      return capture.hasTransaction(peer, txId);
+    }
+
+    @Override
+    public void receive(byte[] tx) {
+      capture.receiveTransaction(peer, tx);
+    }
+
+    @Override
+    public boolean enforceReturnedTxBinding() {
+      return false;
     }
   }
 

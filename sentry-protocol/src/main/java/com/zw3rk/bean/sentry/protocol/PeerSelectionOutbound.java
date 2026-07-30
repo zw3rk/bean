@@ -23,8 +23,11 @@ import com.zw3rk.bean.sentry.event.SentryPayload;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,6 +55,7 @@ public final class PeerSelectionOutbound implements AutoCloseable {
       Duration.ofMillis(CaptureFollow.KEEP_ALIVE_INTERVAL_MILLIS);
   private static final Duration MAX_KEEP_ALIVE_DEADLINE = Duration.ofSeconds(60);
   private static final Duration TELEMETRY_POLL = Duration.ofMillis(250);
+  private static final Duration ROOT_REFRESH_INTERVAL = Duration.ofMinutes(5);
   private static final int EVENT_CAPACITY = 4_096;
   private static final long REFUSE_LOG_THROTTLE_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -61,11 +65,23 @@ public final class PeerSelectionOutbound implements AutoCloseable {
   private final SentryEventSink sink;
   private final GeoResolver geoResolver;
   private final String sensorRegion;
+  private final CaptureState state;
+  private final CaptureConfig config;
+  private final KnownSet knownSet;
+  private final BodyCaptureCoordinator bodyCoordinator;
   private final CaptureFollow capture;
   private final PeerDeliveryObserver observer;
   private final OutboundN2nCaptureTransport transport;
   private final PeerSelectionRuntime runtime;
+  private final List<PeerAddress> configuredSeeds;
+  private final HostResolver hostResolver;
+  private final Duration rootRefreshInterval;
+  private final Object rootResolutionLock = new Object();
+  private final Map<PeerAddress, Set<PeerDeliveryObserver.Peer>> lastResolvedRoots =
+      new LinkedHashMap<>();
   private final ConcurrentHashMap<PeerDeliveryObserver.Peer, PeerContext> contexts =
+      new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<PeerDeliveryObserver.Peer, CapturingTxConsumer> txConsumers =
       new ConcurrentHashMap<>();
   private final AtomicLong lastRefuseLogNanos = new AtomicLong();
   private final AtomicBoolean started = new AtomicBoolean();
@@ -73,6 +89,13 @@ public final class PeerSelectionOutbound implements AutoCloseable {
   private final int maxActive;
   private final int knownTarget;
   private volatile Thread telemetry;
+  private volatile Thread rootRefresher;
+
+  /** Deterministic DNS seam used by the root-refresh tests. */
+  @FunctionalInterface
+  interface HostResolver {
+    InetAddress[] resolve(String host) throws UnknownHostException;
+  }
 
   public PeerSelectionOutbound(
       Network network,
@@ -105,7 +128,9 @@ public final class PeerSelectionOutbound implements AutoCloseable {
         bodyCoordinator,
         advertisedSelf,
         BundledGeoResolver.load(),
-        "");
+        "",
+        InetAddress::getAllByName,
+        ROOT_REFRESH_INTERVAL);
   }
 
   /**
@@ -129,14 +154,64 @@ public final class PeerSelectionOutbound implements AutoCloseable {
       List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf,
       GeoResolver geoResolver,
       String sensorRegion) {
+    this(
+        network,
+        seeds,
+        targetPeers,
+        connectTimeoutMillis,
+        readTimeoutMillis,
+        peerSharing,
+        hmacSecret,
+        hmacKeyId,
+        sink,
+        state,
+        config,
+        knownSet,
+        bodyCoordinator,
+        advertisedSelf,
+        geoResolver,
+        sensorRegion,
+        InetAddress::getAllByName,
+        ROOT_REFRESH_INTERVAL);
+  }
+
+  PeerSelectionOutbound(
+      Network network,
+      List<PeerAddress> seeds,
+      int targetPeers,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      boolean peerSharing,
+      byte[] hmacSecret,
+      String hmacKeyId,
+      SentryEventSink sink,
+      CaptureState state,
+      CaptureConfig config,
+      KnownSet knownSet,
+      BodyCaptureCoordinator bodyCoordinator,
+      List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertisedSelf,
+      GeoResolver geoResolver,
+      String sensorRegion,
+      HostResolver hostResolver,
+      Duration rootRefreshInterval) {
     this.network = network;
     this.hmacSecret = hmacSecret.clone();
     this.hmacKeyId = hmacKeyId;
     this.sink = sink;
     this.geoResolver = geoResolver == null ? GeoResolver.NONE : geoResolver;
     this.sensorRegion = sensorRegion == null ? "" : sensorRegion;
+    this.state = Objects.requireNonNull(state, "state");
+    this.config = Objects.requireNonNull(config, "config");
+    this.knownSet = knownSet;
+    this.bodyCoordinator = bodyCoordinator;
     this.capture = new CaptureFollow(network, sink, state, config, bodyCoordinator);
     this.observer = new PeerDeliveryObserver();
+    this.configuredSeeds = List.copyOf(Objects.requireNonNull(seeds, "seeds"));
+    this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
+    this.rootRefreshInterval = Objects.requireNonNull(rootRefreshInterval, "rootRefreshInterval");
+    if (rootRefreshInterval.isNegative() || rootRefreshInterval.isZero()) {
+      throw new IllegalArgumentException("rootRefreshInterval must be positive");
+    }
     this.maxActive = Math.min(100, Math.max(1, targetPeers));
     this.knownTarget = Math.min(10_000, Math.max(64, maxActive * 8));
 
@@ -162,14 +237,34 @@ public final class PeerSelectionOutbound implements AutoCloseable {
         OutboundN2nCaptureTransport.open(
             transportSettings,
             new OutboundN2nCaptureTransport.KeepAlivePolicy(KEEP_ALIVE_INTERVAL, keepAliveDeadline),
-            event -> capture.deliver(event, contextFor(event.peer()), holder[0], observer));
+            new OutboundN2nCaptureTransport.CaptureDelivery() {
+              @Override
+              public void deliver(OutboundN2nCaptureTransport.CaptureEvent event) {
+                switch (event) {
+                  case OutboundN2nCaptureTransport.CaptureEvent.RollForward ignored ->
+                      capture.deliver(event, contextFor(event.peer()), holder[0], observer);
+                  case OutboundN2nCaptureTransport.CaptureEvent.Rollback ignored ->
+                      capture.deliver(event, contextFor(event.peer()), holder[0], observer);
+                  case OutboundN2nCaptureTransport.CaptureEvent.TransactionId announcement ->
+                      txConsumerFor(announcement.peer()).hasTx(announcement.txId());
+                  case OutboundN2nCaptureTransport.CaptureEvent.TransactionBody body ->
+                      txConsumerFor(body.peer()).receive(body.rawTransaction());
+                }
+              }
+
+              @Override
+              public boolean hasTransaction(
+                  OutboundN2nCaptureTransport.CaptureEvent.TransactionId announcement) {
+                return txConsumerFor(announcement.peer()).hasTx(announcement.txId());
+              }
+            });
     holder[0] = transport;
 
     PeerSelectionRuntime.Targets targets =
         new PeerSelectionRuntime.Targets(0, knownTarget, maxActive, maxActive);
     this.runtime =
         PeerSelectionRuntime.open(
-            new PeerSelectionRuntime.Settings(targets, Set.of(), roots(seeds), IDLE),
+            new PeerSelectionRuntime.Settings(targets, Set.of(), resolveSeedRoots(), IDLE),
             this::connectWithContext,
             observer);
   }
@@ -186,6 +281,10 @@ public final class PeerSelectionOutbound implements AutoCloseable {
               .start(this::telemetryLoop);
       try {
         runtime.start();
+        rootRefresher =
+            Thread.ofVirtual()
+                .name("sentry-outbound-roots-" + network.tag())
+                .start(this::rootRefreshLoop);
       } catch (RuntimeException failure) {
         close();
         throw failure;
@@ -227,6 +326,10 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     if (!closed.compareAndSet(false, true)) {
       return;
     }
+    Thread refresher = rootRefresher;
+    if (refresher != null) {
+      refresher.interrupt();
+    }
     RuntimeException failure = null;
     try {
       runtime.close();
@@ -243,7 +346,13 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     } catch (RuntimeException closeFailure) {
       failure = accumulate(failure, closeFailure);
     }
+    try {
+      joinRootRefresher();
+    } catch (RuntimeException closeFailure) {
+      failure = accumulate(failure, closeFailure);
+    }
     contexts.clear();
+    txConsumers.clear();
     if (failure != null) {
       throw failure;
     }
@@ -269,6 +378,21 @@ public final class PeerSelectionOutbound implements AutoCloseable {
 
   private PeerContext contextFor(PeerDeliveryObserver.Peer peer) {
     return contexts.computeIfAbsent(peer, this::newContext);
+  }
+
+  private CapturingTxConsumer txConsumerFor(PeerDeliveryObserver.Peer peer) {
+    return txConsumers.computeIfAbsent(
+        peer,
+        ignored ->
+            new CapturingTxConsumer(
+                sink,
+                contextFor(peer),
+                config.capturePolicy(),
+                state.seenTx(),
+                config.computeTxId(),
+                network.tag(),
+                knownSet,
+                bodyCoordinator));
   }
 
   private PeerContext newContext(PeerDeliveryObserver.Peer peer) {
@@ -321,6 +445,41 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  private void rootRefreshLoop() {
+    while (!closed.get()) {
+      try {
+        Thread.sleep(rootRefreshInterval);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      if (closed.get()) {
+        return;
+      }
+      try {
+        refreshRoots();
+      } catch (IllegalStateException closing) {
+        if (!closed.get()) {
+          throw closing;
+        }
+        return;
+      }
+    }
+  }
+
+  /** Re-resolve every original configured seed and replace the provider's local roots. */
+  void refreshRoots() {
+    if (closed.get()) {
+      throw new IllegalStateException("sentry outbound is closed");
+    }
+    runtime.replaceRoots(new PeerSelectionRuntime.Roots(Set.of(), resolveSeedRoots()));
+  }
+
+  /** Current provider-local roots, exposed package-private for deterministic refresh tests. */
+  Set<PeerDeliveryObserver.Peer> seedRoots() {
+    return runtime.roots().local();
   }
 
   private void emitHandshake(OutboundN2nCaptureTransport.Event.Handshake handshake) {
@@ -379,17 +538,48 @@ public final class PeerSelectionOutbound implements AutoCloseable {
     }
   }
 
-  private static Set<PeerDeliveryObserver.Peer> roots(List<PeerAddress> seeds) {
-    Set<PeerDeliveryObserver.Peer> roots = new LinkedHashSet<>();
-    for (PeerAddress seed : seeds) {
-      try {
-        roots.add(PeerDeliveryObserver.Peer.of(InetAddress.getByName(seed.host()), seed.port()));
-      } catch (UnknownHostException unresolved) {
-        System.err.println(
-            "bean-sentry: ignoring unresolvable seed " + seed.host() + ":" + seed.port());
-      }
+  private void joinRootRefresher() {
+    Thread task = rootRefresher;
+    if (task == null || task == Thread.currentThread()) {
+      return;
     }
-    return Set.copyOf(roots);
+    try {
+      task.join(SHUTDOWN_TIMEOUT.toMillis());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "interrupted while closing sentry root refresher", interrupted);
+    }
+    if (task.isAlive()) {
+      throw new IllegalStateException("sentry outbound root refresher did not stop");
+    }
+  }
+
+  private Set<PeerDeliveryObserver.Peer> resolveSeedRoots() {
+    synchronized (rootResolutionLock) {
+      for (PeerAddress seed : configuredSeeds) {
+        try {
+          InetAddress[] addresses = hostResolver.resolve(seed.host());
+          if (addresses == null || addresses.length == 0) {
+            continue;
+          }
+          Set<PeerDeliveryObserver.Peer> resolved = new LinkedHashSet<>();
+          for (InetAddress address : addresses) {
+            resolved.add(PeerDeliveryObserver.Peer.of(address, seed.port()));
+          }
+          lastResolvedRoots.put(seed, Set.copyOf(resolved));
+        } catch (UnknownHostException unresolved) {
+          System.err.println(
+              "bean-sentry: retaining last roots for unresolvable seed "
+                  + seed.host()
+                  + ":"
+                  + seed.port());
+        }
+      }
+      Set<PeerDeliveryObserver.Peer> combined = new LinkedHashSet<>();
+      lastResolvedRoots.values().forEach(combined::addAll);
+      return Set.copyOf(combined);
+    }
   }
 
   private static String peerLabel(PeerDeliveryObserver.Peer peer) {
@@ -456,6 +646,7 @@ public final class PeerSelectionOutbound implements AutoCloseable {
         delegate.close();
       } finally {
         contexts.remove(peer, context);
+        txConsumers.remove(peer);
       }
     }
   }

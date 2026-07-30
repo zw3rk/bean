@@ -89,6 +89,10 @@ final class CaptureFollow {
       }
       case OutboundN2nCaptureTransport.CaptureEvent.Rollback rollback ->
           emitRollback(rollback.point(), rollback.tip(), ctx);
+      case OutboundN2nCaptureTransport.CaptureEvent.TransactionId ignored ->
+          throw new IllegalArgumentException("transaction announcements use CapturingTxConsumer");
+      case OutboundN2nCaptureTransport.CaptureEvent.TransactionBody ignored ->
+          throw new IllegalArgumentException("transaction bodies use CapturingTxConsumer");
     }
   }
 

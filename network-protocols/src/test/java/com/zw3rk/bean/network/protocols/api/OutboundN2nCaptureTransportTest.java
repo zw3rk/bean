@@ -381,6 +381,10 @@ final class OutboundN2nCaptureTransportTest {
                 fetched.set(holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow());
             case OutboundN2nCaptureTransport.CaptureEvent.Rollback ignored ->
                 polled.set(pollUnchecked(holder[0]).orElseThrow());
+            case OutboundN2nCaptureTransport.CaptureEvent.TransactionId ignored ->
+                throw new AssertionError("this characterization emits only chain events");
+            case OutboundN2nCaptureTransport.CaptureEvent.TransactionBody ignored ->
+                throw new AssertionError("this characterization emits only chain events");
           }
         };
     try (OutboundN2nCaptureTransport transport =
