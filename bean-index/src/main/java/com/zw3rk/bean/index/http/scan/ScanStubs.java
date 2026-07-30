@@ -157,7 +157,7 @@ public final class ScanStubs {
       resource("block")
           .leaf(
               "timestamp",
-              "served from the era-aware genesis wall-clock (SlotTime: systemStart +"
+              "served from the era-aware genesis wall-clock (SlotClock: systemStart +"
                   + " slot·slotLength, Byron-prefix on mainnet) when a genesis is wired; null when"
                   + " no genesis wall-clock is available (task #64)")
           .build();
@@ -198,23 +198,24 @@ public final class ScanStubs {
               "liveStake",
               "served from the accounting projection: the live delegated stake (Σ over the pool's"
                   + " delegators of UTxO coin + reward balance, current ledger state —"
-                  + " cardano-ledger poolsByTotalStakeFraction); null when no accounting is wired")
+                  + " cardano-ledger poolsByTotalStakeFraction); null when no current provider pool"
+                  + " view is available")
           .leaf(
               "activePledge",
               "served from the accounting projection: Σ of the pool owners' live stake that"
-                  + " delegates to the pool (cardano-ledger accOwnerStake); null when no accounting"
-                  + " is wired")
+                  + " delegates to the pool (cardano-ledger accOwnerStake); null when no current"
+                  + " provider pool view is available")
           .leaf(
               "saturationLevel",
               "served from the accounting projection: liveStake / (circulation / nOpt), circulation"
                   + " = maxLovelaceSupply − reserves (cardano-ledger maxPool', z0 = 1/nOpt); null"
-                  + " when no accounting / circulation / nOpt is available")
+                  + " when no current provider pool view / circulation / nOpt is available")
           .leaf(
               "activeStake",
               "served from the accounting projection: the frozen set stake snapshot (σ) that drives"
                   + " this epoch's leader election (cardano-ledger nesPd = calculatePoolDistr"
-                  + " ssStakeSet); null when no accounting is wired or the mark/set/go snapshots"
-                  + " are not yet seeded")
+                  + " ssStakeSet); null when no current provider pool view is available or the"
+                  + " mark/set/go snapshots are not yet seeded")
           .build();
 
   /** Reward account / stake key — registration status, stake, rewards available / withdrawn. */
@@ -238,8 +239,8 @@ public final class ScanStubs {
                   + " accounting is wired")
           .leaf(
               "rewardsWithdrawn",
-              "the cumulative lovelace withdrawn is served from the WithdrawalTracker (a"
-                  + " rollback-aware fold of tx_body withdrawals) when wired, else null;"
+              "the cumulative lovelace withdrawn is served from the accounting facade's"
+                  + " rollback-aware fold of tx_body withdrawals when wired, else null;"
                   + " reward-earned history is served at /api/v1/rewardAccount/history")
           .build();
 
@@ -269,11 +270,10 @@ public final class ScanStubs {
 
   private static Resource protocolParams() {
     String reason =
-        "served from the bootstrap-snapshot ProtocolParams (complete) when snapshot-seeded, or"
-            + " assembled from the shelley+alonzo+conway genesis launch defaults (complete, task"
-            + " #78 — may lag later governance changes, task #81) on the from-genesis path; a"
-            + " Shelley-only genesis serves the Shelley-era fields with the later-era ones null;"
-            + " null (whole block) only on a checkpoint-restored path with no decoded pparams";
+        "served from the accounting provider's current ProtocolView (complete when"
+            + " snapshot-seeded or assembled from the shelley+alonzo+conway genesis launch"
+            + " defaults); a Shelley-only view serves the Shelley-era fields with the later-era"
+            + " ones null; null (whole block) when no provider protocol view is available";
     Builder b = resource("network.protocolParams");
     for (String field :
         new String[] {
@@ -356,7 +356,7 @@ public final class ScanStubs {
               "committeeState",
               "the constitutional-committee members (cold → hot credential + term epoch), quorum"
                   + " threshold, and standing are served on /governance/committee from the"
-                  + " CommitteeStateTracker (seeded committee +"
+                  + " governance query service/provider committee state (seeded committee +"
                   + " auth_committee_hot/resign_committee_cold certs, statuses as-of the current"
                   + " epoch) when wired, else null; enacting a proposed"
                   + " update_committee/no_confidence is WIRED (#80) through the boundary"

@@ -16,97 +16,241 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
- * Re-derive the live <b>incremental (UTxO) stake</b> from the persisted index (plan {@code
- * from-genesis-accounting-and-checkpoint.md} §W2b). The UTxO half of active stake is a pure
- * function of the <em>current</em> unspent-output set — which a persistent bean-index backend
- * already holds — so it is deliberately <b>excluded</b> from the settled accounting checkpoint
- * ({@link com.zw3rk.bean.index.backend.AccountingCheckpointStore}) and rebuilt here on
- * restore instead of carrying a redundant, ~UTxO-sized copy in the checkpoint.
+ * Streams the complete live UTxO from an index into an accounting-provider seed.
  *
- * <p><b>Recipe.</b> Page every distinct stake credential the index knows ({@link
- * QueryIndex#pageDistinctStakeCredKeys}); for each, sum {@link Match#coin()} over its
- * <em>unspent</em> matches ({@link QueryIndex#matchesByStakeCredential} filtered by {@link
- * Match#isUnspent()}); seed the aggregate map into the ledger via {@link
- * LedgerState#seedIncrementalStakeByCredential}. This reproduces the ledger's own incremental-stake
- * aggregate ({@code utxosStakeDistr}) — the UTxO stake of a credential is the sum of the coin of
- * the base-address outputs whose stake part is that credential.
+ * <p>The old aggregate-only stake rebuild was not continuable: it omitted enterprise outputs, every
+ * native asset, and the per-output spend index the provider needs. This adapter instead pages every
+ * distinct address, resolves every output through {@link QueryIndex#getMatch(OutputRef)} so layered
+ * spent overlays win, filters spent outputs, and projects the complete value.
  *
- * <p>The whole scan runs under a single {@link QueryIndex#read} so it reads a consistent index
- * snapshot; it is invoked once at startup (before live follow begins) so it never contends with a
- * writer. O(distinct stake creds + their unspent outputs) — the same order as the persisted index.
+ * <p>The iterable is lazy and valid only inside {@link #withUtxoSeeds}. The whole consumer call
+ * runs under one {@link QueryIndex#read} lock, with the exact expected tip checked before and after
+ * iteration. Address, output-ref, and asset ordering are all deterministic.
  */
 public final class IncrementalStakeRebuild {
 
-  /**
-   * {@code credKey} layout ({@code IndexCodecs.credKey}): {@code [isScript?1:0] ‖ 28-byte hash}.
-   */
-  private static final int CRED_KEY_LEN = 29;
+  /** Bounds the number of address keys retained by one page. */
+  private static final int ADDRESS_PAGE = 4_096;
 
-  /** Distinct-stake-cred page size — bounds one query's result list without changing the total. */
-  private static final int PAGE = 10_000;
+  private static final Comparator<LedgerTransactionProjection.Asset> ASSET_ORDER =
+      (left, right) -> {
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
+      };
 
   private IncrementalStakeRebuild() {}
 
   /**
-   * Re-derive the incremental stake from {@code index} and seed it into {@code ledger}. Returns the
-   * per-credential aggregate that was seeded (only credentials with a positive unspent balance).
+   * Consume a single-use, lazy full-UTxO seed while holding the index read lock.
+   *
+   * @param index source index
+   * @param expectedTip exact index tip the snapshot/provider seed is bound to
+   * @param consumer synchronous consumer; the iterable cannot escape this call
+   * @return the consumer result
+   * @throws IllegalStateException when the index is not at {@code expectedTip}, changes despite its
+   *     read contract, or a secondary-index row disagrees with the primary match
    */
-  public static Map<Credential, Long> rebuild(QueryIndex index, LedgerState ledger) {
-    Map<Credential, Long> byCredential = compute(index);
-    ledger.seedIncrementalStakeByCredential(byCredential);
-    return byCredential;
-  }
-
-  /**
-   * Compute the per-credential summed unspent coin from {@code index}, without touching a ledger —
-   * the pure core (so it is testable against a synthetic index with a hand-computable total).
-   */
-  public static Map<Credential, Long> compute(QueryIndex index) {
+  public static <T> T withUtxoSeeds(
+      QueryIndex index,
+      IndexPoint expectedTip,
+      Function<? super Iterable<LedgerAccountingProvider.UtxoSeed>, ? extends T> consumer) {
+    Objects.requireNonNull(index, "index");
+    Objects.requireNonNull(expectedTip, "expectedTip");
+    Objects.requireNonNull(consumer, "consumer");
     return index.read(
         () -> {
-          Map<Credential, Long> byCredential = new HashMap<>();
-          byte[] after = null;
-          while (true) {
-            List<byte[]> page = index.pageDistinctStakeCredKeys(after, PAGE);
-            if (page.isEmpty()) {
-              break;
-            }
-            for (byte[] credKey : page) {
-              Credential cred = credentialFromKey(credKey);
-              long sum = 0L;
-              for (Match m : index.matchesByStakeCredential(cred)) {
-                if (m.isUnspent()) {
-                  sum += m.coin();
-                }
-              }
-              if (sum > 0L) {
-                byCredential.put(cred, sum);
-              }
-            }
-            after = page.get(page.size() - 1);
+          requireTip(index, expectedTip, "before UTxO seed scan");
+          SeedIterable seeds = new SeedIterable(index);
+          try {
+            T result = consumer.apply(seeds);
+            requireTip(index, expectedTip, "after UTxO seed scan");
+            return result;
+          } finally {
+            seeds.close();
           }
-          return byCredential;
         });
   }
 
-  /**
-   * Invert {@code IndexCodecs.credKey}: a distinct-stake-cred page key is {@code [isScript?1:0] ‖
-   * 28-byte hash}, so recover the {@link Credential} the ledger keys its incremental stake by.
-   */
-  static Credential credentialFromKey(byte[] credKey) {
-    if (credKey.length != CRED_KEY_LEN) {
-      throw new IllegalArgumentException(
-          "stake credKey must be " + CRED_KEY_LEN + " bytes, got " + credKey.length);
+  private static void requireTip(QueryIndex index, IndexPoint expectedTip, String when) {
+    Optional<IndexPoint> actual = index.tip();
+    if (actual.isEmpty() || !expectedTip.equals(actual.orElseThrow())) {
+      throw new IllegalStateException(
+          "index tip "
+              + actual.map(Object::toString).orElse("origin")
+              + " does not match expected UTxO seed tip "
+              + expectedTip
+              + " "
+              + when);
     }
-    boolean isScript = credKey[0] == 1;
-    return new Credential(isScript, Arrays.copyOfRange(credKey, 1, CRED_KEY_LEN));
+  }
+
+  private static final class SeedIterable implements Iterable<LedgerAccountingProvider.UtxoSeed> {
+
+    private final QueryIndex index;
+    private boolean active = true;
+    private boolean iterated;
+
+    private SeedIterable(QueryIndex index) {
+      this.index = index;
+    }
+
+    @Override
+    public Iterator<LedgerAccountingProvider.UtxoSeed> iterator() {
+      if (!active) {
+        throw new IllegalStateException("UTxO seed iterable escaped its index read lock");
+      }
+      if (iterated) {
+        throw new IllegalStateException("UTxO seed iterable is single-use");
+      }
+      iterated = true;
+      return new SeedIterator(index, this);
+    }
+
+    private void requireActive() {
+      if (!active) {
+        throw new IllegalStateException("UTxO seed iterator escaped its index read lock");
+      }
+    }
+
+    private void close() {
+      active = false;
+    }
+  }
+
+  private static final class SeedIterator implements Iterator<LedgerAccountingProvider.UtxoSeed> {
+
+    private final QueryIndex index;
+    private final SeedIterable owner;
+    private Iterator<byte[]> addresses = List.<byte[]>of().iterator();
+    private Iterator<OutputRef> outputRefs = List.<OutputRef>of().iterator();
+    private byte[] afterAddress;
+    private boolean addressesExhausted;
+    private LedgerAccountingProvider.UtxoSeed next;
+
+    private SeedIterator(QueryIndex index, SeedIterable owner) {
+      this.index = index;
+      this.owner = owner;
+    }
+
+    @Override
+    public boolean hasNext() {
+      owner.requireActive();
+      if (next == null) {
+        next = advance();
+      }
+      return next != null;
+    }
+
+    @Override
+    public LedgerAccountingProvider.UtxoSeed next() {
+      owner.requireActive();
+      if (!hasNext()) {
+        throw new NoSuchElementException();
+      }
+      LedgerAccountingProvider.UtxoSeed value = next;
+      next = null;
+      return value;
+    }
+
+    private LedgerAccountingProvider.UtxoSeed advance() {
+      while (true) {
+        while (outputRefs.hasNext()) {
+          OutputRef ref = outputRefs.next();
+          Match current =
+              index
+                  .getMatch(ref)
+                  .orElseThrow(
+                      () ->
+                          new IllegalStateException(
+                              "address secondary index references missing output " + ref));
+          if (current.isUnspent()) {
+            return seed(current);
+          }
+        }
+
+        if (addresses.hasNext()) {
+          byte[] address = addresses.next();
+          TreeSet<OutputRef> refs = new TreeSet<>();
+          for (Match secondary : index.matchesByAddress(address)) {
+            if (!Arrays.equals(address, secondary.address())) {
+              throw new IllegalStateException(
+                  "address secondary index returned an output under the wrong address");
+            }
+            refs.add(secondary.ref());
+          }
+          outputRefs = refs.iterator();
+          continue;
+        }
+
+        if (addressesExhausted) {
+          return null;
+        }
+        List<byte[]> page = index.pageDistinctAddresses(afterAddress, ADDRESS_PAGE);
+        if (page.isEmpty()) {
+          addressesExhausted = true;
+          continue;
+        }
+        List<byte[]> owned = validateAddressPage(page, afterAddress);
+        afterAddress = owned.get(owned.size() - 1).clone();
+        addresses = owned.iterator();
+      }
+    }
+  }
+
+  private static List<byte[]> validateAddressPage(List<byte[]> page, byte[] after) {
+    if (page.size() > ADDRESS_PAGE) {
+      throw new IllegalStateException(
+          "address page exceeded requested limit: " + page.size() + " > " + ADDRESS_PAGE);
+    }
+    List<byte[]> owned = new ArrayList<>(page.size());
+    byte[] previous = after;
+    for (byte[] candidate : page) {
+      byte[] address = Objects.requireNonNull(candidate, "address page entry").clone();
+      if (address.length == 0) {
+        throw new IllegalStateException("address page contains an empty address");
+      }
+      if (previous != null && Arrays.compareUnsigned(address, previous) <= 0) {
+        throw new IllegalStateException("address page is not strictly increasing");
+      }
+      owned.add(address);
+      previous = address;
+    }
+    return List.copyOf(owned);
+  }
+
+  private static LedgerAccountingProvider.UtxoSeed seed(Match match) {
+    List<LedgerTransactionProjection.Asset> assets =
+        match.assets().quantities().entrySet().stream()
+            .map(IncrementalStakeRebuild::asset)
+            .sorted(ASSET_ORDER)
+            .toList();
+    LedgerDryRun.InputRef input =
+        new LedgerDryRun.InputRef(match.ref().txId(), match.ref().index());
+    LedgerTransactionProjection.Output output =
+        new LedgerTransactionProjection.Output(
+            match.address(), new LedgerTransactionProjection.Value(match.coin(), assets));
+    return new LedgerAccountingProvider.UtxoSeed(input, output);
+  }
+
+  private static LedgerTransactionProjection.Asset asset(
+      java.util.Map.Entry<AssetId, java.math.BigInteger> entry) {
+    return new LedgerTransactionProjection.Asset(
+        entry.getKey().policyId(), entry.getKey().assetName(), entry.getValue());
   }
 }

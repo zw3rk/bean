@@ -29,11 +29,11 @@ import com.zw3rk.bean.index.backend.RocksDbBackendFactory;
 import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -44,38 +44,35 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression (§W2c). A persisted {@code --backend=rocksdb} indexer that follows a relay with {@code
- * --shelley-genesis} (and {@code --immutabledb}) but <b>no</b> {@code --from-genesis} / {@code
- * --snapshot} — the production unit — used to leave every ledger-accounting field stubbed: the
- * accounting seed fired only under {@code --from-genesis} / {@code --snapshot} / a tip-matching
- * checkpoint, none of which that unit hits, so {@code currentEpoch == -1}.
+ * Regression (§W2c). A persisted {@code --backend=rocksdb} indexer that follows a relay with the
+ * complete Byron/Shelley/Alonzo/Conway genesis set (and {@code --immutabledb}) but <b>no</b> {@code
+ * --from-genesis} / {@code --snapshot} — the production unit — used to leave every
+ * ledger-accounting field stubbed: the accounting seed fired only under {@code --from-genesis} /
+ * {@code --snapshot} / a tip-matching checkpoint, none of which that unit hits, so {@code
+ * currentEpoch == -1}.
  *
  * <p>Two fixes are pinned here end-to-end through the real wiring ({@link
- * BeanIndexMain#assembleRuntimeProjections} + {@link BeanIndexMain#catchUpAccounting}): (1) {@code
- * --shelley-genesis} alone now seeds accounting on the persistent backend (no {@code
- * --from-genesis} needed), and (2) the bootstrap catch-up folds the settled store into the seeded
- * projection up to the persisted index tip {@code T} and checkpoints there — so σ / ada-pots /
- * rewards become real and a restart restores instantly. Before the fix the projection would sit at
- * {@code currentEpoch == -1} forever.
+ * BeanIndexMain#assembleRuntimeProjections} + {@link BeanIndexMain#catchUpAccounting}): (1) the
+ * complete genesis set now seeds accounting on the persistent backend without {@code
+ * --from-genesis}, and (2) the bootstrap catch-up folds the settled store into the seeded
+ * projection up to the persisted index tip {@code T} and checkpoints there — so the tip and epoch
+ * advance while genesis-seeded pots remain available, and a restart restores instantly. Before the
+ * fix the projection would sit at {@code currentEpoch == -1} forever.
  */
 final class Regression_rocksdb_genesis_accounting_catchup {
 
   private static final byte[] POOL_A = filled(28, 0xAA);
 
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
   private static final String BYRON_JSON =
       """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
       """;
 
   @TempDir Path dir;
@@ -86,31 +83,9 @@ final class Regression_rocksdb_genesis_accounting_catchup {
     return a;
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
-  }
-
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(long slot, int hashByte, long blockNo, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(Regression_rocksdb_genesis_accounting_catchup::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, POOL_A);
+  private static IngestBlock block(long slot, int hashByte, long blockNo) {
+    return new IngestBlock(
+        new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 6, 0, POOL_A);
   }
 
   private static SettledBlockReader reader(Path root, List<IngestBlock> chain) {
@@ -129,26 +104,30 @@ final class Regression_rocksdb_genesis_accounting_catchup {
 
   @Test
   void rocksDbGenesisInstanceCatchesAccountingUpToTheIndexTip() throws Exception {
-    // A two-block hand-computable chain: an epoch-0 block (slot 10) then a slot-90000 block.
-    // Preview
-    // epochs are 86400 slots, so slot 90000 is epoch 1 — the wiring's real epoch-of (EpochSlots for
-    // "preview") ticks the seeded ledger exactly once (0 → 1), proving the accounting is no longer
-    // stubbed.
+    // Two transaction-empty blocks cross one Preview epoch boundary, isolating genesis bootstrap
+    // and settled catch-up control flow from transaction projection.
     List<IngestBlock> chain =
         List.of(
-            block(10, 0xA1, 0, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L)),
+            block(10, 0xA1, 0),
             block(90_000, 0xB1, 1)); // epoch 1 (86400-slot Preview epoch) ⇒ one boundary crossed
     IndexPoint tip = chain.get(1).point();
 
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
     Map<String, String> opts =
         Map.of(
             "--backend", "rocksdb",
             "--rocksdb-dir", rocksDir.toString(),
             "--shelley-genesis", shelley.toString(),
-            "--byron-genesis", byron.toString());
+            "--byron-genesis", byron.toString(),
+            "--alonzo-genesis", alonzo.toString(),
+            "--conway-genesis", conway.toString());
 
     // Build the settled store the catch-up folds from (the injected decoder maps blocks by number).
     try (SettledBlockReader db = reader(dir.resolve("imm.dat"), chain);
@@ -162,15 +141,16 @@ final class Regression_rocksdb_genesis_accounting_catchup {
       seeder.finishBackfill();
       assertEquals(tip, backend.liveIndex().tip().orElseThrow(), "index persisted at T");
 
-      // Real wiring: --shelley-genesis alone seeds accounting on rocksdb (the relaxation) and plans
-      // the catch-up. Before the fix this stayed unseeded (currentEpoch == -1).
+      // Real wiring: the complete four-file genesis set seeds accounting on rocksdb without
+      // --from-genesis and plans the catch-up. Before the fix this stayed unseeded
+      // (currentEpoch == -1).
       BeanIndexMain.RuntimeProjections projections =
           BeanIndexMain.assembleRuntimeProjections(
               opts, new ChainEventBus(), backend.liveIndex(), "preview", backend.projections());
       assertEquals(
           0L,
           projections.accounting().currentEpoch(),
-          "genesis-seeded at epoch 0 WITHOUT --from-genesis (the relaxation)");
+          "complete genesis set seeds epoch 0 without --from-genesis");
       assertTrue(
           projections.accountingCatchup().needed(),
           "a catch-up is planned on the persisted backend");
@@ -197,6 +177,16 @@ final class Regression_rocksdb_genesis_accounting_catchup {
           AccountingCheckpointStore.read(rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR));
       assertTrue(loaded.isPresent(), "a checkpoint was written at the caught-up tip");
       assertEquals(tip, loaded.orElseThrow().tip(), "checkpoint tip == index tip T");
+    }
+  }
+
+  private static Path writeResource(Path target, String name) throws IOException {
+    try (InputStream input =
+        Regression_rocksdb_genesis_accounting_catchup.class.getResourceAsStream(name)) {
+      if (input == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return Files.writeString(target, new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
   }
 }

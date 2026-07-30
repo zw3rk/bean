@@ -19,14 +19,10 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -37,14 +33,8 @@ import org.junit.jupiter.api.Test;
  */
 final class BeanIndexAccountingWiringTest {
 
-  private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
-
   private static LedgerAccountingProjection seededAccounting() {
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 300L);
-    ls.seedPots(new Pots(1_000L, 2_000L, 0L)); // treasury, reserves, fees
-    return new LedgerAccountingProjection(ls, EpochSlots.epochOfNetwork("preview"), MAX_SUPPLY, 8);
+    return AccountingProviderTestFixture.accounting();
   }
 
   private static String get(String url) throws Exception {
@@ -72,9 +62,17 @@ final class BeanIndexAccountingWiringTest {
             100)) {
       assertTrue(servers.cardanoscanPort() > 0, "cardanoscan surface bound a port");
       String state = get("http://127.0.0.1:" + servers.cardanoscanPort() + "/api/v1/network/state");
-      assertTrue(state.contains("\"reserves\":2000"), state);
-      assertTrue(state.contains("\"treasury\":1000"), state);
-      assertTrue(state.contains("\"circulatingSupply\":" + (MAX_SUPPLY - 2_000L)), state);
+      assertTrue(
+          state.contains(
+              "\"reserves\":"
+                  + (AccountingProviderTestFixture.MAX_SUPPLY
+                      - AccountingProviderTestFixture.GENESIS_CIRCULATION)),
+          state);
+      assertTrue(state.contains("\"treasury\":0"), state);
+      assertTrue(
+          state.contains(
+              "\"circulatingSupply\":" + AccountingProviderTestFixture.GENESIS_CIRCULATION),
+          state);
     }
   }
 

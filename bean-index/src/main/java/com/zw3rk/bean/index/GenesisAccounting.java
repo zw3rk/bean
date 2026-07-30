@@ -24,8 +24,8 @@ import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
-import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
@@ -500,9 +500,9 @@ public final class GenesisAccounting {
   /**
    * Parse a <b>network-aware</b> epoch wall-clock (task&nbsp;#64). Uniform-slot networks (Preview /
    * the Shelley-genesis testnets) collapse to the single-{@code slotLength} path exactly as {@link
-   * #parseEpochTime(String, LongUnaryOperator)}; <b>mainnet</b> gets an era-aware {@link SlotTime}
+   * #parseEpochTime(String, LongUnaryOperator)}; <b>mainnet</b> gets an era-aware {@link SlotClock}
    * whose Byron prefix runs 20s slots until the Shelley hard-fork slot (4 492 800) and 1s slots
-   * thereafter — reusing the ledger-conway {@link SlotTime} network schedule but grounding the
+   * thereafter — carrying the ledger provider's owner-neutral {@link SlotClock} while grounding the
    * system-start on the parsed genesis value. Backs the cardanoscan block/transaction {@code
    * timestamp} and epoch {@code startTime}/{@code endTime} on <em>every</em> network.
    *
@@ -518,24 +518,22 @@ public final class GenesisAccounting {
     Instant systemStart = parseInstant(stringField(m, "systemStart"));
     long slotLengthMillis = slotLengthMillis(m);
     return new EpochTime(
-        slotTimeForNetwork(network, systemStart, slotLengthMillis), epochToFirstSlot);
+        slotClockForNetwork(network, systemStart, slotLengthMillis), epochToFirstSlot);
   }
 
   /**
-   * The era-aware {@link SlotTime} for {@code network}: mainnet reuses the ledger Byron→Shelley
-   * boundary ({@code shelleyFirstSlot} + Byron/Shelley slot lengths) but grounds the system-start
-   * on the genesis-parsed value; every other network is uniform (no Byron prefix) at the genesis
-   * {@code slotLength}. Uniform is the safe default — the epoch schedule ({@link EpochSlots})
-   * models the non-mainnet testnets as uniform from slot 0, so the wall-clock matches.
+   * The owner-neutral {@link SlotClock} for {@code network}: mainnet carries the exact
+   * Byron→Shelley boundary and slot lengths but grounds the system-start on the genesis-parsed
+   * value; every other network is uniform (no Byron prefix) at the genesis {@code slotLength}.
+   * Uniform is the safe default — the epoch schedule ({@link EpochSlots}) models the non-mainnet
+   * testnets as uniform from slot 0, so the wall-clock matches.
    */
-  private static SlotTime slotTimeForNetwork(
+  private static SlotClock slotClockForNetwork(
       String network, Instant systemStart, long slotLengthMillis) {
     if ("mainnet".equalsIgnoreCase(network)) {
-      SlotTime m = SlotTime.forNetwork("mainnet");
-      return new SlotTime(
-          systemStart.toEpochMilli(), m.shelleyFirstSlot(), m.byronSlotMs(), slotLengthMillis);
+      return new SlotClock(systemStart.toEpochMilli(), 4_492_800L, 20_000L, slotLengthMillis);
     }
-    return new SlotTime(systemStart.toEpochMilli(), 0L, slotLengthMillis, slotLengthMillis);
+    return EpochTime.uniformClock(systemStart, slotLengthMillis);
   }
 
   /**

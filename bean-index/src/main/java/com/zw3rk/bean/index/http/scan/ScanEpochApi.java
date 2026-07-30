@@ -21,7 +21,7 @@ import com.zw3rk.bean.index.EpochTime;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.PoolDistributionView;
 import java.util.Optional;
 
 /**
@@ -57,7 +57,7 @@ public final class ScanEpochApi {
    */
   public String epoch(long epochNo) {
     Json.Obj o = Json.obj().num("epoch", epochNo);
-    boolean isCurrent = accounting != null && accounting.currentEpoch() == epochNo;
+    boolean isCurrent = accountingAvailable() && accounting.currentEpoch() == epochNo;
     o.bool("isCurrent", isCurrent);
 
     Optional<EpochHistory> retained = retainedPast(epochNo);
@@ -95,7 +95,7 @@ public final class ScanEpochApi {
    * null-stubbed only when none is (no genesis).
    */
   private void emitTimes(Json.Obj o, long epochNo) {
-    Optional<EpochTime> et = accounting == null ? Optional.empty() : accounting.epochTime();
+    Optional<EpochTime> et = accountingAvailable() ? accounting.epochTime() : Optional.empty();
     if (et.isPresent()) {
       o.str("startTime", et.get().startOf(epochNo).toString())
           .str("endTime", et.get().endOf(epochNo).toString());
@@ -112,7 +112,7 @@ public final class ScanEpochApi {
    * always consistent with the chain (see {@link EpochHistory}).
    */
   private Optional<EpochHistory> retainedPast(long epochNo) {
-    if (accounting == null || history == null || epochNo >= accounting.currentEpoch()) {
+    if (!accountingAvailable() || history == null || epochNo >= accounting.currentEpoch()) {
       return Optional.empty();
     }
     return history.epoch(epochNo);
@@ -120,7 +120,7 @@ public final class ScanEpochApi {
 
   /** {@code /epoch/latest}: the current epoch the ledger-accounting state is in. */
   public String current() {
-    if (accounting == null || accounting.currentEpoch() < 0) {
+    if (!accountingAvailable() || accounting.currentEpoch() < 0) {
       Json.Obj o = Json.obj().nul("epoch");
       ScanJson.accountingStaleness(o, accounting);
       return o.build();
@@ -129,12 +129,12 @@ public final class ScanEpochApi {
   }
 
   private void stakeAndPools(Json.Obj o, long epochNo) {
-    if (accounting == null) {
+    if (!accountingAvailable()) {
       ScanStubs.EPOCH.stub(o, "activeStake");
       ScanStubs.EPOCH.stub(o, "poolCount");
       return;
     }
-    Optional<PoolDistribution> dist = accounting.poolDistributionForEpoch(epochNo);
+    Optional<PoolDistributionView> dist = accounting.poolDistributionForEpoch(epochNo);
     if (dist.isPresent()) {
       o.num("activeStake", dist.get().totalActiveStake())
           .num("poolCount", dist.get().pools().size());
@@ -143,5 +143,9 @@ public final class ScanEpochApi {
       ScanStubs.EPOCH.stub(o, "activeStake");
       ScanStubs.EPOCH.stub(o, "poolCount");
     }
+  }
+
+  private boolean accountingAvailable() {
+    return accounting != null && accounting.isAvailable();
   }
 }

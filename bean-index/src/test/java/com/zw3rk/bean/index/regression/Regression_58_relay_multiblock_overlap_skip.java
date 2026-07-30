@@ -16,24 +16,18 @@
  */
 package com.zw3rk.bean.index.regression;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
-import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -58,8 +52,6 @@ import org.junit.jupiter.api.Test;
 final class Regression_58_relay_multiblock_overlap_skip {
 
   private static final long EPOCH = 100_000L; // one large epoch: keep the whole run settled in it
-  private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
-  private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -67,85 +59,46 @@ final class Regression_58_relay_multiblock_overlap_skip {
     return a;
   }
 
-  private static Credential key(int b) {
-    return Credential.keyHash(filled(28, b));
+  private static IngestBlock block(long slot, int hashByte, long blockNo) {
+    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 9, 0);
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
-  }
-
-  /**
-   * A produce tx crediting {@code coin} to the base-address of stake credential {@code stakeByte}.
-   */
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(long slot, int hashByte, long blockNo, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(Regression_58_relay_multiblock_overlap_skip::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 9, 0);
-  }
-
-  /** A minimal ledger seeded at a settled epoch (empty snapshots + pots), so folds don't tick. */
+  /** A public provider-backed projection whose whole scenario stays within one epoch. */
   private static LedgerAccountingProjection seeded() {
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 300L); // currentEpoch = 300
-    ls.seedPots(new Pots(0L, MAX_SUPPLY, 0L));
-    return new LedgerAccountingProjection(ls, EPOCH_OF, MAX_SUPPLY, 16);
+    LedgerAccountingProjection projection = AccountingProviderTestFixture.accounting(EPOCH);
+    projection.apply(block(30_000, 0x10, 0));
+    return projection;
   }
 
   @Test
   void aMultiBlockRelayOverlapIsSkippedAndFoldingReachesTheTip() {
     LedgerAccountingProjection p = seeded();
 
-    // Stage 1: a contiguous settled fold to block N = 10 (slots 30_000..30_009, all in one epoch).
-    // Each block credits a distinct stake credential so we can prove what was / was not folded.
+    // Stage 1: continue the contiguous settled fold to block N = 10, all in one epoch.
     for (int i = 1; i <= 10; i++) {
-      p.apply(block(30_000 + i, 0x10 + i, i, produce(0x40 + i, 0x10 + i, 100L)));
+      p.apply(block(30_000 + i, 0x10 + i, i));
     }
     IndexPoint tipAtN = new IndexPoint(30_010, filled(32, 0x1A)); // block 10's point
     assertFalse(p.isDegraded(), "the contiguous settled fold is healthy");
     assertEquals(tipAtN, p.tip().orElseThrow(), "tip at the settled frontier (block 10)");
-    assertEquals(100L, p.utxoStakeOf(key(0x1A)), "block 10's produce folded");
+    byte[] checkpointAtN = p.checkpoint();
 
     // Stage 2: the relay's chain-sync intersected 3 blocks BEHIND the frontier and re-streams the
-    // already-folded overlap 7..10 as forward RollForwards. Each carries a POISON produce to a
-    // credential (0xEE) never otherwise used — if any overlap block were (wrongly) re-folded, that
-    // credential's UTxO stake would become non-zero. Pre-fix these re-deliveries were rejected (the
-    // non-monotonic / contiguity guard); post-fix each is cleanly SKIPPED.
+    // already-folded overlap 7..10 as forward RollForwards. Each must be cleanly skipped without
+    // touching the provider checkpoint bytes.
     for (int i = 7; i <= 10; i++) {
-      p.apply(
-          block(
-              30_000 + i, 0x10 + i, i, produce(0x40 + i, 0x10 + i, 100L), produce(0xEE, 0xEE, 7L)));
+      p.apply(block(30_000 + i, 0x10 + i, i));
       assertFalse(p.isDegraded(), "re-delivered overlap block " + i + " must not degrade");
     }
-    assertEquals(
-        0L, p.utxoStakeOf(key(0xEE)), "no overlap block was re-folded (poison tx not applied)");
+    assertArrayEquals(checkpointAtN, p.checkpoint(), "overlap blocks did not mutate accounting");
     assertEquals(tipAtN, p.tip().orElseThrow(), "the tip stayed at block 10 across the overlap");
 
     // The relay now delivers past the overlap: block 11 (N+1) folds and the projection reaches the
     // live tip — contiguity resumed exactly at lastBlockNo+1.
-    IngestBlock n1 = block(30_011, 0x1B, 11, produce(0x4B, 0x2B, 500L));
+    IngestBlock n1 = block(30_011, 0x1B, 11);
     p.apply(n1);
     assertFalse(p.isDegraded(), "folding continues past the overlap");
     assertEquals(n1.point(), p.tip().orElseThrow(), "the projection reached the intended live tip");
-    assertEquals(500L, p.utxoStakeOf(key(0x2B)), "block 11's produce folded");
   }
 
   @Test
@@ -156,14 +109,19 @@ final class Regression_58_relay_multiblock_overlap_skip {
     // freeze the projection (the #31 guard, preserved).
     LedgerAccountingProjection p = seeded();
     for (int i = 1; i <= 10; i++) {
-      p.apply(block(30_000 + i, 0x10 + i, i, produce(0x40 + i, 0x10 + i, 100L)));
+      p.apply(block(30_000 + i, 0x10 + i, i));
     }
     assertFalse(p.isDegraded(), "healthy through the contiguous fold");
+    IndexPoint tipAtN = p.tip().orElseThrow();
 
-    p.apply(block(30_013, 0xB9, 13, produce(0xB9, 0x22, 999L))); // +3 forward gap, same epoch
+    IllegalArgumentException gap =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> p.apply(block(30_013, 0xB9, 13))); // +3 forward gap, same epoch
 
+    assertTrue(gap.getMessage().contains("non-contiguous block 13 after 10"), gap.getMessage());
     assertTrue(p.isDegraded(), "a genuine forward gap still degrades");
-    assertEquals(0L, p.utxoStakeOf(key(0x22)), "the gap block was NOT folded");
+    assertEquals(tipAtN, p.tip().orElseThrow(), "the gap block was not folded");
   }
 
   @Test
@@ -173,22 +131,22 @@ final class Regression_58_relay_multiblock_overlap_skip {
     // the one overlap block whose point equals the retained tip; it too is skipped (blockNo <=
     // lastBlockNo), leaving the frontier unchanged, and folding then resumes at lastBlockNo+1.
     LedgerAccountingProjection p = seeded();
-    IngestBlock b1 = block(30_001, 0xA1, 1, produce(0xA1, 0x11, 100L));
+    IngestBlock b1 = block(30_001, 0xA1, 1);
     p.apply(b1);
-    IngestBlock b2 = block(30_002, 0xA2, 2, produce(0xA2, 0x22, 200L));
+    IngestBlock b2 = block(30_002, 0xA2, 2);
     p.apply(b2);
+    byte[] checkpointAtB2 = p.checkpoint();
 
-    // Re-deliver block 2 (the frontier) with a poison tx; skipped, no degrade, no re-apply.
-    p.apply(block(30_002, 0xA2, 2, produce(0xA2, 0x22, 200L), produce(0xEE, 0xEE, 7L)));
+    // Re-deliver block 2 (the frontier); skipped, no degrade, no re-apply.
+    p.apply(block(30_002, 0xA2, 2));
     assertFalse(p.isDegraded(), "re-delivering the frontier block does not degrade");
     assertEquals(b2.point(), p.tip().orElseThrow(), "the frontier is unchanged");
-    assertEquals(0L, p.utxoStakeOf(key(0xEE)), "the frontier block was not re-folded");
+    assertArrayEquals(checkpointAtB2, p.checkpoint(), "the frontier block was not re-folded");
 
     // Contiguity resumes at block 3.
-    IngestBlock b3 = block(30_003, 0xA3, 3, produce(0xA3, 0x33, 300L));
+    IngestBlock b3 = block(30_003, 0xA3, 3);
     p.apply(b3);
     assertFalse(p.isDegraded(), "folding resumes after the frontier re-delivery");
     assertEquals(b3.point(), p.tip().orElseThrow(), "block 3 folded");
-    assertEquals(300L, p.utxoStakeOf(key(0x33)), "block 3's produce folded");
   }
 }

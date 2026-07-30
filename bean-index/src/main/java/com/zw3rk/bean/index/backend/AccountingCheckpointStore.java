@@ -19,326 +19,401 @@ package com.zw3rk.bean.index.backend;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.IndexPoint;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.IncrementalStake;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.HashMap;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 
 /**
- * The settled ledger-accounting checkpoint store (plan {@code
- * from-genesis-accounting-and-checkpoint.md} §W2c): a <b>separate keyed store</b> writing a single
- * {@code accounting.cbor} (+ an {@code accounting.properties} sidecar), reusing {@link
- * ProjectionBundleStore}'s per-file machinery — the {@code [MAGIC, FORMAT_VERSION, name, tip,
- * payload]} header, an atomic {@code tmp + ATOMIC_MOVE} write, and {@link ProjectionSnapshot}'s
- * sha256 integrity check.
+ * Atomic store for the accounting provider's opaque checkpoint.
  *
- * <p><b>Why a separate store, not a fifth {@link ProjectionBundleStore.Bundle} field.</b> The
- * bundle enforces a single live tip and is rewritten on every shutdown; the accounting checkpoint
- * is <em>large</em> (the frozen σ snapshots dominate — mainnet ≈400–500 MB) and only needs to be as
- * fresh as the last settled epoch boundary. Sharing the bundle's tip would force that ~400 MB blob
- * to be rewritten every shutdown. So it lives beside the bundle with its own tip + manifest.
+ * <p>The current store owns only its small file/manifest envelope. Its payload is the exact byte
+ * array returned by {@link LedgerAccountingProvider#checkpoint()}; the indexer neither mirrors nor
+ * reconstructs the provider's private ledger state. New writes accept provider-v3 only.
  *
- * <p><b>Payload.</b> {@link LedgerStateCheckpointCodec#encode(LedgerState.Snapshot)} — the σ /
- * rewards / pots / pool state that cannot be re-derived from the current UTxO. The redundant
- * incremental (UTxO) stake is intentionally excluded; the caller rebuilds it from the persisted
- * index on restore (§W2b, {@code IncrementalStakeRebuild}).
- *
- * <p><b>Full from-genesis state (task&nbsp;#73).</b> The {@code v1} layout above captures only the
- * σ / rewards / pots (re-deriving the incremental UTxO stake from the persisted index on restore),
- * which forces the restore to a <em>same-epoch</em> lagging gap — a from-genesis restart whose gap
- * crosses an epoch boundary was rejected and re-folded all of history from genesis (~65&nbsp;min on
- * mainnet). The {@code v2} layout additionally captures the <b>complete live incremental stake</b>
- * (per-credential aggregate + per-output index) and the projection's <b>monotone accumulators</b>
- * (in-progress tx count, lifetime per-pool blocks + rewards) — everything a restored projection
- * needs to fold a settled-store delta across <em>any</em> number of boundaries byte-exactly, so the
- * restart restores in seconds and folds only the new blocks. {@link #write(Path, IndexPoint,
- * LedgerState.Snapshot)} still writes a {@code complete=false} (snapshot-style) checkpoint whose
- * incremental stake is re-derived from the index; {@link #write(Path, IndexPoint,
- * LedgerState.Snapshot, LiveStake, Accumulators)} writes the full from-genesis state. {@link #read}
- * accepts both {@code v1} and {@code v2} (a {@code v1} file yields an absent {@link LiveStake}).
- *
- * <p><b>Disposability.</b> The checkpoint is a restart optimisation, never a source of truth.
- * {@link #read} fails loudly on corruption (so a bug is not masked); {@link #loadOrEmpty} instead
- * treats a missing <em>or</em> corrupt checkpoint as "no checkpoint" — a clean fallback to the
- * normal from-genesis / snapshot seed path, which the wiring uses.
+ * <p>The reader retains three conversion-only inputs: provider-v2 and the frozen Bean v1/v2
+ * layouts. It classifies all four formats and parses enough of the Bean layouts to supply the
+ * legacy ledger checkpoint and counters to the provider's explicit conversion API. Reading a legacy
+ * format never upgrades or rewrites it.
  */
 public final class AccountingCheckpointStore {
 
-  /** The projection key/name, and the base file names under the projections dir. */
+  /** Stable projection name and file-name stem. */
   public static final String NAME = "accounting";
 
-  /**
-   * The layout {@link #write} produces. {@code v2} adds the complete incremental stake + projection
-   * accumulators (task&nbsp;#73); {@link #read} still accepts the legacy {@code v1} (σ/pots only).
-   */
-  public static final int FORMAT_VERSION = 2;
+  /** Current outer store-envelope version. */
+  public static final int FORMAT_VERSION = 3;
 
-  /**
-   * The legacy layout {@link #read} still accepts (σ / rewards / pots only; no incremental stake).
-   */
-  private static final int LEGACY_VERSION = 1;
+  private static final int BEAN_V1 = 1;
+  private static final int BEAN_V2 = 2;
+  private static final int STORE_ARITY = 5;
+  private static final int BEAN_V2_ARITY = 7;
+  private static final int MANIFEST_SCHEMA_VERSION = 1;
 
-  private static final String MAGIC = "bean-index-accounting";
+  private static final String STORE_MAGIC = "bean-index-accounting";
+  private static final String PROVIDER_MAGIC = "bean-ledger-accounting-provider";
   private static final String FILE = NAME + ".cbor";
   private static final String MANIFEST = NAME + ".properties";
-
-  /** Wrapper array arity by version: {@code v1 = [magic,version,name,tip,payload]} (5 fields). */
-  private static final int V1_ARITY = 5;
-
-  /**
-   * {@code v2 = [magic,version,name,tip,payload,liveStake,accumulators]} (7 fields) — the {@code
-   * v1} prefix plus the complete incremental stake + projection accumulators (task&nbsp;#73).
-   */
-  private static final int V2_ARITY = 7;
-
-  private static final int SCHEMA_VERSION = 1;
   private static final HexFormat HEX = HexFormat.of();
 
   private AccountingCheckpointStore() {}
 
-  /**
-   * The complete live incremental (UTxO) stake carried by a {@code v2} checkpoint (task&nbsp;#73):
-   * the per-credential aggregate and the per-output index, plus a {@code complete} flag. {@code
-   * complete} is {@code true} only for a from-genesis fold (the whole UTxO is captured, so a
-   * restore may fold a boundary-crossing delta directly); a snapshot-style checkpoint writes {@code
-   * complete=false} with empty maps, signalling the restore to re-derive the aggregate from the
-   * persisted index (the {@code v1} behaviour).
-   */
-  public record LiveStake(
-      boolean complete,
-      Map<Credential, Long> byCredential,
-      Map<Transaction.Input, IncrementalStake.StakeRef> index) {
-    public LiveStake {
-      Objects.requireNonNull(byCredential, "byCredential");
-      Objects.requireNonNull(index, "index");
-      byCredential = Map.copyOf(byCredential);
-      index = Map.copyOf(index);
-    }
-
-    /**
-     * An empty, non-authoritative live stake (the snapshot-style / re-derive-from-index marker).
-     */
-    public static LiveStake incomplete() {
-      return new LiveStake(false, Map.of(), Map.of());
-    }
+  /** Exact restore input represented by a stored file. */
+  public enum Format {
+    PROVIDER_V3,
+    PROVIDER_V2,
+    BEAN_V1,
+    BEAN_V2
   }
 
   /**
-   * The projection-local monotone accumulators a {@code v2} checkpoint carries (task&nbsp;#73) —
-   * the in-progress epoch's tx count and the lifetime per-pool blocks + rewards totals — none of
-   * which live in the {@link LedgerState.Snapshot} but all of which a restore must reinstate so the
-   * served lifetime surfaces do not restart from zero.
+   * Conversion-only payload decoded from a Bean v1/v2 checkpoint.
+   *
+   * <p>Conversion still requires the provider's exact supplemental snapshot and full live UTxO;
+   * this store does not expose the old private incremental-stake representation or its obsolete
+   * completeness flag.
    */
-  public record Accumulators(
-      long txThisEpoch, Map<String, Long> lifetimeBlocks, Map<String, Long> lifetimePoolRewards) {
-    public Accumulators {
-      Objects.requireNonNull(lifetimeBlocks, "lifetimeBlocks");
-      Objects.requireNonNull(lifetimePoolRewards, "lifetimePoolRewards");
-      lifetimeBlocks = Map.copyOf(lifetimeBlocks);
-      lifetimePoolRewards = Map.copyOf(lifetimePoolRewards);
-    }
+  public record LegacyImport(
+      byte[] ledgerCheckpoint, LedgerAccountingProvider.LegacyAccumulators accumulators) {
 
-    /** The zero accumulators (a {@code v1} / snapshot-style checkpoint carries no accumulators). */
-    public static final Accumulators EMPTY = new Accumulators(0L, Map.of(), Map.of());
-  }
-
-  /**
-   * A loaded checkpoint: the settled tip it was written at, the decoded ledger-accounting state,
-   * the complete incremental stake (present only for a {@code v2} from-genesis checkpoint), and the
-   * projection accumulators ({@link Accumulators#EMPTY} for a {@code v1} checkpoint).
-   */
-  public record Loaded(
-      IndexPoint tip,
-      LedgerState.Snapshot snapshot,
-      Optional<LiveStake> liveStake,
-      Accumulators accumulators) {
-    public Loaded {
-      Objects.requireNonNull(tip, "tip");
-      Objects.requireNonNull(snapshot, "snapshot");
-      Objects.requireNonNull(liveStake, "liveStake");
+    public LegacyImport {
+      ledgerCheckpoint = Objects.requireNonNull(ledgerCheckpoint, "ledgerCheckpoint").clone();
       Objects.requireNonNull(accumulators, "accumulators");
     }
 
-    /**
-     * Whether this checkpoint carries a complete from-genesis incremental stake (task&nbsp;#73).
-     */
-    public boolean hasCompleteStake() {
-      return liveStake.map(LiveStake::complete).orElse(false);
+    @Override
+    public byte[] ledgerCheckpoint() {
+      return ledgerCheckpoint.clone();
     }
   }
 
   /**
-   * Write a snapshot-style ({@code complete=false}) checkpoint: the σ / rewards / pots only, with
-   * an empty incremental stake the restore re-derives from the persisted index (the {@code v1}
-   * behaviour, kept for the snapshot-seed path). Prefer {@link #write(Path, IndexPoint,
-   * LedgerState.Snapshot, LiveStake, Accumulators)} on the from-genesis path.
+   * One strictly verified checkpoint file.
+   *
+   * <p>For provider formats, {@code payload} is the complete opaque provider checkpoint. For Bean
+   * formats it is the legacy ledger-checkpoint byte string and {@link #legacyImport()} is present.
    */
-  public static ProjectionSnapshot write(
-      Path projectionsDir, IndexPoint tip, LedgerState.Snapshot snapshot) throws IOException {
-    return write(projectionsDir, tip, snapshot, LiveStake.incomplete(), Accumulators.EMPTY);
+  public record Loaded(
+      IndexPoint tip, Format format, byte[] payload, Optional<LegacyImport> legacyImport) {
+
+    public Loaded {
+      Objects.requireNonNull(tip, "tip");
+      Objects.requireNonNull(format, "format");
+      payload = Objects.requireNonNull(payload, "payload").clone();
+      legacyImport = legacyImport == null ? Optional.empty() : legacyImport;
+      boolean provider = format == Format.PROVIDER_V3 || format == Format.PROVIDER_V2;
+      if (provider == legacyImport.isPresent()) {
+        throw new IllegalArgumentException(
+            "provider formats must not carry a Bean legacy import, and Bean formats must");
+      }
+    }
+
+    @Override
+    public byte[] payload() {
+      return payload.clone();
+    }
+
+    /** The complete provider checkpoint, present only for provider-v2/v3 files. */
+    public Optional<byte[]> providerCheckpoint() {
+      return format == Format.PROVIDER_V3 || format == Format.PROVIDER_V2
+          ? Optional.of(payload())
+          : Optional.empty();
+    }
   }
 
   /**
-   * Write {@code accounting.cbor} + its sidecar manifest atomically ({@code v2} layout) and return
-   * the file's snapshot metadata (name/version/tip/sha256). Overwrites any prior checkpoint in
-   * {@code projectionsDir}. The {@code liveStake} + {@code accumulators} capture the full
-   * from-genesis state (task&nbsp;#73) so a restart folds only the settled-store delta.
+   * Write a provider-v3 checkpoint using the current envelope, atomically replacing any prior file
+   * and manifest.
+   *
+   * @throws IllegalArgumentException when {@code providerCheckpoint} is not an exact provider-v3
+   *     wrapper; provider-v2 is conversion-only
    */
   public static ProjectionSnapshot write(
-      Path projectionsDir,
-      IndexPoint tip,
-      LedgerState.Snapshot snapshot,
-      LiveStake liveStake,
-      Accumulators accumulators)
-      throws IOException {
+      Path projectionsDir, IndexPoint tip, byte[] providerCheckpoint) throws IOException {
     Objects.requireNonNull(projectionsDir, "projectionsDir");
     Objects.requireNonNull(tip, "tip");
-    Objects.requireNonNull(snapshot, "snapshot");
-    Objects.requireNonNull(liveStake, "liveStake");
-    Objects.requireNonNull(accumulators, "accumulators");
+    byte[] payload = Objects.requireNonNull(providerCheckpoint, "providerCheckpoint").clone();
+    Format format = inspectProviderCheckpoint(payload);
+    if (format != Format.PROVIDER_V3) {
+      throw new IllegalArgumentException(
+          "new accounting checkpoint writes require provider-v3, got " + format);
+    }
+
     Files.createDirectories(projectionsDir);
     Path file = projectionsDir.resolve(FILE);
-    Path tmp = projectionsDir.resolve(FILE + ".tmp");
-    CborWriter w = new CborWriter();
-    w.writeArrayHeader(V2_ARITY).writeText(MAGIC).writeUInt(FORMAT_VERSION).writeText(NAME);
-    writePoint(w, tip);
-    w.writeBytes(LedgerStateCheckpointCodec.encode(snapshot));
-    writeLiveStake(w, liveStake);
-    writeAccumulators(w, accumulators);
-    Files.write(tmp, w.toByteArray());
-    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-    ProjectionSnapshot meta = ProjectionSnapshot.forFile(NAME, FORMAT_VERSION, tip, file);
-    writeManifest(projectionsDir.resolve(MANIFEST), meta);
-    return meta;
+    Path temporary = projectionsDir.resolve(FILE + ".tmp");
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(STORE_ARITY)
+            .writeText(STORE_MAGIC)
+            .writeUInt(FORMAT_VERSION)
+            .writeText(NAME);
+    writePoint(writer, tip);
+    writer.writeBytes(payload);
+    Files.write(temporary, writer.toByteArray());
+    Files.move(
+        temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+
+    ProjectionSnapshot metadata = ProjectionSnapshot.forFile(NAME, FORMAT_VERSION, tip, file);
+    writeManifest(projectionsDir.resolve(MANIFEST), metadata);
+    return metadata;
   }
 
   /**
-   * Read the checkpoint if a valid one exists in {@code projectionsDir}, else {@link
-   * Optional#empty()} for a missing checkpoint. Accepts both the {@code v1} (σ/pots only) and
-   * {@code v2} (full from-genesis state) layouts. <b>Throws</b> (an unchecked exception, or {@link
-   * IOException} for I/O) on a corrupt/truncated file, a sha256 mismatch, or a header/tip mismatch
-   * — never returns a partially-restored state.
+   * Read and strictly verify the stored checkpoint.
+   *
+   * <p>Both files absent means no checkpoint. Exactly one file present, any manifest
+   * name/path/version/digest/tip mismatch, a malformed envelope, or an invalid provider checksum
+   * fails closed.
    */
   public static Optional<Loaded> read(Path projectionsDir) throws IOException {
     Objects.requireNonNull(projectionsDir, "projectionsDir");
     Path file = projectionsDir.resolve(FILE);
     Path manifest = projectionsDir.resolve(MANIFEST);
-    if (!Files.isRegularFile(file) || !Files.isRegularFile(manifest)) {
+    boolean hasFile = Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS);
+    boolean hasManifest = Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS);
+    if (!hasFile && !hasManifest) {
       return Optional.empty();
     }
-    ProjectionSnapshot meta = readManifest(manifest);
-    meta.validateFile(projectionsDir); // sha256 integrity (rejects a truncated/tampered blob)
-    CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(file)));
-    long arity = r.readArrayHeader();
-    String magic = r.readTextString();
-    if (!MAGIC.equals(magic)) {
+    if (hasFile != hasManifest) {
+      throw new IllegalStateException(
+          "accounting checkpoint file and manifest must either both exist or both be absent");
+    }
+
+    ProjectionSnapshot metadata = readManifest(manifest);
+    requireManifestIdentity(metadata);
+    metadata.validateFile(projectionsDir);
+
+    CborReader reader = new CborReader(MemorySegment.ofArray(Files.readAllBytes(file)));
+    long arity = reader.readArrayHeader();
+    String magic = reader.readTextString();
+    if (!STORE_MAGIC.equals(magic)) {
       throw new IllegalStateException("unsupported accounting checkpoint magic: " + magic);
     }
-    int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION && version != LEGACY_VERSION) {
-      throw new IllegalStateException("unsupported accounting checkpoint version: " + version);
-    }
-    long expectedArity = version == LEGACY_VERSION ? V1_ARITY : V2_ARITY;
+    int outerVersion = Math.toIntExact(reader.readUInt());
+    long expectedArity =
+        switch (outerVersion) {
+          case BEAN_V1, FORMAT_VERSION -> STORE_ARITY;
+          case BEAN_V2 -> BEAN_V2_ARITY;
+          default ->
+              throw new IllegalStateException(
+                  "unsupported accounting checkpoint version: " + outerVersion);
+        };
     if (arity != expectedArity) {
       throw new IllegalStateException(
           "accounting checkpoint v"
-              + version
+              + outerVersion
               + " expected "
               + expectedArity
               + " fields, got "
               + arity);
     }
-    String name = r.readTextString();
+    if (metadata.version() != outerVersion) {
+      throw new IllegalStateException(
+          "accounting checkpoint version "
+              + outerVersion
+              + " does not match manifest version "
+              + metadata.version());
+    }
+    String name = reader.readTextString();
     if (!NAME.equals(name)) {
       throw new IllegalStateException("expected accounting checkpoint but found " + name);
     }
-    IndexPoint tip = readPoint(r);
-    byte[] payload = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    Optional<LiveStake> liveStake = Optional.empty();
-    Accumulators accumulators = Accumulators.EMPTY;
-    if (version == FORMAT_VERSION) {
-      liveStake = Optional.of(readLiveStake(r));
-      accumulators = readAccumulators(r);
+    IndexPoint tip = readPoint(reader);
+    byte[] payload = bytes(reader.readByteString());
+
+    Loaded loaded;
+    if (outerVersion == FORMAT_VERSION) {
+      Format providerFormat = inspectProviderCheckpoint(payload);
+      loaded = new Loaded(tip, providerFormat, payload, Optional.empty());
+    } else {
+      LedgerAccountingProvider.LegacyAccumulators accumulators =
+          new LedgerAccountingProvider.LegacyAccumulators(0L, Map.of(), Map.of());
+      if (outerVersion == BEAN_V2) {
+        readLegacyStake(reader);
+        accumulators = readLegacyAccumulators(reader);
+      }
+      Format format = outerVersion == BEAN_V1 ? Format.BEAN_V1 : Format.BEAN_V2;
+      LegacyImport legacy = new LegacyImport(payload, accumulators);
+      loaded = new Loaded(tip, format, payload, Optional.of(legacy));
     }
-    requireConsumed(r);
-    if (!tip.equals(meta.tip())) {
+    requireConsumed(reader, "accounting checkpoint");
+    if (!tip.equals(metadata.tip())) {
       throw new IllegalStateException(
-          "accounting checkpoint tip " + tip + " does not match manifest tip " + meta.tip());
+          "accounting checkpoint tip " + tip + " does not match manifest tip " + metadata.tip());
     }
-    LedgerState.Snapshot snapshot = LedgerStateCheckpointCodec.decode(payload);
-    return Optional.of(new Loaded(tip, snapshot, liveStake, accumulators));
+    return Optional.of(loaded);
   }
 
   /**
-   * As {@link #read}, but a <b>never-throwing</b> convenience for the restore path: a missing
-   * <em>or</em> corrupt checkpoint both yield {@link Optional#empty()} (a clean fallback to the
-   * normal seed path), logging a warning on corruption. Use this from wiring where the checkpoint
-   * is a disposable optimisation.
+   * Never-throwing restore convenience: missing or corrupt disposable checkpoints both yield empty,
+   * allowing the coordinator to re-seed and replay.
    */
   public static Optional<Loaded> loadOrEmpty(Path projectionsDir) {
     try {
       return read(projectionsDir);
-    } catch (IOException | RuntimeException e) {
+    } catch (IOException | RuntimeException failure) {
       System.err.println(
-          "[bean-index] WARNING: ledger-accounting checkpoint unusable, ignoring ("
-              + "will re-fold): "
-              + e);
+          "[bean-index] WARNING: ledger-accounting checkpoint unusable, ignoring "
+              + "(will re-fold): "
+              + failure);
       return Optional.empty();
     }
   }
 
-  private static void writeManifest(Path manifest, ProjectionSnapshot meta) throws IOException {
-    Properties p = new Properties();
-    p.setProperty("schemaVersion", Integer.toString(SCHEMA_VERSION));
-    p.setProperty("name", meta.name());
-    p.setProperty("version", Integer.toString(meta.version()));
-    p.setProperty("tipSlot", Long.toString(meta.tip().slot()));
-    p.setProperty("tipHash", meta.tip().hashHex());
-    p.setProperty("sha256", meta.contentHash());
-    p.setProperty("path", meta.path());
-    Path tmp = manifest.resolveSibling(manifest.getFileName() + ".tmp");
-    try (OutputStream out = Files.newOutputStream(tmp)) {
-      p.store(out, "bean-index ledger-accounting checkpoint manifest");
+  private static Format inspectProviderCheckpoint(byte[] checkpoint) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(checkpoint));
+    requireArray(reader, 4, "accounting provider checkpoint");
+    String magic = reader.readTextString();
+    if (!PROVIDER_MAGIC.equals(magic)) {
+      throw new IllegalArgumentException(
+          "unsupported accounting provider checkpoint magic: " + magic);
     }
-    Files.move(tmp, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    int version = Math.toIntExact(reader.readUInt());
+    Format format =
+        switch (version) {
+          case 2 -> Format.PROVIDER_V2;
+          case 3 -> Format.PROVIDER_V3;
+          default ->
+              throw new IllegalArgumentException(
+                  "unsupported accounting provider checkpoint version: " + version);
+        };
+    byte[] payload = bytes(reader.readByteString());
+    byte[] claimedDigest = bytes(reader.readByteString());
+    requireConsumed(reader, "accounting provider checkpoint");
+    if (claimedDigest.length != 32 || !MessageDigest.isEqual(claimedDigest, sha256(payload))) {
+      throw new IllegalArgumentException("accounting provider checkpoint payload hash mismatch");
+    }
+    return format;
+  }
+
+  /**
+   * Parse and discard the Bean-v2 private live-stake structures while validating their exact shape.
+   * The provider conversion uses a freshly streamed full UTxO instead.
+   */
+  private static void readLegacyStake(CborReader reader) {
+    requireArray(reader, 3, "legacy live stake");
+    reader.readBool();
+
+    long credentialCount = reader.readArrayHeader();
+    Set<String> credentials = new HashSet<>();
+    for (long index = 0; index < credentialCount; index++) {
+      requireArray(reader, 3, "legacy live-stake credential");
+      boolean script = reader.readBool();
+      byte[] hash = requireLength(bytes(reader.readByteString()), 28, "credential hash");
+      reader.readUInt();
+      if (!credentials.add((script ? "1:" : "0:") + HEX.formatHex(hash))) {
+        throw new IllegalStateException("duplicate legacy live-stake credential");
+      }
+    }
+
+    long outputCount = reader.readArrayHeader();
+    Set<String> outputs = new HashSet<>();
+    for (long index = 0; index < outputCount; index++) {
+      requireArray(reader, 5, "legacy live-stake output");
+      byte[] transactionId = requireLength(bytes(reader.readByteString()), 32, "transaction id");
+      long outputIndex = reader.readUInt();
+      reader.readBool();
+      requireLength(bytes(reader.readByteString()), 28, "credential hash");
+      reader.readUInt();
+      if (!outputs.add(HEX.formatHex(transactionId) + ":" + outputIndex)) {
+        throw new IllegalStateException("duplicate legacy live-stake output");
+      }
+    }
+  }
+
+  private static LedgerAccountingProvider.LegacyAccumulators readLegacyAccumulators(
+      CborReader reader) {
+    requireArray(reader, 3, "legacy accounting accumulators");
+    long transactionsThisEpoch = reader.readUInt();
+    Map<String, Long> lifetimeBlocks = readStringLongMap(reader, "lifetime blocks");
+    Map<String, Long> lifetimeRewards = readStringLongMap(reader, "lifetime pool rewards");
+    return new LedgerAccountingProvider.LegacyAccumulators(
+        transactionsThisEpoch, lifetimeBlocks, lifetimeRewards);
+  }
+
+  private static Map<String, Long> readStringLongMap(CborReader reader, String label) {
+    long count = reader.readArrayHeader();
+    Map<String, Long> values = new LinkedHashMap<>();
+    for (long index = 0; index < count; index++) {
+      requireArray(reader, 2, label + " entry");
+      String key = reader.readTextString();
+      if (key.isBlank()) {
+        throw new IllegalStateException(label + " contains a blank key");
+      }
+      long value = reader.readUInt();
+      if (values.putIfAbsent(key, value) != null) {
+        throw new IllegalStateException(label + " contains duplicate key " + key);
+      }
+    }
+    return Map.copyOf(values);
+  }
+
+  private static void writeManifest(Path manifest, ProjectionSnapshot metadata) throws IOException {
+    Properties properties = new Properties();
+    properties.setProperty("schemaVersion", Integer.toString(MANIFEST_SCHEMA_VERSION));
+    properties.setProperty("name", metadata.name());
+    properties.setProperty("version", Integer.toString(metadata.version()));
+    properties.setProperty("tipSlot", Long.toString(metadata.tip().slot()));
+    properties.setProperty("tipHash", metadata.tip().hashHex());
+    properties.setProperty("sha256", metadata.contentHash());
+    properties.setProperty("path", metadata.path());
+    Path temporary = manifest.resolveSibling(manifest.getFileName() + ".tmp");
+    try (OutputStream output = Files.newOutputStream(temporary)) {
+      properties.store(output, "bean-index ledger-accounting checkpoint manifest");
+    }
+    Files.move(
+        temporary, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
   }
 
   private static ProjectionSnapshot readManifest(Path manifest) throws IOException {
-    Properties p = new Properties();
-    try (InputStream in = Files.newInputStream(manifest)) {
-      p.load(in);
+    Properties properties = new Properties();
+    try (InputStream input = Files.newInputStream(manifest)) {
+      properties.load(input);
     }
-    if (Integer.parseInt(p.getProperty("schemaVersion", "0")) != SCHEMA_VERSION) {
+    if (Integer.parseInt(properties.getProperty("schemaVersion", "0")) != MANIFEST_SCHEMA_VERSION) {
       throw new IllegalStateException(
           "unsupported accounting checkpoint schemaVersion in " + manifest);
     }
-    long slot = Long.parseLong(required(p, "tipSlot", manifest));
-    byte[] hash = HEX.parseHex(required(p, "tipHash", manifest));
+    long slot = Long.parseLong(required(properties, "tipSlot", manifest));
+    byte[] hash = HEX.parseHex(required(properties, "tipHash", manifest));
     return new ProjectionSnapshot(
-        required(p, "name", manifest),
-        Integer.parseInt(required(p, "version", manifest)),
+        required(properties, "name", manifest),
+        Integer.parseInt(required(properties, "version", manifest)),
         new IndexPoint(slot, hash),
-        required(p, "sha256", manifest),
-        required(p, "path", manifest));
+        required(properties, "sha256", manifest),
+        required(properties, "path", manifest));
   }
 
-  private static String required(Properties p, String key, Path manifest) {
-    String value = p.getProperty(key);
+  private static void requireManifestIdentity(ProjectionSnapshot metadata) {
+    if (!NAME.equals(metadata.name())) {
+      throw new IllegalStateException(
+          "accounting checkpoint manifest has unexpected name " + metadata.name());
+    }
+    if (!FILE.equals(metadata.path())) {
+      throw new IllegalStateException(
+          "accounting checkpoint manifest has unexpected path " + metadata.path());
+    }
+  }
+
+  private static String required(Properties properties, String key, Path manifest) {
+    String value = properties.getProperty(key);
     if (value == null || value.isBlank()) {
       throw new IllegalStateException(
           "missing accounting checkpoint manifest property " + key + " in " + manifest);
@@ -346,112 +421,46 @@ public final class AccountingCheckpointStore {
     return value;
   }
 
-  // ---- v2 sections: the complete incremental stake + projection accumulators (task #73) ---------
-
-  /** {@code [complete, [ [isScript,hash,coin]… ], [ [txId,index,isScript,hash,coin]… ] ]}. */
-  private static void writeLiveStake(CborWriter w, LiveStake s) {
-    w.writeArrayHeader(3).writeBool(s.complete());
-    w.writeArrayHeader(s.byCredential().size());
-    for (Map.Entry<Credential, Long> e : s.byCredential().entrySet()) {
-      w.writeArrayHeader(3)
-          .writeBool(e.getKey().isScript())
-          .writeBytes(e.getKey().hash())
-          .writeUInt(e.getValue());
-    }
-    w.writeArrayHeader(s.index().size());
-    for (Map.Entry<Transaction.Input, IncrementalStake.StakeRef> e : s.index().entrySet()) {
-      IncrementalStake.StakeRef ref = e.getValue();
-      w.writeArrayHeader(5)
-          .writeBytes(e.getKey().txId())
-          .writeUInt(e.getKey().index())
-          .writeBool(ref.credential().isScript())
-          .writeBytes(ref.credential().hash())
-          .writeUInt(ref.coin());
-    }
+  private static void writePoint(CborWriter writer, IndexPoint point) {
+    writer.writeArrayHeader(2).writeUInt(point.slot()).writeBytes(point.hash());
   }
 
-  private static LiveStake readLiveStake(CborReader r) {
-    requireArray(r, 3, "live stake");
-    boolean complete = r.readBool();
-    long credCount = r.readArrayHeader();
-    Map<Credential, Long> byCredential = new HashMap<>();
-    for (long i = 0; i < credCount; i++) {
-      requireArray(r, 3, "live stake credential");
-      boolean isScript = r.readBool();
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      long coin = r.readUInt();
-      byCredential.put(new Credential(isScript, hash), coin);
-    }
-    long refCount = r.readArrayHeader();
-    Map<Transaction.Input, IncrementalStake.StakeRef> index = new HashMap<>();
-    for (long i = 0; i < refCount; i++) {
-      requireArray(r, 5, "live stake output ref");
-      byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      long ix = r.readUInt();
-      boolean isScript = r.readBool();
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      long coin = r.readUInt();
-      index.put(
-          new Transaction.Input(txId, ix),
-          new IncrementalStake.StakeRef(new Credential(isScript, hash), coin));
-    }
-    return new LiveStake(complete, byCredential, index);
-  }
-
-  /** {@code [txThisEpoch, [ [poolHex,blocks]… ], [ [poolHex,rewards]… ] ]}. */
-  private static void writeAccumulators(CborWriter w, Accumulators a) {
-    w.writeArrayHeader(3).writeUInt(a.txThisEpoch());
-    writeStringLongMap(w, a.lifetimeBlocks());
-    writeStringLongMap(w, a.lifetimePoolRewards());
-  }
-
-  private static Accumulators readAccumulators(CborReader r) {
-    requireArray(r, 3, "accumulators");
-    long txThisEpoch = r.readUInt();
-    Map<String, Long> lifetimeBlocks = readStringLongMap(r);
-    Map<String, Long> lifetimePoolRewards = readStringLongMap(r);
-    return new Accumulators(txThisEpoch, lifetimeBlocks, lifetimePoolRewards);
-  }
-
-  private static void writeStringLongMap(CborWriter w, Map<String, Long> m) {
-    w.writeArrayHeader(m.size());
-    for (Map.Entry<String, Long> e : m.entrySet()) {
-      w.writeArrayHeader(2).writeText(e.getKey()).writeUInt(e.getValue());
-    }
-  }
-
-  private static Map<String, Long> readStringLongMap(CborReader r) {
-    long n = r.readArrayHeader();
-    Map<String, Long> m = new HashMap<>();
-    for (long i = 0; i < n; i++) {
-      requireArray(r, 2, "string→long entry");
-      String key = r.readTextString();
-      m.put(key, r.readUInt());
-    }
-    return m;
-  }
-
-  private static void writePoint(CborWriter w, IndexPoint point) {
-    w.writeArrayHeader(2).writeUInt(point.slot()).writeBytes(point.hash());
-  }
-
-  private static IndexPoint readPoint(CborReader r) {
-    requireArray(r, 2, "checkpoint tip");
-    long slot = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  private static IndexPoint readPoint(CborReader reader) {
+    requireArray(reader, 2, "accounting checkpoint tip");
+    long slot = reader.readUInt();
+    byte[] hash = requireLength(bytes(reader.readByteString()), 32, "tip hash");
     return new IndexPoint(slot, hash);
   }
 
-  private static void requireArray(CborReader r, long expected, String what) {
-    long n = r.readArrayHeader();
-    if (n != expected) {
-      throw new IllegalStateException(what + " expected " + expected + " entries but found " + n);
+  private static byte[] bytes(MemorySegment value) {
+    return value.toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static byte[] requireLength(byte[] value, int length, String label) {
+    if (value.length != length) {
+      throw new IllegalStateException(label + " must be " + length + " bytes, got " + value.length);
+    }
+    return value;
+  }
+
+  private static void requireArray(CborReader reader, long expected, String label) {
+    long actual = reader.readArrayHeader();
+    if (actual != expected) {
+      throw new IllegalStateException(label + " expected " + expected + " fields, got " + actual);
     }
   }
 
-  private static void requireConsumed(CborReader r) {
-    if (r.hasRemaining()) {
-      throw new IllegalStateException("trailing data after accounting checkpoint");
+  private static void requireConsumed(CborReader reader, String label) {
+    if (reader.hasRemaining()) {
+      throw new IllegalStateException(label + " has trailing data");
+    }
+  }
+
+  private static byte[] sha256(byte[] value) {
+    try {
+      return MessageDigest.getInstance("SHA-256").digest(value);
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
     }
   }
 }

@@ -20,9 +20,9 @@ import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.time.Instant;
@@ -47,7 +47,7 @@ import java.util.function.Function;
  * per-tx {@code metadata} (the tx's auxiliary-data label map, from the {@code
  * TxMetadataProjection}) are now served; both are {@code null} when the transaction declares none.
  * The wall-clock {@code timestamp} is the containing block slot's begin-of-slot instant via the
- * era-aware genesis clock ({@code SlotTime}, task&nbsp;#64) when one is wired, else null-stubbed
+ * era-aware genesis clock ({@code SlotClock}, task&nbsp;#64) when one is wired, else null-stubbed
  * (see {@link ScanStubs}); certificates and governance procedures are summarised here (type +
  * count) and fully typed by the governance reshaper.
  */
@@ -101,11 +101,11 @@ public final class ScanTxApi {
   }
 
   /**
-   * The cardanoscan transaction object with the genesis wall-clock ({@code slotTime}) — the {@code
+   * The cardanoscan transaction object with the genesis wall-clock ({@code slotClock}) — the {@code
    * timestamp} is the containing block slot's begin-of-slot instant (task&nbsp;#64), or
-   * null-stubbed when {@code slotTime} is {@code null}.
+   * null-stubbed when {@code slotClock} is {@code null}.
    *
-   * @param slotTime the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
+   * @param slotClock the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
    *     wall-clock is wired
    */
   public static String transaction(
@@ -120,7 +120,7 @@ public final class ScanTxApi {
       byte[] scriptDataHash,
       String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput,
-      SlotTime slotTime) {
+      SlotClock slotClock) {
     LedgerTransactionProjection.TransactionView transaction = projected.transaction();
     LedgerIndexingProjection.DeclaredBody declared = projected.declared();
 
@@ -141,8 +141,8 @@ public final class ScanTxApi {
             .num("fees", transaction.fee());
     // Wall-clock timestamp = the containing block slot's begin-of-slot instant via the era-aware
     // clock (task #64); null-stubbed when no genesis wall-clock is wired.
-    if (slotTime != null) {
-      o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(slot)).toString());
+    if (slotClock != null) {
+      o.str("timestamp", Instant.ofEpochMilli(posixMillis(slotClock, slot)).toString());
     } else {
       ScanStubs.TRANSACTION.stub(o, "timestamp");
     }
@@ -184,6 +184,15 @@ public final class ScanTxApi {
       o.raw("metadata", metadataJson);
     }
     return o.build();
+  }
+
+  /** Begin-of-slot POSIX milliseconds for the canonical two-segment Cardano clock. */
+  private static long posixMillis(SlotClock clock, long slot) {
+    long byronSlots = Math.min(slot, clock.shelleyFirstSlot());
+    long shelleySlots = Math.max(0L, slot - clock.shelleyFirstSlot());
+    return clock.systemStartMilliseconds()
+        + byronSlots * clock.byronSlotMilliseconds()
+        + shelleySlots * clock.shelleySlotMilliseconds();
   }
 
   private static String inputs(

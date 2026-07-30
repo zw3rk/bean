@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.index.http;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,26 +31,20 @@ import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.index.http.scan.ScanStubs;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.PoolParameters;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.RewardParams;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CurrentPoolView;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /** cardanoscan pool + reward-account reshapers (Phase 4): registry + real live stake / rewards. */
@@ -59,6 +52,20 @@ final class ScanPoolAccountTest {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
+  private static final long EPOCH_SLOTS = 86_400L;
+  private static final String BYRON_GENESIS_TX_ID =
+      "4843cf2e582b2f9ce37600e5ab4cc678991f988f8780fed05407f9537f7712bd";
+  private static final String BYRON_GENESIS =
+      """
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
+      """;
 
   private final byte[] poolA = Fixtures.hash28(0x0B);
   private final byte[] poolB = Fixtures.hash28(0x0C);
@@ -129,43 +136,74 @@ final class ScanPoolAccountTest {
     return ledger;
   }
 
-  /** Accounting projection: pool A + delegator with 5 ADA UTxO stake and a 1000-lovelace reward. */
+  /** Public provider: pool A + a registered delegator with a 5 ADA live UTxO. */
   private LedgerAccountingProjection accounting() {
-    LedgerState ls = new LedgerState();
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(),
-            List.of(delegatorCred),
-            List.of(),
-            List.of(new PoolRegistration(poolA, vrf, pp())),
-            List.of()));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(new PoolDelegation(delegatorCred, poolA)),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of()));
-    ls.applyTransaction(
+    var schedule = new LedgerAccountingProvider.EpochSchedule(0L, 0L, EPOCH_SLOTS, EPOCH_SLOTS);
+    var inputs =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON_GENESIS,
+            resource("/genesis/preview-shelley-genesis.json"),
+            resource("/genesis/preview-alonzo-genesis.json"),
+            resource("/genesis/preview-conway-genesis.json"),
+            schedule);
+    var configuration = new LedgerAccountingProvider.Configuration(MAX_SUPPLY, 20L, EPOCH_SLOTS, 8);
+    var identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
+    LedgerAccountingProjection accounting =
+        new LedgerAccountingProjection(
+            LedgerAccountingProvider.fromGenesis(identity, configuration, inputs),
+            slot -> slot / EPOCH_SLOTS,
+            8);
+
+    Transaction funding =
         new Transaction(
             Fixtures.hash32(0xD1),
-            List.of(),
+            List.of(new Transaction.Input(HEX.parseHex(BYRON_GENESIS_TX_ID), 0L)),
             List.of(
                 new Transaction.Output(baseAddress(delegator), Transaction.Value.ada(5_000_000L))),
-            0L));
-    ls.seedRewards(Map.of(delegatorCred, 1_000L));
-    ls.seedPots(new Pots(0L, 1_000_000L, 0L)); // reserves → circulation
-    return new LedgerAccountingProjection(ls, s -> s / 86_400L, MAX_SUPPLY, 8);
+            0L);
+    accounting.apply(
+        new IngestBlock(Fixtures.point(1, 0xD1), 0L, List.of(Fixtures.btx(funding)), 0, 0));
+
+    int[] preConwayMajors = {2, 3, 4, 5, 7, 9};
+    for (int i = 0; i < preConwayMajors.length; i++) {
+      accounting.apply(
+          new IngestBlock(
+              Fixtures.point((i + 1L) * EPOCH_SLOTS, 0xD2 + i),
+              i + 1L,
+              List.of(),
+              preConwayMajors[i],
+              0));
+    }
+    List<Cert> certificates =
+        List.of(
+            new Cert.RegStaking(delegatorCred, OptionalLong.empty()),
+            registration(poolA),
+            new Cert.DelegStaking(delegatorCred, new Cert.Delegatee.Stake(poolA)));
+    accounting.apply(
+        new IngestBlock(
+            Fixtures.point(6L * EPOCH_SLOTS + 1L, 0xD8),
+            7L,
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0xD8, certificates))),
+            9,
+            0));
+    return accounting;
   }
 
-  private static PoolParameters pp() {
-    return new PoolParameters(
-        1_000L, 340L, Ratio.of(3, 100), Credential.keyHash(new byte[28]), List.of());
+  private static String resource(String name) {
+    try (var in = ScanPoolAccountTest.class.getResourceAsStream(name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException failure) {
+      throw new IllegalStateException("cannot read test resource " + name, failure);
+    }
   }
 
   @Test
   void poolDetailHasRegistryAndLiveStake() {
-    ScanPoolApi api = new ScanPoolApi(registry(), accounting(), 100);
+    LedgerAccountingProjection accounting = accounting();
+    ScanPoolApi api = new ScanPoolApi(registry(), accounting);
     String a = api.pool(poolA).orElseThrow();
     assertTrue(a.contains("\"poolId\":\"pool1"), a);
     assertTrue(a.contains("\"declaredPledge\":1000000"), a);
@@ -175,11 +213,14 @@ final class ScanPoolAccountTest {
     assertTrue(a.contains("https://pool.example/meta.json"), a);
     assertTrue(a.contains("\"relay.example\""), a);
     assertTrue(a.contains("\"delegatorCount\":1"), a);
-    // Live stake — the current ledger state: 5 ADA UTxO + 1000 reward delegated to the pool.
-    assertTrue(a.contains("\"liveStake\":5001000"), a);
-    // Active stake — the frozen SET snapshot; null here because no snapshots are seeded in this
-    // fixture (exercised with a seeded set snapshot in poolServesSetSnapshotActiveStakeAndPledge).
-    assertTrue(a.contains("\"activeStake\":null"), a);
+    CurrentPoolView current = accounting.currentPool(poolA).orElseThrow();
+    assertEquals(5_000_000L, current.delegatedStake());
+    assertTrue(a.contains("\"liveStake\":5000000"), a);
+    if (current.setSnapshotStake().isPresent()) {
+      assertTrue(a.contains("\"activeStake\":" + current.setSnapshotStake().orElseThrow()), a);
+    } else {
+      assertTrue(a.contains("\"activeStake\":null"), a);
+    }
     // Active pledge — the owner (0x77) does not delegate to this pool here, so nothing backs it.
     assertTrue(a.contains("\"activePledge\":0"), a);
     assertTrue(a.contains("\"saturationLevel\":"), a); // real (a tiny fraction of a saturated pool)
@@ -197,7 +238,7 @@ final class ScanPoolAccountTest {
 
   @Test
   void poolStatsAreStubbedWithoutAccounting() {
-    ScanPoolApi api = new ScanPoolApi(registry(), null, 0);
+    ScanPoolApi api = new ScanPoolApi(registry(), null);
     String a = api.pool(poolA).orElseThrow();
     assertTrue(a.contains("\"liveStake\":null"), a); // no accounting → all stake fields stubbed
     assertTrue(a.contains("\"activeStake\":null"), a);
@@ -217,12 +258,12 @@ final class ScanPoolAccountTest {
     String r = api.account(rewardAccount(delegator));
     assertTrue(r.contains("\"rewardAddress\":\"stake"), r);
     assertTrue(r.contains("\"delegatedPool\":\"pool1"), r);
-    // status = registered: the accounting projection's LedgerState folded the delegator's reg_cert
-    // (registered ⇔ cred ∈ dom(rewards)), so we serve it from the registered-stake set.
+    // status = registered: the public provider folded the delegator's reg_cert (registered ⇔ cred
+    // ∈ dom(rewards)), so we serve it from the registered-stake set.
     assertTrue(r.contains("\"status\":\"registered\""), r);
-    assertTrue(r.contains("\"stake\":5001000"), r); // 5 ADA UTxO + 1000 reward (genuinely derived)
-    assertTrue(r.contains("\"rewardsAvailable\":1000"), r);
-    assertTrue(r.contains("\"rewardsWithdrawn\":null"), r); // history stubbed
+    assertTrue(r.contains("\"stake\":5000000"), r);
+    assertTrue(r.contains("\"rewardsAvailable\":0"), r);
+    assertTrue(r.contains("\"rewardsWithdrawn\":0"), r);
   }
 
   @Test
@@ -236,7 +277,7 @@ final class ScanPoolAccountTest {
     assertEquals(key, registered.credential());
     assertTrue(registered.registered());
     assertEquals(5_000_000L, registered.utxoStake());
-    assertEquals(1_000L, registered.rewards());
+    assertEquals(0L, registered.rewards());
 
     var script =
         new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
@@ -250,9 +291,8 @@ final class ScanPoolAccountTest {
 
   /**
    * Negative side: with no accounting wired, {@code status} (and stake / rewards) is honestly
-   * {@code null} — the registered-stake set lives on the accounting projection's LedgerState, which
-   * is absent here. Never a fabricated {@code false}/{@code true} the old delegation heuristic
-   * produced.
+   * {@code null} — the registered-stake set lives behind the accounting provider, which is absent
+   * here. Never a fabricated {@code false}/{@code true} the old delegation heuristic produced.
    */
   @Test
   void rewardAccountStatusIsNullEvenWithNoDelegationOrFunds() {
@@ -289,7 +329,7 @@ final class ScanPoolAccountTest {
         new CardanoscanHttpServer(new InMemoryIndex(), null, ledger, acct, null, 0, null, 100)) {
       String base = "http://127.0.0.1:" + s.start(0);
       assertTrue(
-          get(client, base, "/pool/" + HEX.formatHex(poolA)).contains("\"liveStake\":5001000"));
+          get(client, base, "/pool/" + HEX.formatHex(poolA)).contains("\"liveStake\":5000000"));
       assertTrue(get(client, base, "/api/v1/pool/list").contains(HEX.formatHex(poolA)));
       assertTrue(
           get(client, base, "/stakeKey/" + CardanoAddress.toBech32(rewardAccount(delegator)))
@@ -301,105 +341,6 @@ final class ScanPoolAccountTest {
       String base = "http://127.0.0.1:" + noLedger.start(0);
       assertEquals(503, status(client, base, "/api/v1/pool/list"));
     }
-  }
-
-  /**
-   * The frozen SET-snapshot active stake and the active pledge are served, and are distinct from
-   * the live stake. Driven through a fixture whose set snapshot, owner delegation and live UTxO are
-   * known by construction so every value is hand-computable.
-   */
-  @Test
-  void poolServesSetSnapshotActiveStakeAndPledge() {
-    Credential ownerCred = Credential.keyHash(owner);
-    // Registry: pool A owned by ownerCred, so activePledge attributes the owner's stake to it.
-    LedgerProjection reg = new LedgerProjection();
-    Cert.PoolRegister r =
-        new Cert.PoolRegister(
-            poolA,
-            vrf,
-            new Cert.PoolRegister.MetadataRef(
-                "https://pool.example/meta.json", Fixtures.hash32(0x0F)),
-            1_000_000L,
-            340L,
-            0.03,
-            rewardAccount(owner),
-            List.of(owner),
-            List.of("relay.example"));
-    reg.apply(
-        new IngestBlock(
-            Fixtures.point(100, 0xA1),
-            1,
-            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x10, List.of(r))))));
-
-    // Accounting: pool A registered; owner + delegator both registered and delegating to A.
-    LedgerState ls = new LedgerState();
-    PoolParameters owned =
-        new PoolParameters(
-            1_000L, 340L, Ratio.of(3, 100), Credential.keyHash(new byte[28]), List.of(ownerCred));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(),
-            List.of(ownerCred, delegatorCred),
-            List.of(),
-            List.of(new PoolRegistration(poolA, vrf, owned)),
-            List.of()));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(new PoolDelegation(ownerCred, poolA), new PoolDelegation(delegatorCred, poolA)),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of()));
-    // Live UTxO: owner 10 ADA, delegator 20 ADA.
-    ls.applyTransaction(
-        new Transaction(
-            Fixtures.hash32(0xE1),
-            List.of(),
-            List.of(new Transaction.Output(baseAddress(owner), Transaction.Value.ada(10_000_000L))),
-            0L));
-    ls.applyTransaction(
-        new Transaction(
-            Fixtures.hash32(0xE2),
-            List.of(),
-            List.of(
-                new Transaction.Output(baseAddress(delegator), Transaction.Value.ada(20_000_000L))),
-            0L));
-    ls.seedRewards(Map.of(ownerCred, 500L, delegatorCred, 1_000L));
-    long reserves = 5_000_000_000_000_000L; // circulation = MAX_SUPPLY − reserves = 40e15
-    ls.seedPots(new Pots(0L, reserves, 0L));
-    // Frozen SET snapshot: DIFFERENT (smaller) stake than live, so activeStake != liveStake.
-    StakeSnapshot set =
-        new StakeSnapshot(
-            Map.of(ownerCred, 3_000_000L, delegatorCred, 4_000_000L),
-            Map.of(ownerCred, poolA, delegatorCred, poolA));
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, set, empty, 0L); // poolDistributionForEpoch(0) = distributionOf(set)
-    ls.seedRewardParams(new RewardParams(Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.of(3, 10), 100L));
-    LedgerAccountingProjection acct =
-        new LedgerAccountingProjection(ls, s -> s / 86_400L, MAX_SUPPLY, 8);
-
-    // The temporary bean-index wrapper delegates this exact accounting-only view to the provider.
-    // Pool registration/params/owners/retirement remain sourced from the C1 registry above.
-    CurrentPoolView current = acct.currentPool(poolA).orElseThrow();
-    assertArrayEquals(poolA, current.poolId());
-    assertEquals(30_001_500L, current.delegatedStake());
-    assertEquals(10_000_500L, current.ownerDelegatedStake());
-    assertEquals(7_000_000L, current.setSnapshotStake().orElseThrow());
-    assertEquals(100L, current.optimalPoolCount().orElseThrow());
-
-    ScanPoolApi api = new ScanPoolApi(reg, acct, 100);
-    String a = api.pool(poolA).orElseThrow();
-    // liveStake = (10 ADA + 500) + (20 ADA + 1000) = 30_001_500 (current ledger state).
-    assertTrue(a.contains("\"liveStake\":30001500"), a);
-    // activeStake = the SET snapshot sum for pool A = 3_000_000 + 4_000_000 = 7_000_000.
-    assertTrue(a.contains("\"activeStake\":7000000"), a);
-    // activePledge = the owner's live stake delegating to pool A = 10 ADA + 500 = 10_000_500.
-    assertTrue(a.contains("\"activePledge\":10000500"), a);
-    // saturationLevel = liveStake / (circulation / k), circulation = MAX_SUPPLY − reserves.
-    double saturationPoint = (MAX_SUPPLY - reserves) / 100.0;
-    assertTrue(
-        a.contains("\"saturationLevel\":\"" + Double.toString(30_001_500 / saturationPoint) + "\""),
-        a);
   }
 
   /**

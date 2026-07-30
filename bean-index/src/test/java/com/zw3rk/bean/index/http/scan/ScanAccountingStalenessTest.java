@@ -24,11 +24,10 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -40,27 +39,60 @@ import org.junit.jupiter.api.Test;
 final class ScanAccountingStalenessTest {
 
   private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
-  private static final long TIP_SLOT = 300L * 86_400L;
+  private static final long EPOCH_SLOTS = 86_400L;
+  private static final long TIP_SLOT = 300L * EPOCH_SLOTS;
+  private static final String BYRON_GENESIS =
+      """
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {},
+        "avvmDistr": {}
+      }
+      """;
 
-  /** A pots-seeded accounting projection folded up to {@link #TIP_SLOT}. */
+  /** A public from-genesis accounting provider folded up to {@link #TIP_SLOT}. */
   private static LedgerAccountingProjection seededProjection() {
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 300L);
-    ls.seedPots(new Pots(5_000L, 2_000L, 0L)); // treasury, reserves, fees
+    var schedule = new LedgerAccountingProvider.EpochSchedule(0L, 0L, EPOCH_SLOTS, EPOCH_SLOTS);
+    var inputs =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON_GENESIS,
+            resource("/genesis/preview-shelley-genesis.json"),
+            resource("/genesis/preview-alonzo-genesis.json"),
+            resource("/genesis/preview-conway-genesis.json"),
+            schedule);
+    var configuration = new LedgerAccountingProvider.Configuration(MAX_SUPPLY, 20L, EPOCH_SLOTS, 8);
+    var identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
     LedgerAccountingProjection proj =
-        new LedgerAccountingProjection(ls, s -> s / 86_400L, MAX_SUPPLY, 8);
-    proj.apply(new IngestBlock(new IndexPoint(TIP_SLOT, Fixtures.hash32(0xA1)), 1, List.of()));
+        new LedgerAccountingProjection(
+            LedgerAccountingProvider.fromGenesis(identity, configuration, inputs),
+            slot -> slot / EPOCH_SLOTS,
+            8);
+    proj.apply(
+        new IngestBlock(new IndexPoint(TIP_SLOT, Fixtures.hash32(0xA1)), 0L, List.of(), 0, 0));
     return proj;
+  }
+
+  private static String resource(String name) {
+    try (var in = ScanAccountingStalenessTest.class.getResourceAsStream(name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException failure) {
+      throw new IllegalStateException("cannot read test resource " + name, failure);
+    }
   }
 
   @Test
   void healthyAccountingIsNotStale() {
-    String s = new ScanNetworkApi(seededProjection(), null).state();
+    LedgerAccountingProjection projection = seededProjection();
+    String s = new ScanNetworkApi(projection).state();
     assertTrue(s.contains("\"stale\":false"), s);
     assertTrue(s.contains("\"asOf\":" + TIP_SLOT), s); // as-of the live tip
     assertTrue(s.contains("\"staleReason\":null"), s);
-    assertTrue(s.contains("\"reserves\":2000"), s); // still serving the real pots
+    assertTrue(
+        s.contains("\"reserves\":" + projection.pots().orElseThrow().reserves()),
+        s); // still serving the real provider pots
   }
 
   @Test
@@ -69,11 +101,11 @@ final class ScanAccountingStalenessTest {
     proj.markDegraded("non-contiguous block 99 after 1 (catch-up landed short)");
 
     // Network state: stale flagged, frozen tip reported, pots still served (stale-but-consistent).
-    String net = new ScanNetworkApi(proj, null).state();
+    String net = new ScanNetworkApi(proj).state();
     assertTrue(net.contains("\"stale\":true"), net);
     assertTrue(net.contains("\"asOf\":" + TIP_SLOT), net);
     assertTrue(net.contains("\"staleReason\":\"non-contiguous block 99 after 1"), net);
-    assertTrue(net.contains("\"reserves\":2000"), net);
+    assertTrue(net.contains("\"reserves\":" + proj.pots().orElseThrow().reserves()), net);
 
     // Epoch reshaper carries the same marker.
     String epoch = new ScanEpochApi(proj).epoch(proj.currentEpoch());

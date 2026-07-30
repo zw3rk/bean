@@ -94,10 +94,10 @@ final class BeanIndexProjectionAssemblyTest {
             Map.of("--backend", "lsm"), bus, new InMemoryIndex(), "preview", seed);
 
     assertEquals(
-        10,
+        6,
         bus.subscriberCount(),
-        "handle, DEX pool, DEX trade, ledger, accounting, governance-tracker, committee-tracker,"
-            + " withdrawal-tracker, tx-metadata, asset-metadata subscribers");
+        "handle, DEX pool, DEX trade, ledger, tx-metadata, and asset-metadata subscribers;"
+            + " unavailable accounting is not subscribed");
     assertTips(base, projections);
 
     IndexPoint live = Fixtures.point(200, 0xB2);
@@ -109,10 +109,7 @@ final class BeanIndexProjectionAssemblyTest {
   }
 
   @Test
-  void assembledAccountingProjectionHasRatifyEnactmentInstalledMonitorDefault() throws Exception {
-    // Task #75 (COV-P): the production wiring installs #71's RatifyEnactment on the accounting
-    // projection, so it has threaded an enacted-action chain forward (GovRelation.ROOT on this
-    // non-snapshot path). Absent before #75; present now — the "installed" seam.
+  void assembledAccountingProjectionIsHonestlyUnavailableWithoutGenesis() throws Exception {
     BeanIndexMain.RuntimeProjections projections =
         BeanIndexMain.assembleRuntimeProjections(
             Map.of("--backend", "lsm"),
@@ -121,17 +118,12 @@ final class BeanIndexProjectionAssemblyTest {
             "preview",
             ProjectionSeed.EMPTY);
 
-    assertTrue(
-        projections.accounting().enactedRelation().isPresent(),
-        "RatifyEnactment installed by the production wiring (enacted-action chain threaded)");
-    // Monitor-default with no snapshot/genesis raw pparams: the enactment is a clean no-op (no raw
-    // array to enact over) and no served value changes.
-    assertTrue(
-        projections.accounting().rawProtocolParams().isEmpty(),
-        "no raw pparams seeded here ⇒ enactment stays a no-op (served values unchanged)");
+    assertFalse(
+        projections.accounting().isAvailable(),
+        "production wiring must expose honest absence when no genesis inputs are supplied");
     assertTrue(
         projections.accounting().currentPool(Fixtures.hash28(0x55)).isEmpty(),
-        "an unregistered pool must not acquire fabricated provider accounting");
+        "the unavailable provider boundary must not fabricate pool accounting");
     assertTrue(
         projections.accounting().committee().isEmpty(),
         "an unseeded committee remains honestly absent at the neutral wrapper boundary");

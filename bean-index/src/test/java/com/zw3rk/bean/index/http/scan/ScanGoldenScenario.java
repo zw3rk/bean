@@ -27,7 +27,6 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -36,20 +35,18 @@ import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
-import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
-import com.zw3rk.bean.ledger.conway.PoolParameters;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ProtocolIdentity;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ProtocolView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.RationalView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -77,6 +74,19 @@ final class ScanGoldenScenario {
   private static final HexFormat HEX = HexFormat.of();
   private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
   private static final long SLOTS_PER_EPOCH = 86_400L;
+  private static final String BYRON_GENESIS_TX_ID =
+      "4843cf2e582b2f9ce37600e5ab4cc678991f988f8780fed05407f9537f7712bd";
+  private static final String BYRON_GENESIS =
+      """
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
+      """;
 
   private ScanGoldenScenario() {}
 
@@ -356,7 +366,7 @@ final class ScanGoldenScenario {
               3,
               List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0x30, delegs)))));
     }
-    return new ScanPoolApi(ledger, null, 0).pool(poolId).orElseThrow();
+    return new ScanPoolApi(ledger, null).pool(poolId).orElseThrow();
   }
 
   // ---- asset -----------------------------------------------------------------------------------
@@ -508,40 +518,33 @@ final class ScanGoldenScenario {
   private static String networkParams(Map<String, Object> in) {
     boolean complete = bool(in, "complete", true);
     Map<String, Object> p = obj(in, "params");
-    ProtocolParams params;
-    if (complete) {
-      params =
-          new ProtocolParams(
-              longVal(p, "minFeeA", 0),
-              longVal(p, "minFeeB", 0),
-              longVal(p, "keyDeposit", 0),
-              longVal(p, "poolDeposit", 0),
-              longVal(p, "maxTxSize", 0),
-              longVal(p, "coinsPerUtxoByte", 0),
-              Ratio.of(15, 1_000), // minFeeRefScriptCostPerByte (not on cardanoscan's surface)
-              longVal(p, "collateralPercentage", 0),
-              longVal(p, "maxValSize", 0),
-              longVal(p, "maxCollateralInputs", 0),
-              longVal(p, "maxTxExUnitsMem", 0),
-              longVal(p, "maxTxExUnitsSteps", 0),
-              longVal(p, "govActionDeposit", 0),
-              CostModels.EMPTY,
-              Ratio.of(longVal(p, "priceMemNum", 0), longVal(p, "priceMemDen", 1)),
-              Ratio.of(longVal(p, "priceStepsNum", 0), longVal(p, "priceStepsDen", 1)));
-    } else {
-      params =
-          new ProtocolParams(
-              longVal(p, "minFeeA", 0),
-              longVal(p, "minFeeB", 0),
-              longVal(p, "keyDeposit", 0),
-              longVal(p, "poolDeposit", 0),
-              longVal(p, "maxTxSize", 0));
-    }
-    return new ScanNetworkApi(null, params, complete).protocolParameters();
+    ProtocolView view =
+        new ProtocolView(
+            new ProtocolIdentity("CONWAY", new byte[32], complete),
+            longVal(p, "minFeeA", 0),
+            longVal(p, "minFeeB", 0),
+            longVal(p, "keyDeposit", 0),
+            longVal(p, "poolDeposit", 0),
+            longVal(p, "maxTxSize", 0),
+            complete ? longVal(p, "coinsPerUtxoByte", 0) : null,
+            complete ? longVal(p, "collateralPercentage", 0) : null,
+            complete ? longVal(p, "maxValSize", 0) : null,
+            complete ? longVal(p, "maxCollateralInputs", 0) : null,
+            complete ? rational(longVal(p, "priceMemNum", 0), longVal(p, "priceMemDen", 1)) : null,
+            complete
+                ? rational(longVal(p, "priceStepsNum", 0), longVal(p, "priceStepsDen", 1))
+                : null,
+            complete ? longVal(p, "govActionDeposit", 0) : null,
+            OptionalLong.empty());
+    return ScanNetworkApi.protocolOnly(view).protocolParameters();
+  }
+
+  private static RationalView rational(long numerator, long denominator) {
+    return new RationalView(BigInteger.valueOf(numerator), BigInteger.valueOf(denominator));
   }
 
   private static String networkState(Map<String, Object> in) {
-    return new ScanNetworkApi(null, null).state(); // no accounting ⇒ pots stubbed, stale:false
+    return new ScanNetworkApi(null).state(); // no accounting ⇒ pots stubbed, stale:false
   }
 
   // ---- epoch -----------------------------------------------------------------------------------
@@ -551,56 +554,93 @@ final class ScanGoldenScenario {
     if (!"markStake".equals(str(in, "scenario"))) {
       return new ScanEpochApi(null).epoch(query); // no accounting ⇒ live stake stubbed
     }
-    // A minimal-but-real accounting projection: register a pool + a delegator, freeze σ into the
-    // "mark" by crossing an epoch boundary (mirrors ScanGovNetworkEpochTest.accounting()).
+    // A minimal public accounting provider: fund, register and delegate, then freeze σ into the
+    // mark by crossing an epoch boundary.
     byte[] poolId = Fixtures.hash28((int) longVal(in, "poolFill", 0x0b));
     byte[] delegator = Fixtures.hash28((int) longVal(in, "delegatorFill", 0x99));
     long coin = longVal(in, "coin", 0);
     long seedEpoch = longVal(in, "seedEpoch", 300);
-    LedgerState ls = new LedgerState();
-    ls.applyStakeCerts(
-        new TxStakeCerts(
+    LedgerAccountingProjection proj = freshAccounting();
+    long seedSlot = seedEpoch * SLOTS_PER_EPOCH;
+    proj.apply(produceBlock(0L, 0xA1, 0, delegator, coin, 0));
+    int[] preConwayMajors = {2, 3, 4, 5, 7, 9};
+    for (int i = 0; i < preConwayMajors.length; i++) {
+      proj.apply(
+          new IngestBlock(
+              new IndexPoint((i + 1L) * SLOTS_PER_EPOCH, Fixtures.hash32(0xA2 + i)),
+              i + 1L,
+              List.of(),
+              preConwayMajors[i],
+              0));
+    }
+    Credential credential = Credential.keyHash(delegator);
+    Cert.PoolRegister registration =
+        new Cert.PoolRegister(
+            poolId,
+            Fixtures.hash32(0x0c),
+            null,
+            1_000L,
+            340L,
+            0.03,
+            Fixtures.rewardAccount((int) longVal(in, "delegatorFill", 0x99)),
             List.of(),
-            List.of(Credential.keyHash(delegator)),
-            List.of(),
-            List.of(
-                new PoolRegistration(
-                    poolId,
-                    Fixtures.hash32(0x0c),
-                    new PoolParameters(
-                        1_000L,
-                        340L,
-                        Ratio.of(3, 100),
-                        Credential.keyHash(new byte[28]),
-                        List.of()))),
-            List.of()));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(new PoolDelegation(Credential.keyHash(delegator), poolId)),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of()));
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, seedEpoch);
-    ls.seedPots(new Pots(5_000L, 2_000L, 0L));
-    LedgerAccountingProjection proj =
-        new LedgerAccountingProjection(ls, s -> s / SLOTS_PER_EPOCH, MAX_SUPPLY, 8);
-    proj.apply(produceBlock(seedEpoch * SLOTS_PER_EPOCH, 0xA1, 1, delegator, coin));
+            List.of());
+    List<Cert> certificates =
+        List.of(
+            new Cert.RegStaking(credential, OptionalLong.empty()),
+            registration,
+            new Cert.DelegStaking(credential, new Cert.Delegatee.Stake(poolId)));
+    proj.apply(
+        new IngestBlock(
+            new IndexPoint(seedSlot + 1L, Fixtures.hash32(0xA8)),
+            7L,
+            List.of(Fixtures.btxStateEvents(Fixtures.txCerts(0xD2, certificates))),
+            9,
+            0));
     proj.apply(
         produceBlock(
-            (seedEpoch + 1) * SLOTS_PER_EPOCH, 0xB1, 2, null, 0)); // boundary tick freezes σ
+            (seedEpoch + 1) * SLOTS_PER_EPOCH, 0xB1, 8, null, 0, 9)); // boundary tick freezes σ
     return new ScanEpochApi(proj).epoch(query);
   }
 
+  private static LedgerAccountingProjection freshAccounting() {
+    var schedule =
+        new LedgerAccountingProvider.EpochSchedule(0L, 0L, SLOTS_PER_EPOCH, SLOTS_PER_EPOCH);
+    var inputs =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON_GENESIS,
+            resource("/genesis/preview-shelley-genesis.json"),
+            resource("/genesis/preview-alonzo-genesis.json"),
+            resource("/genesis/preview-conway-genesis.json"),
+            schedule);
+    var configuration =
+        new LedgerAccountingProvider.Configuration(MAX_SUPPLY, 20L, SLOTS_PER_EPOCH, 8);
+    var identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
+    return new LedgerAccountingProjection(
+        LedgerAccountingProvider.fromGenesis(identity, configuration, inputs),
+        slot -> slot / SLOTS_PER_EPOCH,
+        8);
+  }
+
+  private static String resource(String name) {
+    try (var in = ScanGoldenScenario.class.getResourceAsStream(name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException failure) {
+      throw new IllegalStateException("cannot read test resource " + name, failure);
+    }
+  }
+
   private static IngestBlock produceBlock(
-      long slot, int hashByte, long blockNo, byte[] stakeHash28, long coin) {
+      long slot, int hashByte, long blockNo, byte[] stakeHash28, long coin, int protocolMajor) {
     List<ConwayBlockBody.BlockTransaction> txs = new ArrayList<>();
     if (stakeHash28 != null) {
       Transaction tx =
           new Transaction(
               Fixtures.hash32(0xD1),
-              List.of(),
+              List.of(new Transaction.Input(HEX.parseHex(BYRON_GENESIS_TX_ID), 0L)),
               List.of(
                   new Transaction.Output(baseWithStake(stakeHash28), Transaction.Value.ada(coin))),
               0L);
@@ -608,7 +648,8 @@ final class ScanGoldenScenario {
           new ConwayBlockBody.BlockTransaction(
               tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true));
     }
-    return new IngestBlock(new IndexPoint(slot, Fixtures.hash32(hashByte)), blockNo, txs, 9, 0);
+    return new IngestBlock(
+        new IndexPoint(slot, Fixtures.hash32(hashByte)), blockNo, txs, protocolMajor, 0);
   }
 
   /** A 57-byte base address whose stake half is {@code stakeHash28} (payment half fixed). */

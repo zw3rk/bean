@@ -19,12 +19,11 @@ package com.zw3rk.bean.index.http.scan;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.AccountView;
-import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -40,7 +39,7 @@ import java.util.Optional;
  * {@code reg_cert}/{@code unreg_cert} certs), null when no accounting is wired. The <b>per-epoch
  * reward history</b> comes from the retained {@link LedgerAccountingHistory} ({@link
  * #rewardHistory}). The cumulative amount <b>withdrawn</b> ({@code rewardsWithdrawn}) comes from
- * the {@link WithdrawalTracker} (when wired); absent it stays null-stubbed (see {@link ScanStubs}).
+ * the same accounting facade; absent accounting stays null-stubbed (see {@link ScanStubs}).
  */
 public final class ScanAccountApi {
 
@@ -50,7 +49,6 @@ public final class ScanAccountApi {
   private final LedgerAccountingProjection
       accounting; // nullable — stake/rewards stubbed when absent
   private final LedgerAccountingHistory history; // nullable — reward history empty when absent
-  private final WithdrawalTracker withdrawals; // nullable — rewardsWithdrawn stubbed when absent
 
   public ScanAccountApi(LedgerProjection ledger, LedgerAccountingProjection accounting) {
     this(ledger, accounting, null);
@@ -60,22 +58,9 @@ public final class ScanAccountApi {
       LedgerProjection ledger,
       LedgerAccountingProjection accounting,
       LedgerAccountingHistory history) {
-    this(ledger, accounting, history, null);
-  }
-
-  /**
-   * With the {@link WithdrawalTracker} backing {@code rewardsWithdrawn} (the cumulative lovelace
-   * the account has withdrawn). Nullable — absent, {@code rewardsWithdrawn} stays null-stubbed.
-   */
-  public ScanAccountApi(
-      LedgerProjection ledger,
-      LedgerAccountingProjection accounting,
-      LedgerAccountingHistory history,
-      WithdrawalTracker withdrawals) {
     this.ledger = ledger;
     this.accounting = accounting;
     this.history = history;
-    this.withdrawals = withdrawals;
   }
 
   /**
@@ -86,9 +71,9 @@ public final class ScanAccountApi {
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
   public String account(byte[] rewardAccount) {
-    CredentialRef cred = credentialOf(rewardAccount);
+    Credential cred = credentialOf(rewardAccount);
     Optional<byte[]> pool = ledger.delegationOf(cred);
-    AccountView account = accounting == null ? null : accounting.account(cred);
+    AccountView account = accountingAvailable() ? accounting.account(cred) : null;
 
     Json.Obj o =
         Json.obj()
@@ -100,11 +85,10 @@ public final class ScanAccountApi {
 
     long rewards = account == null ? 0 : account.rewards();
     long utxoStake = account == null ? 0 : account.utxoStake();
-    // status = whether the stake credential is *registered*. The accounting projection's
-    // LedgerState
-    // folds the reg_cert/unreg_cert certs (cardano-ledger: registered ⇔ cred ∈ dom(rewards) in the
-    // DState UMap — the registration set is independent of delegation / rewards / UTxO), so it is
-    // the authoritative source. Served registered/deregistered when accounting is wired; null when
+    // status = whether the stake credential is *registered*. The accounting provider folds the
+    // reg_cert/unreg_cert certs (cardano-ledger: registered ⇔ cred ∈ dom(rewards) in the DState
+    // UMap — the registration set is independent of delegation / rewards / UTxO), so it is the
+    // authoritative source. Served registered/deregistered when accounting is wired; null when
     // absent (LedgerProjection alone cannot answer it). A snapshot-bootstrapped index may
     // under-report a pre-snapshot registration that never delegated (only delegating credentials
     // are seeded into the registered-stake set); a from-genesis fold tracks every cert exactly.
@@ -114,7 +98,7 @@ public final class ScanAccountApi {
       ScanStubs.REWARD_ACCOUNT.stub(o, "status");
     }
 
-    if (accounting != null) {
+    if (accountingAvailable()) {
       o.num("stake", utxoStake + rewards).num("rewardsAvailable", rewards);
     } else {
       ScanStubs.REWARD_ACCOUNT.stub(o, "stake");
@@ -135,13 +119,13 @@ public final class ScanAccountApi {
    * <p>{@code cumulativeReward} is the sum over the retained window only — not the account's
    * lifetime balance (retention is bounded); the live balance is {@code rewardsAvailable} (and
    * {@link #account}). The cumulative amount withdrawn ({@code rewardsWithdrawn}) is served from
-   * the {@link WithdrawalTracker} when wired, else stubbed (see {@link #emitRewardsWithdrawn}).
+   * the accounting facade when wired, else stubbed (see {@link #emitRewardsWithdrawn}).
    *
    * @param rewardAccount the 29-byte reward account (header ‖ 28-byte stake credential hash)
    */
   public String rewardHistory(byte[] rewardAccount) {
-    CredentialRef cred = credentialOf(rewardAccount);
-    AccountView account = accounting == null ? null : accounting.account(cred);
+    Credential cred = credentialOf(rewardAccount);
+    AccountView account = accountingAvailable() ? accounting.account(cred) : null;
     Json.Obj o =
         Json.obj()
             .str("rewardAddress", CardanoAddress.toBech32(rewardAccount))
@@ -175,28 +159,32 @@ public final class ScanAccountApi {
 
   /**
    * Emit {@code rewardsWithdrawn} — the cumulative lovelace {@code cred} has withdrawn, from the
-   * {@link WithdrawalTracker} when wired (0 for an account that never withdrew), else the honest
-   * null stub (see {@link ScanStubs}). The tracker folds the post-bootstrap tail, so on a
+   * accounting facade when wired (0 for an account that never withdrew), else the honest null stub
+   * (see {@link ScanStubs}). Its withdrawal fold covers the post-bootstrap tail, so on a
    * snapshot-bootstrapped index this counts only post-snapshot withdrawals; a from-genesis fold
    * counts them all.
    */
-  private void emitRewardsWithdrawn(Json.Obj o, CredentialRef cred) {
-    if (withdrawals == null) {
-      ScanStubs.REWARD_ACCOUNT.stub(o, "rewardsWithdrawn"); // no withdrawal tracker on this index
+  private void emitRewardsWithdrawn(Json.Obj o, Credential cred) {
+    if (!accountingAvailable()) {
+      ScanStubs.REWARD_ACCOUNT.stub(o, "rewardsWithdrawn");
     } else {
-      o.num("rewardsWithdrawn", withdrawals.withdrawnBy(cred));
+      o.num("rewardsWithdrawn", accounting.withdrawnBy(cred));
     }
+  }
+
+  private boolean accountingAvailable() {
+    return accounting != null && accounting.isAvailable();
   }
 
   /**
    * The stake credential of a 29-byte reward account (header {@code 0xE_} key / {@code 0xF_}
    * script).
    */
-  private static CredentialRef credentialOf(byte[] rewardAccount) {
+  private static Credential credentialOf(byte[] rewardAccount) {
     if (rewardAccount.length < 29) {
       throw new IllegalArgumentException("not a 29-byte reward account");
     }
     byte[] hash = Arrays.copyOfRange(rewardAccount, 1, 29);
-    return new CredentialRef((rewardAccount[0] & 0xF0) == 0xF0, hash);
+    return new Credential((rewardAccount[0] & 0xF0) == 0xF0, hash);
   }
 }

@@ -19,74 +19,70 @@ package com.zw3rk.bean.index.regression;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.index.CommitteeStateTracker;
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.index.http.scan.ScanGovApi;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import java.util.LinkedHashMap;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CommitteeMemberView;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for task #69 (constitutional-committee state). The cardanoscan {@code
- * governance.committeeState} field was permanently null-stubbed: bean-index tracked only the tabled
- * governance proposals + raw votes, never the enacted committee membership, so {@code
- * /governance/committee} could not be served. This pins that the {@link CommitteeStateTracker} (the
- * seeded committee folded with the {@code auth_committee_hot}/{@code resign_committee_cold} certs)
- * now backs a real, <b>rollback-aware</b> committee on {@link ScanGovApi}: a member's
- * hot-credential authorization is served, a resignation clears it, and a rollback restores the
- * prior committee — none of which the old null stub could express.
+ * Regression for task #69: the public accounting facade exposes a rollback-aware Conway committee.
  */
 final class Regression_69_CommitteeState {
 
-  private final Credential coldA = Credential.keyHash(Fixtures.hash28(0xA0));
+  private static final long EPOCH_SLOTS = 86_400L;
+  private static final Credential coldA =
+      Credential.scriptHash(
+          java.util.HexFormat.of()
+              .parseHex("ff9babf23fef3f54ec29132c07a8e23807d7b395b143ecd8ff79f4c7"));
   private final Credential hotA = Credential.keyHash(Fixtures.hash28(0xA1));
+
+  private static LedgerAccountingProjection conwayAccounting() {
+    LedgerAccountingProjection accounting = AccountingProviderTestFixture.accounting();
+    int[] majors = {2, 3, 4, 5, 7, 9};
+    for (int index = 0; index < majors.length; index++) {
+      accounting.apply(
+          new IngestBlock(
+              Fixtures.point((index + 1L) * EPOCH_SLOTS, 0x40 + index),
+              index,
+              List.of(),
+              majors[index],
+              0));
+    }
+    return accounting;
+  }
 
   private static IngestBlock block(long slot, int hash, long blockNo, Cert cert) {
     return new IngestBlock(
-        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, cert)));
+        Fixtures.point(slot, hash), blockNo, List.of(Fixtures.btxCerts(true, cert)), 9, 0);
+  }
+
+  private static CommitteeMemberView member(LedgerAccountingProjection accounting) {
+    return accounting.committee().orElseThrow().members().stream()
+        .filter(candidate -> java.util.Arrays.equals(candidate.cold().hash(), coldA.hash()))
+        .findFirst()
+        .orElseThrow();
   }
 
   @Test
-  void committeeStateIsServedFoldedAndRollbackAware() {
-    Map<Credential, Long> seed = new LinkedHashMap<>();
-    seed.put(coldA, 500L);
-    CommitteeStateTracker committee = new CommitteeStateTracker(seed, Ratio.of(2, 3));
-    LedgerProjection ledger = new LedgerProjection();
-    ScanGovApi api =
-        new ScanGovApi(
-            ledger,
-            Fixtures.legacyGovernanceQueries(ledger, null, null, committee, () -> 400L, null));
+  void committeeAuthorizationResignationAndRollbackUseThePublicFacade() {
+    LedgerAccountingProjection accounting = conwayAccounting();
+    long slot = 6L * EPOCH_SLOTS + 1L;
+    IngestBlock authorized = block(slot, 0x51, 6, new Cert.AuthHotCommittee(coldA, hotA));
+    accounting.apply(authorized);
+    assertTrue(member(accounting).hot().isPresent());
+    assertTrue(java.util.Arrays.equals(member(accounting).hot().orElseThrow().hash(), hotA.hash()));
 
-    // Baseline: the member exists but has not authorized a hot credential.
-    assertTrue(api.committeeState().contains("\"status\":\"notAuthorized\""));
+    accounting.apply(block(slot + 1L, 0x52, 7, new Cert.ResignColdCommittee(coldA)));
+    assertTrue(member(accounting).resigned());
+    assertTrue(member(accounting).hot().isEmpty());
 
-    // Block 1: authorize hotA → the member counts, its hot credential is served (not the old null).
-    committee.apply(block(100, 0x11, 1, new Cert.AuthHotCommittee(coldA, hotA)));
-    String authorized = api.committeeState();
-    assertFalse(authorized.contains("\"committeeState\":null"), authorized);
-    assertTrue(
-        authorized.contains(
-            "\"hotKeyHex\":\"" + java.util.HexFormat.of().formatHex(hotA.hash()) + "\""),
-        authorized);
-    assertTrue(authorized.contains("\"status\":\"active\""), authorized);
-    assertTrue(authorized.contains("\"activeMemberCount\":1"), authorized);
-
-    // Block 2: the member resigns → its hot credential stops counting.
-    committee.apply(block(200, 0x22, 2, new Cert.ResignColdCommittee(coldA)));
-    String resigned = api.committeeState();
-    assertTrue(resigned.contains("\"status\":\"resigned\""), resigned);
-    assertTrue(resigned.contains("\"activeMemberCount\":0"), resigned);
-
-    // Rollback block 2: the authorization is restored — the fold is rollback-aware.
-    committee.rollbackTo(Fixtures.point(100, 0x11));
-    String rolledBack = api.committeeState();
-    assertTrue(rolledBack.contains("\"status\":\"active\""), rolledBack);
-    assertTrue(rolledBack.contains("\"activeMemberCount\":1"), rolledBack);
+    accounting.rollbackTo(authorized.point());
+    assertFalse(member(accounting).resigned());
+    assertTrue(java.util.Arrays.equals(member(accounting).hot().orElseThrow().hash(), hotA.hash()));
   }
 }

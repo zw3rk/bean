@@ -109,30 +109,6 @@ public final class AccountingBootstrapCatchup {
       IndexPoint resumeAfter,
       Path checkpointDir)
       throws IOException {
-    // Back-compat (pre-#73): a genesis fold (resumeAfter == null) captures the whole UTxO, so its
-    // checkpoint is complete; a snapshot fold is not. The wiring overload below is explicit.
-    return run(
-        reader, accounting, decoder, indexTip, resumeAfter, checkpointDir, resumeAfter == null);
-  }
-
-  /**
-   * As {@link #run(SettledBlockReader, LedgerAccountingProjection,
-   * ImmutableDbBackfill.BlockDecoder, IndexPoint, IndexPoint, Path)} but with an explicit {@code
-   * captureCompleteStake} (task&nbsp;#73): when {@code true} the checkpoint written at {@code
-   * indexTip} carries the FULL from-genesis state (the complete incremental stake + projection
-   * accumulators), so a next restart folds only the settled delta rather than re-folding from
-   * genesis. When {@code false} it writes the σ/pots-only snapshot-style checkpoint whose
-   * incremental stake the restore re-derives from the index.
-   */
-  public static Result run(
-      SettledBlockReader reader,
-      LedgerAccountingProjection accounting,
-      ImmutableDbBackfill.BlockDecoder decoder,
-      IndexPoint indexTip,
-      IndexPoint resumeAfter,
-      Path checkpointDir,
-      boolean captureCompleteStake)
-      throws IOException {
     Objects.requireNonNull(reader, "reader");
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(decoder, "decoder");
@@ -174,9 +150,7 @@ public final class AccountingBootstrapCatchup {
     Optional<ProjectionSnapshot> checkpoint = Optional.empty();
     if (checkpointDir != null && accounting.tip().map(indexTip::equals).orElse(false)) {
       checkpoint =
-          Optional.of(
-              AccountingCheckpointWriter.write(
-                  checkpointDir, indexTip, accounting, captureCompleteStake));
+          Optional.of(AccountingCheckpointWriter.write(checkpointDir, indexTip, accounting));
     }
     return new Result(folded, checkpoint, false);
   }

@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.http.scan;
 
 import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -51,7 +51,7 @@ import java.util.OptionalLong;
  * era) those fields fall back to {@code null}.
  *
  * <p>The wall-clock {@code timestamp} is the block slot's begin-of-slot instant via the era-aware
- * genesis clock ({@code SlotTime} — uniform on the testnets, Byron-prefix on mainnet,
+ * genesis clock ({@code SlotClock} — uniform on the testnets, Byron-prefix on mainnet,
  * task&nbsp;#64) when one is wired; it stays null-stubbed when no genesis wall-clock is available —
  * see {@link ScanStubs}.
  */
@@ -64,7 +64,7 @@ public final class ScanBlockApi {
   /**
    * The cardanoscan block object with no wall-clock wired — the {@code timestamp} stays
    * null-stubbed (see {@link ScanStubs}). Delegates to {@link #block(byte[], BlockHeader, List,
-   * OptionalLong, SlotTime)}.
+   * OptionalLong, SlotClock)}.
    */
   public static String block(
       byte[] blockHash,
@@ -81,7 +81,7 @@ public final class ScanBlockApi {
    * @param h the decoded block header
    * @param txs the block's transactions, in body order
    * @param epoch the block's epoch, or empty when the epoch→slot map is not wired
-   * @param slotTime the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
+   * @param slotClock the genesis-derived era-aware slot→time clock, or {@code null} when no genesis
    *     wall-clock is wired (then {@code timestamp} is null-stubbed — task&nbsp;#64)
    */
   public static String block(
@@ -89,7 +89,7 @@ public final class ScanBlockApi {
       BlockHeader h,
       List<LedgerIndexingProjection.IndexingView> txs,
       OptionalLong epoch,
-      SlotTime slotTime) {
+      SlotClock slotClock) {
     long totalOutput = 0;
     long totalFees = 0;
     int assetTxCount = 0;
@@ -127,8 +127,8 @@ public final class ScanBlockApi {
     o = (epoch.isPresent() ? o.num("epoch", epoch.getAsLong()) : o.nul("epoch"));
     // Wall-clock timestamp = the slot's begin-of-slot instant via the era-aware clock (task #64);
     // null-stubbed when no genesis wall-clock is wired.
-    if (slotTime != null) {
-      o.str("timestamp", Instant.ofEpochMilli(slotTime.posixMillis(h.slot())).toString());
+    if (slotClock != null) {
+      o.str("timestamp", Instant.ofEpochMilli(posixMillis(slotClock, h.slot())).toString());
     } else {
       ScanStubs.BLOCK.stub(o, "timestamp");
     }
@@ -145,6 +145,15 @@ public final class ScanBlockApi {
     // Deep Praos header crypto — decoded through HeaderFacts (or null on an undecodable header).
     emitHeaderCrypto(o, ph);
     return o.raw("transactions", txIds.build()).build();
+  }
+
+  /** Begin-of-slot POSIX milliseconds for the canonical two-segment Cardano clock. */
+  private static long posixMillis(SlotClock clock, long slot) {
+    long byronSlots = Math.min(slot, clock.shelleyFirstSlot());
+    long shelleySlots = Math.max(0L, slot - clock.shelleyFirstSlot());
+    return clock.systemStartMilliseconds()
+        + byronSlots * clock.byronSlotMilliseconds()
+        + shelleySlots * clock.shelleySlotMilliseconds();
   }
 
   /**

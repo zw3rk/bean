@@ -30,15 +30,14 @@ import com.zw3rk.bean.index.http.scan.ScanEpochApi;
 import com.zw3rk.bean.index.http.scan.ScanPoolApi;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -53,6 +52,14 @@ final class ScanEpochPoolStatsTest {
   private static final long EPOCH = 86_400; // Preview epoch length (slots)
   private static final byte[] POOL_A = Fixtures.hash28(0x0B);
   private static final byte[] VRF = Fixtures.hash32(0x0C);
+  private static final String BYRON_GENESIS =
+      """
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {},
+        "avvmDistr": {}
+      }
+      """;
 
   /** The Preview epoch wall-clock: 1s slots from 2022-10-25, 86400-slot epochs. */
   private static EpochTime epochTime() {
@@ -62,15 +69,7 @@ final class ScanEpochPoolStatsTest {
   }
 
   private static ConwayBlockBody.BlockTransaction btx(int txByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    java.util.Arrays.fill(a, 1, 57, (byte) 0x11);
-    Transaction tx =
-        new Transaction(
-            Fixtures.hash32(txByte),
-            List.of(),
-            List.of(new Transaction.Output(a, Transaction.Value.ada(1L))),
-            0L);
+    Transaction tx = new Transaction(Fixtures.hash32(txByte), List.of(), List.of(), 0L);
     return new ConwayBlockBody.BlockTransaction(
         tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
   }
@@ -84,9 +83,37 @@ final class ScanEpochPoolStatsTest {
         new IndexPoint(slot, Fixtures.hash32(hashByte)),
         blockNo,
         List.of(bts),
-        9,
+        0,
         0,
         issuer == null ? new byte[0] : issuer);
+  }
+
+  private static LedgerAccountingProjection freshAccounting() {
+    var schedule = new LedgerAccountingProvider.EpochSchedule(0L, 0L, EPOCH, EPOCH);
+    var inputs =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON_GENESIS,
+            resource("/genesis/preview-shelley-genesis.json"),
+            resource("/genesis/preview-alonzo-genesis.json"),
+            resource("/genesis/preview-conway-genesis.json"),
+            schedule);
+    var configuration = new LedgerAccountingProvider.Configuration(MAX_SUPPLY, 20L, EPOCH, 8);
+    var identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
+    return new LedgerAccountingProjection(
+        LedgerAccountingProvider.fromGenesis(identity, configuration, inputs),
+        slot -> slot / EPOCH,
+        8);
+  }
+
+  private static String resource(String name) {
+    try (var in = ScanEpochPoolStatsTest.class.getResourceAsStream(name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException failure) {
+      throw new IllegalStateException("cannot read test resource " + name, failure);
+    }
   }
 
   /**
@@ -94,17 +121,11 @@ final class ScanEpochPoolStatsTest {
    * makes 1 more block in the current epoch 301.
    */
   private static LedgerAccountingProjection accounting(LedgerAccountingHistory history) {
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 300L);
-    ls.seedPots(new Pots(1_000L, 2_000L, 0L));
     LedgerAccountingProjection p =
-        new LedgerAccountingProjection(ls, s -> s / EPOCH, MAX_SUPPLY, 8)
-            .retainHistoryIn(history)
-            .withEpochTime(epochTime());
-    p.apply(block(300 * EPOCH, 0xA1, 1, POOL_A, 3)); // epoch 300: pool A, 3 txs
-    p.apply(block(300 * EPOCH + 10, 0xA2, 2, POOL_A, 2)); // epoch 300: pool A, 2 txs
-    p.apply(block(301 * EPOCH, 0xB1, 3, POOL_A, 0)); // cross → retain 300; pool A block in 301
+        freshAccounting().retainHistoryIn(history).withEpochTime(epochTime());
+    p.apply(block(300 * EPOCH, 0xA1, 0, POOL_A, 3)); // epoch 300: pool A, 3 txs
+    p.apply(block(300 * EPOCH + 10, 0xA2, 1, POOL_A, 2)); // epoch 300: pool A, 2 txs
+    p.apply(block(301 * EPOCH, 0xB1, 2, POOL_A, 0)); // cross → retain 300; pool A block in 301
     return p;
   }
 
@@ -164,14 +185,9 @@ final class ScanEpochPoolStatsTest {
   void epochTimesStubbedWithoutAGenesisWallClock() {
     LedgerAccountingHistory history = new LedgerAccountingHistory(8);
     // Same fold, but no EpochTime installed → start/end null; txCount still served for the past.
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 300L);
-    ls.seedPots(new Pots(1_000L, 2_000L, 0L));
-    LedgerAccountingProjection acct =
-        new LedgerAccountingProjection(ls, s -> s / EPOCH, MAX_SUPPLY, 8).retainHistoryIn(history);
-    acct.apply(block(300 * EPOCH, 0xA1, 1, POOL_A, 4));
-    acct.apply(block(301 * EPOCH, 0xB1, 2, null, 0));
+    LedgerAccountingProjection acct = freshAccounting().retainHistoryIn(history);
+    acct.apply(block(300 * EPOCH, 0xA1, 0, POOL_A, 4));
+    acct.apply(block(301 * EPOCH, 0xB1, 1, null, 0));
     String past = new ScanEpochApi(acct, history).epoch(300);
     assertTrue(past.contains("\"txCount\":4"), past);
     assertTrue(past.contains("\"startTime\":null"), past);
@@ -181,7 +197,7 @@ final class ScanEpochPoolStatsTest {
   @Test
   void poolServesCurrentEpochAndLifetimeBlocks() {
     LedgerAccountingHistory history = new LedgerAccountingHistory(8);
-    ScanPoolApi api = new ScanPoolApi(registry(), accounting(history), 100);
+    ScanPoolApi api = new ScanPoolApi(registry(), accounting(history));
     String a = api.pool(POOL_A).orElseThrow();
     assertTrue(a.contains("\"currentEpochBlocks\":1"), a); // pool A's epoch-301 block (task #22)
     assertTrue(a.contains("\"lifetimeBlocks\":2"), a); // pool A's 2 epoch-300 blocks accrued

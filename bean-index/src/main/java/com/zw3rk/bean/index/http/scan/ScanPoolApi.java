@@ -22,12 +22,9 @@ import com.zw3rk.bean.index.LedgerProjection.PoolParams;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CurrentPoolView;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
-import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -65,13 +62,10 @@ public final class ScanPoolApi {
 
   private final LedgerProjection ledger;
   private final LedgerAccountingProjection accounting; // nullable — pool stats stubbed when absent
-  private final long optimalPoolCount; // k (nOpt) for saturation; 0 = unknown → saturation null
 
-  public ScanPoolApi(
-      LedgerProjection ledger, LedgerAccountingProjection accounting, long optimalPoolCount) {
+  public ScanPoolApi(LedgerProjection ledger, LedgerAccountingProjection accounting) {
     this.ledger = ledger;
     this.accounting = accounting;
-    this.optimalPoolCount = optimalPoolCount;
   }
 
   /** {@code /pool/:x} + {@code /api/v1/pool}: one pool's registry + live stake + saturation. */
@@ -116,14 +110,14 @@ public final class ScanPoolApi {
       o.nul("retiringEpoch");
     }
     o.num("delegatorCount", delegatorCount(idHex));
-    stakeAndSaturation(o, poolId, idHex, p);
+    stakeAndSaturation(o, poolId);
     blockCounts(o, idHex);
     // Lifetime *rewards* (task #76): the monotone leader + member lovelace credited to this pool
     // across all completed epochs, accumulated by the accounting projection exactly like
     // lifetimeBlocks (#22) — no delegation graph retained, the pool identity is in hand at
     // reward-credit time. Null only when no accounting is wired; 0 in σ-rotation mode (no reward
     // update is computed there).
-    if (accounting == null) {
+    if (!accountingAvailable()) {
       // Served-when-wired fallback (task #76) — a plain null, not a documented ScanStubs stub.
       o.nul("lifetimeRewards");
     } else {
@@ -141,7 +135,7 @@ public final class ScanPoolApi {
    * is wired.
    */
   private void blockCounts(Json.Obj o, String idHex) {
-    if (accounting == null) {
+    if (!accountingAvailable()) {
       // Served-when-wired fallback (task #22) — plain nulls, not documented ScanStubs stubs.
       o.nul("currentEpochBlocks").nul("lifetimeBlocks");
       return;
@@ -156,22 +150,25 @@ public final class ScanPoolApi {
    * All four are null-stubbed when no accounting is wired; {@code activeStake} is additionally null
    * until the set snapshot is seeded.
    */
-  private void stakeAndSaturation(Json.Obj o, byte[] poolId, String idHex, PoolParams p) {
-    if (accounting == null) {
+  private void stakeAndSaturation(Json.Obj o, byte[] poolId) {
+    Optional<CurrentPoolView> resolved =
+        accountingAvailable() ? accounting.currentPool(poolId) : Optional.empty();
+    if (resolved.isEmpty()) {
       ScanStubs.POOL.stub(o, "liveStake");
       ScanStubs.POOL.stub(o, "activeStake");
       ScanStubs.POOL.stub(o, "activePledge");
       ScanStubs.POOL.stub(o, "saturationLevel");
       return;
     }
+    CurrentPoolView current = resolved.orElseThrow();
     // Live stake — the CURRENT ledger state: Σ over creds delegated to the pool of (UTxO coin +
     // reward balance). cardano-ledger poolsByTotalStakeFraction/currentSnapshot; not a snapshot.
-    long live = accounting.ledger().liveDelegatedStake(idHex);
+    long live = current.delegatedStake();
     o.num("liveStake", live);
     // Active stake — the frozen SET snapshot (σ) that drives THIS epoch's leader election
     // (cardano-ledger nesPd = calculatePoolDistr ssStakeSet). Null until the snapshots are seeded;
     // a registered pool absent from the seeded set distribution has 0 active stake.
-    OptionalLong active = setSnapshotStakeOf(poolId);
+    OptionalLong active = current.setSnapshotStake();
     if (active.isPresent()) {
       o.num("activeStake", active.getAsLong());
     } else {
@@ -179,54 +176,21 @@ public final class ScanPoolApi {
     }
     // Active pledge — Σ of the pool owners' live stake that delegates to this pool (cardano-ledger
     // accOwnerStake); the declared pledge is met iff activePledge ≥ declaredPledge.
-    o.num("activePledge", activePledgeOf(idHex, p.owners()));
+    o.num("activePledge", current.ownerDelegatedStake());
     // Saturation — liveStake / (circulation / nOpt), circulation = maxLovelaceSupply − reserves
     // (cardano-ledger maxPool', z0 = 1/nOpt). cardanoscan pairs saturation with the LIVE stake, so
     // the numerator is the live stake, not the frozen active stake.
     OptionalLong circ = accounting.circulation();
-    if (optimalPoolCount > 0 && circ.isPresent() && circ.getAsLong() > 0) {
-      double saturationPoint = circ.getAsLong() / (double) optimalPoolCount;
+    OptionalLong optimal = current.optimalPoolCount();
+    if (optimal.isPresent()
+        && optimal.getAsLong() > 0
+        && circ.isPresent()
+        && circ.getAsLong() > 0) {
+      double saturationPoint = circ.getAsLong() / (double) optimal.getAsLong();
       o.str("saturationLevel", Double.toString(live / saturationPoint));
     } else {
       ScanStubs.POOL.stub(o, "saturationLevel");
     }
-  }
-
-  /**
-   * The pool's absolute active stake from the frozen <b>set</b> snapshot (cardano-ledger {@code
-   * nesPd}), or empty when no set snapshot is seeded. A registered pool with no set-snapshot
-   * delegated stake is served as {@code 0} (present but empty), matching cardanoscan.
-   */
-  private OptionalLong setSnapshotStakeOf(byte[] poolId) {
-    Optional<PoolDistribution> dist =
-        accounting.poolDistributionForEpoch(accounting.currentEpoch());
-    if (dist.isEmpty()) {
-      return OptionalLong.empty(); // snapshots not seeded → the frozen active stake is unknown
-    }
-    for (PoolDistribution.PoolStake ps : dist.get().pools()) {
-      if (Arrays.equals(ps.poolId(), poolId)) {
-        return OptionalLong.of(ps.totalStake());
-      }
-    }
-    return OptionalLong.of(0L); // in the seeded set distribution but with no delegated stake
-  }
-
-  /**
-   * The pool's active pledge: Σ over its owner key-hash credentials of each owner's live stake
-   * (UTxO coin + reward balance) <em>when that owner delegates to this pool</em> — cardano-ledger's
-   * {@code accOwnerStake} ({@code hk == ppId}), the quantity the pledge check compares to the
-   * declared pledge. Owners delegating elsewhere (or not delegating) do not back this pool's
-   * pledge.
-   */
-  private long activePledgeOf(String idHex, List<byte[]> owners) {
-    long total = 0;
-    for (byte[] ownerHash : owners) {
-      Credential owner = Credential.keyHash(ownerHash);
-      if (accounting.ledger().delegatedPool(owner).map(idHex::equals).orElse(false)) {
-        total += accounting.utxoStakeOf(owner) + accounting.rewardBalanceOf(owner);
-      }
-    }
-    return total;
   }
 
   private int delegatorCount(String idHex) {
@@ -237,6 +201,10 @@ public final class ScanPoolApi {
       }
     }
     return n;
+  }
+
+  private boolean accountingAvailable() {
+    return accounting != null && accounting.isAvailable();
   }
 
   private static String ownerHashes(PoolParams p) {

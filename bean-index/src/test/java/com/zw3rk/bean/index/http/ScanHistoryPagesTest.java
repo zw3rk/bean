@@ -21,21 +21,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.EpochHistory;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IndexPoint;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerAccountingHistory;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
 import com.zw3rk.bean.index.http.scan.ScanEpochApi;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.PotsView;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +50,15 @@ import org.junit.jupiter.api.Test;
 final class ScanHistoryPagesTest {
 
   private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
+  private static final long EPOCH_SLOTS = 86_400L;
+  private static final String BYRON_GENESIS =
+      """
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {},
+        "avvmDistr": {}
+      }
+      """;
 
   private static byte[] hash28(int b) {
     byte[] a = new byte[28];
@@ -61,17 +74,46 @@ final class ScanHistoryPagesTest {
   }
 
   private static Credential cred(int b) {
-    return Credential.keyHash(hash28(b));
+    return new Credential(false, hash28(b));
   }
 
-  /** An accounting projection parked at epoch 302 (so 300/301 are past), with a reward balance. */
+  /** A public accounting provider parked at epoch 302 (so 300/301 are past). */
   private static LedgerAccountingProjection accountingAtEpoch302() {
-    LedgerState ls = new LedgerState();
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, empty, empty, 302L);
-    ls.seedPots(new Pots(10L, 20L, 0L));
-    ls.seedRewards(Map.of(cred(0x99), 1_234L)); // rewardsAvailable for the history endpoint
-    return new LedgerAccountingProjection(ls, s -> s / 86_400L, MAX_SUPPLY, 8);
+    var schedule = new LedgerAccountingProvider.EpochSchedule(0L, 0L, EPOCH_SLOTS, EPOCH_SLOTS);
+    var inputs =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON_GENESIS,
+            resource("/genesis/preview-shelley-genesis.json"),
+            resource("/genesis/preview-alonzo-genesis.json"),
+            resource("/genesis/preview-conway-genesis.json"),
+            schedule);
+    var configuration = new LedgerAccountingProvider.Configuration(MAX_SUPPLY, 20L, EPOCH_SLOTS, 8);
+    var identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
+    LedgerAccountingProjection accounting =
+        new LedgerAccountingProjection(
+            LedgerAccountingProvider.fromGenesis(identity, configuration, inputs),
+            slot -> slot / EPOCH_SLOTS,
+            8);
+    accounting.apply(
+        new IngestBlock(new IndexPoint(302L * EPOCH_SLOTS, hash32(0xA1)), 0L, List.of(), 0, 0));
+    return accounting;
+  }
+
+  private static byte[] hash32(int b) {
+    byte[] value = new byte[32];
+    Arrays.fill(value, (byte) b);
+    return value;
+  }
+
+  private static String resource(String name) {
+    try (var in = ScanHistoryPagesTest.class.getResourceAsStream(name)) {
+      if (in == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException failure) {
+      throw new IllegalStateException("cannot read test resource " + name, failure);
+    }
   }
 
   /** A history store with epoch 300 aggregates + per-credential reward deltas for 300 and 302. */
@@ -80,7 +122,7 @@ final class ScanHistoryPagesTest {
     h.record(
         new EpochHistory(
             300,
-            new Pots(1_000L, 2_000L, 50L),
+            new PotsView(1_000L, 2_000L, 50L),
             5_000L,
             2,
             999L,
@@ -89,7 +131,7 @@ final class ScanHistoryPagesTest {
             42L), // txCount (task #21)
         Map.of(cred(0x99), 40L));
     h.record(
-        new EpochHistory(302, new Pots(1L, 2L, 0L), 0L, 0, 0L, Map.of(), Map.of()),
+        new EpochHistory(302, new PotsView(1L, 2L, 0L), 0L, 0, 0L, Map.of(), Map.of()),
         Map.of(cred(0x99), 50L)); // 302 is 'current' for the projection → not served as past
     return h;
   }
@@ -134,8 +176,8 @@ final class ScanHistoryPagesTest {
     assertTrue(r.contains("\"epoch\":302"), r);
     assertTrue(r.contains("\"reward\":50"), r);
     assertTrue(r.contains("\"cumulativeReward\":90"), r); // running total over the window
-    assertTrue(r.contains("\"rewardsAvailable\":1234"), r); // live balance
-    assertTrue(r.contains("\"rewardsWithdrawn\":null"), r); // still stubbed
+    assertTrue(r.contains("\"rewardsAvailable\":0"), r); // public provider's genesis balance
+    assertTrue(r.contains("\"rewardsWithdrawn\":0"), r);
 
     // An account that never earned ⇒ an empty (but stable) history array.
     String none = api.rewardHistory(rewardAccount(0x77));

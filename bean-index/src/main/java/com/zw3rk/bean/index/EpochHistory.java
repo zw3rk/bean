@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.PotsView;
 import java.util.Map;
 import java.util.Objects;
 
@@ -25,9 +25,8 @@ import java.util.Objects;
  * {@link LedgerAccountingHistory} so the cardanoscan HISTORICAL epoch pages ({@code /epoch/:x} for
  * a past epoch) serve real data rather than stubs. Captured by {@link LedgerAccountingProjection}
  * at the epoch-boundary tick — the {@code set} distribution + per-pool block counts + pots of the
- * epoch that just completed, before {@link
- * com.zw3rk.bean.ledger.conway.LedgerState#tickEpoch(com.zw3rk.bean.ledger.conway.RewardsCalculator.Result)}
- * rotates the snapshots and applies the reward update.
+ * epoch that just completed, before the provider rotates the snapshots and applies the reward
+ * update.
  *
  * <p><b>Why these are settled/immutable.</b> Under Praos the rollback journal is bounded by the
  * security parameter {@code k} (~2160 blocks; {@code InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH}),
@@ -57,7 +56,7 @@ import java.util.Objects;
  */
 public record EpochHistory(
     long epoch,
-    Pots pots,
+    PotsView pots,
     long totalActiveStake,
     int poolCount,
     long rewardsPaid,
@@ -79,7 +78,7 @@ public record EpochHistory(
    */
   public EpochHistory(
       long epoch,
-      Pots pots,
+      PotsView pots,
       long totalActiveStake,
       int poolCount,
       long rewardsPaid,

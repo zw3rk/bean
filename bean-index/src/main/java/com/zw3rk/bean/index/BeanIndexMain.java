@@ -27,7 +27,6 @@ import com.zw3rk.bean.index.anchor.FsBlobStore;
 import com.zw3rk.bean.index.anchor.JsonlAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataAnchorSink;
 import com.zw3rk.bean.index.anchor.MetadataArchive;
-import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.BackendFactory;
 import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
@@ -68,35 +67,23 @@ import com.zw3rk.bean.index.leios.RocksDbLeiosIndex;
 import com.zw3rk.bean.index.node.N2cClient;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.index.utxorpc.UtxoRpcServer;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
-import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.api.LedgerRegistrySnapshotProjection;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.AbstractSet;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
 
 /**
  * The {@code bean-index} entrypoint (ADR-0011): build the index, optionally <b>bootstrap</b> it
@@ -252,15 +239,11 @@ public final class BeanIndexMain {
                     "mainnet".equalsIgnoreCase(network) ? 1 : 0,
                     EpochSlots.forNetwork(network),
                     projections.accounting(),
-                    projections.optimalPoolCount(),
                     projections.accountingHistory(),
-                    projections.governanceTracker(),
-                    projections.withdrawalTracker(),
                     leios.index(),
                     projections::projectionApisReady,
                     projections.txMetadata(),
                     projections.assetMetadata(),
-                    projections.committeeTracker(),
                     offChain);
             System.out.printf(
                 Locale.ROOT,
@@ -505,22 +488,8 @@ public final class BeanIndexMain {
       LedgerProjection ledgerProjection,
       LedgerAccountingProjection accounting,
       LedgerAccountingHistory accountingHistory,
-      long optimalPoolCount,
       DexApi dexApi,
       AnchorArchiveRuntime anchorArchive,
-      // Governance vote-delegation graph backing the cardanoscan DRep voting-power field. Not
-      // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
-      GovernanceStateTracker governanceTracker,
-      // Constitutional-committee fold backing the cardanoscan /governance/committee route (task
-      // #69):
-      // the snapshot-seeded committee + the followed blocks'
-      // auth_committee_hot/resign_committee_cold
-      // certs. Not persisted (re-folded from the tail on start), so not part of the snapshot
-      // bundle.
-      CommitteeStateTracker committeeTracker,
-      // Reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Also not
-      // persisted (re-folded from the tail on start), so it is not part of the snapshot bundle.
-      WithdrawalTracker withdrawalTracker,
       // Per-tx auxiliary-data (metadata) index backing the cardanoscan transaction.metadata field.
       // Also not persisted (re-folded from the tail on start), so not part of the snapshot bundle.
       TxMetadataProjection txMetadata,
@@ -776,61 +745,9 @@ public final class BeanIndexMain {
     AnchorArchiveRuntime anchorArchive =
         wireLedgerAndAnchorProjection(opts, archiveBus, ledgerProjection, index, network);
 
-    // The ledger-accounting projection (reward/σ/pots) backing the cardanoscan pool-stats / network
-    // /
-    // epoch routes — snapshot-seeded (or checkpoint-restored on a persistent backend), then folds
-    // the post-seed tail via the same bus.
+    // The provider is the one accounting fold. The index wrapper owns only history, withdrawals,
+    // and owner-neutral HTTP reshaping.
     AccountingWiring accounting = wireAccountingProjection(opts, archiveBus, network, index);
-
-    // The governance vote-delegation graph backing the cardanoscan DRep voting-power field. Neither
-    // LedgerProjection nor the accounting LedgerState tracks the stake→DRep vote edge, so this
-    // folds
-    // it off the same bus (rollback-aware). Not persisted — it re-folds the tail on start.
-    GovernanceStateTracker governanceTracker = wireGovernanceTracker(archiveBus);
-
-    // Task #80 (COV-R4): the fold-thread bridge that carries an epoch boundary's enacted committee
-    // actions from the accounting projection's RATIFY/ENACT to the committee tracker's fold of the
-    // SAME block. The accounting projection subscribes to the bus BEFORE the committee tracker
-    // (wireAccountingProjection above precedes wireCommitteeTracker below), so for each rolled-
-    // forward block the projection's boundary computation stashes the enacted UpdateCommittee /
-    // NoConfidence actions and the committee subscriber then takes + folds them for that exact
-    // block
-    // — the node RatifyMonitor ordering. Empty under monitor (served committee unchanged); the real
-    // enacted actions under -Dcardano.bean.ratify.enact (enforce).
-    CommitteeEnactmentBridge committeeEnactment = new CommitteeEnactmentBridge();
-
-    // The constitutional-committee fold backing the cardanoscan /governance/committee route (task
-    // #69): seeded from the bootstrap snapshot's committee (members + hot authorizations + quorum),
-    // then folds the followed blocks' auth_committee_hot/resign_committee_cold certs off the same
-    // bus (rollback-aware). Not persisted — re-folds the tail on start. ENACTMENT of a proposed
-    // update_committee/no_confidence now flows in via the #80 bridge (under enforce): the enacted
-    // set is applied through apply(block, enacted) so it is rollback-aware (see
-    // CommitteeStateTracker).
-    CommitteeStateTracker committeeTracker =
-        wireCommitteeTracker(opts, archiveBus, committeeEnactment);
-
-    // Task #75 (COV-P): install #71's epoch-boundary Conway RATIFY/ENACT source on the accounting
-    // projection, so every boundary it crosses runs GovernanceEnactment.enactForEpoch over the
-    // retained raw pparams array (#68 snapshot / #78 from-genesis) and logs the candidate enacted
-    // pparams — the index-side counterpart of node-app's RatifyMonitor. MONITOR-ONLY by default
-    // (logs the candidate; leaves the served pparams byte-exact); it enacts into the served value
-    // only under -Dcardano.bean.ratify.enact=true, gated on the node-oracle soak. A clean no-op at
-    // any boundary where no raw pparams array is retained (from-genesis without alonzo/conway
-    // genesis). Threads the already-built gov/committee trackers + the GovState source. #80 (here)
-    // also installs the enacted-committee-action sink on the projection, feeding
-    // committeeEnactment.
-    installRatifyEnactment(
-        opts,
-        accounting.projection(),
-        ledgerProjection,
-        governanceTracker,
-        committeeTracker,
-        committeeEnactment);
-
-    // The reward-account withdrawal ledger backing the cardanoscan rewardsWithdrawn field. Neither
-    // LedgerProjection nor the retained accounting history keeps a per-account withdrawn total, so
-    // this folds the tx_body withdrawals off the same bus (rollback-aware). Not persisted.
-    WithdrawalTracker withdrawalTracker = wireWithdrawalTracker(archiveBus);
 
     // The per-tx auxiliary-data (metadata) index backing the cardanoscan transaction.metadata
     // field.
@@ -850,12 +767,8 @@ public final class BeanIndexMain {
         ledgerProjection,
         accounting.projection(),
         accounting.history(),
-        accounting.optimalPoolCount(),
         new DexApi(dexPools, dexTrades),
         anchorArchive,
-        governanceTracker,
-        committeeTracker,
-        withdrawalTracker,
         txMetadata,
         assetMetadata,
         accounting.catchup(),
@@ -867,267 +780,6 @@ public final class BeanIndexMain {
    * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
    * handling. A fold/rollback error disables it rather than crashing ingest (the DRep voting-power
    * field then falls back to its null stub).
-   */
-  private static GovernanceStateTracker wireGovernanceTracker(ChainEventBus bus) {
-    GovernanceStateTracker tracker = new GovernanceStateTracker();
-    AtomicBoolean healthy = new AtomicBoolean(true);
-    bus.subscribe(
-        event -> {
-          if (!healthy.get()) {
-            return;
-          }
-          try {
-            switch (event) {
-              case ChainEvent.RollForward f -> tracker.apply(f.block());
-              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
-              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
-            }
-          } catch (RuntimeException e) {
-            healthy.set(false);
-            System.err.println("[bean-index] governance vote-delegation tracker disabled: " + e);
-          }
-        });
-    return tracker;
-  }
-
-  /**
-   * Build the constitutional-committee tracker (task #69) and subscribe it to the ingest bus,
-   * mirroring the vote-delegation tracker. It is seeded from the bootstrap snapshot's committee (so
-   * the served membership is real, not just post-snapshot certs), then folds the followed blocks'
-   * {@code auth_committee_hot}/{@code resign_committee_cold} certificates. A fold/rollback error
-   * disables it (the committee field then falls back to its null stub) rather than crashing ingest.
-   */
-  private static CommitteeStateTracker wireCommitteeTracker(
-      Map<String, String> opts, ChainEventBus bus, CommitteeEnactmentBridge committeeEnactment) {
-    CommitteeStateTracker tracker = seedCommitteeTracker(opts);
-    AtomicBoolean healthy = new AtomicBoolean(true);
-    bus.subscribe(
-        event -> {
-          if (!healthy.get()) {
-            return;
-          }
-          try {
-            switch (event) {
-              // #80: fold the block WITH the boundary's enacted committee actions the accounting
-              // projection stashed for it (empty for a non-boundary block or under monitor). The
-              // actions flow through apply(block, …) so the tracker's snapshotForUndo reverts them
-              // on a reorg across the enacting boundary. The accounting subscriber ran first for
-              // this same event (subscribed earlier), so the stash is ready.
-              case ChainEvent.RollForward f ->
-                  tracker.apply(f.block(), committeeEnactment.take(f.block().point()));
-              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
-              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
-            }
-          } catch (RuntimeException e) {
-            healthy.set(false);
-            System.err.println("[bean-index] constitutional-committee tracker disabled: " + e);
-          }
-        });
-    return tracker;
-  }
-
-  /**
-   * Seed the committee tracker from the bootstrap snapshot's {@code ConwayGovState} committee (cold
-   * → term epoch + quorum) and its {@code VState} hot-credential authorizations — the same decoders
-   * the node uses (rule&nbsp;3 reuse: {@link SnapshotGovStateLoader}). Best-effort: on any absence
-   * or decode hiccup (from-genesis / checkpoint-restore, or a snapshot without a committee) it
-   * returns an empty tracker, so the {@code /governance/committee} route then serves an empty
-   * committee rather than failing.
-   */
-  private static CommitteeStateTracker seedCommitteeTracker(Map<String, String> opts) {
-    String snapshotDir = opts.get("--snapshot");
-    if (!"snapshot".equals(opts.get("--backend")) || snapshotDir == null) {
-      return new CommitteeStateTracker(); // no snapshot committee to seed from
-    }
-    try {
-      byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
-      SnapshotGovStateLoader.SnapshotGovState gov =
-          SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
-      Map<Credential, Optional<Credential>> auths =
-          SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state));
-      System.out.println(
-          "[bean-index] seeded constitutional committee: "
-              + gov.committeeMembers().size()
-              + " members");
-      return new CommitteeStateTracker(
-          gov.committeeMembers(),
-          auths,
-          gov.committeeThreshold(),
-          InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
-    } catch (IOException | RuntimeException e) {
-      System.err.println("[bean-index] committee seed unavailable (committee state empty): " + e);
-      return new CommitteeStateTracker();
-    }
-  }
-
-  /**
-   * Task&nbsp;#75 (COV-P): install #71's {@link RatifyEnactment} on the accounting projection so it
-   * runs Conway RATIFY/ENACT at each epoch boundary — the production wiring of the engine #71 built
-   * and unit-tested, previously installed only in tests. The projection folds the same blocks the
-   * index does, so this feeds {@link RatifyEnactment#fromIndexState} the LIVE index state: the
-   * {@code govState} source ({@link LedgerProjection#governance()} — tabled proposals + votes), the
-   * vote-delegation graph ({@code governanceTracker}), and the {@code set}-snapshot stake +
-   * per-pool distribution ({@code accounting}). The DRep registry / expiry / committee / per-action
-   * expiry are the honest best-effort inputs (as {@link BeanRatifyInputs} frames them; #80/#81
-   * tighten them): the registry is a live view of {@link LedgerProjection#dreps()}, the committee a
-   * snapshot of {@code committeeTracker} as-of the seed epoch, no DRep-expiry is tracked yet (never
-   * expired), and tabled actions are kept eligible (never expired) so the live DRep/SPO tally
-   * drives the candidate.
-   *
-   * <p><b>MONITOR-ONLY by default</b> — {@code enforce = }{@link
-   * RatifyEnactment#enforceFromSystemProperty()}, so it logs the candidate enacted pparams and
-   * leaves the served value byte-exact; it enacts into the served pparams only under {@code
-   * -Dcardano.bean.ratify.enact=true}, gated on the node-oracle soak (enacting wrong pparams would
-   * diverge from the network). A no-op at any boundary where no raw pparams array is retained
-   * ({@link LedgerAccountingProjection#enactAtBoundary} guards {@code rawProtocolParams == null}) —
-   * so the from-genesis path without an alonzo/conway genesis degrades cleanly.
-   */
-  private static void installRatifyEnactment(
-      Map<String, String> opts,
-      LedgerAccountingProjection accounting,
-      LedgerProjection ledgerProjection,
-      GovernanceStateTracker governanceTracker,
-      CommitteeStateTracker committeeTracker,
-      CommitteeEnactmentBridge committeeEnactment) {
-    boolean enforce = RatifyEnactment.enforceFromSystemProperty();
-    // The enacted-action chain the projection starts from: the snapshot's prevGovActionIds when
-    // Conway-snapshot-seeded, else GovRelation.ROOT (from-genesis / non-snapshot).
-    GovRelation initialRelation = snapshotGovRelation(opts);
-    // Best-effort caller inputs (the honest-scope gaps #80/#81 later track live):
-    //  * registry — a LIVE view of the ledger projection's registered DReps (re-read each
-    // boundary);
-    //  * committee — a snapshot of the folded committee as-of the seed epoch (fromIndexState fixes
-    //    it; the tracker's own live evolution is a #69/#80 follow-up);
-    //  * DRep-expiry — none tracked yet, so no DRep counts as expired;
-    //  * per-action expiry — keep every tabled action eligible (never expired) so the live DRep/SPO
-    //    tally drives the candidate; an over-eager action is a monitor divergence the soak
-    // surfaces.
-    Set<Credential> registeredDReps = liveDRepRegistry(ledgerProjection);
-    Predicate<Credential> dRepExpired = credential -> false;
-    CommitteeState committee =
-        BeanRatifyInputs.committeeStateFrom(committeeTracker, accounting.currentEpoch());
-    accounting.withRatifyEnactment(
-        LegacyGovernanceAccountingAdapter.createRatifyEnactment(
-            ledgerProjection,
-            initialRelation,
-            governanceTracker,
-            accounting,
-            registeredDReps,
-            dRepExpired,
-            committee,
-            enforce));
-    // #80 (COV-R4): install the enacted-committee-action sink so each boundary's enacted
-    // UpdateCommittee / NoConfidence flow to the committee tracker (via the bridge) for the SAME
-    // block. Installed in BOTH modes — the projection hands the sink an empty list under monitor
-    // (served committee unchanged) and the real enacted actions under enforce, the same gate as the
-    // pparams install. Flowing through apply(block, …) keeps the committee membership change
-    // rollback-aware (CommitteeStateTracker.snapshotForUndo reverts it on a reorg).
-    accounting.withEnactedActionSink(committeeEnactment);
-    boolean rawPresent = accounting.rawProtocolParams().isPresent();
-    System.out.printf(
-        "%s recurring-RATIFY %s installed on accounting projection (#75) — %s; %s%n",
-        enforce ? "⚖️" : "🔬", // ⚖️ enforce / 🔬 monitor
-        enforce ? "ENACT (-Dcardano.bean.ratify.enact)" : "monitor",
-        enforce
-            ? "APPLYING the candidate enacted pparams to the served value each boundary"
-            : "monitor-only: served pparams UNCHANGED, logs the candidate enacted pparams each"
-                + " boundary for the cardano-node soak",
-        rawPresent
-            ? "raw pparams retained — enactment runs from the next boundary"
-            : "no raw pparams array (from-genesis without alonzo/conway genesis) — no-op until"
-                + " one is seeded");
-  }
-
-  /**
-   * The enacted-action {@link GovRelation} the RATIFY source starts from (task&nbsp;#75): the
-   * bootstrap snapshot's {@code prevGovActionIds} chain when Conway-snapshot-seeded (decoded from
-   * the same {@code ConwayGovState} the committee seed reads, rule&nbsp;3 reuse: {@link
-   * SnapshotGovStateLoader}), else {@link GovRelation#ROOT} for the from-genesis / non-snapshot
-   * path. Best-effort: any absence or decode hiccup falls back to {@code ROOT} rather than failing
-   * assembly (the enactment is monitor-only by default).
-   */
-  private static GovRelation snapshotGovRelation(Map<String, String> opts) {
-    String snapshotDir = opts.get("--snapshot");
-    if (!"snapshot".equals(opts.get("--backend")) || snapshotDir == null) {
-      return GovRelation.ROOT; // from-genesis / non-snapshot: start from the root chain
-    }
-    try {
-      byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
-      return SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state)).govRelation();
-    } catch (IOException | RuntimeException e) {
-      System.err.println(
-          "[bean-index] gov-relation seed unavailable (RATIFY starts from ROOT): " + e);
-      return GovRelation.ROOT;
-    }
-  }
-
-  /**
-   * A live, read-only view of the ledger projection's registered-DRep set (task&nbsp;#75) — the
-   * RATIFY DRep registry. {@link RatifyEnactment#fromIndexState} captures the set by reference and
-   * {@link BeanRatifyInputs#voteDelegationState} re-reads it every boundary, so a view (rather than
-   * a one-shot copy taken at wiring time, which would stay empty on a fresh from-genesis start)
-   * keeps the registry current as DReps register/deregister across the fold. Best-effort, exactly
-   * like node-app's snapshot-seeded registry; #80/#81 replace it with a fully live DRep-lifecycle
-   * source. Read on the single fold thread (the accounting + ledger projections subscribe to the
-   * same bus in order), so it needs no synchronization.
-   */
-  private static Set<Credential> liveDRepRegistry(LedgerProjection ledgerProjection) {
-    return new AbstractSet<>() {
-      @Override
-      public Iterator<Credential> iterator() {
-        return ledgerProjection.dreps().stream()
-            .map(drep -> new Credential(drep.script(), drep.hash()))
-            .iterator();
-      }
-
-      @Override
-      public int size() {
-        return ledgerProjection.drepCount();
-      }
-
-      @Override
-      public boolean contains(Object o) {
-        return o instanceof Credential c
-            && ledgerProjection.isRegisteredDRep(
-                new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
-                    c.isScript(), c.hash()));
-      }
-    };
-  }
-
-  /**
-   * Build the reward-account withdrawal tracker and subscribe it to the ingest bus (both the
-   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
-   * handling. A fold/rollback error disables it rather than crashing ingest (the {@code
-   * rewardsWithdrawn} field then falls back to its null stub).
-   */
-  private static WithdrawalTracker wireWithdrawalTracker(ChainEventBus bus) {
-    WithdrawalTracker tracker = new WithdrawalTracker();
-    AtomicBoolean healthy = new AtomicBoolean(true);
-    bus.subscribe(
-        event -> {
-          if (!healthy.get()) {
-            return;
-          }
-          try {
-            switch (event) {
-              case ChainEvent.RollForward f -> tracker.apply(f.block());
-              case ChainEvent.RollBackward b -> tracker.rollbackTo(b.target());
-              case ChainEvent.RollBackwardToOrigin ignored -> tracker.rollbackToOrigin();
-            }
-          } catch (RuntimeException e) {
-            healthy.set(false);
-            System.err.println("[bean-index] reward-account withdrawal tracker disabled: " + e);
-          }
-        });
-    return tracker;
-  }
-
-  /**
-   * Build the per-tx auxiliary-data (metadata) index and subscribe it to the ingest bus (both the
-   * live-follow and backfill paths publish there), mirroring the ledger projection's rollback
-   * handling. A fold/rollback error disables it rather than crashing ingest (the tx {@code
-   * metadata} field then falls back to null).
    */
   private static TxMetadataProjection wireTxMetadataProjection(ChainEventBus bus) {
     TxMetadataProjection projection = new TxMetadataProjection();
@@ -1188,533 +840,58 @@ public final class BeanIndexMain {
   private record AccountingWiring(
       LedgerAccountingProjection projection,
       LedgerAccountingHistory history,
-      long optimalPoolCount,
       AccountingCatchupPlan catchup) {}
 
   /**
    * Whether a seeded/restored accounting projection needs the bootstrap catch-up (plan §W2c) and,
    * if so, the point to fold from ({@code resumeAfter == null} = origin, the genesis seed; a
-   * snapshot point for a snapshot seed; the <em>checkpoint tip</em> for a lagging-checkpoint
-   * restore — task&nbsp;#52). {@link #NONE} = no catch-up (unseeded, an in-memory/snapshot backend
-   * that re-bootstraps, or a checkpoint restore that already sits at the index tip).
-   *
-   * <p>{@code rebuildIncrementalStake} is set only for the lagging-checkpoint restore: the restored
-   * checkpoint excludes the incremental (UTxO) stake (§W2b), so the fold from the checkpoint tip
-   * builds it from an <em>empty</em> base (only the gap's deltas). Once the catch-up reaches the
-   * index tip, the incremental stake is re-derived from the persisted index-tip UTxO — exactly as
-   * the tip-matching restore path does. A genesis/snapshot seed catch-up folds the full incremental
-   * stake as it goes (from an empty genesis base, or on top of the snapshot's seeded stake), so it
-   * needs no re-derivation ({@code false}).
-   *
-   * <p>{@code captureCompleteStake} (task&nbsp;#73) is set when the resulting fold holds the
-   * COMPLETE incremental stake (a from-genesis fold, or a restore of a complete from-genesis
-   * checkpoint), so the checkpoint written at the index tip carries the full state (complete
-   * incremental stake + accumulators) and a next restart folds only the settled delta rather than
-   * re-folding from genesis. A snapshot seed / v1-checkpoint restore leaves it {@code false}
-   * (σ/pots-only checkpoint, stake re-derived from the index on restore).
+   * snapshot point for a snapshot seed; or the provider checkpoint tip for a lagging restore).
+   * {@link #NONE} means no catch-up: accounting is unavailable, a seed already matches the index,
+   * or a provider checkpoint already sits at the index tip. Provider checkpoints are opaque and
+   * complete; no bean-index completeness flags or stake-rebuild modes survive this boundary.
    */
-  public record AccountingCatchupPlan(
-      boolean needed,
-      IndexPoint resumeAfter,
-      boolean rebuildIncrementalStake,
-      boolean captureCompleteStake) {
-    static final AccountingCatchupPlan NONE = new AccountingCatchupPlan(false, null, false, false);
-
-    /** Back-compat 3-arg factory (the pre-#73 shape): captures no complete incremental stake. */
-    public AccountingCatchupPlan(
-        boolean needed, IndexPoint resumeAfter, boolean rebuildIncrementalStake) {
-      this(needed, resumeAfter, rebuildIncrementalStake, false);
-    }
+  public record AccountingCatchupPlan(boolean needed, IndexPoint resumeAfter) {
+    static final AccountingCatchupPlan NONE = new AccountingCatchupPlan(false, null);
   }
 
-  /**
-   * Whether an accounting projection wired with these seed/restore flags holds the COMPLETE
-   * from-genesis live incremental stake (task&nbsp;#81) — the full per-output index — so a
-   * checkpoint written from it (including the PERIODIC / SHUTDOWN write, {@link
-   * #persistAccountingCheckpoint}) can carry the complete stake (v2) and a restart folds only the
-   * settled delta rather than re-folding from genesis. True in exactly the two states {@code #73}
-   * treats as complete:
-   *
-   * <ul>
-   *   <li>a restore of a complete (v2) checkpoint ({@code checkpointRestoreComplete}) — the exact,
-   *       lagging, or ahead restore all reinstate the full incremental stake; or
-   *   <li>a from-genesis seed ({@code seededFromGenesisOrSnapshot} with a {@code null} resume-after
-   *       ⇒ genesis) that was <em>not</em> itself restored from a (v1) checkpoint — the bootstrap
-   *       fold builds the full index from origin.
-   * </ul>
-   *
-   * <p>A snapshot seed (non-null resume-after) or a v1-checkpoint restore is <b>incomplete</b> (a
-   * partial / re-derived index): it keeps the snapshot-style checkpoint and the restore re-derives
-   * the incremental stake from the persisted index (the pre-#73 behaviour, unchanged). Pure and
-   * side-effect-free, so the decision matrix is unit-tested directly.
-   */
-  static boolean holdsCompleteFromGenesisStake(
-      boolean checkpointRestoreComplete,
-      boolean seededFromGenesisOrSnapshot,
-      IndexPoint accountingSeedResumeAfter,
-      boolean restoredFromCheckpoint) {
-    if (checkpointRestoreComplete) {
-      return true;
-    }
-    return seededFromGenesisOrSnapshot
-        && accountingSeedResumeAfter == null
-        && !restoredFromCheckpoint;
-  }
-
-  /**
-   * Build the ledger-accounting projection: seed a {@link LedgerState} from the bootstrap snapshot
-   * (best-effort — unseeded ⇒ accounting-derived fields stay stubbed), wrap it, and subscribe it to
-   * the ingest bus (both the live-follow and backfill paths publish there). A fold/rollback error
-   * disables the projection rather than crashing ingest.
-   */
   private static AccountingWiring wireAccountingProjection(
-      Map<String, String> opts, ChainEventBus bus, String network, LiveIndex index) {
-    LedgerState ls = new LedgerState();
-    // Absolute-slot → epoch (Byron-prefix aware on mainnet); used both to construct the projection
-    // below and to decide, for a lagging-checkpoint restore (task #52), whether the catch-up gap
-    // stays within one epoch (safe to fold from the checkpoint tip) or crosses a boundary.
-    var epochOf = EpochSlots.epochOfNetwork(network);
-    long optimalPoolCount = 0;
-    // Reward-evolution constants: default to the Cardano active-slot-coefficient inverse 1/f = 20 +
-    // the network's Shelley epoch length, so reward balances + pots evolve across boundaries. When
-    // a
-    // genesis config is provided (from-genesis path) these are sourced from it instead.
-    long maxLovelaceSupply = MAX_LOVELACE_SUPPLY;
-    long slotCoeffInverse = 20L;
-    long epochLength = "mainnet".equalsIgnoreCase(network) ? 432_000L : 86_400L;
-    String snapshotDir = opts.get("--snapshot");
-    String shelleyGenesis = opts.get("--shelley-genesis");
-    // Bootstrap catch-up provenance (§W2c): whether the ledger was seeded (genesis/snapshot) and,
-    // if so, the seed point to fold from — origin (null) for a genesis seed, the snapshot point for
-    // a snapshot seed. Overridden to "no catch-up" by a checkpoint restore that already sits at the
-    // index tip (below). Only consulted on a persistent backend (the fold's checkpoint lives
-    // there).
-    boolean seededFromGenesisOrSnapshot = false;
-    IndexPoint accountingSeedResumeAfter = null;
-    boolean restoredFromCheckpoint = false;
-    // Task #57/#59: the deployed protocol parameters to serve /api/v1/network/protocolParams (else
-    // that surface stays null-stubbed). The snapshot path decodes the FULL Conway PParams array
-    // (complete); the from-genesis path seeds a PARTIAL value from the shelley-genesis (only the
-    // Shelley-era fields — the later-era ones are served as documented null stubs). The
-    // checkpoint-restored path leaves it null.
-    ProtocolParams accountingProtocolParams = null;
-    boolean accountingProtocolParamsComplete = false;
-    // Task #68: the RAW positional-array Conway PParams CBOR the decoded params above came from —
-    // retained (not discarded) so the governance parameter-change enactment (#71) can apply a
-    // ParameterChange to it via Enact.applyParameterChange. Only the snapshot path installs it.
-    byte[] accountingRawProtocolParams = null;
-    // Task T5.4-F: the from-genesis pre-Conway update fold (only built on the from-genesis path
-    // when
-    // an alonzo + conway genesis are provided — the same inputs #78 needs) and the #78
-    // launch-default
-    // Conway array it logs its divergence against. Installed on the projection below.
-    PreConwayUpdateFold accountingPreConwayFold = null;
-    byte[] accountingPreConwayBaseline = null;
-    // Task #52: the checkpoint tip a LAGGING restore resumes the catch-up from (null unless we
-    // restored a checkpoint that sits strictly behind the index tip). When non-null the projection
-    // is positioned at this tip and the bootstrap catch-up folds (checkpointTip, indexTip], then
-    // re-derives the incremental stake from the persisted index.
-    IndexPoint checkpointRestoreResumeAfter = null;
-    // Task #73: a from-genesis checkpoint carries the COMPLETE incremental stake + accumulators, so
-    // its restore may fold a boundary-crossing settled-store delta directly (no re-derive, no
-    // genesis re-fold). These carry that state from the W2c restore decision to the projection
-    // wiring
-    // below: whether the restore was complete (from-genesis), whether the checkpoint sits ahead of
-    // the index (edge case c — realign), and the accumulators to reinstate after the projection is
-    // built.
-    boolean checkpointRestoreComplete = false;
-    boolean checkpointAheadOfIndex = false;
-    IndexPoint checkpointRestoreAheadTip = null;
-    AccountingCheckpointStore.Accumulators restoredAccumulators =
-        AccountingCheckpointStore.Accumulators.EMPTY;
-    if ("snapshot".equals(opts.get("--backend")) && snapshotDir != null) {
-      try {
-        byte[] state = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
-        LedgerAccountingSeed.seedFromSnapshotState(ls, state);
-        optimalPoolCount = LedgerAccountingSeed.optimalPoolCount(state);
-        seededFromGenesisOrSnapshot = true;
-        accountingSeedResumeAfter = index.tip().orElse(null); // the snapshot point
-        // Task #57: decode the deployed protocol parameters for /network/protocolParams. Isolated
-        // best-effort — a pparams decode hiccup only stubs that one surface, never the whole seed.
-        // The snapshot carries the FULL Conway PParams array, so this is the complete set.
-        try {
-          accountingProtocolParams = SnapshotLoader.loadProtocolParams(state);
-          accountingProtocolParamsComplete = true;
-          // Task #68: keep the raw array too (the decoded record cannot round-trip to the wire form
-          // Enact.applyParameterChange needs). Same best-effort scope — decode failure only stubs
-          // it.
-          accountingRawProtocolParams = SnapshotLoader.rawProtocolParams(state);
-        } catch (RuntimeException ppe) {
-          System.err.println(
-              "[bean-index] snapshot protocol-params decode skipped (network/protocolParams"
-                  + " stubbed): "
-                  + ppe);
-        }
-        System.out.println(
-            "[bean-index] seeded ledger-accounting state at epoch " + ls.currentEpoch());
-      } catch (IOException | RuntimeException e) {
-        System.err.println(
-            "[bean-index] ledger-accounting seed unavailable (accounting fields stubbed): " + e);
-      }
-    } else if (shelleyGenesis != null) {
-      // Genesis seed (W1a): no Conway snapshot, so seed the Byron→Shelley boundary state from the
-      // network genesis JSON, and source the reward-calc constants from it too. The tick loop then
-      // runs (currentEpoch 0) and σ/pots become real as the folded blocks cross boundaries. This no
-      // longer requires --from-genesis: --shelley-genesis alone seeds accounting on ANY backend,
-      // and
-      // the bootstrap catch-up (below/§W2c) brings it up to a persisted index tip.
-      try {
-        GenesisAccounting.ShelleyParams shelley =
-            GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
-        // Task #40: pass the Byron funding as OptionalLong — empty when no --byron-genesis, so the
-        // seed makes the reserves approximation un-missable (prominent WARN + a returned flag)
-        // rather than the old easy-to-miss one-liner.
-        String byronGenesis = opts.get("--byron-genesis");
-        java.util.OptionalLong byronTotal =
-            byronGenesis != null
-                ? java.util.OptionalLong.of(
-                    GenesisAccounting.parseByronTotalLovelace(
-                        Files.readString(Path.of(byronGenesis))))
-                : java.util.OptionalLong.empty();
-        GenesisAccounting.SeedResult seedResult = GenesisAccounting.seed(ls, shelley, byronTotal);
-        maxLovelaceSupply = shelley.maxLovelaceSupply();
-        slotCoeffInverse = shelley.slotCoeffInverse();
-        epochLength = shelley.epochLength();
-        seededFromGenesisOrSnapshot = true;
-        accountingSeedResumeAfter = null; // genesis seed ⇒ fold the catch-up from origin
-        // Task #78/#59: seed /api/v1/network/protocolParams from the genesis files. Two modes:
-        //   * COMPLETE — when the Alonzo + Conway genesis are ALSO provided, assemble the full
-        //     31-field Conway PParams array from each era's LAUNCH DEFAULTS (the from-genesis
-        //     equivalent of the node's cross-era translatePParams/upgradePParams), so every
-        //     cardanoscan field — utxoCostPerByte/collateral/maxValueSize/priceMem/priceSteps/
-        //     govActionDeposit — is served (complete=true). Install both the decoded params and the
-        //     raw array (the latter lets the #71 governance parameter-change enactment re-apply a
-        //     ParameterChange to it). The served value is the LAUNCH DEFAULT and may lag a later
-        //     on-chain update (task #81 folds those).
-        //   * PARTIAL (backward-compat) — only --shelley-genesis given: serve just the Shelley-era
-        //     fields; the later-era ones stay documented null stubs (complete=false).
-        // Best-effort — a parse hiccup only stubs that one surface, never the whole seed.
-        String alonzoGenesis = opts.get("--alonzo-genesis");
-        String conwayGenesis = opts.get("--conway-genesis");
-        try {
-          if (alonzoGenesis != null && conwayGenesis != null) {
-            byte[] pparamsArray =
-                GenesisAccounting.assembleConwayPParamsArray(
-                    Files.readString(Path.of(shelleyGenesis)),
-                    Files.readString(Path.of(alonzoGenesis)),
-                    Files.readString(Path.of(conwayGenesis)));
-            accountingProtocolParams = SnapshotLoader.protocolParamsFromArray(pparamsArray);
-            accountingProtocolParamsComplete = true;
-            accountingRawProtocolParams = pparamsArray;
-            System.out.println(
-                "[bean-index] assembled COMPLETE Conway protocol parameters from genesis"
-                    + " launch defaults (later-era fields served; a governance-changed field may"
-                    + " lag until the update fold — task #81)");
-            // Task T5.4-F: seed the pre-Conway update fold from the SAME genesis. It walks a
-            // Shelley-shape per-word array forward across each hard fork, applying the folded
-            // pre-Conway `update` proposals — so a from-genesis replay reconstructs the deployed
-            // pparams rather than serving only the launch defaults. Monitor-only unless
-            // -Dcardano.bean.preconway.enact=true (parallel to #71's -Dcardano.bean.ratify.enact);
-            // the launch-default array above is its divergence baseline.
-            try {
-              String shelleyJson = Files.readString(Path.of(shelleyGenesis));
-              accountingPreConwayFold =
-                  PreConwayUpdateFold.seed(
-                      GenesisAccounting.assembleShelleyPParamsArray(shelleyJson),
-                      GenesisAccounting.parsePreConwayConfig(shelleyJson),
-                      GenesisAccounting.alonzoGenesisParams(
-                          Files.readString(Path.of(alonzoGenesis))),
-                      GenesisAccounting.conwayGenesisParams(
-                          Files.readString(Path.of(conwayGenesis))),
-                      EpochSlots.forNetwork(network));
-              accountingPreConwayBaseline = pparamsArray;
-            } catch (IOException | RuntimeException fe) {
-              accountingPreConwayFold = null;
-              System.err.println(
-                  "[bean-index] pre-Conway update fold seed skipped (served pparams stay #78"
-                      + " launch defaults): "
-                      + fe);
-            }
-          } else {
-            accountingProtocolParams =
-                GenesisAccounting.parseShelleyProtocolParams(
-                    Files.readString(Path.of(shelleyGenesis)));
-            accountingProtocolParamsComplete = false;
-          }
-        } catch (IOException | RuntimeException ppe) {
-          System.err.println(
-              "[bean-index] genesis protocol-params seed skipped (network/protocolParams"
-                  + " stubbed): "
-                  + ppe);
-        }
-        System.out.println(
-            "[bean-index] seeded ledger-accounting from genesis at epoch "
-                + ls.currentEpoch()
-                + " (reserves="
-                + ls.pots().map(Pots::reserves).orElse(-1L)
-                + (seedResult.reservesApproximate() ? ", APPROXIMATE — no --byron-genesis" : "")
-                + ")");
-      } catch (IOException | RuntimeException e) {
-        System.err.println(
-            "[bean-index] from-genesis accounting seed unavailable (accounting fields stubbed): "
-                + e);
-      }
-    }
-    // W2c restore: on a persistent backend (rocksdb / lsm) prefer a settled ledger-accounting
-    // checkpoint over a fresh/genesis seed — restore the σ / rewards / pots state (avoiding a
-    // re-fold from genesis) and re-derive the incremental UTxO stake from the persisted index
-    // (W2b).
-    //
-    // Task #52: the accounting checkpoint is written periodically at the index tip, but on a
-    // persisted (rocksdb) backend the index tip advances CONTINUOUSLY past it (per-block durability
-    // vs a periodic checkpoint), so on restart the checkpoint routinely LAGS the index tip. The old
-    // strict tip-equality gate skipped the restore in that case and re-folded σ / rewards / pots
-    // from genesis on EVERY start (mainnet ≈ 45 min), never using the checkpoint it just wrote.
-    // Instead: tolerate a lagging checkpoint (checkpointTip <= indexTip) — restore at the
-    // checkpoint
-    // tip and catch up (checkpointTip, indexTip] via the same two-stage bootstrap catch-up the
-    // genesis path uses (below / §W2c), then re-derive the incremental stake. Only fall back to the
-    // full genesis seed when there is NO usable checkpoint: none, or one that is genuinely unusable
-    // (checkpointTip > indexTip, an empty index, a boundary-crossing gap, or corrupt/unreadable —
-    // handled by loadOrEmpty).
-    Optional<Path> checkpointDir = accountingCheckpointDir(opts);
-    if (checkpointDir.isPresent()) {
-      Optional<AccountingCheckpointStore.Loaded> loaded =
-          AccountingCheckpointStore.loadOrEmpty(checkpointDir.get());
-      if (loaded.isPresent()) {
-        IndexPoint cpTip = loaded.get().tip();
-        Optional<IndexPoint> indexTip = index.tip();
-        if (indexTip.isEmpty()) {
-          // An empty persisted index is behind every checkpoint: the incremental stake cannot be
-          // re-derived consistently, so ignore the checkpoint (the main backfill folds from the
-          // seed).
-          System.err.println(
-              "[bean-index] accounting checkpoint tip "
-                  + cpTip
-                  + " but the persisted index is empty; ignoring (will re-fold the accounting"
-                  + " tail)");
-        } else if (cpTip.equals(indexTip.get())) {
-          // Exact match: the restored state already sits at the index tip. Restore σ / rewards /
-          // pots, then either restore the checkpointed incremental stake (a complete from-genesis
-          // checkpoint, task #73) or re-derive it from the index-tip UTxO (a v1 / snapshot
-          // checkpoint). No catch-up either way (it would re-fold what the checkpoint captured).
-          ls.restore(loaded.get().snapshot());
-          checkpointRestoreComplete = loaded.get().hasCompleteStake();
-          String stakeSource;
-          if (checkpointRestoreComplete) {
-            AccountingCheckpointStore.LiveStake live = loaded.get().liveStake().orElseThrow();
-            ls.restoreIncrementalStake(live.byCredential(), live.index());
-            restoredAccumulators = loaded.get().accumulators();
-            stakeSource =
-                "restored incremental stake for " + live.byCredential().size() + " credentials";
-          } else {
-            int credCount = IncrementalStakeRebuild.rebuild(index, ls).size();
-            stakeSource = "re-derived incremental stake for " + credCount + " credentials";
-          }
-          restoredFromCheckpoint = true;
-          System.out.println(
-              "[bean-index] restored ledger-accounting checkpoint at epoch "
-                  + ls.currentEpoch()
-                  + " tip="
-                  + cpTip
-                  + "; "
-                  + stakeSource);
-        } else if (cpTip.compareTo(indexTip.get()) < 0 && loaded.get().hasCompleteStake()) {
-          // Lagging COMPLETE from-genesis checkpoint (task #73 — the mainnet fast-restart path):
-          // restore the full state (σ / rewards / pots + the complete incremental stake +
-          // accumulators) and plan a delta catch-up over (checkpointTip, indexTip] from the settled
-          // store. Because the incremental stake is restored (not empty), every σ mark the delta
-          // freezes is correct, so the gap MAY cross any number of epoch boundaries — no genesis
-          // re-fold. No re-derive from the index (the restored stake is authoritative at cpTip).
-          ls.restore(loaded.get().snapshot());
-          AccountingCheckpointStore.LiveStake live = loaded.get().liveStake().orElseThrow();
-          ls.restoreIncrementalStake(live.byCredential(), live.index());
-          restoredAccumulators = loaded.get().accumulators();
-          restoredFromCheckpoint = true;
-          checkpointRestoreComplete = true;
-          checkpointRestoreResumeAfter = cpTip;
-          System.out.println(
-              "[bean-index] restored complete ledger-accounting checkpoint at epoch "
-                  + ls.currentEpoch()
-                  + " tip="
-                  + cpTip
-                  + "; lags index tip "
-                  + indexTip.get()
-                  + " — folding only the settled delta (no genesis re-fold, task #73)");
-        } else if (cpTip.compareTo(indexTip.get()) < 0
-            && epochOf.applyAsLong(cpTip.slot()) == epochOf.applyAsLong(indexTip.get().slot())) {
-          // Lagging v1 / snapshot checkpoint WITHIN the current epoch (task #52): restore σ/pots
-          // and
-          // plan a same-epoch catch-up over (checkpointTip, indexTip]. Since the gap stays inside
-          // one epoch no σ mark is frozen mid-gap, so the empty incremental stake left by restore()
-          // is harmless during the fold and is re-derived from the index once caught up.
-          ls.restore(loaded.get().snapshot());
-          restoredFromCheckpoint = true;
-          checkpointRestoreResumeAfter = cpTip;
-          System.out.println(
-              "[bean-index] restored ledger-accounting checkpoint at epoch "
-                  + ls.currentEpoch()
-                  + " tip="
-                  + cpTip
-                  + "; lags index tip "
-                  + indexTip.get()
-                  + " within epoch "
-                  + epochOf.applyAsLong(cpTip.slot())
-                  + " — catching up the gap (no genesis re-fold)");
-        } else if (cpTip.compareTo(indexTip.get()) > 0 && loaded.get().hasCompleteStake()) {
-          // Checkpoint AHEAD of the index (task #73, edge case c): the persisted index rolled back
-          // /
-          // was rebuilt below where accounting was checkpointed. REALIGN, do not reset to genesis —
-          // restore the full complete state at cpTip and arm the re-delivery skip so the main
-          // backfill / live follow (which re-delivers the settled, immutable (indexTip, cpTip]
-          // blocks the checkpoint already folded) skips them and carries the projection forward
-          // from
-          // cpTip. The projection is positioned ahead below.
-          ls.restore(loaded.get().snapshot());
-          AccountingCheckpointStore.LiveStake live = loaded.get().liveStake().orElseThrow();
-          ls.restoreIncrementalStake(live.byCredential(), live.index());
-          restoredAccumulators = loaded.get().accumulators();
-          restoredFromCheckpoint = true;
-          checkpointRestoreComplete = true;
-          checkpointAheadOfIndex = true;
-          checkpointRestoreAheadTip = cpTip;
-          System.out.println(
-              "[bean-index] restored complete ledger-accounting checkpoint at epoch "
-                  + ls.currentEpoch()
-                  + " tip="
-                  + cpTip
-                  + " AHEAD of index tip "
-                  + indexTip.get()
-                  + " — realigning forward via the settled re-delivery (no genesis re-fold, #73)");
-        } else {
-          // Unusable v1 / snapshot checkpoint: ahead of the index, or a boundary-crossing gap whose
-          // (checkpoint-excluded) incremental stake cannot be re-derived at the checkpoint tip.
-          // Fall
-          // back to the always-correct genesis seed + re-fold.
-          System.err.println(
-              "[bean-index] accounting checkpoint tip "
-                  + cpTip
-                  + " unusable against index tip "
-                  + indexTip.get()
-                  + " (ahead of the index, or the gap crosses an epoch boundary without a complete"
-                  + " incremental stake); ignoring (will re-fold the accounting tail from the"
-                  + " seed)");
-        }
-      }
-    }
-    LedgerAccountingProjection accounting =
-        new LedgerAccountingProjection(
-            ls,
-            epochOf,
-            maxLovelaceSupply,
-            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
-            slotCoeffInverse,
-            epochLength);
-    // Task #52 / #73: a lagging-checkpoint restore positions the projection at the restored
-    // checkpoint tip (without folding a block), so the bootstrap catch-up's settled-store fold and
-    // relay stage both resume from there and the first gap block passes the monotonic/contiguity
-    // guards. An AHEAD complete checkpoint (edge case c) instead arms the re-delivery skip so the
-    // main backfill realigns the projection forward from cpTip.
-    if (checkpointAheadOfIndex) {
-      accounting.positionAtRestoredCheckpointAheadOfIndex(checkpointRestoreAheadTip);
-    } else if (checkpointRestoreResumeAfter != null) {
-      accounting.positionAtRestoredCheckpoint(checkpointRestoreResumeAfter);
-    }
-    // Task #73: reinstate the projection-local accumulators (in-progress tx count + lifetime
-    // per-pool
-    // blocks/rewards) from a complete from-genesis checkpoint, so the served lifetime surfaces do
-    // not
-    // restart from zero. A v1 / snapshot checkpoint carries EMPTY accumulators (harmless no-op).
-    if (checkpointRestoreComplete) {
-      accounting.restoreAccumulators(
-          restoredAccumulators.txThisEpoch(),
-          restoredAccumulators.lifetimeBlocks(),
-          restoredAccumulators.lifetimePoolRewards());
-    }
-    // Task #81: mark the projection as holding the COMPLETE from-genesis incremental stake when it
-    // was genesis-seeded (folded forward) or restored from a complete (v2) checkpoint, so the
-    // PERIODIC / SHUTDOWN checkpoint write (persistAccountingCheckpoint) keeps the checkpoint
-    // complete instead of downgrading it to the incomplete (v1) form on every tick — which would
-    // re-introduce the boundary-crossing genesis re-fold #73 fixed only for the bootstrap write.
-    if (holdsCompleteFromGenesisStake(
-        checkpointRestoreComplete,
-        seededFromGenesisOrSnapshot,
-        accountingSeedResumeAfter,
-        restoredFromCheckpoint)) {
-      accounting.markHoldsCompleteStake();
-    }
-    // Per-epoch history retention for the cardanoscan HISTORICAL pages: the projection snapshots
-    // each settled epoch at the boundary tick into this bounded store. Two bounds: --history-epochs
-    // for the cheap aggregate snapshots (deep) and --history-reward-epochs for the heavy
-    // per-credential reward deltas (shallow — delegator-scale).
+      Map<String, String> options, ChainEventBus bus, String network, LiveIndex index)
+      throws IOException {
     int historyEpochs =
         Integer.parseInt(
-            opts.getOrDefault(
+            options.getOrDefault(
                 "--history-epochs", Integer.toString(LedgerAccountingHistory.DEFAULT_MAX_EPOCHS)));
-    int historyRewardEpochs =
+    int rewardEpochs =
         Integer.parseInt(
-            opts.getOrDefault(
+            options.getOrDefault(
                 "--history-reward-epochs",
                 Integer.toString(LedgerAccountingHistory.DEFAULT_MAX_REWARD_EPOCHS)));
-    LedgerAccountingHistory history =
-        new LedgerAccountingHistory(historyEpochs, historyRewardEpochs);
-    accounting.retainHistoryIn(history);
-    // Genesis-derived wall-clock (tasks #21/#64): when a shelley-genesis is provided the epoch
-    // start/end AND block/transaction timestamps become real. The clock is era-aware — uniform-slot
-    // networks use systemStart + firstSlot·slotLength; mainnet uses the Byron-prefix schedule (20s
-    // slots until the Shelley hard-fork slot, 1s thereafter), so it is now installed for mainnet
-    // too.
-    if (shelleyGenesis != null) {
-      try {
-        EpochTime epochTime =
-            GenesisAccounting.parseEpochTime(
-                Files.readString(Path.of(shelleyGenesis)), network, EpochSlots.forNetwork(network));
-        accounting.withEpochTime(epochTime);
-        System.out.println(
-            "[bean-index] wall-clock wired from genesis systemStart " + epochTime.systemStart());
-      } catch (IOException | RuntimeException e) {
-        System.err.println(
-            "[bean-index] wall-clock unavailable (block/tx/epoch times stubbed): " + e);
-      }
+    LedgerAccountingHistory history = new LedgerAccountingHistory(historyEpochs, rewardEpochs);
+    WithdrawalTracker withdrawals = new WithdrawalTracker();
+
+    Optional<AccountingGenesisContext> loadedContext =
+        AccountingGenesisContext.load(options, network, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    if (loadedContext.isEmpty()) {
+      System.err.println(
+          "[bean-index] ledger accounting unavailable: supply all four genesis documents");
+      return new AccountingWiring(
+          LedgerAccountingProjection.unavailable()
+              .retainHistoryIn(history)
+              .withWithdrawalTracker(withdrawals),
+          history,
+          AccountingCatchupPlan.NONE);
     }
-    // Task #57/#59: install the decoded protocol parameters so /api/v1/network/protocolParams
-    // serves the real deployed values (else that surface stays null-stubbed + documented). The
-    // completeness flag distinguishes the full snapshot-decoded set from a partial from-genesis
-    // Shelley seed (whose later-era fields are served as documented null stubs).
-    if (accountingProtocolParams != null) {
-      accounting.withProtocolParams(accountingProtocolParams, accountingProtocolParamsComplete);
-    }
-    // Task #68: retain the raw positional-array pparams for the governance parameter-change
-    // enactment (#71 runs Enact.applyParameterChange against it). Snapshot path only.
-    if (accountingRawProtocolParams != null) {
-      accounting.withRawProtocolParams(accountingRawProtocolParams);
-    }
-    // Task T5.4-F: install the from-genesis pre-Conway update fold (built above from the same
-    // genesis on the from-genesis complete-params path). MONITOR-ONLY unless the parallel flag
-    // -Dcardano.bean.preconway.enact=true is set (gated on the snapshot cross-check the same way
-    // #71
-    // gates on -Dcardano.bean.ratify.enact): monitor computes + logs the evolved array and its
-    // divergence vs the #78 launch default each boundary, leaving the served pparams byte-exact;
-    // enforce installs the evolved Conway array once the fold reaches Conway shape and hands it to
-    // #71, AND feeds the reward calc the on-chain decentralisation-d ramp it enacts (task #20/#42).
-    // Monitor mode changes NO served surface — neither the pparams nor the reward-d — so the
-    // enforce flag gates the decentralisation wiring too (the reward amounts are a served surface).
-    if (accountingPreConwayFold != null) {
-      boolean preConwayEnforce = Boolean.getBoolean("cardano.bean.preconway.enact");
-      accounting.withPreConwayUpdateFold(
-          accountingPreConwayFold, accountingPreConwayBaseline, preConwayEnforce);
-      if (preConwayEnforce && accounting.decentralisationSchedule().isEmpty()) {
-        accounting.withDecentralisationSchedule(
-            accountingPreConwayFold.asDecentralisationSchedule());
-      }
-      System.out.printf(
-          "🔬 pre-Conway update fold installed on accounting projection (T5.4-F) — %s%n",
-          preConwayEnforce
-              ? "ENFORCE (-Dcardano.bean.preconway.enact): installs the evolved Conway array +"
-                  + " sources the reward decentralisation-d ramp from on-chain updates"
-              : "monitor-only: served pparams + reward-d UNCHANGED, logs the evolved array +"
-                  + " divergence per boundary");
-    }
+
+    AccountingGenesisContext context = loadedContext.orElseThrow();
+    AccountingProviderBootstrap.Result bootstrap =
+        AccountingProviderBootstrap.choose(
+            options, network, index, context, accountingCheckpointDir(options));
+    LedgerAccountingProjection accounting =
+        new LedgerAccountingProjection(
+                bootstrap.provider(), context::epochOf, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH)
+            .retainHistoryIn(history)
+            .withWithdrawalTracker(withdrawals)
+            .withEpochTime(context.epochTime());
     AtomicBoolean healthy = new AtomicBoolean(true);
     bus.subscribe(
         event -> {
@@ -1723,56 +900,25 @@ public final class BeanIndexMain {
           }
           try {
             switch (event) {
-              case ChainEvent.RollForward f -> accounting.apply(f.block());
-              case ChainEvent.RollBackward b -> accounting.rollbackTo(b.target());
-              case ChainEvent.RollBackwardToOrigin ignored -> healthy.set(false); // below the seed
+              case ChainEvent.RollForward forward -> accounting.apply(forward.block());
+              case ChainEvent.RollBackward backward -> accounting.rollbackTo(backward.target());
+              case ChainEvent.RollBackwardToOrigin ignored -> accounting.rollbackToOrigin();
             }
-          } catch (RuntimeException e) {
+          } catch (RuntimeException failure) {
             healthy.set(false);
+            accounting.markDegraded("accounting bus fold failed: " + failure);
             System.err.println(
-                "[bean-index] ledger-accounting projection disabled after error: " + e);
+                "[bean-index] ledger accounting disabled after provider fold failure: " + failure);
           }
         });
-    // Bootstrap catch-up plan (§W2c): needed only on a persistent backend (where the fold's
-    // checkpoint lives) when the projection was freshly seeded (genesis/snapshot) and was NOT just
-    // restored from a checkpoint at the index tip. An in-memory / snapshot backend re-bootstraps
-    // and
-    // the main backfill folds the whole chain through the bus, so no separate catch-up is required.
-    AccountingCatchupPlan catchup;
-    if (checkpointRestoreResumeAfter != null && checkpointRestoreComplete) {
-      // Lagging COMPLETE from-genesis checkpoint (task #73): fold only the settled delta
-      // (checkpointTip, indexTip] — which may cross epoch boundaries, since the restored
-      // incremental
-      // stake keeps every σ mark correct — and DO NOT re-derive from the index (the restored stake
-      // is authoritative). Re-checkpoint the full state at the new index tip
-      // (captureCompleteStake).
-      catchup = new AccountingCatchupPlan(true, checkpointRestoreResumeAfter, false, true);
-    } else if (checkpointRestoreResumeAfter != null) {
-      // Lagging v1 / snapshot checkpoint restore (task #52): fold (checkpointTip, indexTip] from
-      // the
-      // checkpoint tip, then re-derive the incremental stake from the persisted index once caught
-      // up.
-      catchup = new AccountingCatchupPlan(true, checkpointRestoreResumeAfter, true, false);
-    } else if (checkpointDir.isPresent()
-        && seededFromGenesisOrSnapshot
-        && !restoredFromCheckpoint) {
-      // Genesis/snapshot seed on a persistent backend: fold the settled tail from the seed point. A
-      // GENESIS seed (resumeAfter == null) folds the whole UTxO from origin, so its checkpoint
-      // captures the complete incremental stake (task #73); a snapshot seed does not.
-      boolean fromGenesis = accountingSeedResumeAfter == null;
-      catchup = new AccountingCatchupPlan(true, accountingSeedResumeAfter, false, fromGenesis);
-    } else {
-      catchup = AccountingCatchupPlan.NONE;
-    }
-    return new AccountingWiring(accounting, history, optimalPoolCount, catchup);
+    System.out.println("[bean-index] ledger accounting bootstrap: " + bootstrap.source());
+    AccountingCatchupPlan catchup =
+        bootstrap.catchupNeeded()
+            ? new AccountingCatchupPlan(true, bootstrap.resumeAfter())
+            : AccountingCatchupPlan.NONE;
+    return new AccountingWiring(accounting, history, catchup);
   }
 
-  /**
-   * The projections directory holding the settled ledger-accounting checkpoint for a persistent
-   * backend (rocksdb / lsm), or empty for the snapshot / in-memory backend — which always
-   * re-bootstraps, so a checkpoint is moot (plan §W2c). This is the guard that confines the
-   * checkpoint read/write to the two persistent backends.
-   */
   private static Optional<Path> accountingCheckpointDir(Map<String, String> opts) {
     String backend = opts.get("--backend");
     if ("rocksdb".equals(backend)) {
@@ -1879,13 +1025,7 @@ public final class BeanIndexMain {
               + " (paid once, then checkpointed) …");
       AccountingBootstrapCatchup.Result result =
           AccountingBootstrapCatchup.run(
-              db,
-              accounting,
-              decoder,
-              tip,
-              plan.resumeAfter(),
-              checkpointDir,
-              plan.captureCompleteStake());
+              db, accounting, decoder, tip, plan.resumeAfter(), checkpointDir);
       System.out.println(
           "[bean-index] accounting catch-up folded "
               + result.folded()
@@ -1922,9 +1062,6 @@ public final class BeanIndexMain {
       // gap fetch but a from-genesis sync, which is not our job).
       boolean lagsTip = accounting.tip().map(t -> t.compareTo(tip) < 0).orElse(false);
       if (!lagsTip) {
-        // Stage 1 already reached the index tip (the settled store held the whole gap). On a
-        // checkpoint-restore catch-up (task #52), re-derive the incremental stake now.
-        rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
         return;
       }
       if (source == null) {
@@ -1965,12 +1102,7 @@ public final class BeanIndexMain {
       // (→ degraded below, no checkpoint), and the servers start.
       AccountingRelayCatchup.Result relay =
           AccountingRelayCatchup.run(
-              accounting,
-              tip,
-              source,
-              checkpointDir,
-              relayCatchupRetry(opts),
-              plan.captureCompleteStake());
+              accounting, tip, source, checkpointDir, relayCatchupRetry(opts));
       System.out.println(
           "[bean-index] accounting relay catch-up fetched "
               + relay.folded()
@@ -1983,43 +1115,9 @@ public final class BeanIndexMain {
                   : "; NO checkpoint (accounting serves as-of "
                       + accounting.tip().orElse(null)
                       + ", re-folded next start)"));
-      // The relay stage did not reach T_idx. Task #60: a NEAR-TIP divergence / short landing
-      // (DIVERGED or INCOMPLETE with the projection within the volatile window of the index tip) is
-      // a normal tip reorg — the accounting's own relay connection and the index's N2N follow saw
-      // different blocks at the tip. Do NOT freeze it (a degraded projection drops every subsequent
-      // bus event, so the live follow could never advance it — it stays stale one block short
-      // FOREVER). Instead hand off to the live follow: it delivers the INDEX's own blocks (the
-      // authoritative chain the accounting must converge to), reconciles the residual reorg via its
-      // bounded rollbackTo path, carries the accounting to the index's EXACT tip, then tracks it
-      // live (stale:false). Only a genuinely-unrecoverable outcome (INTERSECT_NOT_FOUND /
-      // ROLLED_BACK_BELOW_FLOOR / TIMED_OUT / PEER_ERROR) or a divergence/short landing FAR below
-      // the tip still FREEZES the projection (BUG-1) so the live follow cannot silently fold across
-      // a large gap and pin a corrupt checkpoint at shutdown.
       if (!relay.reachedTip()) {
-        if (AccountingRelayCatchup.recoverableViaLiveFollow(
-            relay.outcome(), accounting.tip(), tip, accounting.maxRollbackDepth())) {
-          System.out.println(
-              "[bean-index] accounting relay catch-up outcome="
-                  + relay.outcome()
-                  + " at/near index tip "
-                  + tip
-                  + " (accounting tip "
-                  + accounting.tip().orElse(null)
-                  + "); NOT degrading — handing off to the live follow to reconcile the tip reorg"
-                  + " and converge to the index tip");
-          accounting.handOffToLiveFollow();
-        } else {
-          accounting.markDegraded(
-              "relay catch-up did not reach index tip "
-                  + tip
-                  + " (outcome="
-                  + relay.outcome()
-                  + ")");
-        }
-      } else {
-        // The relay stage closed the gap to the index tip. On a checkpoint-restore catch-up
-        // (task #52), re-derive the incremental stake from the persisted index-tip UTxO.
-        rebuildIncrementalStakeAfterCheckpointRestore(plan, index, accounting, tip);
+        accounting.markDegraded(
+            "relay catch-up did not reach index tip " + tip + " (outcome=" + relay.outcome() + ")");
       }
     } catch (Exception e) {
       // #55: degrade honestly on any accounting-fold fault; the indexer continues to start and
@@ -2033,42 +1131,6 @@ public final class BeanIndexMain {
     }
   }
 
-  /**
-   * After a lagging-checkpoint restore catch-up (task&nbsp;#52) reaches the index tip, re-derive
-   * the incremental (UTxO) stake from the persisted index. The restored checkpoint excludes the
-   * incremental stake (§W2b), so the fold from the checkpoint tip built it from an <em>empty</em>
-   * base (only the gap's deltas); re-deriving it from the index-tip UTxO — exactly as the
-   * tip-matching restore path does ({@link IncrementalStakeRebuild}) — makes the live σ consistent.
-   * A no-op unless the plan is a checkpoint-restore catch-up ({@code rebuildIncrementalStake}) that
-   * actually reached the index tip and is not degraded (a short catch-up leaves the projection
-   * frozen and is never re-derived, per the BUG-1 guard).
-   */
-  private static void rebuildIncrementalStakeAfterCheckpointRestore(
-      AccountingCatchupPlan plan,
-      LiveIndex index,
-      LedgerAccountingProjection accounting,
-      IndexPoint indexTip) {
-    if (!plan.rebuildIncrementalStake()
-        || accounting.isDegraded()
-        || !accounting.tip().map(indexTip::equals).orElse(false)) {
-      return;
-    }
-    int credCount = IncrementalStakeRebuild.rebuild(index, accounting.ledger()).size();
-    System.out.println(
-        "[bean-index] checkpoint-restore catch-up reached "
-            + indexTip
-            + "; re-derived incremental stake for "
-            + credCount
-            + " credentials");
-  }
-
-  /**
-   * The wall-clock bound on the stage-2 relay gap fetch (BUG-2), from {@code
-   * --relay-catchup-timeout-sec} (default 120s). A value {@code ≤ 0} disables the watchdog (the
-   * fetch runs unbounded, e.g. for a deliberately long one-off gap close). The timeout is an
-   * <em>idle</em> deadline: it fires only when the relay delivers no event for this long (stuck at
-   * its own tip), never mid-progress, so a large-but-advancing gap fetch is not aborted.
-   */
   private static java.time.Duration relayCatchupTimeout(Map<String, String> opts) {
     long sec = Long.parseLong(opts.getOrDefault("--relay-catchup-timeout-sec", "120"));
     return sec <= 0 ? java.time.Duration.ZERO : java.time.Duration.ofSeconds(sec);
@@ -2198,51 +1260,18 @@ public final class BeanIndexMain {
     }
   }
 
-  /**
-   * A from-genesis-seeded accounting projection for the offline LSM build, or {@code null} when no
-   * genesis config ({@code --shelley-genesis}) is given — in which case the LSM build folds no
-   * accounting (exactly as before) and writes no checkpoint. Mirrors the from-genesis seed the
-   * runtime serve path uses ({@link #wireAccountingProjection}): reserves come from the Byron
-   * genesis funding ({@code --byron-genesis}, defaulting to max supply with a warning), the
-   * reward-calc constants from the Shelley genesis.
-   */
   private static LedgerAccountingProjection buildLsmAccounting(
       Map<String, String> opts, String network) throws IOException {
-    String shelleyGenesis = opts.get("--shelley-genesis");
-    if (shelleyGenesis == null) {
+    Optional<AccountingGenesisContext> loaded =
+        AccountingGenesisContext.load(opts, network, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH);
+    if (loaded.isEmpty()) {
       return null;
     }
-    LedgerState ls = new LedgerState();
-    GenesisAccounting.ShelleyParams shelley =
-        GenesisAccounting.parseShelley(Files.readString(Path.of(shelleyGenesis)));
-    long byronTotal = 0L;
-    String byronGenesis = opts.get("--byron-genesis");
-    if (byronGenesis != null) {
-      byronTotal =
-          GenesisAccounting.parseByronTotalLovelace(Files.readString(Path.of(byronGenesis)));
-    } else {
-      System.err.println(
-          "[bean-index] LSM build: no --byron-genesis; reserves default to maxLovelaceSupply"
-              + " (mainnet reserves need the Byron genesis funding)");
-    }
-    GenesisAccounting.seed(ls, shelley, byronTotal);
-    System.out.println(
-        "[bean-index] LSM build folds ledger-accounting from genesis at epoch "
-            + ls.currentEpoch());
-    LedgerAccountingProjection accounting =
-        new LedgerAccountingProjection(
-            ls,
-            EpochSlots.epochOfNetwork(network),
-            shelley.maxLovelaceSupply(),
-            InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH,
-            shelley.slotCoeffInverse(),
-            shelley.epochLength());
-    // Task #81: the LSM build folds the whole chain from genesis into this projection, so its
-    // checkpoint (written by the caller via persistAccountingCheckpoint) must carry the complete
-    // incremental stake — otherwise the first runtime restart off the LSM would re-fold from
-    // genesis.
-    accounting.markHoldsCompleteStake();
-    return accounting;
+    AccountingGenesisContext context = loaded.orElseThrow();
+    return new LedgerAccountingProjection(
+            context.fromGenesis(), context::epochOf, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH)
+        .withEpochTime(context.epochTime())
+        .withWithdrawalTracker(new WithdrawalTracker());
   }
 
   private static void runRocksDbProjectionRepair(Map<String, String> opts) throws Exception {
@@ -2350,15 +1379,10 @@ public final class BeanIndexMain {
    * a projection frozen after a short catch-up must never be checkpointed — its state is
    * stale/incomplete), and its fold tip equals {@code tip}; otherwise skipped.
    *
-   * <p><b>Task&nbsp;#81.</b> When the projection holds the complete from-genesis incremental stake
-   * ({@link LedgerAccountingProjection#holdsCompleteStake()}) this writes a COMPLETE (v2)
-   * checkpoint — the σ / rewards / pots snapshot <em>plus</em> the full incremental stake +
-   * accumulators — so a boundary-crossing restart folds only the settled delta. Otherwise (a
-   * snapshot seed / v1 restore) it writes the snapshot-style (v1) checkpoint whose incremental
-   * stake the restore re-derives from the persisted UTxO (W2b). Before #81 this <em>always</em>
-   * wrote v1, silently downgrading the complete checkpoint the bootstrap fold (#73) produced on
-   * every periodic tick. Public as a test seam (like {@link #catchUpAccounting}), so the regression
-   * coverage can pin the complete-write + that a degraded projection is not persisted.
+   * <p>The bytes are a provider-owned opaque checkpoint containing the complete continuable
+   * accounting state. Bean-index only binds those bytes to the exact index tip and never rewrites
+   * or classifies their internal state. Public as a test seam (like {@link #catchUpAccounting}) so
+   * tests can pin the tip gate and prove that degraded accounting is never persisted.
    */
   public static void persistAccountingCheckpoint(
       Path projectionsDir, IndexPoint tip, LedgerAccountingProjection accounting)
@@ -2374,19 +1398,10 @@ public final class BeanIndexMain {
     if (accounting.currentEpoch() < 0 || !accounting.tip().map(tip::equals).orElse(false)) {
       return;
     }
-    // Task #81: write a COMPLETE (v2) checkpoint when the projection holds the full from-genesis
-    // incremental stake, so a next restart folds only the settled delta rather than re-folding from
-    // genesis. A snapshot-seeded / v1-restored projection stays on the snapshot-style (v1) write
-    // (stake re-derived from the index on restore). Routed through AccountingCheckpointWriter — the
-    // single assembler the bootstrap + relay catch-up stages share — so the periodic/shutdown write
-    // cannot drift from them.
-    boolean complete = accounting.holdsCompleteStake();
     ProjectionSnapshot checkpoint =
-        AccountingCheckpointWriter.write(projectionsDir, tip, accounting, complete);
+        AccountingCheckpointWriter.write(projectionsDir, tip, accounting);
     System.out.println(
-        "[bean-index] persisted "
-            + (complete ? "complete " : "")
-            + "ledger-accounting checkpoint at epoch "
+        "[bean-index] persisted ledger-accounting checkpoint at epoch "
             + accounting.currentEpoch()
             + "; tip="
             + checkpoint.tip());
@@ -2946,469 +1961,141 @@ public final class BeanIndexMain {
       String bindHost)
       implements AutoCloseable {
 
-    /** Wire + start all surfaces; ports may be 0 for ephemeral (tests). */
     public static Servers start(
         QueryIndex index, BlockStore blockStore, TxSubmitter submitter, Ports ports)
         throws IOException {
-      return start(index, blockStore, submitter, ports, null);
-    }
-
-    /**
-     * As above, with a historical {@link HandleIndex} for the rich API's {@code /handle?at_slot}.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex)
-        throws IOException {
-      return start(index, blockStore, submitter, ports, handleIndex, null);
-    }
-
-    /** As above, with optional confirmed DEX trackers for the rich API's {@code /dex/*} routes. */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        DexApi dexApi)
-        throws IOException {
-      return start(index, blockStore, submitter, ports, handleIndex, null, dexApi);
-    }
-
-    /** As above, with optional ledger projection and confirmed DEX trackers. */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi)
-        throws IOException {
-      return start(
-          index, blockStore, submitter, ports, handleIndex, ledgerProjection, dexApi, 1, null);
-    }
-
-    /**
-     * As above, with the network nibble + epoch→first-slot map for the epoch-scoped Rich routes.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot)
-        throws IOException {
       return start(
           index,
           blockStore,
           submitter,
           ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          null,
-          0);
-    }
-
-    /** As above, with only the optional Leios object store (no accounting projections). */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LeiosIndex leiosIndex)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          null,
-          0,
           null,
           null,
           null,
-          leiosIndex,
+          1,
+          null,
+          null,
+          null,
+          null,
           () -> true,
-          null);
-    }
-
-    /**
-     * As above, with the ledger-accounting projection (reward/σ/pots) + optimal-pool-count that
-     * back the cardanoscan-compat surface's pool stats / network state / epoch routes.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
           null,
-          null);
-    }
-
-    /**
-     * As above, with the per-epoch {@link LedgerAccountingHistory} retention store that backs the
-     * cardanoscan HISTORICAL pages (past-epoch aggregates + reward-account reward history) and the
-     * governance vote-delegation tracker that backs the DRep voting-power field. Delegates with no
-     * withdrawal tracker.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          null);
-    }
-
-    /**
-     * As above, with the {@link WithdrawalTracker} that backs a reward account's cumulative {@code
-     * rewardsWithdrawn} on the cardanoscan surface. Delegates with no Leios object store.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          withdrawalTracker,
-          null);
-    }
-
-    /**
-     * Fullest form: also with the optional Leios object-store APIs (staged Leios indexer readiness)
-     * that back the Rich/Ogmios {@code /leios/*} surface.
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker,
-        LeiosIndex leiosIndex)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          withdrawalTracker,
-          leiosIndex,
-          () -> true,
-          null);
-    }
-
-    /**
-     * The ledger-accounting projections (cardanoscan surface) + the optional Leios object store +
-     * projection-backed API readiness supplied by the runtime backend. Delegates with no per-asset
-     * CIP-25 metadata index (the asset {@code metadata} field then serves only the live CIP-68
-     * datum path).
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker,
-        LeiosIndex leiosIndex,
-        java.util.function.BooleanSupplier projectionApisReady,
-        TxMetadataProjection txMetadata)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          withdrawalTracker,
-          leiosIndex,
-          projectionApisReady,
-          txMetadata,
-          null);
-    }
-
-    /**
-     * With the per-asset on-chain CIP-25 metadata index ({@code assetMetadata}) backing the
-     * cardanoscan asset {@code metadata} field. Delegates with no constitutional-committee fold
-     * (the {@code /governance/committee} route then stays null-stubbed).
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker,
-        LeiosIndex leiosIndex,
-        java.util.function.BooleanSupplier projectionApisReady,
-        TxMetadataProjection txMetadata,
-        AssetMetadataProjection assetMetadata)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          withdrawalTracker,
-          leiosIndex,
-          projectionApisReady,
-          txMetadata,
-          assetMetadata,
-          null);
-    }
-
-    /**
-     * Fullest form: also with the constitutional-committee fold ({@code committeeTracker}) backing
-     * the cardanoscan {@code /governance/committee} route (task #69).
-     */
-    public static Servers start(
-        QueryIndex index,
-        BlockStore blockStore,
-        TxSubmitter submitter,
-        Ports ports,
-        HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
-        int networkId,
-        java.util.function.LongUnaryOperator epochToFirstSlot,
-        LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker,
-        LeiosIndex leiosIndex,
-        java.util.function.BooleanSupplier projectionApisReady,
-        TxMetadataProjection txMetadata,
-        AssetMetadataProjection assetMetadata,
-        CommitteeStateTracker committeeTracker)
-        throws IOException {
-      return start(
-          index,
-          blockStore,
-          submitter,
-          ports,
-          handleIndex,
-          ledgerProjection,
-          dexApi,
-          networkId,
-          epochToFirstSlot,
-          accounting,
-          optimalPoolCount,
-          accountingHistory,
-          governanceTracker,
-          withdrawalTracker,
-          leiosIndex,
-          projectionApisReady,
-          txMetadata,
-          assetMetadata,
-          committeeTracker,
+          null,
           OffChainTokenMetadataSource.NONE);
     }
 
-    /**
-     * Fullest form: also with the optional off-chain <b>CIP-26</b> token-registry source ({@code
-     * offChain}) backing the cardanoscan asset {@code metadata} field's off-chain
-     * ticker/decimals/logo/url enrichment. {@link OffChainTokenMetadataSource#NONE} keeps the
-     * deterministic network-free default; {@code --token-registry} wires a real source (task #79).
-     */
+    /** Test/embedding form with only the optional Leios store. */
     public static Servers start(
         QueryIndex index,
         BlockStore blockStore,
         TxSubmitter submitter,
         Ports ports,
         HandleIndex handleIndex,
-        LedgerProjection ledgerProjection,
-        DexApi dexApi,
+        LedgerProjection ledger,
+        DexApi dex,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LeiosIndex leios)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledger,
+          dex,
+          networkId,
+          epochToFirstSlot,
+          null,
+          null,
+          leios,
+          () -> true,
+          null,
+          null,
+          OffChainTokenMetadataSource.NONE);
+    }
+
+    /** Compatibility test form with accounting; pool optimality now comes from the provider. */
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledger,
+        DexApi dex,
         int networkId,
         java.util.function.LongUnaryOperator epochToFirstSlot,
         LedgerAccountingProjection accounting,
-        long optimalPoolCount,
-        LedgerAccountingHistory accountingHistory,
-        GovernanceStateTracker governanceTracker,
-        WithdrawalTracker withdrawalTracker,
-        LeiosIndex leiosIndex,
+        long ignoredOptimalPoolCount)
+        throws IOException {
+      return start(
+          index,
+          blockStore,
+          submitter,
+          ports,
+          handleIndex,
+          ledger,
+          dex,
+          networkId,
+          epochToFirstSlot,
+          accounting,
+          accounting == null ? null : accounting.history().orElse(null),
+          null,
+          () -> true,
+          null,
+          null,
+          OffChainTokenMetadataSource.NONE);
+    }
+
+    public static Servers start(
+        QueryIndex index,
+        BlockStore blockStore,
+        TxSubmitter submitter,
+        Ports ports,
+        HandleIndex handleIndex,
+        LedgerProjection ledger,
+        DexApi dex,
+        int networkId,
+        java.util.function.LongUnaryOperator epochToFirstSlot,
+        LedgerAccountingProjection accounting,
+        LedgerAccountingHistory history,
+        LeiosIndex leios,
         java.util.function.BooleanSupplier projectionApisReady,
         TxMetadataProjection txMetadata,
         AssetMetadataProjection assetMetadata,
-        CommitteeStateTracker committeeTracker,
         OffChainTokenMetadataSource offChain)
         throws IOException {
       KupoHttpServer kupo = new KupoHttpServer(index);
-      OgmiosServer ogmios =
-          new OgmiosServer(index, ledgerProjection, submitter, leiosIndex, projectionApisReady);
+      OgmiosServer ogmios = new OgmiosServer(index, ledger, submitter, leios, projectionApisReady);
       OgmiosWebSocketServer ogmiosWs =
           new OgmiosWebSocketServer(
-              index, ledgerProjection, submitter, blockStore, leiosIndex, projectionApisReady);
+              index, ledger, submitter, blockStore, leios, projectionApisReady);
       UtxoRpcServer utxorpc = new UtxoRpcServer(index, blockStore);
       RichHttpServer rich =
           new RichHttpServer(
               index,
               handleIndex,
-              dexApi,
-              ledgerProjection,
+              dex,
+              ledger,
               networkId,
               epochToFirstSlot,
-              leiosIndex,
+              leios,
               projectionApisReady);
-      // The cardanoscan.io-compatible surface (kalxas.com / kalxas.rest) — shares the same index /
-      // block store / ledger + accounting projections; emits cardanoscan's JSON shapes. The
-      // governance tracker backs the DRep voting-power field.
       CardanoscanHttpServer cardanoscan =
           new CardanoscanHttpServer(
               index,
               blockStore,
-              ledgerProjection,
+              ledger,
               accounting,
-              accountingHistory,
+              history,
               handleIndex,
               networkId,
               epochToFirstSlot,
-              optimalPoolCount,
-              withdrawalTracker,
               txMetadata,
               assetMetadata,
               offChain,
-              LegacyGovernanceAccountingAdapter.create(
-                  ledgerProjection, governanceTracker, accounting, committeeTracker));
+              accounting);
       return new Servers(
           kupo,
           ogmios,

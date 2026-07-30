@@ -16,18 +16,16 @@
  */
 package com.zw3rk.bean.index.regression;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerAccountingProjection;
-import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.index.http.scan.ScanGovApi;
-import com.zw3rk.bean.index.http.scan.ScanStubs;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
@@ -35,155 +33,154 @@ import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.StakeSnapshot;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ActionTallyView;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/**
- * Regression for task #70 (cardanoscan gov action per-action stake-weighted RATIFY tally). A gov
- * action's {@code votingPower} on {@code /govAction/:x} was an <em>unconditional</em> null stub
- * ({@code ScanStubs.nul(o, "votingPower")}) — the stake-weighted per-body tally was never computed
- * even though ledger-conway carried the full engine and #68 landed {@link
- * com.zw3rk.bean.index.BeanRatifyInputs}. {@link ScanGovApi} now assembles the ratify inputs
- * from the vote-delegation graph + the accounting set-snapshot / per-pool set stake and emits the
- * <b>DRep + SPO</b> accepted ratios ({@code VoteTally}).
- *
- * <p>Synthetic ground truth (all fixed by construction, no oracle):
- *
- * <ul>
- *   <li>set-snapshot stake — s1=300 (→pool P, DRep A), s2=100 (→pool Q, DRep B), s3=100 (→pool Q,
- *       DRep C);
- *   <li>votes — DRep A YES, DRep B ABSTAIN, pool P YES (DRep C + pool Q do not vote).
- * </ul>
- *
- * <p>Hand-computed {@code VoteTally}:
- *
- * <ul>
- *   <li>DRep: A(300) YES → yes+total; B(100) ABSTAIN → removed entirely; C(100) did not vote →
- *       total only ⇒ 300/400 = <b>3/4</b>;
- *   <li>SPO (past bootstrap): P(300) YES → yes; Q(200) did not vote → default No, denominator only
- *       ⇒ 300/500 = <b>3/5</b>.
- * </ul>
- *
- * This pins: (1) the tally is computed (never the old flat null) when the graph + accounting are
- * wired, and equals the hand-computed ratios (the ABSTAIN stake is removed from the DRep total);
- * (2) the stub registry no longer claims the per-action tally is out of the accounting scope.
- */
+/** Regression for the public provider's per-action DRep and SPO stake-weighted tally. */
 final class Regression_70_GovActionStakeWeightedTally {
 
-  private final Credential drepA = Credential.keyHash(Fixtures.hash28(0xA0));
-  private final Credential drepB = Credential.keyHash(Fixtures.hash28(0xB0));
-  private final Credential drepC = Credential.keyHash(Fixtures.hash28(0xC0));
-  private final Credential s1 = Credential.keyHash(Fixtures.hash28(0x01));
-  private final Credential s2 = Credential.keyHash(Fixtures.hash28(0x02));
-  private final Credential s3 = Credential.keyHash(Fixtures.hash28(0x03));
-  private final byte[] poolP = Fixtures.hash28(0x70);
-  private final byte[] poolQ = Fixtures.hash28(0x71);
+  private static final long EPOCH_SLOTS = 86_400L;
+  private static final byte[] DREP_A = Fixtures.hash28(0xA0);
+  private static final byte[] DREP_B = Fixtures.hash28(0xB0);
+  private static final byte[] DREP_C = Fixtures.hash28(0xC0);
+  private static final byte[] STAKER_1 = Fixtures.hash28(0x01);
+  private static final byte[] STAKER_2 = Fixtures.hash28(0x02);
+  private static final byte[] STAKER_3 = Fixtures.hash28(0x03);
+  private static final byte[] POOL_P = Fixtures.hash28(0x70);
+  private static final byte[] POOL_Q = Fixtures.hash28(0x71);
 
-  private LedgerAccountingProjection accounting() {
-    LedgerState ls = new LedgerState();
-    ls.seedPoolVrf(
-        new PoolDistribution(
-            List.of(
-                new PoolDistribution.PoolStake(poolP, Fixtures.hash32(0x7E), 0L, 0L, 0L),
-                new PoolDistribution.PoolStake(poolQ, Fixtures.hash32(0x7F), 0L, 0L, 0L)),
-            0L));
-    StakeSnapshot set =
-        new StakeSnapshot(
-            Map.of(s1, 300L, s2, 100L, s3, 100L), Map.of(s1, poolP, s2, poolQ, s3, poolQ));
-    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    ls.seedSnapshots(empty, set, empty, 42L);
-    return new LedgerAccountingProjection(ls, slot -> slot / 100L, 45_000_000_000_000_000L, 8);
+  private static LedgerAccountingProjection conwayAccounting() {
+    LedgerAccountingProjection accounting = AccountingProviderTestFixture.accounting();
+    int[] majors = {2, 3, 4, 5, 7, 9};
+    for (int index = 0; index < majors.length; index++) {
+      accounting.apply(
+          new IngestBlock(
+              Fixtures.point((index + 1L) * EPOCH_SLOTS, 0x40 + index),
+              index,
+              List.of(),
+              majors[index],
+              0));
+    }
+    return accounting;
   }
 
-  private GovernanceStateTracker tracker() {
-    GovernanceStateTracker t = new GovernanceStateTracker();
-    t.apply(
-        new IngestBlock(
-            Fixtures.point(150, 0xD1),
-            1,
-            List.of(
-                Fixtures.btxCerts(
-                    true,
-                    new Cert.DelegStaking(s1, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepA))),
-                    new Cert.DelegStaking(s2, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepB))),
-                    new Cert.DelegStaking(
-                        s3, new Cert.Delegatee.Vote(new Cert.DRep.Cred(drepC)))))));
-    return t;
+  private static IngestBlock block(
+      long slot, int hash, long blockNo, List<BlockTransaction> transactions) {
+    return new IngestBlock(Fixtures.point(slot, hash), blockNo, transactions, 9, 0);
   }
 
-  private GovActionId seedLedger(LedgerProjection ledger) {
-    ledger.apply(
-        new IngestBlock(
-            Fixtures.point(100, 0xA1),
-            1,
-            List.of(
-                Fixtures.btxStateEvents(
-                    Fixtures.txCerts(
-                        0x10,
-                        List.of(
-                            new Cert.RegDRep(drepA, 500_000L, Optional.empty()),
-                            new Cert.RegDRep(drepB, 500_000L, Optional.empty()),
-                            new Cert.RegDRep(drepC, 500_000L, Optional.empty())))))));
-    ProposalProcedure prop =
-        new ProposalProcedure(1_000_000L, Fixtures.bytes(29, 0xE0), new GovAction.InfoAction());
-    Transaction propTx = Fixtures.txGov(0x30, new TxGovernance(List.of(prop), Map.of()));
-    ledger.apply(
-        new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of(Fixtures.btxStateEvents(propTx))));
-    var projectedAction = ledger.governance().tabledProposals().keySet().iterator().next();
-    GovActionId action = new GovActionId(projectedAction.txId(), projectedAction.index());
+  private static IngestBlock emptyBlock(long slot, int hash, long blockNo) {
+    return block(slot, hash, blockNo, List.of());
+  }
+
+  private static byte[] baseAddress(byte[] stake, int paymentFill) {
+    byte[] address = Fixtures.baseAddress(paymentFill, 0);
+    System.arraycopy(stake, 0, address, 29, stake.length);
+    return address;
+  }
+
+  private static void writeCredential(CborWriter writer, byte[] credential) {
+    writer.writeArrayHeader(2).writeUInt(0).writeBytes(credential);
+  }
+
+  private static void writeDrep(CborWriter writer, byte[] drep) {
+    writer.writeArrayHeader(2).writeUInt(0).writeBytes(drep);
+  }
+
+  private static void writePoolRegistration(CborWriter writer, byte[] pool, int vrfFill) {
+    writer
+        .writeArrayHeader(10)
+        .writeUInt(3)
+        .writeBytes(pool)
+        .writeBytes(Fixtures.hash32(vrfFill))
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeBytes(Fixtures.rewardAccount(0x21))
+        .writeArrayHeader(0)
+        .writeArrayHeader(0)
+        .writeNull();
+  }
+
+  private static BlockTransaction accountingSeedTransaction() {
+    byte[][] stakers = {STAKER_1, STAKER_2, STAKER_3};
+    long[] coins = {300L, 100L, 100L};
+    byte[][] pools = {POOL_P, POOL_Q, POOL_Q};
+    byte[][] dreps = {DREP_A, DREP_B, DREP_C};
+
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(stakers.length);
+    for (int index = 0; index < stakers.length; index++) {
+      body.writeMapHeader(2).writeUInt(0).writeBytes(baseAddress(stakers[index], 0x11 + index));
+      body.writeUInt(1).writeUInt(coins[index]);
+    }
+    body.writeUInt(2).writeUInt(0).writeUInt(4).writeArrayHeader(8);
+    for (byte[] drep : dreps) {
+      body.writeArrayHeader(4).writeUInt(16);
+      writeCredential(body, drep);
+      body.writeUInt(0).writeNull();
+    }
+    writePoolRegistration(body, POOL_P, 0x7E);
+    writePoolRegistration(body, POOL_Q, 0x7F);
+    for (int index = 0; index < stakers.length; index++) {
+      body.writeArrayHeader(5).writeUInt(13);
+      writeCredential(body, stakers[index]);
+      body.writeBytes(pools[index]);
+      writeDrep(body, dreps[index]);
+      body.writeUInt(0);
+    }
+    byte[] cbor = body.toByteArray();
+    return new BlockTransaction(
+        ConwayTx.decodeBody(cbor), cbor, Fixtures.emptyWits(), new byte[0], null, true);
+  }
+
+  @Test
+  void providerComputesTheHandCheckedDrepAndSpoRatios() {
+    LedgerAccountingProjection accounting = conwayAccounting();
+    accounting.apply(block(6L * EPOCH_SLOTS + 1L, 0x51, 6, List.of(accountingSeedTransaction())));
+    accounting.apply(emptyBlock(7L * EPOCH_SLOTS, 0x52, 7));
+    accounting.apply(emptyBlock(8L * EPOCH_SLOTS, 0x53, 8));
+
+    ProposalProcedure proposal =
+        new ProposalProcedure(0L, Fixtures.rewardAccount(0x31), new GovAction.InfoAction());
+    BlockTransaction proposalTransaction =
+        Fixtures.btxStateEvents(
+            Fixtures.txGov(0x30, new TxGovernance(List.of(proposal), Map.of())));
+    byte[] proposalId = Blake2b.hash256(proposalTransaction.bodyBytes());
+    GovActionId action = new GovActionId(proposalId, 0);
+    accounting.apply(block(8L * EPOCH_SLOTS + 1L, 0x54, 9, List.of(proposalTransaction)));
+
     Map<Voter, Map<GovActionId, Vote>> votes =
         Map.of(
-            new Voter(Role.DREP_KEY, drepA.hash()), Map.of(action, Vote.YES),
-            new Voter(Role.DREP_KEY, drepB.hash()), Map.of(action, Vote.ABSTAIN),
-            new Voter(Role.POOL_KEY, poolP), Map.of(action, Vote.YES));
-    Transaction voteTx = Fixtures.txGov(0x31, new TxGovernance(List.of(), votes));
-    ledger.apply(
-        new IngestBlock(Fixtures.point(300, 0xC3), 3, List.of(Fixtures.btxStateEvents(voteTx))));
-    return action;
-  }
+            new Voter(Role.DREP_KEY, DREP_A), Map.of(action, Vote.YES),
+            new Voter(Role.DREP_KEY, DREP_B), Map.of(action, Vote.ABSTAIN),
+            new Voter(Role.POOL_KEY, POOL_P), Map.of(action, Vote.YES));
+    accounting.apply(
+        block(
+            8L * EPOCH_SLOTS + 2L,
+            0x55,
+            10,
+            List.of(
+                Fixtures.btxStateEvents(
+                    Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
 
-  @Test
-  void perActionTallyIsComputedNotFlatNull() {
-    LedgerProjection ledger = new LedgerProjection();
-    GovActionId action = seedLedger(ledger);
-    LedgerAccountingProjection accounting = accounting();
-    ScanGovApi api =
-        new ScanGovApi(
-            ledger,
-            Fixtures.legacyGovernanceQueries(
-                ledger,
-                tracker(),
-                accounting.ledger()::setSnapshotStakeOf,
-                null,
-                null,
-                accounting));
-
-    String json =
-        api.action(
-                new com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId(
-                    action.txId(), action.index()))
-            .orElseThrow();
-    // The old bug: votingPower was always null. Now it carries the stake-weighted tally.
-    assertFalse(json.contains("\"votingPower\":null"), json);
-    // DRep 300/400 → 3/4 (B's ABSTAIN stake removed from the total, not counted as a No).
-    assertTrue(
-        json.contains("\"drep\":{\"numerator\":3,\"denominator\":4,\"ratio\":\"0.750000\"}"), json);
-    // SPO 300/500 → 3/5 (Q's non-vote defaults to No, staying in the denominator).
-    assertTrue(
-        json.contains("\"spo\":{\"numerator\":3,\"denominator\":5,\"ratio\":\"0.600000\"}"), json);
-  }
-
-  @Test
-  void stubRegistryDocumentsTheServedPerActionTally() {
-    // The reason no longer says the per-action tally is out of scope; it now cites /govAction.
-    String reason = ScanStubs.reason("governance.votingPower");
-    assertTrue(reason.contains("/govAction"), reason);
-    assertFalse(reason.contains("out of the accounting scope"), reason);
+    ActionTallyView tally = accounting.actionTally(new ActionId(proposalId, 0)).orElseThrow();
+    assertEquals(BigInteger.valueOf(3L), tally.drep().numerator());
+    assertEquals(BigInteger.valueOf(4L), tally.drep().denominator());
+    assertEquals(BigInteger.valueOf(3L), tally.spo().numerator());
+    assertEquals(BigInteger.valueOf(5L), tally.spo().denominator());
   }
 }

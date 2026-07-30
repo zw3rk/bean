@@ -48,15 +48,14 @@ import java.util.function.Consumer;
  * double-apply (the projection's {@code apply} throws on a non-monotonic block).
  *
  * <p><b>Consistency gate.</b> A checkpoint is written <em>only</em> when the projection actually
- * reaches {@code T_idx} (its tip equals the persisted index tip). The restart path re-derives the
- * incremental UTxO stake from the index-tip UTxO ({@code IncrementalStakeRebuild}) and only
- * restores a checkpoint whose tip matches the index tip, so a checkpoint at any other tip would be
- * rejected and re-folded — pointless. If the fetch cannot complete (no relay configured, a
- * peer/transport error, an intersect-not-found, the relay chain diverged from {@code T_idx}, or a
- * lagging relay stalled past the idle timeout — BUG-2), the projection is left where the fold got
- * to and <b>no checkpoint is written</b>: exactly the pre-task behaviour (accounting serves as-of
- * {@code T_imm}, re-folded from genesis next start). The caller then marks the projection degraded
- * so the live follow cannot silently fold across the remaining gap (BUG-1).
+ * reaches {@code T_idx} (its tip equals the persisted index tip). The provider checkpoint already
+ * contains its complete continuable state, but a checkpoint at any other tip cannot prove parity
+ * with the persisted index. If the fetch cannot complete (no relay configured, a peer/transport
+ * error, an intersect-not-found, the relay chain diverged from {@code T_idx}, or a lagging relay
+ * stalled past the idle timeout — BUG-2), the projection is left where the fold got to and <b>no
+ * checkpoint is written</b>: exactly the pre-task behaviour (accounting serves as-of {@code T_imm},
+ * re-folded from genesis next start). The caller then marks the projection degraded so the live
+ * follow cannot silently fold across the remaining gap (BUG-1).
  *
  * <p><b>Cost.</b> The fetch is a one-time network cost, amortized by the checkpoint: once it
  * reaches {@code T_idx} and checkpoints, the next restart restores instantly and the fold never
@@ -89,58 +88,6 @@ public final class AccountingRelayCatchup {
      * rather than wedge startup. Treated as landed-short — no checkpoint.
      */
     TIMED_OUT,
-  }
-
-  /**
-   * Whether a non-{@link Outcome#REACHED_TIP} catch-up outcome is a <b>near-tip divergence the live
-   * follow can reconcile</b> (task&nbsp;#60) — so the caller should {@link
-   * LedgerAccountingProjection#handOffToLiveFollow() hand off} instead of {@link
-   * LedgerAccountingProjection#markDegraded degrading}.
-   *
-   * <p>Two outcomes qualify: {@link Outcome#DIVERGED} (the relay's chain forked from the persisted
-   * index tip — by construction the fold reached the tip's slot region before it saw a block past
-   * the index tip) and {@link Outcome#INCOMPLETE} (the relay's stream ended short of the index
-   * tip). Both are handed off <em>only</em> when the projection's tip sits within the reconcilable
-   * window of the index tip — at or below it by no more than {@code rollbackWindow} slots — because
-   * the live follow reconciles a reorg only within its bounded {@link
-   * LedgerAccountingProjection#rollbackTo} journal ({@code < k}). A divergence / short landing far
-   * below the tip is <b>not</b> recoverable this way and must degrade honestly.
-   *
-   * <p>The terminal outcomes ({@link Outcome#INTERSECT_NOT_FOUND}, {@link
-   * Outcome#ROLLED_BACK_BELOW_FLOOR}, {@link Outcome#TIMED_OUT}, {@link Outcome#PEER_ERROR}) and
-   * {@link Outcome#REACHED_TIP} never qualify: the first four leave the projection far short / in
-   * an unrecoverable state, and {@code REACHED_TIP} needs no hand-off (the gap is already closed).
-   *
-   * <p>Pure and side-effect-free, so it is unit-tested directly.
-   *
-   * @param outcome the relay catch-up outcome
-   * @param accountingTip the projection's current tip after the catch-up (empty ⇒ never
-   *     recoverable)
-   * @param indexTip the persisted index tip the projection must converge to
-   * @param rollbackWindow the reconcilable window in slots (the projection's {@code
-   *     maxRollbackDepth}); the projection tip must be at/below the index tip by at most this many
-   *     slots
-   */
-  public static boolean recoverableViaLiveFollow(
-      Outcome outcome,
-      Optional<IndexPoint> accountingTip,
-      IndexPoint indexTip,
-      int rollbackWindow) {
-    Objects.requireNonNull(outcome, "outcome");
-    Objects.requireNonNull(indexTip, "indexTip");
-    if (outcome != Outcome.DIVERGED && outcome != Outcome.INCOMPLETE) {
-      return false;
-    }
-    if (accountingTip.isEmpty()) {
-      return false;
-    }
-    // The fold never runs past the index tip (it throws DIVERGED before applying a block >
-    // indexTip),
-    // so the projection tip is at or below the index tip by slot. It is recoverable only when that
-    // residual gap is within the live follow's bounded rollback window (a genuine tip reorg), not a
-    // deep divergence the follow's journal cannot reconcile.
-    long behind = indexTip.slot() - accountingTip.get().slot();
-    return behind >= 0 && behind <= rollbackWindow;
   }
 
   /** The outcome of a relay catch-up: blocks folded, why it stopped, and any checkpoint written. */
@@ -264,24 +211,6 @@ public final class AccountingRelayCatchup {
       Path checkpointDir,
       RetryPolicy policy)
       throws IOException {
-    // Back-compat default (pre-#73): a snapshot-style checkpoint (incremental stake re-derived).
-    return run(accounting, indexTip, source, checkpointDir, policy, false);
-  }
-
-  /**
-   * As {@link #run(LedgerAccountingProjection, IndexPoint, ChainSyncFollower.BlockSource, Path,
-   * RetryPolicy)} but with an explicit {@code captureCompleteStake} (task&nbsp;#73): on {@link
-   * Outcome#REACHED_TIP} the checkpoint carries the FULL from-genesis state (complete incremental
-   * stake + accumulators) when {@code true}, else the σ/pots-only snapshot-style checkpoint.
-   */
-  public static Result run(
-      LedgerAccountingProjection accounting,
-      IndexPoint indexTip,
-      ChainSyncFollower.BlockSource source,
-      Path checkpointDir,
-      RetryPolicy policy,
-      boolean captureCompleteStake)
-      throws IOException {
     Objects.requireNonNull(accounting, "accounting");
     Objects.requireNonNull(indexTip, "indexTip");
     Objects.requireNonNull(source, "source");
@@ -339,11 +268,9 @@ public final class AccountingRelayCatchup {
               + ") …");
     }
 
-    // Consistency gate: checkpoint ONLY when the projection sits exactly at the index tip, since
-    // the
-    // restart path re-derives incremental stake from the index-tip UTxO and only accepts a
-    // tip-matching checkpoint. Any other tip ⇒ no checkpoint (fall back to re-fold next start). On
-    // a
+    // Consistency gate: checkpoint ONLY when the projection sits exactly at the index tip. Any
+    // other tip cannot prove parity with the persisted index and therefore yields no checkpoint
+    // (fall back to re-fold next start). On a
     // TIMED_OUT the abandoned worker may still be unwinding — do NOT read its tip to decide; a
     // timed-out fetch landed short by definition, so it never checkpoints.
     boolean reached =
@@ -353,9 +280,7 @@ public final class AccountingRelayCatchup {
       outcome = Outcome.REACHED_TIP;
       if (checkpointDir != null) {
         checkpoint =
-            Optional.of(
-                AccountingCheckpointWriter.write(
-                    checkpointDir, indexTip, accounting, captureCompleteStake));
+            Optional.of(AccountingCheckpointWriter.write(checkpointDir, indexTip, accounting));
       }
     }
     return new Result(totalApplied, outcome, checkpoint);

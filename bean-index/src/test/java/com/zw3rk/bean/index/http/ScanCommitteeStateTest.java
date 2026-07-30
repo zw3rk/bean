@@ -19,56 +19,70 @@ package com.zw3rk.bean.index.http;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.index.CommitteeStateTracker;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.http.scan.ScanGovApi;
-import com.zw3rk.bean.index.http.scan.ScanStubs;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.index.http.scan.ScanGovApi.ActionVotingPower;
+import com.zw3rk.bean.index.http.scan.ScanGovApi.CommitteeMemberSnapshot;
+import com.zw3rk.bean.index.http.scan.ScanGovApi.CommitteeSnapshot;
+import com.zw3rk.bean.index.http.scan.ScanGovApi.GovernanceQueryService;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
+import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.Rational;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
+import java.math.BigInteger;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
  * The cardanoscan constitutional-committee reshaper ({@link ScanGovApi#committeeState()}, task
- * #69). Synthetic ground truth: the seed committee + folded certs are defined by construction, so
- * the served members / statuses / threshold are hand-computable and asserted without any oracle.
+ * #69). Synthetic ground truth: the owner-neutral committee snapshot is defined by construction,
+ * so the served members / statuses / threshold are hand-computable and asserted without any
+ * oracle.
  */
 final class ScanCommitteeStateTest {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private final Credential coldA = Credential.keyHash(Fixtures.hash28(0xA0));
-  private final Credential coldB = Credential.keyHash(Fixtures.hash28(0xB0));
-  private final Credential hotA = Credential.keyHash(Fixtures.hash28(0xA1));
+  private final Credential coldA = new Credential(false, Fixtures.hash28(0xA0));
+  private final Credential coldB = new Credential(false, Fixtures.hash28(0xB0));
+  private final Credential hotA = new Credential(false, Fixtures.hash28(0xA1));
 
   /** A committee (A, B; term 500, quorum 2/3) with A having authorized its hot credential. */
-  private CommitteeStateTracker committee() {
-    Map<Credential, Long> members = new LinkedHashMap<>();
-    members.put(coldA, 500L);
-    members.put(coldB, 500L);
-    CommitteeStateTracker t = new CommitteeStateTracker(members, Ratio.of(2, 3));
-    t.apply(
-        new IngestBlock(
-            Fixtures.point(100, 0x11),
-            1,
-            List.of(Fixtures.btxCerts(true, new Cert.AuthHotCommittee(coldA, hotA)))));
-    return t;
+  private ScanGovApi committeeAt(long epoch) {
+    CommitteeSnapshot snapshot =
+        new CommitteeSnapshot(
+            true,
+            OptionalLong.of(epoch),
+            new Rational(BigInteger.valueOf(2), BigInteger.valueOf(3)),
+            List.of(
+                new CommitteeMemberSnapshot(coldA, Optional.of(hotA), 500L, false),
+                new CommitteeMemberSnapshot(coldB, Optional.empty(), 500L, false)));
+    GovernanceQueryService query =
+        new GovernanceQueryService() {
+          @Override
+          public OptionalLong drepVotingPower(Credential drep) {
+            return OptionalLong.empty();
+          }
+
+          @Override
+          public Optional<ActionVotingPower> actionVotingPower(ActionId action) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<CommitteeSnapshot> committeeState() {
+            return Optional.of(snapshot);
+          }
+        };
+    return new ScanGovApi(new LedgerProjection(), query);
   }
 
   @Test
   void committeeStateServedWhenWired() {
-    LedgerProjection ledger = new LedgerProjection();
-    ScanGovApi api =
-        new ScanGovApi(
-            ledger,
-            Fixtures.legacyGovernanceQueries(ledger, null, null, committee(), () -> 400L, null));
-    String json = api.committeeState();
+    String json = committeeAt(400L).committeeState();
     assertTrue(json.contains("\"confidence\":true"), json);
     assertTrue(json.contains("\"asOfEpoch\":400"), json);
     assertTrue(json.contains("\"threshold\":{\"numerator\":2,\"denominator\":3}"), json);
@@ -88,37 +102,11 @@ final class ScanCommitteeStateTest {
 
   @Test
   void memberIsExpiredPastItsTermEpoch() {
-    LedgerProjection ledger = new LedgerProjection();
-    ScanGovApi api =
-        new ScanGovApi(
-            ledger,
-            Fixtures.legacyGovernanceQueries(ledger, null, null, committee(), () -> 600L, null));
-    String json = api.committeeState();
+    String json = committeeAt(600L).committeeState();
     // Past the term end epoch (500), every member is expired and none counts.
     assertTrue(json.contains("\"status\":\"expired\""), json);
     assertTrue(json.contains("\"expired\":true"), json);
     assertTrue(json.contains("\"activeMemberCount\":0"), json);
     assertFalse(json.contains("\"status\":\"active\""), json);
-  }
-
-  @Test
-  void committeeStateIsNullWhenTrackerAbsent() {
-    // No committee tracker wired → the field is the honest null stub (never omitted).
-    ScanGovApi api = new ScanGovApi(new LedgerProjection());
-    assertTrue(api.committeeState().contains("\"committeeState\":null"), api.committeeState());
-  }
-
-  @Test
-  void stubRegistryDocumentsCommitteeStateServedWithEnactmentEnforceGated() {
-    // The key stays registered (so a client's schema is stable + the golden test skips it), but its
-    // reason now documents it as SERVED-when-wired with enactment WIRED (#80) and monitor→enforce
-    // gated (#75), not "not derivable" and no longer "enactment gated on the ratify wiring".
-    assertTrue(ScanStubs.registeredKeys().contains("governance.committeeState"));
-    String reason = ScanStubs.reason("governance.committeeState");
-    assertTrue(reason.contains("/governance/committee"), reason);
-    assertTrue(reason.contains("CommitteeStateTracker"), reason);
-    assertTrue(reason.contains("#80"), reason); // enactment is now wired (task #80)
-    assertTrue(reason.contains("-Dcardano.bean.ratify.enact"), reason); // monitor→enforce gate
-    assertFalse(reason.contains("not the enacted committee"), reason); // old "unavailable" wording
   }
 }

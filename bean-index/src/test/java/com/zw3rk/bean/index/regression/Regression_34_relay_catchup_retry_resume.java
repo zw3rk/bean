@@ -31,11 +31,11 @@ import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -65,20 +65,16 @@ final class Regression_34_relay_catchup_retry_resume {
 
   private static final byte[] POOL_A = filled(28, 0xAA);
 
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
   private static final String BYRON_JSON =
       """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
       """;
 
   @TempDir Path dir;
@@ -89,39 +85,15 @@ final class Regression_34_relay_catchup_retry_resume {
     return a;
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
+  private static IngestBlock block(long slot, int hashByte, long blockNo) {
+    return new IngestBlock(
+        new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 6, 0, POOL_A);
   }
 
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(long slot, int hashByte, long blockNo, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(Regression_34_relay_catchup_retry_resume::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, POOL_A);
-  }
-
-  // The settled store holds ONLY the epoch-0 block (T_imm, slot 10). The index is persisted at
-  // T_idx
-  // (slot 90000 = epoch 1). The gap (T_imm, T_idx] is TWO blocks so a drop can land MID-gap: gap1
-  // (slot 20, still epoch 0) then gap2 (slot 90000, the boundary crossing = T_idx).
-  private final IngestBlock settled =
-      block(10, 0xA1, 0, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L));
+  // All fixture blocks are transaction-empty. The settled store ends in epoch 0 at T_imm; the
+  // two-block gap ends in epoch 1 at T_idx, so the scripted disconnect can occur mid-catch-up
+  // before the epoch boundary.
+  private final IngestBlock settled = block(10, 0xA1, 0);
   private final IngestBlock gap1 = block(20, 0xA2, 1);
   private final IngestBlock gap2 = block(90_000, 0xB1, 2);
 
@@ -137,12 +109,15 @@ final class Regression_34_relay_catchup_retry_resume {
     return SettledBlockReader.open(root);
   }
 
-  private Map<String, String> opts(Path rocksDir, Path shelley, Path byron, long maxRetries) {
+  private Map<String, String> opts(
+      Path rocksDir, Path shelley, Path byron, Path alonzo, Path conway, long maxRetries) {
     return Map.of(
         "--backend", "rocksdb",
         "--rocksdb-dir", rocksDir.toString(),
         "--shelley-genesis", shelley.toString(),
         "--byron-genesis", byron.toString(),
+        "--alonzo-genesis", alonzo.toString(),
+        "--conway-genesis", conway.toString(),
         // Deterministic + fast: run the fetch inline (no idle watchdog) with no reconnect backoff.
         "--relay-catchup-timeout-sec", "0",
         "--relay-catchup-retry-backoff-sec", "0",
@@ -182,10 +157,15 @@ final class Regression_34_relay_catchup_retry_resume {
   void aMidGapDropIsRetriedAndTheResumedFetchReachesTheIndexTipAndCheckpoints() throws Exception {
     IndexPoint tImm = settled.point();
     IndexPoint tIdx = gap2.point();
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
-    Map<String, String> opts = opts(rocksDir, shelley, byron, 5);
+    Map<String, String> opts = opts(rocksDir, shelley, byron, alonzo, conway, 5);
 
     try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
@@ -226,10 +206,16 @@ final class Regression_34_relay_catchup_retry_resume {
   void exhaustingTheRetryBudgetDegradesCleanlyWithNoCheckpoint() throws Exception {
     IndexPoint tImm = settled.point();
     IndexPoint tIdx = gap2.point();
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
-    Map<String, String> opts = opts(rocksDir, shelley, byron, 2); // 3 attempts total
+    Map<String, String> opts =
+        opts(rocksDir, shelley, byron, alonzo, conway, 2); // 3 attempts total
 
     try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
@@ -270,6 +256,16 @@ final class Regression_34_relay_catchup_retry_resume {
           AccountingCheckpointStore.read(rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR))
               .isEmpty(),
           "NO checkpoint after exhausting the retries");
+    }
+  }
+
+  private static Path writeResource(Path target, String name) throws IOException {
+    try (InputStream input =
+        Regression_34_relay_catchup_retry_resume.class.getResourceAsStream(name)) {
+      if (input == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return Files.writeString(target, new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
   }
 }

@@ -19,7 +19,9 @@ package com.zw3rk.bean.index.regression;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
@@ -50,15 +52,16 @@ final class Regression_23_RewardWithdrawals {
     WithdrawalTracker tracker = new WithdrawalTracker();
     tracker.apply(Fixtures.point(100, 0xA1), List.of(new WithdrawalDelta(cred, 6_000_000L)));
     tracker.apply(Fixtures.point(200, 0xB2), List.of(new WithdrawalDelta(cred, 1_500_000L)));
+    LedgerAccountingProjection accounting = AccountingProviderTestFixture.accounting(tracker);
 
     // Both withdrawals counted: 6M + 1.5M.
-    assertEquals(7_500_000L, tracker.withdrawnBy(cred));
-    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), null, null, tracker);
+    assertEquals(7_500_000L, accounting.withdrawnBy(cred));
+    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), accounting, null);
     assertTrue(api.account(account).contains("\"rewardsWithdrawn\":7500000"), api.account(account));
 
     // A reorg drops block 2: the running total must unwind to exactly the first withdrawal.
     tracker.rollbackTo(Fixtures.point(100, 0xA1));
-    assertEquals(6_000_000L, tracker.withdrawnBy(cred));
+    assertEquals(6_000_000L, accounting.withdrawnBy(cred));
     assertTrue(api.account(account).contains("\"rewardsWithdrawn\":6000000"), api.account(account));
   }
 }

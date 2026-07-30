@@ -18,56 +18,45 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.backend.ProjectionSnapshot;
-import com.zw3rk.bean.ledger.conway.LedgerState;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
- * Writes a settled ledger-accounting checkpoint from a live {@link LedgerAccountingProjection}
- * (task&nbsp;#73) — the single place the two catch-up stages ({@link AccountingBootstrapCatchup},
- * {@link AccountingRelayCatchup}) assemble the on-disk {@link AccountingCheckpointStore} payload
- * from the projection's state, so they cannot drift.
+ * Writes one identity-bound provider checkpoint from the accounting facade.
  *
- * <p>Two modes, chosen by {@code complete}:
- *
- * <ul>
- *   <li><b>complete</b> — a from-genesis fold captured the whole UTxO, so the checkpoint carries
- *       the <em>full</em> state: the {@link LedgerState.Snapshot} (σ / rewards / pots / cert
- *       state), the complete live incremental stake (per-credential aggregate + per-output index),
- *       and the projection's monotone accumulators (in-progress tx count, lifetime per-pool blocks
- *       + rewards). A next restart restores this and folds only the settled delta — no genesis
- *       re-fold.
- *   <li><b>snapshot-style</b> — a snapshot seed did not fold the whole UTxO, so the checkpoint
- *       carries only the {@link LedgerState.Snapshot} and the restore re-derives the incremental
- *       stake from the persisted index (the pre-#73 {@code v1} behaviour).
- * </ul>
+ * <p>The provider owns completeness, rollback floor, counters, live UTxO state, governance, and
+ * every private ledger representation. This adapter therefore has no complete/incomplete mode and
+ * never assembles a second checkpoint schema.
  */
 final class AccountingCheckpointWriter {
 
   private AccountingCheckpointWriter() {}
 
   /**
-   * Write the settled checkpoint for {@code accounting} at {@code tip} into {@code checkpointDir}.
-   * A {@code complete} write captures the full from-genesis state; otherwise it writes the
-   * σ/pots-only snapshot-style checkpoint whose incremental stake the restore re-derives from the
-   * index.
+   * Write the provider's exact current checkpoint at {@code tip}.
+   *
+   * <p>The explicit tip remains in the store envelope for independent index/checkpoint positioning;
+   * the coordinator verifies it against {@link LedgerAccountingProjection#tip()} before calling.
    */
   static ProjectionSnapshot write(
-      Path checkpointDir, IndexPoint tip, LedgerAccountingProjection accounting, boolean complete)
+      Path checkpointDir, IndexPoint tip, LedgerAccountingProjection accounting)
       throws IOException {
-    LedgerState ledger = accounting.ledger();
-    LedgerState.Snapshot snapshot = ledger.snapshot();
-    if (!complete) {
-      return AccountingCheckpointStore.write(checkpointDir, tip, snapshot);
+    Objects.requireNonNull(accounting, "accounting");
+    IndexPoint accountingTip =
+        accounting
+            .tip()
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "cannot checkpoint an accounting provider at origin"));
+    if (!tip.equals(accountingTip)) {
+      throw new IllegalStateException(
+          "accounting checkpoint tip "
+              + tip
+              + " does not match provider facade tip "
+              + accountingTip);
     }
-    AccountingCheckpointStore.LiveStake liveStake =
-        new AccountingCheckpointStore.LiveStake(
-            true, ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex());
-    AccountingCheckpointStore.Accumulators accumulators =
-        new AccountingCheckpointStore.Accumulators(
-            accounting.currentEpochTxCount(),
-            accounting.lifetimeBlocks(),
-            accounting.lifetimePoolRewards());
-    return AccountingCheckpointStore.write(checkpointDir, tip, snapshot, liveStake, accumulators);
+    return AccountingCheckpointStore.write(checkpointDir, tip, accounting.checkpoint());
   }
 }

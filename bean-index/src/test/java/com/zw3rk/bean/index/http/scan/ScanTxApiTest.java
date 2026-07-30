@@ -32,9 +32,9 @@ import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
-import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
@@ -127,7 +127,7 @@ final class ScanTxApiTest {
       byte[] scriptDataHash,
       String metadataJson,
       Function<Transaction.Input, Optional<Match>> resolveInput,
-      SlotTime slotTime) {
+      SlotClock slotClock) {
     return ScanTxApi.transaction(
         tx,
         ScanTestProjection.of(tx, valid),
@@ -140,7 +140,7 @@ final class ScanTxApiTest {
         scriptDataHash,
         metadataJson,
         resolveInput,
-        slotTime);
+        slotClock);
   }
 
   private Transaction richTx() {
@@ -226,7 +226,7 @@ final class ScanTxApiTest {
   void timestampFromUniformGenesisClock() {
     // The tx's block slot is 500 on a uniform-slot network (Preview: 1s slots from
     // 2022-10-25T00:00:00Z) ⇒ timestamp = systemStart + 500·1s = 2022-10-25T00:08:20Z.
-    SlotTime uniform = SlotTime.of(1_666_656_000_000L, 0L); // 2022-10-25T00:00:00Z, 1s slots
+    SlotClock uniform = new SlotClock(1_666_656_000_000L, 0L, 1_000L, 1_000L);
     String json =
         transaction(
             richTx(),

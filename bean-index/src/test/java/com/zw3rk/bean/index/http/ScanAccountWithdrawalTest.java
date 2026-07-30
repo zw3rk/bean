@@ -18,7 +18,9 @@ package com.zw3rk.bean.index.http;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.Fixtures;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
@@ -53,9 +55,13 @@ final class ScanAccountWithdrawalTest {
     return new Credential(false, Fixtures.hash28(fill));
   }
 
+  private LedgerAccountingProjection accounting() {
+    return AccountingProviderTestFixture.accounting(tracker());
+  }
+
   @Test
   void servesCumulativeWithdrawnPerAccount() {
-    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), null, null, tracker());
+    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), accounting(), null);
     // A withdrew 5M + 2M = 7M; B withdrew 3M.
     assertTrue(api.account(acctA).contains("\"rewardsWithdrawn\":7000000"), api.account(acctA));
     assertTrue(api.account(acctB).contains("\"rewardsWithdrawn\":3000000"), api.account(acctB));
@@ -65,7 +71,7 @@ final class ScanAccountWithdrawalTest {
 
   @Test
   void accountThatNeverWithdrewIsZero() {
-    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), null, null, tracker());
+    ScanAccountApi api = new ScanAccountApi(new LedgerProjection(), accounting(), null);
     byte[] neverWithdrew = Fixtures.rewardAccount(0x09);
     assertTrue(
         api.account(neverWithdrew).contains("\"rewardsWithdrawn\":0"), api.account(neverWithdrew));
@@ -73,8 +79,9 @@ final class ScanAccountWithdrawalTest {
 
   @Test
   void withoutTheTrackerRewardsWithdrawnStaysStubbed() {
-    // No tracker → honest null stub (the three-arg constructor path).
-    ScanAccountApi stubbed = new ScanAccountApi(new LedgerProjection(), null, null);
+    // No provider-backed accounting → honest null stub.
+    ScanAccountApi stubbed =
+        new ScanAccountApi(new LedgerProjection(), LedgerAccountingProjection.unavailable(), null);
     assertTrue(
         stubbed.account(acctA).contains("\"rewardsWithdrawn\":null"), stubbed.account(acctA));
     assertTrue(stubbed.rewardHistory(acctA).contains("\"rewardsWithdrawn\":null"));

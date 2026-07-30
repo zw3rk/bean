@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.PotsView;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -38,13 +38,13 @@ final class LedgerAccountingHistoryTest {
   private static Credential key(int b) {
     byte[] h = new byte[28];
     Arrays.fill(h, (byte) b);
-    return Credential.keyHash(h);
+    return new Credential(false, h);
   }
 
   private static EpochHistory epoch(long e, long activeStake, int pools, long rewardsPaid) {
     return new EpochHistory(
         e,
-        new Pots(100 * e, 200 * e, 7 * e),
+        new PotsView(100 * e, 200 * e, 7 * e),
         activeStake,
         pools,
         rewardsPaid,

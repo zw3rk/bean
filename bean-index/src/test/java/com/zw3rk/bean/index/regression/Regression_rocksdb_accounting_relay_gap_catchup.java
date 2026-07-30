@@ -30,11 +30,11 @@ import com.zw3rk.bean.index.ingest.ChainEventBus;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
 import com.zw3rk.bean.index.ingest.IndexIngestor;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -65,20 +65,16 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
 
   private static final byte[] POOL_A = filled(28, 0xAA);
 
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
   private static final String BYRON_JSON =
       """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
       """;
 
   @TempDir Path dir;
@@ -89,46 +85,26 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
     return a;
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
+  private static IngestBlock block(long slot, int hashByte, long blockNo) {
+    return new IngestBlock(
+        new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 6, 0, POOL_A);
   }
 
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(long slot, int hashByte, long blockNo, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(Regression_rocksdb_accounting_relay_gap_catchup::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, POOL_A);
-  }
-
-  // A two-block hand-computable chain: an epoch-0 block (slot 10) then a slot-90000 block (Preview
-  // epochs are 86400 slots, so slot 90000 is epoch 1 — one boundary crossing). The settled store
-  // holds ONLY the epoch-0 block (T_imm); the index is persisted at the slot-90000 block (T_idx).
-  private final IngestBlock settled =
-      block(10, 0xA1, 0, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L));
+  // Both fixture blocks are transaction-empty. The settled store ends in epoch 0 at T_imm; the
+  // persisted index ends after the Preview epoch boundary at T_idx. Catch-up must close that
+  // one-block relay gap.
+  private final IngestBlock settled = block(10, 0xA1, 0);
   private final IngestBlock gap = block(90_000, 0xB1, 1);
 
-  private Map<String, String> opts(Path rocksDir, Path shelley, Path byron) {
+  private Map<String, String> opts(
+      Path rocksDir, Path shelley, Path byron, Path alonzo, Path conway) {
     return Map.of(
         "--backend", "rocksdb",
         "--rocksdb-dir", rocksDir.toString(),
         "--shelley-genesis", shelley.toString(),
-        "--byron-genesis", byron.toString());
+        "--byron-genesis", byron.toString(),
+        "--alonzo-genesis", alonzo.toString(),
+        "--conway-genesis", conway.toString());
   }
 
   private SettledBlockReader settledReader(Path root) {
@@ -147,10 +123,15 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
   void immutableDbLaggingTheIndexTipReachesItViaTheRelayAndCheckpoints() throws Exception {
     IndexPoint tImm = settled.point();
     IndexPoint tIdx = gap.point();
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
-    Map<String, String> opts = opts(rocksDir, shelley, byron);
+    Map<String, String> opts = opts(rocksDir, shelley, byron, alonzo, conway);
 
     try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
@@ -206,10 +187,15 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
   void withoutARelayTheGapStaysOpenAndNoCheckpointIsWritten() throws Exception {
     IndexPoint tImm = settled.point();
     IndexPoint tIdx = gap.point();
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
-    Map<String, String> opts = opts(rocksDir, shelley, byron);
+    Map<String, String> opts = opts(rocksDir, shelley, byron, alonzo, conway);
 
     try (SettledBlockReader db = settledReader(dir.resolve("imm.dat"));
         IndexBackend backend = new RocksDbBackendFactory().open(opts)) {
@@ -237,6 +223,16 @@ final class Regression_rocksdb_accounting_relay_gap_catchup {
           AccountingCheckpointStore.read(rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR))
               .isEmpty(),
           "NO checkpoint without a relay — re-folded next start (unchanged behaviour)");
+    }
+  }
+
+  private static Path writeResource(Path target, String name) throws IOException {
+    try (InputStream input =
+        Regression_rocksdb_accounting_relay_gap_catchup.class.getResourceAsStream(name)) {
+      if (input == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return Files.writeString(target, new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
   }
 }

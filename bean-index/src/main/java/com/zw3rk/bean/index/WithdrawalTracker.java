@@ -16,14 +16,13 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.WithdrawalDelta;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,15 +35,12 @@ import java.util.Optional;
  * crossing each boundary; this says how much it has since claimed off its reward balance.
  *
  * <p>Neither {@link LedgerProjection} nor the retained {@link LedgerAccountingHistory} tracks the
- * withdrawal side (the accounting {@code LedgerState} nets withdrawals into the live reward balance
- * but keeps no per-account running total), so this folds the same blocks the index does, off the
- * same {@link com.zw3rk.bean.index.ingest.ChainEventBus}, and is rollback-aware (an
- * inverse-op journal mirroring {@link GovernanceStateTracker} / {@link LedgerProjection}).
+ * withdrawal side, so this folds the accounting provider's owner-neutral withdrawal deltas and is
+ * rollback-aware (an inverse-op journal mirroring {@link LedgerProjection}).
  *
- * <p><b>What it tracks:</b> for every reward account (keyed by its stake {@link Credential}), the
- * sum of the {@code coin} of every {@code withdrawal} (tx_body key 5) in a <em>valid</em>
- * transaction. Phase-2-failed transactions apply no withdrawal (only collateral is consumed), so
- * their withdrawal entries are ignored — matching the ledger.
+ * <p><b>What it tracks:</b> for every reward account (keyed by its canonical stake {@link
+ * Credential}), the sum of the provider's ordered {@link WithdrawalDelta#amount()} values. The
+ * provider emits no delta for phase-2-failed transactions, matching the ledger.
  *
  * <p><b>Scope / honesty:</b> like the DRep/governance trackers this is <em>not</em> persisted — it
  * re-derives by re-folding the post-bootstrap tail on start. On a snapshot-bootstrapped index it
@@ -77,67 +73,60 @@ public final class WithdrawalTracker {
 
   // ================================ ingest ======================================================
 
-  /** Fold one block's withdrawals (valid transactions only). */
-  public void apply(IngestBlock block) {
-    Objects.requireNonNull(block, "block");
-    if (tip != null && block.point().compareTo(tip) <= 0) {
-      throw new IllegalArgumentException(
-          "non-monotonic apply: " + block.point() + " <= tip " + tip);
+  /** Fold one block's ordered provider withdrawal deltas. */
+  public void apply(IndexPoint point, List<WithdrawalDelta> withdrawals) {
+    Objects.requireNonNull(point, "point");
+    List<WithdrawalDelta> deltas = List.copyOf(Objects.requireNonNull(withdrawals, "withdrawals"));
+    if (tip != null && point.compareTo(tip) <= 0) {
+      throw new IllegalArgumentException("non-monotonic apply: " + point + " <= tip " + tip);
     }
+
+    // Validate every addition before changing the tracker, so malformed/overflowing input cannot
+    // leave a partially applied block.
+    Map<Credential, Long> blockTotals = new LinkedHashMap<>();
+    for (WithdrawalDelta delta : deltas) {
+      if (delta.amount() != 0L) {
+        blockTotals.merge(delta.credential(), delta.amount(), Math::addExact);
+      }
+    }
+    Map<Credential, Long> nextTotals = new LinkedHashMap<>();
+    for (Map.Entry<Credential, Long> entry : blockTotals.entrySet()) {
+      nextTotals.put(
+          entry.getKey(),
+          Math.addExact(withdrawnByAccount.getOrDefault(entry.getKey(), 0L), entry.getValue()));
+    }
+
     Undo undo = new Undo(tip);
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue; // phase-2-failed txs withdraw nothing (only collateral is consumed)
-      }
-      Transaction tx = btx.tx();
-      for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
-        credentialOf(w.rewardAccount()).ifPresent(cred -> add(undo, cred, w.coin()));
-      }
+    for (Map.Entry<Credential, Long> entry : nextTotals.entrySet()) {
+      Credential credential = entry.getKey();
+      Long previous = withdrawnByAccount.put(credential, entry.getValue());
+      undo.add(
+          () -> {
+            if (previous == null) {
+              withdrawnByAccount.remove(credential);
+            } else {
+              withdrawnByAccount.put(credential, previous);
+            }
+          });
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {
       undoLog.removeFirst();
     }
-    tip = block.point();
-  }
-
-  /**
-   * Add {@code coin} to {@code cred}'s running total, recording the exact prior value to invert.
-   */
-  private void add(Undo undo, Credential cred, long coin) {
-    if (coin == 0) {
-      return; // a zero withdrawal changes no total: nothing to accumulate or invert
-    }
-    Long prev = withdrawnByAccount.get(cred);
-    withdrawnByAccount.put(cred, (prev == null ? 0L : prev) + coin);
-    undo.add(
-        () -> {
-          if (prev == null) {
-            withdrawnByAccount.remove(cred);
-          } else {
-            withdrawnByAccount.put(cred, prev);
-          }
-        });
-  }
-
-  /**
-   * The stake credential of a 29-byte reward account (header {@code 0xE_} key / {@code 0xF_}
-   * script), or empty when the account bytes are too short to carry a 28-byte hash. Mirrors {@code
-   * ScanAccountApi.credentialOf} so the fold and the query resolve the same key.
-   */
-  private static Optional<Credential> credentialOf(byte[] rewardAccount) {
-    if (rewardAccount == null || rewardAccount.length < 29) {
-      return Optional.empty();
-    }
-    byte[] hash = Arrays.copyOfRange(rewardAccount, 1, 29);
-    return Optional.of(
-        (rewardAccount[0] & 0xF0) == 0xF0 ? Credential.scriptHash(hash) : Credential.keyHash(hash));
+    tip = point;
   }
 
   // ================================ rollback ====================================================
 
   public void rollbackTo(IndexPoint target) {
     Objects.requireNonNull(target, "target");
+    if (target.equals(tip)) {
+      return;
+    }
+    boolean reachable = undoLog.stream().anyMatch(undo -> target.equals(undo.previousTip));
+    if (!reachable) {
+      throw new IllegalArgumentException("cannot roll back to " + target + " from tip " + tip);
+    }
     while (tip != null && tip.compareTo(target) > 0 && !undoLog.isEmpty()) {
       Undo undo = undoLog.removeLast();
       undo.undoAll();
@@ -154,6 +143,7 @@ public final class WithdrawalTracker {
       Undo undo = undoLog.removeLast();
       undo.undoAll();
     }
+    withdrawnByAccount.clear();
     tip = null;
   }
 
@@ -165,14 +155,9 @@ public final class WithdrawalTracker {
 
   /** The cumulative lovelace {@code cred} has withdrawn; 0 for an account that never withdrew. */
   public long withdrawnBy(Credential cred) {
+    Objects.requireNonNull(cred, "cred");
     Long total = withdrawnByAccount.get(cred);
     return total == null ? 0L : total;
-  }
-
-  /** The cumulative lovelace an owner-neutral staking credential has withdrawn. */
-  public long withdrawnBy(CredentialRef cred) {
-    Objects.requireNonNull(cred, "cred");
-    return withdrawnBy(new Credential(cred.script(), cred.hash()));
   }
 
   /** The number of distinct reward accounts that have withdrawn at least once. */

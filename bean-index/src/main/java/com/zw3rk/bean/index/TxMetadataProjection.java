@@ -46,7 +46,7 @@ import java.util.Optional;
  * flag: a phase-2-failed transaction still commits its auxiliary data on-chain, and cardanoscan
  * surfaces it.
  *
- * <p><b>Scope / honesty:</b> like {@link WithdrawalTracker} / {@link GovernanceStateTracker} this
+ * <p><b>Scope / honesty:</b> like {@link WithdrawalTracker}, this
  * is <em>not</em> persisted — it re-derives by re-folding the post-bootstrap tail on start, so on a
  * snapshot-bootstrapped index it holds metadata only for transactions seen <em>after</em> the
  * snapshot; a from-genesis fold holds it all. It is rollback-aware via an inverse-op journal

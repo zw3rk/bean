@@ -25,8 +25,8 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Nonce;
-import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.math.BigInteger;
 import java.util.Arrays;
@@ -60,8 +60,8 @@ final class ScanBlockApiTest {
       BlockHeader header,
       List<Transaction> txs,
       OptionalLong epoch,
-      SlotTime slotTime) {
-    return ScanBlockApi.block(blockHash, header, ScanTestProjection.all(txs), epoch, slotTime);
+      SlotClock slotClock) {
+    return ScanBlockApi.block(blockHash, header, ScanTestProjection.all(txs), epoch, slotClock);
   }
 
   private BlockHeader header(byte[] prevHash) {
@@ -250,7 +250,7 @@ final class ScanBlockApiTest {
     // 1000,
     // so timestamp = systemStart + 1000·1s = 2022-10-25T00:16:40Z (hand-computed).
     long previewSystemStartMs = 1_666_656_000_000L; // 2022-10-25T00:00:00Z
-    SlotTime uniform = SlotTime.of(previewSystemStartMs, 0L); // shelleyFirstSlot = 0 ⇒ 1s slots
+    SlotClock uniform = new SlotClock(previewSystemStartMs, 0L, 1_000L, 1_000L);
     String json =
         block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), uniform);
     assertTrue(json.contains("\"timestamp\":\"2022-10-25T00:16:40Z\""), json);
@@ -259,9 +259,10 @@ final class ScanBlockApiTest {
 
   @Test
   void blockTimestampNullWhenNoGenesisClockWired() {
-    // No SlotTime wired (null) → timestamp stays null-stubbed (registered in ScanStubs).
+    // No SlotClock wired (null) → timestamp stays null-stubbed (registered in ScanStubs).
     String json =
-        block(BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotTime) null);
+        block(
+            BLOCK_HASH, header(filled(32, 0xAA)), List.of(), OptionalLong.of(1), (SlotClock) null);
     assertTrue(json.contains("\"timestamp\":null"), json);
   }
 

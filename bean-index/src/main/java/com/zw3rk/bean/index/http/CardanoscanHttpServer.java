@@ -27,7 +27,6 @@ import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.TxMetadataProjection;
 import com.zw3rk.bean.index.TxRecord;
-import com.zw3rk.bean.index.WithdrawalTracker;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.OffChainTokenMetadataSource;
 import com.zw3rk.bean.index.http.scan.ScanAccountApi;
@@ -43,7 +42,7 @@ import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
@@ -135,8 +134,6 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         handleIndex,
         networkId,
         epochToFirstSlot,
-        optimalPoolCount,
-        null,
         null,
         null,
         OffChainTokenMetadataSource.NONE,
@@ -162,8 +159,6 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         handleIndex,
         networkId,
         epochToFirstSlot,
-        optimalPoolCount,
-        null,
         null,
         null,
         OffChainTokenMetadataSource.NONE,
@@ -183,8 +178,6 @@ public final class CardanoscanHttpServer implements AutoCloseable {
       HandleIndex handleIndex,
       int networkId,
       LongUnaryOperator epochToFirstSlot,
-      long optimalPoolCount,
-      WithdrawalTracker withdrawalTracker,
       TxMetadataProjection txMetadata,
       AssetMetadataProjection assetMetadata,
       OffChainTokenMetadataSource offChain,
@@ -202,20 +195,10 @@ public final class CardanoscanHttpServer implements AutoCloseable {
     this.assetApi =
         new ScanAssetApi(
             index, assetMetadata, offChain == null ? OffChainTokenMetadataSource.NONE : offChain);
-    this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting, optimalPoolCount);
-    this.accountApi =
-        ledger == null ? null : new ScanAccountApi(ledger, accounting, history, withdrawalTracker);
+    this.poolApi = ledger == null ? null : new ScanPoolApi(ledger, accounting);
+    this.accountApi = ledger == null ? null : new ScanAccountApi(ledger, accounting, history);
     this.govApi = ledger == null ? null : new ScanGovApi(ledger, governanceQueries);
-    // Protocol parameters (task #57/#59): the accounting projection carries the decoded
-    // ProtocolParams (installed at bootstrap via LedgerAccountingProjection.withProtocolParams) —
-    // read them here so /api/v1/network/protocolParams serves the real values, else null-stubbed.
-    // The completeness flag distinguishes the full snapshot-decoded set (all fields) from a partial
-    // from-genesis Shelley seed (later-era fields served as documented null stubs — #59).
-    this.networkApi =
-        new ScanNetworkApi(
-            accounting,
-            accounting == null ? null : accounting.protocolParams().orElse(null),
-            accounting != null && accounting.protocolParamsComplete());
+    this.networkApi = new ScanNetworkApi(accounting);
     this.epochApi = new ScanEpochApi(accounting, history);
   }
 
@@ -505,18 +488,17 @@ public final class CardanoscanHttpServer implements AutoCloseable {
         ConwayBlockBody.decode(view.bodySegments()).transactions().stream()
             .map(LedgerIndexingProjection::fromBlockTransaction)
             .toList();
-    return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()), slotTimeOrNull());
+    return ScanBlockApi.block(view.headerHash(), h, txs, deriveEpoch(h.slot()), slotClockOrNull());
   }
 
   /**
-   * The genesis-derived era-aware slot→time clock ({@code SlotTime}) carried by the accounting
-   * projection's installed {@link EpochTime} (task&nbsp;#64), or {@code null} when no genesis
-   * wall-clock is wired — then block/transaction {@code timestamp} stays null-stubbed. Shared by
-   * the block and transaction reshapers so their timestamps use the identical clock the epoch
-   * reshaper does.
+   * The genesis-derived era-aware slot→time clock carried by the accounting projection's installed
+   * {@link EpochTime} (task&nbsp;#64), or {@code null} when no genesis wall-clock is wired — then
+   * block/transaction {@code timestamp} stays null-stubbed. Shared by the block and transaction
+   * reshapers so their timestamps use the identical clock the epoch reshaper does.
    */
-  private SlotTime slotTimeOrNull() {
-    return accounting == null ? null : accounting.epochTime().map(EpochTime::slotTime).orElse(null);
+  private SlotClock slotClockOrNull() {
+    return accounting == null ? null : accounting.epochTime().map(EpochTime::clock).orElse(null);
   }
 
   // ---- Transaction ---------------------------------------------------------------------------
@@ -569,7 +551,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
             scriptDataHash,
             metadataJson,
             in -> index.getMatch(new OutputRef(in.txId(), in.index())),
-            slotTimeOrNull()));
+            slotClockOrNull()));
   }
 
   // ---- helpers -------------------------------------------------------------------------------

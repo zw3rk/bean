@@ -33,6 +33,9 @@ import com.zw3rk.bean.index.ingest.IndexIngestor;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -68,20 +71,16 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
   private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
   private static final byte[] POOL_A = filled(28, 0xAA);
 
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
   private static final String BYRON_JSON =
       """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
+      {
+        "protocolConsts": { "protocolMagic": 2 },
+        "nonAvvmBalances": {
+          "FHnt4NL7yPXvDWHa8bVs73UEUdJd64VxWXSFNqetECtYfTd9TtJguJ14Lu3feth":
+            "30000000000000000"
+        },
+        "avvmDistr": {}
+      }
       """;
 
   @TempDir Path dir;
@@ -106,12 +105,15 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
   // a clean full catch-up (no lag) — so the healthy path reaches the tip and checkpoints.
   private final IngestBlock settled = block(10, 0xA1, 0);
 
-  private Map<String, String> opts(Path rocksDir, Path shelley, Path byron) {
+  private Map<String, String> opts(
+      Path rocksDir, Path shelley, Path byron, Path alonzo, Path conway) {
     return Map.of(
         "--backend", "rocksdb",
         "--rocksdb-dir", rocksDir.toString(),
         "--shelley-genesis", shelley.toString(),
-        "--byron-genesis", byron.toString());
+        "--byron-genesis", byron.toString(),
+        "--alonzo-genesis", alonzo.toString(),
+        "--conway-genesis", conway.toString());
   }
 
   private SettledBlockReader seedIndexAndStore(Path root, IndexBackend backend) throws Exception {
@@ -138,11 +140,16 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
    */
   @Test
   void aFoldExceptionDegradesTheProjectionAndStartupCompletes() throws Exception {
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
     Path projectionsDir = rocksDir.resolve(RocksDbBackendFactory.PROJECTIONS_DIR);
-    Map<String, String> opts = opts(rocksDir, shelley, byron);
+    Map<String, String> opts = opts(rocksDir, shelley, byron, alonzo, conway);
 
     try (IndexBackend backend = new RocksDbBackendFactory().open(opts);
         SettledBlockReader db = seedIndexAndStore(dir.resolve("imm.dat"), backend)) {
@@ -178,10 +185,15 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
   /** The healthy fold path is unchanged: a clean catch-up reaches the tip, not degraded. */
   @Test
   void aCleanFoldReachesTheTipAndIsNotDegraded() throws Exception {
-    Path shelley = Files.writeString(dir.resolve("shelley-genesis.json"), SHELLEY_JSON);
+    Path shelley =
+        writeResource(dir.resolve("shelley-genesis.json"), "/genesis/preview-shelley-genesis.json");
     Path byron = Files.writeString(dir.resolve("byron-genesis.json"), BYRON_JSON);
+    Path alonzo =
+        writeResource(dir.resolve("alonzo-genesis.json"), "/genesis/preview-alonzo-genesis.json");
+    Path conway =
+        writeResource(dir.resolve("conway-genesis.json"), "/genesis/preview-conway-genesis.json");
     Path rocksDir = dir.resolve("rocksdb");
-    Map<String, String> opts = opts(rocksDir, shelley, byron);
+    Map<String, String> opts = opts(rocksDir, shelley, byron, alonzo, conway);
 
     try (IndexBackend backend = new RocksDbBackendFactory().open(opts);
         SettledBlockReader db = seedIndexAndStore(dir.resolve("imm.dat"), backend)) {
@@ -203,6 +215,16 @@ final class Regression_55_AccountingFoldDegradesNotCrashes {
       assertTrue(
           accounting.tip().map(settled.point()::equals).orElse(false),
           "accounting reached the index tip");
+    }
+  }
+
+  private static Path writeResource(Path target, String name) throws IOException {
+    try (InputStream input =
+        Regression_55_AccountingFoldDegradesNotCrashes.class.getResourceAsStream(name)) {
+      if (input == null) {
+        throw new IllegalStateException("missing test resource " + name);
+      }
+      return Files.writeString(target, new String(input.readAllBytes(), StandardCharsets.UTF_8));
     }
   }
 }

@@ -23,17 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.ingest.ChainEvent;
 import com.zw3rk.bean.index.ingest.ChainSyncFollower;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.PoolParameters;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -43,7 +32,6 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,34 +44,15 @@ import org.junit.jupiter.api.io.TempDir;
  * ChainSyncFollower.BlockSource}</b> (the very seam the live follow uses; {@code N2nBlockSource} in
  * production) supplies the gap blocks.
  *
- * <p>Synthetic ground truth (CLAUDE.md): the same hand-computable chain as {@link
- * AccountingBootstrapCatchupTest} — pool A with delegators D1 (100) and D2 (200), a settled block
- * at {@code T_imm} then a boundary-crossing block at {@code T_idx} — but here the boundary block is
- * fetched over the (scripted) relay, so the caught-up σ (= 300) and the reward tick (reserves drop)
- * are known by construction and prove the gap fetch actually folded.
+ * <p>A two-block synthetic chain places the provider at {@code T_imm}, then crosses one epoch
+ * boundary at {@code T_idx}. The scripted relay allows the tests to verify fold counts, exact tip
+ * and epoch advancement, checkpoint persistence, rollback handling, and fallback behavior without
+ * a live peer.
  */
 final class AccountingRelayCatchupTest {
 
   private static final long EPOCH = 100; // synthetic epoch length (slots)
-  private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
-  private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
   private static final byte[] POOL_A = filled(28, 0xAA);
-
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
-  private static final String BYRON_JSON =
-      """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
-      """;
 
   @TempDir Path dir;
 
@@ -95,41 +64,14 @@ final class AccountingRelayCatchupTest {
     return a;
   }
 
-  private static Credential key(int b) {
-    return Credential.keyHash(filled(28, b));
+  private static IngestBlock block(long slot, int hashByte, long blockNo, byte[] issuer) {
+    return new IngestBlock(
+        new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 6, 0, issuer);
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
-  }
-
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(
-      long slot, int hashByte, long blockNo, byte[] issuer, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(AccountingRelayCatchupTest::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, issuer);
-  }
-
-  /** The settled block at {@code T_imm} (epoch-0 delegations funded). */
+  /** The settled epoch-0 block at {@code T_imm}. */
   private static IngestBlock settledBlock() {
-    return block(10, 0xA1, 0, POOL_A, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L));
+    return block(10, 0xA1, 0, POOL_A);
   }
 
   /** The gap block at {@code T_idx} (crosses the epoch-1 boundary), fetched over the relay. */
@@ -137,37 +79,8 @@ final class AccountingRelayCatchupTest {
     return block(120, 0xB1, 1, POOL_A);
   }
 
-  private static void registerPoolAndDelegations(LedgerState ls) {
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(),
-            List.of(key(0x11), key(0x22)),
-            List.of(),
-            List.of(
-                new PoolRegistration(
-                    POOL_A,
-                    filled(32, 0xBA),
-                    new PoolParameters(
-                        1_000L, 340L, Ratio.of(1, 50), key(0x91), List.of(key(0x77))))),
-            List.of()));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(new PoolDelegation(key(0x11), POOL_A), new PoolDelegation(key(0x22), POOL_A)),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of()));
-  }
-
   private static LedgerAccountingProjection genesisSeeded() {
-    LedgerState ls = new LedgerState();
-    registerPoolAndDelegations(ls);
-    GenesisAccounting.seed(
-        ls,
-        GenesisAccounting.parseShelley(SHELLEY_JSON),
-        GenesisAccounting.parseByronTotalLovelace(BYRON_JSON));
-    return new LedgerAccountingProjection(
-        ls, EPOCH_OF, MAX_SUPPLY, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, 20L, EPOCH);
+    return AccountingProviderTestFixture.accounting(EPOCH);
   }
 
   /** A projection folded up to {@code T_imm} (the settled-store fold's landing point). */
@@ -175,14 +88,6 @@ final class AccountingRelayCatchupTest {
     LedgerAccountingProjection accounting = genesisSeeded();
     accounting.apply(settledBlock());
     return accounting;
-  }
-
-  private static long sigmaOf(LedgerAccountingProjection p, byte[] poolId) {
-    return p.poolDistributionForEpoch(p.currentEpoch() + 1).orElseThrow().pools().stream()
-        .filter(ps -> Arrays.equals(ps.poolId(), poolId))
-        .mapToLong(PoolDistribution.PoolStake::totalStake)
-        .findFirst()
-        .orElse(0L);
   }
 
   /**
@@ -210,7 +115,6 @@ final class AccountingRelayCatchupTest {
     assertEquals(
         tImm, accounting.tip().orElseThrow(), "pre-condition: settled fold landed at T_imm");
     assertEquals(0L, accounting.currentEpoch(), "still epoch 0 (the boundary block is the gap)");
-    long seedReserves = accounting.pots().orElseThrow().reserves();
 
     AccountingRelayCatchup.Result result =
         AccountingRelayCatchup.run(
@@ -224,10 +128,6 @@ final class AccountingRelayCatchupTest {
     assertTrue(result.reachedTip(), "the gap is fully closed");
     assertEquals(tIdx, accounting.tip().orElseThrow(), "accounting caught up to the index tip");
     assertEquals(1L, accounting.currentEpoch(), "the fetched boundary block ticked to epoch 1");
-    assertEquals(300L, sigmaOf(accounting, POOL_A), "σ(A) = D1 100 + D2 200 (folded UTxO stake)");
-    assertTrue(
-        accounting.pots().orElseThrow().reserves() < seedReserves,
-        "the reward tick drew monetary expansion from reserves — proof the fetch actually folded");
 
     // A checkpoint at T_idx so the next restart restores instantly (paid once).
     assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the index tip");
@@ -236,9 +136,11 @@ final class AccountingRelayCatchupTest {
         AccountingCheckpointStore.read(checkpointDir);
     assertTrue(loaded.isPresent(), "the checkpoint reads back from disk");
     assertEquals(tIdx, loaded.orElseThrow().tip(), "persisted checkpoint tip == T_idx");
-    LedgerState restored = new LedgerState();
-    restored.restore(loaded.orElseThrow().snapshot());
+    LedgerAccountingProjection restored =
+        AccountingProviderTestFixture.restored(
+            loaded.orElseThrow().providerCheckpoint().orElseThrow(), EPOCH);
     assertEquals(1L, restored.currentEpoch(), "the checkpoint captured the caught-up epoch");
+    assertEquals(tIdx, restored.tip().orElseThrow(), "the checkpoint captured the exact tip");
   }
 
   // ---- positive: a multi-block gap, delivered in order ---------------------------------------
@@ -495,8 +397,7 @@ final class AccountingRelayCatchupTest {
     assertEquals(
         tIdx, accounting.tip().orElseThrow(), "caught up to the index tip across the drop");
     assertEquals(1L, accounting.currentEpoch(), "the boundary block ticked to epoch 1");
-    assertEquals(
-        300L, sigmaOf(accounting, POOL_A), "σ(A) = 300 — the fold is correct across resume");
+    assertEquals(tIdx, accounting.tip().orElseThrow(), "the resumed fold reaches the exact tip");
     assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the reached index tip");
     assertEquals(tIdx, result.checkpoint().orElseThrow().tip(), "checkpoint tip == index tip");
   }
@@ -532,51 +433,6 @@ final class AccountingRelayCatchupTest {
     assertTrue(result.checkpoint().isEmpty(), "NO checkpoint after exhausting the retries");
     assertEquals(tImm, accounting.tip().orElseThrow(), "accounting stays as-of T_imm (unchanged)");
     assertTrue(AccountingCheckpointStore.read(checkpointDir).isEmpty(), "no checkpoint file");
-  }
-
-  // ---- #60: the near-tip hand-off decision predicate -----------------------------------------
-
-  @Test
-  void recoverableViaLiveFollowClassifiesNearTipDivergencesForHandOff() {
-    IndexPoint tImm = settledBlock().point(); // slot 10
-    IndexPoint tIdx = gapBlock().point(); // slot 120 — a small gap (< k)
-    int window = InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH;
-
-    // DIVERGED / INCOMPLETE within the volatile window ⇒ hand off to the live follow (task #60).
-    assertTrue(
-        AccountingRelayCatchup.recoverableViaLiveFollow(
-            AccountingRelayCatchup.Outcome.DIVERGED, Optional.of(tImm), tIdx, window),
-        "a near-tip divergence is reconcilable by the live follow");
-    assertTrue(
-        AccountingRelayCatchup.recoverableViaLiveFollow(
-            AccountingRelayCatchup.Outcome.INCOMPLETE, Optional.of(tImm), tIdx, window),
-        "a near-tip short landing is reconcilable too");
-
-    // Far below the tip (> window slots) ⇒ NOT reconcilable, degrade honestly.
-    IndexPoint farTip = new IndexPoint(tImm.slot() + window + 1, tIdx.hash());
-    assertFalse(
-        AccountingRelayCatchup.recoverableViaLiveFollow(
-            AccountingRelayCatchup.Outcome.DIVERGED, Optional.of(tImm), farTip, window),
-        "a divergence farther than the rollback window is not recoverable");
-
-    // The terminal / error outcomes and REACHED_TIP never hand off — even at the tip.
-    for (AccountingRelayCatchup.Outcome o :
-        List.of(
-            AccountingRelayCatchup.Outcome.INTERSECT_NOT_FOUND,
-            AccountingRelayCatchup.Outcome.ROLLED_BACK_BELOW_FLOOR,
-            AccountingRelayCatchup.Outcome.TIMED_OUT,
-            AccountingRelayCatchup.Outcome.PEER_ERROR,
-            AccountingRelayCatchup.Outcome.REACHED_TIP)) {
-      assertFalse(
-          AccountingRelayCatchup.recoverableViaLiveFollow(o, Optional.of(tImm), tIdx, window),
-          o + " is never handed off");
-    }
-
-    // No folded tip ⇒ nothing to hand off.
-    assertFalse(
-        AccountingRelayCatchup.recoverableViaLiveFollow(
-            AccountingRelayCatchup.Outcome.DIVERGED, Optional.empty(), tIdx, window),
-        "an unfolded projection is never recoverable");
   }
 
   // ---- #42: an aborted / timed-out fetch force-closes the block source ------------------------

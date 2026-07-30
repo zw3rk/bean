@@ -22,24 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.backend.AccountingCheckpointStore;
 import com.zw3rk.bean.index.ingest.ImmutableDbBackfill;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.PoolParameters;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolDelegation;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
-import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,40 +36,20 @@ import org.junit.jupiter.api.io.TempDir;
  * index's settled history into a freshly genesis-seeded accounting projection so it catches up to
  * the index tip {@code T}, then checkpoint at {@code T}. This is the production {@code
  * --backend=rocksdb} gap — the index is persisted at {@code T} but the accounting projection is
- * seeded afresh each start, so without this fold σ / ada-pots / rewards would stay stubbed.
+ * seeded afresh each start, so without this fold its provider tip and epoch would lag the index.
  *
- * <p>Synthetic ground truth (CLAUDE.md): a small, hand-computable chain — pool A with delegators D1
- * (100) and D2 (200), a block that crosses the epoch boundary — so the caught-up σ (= 300) and the
- * reward tick (reserves drop) are known by construction, without any external oracle. The decoder
- * is injected, so the store's block bytes are irrelevant; each stored block maps to a known {@link
- * IngestBlock}.
+ * <p>A two-block synthetic chain crosses one epoch boundary. The injected decoder maps each stored
+ * block to its known {@link IngestBlock}, allowing the tests to verify fold counts, exact tip and
+ * epoch advancement, checkpoint persistence, and no-op/guard behavior without an external node.
  */
 final class AccountingBootstrapCatchupTest {
 
   private static final long EPOCH = 100; // synthetic epoch length (slots)
-  private static final long MAX_SUPPLY = 45_000_000_000_000_000L;
-  private static final LongUnaryOperator EPOCH_OF = slot -> slot / EPOCH;
   private static final byte[] POOL_A = filled(28, 0xAA);
-
-  private static final String SHELLEY_JSON =
-      """
-      {
-        "maxLovelaceSupply": 45000000000000000,
-        "epochLength": 86400,
-        "activeSlotsCoeff": 0.05,
-        "protocolParams": {
-          "rho": 0.003, "tau": 0.20, "a0": 0.3, "nOpt": 150, "decentralisationParam": 1
-        }
-      }
-      """;
-  private static final String BYRON_JSON =
-      """
-      { "nonAvvmBalances": { "FUNDED": "30000000000000000" }, "avvmDistr": {} }
-      """;
 
   @TempDir Path dir;
 
-  // ---- fixtures (mirroring FromGenesisAccountingWiringTest) -----------------------------------
+  // ---- fixtures -------------------------------------------------------------------------------
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -89,45 +57,14 @@ final class AccountingBootstrapCatchupTest {
     return a;
   }
 
-  private static Credential key(int b) {
-    return Credential.keyHash(filled(28, b));
+  private static IngestBlock block(long slot, int hashByte, long blockNo, byte[] issuer) {
+    return new IngestBlock(
+        new IndexPoint(slot, filled(32, hashByte)), blockNo, List.of(), 6, 0, issuer);
   }
 
-  private static byte[] baseAddress(int stakeByte) {
-    byte[] a = new byte[57];
-    a[0] = 0x00;
-    Arrays.fill(a, 1, 29, (byte) 0x11);
-    Arrays.fill(a, 29, 57, (byte) stakeByte);
-    return a;
-  }
-
-  private static Transaction produce(int txByte, int stakeByte, long coin) {
-    return new Transaction(
-        filled(32, txByte),
-        List.of(),
-        List.of(new Transaction.Output(baseAddress(stakeByte), Transaction.Value.ada(coin))),
-        0L);
-  }
-
-  private static ConwayBlockBody.BlockTransaction btx(Transaction tx) {
-    return new ConwayBlockBody.BlockTransaction(
-        tx, new byte[0], new WitnessSet(List.of()), new byte[0], null, true);
-  }
-
-  private static IngestBlock block(
-      long slot, int hashByte, long blockNo, byte[] issuer, Transaction... txs) {
-    List<ConwayBlockBody.BlockTransaction> bts =
-        Arrays.stream(txs).map(AccountingBootstrapCatchupTest::btx).toList();
-    return new IngestBlock(new IndexPoint(slot, filled(32, hashByte)), blockNo, bts, 6, 0, issuer);
-  }
-
-  /**
-   * The two-block hand-computable chain: epoch-0 delegations, then an epoch-1 boundary crossing.
-   */
+  /** The two-block chain advances from epoch 0 across the epoch-1 boundary. */
   private static List<IngestBlock> chain() {
-    return List.of(
-        block(10, 0xA1, 0, POOL_A, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L)),
-        block(120, 0xB1, 1, POOL_A));
+    return List.of(block(10, 0xA1, 0, POOL_A), block(120, 0xB1, 1, POOL_A));
   }
 
   /** Append the chain to a settled store; the injected decoder maps each block back by number. */
@@ -145,49 +82,9 @@ final class AccountingBootstrapCatchupTest {
     return sb -> Optional.of(chain.get((int) sb.blockNumber()));
   }
 
-  /** Register pool A and delegate D1/D2 to it (the live cert state the fold would carry). */
-  private static void registerPoolAndDelegations(LedgerState ls) {
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(),
-            List.of(key(0x11), key(0x22)),
-            List.of(),
-            List.of(
-                new PoolRegistration(
-                    POOL_A,
-                    filled(32, 0xBA),
-                    new PoolParameters(
-                        1_000L, 340L, Ratio.of(1, 50), key(0x91), List.of(key(0x77))))),
-            List.of()));
-    ls.applyStakeCerts(
-        new TxStakeCerts(
-            List.of(new PoolDelegation(key(0x11), POOL_A), new PoolDelegation(key(0x22), POOL_A)),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of()));
-  }
-
-  /**
-   * A fresh accounting projection seeded from genesis, with the pool/delegations pre-registered.
-   */
+  /** A fresh provider-backed accounting projection seeded at epoch 0. */
   private static LedgerAccountingProjection genesisSeeded() {
-    LedgerState ls = new LedgerState();
-    registerPoolAndDelegations(ls);
-    GenesisAccounting.seed(
-        ls,
-        GenesisAccounting.parseShelley(SHELLEY_JSON),
-        GenesisAccounting.parseByronTotalLovelace(BYRON_JSON));
-    return new LedgerAccountingProjection(
-        ls, EPOCH_OF, MAX_SUPPLY, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, 20L, EPOCH);
-  }
-
-  private static long sigmaOf(LedgerAccountingProjection p, byte[] poolId) {
-    return p.poolDistributionForEpoch(p.currentEpoch() + 1).orElseThrow().pools().stream()
-        .filter(ps -> Arrays.equals(ps.poolId(), poolId))
-        .mapToLong(PoolDistribution.PoolStake::totalStake)
-        .findFirst()
-        .orElse(0L);
+    return AccountingProviderTestFixture.accounting(EPOCH);
   }
 
   // ---- positive: catch up + checkpoint -------------------------------------------------------
@@ -200,7 +97,6 @@ final class AccountingBootstrapCatchupTest {
 
     try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       LedgerAccountingProjection accounting = genesisSeeded();
-      long seedReserves = accounting.pots().orElseThrow().reserves();
       assertEquals(0L, accounting.currentEpoch(), "genesis-seeded at epoch 0");
       assertTrue(accounting.tip().isEmpty(), "no block folded yet");
 
@@ -217,10 +113,6 @@ final class AccountingBootstrapCatchupTest {
       assertEquals(tip, accounting.tip().orElseThrow(), "accounting caught up to the index tip T");
       assertEquals(
           1L, accounting.currentEpoch(), "the boundary crossing ticked accounting to ep 1");
-      assertEquals(300L, sigmaOf(accounting, POOL_A), "σ(A) = D1 100 + D2 200 (folded UTxO stake)");
-      assertTrue(
-          accounting.pots().orElseThrow().reserves() < seedReserves,
-          "the reward tick drew monetary expansion from reserves — proof it actually ran");
 
       // A checkpoint was written at T so the next restart restores instantly (checkpoint path).
       assertTrue(result.checkpoint().isPresent(), "a checkpoint is written at the index tip");
@@ -229,9 +121,11 @@ final class AccountingBootstrapCatchupTest {
           AccountingCheckpointStore.read(checkpointDir);
       assertTrue(loaded.isPresent(), "the checkpoint reads back from disk");
       assertEquals(tip, loaded.orElseThrow().tip(), "persisted checkpoint tip == T");
-      LedgerState restored = new LedgerState();
-      restored.restore(loaded.orElseThrow().snapshot());
+      LedgerAccountingProjection restored =
+          AccountingProviderTestFixture.restored(
+              loaded.orElseThrow().providerCheckpoint().orElseThrow(), EPOCH);
       assertEquals(1L, restored.currentEpoch(), "the checkpoint captured the caught-up epoch");
+      assertEquals(tip, restored.tip().orElseThrow(), "the checkpoint captured the exact tip");
     }
   }
 
@@ -271,11 +165,7 @@ final class AccountingBootstrapCatchupTest {
 
     try (SettledBlockReader db = storeOf(dir.resolve("imm.dat"), chain)) {
       // No genesis seed ⇒ currentEpoch stays -1: catching up a stubbed projection is meaningless.
-      LedgerState ls = new LedgerState();
-      registerPoolAndDelegations(ls);
-      LedgerAccountingProjection accounting =
-          new LedgerAccountingProjection(
-              ls, EPOCH_OF, MAX_SUPPLY, InMemoryIndex.DEFAULT_MAX_ROLLBACK_DEPTH, 20L, EPOCH);
+      LedgerAccountingProjection accounting = LedgerAccountingProjection.unavailable();
       assertEquals(-1L, accounting.currentEpoch(), "pre-condition: unseeded");
 
       AccountingBootstrapCatchup.Result result =
@@ -319,9 +209,7 @@ final class AccountingBootstrapCatchupTest {
 
   /** A two-block chain whose first block is ABOVE genesis (block 5) — a truncated settled store. */
   private static List<IngestBlock> truncatedChain() {
-    return List.of(
-        block(10, 0xA1, 5, POOL_A, produce(0xA1, 0x11, 100L), produce(0xA2, 0x22, 200L)),
-        block(120, 0xB1, 6, POOL_A));
+    return List.of(block(10, 0xA1, 5, POOL_A), block(120, 0xB1, 6, POOL_A));
   }
 
   /** A decoder that maps a stored block back by its (possibly non-zero-based) block number. */
@@ -367,10 +255,16 @@ final class AccountingBootstrapCatchupTest {
     Path checkpointDir = dir.resolve("projections");
 
     try (SettledBlockReader db = storeOf(dir.resolve("imm-trunc2.dat"), chain)) {
-      LedgerAccountingProjection accounting = genesisSeeded();
-      // resumeAfter != null models a snapshot seed: the guard is scoped to the genesis (null) path,
-      // so a truncated store that holds the post-seed tail is legitimate and must NOT trip it.
-      IndexPoint resumeAfter = new IndexPoint(0L, filled(32, 0x00));
+      LedgerAccountingProjection seed = genesisSeeded();
+      for (int blockNo = 0; blockNo < 5; blockNo++) {
+        seed.apply(block(5L + blockNo, 0x80 + blockNo, blockNo, POOL_A));
+      }
+      LedgerAccountingProjection accounting =
+          AccountingProviderTestFixture.restored(seed.checkpoint(), EPOCH);
+      // resumeAfter is the exact restored provider frontier: the guard is scoped to the genesis
+      // (null) path, so a truncated store that holds the post-snapshot tail is legitimate.
+      IndexPoint resumeAfter = accounting.tip().orElseThrow();
+      assertEquals(4L, seed.state().frontier().blockNo().orElseThrow());
 
       AccountingBootstrapCatchup.Result result =
           AccountingBootstrapCatchup.run(

@@ -16,12 +16,10 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentNavigableMap;
@@ -166,12 +164,6 @@ public final class LedgerAccountingHistory {
       out.add(new EpochReward(e.getKey(), e.getValue().getOrDefault(credential, 0L)));
     }
     return out;
-  }
-
-  /** The retained reward history of an owner-neutral staking credential. */
-  public List<EpochReward> rewardHistoryOf(CredentialRef credential) {
-    Objects.requireNonNull(credential, "credential");
-    return rewardHistoryOf(new Credential(credential.script(), credential.hash()));
   }
 
   /** One (epoch, reward-amount) point of a reward account's per-epoch reward history. */

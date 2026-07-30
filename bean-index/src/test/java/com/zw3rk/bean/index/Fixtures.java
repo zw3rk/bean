@@ -18,7 +18,6 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.index.http.scan.ScanGovApi;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -40,8 +39,6 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.LongSupplier;
-import java.util.function.ToLongFunction;
 
 /** Small deterministic builders shared across bean-index tests. */
 public final class Fixtures {
@@ -53,21 +50,6 @@ public final class Fixtures {
       registryCredential(Credential credential) {
     return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
         credential.isScript(), credential.hash());
-  }
-
-  /**
-   * Exercise the real package-private legacy governance adapter while exposing only its neutral
-   * query service to HTTP-package and regression tests.
-   */
-  public static ScanGovApi.GovernanceQueryService legacyGovernanceQueries(
-      LedgerProjection ledger,
-      GovernanceStateTracker governance,
-      ToLongFunction<Credential> stakeOf,
-      CommitteeStateTracker committee,
-      LongSupplier currentEpoch,
-      LedgerAccountingProjection accounting) {
-    return LegacyGovernanceAccountingAdapter.createForTesting(
-        ledger, governance, stakeOf, committee, currentEpoch, accounting);
   }
 
   public static byte[] bytes(int len, int fill) {

@@ -30,6 +30,9 @@ import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ProtocolIdentity;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ProtocolView;
+import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.RationalView;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.MemorySegment;
@@ -40,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -76,6 +80,28 @@ final class GenesisPParamsAssemblyTest {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+  }
+
+  private static ProtocolView completeView(ProtocolParams p) {
+    return new ProtocolView(
+        new ProtocolIdentity("CONWAY", new byte[32], true),
+        p.minFeeA(),
+        p.minFeeB(),
+        p.keyDeposit(),
+        p.poolDeposit(),
+        p.maxTxSize(),
+        p.coinsPerUtxoByte(),
+        p.collateralPercentage(),
+        p.maxValSize(),
+        p.maxCollateralInputs(),
+        rational(p.priceMem()),
+        rational(p.priceSteps()),
+        p.govActionDeposit(),
+        OptionalLong.empty());
+  }
+
+  private static RationalView rational(Ratio value) {
+    return value == null ? null : new RationalView(value.numerator(), value.denominator());
   }
 
   private static final String SHELLEY = fixture("preview-shelley-genesis.json");
@@ -168,7 +194,7 @@ final class GenesisPParamsAssemblyTest {
     ProtocolParams complete =
         SnapshotLoader.protocolParamsFromArray(
             GenesisAccounting.assembleConwayPParamsArray(SHELLEY, ALONZO, CONWAY));
-    String json = new ScanNetworkApi(null, complete, true).protocolParameters();
+    String json = ScanNetworkApi.protocolOnly(completeView(complete)).protocolParameters();
     assertTrue(json.contains("\"utxoCostPerByte\":4310"), json);
     assertTrue(json.contains("\"collateralPercent\":150"), json);
     assertTrue(json.contains("\"maxValueSize\":5000"), json);

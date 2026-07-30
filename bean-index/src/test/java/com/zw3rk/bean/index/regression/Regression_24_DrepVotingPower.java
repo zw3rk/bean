@@ -16,68 +16,94 @@
  */
 package com.zw3rk.bean.index.regression;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.index.AccountingProviderTestFixture;
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.GovernanceStateTracker;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.index.http.scan.ScanGovApi;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.index.LedgerAccountingProjection;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.function.ToLongFunction;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for task #24 (cardanoscan governance stubs). The DRep {@code votingPower} field was
- * null-stubbed because the vote-delegation → DRep edge is dropped by {@link LedgerProjection} (its
- * {@code delegate()} keeps only the stake→pool half of a delegation and returns {@code null} for
- * the vote target). This pins the <b>combined stake+vote</b> case: a {@code stake_vote_reg_deleg}
- * certificate delegates a credential's stake to a pool <em>and</em> its vote to a DRep — the vote
- * half {@link LedgerProjection} discards. The {@link GovernanceStateTracker} must attribute that
- * credential's stake to the DRep so {@link ScanGovApi} serves a real {@code votingPower} instead of
- * {@code null}.
+ * Regression for task #24: the public provider preserves the vote half of a combined {@code
+ * stake_vote_reg_deleg} certificate and attributes the frozen stake to its DRep.
  */
 final class Regression_24_DrepVotingPower {
 
+  private static final long EPOCH_SLOTS = 86_400L;
+
+  private static LedgerAccountingProjection conwayAccounting() {
+    LedgerAccountingProjection accounting = AccountingProviderTestFixture.accounting();
+    int[] majors = {2, 3, 4, 5, 7, 9};
+    for (int index = 0; index < majors.length; index++) {
+      accounting.apply(
+          new IngestBlock(
+              Fixtures.point((index + 1L) * EPOCH_SLOTS, 0x40 + index),
+              index,
+              List.of(),
+              majors[index],
+              0));
+    }
+    return accounting;
+  }
+
+  private static IngestBlock emptyBlock(long slot, int hash, long blockNo) {
+    return new IngestBlock(Fixtures.point(slot, hash), blockNo, List.of(), 9, 0);
+  }
+
+  private static BlockTransaction stakeVoteRegistration(
+      byte[] staker, byte[] drep, byte[] pool, long coin) {
+    byte[] address = Fixtures.baseAddress(0x11, 0x01);
+    System.arraycopy(staker, 0, address, 29, staker.length);
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(4)
+            .writeArrayHeader(2);
+    body.writeArrayHeader(4).writeUInt(16).writeArrayHeader(2).writeUInt(0).writeBytes(drep);
+    body.writeUInt(0).writeNull();
+    body.writeArrayHeader(5).writeUInt(13).writeArrayHeader(2).writeUInt(0).writeBytes(staker);
+    body.writeBytes(pool).writeArrayHeader(2).writeUInt(0).writeBytes(drep).writeUInt(0);
+    byte[] cbor = body.toByteArray();
+    return new BlockTransaction(
+        ConwayTx.decodeBody(cbor), cbor, Fixtures.emptyWits(), new byte[0], null, true);
+  }
+
   @Test
-  void stakeVoteDelegationAttributesStakeToTheDRep() {
-    Credential drep = Credential.keyHash(Fixtures.hash28(0xA0));
-    Credential staker = Credential.keyHash(Fixtures.hash28(0x01));
+  void stakeVoteDelegationAttributesFrozenStakeThroughTheProviderFacade() {
+    byte[] drep = Fixtures.hash28(0xA0);
+    byte[] staker = Fixtures.hash28(0x01);
     byte[] pool = Fixtures.hash28(0x0B);
-
-    LedgerProjection ledger = new LedgerProjection();
-    ledger.apply(
+    LedgerAccountingProjection accounting = conwayAccounting();
+    accounting.apply(
         new IngestBlock(
-            Fixtures.point(100, 0xA1),
-            1,
-            List.of(
-                Fixtures.btxStateEvents(
-                    Fixtures.txCerts(
-                        0x10, List.of(new Cert.RegDRep(drep, 500_000L, Optional.empty())))))));
+            Fixtures.point(6L * EPOCH_SLOTS + 1L, 0x51),
+            6,
+            List.of(stakeVoteRegistration(staker, drep, pool, 42_000_000L)),
+            9,
+            0));
+    accounting.apply(emptyBlock(7L * EPOCH_SLOTS, 0x52, 7));
+    accounting.apply(emptyBlock(8L * EPOCH_SLOTS, 0x53, 8));
 
-    // A stake_vote_reg_deleg: stake → pool AND vote → drep (the vote half LedgerProjection drops).
-    GovernanceStateTracker gov = new GovernanceStateTracker();
-    gov.apply(
-        new IngestBlock(
-            Fixtures.point(200, 0xB2),
-            2,
-            List.of(
-                Fixtures.btxCerts(
-                    true,
-                    new Cert.RegDeleg(
-                        staker,
-                        new Cert.Delegatee.StakeVote(pool, new Cert.DRep.Cred(drep)),
-                        2_000_000L)))));
-
-    ToLongFunction<Credential> stake = c -> Map.of(staker, 42_000_000L).getOrDefault(c, 0L);
-    ScanGovApi api =
-        new ScanGovApi(
-            ledger, Fixtures.legacyGovernanceQueries(ledger, gov, stake, null, null, null));
-    String drepJson = api.drep(Fixtures.registryCredential(drep)).orElseThrow();
-    assertTrue(drepJson.contains("\"votingPower\":42000000"), drepJson);
+    assertEquals(
+        OptionalLong.of(42_000_000L), accounting.drepVotingPower(new Credential(false, drep)));
   }
 }

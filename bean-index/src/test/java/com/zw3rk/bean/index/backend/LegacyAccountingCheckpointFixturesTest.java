@@ -82,7 +82,7 @@ final class LegacyAccountingCheckpointFixturesTest {
     assertArrayEquals(
         HEX.parseHex(manifest.getProperty("tipHash")),
         reader.readByteString().toArray(ValueLayout.JAVA_BYTE));
-    reader.readByteString(); // LedgerStateCheckpointCodec payload.
+    byte[] legacyLedgerCheckpoint = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
     if (expectedVersion == 2) {
       reader.skipValue(); // LiveStake.
       reader.skipValue(); // Accumulators.
@@ -99,10 +99,19 @@ final class LegacyAccountingCheckpointFixturesTest {
         AccountingCheckpointStore.read(fixtureDir).orElseThrow();
     assertEquals(Long.parseLong(manifest.getProperty("tipSlot")), loaded.tip().slot());
     assertArrayEquals(HEX.parseHex(manifest.getProperty("tipHash")), loaded.tip().hash());
-    assertEquals(complete, loaded.hasCompleteStake());
-    assertTrue(
-        expectedVersion != 1 || loaded.liveStake().isEmpty(),
-        "v1 must not acquire a fabricated live-stake seed");
+    assertEquals(
+        expectedVersion == 1
+            ? AccountingCheckpointStore.Format.BEAN_V1
+            : AccountingCheckpointStore.Format.BEAN_V2,
+        loaded.format());
+    assertTrue(loaded.providerCheckpoint().isEmpty(), "Bean formats are conversion-only inputs");
+    AccountingCheckpointStore.LegacyImport legacy = loaded.legacyImport().orElseThrow();
+    assertArrayEquals(legacyLedgerCheckpoint, legacy.ledgerCheckpoint());
+    if (expectedVersion == 1) {
+      assertEquals(0L, legacy.accumulators().txThisEpoch());
+      assertTrue(legacy.accumulators().lifetimeBlocks().isEmpty());
+      assertTrue(legacy.accumulators().lifetimePoolRewards().isEmpty());
+    }
   }
 
   private static Properties resourceProperties(String name) throws Exception {

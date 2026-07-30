@@ -72,7 +72,7 @@ final class ScanStubsRegistryTest {
     collect(emitted, ScanStubs.EPOCH, ScanGoldenScenario.render("epoch", Map.of()));
     collect(emitted, ScanStubs.GOVERNANCE, ScanGoldenScenario.render("drep", Map.of()));
     collect(emitted, ScanStubs.GOVERNANCE, ScanGoldenScenario.render("govAction", govIn()));
-    // The constitutional-committee state (no CommitteeStateTracker wired ⇒ null-stubbed).
+    // The constitutional-committee state (no provider committee query wired ⇒ null-stubbed).
     collect(emitted, ScanStubs.GOVERNANCE, new ScanGovApi(new LedgerProjection()).committeeState());
 
     assertEquals(
