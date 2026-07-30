@@ -7,60 +7,22 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: check-shared-path-placement.sh [--require-cut-ready] \
-  [--coordinate-transition-record FILE | --coordinate-terminal-closure FILE] \
-  [--coordinate-zw3rk-owner-manifest FILE \
-   --coordinate-bitgongjakso-owner-manifest FILE \
-   --coordinate-kalxas-owner-manifest FILE \
-   --coordinate-acceptance-manifest FILE] \
-  [REPOSITORY]
+usage: check-shared-path-placement.sh [--require-cut-ready] [REPOSITORY]
 
 Validate that every tracked path classified generated/shared-contract has exactly one explicit
 owner-root, coordinator-only, or retire-before-cut placement.
 
 --require-cut-ready also pins the manifest and catalog to HEAD and rejects authority-blocked rows.
 It does not prove that destination repositories have been materialized or grant D-01B authority.
-A coordinate placement marked READY is accepted only with an exact reviewed candidate transition
-record or exact external terminal closure and the three owner plus acceptance manifests it binds.
 EOF
 }
 
 REQUIRE_CUT_READY=0
 ROOT_ARG=
-COORDINATE_TRANSITION_RECORD=
-COORDINATE_TERMINAL_CLOSURE=
-COORDINATE_ZW3RK_OWNER_MANIFEST=
-COORDINATE_BITGONG_OWNER_MANIFEST=
-COORDINATE_KALXAS_OWNER_MANIFEST=
-COORDINATE_ACCEPTANCE_MANIFEST=
 while (($#)); do
   case "$1" in
     --require-cut-ready)
       REQUIRE_CUT_READY=1
-      ;;
-    --coordinate-transition-record)
-      shift
-      COORDINATE_TRANSITION_RECORD=${1-}
-      ;;
-    --coordinate-terminal-closure)
-      shift
-      COORDINATE_TERMINAL_CLOSURE=${1-}
-      ;;
-    --coordinate-zw3rk-owner-manifest)
-      shift
-      COORDINATE_ZW3RK_OWNER_MANIFEST=${1-}
-      ;;
-    --coordinate-bitgongjakso-owner-manifest)
-      shift
-      COORDINATE_BITGONG_OWNER_MANIFEST=${1-}
-      ;;
-    --coordinate-kalxas-owner-manifest)
-      shift
-      COORDINATE_KALXAS_OWNER_MANIFEST=${1-}
-      ;;
-    --coordinate-acceptance-manifest)
-      shift
-      COORDINATE_ACCEPTANCE_MANIFEST=${1-}
       ;;
     -h|--help)
       usage
@@ -87,74 +49,6 @@ if [[ -z "$ROOT_ARG" ]]; then
   ROOT_ARG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fi
 ROOT=$(cd "$ROOT_ARG" && pwd -P)
-
-coordinate_status=$(
-  awk -F '\t' \
-    '$1 == "config/architecture/owner-root-coordinate-conversion.tsv" {
-      count += 1
-      status = $8
-    }
-    END {
-      if (count == 1) {
-        print status
-      }
-    }' "$ROOT/config/architecture/shared-path-placement.tsv"
-)
-if [[ "$REQUIRE_CUT_READY" == 1 && "$coordinate_status" == READY ]]; then
-  [[ -z "$COORDINATE_TRANSITION_RECORD" \
-    || -z "$COORDINATE_TERMINAL_CLOSURE" ]] \
-    || {
-      printf '%s\n' \
-        "shared-path placement: coordinate transition record and terminal closure are mutually exclusive" \
-        >&2
-      exit 1
-    }
-  if [[ -z "$COORDINATE_TRANSITION_RECORD" \
-    && -z "$COORDINATE_TERMINAL_CLOSURE" ]]; then
-    printf '%s\n' \
-      "shared-path placement: READY coordinate placement requires an exact transition record or terminal closure" \
-      >&2
-    exit 1
-  fi
-  coordinate_evidence_count=0
-  for coordinate_evidence in \
-    "$COORDINATE_ZW3RK_OWNER_MANIFEST" \
-    "$COORDINATE_BITGONG_OWNER_MANIFEST" \
-    "$COORDINATE_KALXAS_OWNER_MANIFEST" \
-    "$COORDINATE_ACCEPTANCE_MANIFEST"; do
-    [[ -z "$coordinate_evidence" ]] \
-      || coordinate_evidence_count=$((coordinate_evidence_count + 1))
-  done
-  [[ "$coordinate_evidence_count" -eq 4 ]] \
-    || {
-      printf '%s\n' \
-        "shared-path placement: READY coordinate placement requires all three owner manifests and the acceptance manifest" \
-        >&2
-      exit 1
-    }
-  coordinate_checker="$ROOT/scripts/check-owner-coordinate-conversion.sh"
-  [[ -x "$coordinate_checker" && -f "$coordinate_checker" \
-    && ! -L "$coordinate_checker" ]] \
-    || {
-      printf '%s\n' \
-        "shared-path placement: committed owner coordinate checker is absent or non-executable" \
-        >&2
-      exit 1
-    }
-  coordinate_record_option=--transition-record
-  coordinate_record=$COORDINATE_TRANSITION_RECORD
-  if [[ -n "$COORDINATE_TERMINAL_CLOSURE" ]]; then
-    coordinate_record_option=--terminal-closure
-    coordinate_record=$COORDINATE_TERMINAL_CLOSURE
-  fi
-  "$coordinate_checker" \
-    "$coordinate_record_option" "$coordinate_record" \
-    --zw3rk-owner-manifest "$COORDINATE_ZW3RK_OWNER_MANIFEST" \
-    --bitgongjakso-owner-manifest "$COORDINATE_BITGONG_OWNER_MANIFEST" \
-    --kalxas-owner-manifest "$COORDINATE_KALXAS_OWNER_MANIFEST" \
-    --acceptance-manifest "$COORDINATE_ACCEPTANCE_MANIFEST" \
-    "$ROOT" >/dev/null
-fi
 
 exec perl - "$ROOT" "$REQUIRE_CUT_READY" <<'PERL'
 use strict;
@@ -524,6 +418,22 @@ for my $field_value (
   require_exact(
     $catalog_path, $field_value->[0], $field_value->[1],
     "$catalog_path must be READY without an external archive authority");
+}
+
+my $coordinate_contract_path =
+  "config/architecture/owner-root-coordinate-conversion.tsv";
+for my $field_value (
+  ["disposition", "split-coordinator-only"],
+  ["roots", "-"],
+  ["destination", "-"],
+  ["generator", "-"],
+  ["authority", "split-coordinator"],
+  ["gate", "-"],
+  ["status", "READY"],
+) {
+  require_exact(
+    $coordinate_contract_path, $field_value->[0], $field_value->[1],
+    "$coordinate_contract_path must be a READY coordinator-only source contract");
 }
 
 my @stale_kalxas_chain = qw(

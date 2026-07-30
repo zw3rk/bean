@@ -16,11 +16,12 @@ usage: run-local-three-owner-split.sh materialize
        --protected-bitgongjakso-www ABSOLUTE_DIR
        --protected-bitgongjakso-www-head SHA
 
-The source must be clean at CUT_SHA and every output/evidence path must be absent. The command
-runs the strict source-closure gates, validates the immutable zw3rk artifact tuple and independently
-reviewed owner cold-proof bundles, invokes the committed history filters, installs the exact reviewed
-locks and verification metadata, assembles byte-exact legal roots, and runs policy plus empty-cache
-cold checks. It does not change the source, create a remote, push, deploy, or prune zw3rk.
+The source must be clean at CUT_SHA and every output/evidence path must be absent. The command runs
+nine strict source-closure gates, including the coordinate contract before shared-path placement,
+validates the immutable zw3rk artifact tuple and independently reviewed owner cold-proof bundles,
+invokes the committed history filters, installs the exact reviewed locks and verification metadata,
+assembles byte-exact legal roots, and runs policy plus empty-cache cold checks. It does not change
+the source, create a remote, push, deploy, or prune zw3rk.
 
 Failure handling is intentionally simple: inspect the failure, remove all four explicit
 output/evidence paths, and rerun this exact command. No hidden continuation state is written.
@@ -181,6 +182,7 @@ require_source_tools() {
   local path
   for path in \
     scripts/check-three-owner-extraction-manifests.sh \
+    scripts/check-owner-coordinate-conversion.sh \
     scripts/check-shared-path-placement.sh \
     scripts/check-repository-boundary-contracts.sh \
     scripts/check-bean-supported-api.sh \
@@ -203,12 +205,13 @@ run_source_closure() {
   local artifact_repository=$3
   "$repository/scripts/check-three-owner-extraction-manifests.sh" \
     --require-final "$repository"
+  "$repository/scripts/check-owner-coordinate-conversion.sh" "$repository"
   "$repository/scripts/check-shared-path-placement.sh" \
     --require-cut-ready "$repository"
   "$repository/scripts/check-repository-boundary-contracts.sh" \
     --require-source-ready "$repository"
   "$repository/scripts/check-bean-supported-api.sh" \
-    --epoch R12 --require-remediated "$repository"
+    --epoch R12 --require-source-closed "$repository"
   "$repository/scripts/check-local-artifact-publication.sh" "$repository"
   "$repository/scripts/check-owner-root-templates.sh" "$repository"
   "$repository/scripts/architecture/check-cut-history-maps.sh" \

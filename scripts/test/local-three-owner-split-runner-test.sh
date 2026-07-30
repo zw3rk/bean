@@ -50,8 +50,8 @@ write_supported_api_gate() {
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$#" -eq 4 && "$1" == --epoch && "$2" == R12 \
-  && "$3" == --require-remediated && -d "$4" ]] || {
-  printf 'fixture supported API gate requires strict R12 with no waiver\n' >&2
+  && "$3" == --require-source-closed && -d "$4" ]] || {
+  printf 'fixture supported API gate requires source-closed R12\n' >&2
   exit 1
 }
 printf '%s\t%s\n' "${0##*/}" "$*" >>"${BEAN_SPLIT_TEST_GATE_LOG:?}"
@@ -282,6 +282,7 @@ for owner in kalxas bitgongjakso; do
 done
 for gate in \
   scripts/check-three-owner-extraction-manifests.sh \
+  scripts/check-owner-coordinate-conversion.sh \
   scripts/check-shared-path-placement.sh \
   scripts/check-repository-boundary-contracts.sh \
   scripts/check-local-artifact-publication.sh \
@@ -373,11 +374,17 @@ for rejected_word in prepare publish recover rollback resume sealed archive fina
 done
 
 "$RUNNER" "${common_args[@]}"
-[[ $(wc -l <"$gate_log" | tr -d ' ') == 8 ]] \
-  || fail "runner did not execute all eight strict source gates"
+[[ $(wc -l <"$gate_log" | tr -d ' ') == 9 ]] \
+  || fail "runner did not execute all nine strict source-closure gates"
 physical_source=$(cd "$source_repository" && pwd -P)
-grep -Fxq $'check-bean-supported-api.sh\t--epoch R12 --require-remediated '"$physical_source" \
-  "$gate_log" || fail "supported API gate was not strict and waiver-free"
+grep -Fxq $'check-bean-supported-api.sh\t--epoch R12 --require-source-closed '"$physical_source" \
+  "$gate_log" || fail "supported API gate did not require source closure"
+[[ $(sed -n '2p' "$gate_log") == \
+  $'check-owner-coordinate-conversion.sh\t'"$physical_source" ]] \
+  || fail "coordinate contract gate did not run before shared placement"
+[[ $(sed -n '3p' "$gate_log") == \
+  $'check-shared-path-placement.sh\t--require-cut-ready '"$physical_source" ]] \
+  || fail "shared placement did not run immediately after the coordinate contract gate"
 [[ $(wc -l <"$cold_log" | tr -d ' ') == 2 ]] \
   || fail "runner did not run both cold owner checks"
 

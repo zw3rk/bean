@@ -35,6 +35,21 @@ expect_failure() {
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 
+help=$("$CHECKER" --help)
+for retired_option in \
+  --coordinate-transition-record \
+  --coordinate-terminal-closure \
+  --coordinate-zw3rk-owner-manifest \
+  --coordinate-bitgongjakso-owner-manifest \
+  --coordinate-kalxas-owner-manifest \
+  --coordinate-acceptance-manifest; do
+  [[ "$help" != *"$retired_option"* ]] \
+    || fail "placement help retains retired evidence option: $retired_option"
+  expect_failure "retired placement evidence option $retired_option" \
+    "unknown option: $retired_option" \
+    "$CHECKER" "$retired_option" "$ROOT"
+done
+
 required_coordinator_paths=(
   lode/handoff/2026-07-27-owner-proof-generation-package.md
   lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md
@@ -68,14 +83,16 @@ assert_contains "base shared-set evidence" "$output" \
 assert_contains "current expanded set" "$output" \
   $'SHARED_SET\tpaths=221\tsha256=61477d1a0711da591935eb8e98721b6280bf254532282caebaf32b812ff68ca2'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=6f20e3072968e9452d9b3d10ae1223d897b43c416110cd527db5ce339ed2d2d2\trows=221'
+  $'PLACEMENT_CATALOG\tsha256=ae7f763afe216ad47841ac5d021ca2c23ed5dc7ae5fd4dde43cd3e250f81ccc2\trows=221'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
-[[ "$blocker_count" == "1" ]] \
-  || fail "expected exactly one remaining placement blocker, got $blocker_count"
-assert_contains "coordinate conversion remains explicit" "$output" \
-  $'BLOCKED\tconfig/architecture/owner-root-coordinate-conversion.tsv\tcoordinate-conversion-and-cold-owner-proof'
+[[ "$blocker_count" == "0" ]] \
+  || fail "expected no remaining placement blockers, got $blocker_count"
+grep -Fqxe \
+  $'config/architecture/owner-root-coordinate-conversion.tsv\tsplit-coordinator-only\t-\t-\t-\tsplit-coordinator\t-\tREADY' \
+  "$ROOT/$CATALOG_REL" \
+  || fail "coordinate contract is not an exact READY coordinator-only placement"
 
 fixture="$TMP/source"
 git clone -q --shared "$ROOT" "$fixture"
@@ -124,9 +141,10 @@ fi
 cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
 
-expect_failure "cut-ready rejects authority blockers" \
-  "--require-cut-ready rejects 1 blocked or planned placements" \
-  "$CHECKER" --require-cut-ready "$fixture"
+cut_ready_output=$("$CHECKER" --require-cut-ready "$fixture" 2>&1) \
+  || fail "cut-ready placement unexpectedly failed: $cut_ready_output"
+assert_contains "cut-ready placement pass" "$cut_ready_output" \
+  $'PASS\tShared-path placement is explicit and complete'
 
 restore_fixture() {
   cp "$catalog_backup" "$catalog"
