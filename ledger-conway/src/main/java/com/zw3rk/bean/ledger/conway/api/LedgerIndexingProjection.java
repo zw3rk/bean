@@ -20,7 +20,6 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
-import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
@@ -171,11 +170,15 @@ public final class LedgerIndexingProjection {
       boolean hasExactRawBody) {
     WitnessArtifacts artifacts = projectArtifacts(witnesses);
     DeclaredBody declared = declaredBody(body, rawBody, hasExactRawBody);
+    LedgerStateEventProjection.Events stateEvents =
+        phase2Valid
+            ? LedgerStateEventProjection.fromTransaction(body)
+            : LedgerStateEventProjection.Events.EMPTY;
     AppliedEffects effects =
         phase2Valid
-            ? validEffects(body, declared, artifacts.redeemers())
+            ? validEffects(body, declared, artifacts.redeemers(), stateEvents.stake())
             : invalidEffects(body, declared);
-    return new IndexingView(transaction, declared, effects, artifacts);
+    return new IndexingView(transaction, declared, effects, artifacts, stateEvents);
   }
 
   private static DeclaredBody declaredBody(
@@ -201,7 +204,10 @@ public final class LedgerIndexingProjection {
   }
 
   private static AppliedEffects validEffects(
-      Transaction transaction, DeclaredBody declared, List<Redeemer> redeemers) {
+      Transaction transaction,
+      DeclaredBody declared,
+      List<Redeemer> redeemers,
+      List<LedgerStateEventProjection.StakeEvent> stakeEvents) {
     Map<Integer, Redeemer> spendRedeemers = new HashMap<>();
     for (Redeemer redeemer : redeemers) {
       if (redeemer.purpose() == RedeemerPurpose.SPEND && redeemer.cbor().length > 0) {
@@ -220,7 +226,7 @@ public final class LedgerIndexingProjection {
     for (int i = 0; i < declared.outputs().size(); i++) {
       outputs.add(new CreatedOutput(i, declared.outputs().get(i)));
     }
-    return new AppliedEffects(spends, outputs, declared.mint(), stakeChanges(transaction));
+    return new AppliedEffects(spends, outputs, declared.mint(), stakeChanges(stakeEvents));
   }
 
   private static AppliedEffects invalidEffects(Transaction transaction, DeclaredBody declared) {
@@ -283,56 +289,36 @@ public final class LedgerIndexingProjection {
         redeemer.exUnitsSteps());
   }
 
-  private static List<StakeChange> stakeChanges(Transaction transaction) {
+  private static List<StakeChange> stakeChanges(
+      List<LedgerStateEventProjection.StakeEvent> stakeEvents) {
     List<StakeChange> changes = new ArrayList<>();
-    for (Cert certificate : transaction.certificates().certs()) {
-      switch (certificate) {
-        case Cert.RegStaking registration ->
+    for (LedgerStateEventProjection.StakeEvent event : stakeEvents) {
+      switch (event) {
+        case LedgerStateEventProjection.StakeRegistered registration ->
             changes.add(
                 new StakeChange(
                     StakeChangeKind.REGISTER,
-                    projectCredential(registration.stake()),
+                    projectCredential(registration.credential()),
                     Optional.empty()));
-        case Cert.UnRegStaking deregistration ->
+        case LedgerStateEventProjection.StakeUnregistered deregistration ->
             changes.add(
                 new StakeChange(
                     StakeChangeKind.DEREGISTER,
-                    projectCredential(deregistration.stake()),
+                    projectCredential(deregistration.credential()),
                     Optional.empty()));
-        case Cert.DelegStaking delegation ->
+        case LedgerStateEventProjection.StakeDelegated delegation ->
             changes.add(
                 new StakeChange(
                     StakeChangeKind.DELEGATE,
-                    projectCredential(delegation.stake()),
-                    pool(delegation.delegatee())));
-        case Cert.RegDeleg registrationAndDelegation -> {
-          Credential credential = projectCredential(registrationAndDelegation.stake());
-          changes.add(new StakeChange(StakeChangeKind.REGISTER, credential, Optional.empty()));
-          changes.add(
-              new StakeChange(
-                  StakeChangeKind.DELEGATE,
-                  credential,
-                  pool(registrationAndDelegation.delegatee())));
-        }
-        default -> {
-          // Pool, DRep, and committee certificates belong to LedgerStateEventProjection.
-        }
+                    projectCredential(delegation.credential()),
+                    delegation.pool().map(pool -> new Pool(pool.id()))));
       }
     }
     return List.copyOf(changes);
   }
 
-  private static Optional<Pool> pool(Cert.Delegatee delegatee) {
-    return switch (delegatee) {
-      case Cert.Delegatee.Stake stake -> Optional.of(new Pool(stake.poolId()));
-      case Cert.Delegatee.StakeVote stakeAndVote -> Optional.of(new Pool(stakeAndVote.poolId()));
-      case Cert.Delegatee.Vote ignored -> Optional.empty();
-    };
-  }
-
-  private static Credential projectCredential(
-      com.zw3rk.bean.ledger.conway.Credential credential) {
-    return new Credential(credential.isScript(), credential.hash());
+  private static Credential projectCredential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
   }
 
   private static LedgerTransactionProjection.Input projectInput(Transaction.Input input) {
@@ -488,13 +474,15 @@ public final class LedgerIndexingProjection {
       LedgerTransactionProjection.TransactionView transaction,
       DeclaredBody declared,
       AppliedEffects effects,
-      WitnessArtifacts artifacts) {
+      WitnessArtifacts artifacts,
+      LedgerStateEventProjection.Events stateEvents) {
 
     public IndexingView {
       Objects.requireNonNull(transaction, "transaction");
       Objects.requireNonNull(declared, "declared");
       Objects.requireNonNull(effects, "effects");
       Objects.requireNonNull(artifacts, "artifacts");
+      Objects.requireNonNull(stateEvents, "stateEvents");
     }
   }
 

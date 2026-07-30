@@ -61,15 +61,13 @@ final class LedgerStateEventProjectionTest {
     assertEquals(OptionalLong.of(2_000_000L), registered.deposit());
 
     LedgerStateEventProjection.StakeDelegated delegated =
-        assertInstanceOf(
-            LedgerStateEventProjection.StakeDelegated.class, events.stake().get(1));
+        assertInstanceOf(LedgerStateEventProjection.StakeDelegated.class, events.stake().get(1));
     assertArrayEquals(pool, delegated.pool().orElseThrow().id());
 
     assertEquals(2, events.committee().size());
     LedgerStateEventProjection.CommitteeHotAuthorized authorized =
         assertInstanceOf(
-            LedgerStateEventProjection.CommitteeHotAuthorized.class,
-            events.committee().getFirst());
+            LedgerStateEventProjection.CommitteeHotAuthorized.class, events.committee().getFirst());
     assertArrayEquals(cold.hash(), authorized.cold().hash());
     assertArrayEquals(hot.hash(), authorized.hot().hash());
     assertInstanceOf(

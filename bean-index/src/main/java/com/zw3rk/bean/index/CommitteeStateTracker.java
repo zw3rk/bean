@@ -16,13 +16,12 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.UnitInterval;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
@@ -47,11 +46,11 @@ import java.util.Optional;
  * block carries:
  *
  * <ul>
- *   <li>{@link Cert.AuthHotCommittee} (on-chain tag 14, {@code auth_committee_hot}) — a member
- *       authorizes (or rotates to) a hot credential; committee members never vote with their cold
- *       key directly. Applied only to a cold credential that is a current member.
- *   <li>{@link Cert.ResignColdCommittee} (on-chain tag 15, {@code resign_committee_cold}) — a
- *       member resigns; its hot credential stops counting. It stays in the committee map (still a
+ *   <li>{@link LedgerStateEventProjection.CommitteeHotAuthorized} ({@code auth_committee_hot}) — a
+ *       member authorizes (or rotates to) a hot credential; committee members never vote with their
+ *       cold key directly. Applied only to a cold credential that is a current member.
+ *   <li>{@link LedgerStateEventProjection.CommitteeColdResigned} ({@code resign_committee_cold}) —
+ *       a member resigns; its hot credential stops counting. It stays in the committee map (still a
  *       cold member until its term expires or an {@code UpdateCommittee} removes it) but holds no
  *       counting hot credential.
  * </ul>
@@ -77,7 +76,7 @@ import java.util.Optional;
  * the committee from the snapshot and folds auth/resign cast <em>after</em> the snapshot; a
  * from-genesis fold that seeds no committee sees only the certs (and cannot attribute a term epoch
  * to a cold credential it never saw seeded, so it ignores such certs — documented in {@link
- * #foldCert}).
+ * #foldCommitteeEvent}).
  *
  * <p>Thread-confined: folds on the single index-writer thread, exactly like {@link
  * LedgerProjection}.
@@ -215,13 +214,10 @@ public final class CommitteeStateTracker {
     for (GovAction enacted : enactedActions) {
       foldEnacted(undo, enacted);
     }
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
-        continue; // phase-2-failed txs apply no certificates (only collateral)
-      }
-      Transaction tx = btx.tx();
-      for (Cert cert : tx.certificates().certs()) {
-        foldCert(undo, cert);
+    for (var transaction : block.transactions()) {
+      for (LedgerStateEventProjection.CommitteeEvent event :
+          LedgerIndexingProjection.fromBlockTransaction(transaction).stateEvents().committee()) {
+        foldCommitteeEvent(undo, event);
       }
     }
     undoLog.addLast(undo);
@@ -234,14 +230,17 @@ public final class CommitteeStateTracker {
   /**
    * Fold a committee authorization / resignation certificate; other certs carry no committee edge.
    */
-  private void foldCert(Undo undo, Cert cert) {
-    switch (cert) {
-      case Cert.AuthHotCommittee a -> authHot(undo, a.cold(), a.hot());
-      case Cert.ResignColdCommittee r -> resignCold(undo, r.cold());
-      default -> {
-        /* non-committee certs carry no committee-membership edge */
-      }
+  private void foldCommitteeEvent(Undo undo, LedgerStateEventProjection.CommitteeEvent event) {
+    switch (event) {
+      case LedgerStateEventProjection.CommitteeHotAuthorized authorization ->
+          authHot(undo, credential(authorization.cold()), credential(authorization.hot()));
+      case LedgerStateEventProjection.CommitteeColdResigned resignation ->
+          resignCold(undo, credential(resignation.cold()));
     }
+  }
+
+  private static Credential credential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
   }
 
   /**
