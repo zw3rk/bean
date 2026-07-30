@@ -356,6 +356,7 @@ classify	generated/shared-contract	literal	scripts/test/classify-lode-ownership-
 classify	generated/shared-contract	literal	scripts/test/cut-history-filter-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/cut-materializer-fixture.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/cut-materializer-test.sh	-	split-coordinator	-	-	-
+classify	generated/shared-contract	literal	scripts/test/cut03b-relay-source-boundary-test.sh	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/app/build.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/compose/build.gradle.kts	-	split-coordinator	-	-	-
 classify	generated/shared-contract	literal	scripts/test/fixtures/dependency-direction/valid/config/architecture/module-layers.tsv	-	split-coordinator	-	-	-

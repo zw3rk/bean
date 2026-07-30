@@ -64,11 +64,11 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=217\tsha256=a0c6e311d615b1325915e7998c2f65f0f939523b080df0fab11a66e13d5b7c9e'
+  $'BASE_SHARED_SET\tpaths=218\tsha256=b494921940708fc84b71f2226bec3ed7c9d27c4d68b1e1b7e61f6040a82a95c0'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=220\tsha256=896e8dc3e138acc751f86561d7c2ef80e4b5b1ba150f3ae5b72056b07992ddc6'
+  $'SHARED_SET\tpaths=221\tsha256=61477d1a0711da591935eb8e98721b6280bf254532282caebaf32b812ff68ca2'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=f4a5dda89428cfa72c08f9649b59344e407b405c71260b208c6e2d8983e958a9\trows=220'
+  $'PLACEMENT_CATALOG\tsha256=6f20e3072968e9452d9b3d10ae1223d897b43c416110cd527db5ce339ed2d2d2\trows=221'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
