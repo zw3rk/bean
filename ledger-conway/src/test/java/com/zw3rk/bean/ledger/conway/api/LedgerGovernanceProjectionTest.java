@@ -163,6 +163,31 @@ final class LedgerGovernanceProjectionTest {
     assertEquals("https://vote-2", vote2.anchor().url());
   }
 
+  @Test
+  void mapsEveryVoterRoleAndVoteValueInWireOrder() {
+    CborWriter body = new CborWriter().writeMapHeader(1).writeUInt(19).writeMapHeader(5);
+    for (int role = 0; role < 5; role++) {
+      voter(body, role, 0x40 + role);
+      body.writeMapHeader(1);
+      actionId(body, 0x50 + role, role);
+      body.writeArrayHeader(2).writeUInt(role % 3).writeNull();
+    }
+
+    LedgerGovernanceProjection.TransactionGovernance projected =
+        LedgerGovernanceProjection.fromBody(body.toByteArray(), true);
+    assertEquals(
+        java.util.List.of(LedgerGovernanceProjection.Role.values()),
+        projected.votes().stream().map(vote -> vote.voter().role()).toList());
+    assertEquals(
+        java.util.List.of(
+            LedgerGovernanceProjection.Vote.NO,
+            LedgerGovernanceProjection.Vote.YES,
+            LedgerGovernanceProjection.Vote.ABSTAIN,
+            LedgerGovernanceProjection.Vote.NO,
+            LedgerGovernanceProjection.Vote.YES),
+        projected.votes().stream().map(LedgerGovernanceProjection.VotingProcedure::vote).toList());
+  }
+
   private static byte[] governanceBody() {
     CborWriter body =
         new CborWriter()

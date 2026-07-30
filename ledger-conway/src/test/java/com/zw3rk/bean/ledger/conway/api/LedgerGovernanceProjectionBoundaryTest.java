@@ -208,8 +208,9 @@ final class LedgerGovernanceProjectionBoundaryTest {
   private static void assertOwnerNeutral(String signature, String method) {
     String internalPrefix = "com.zw3rk.bean.ledger.conway.";
     String apiPrefix = "com.zw3rk.bean.ledger.conway.api.";
+    String withoutApiTypes = signature.replace(apiPrefix, "");
     assertFalse(
-        signature.contains(internalPrefix) && !signature.contains(apiPrefix),
+        withoutApiTypes.contains(internalPrefix),
         () -> "public governance projection leaks an internal ledger type through " + method);
   }
 
