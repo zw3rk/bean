@@ -1114,6 +1114,42 @@ my %native_deferral_signature = (
   "NATIVE-STORAGE" => "kalxas+bitgongjakso\tstorage\t-\tstorage\tFFM-mmap\tstorage/src/main/java\trequired\tnative-access-manual-no-shared-library\tproject::storage\@0.0.1-SNAPSHOT\tlockstep-0.x\tenable-native-access=ALL-UNNAMED\tADR-0008+ADR-0010\tPKG-16\tBLOCKED-D06",
 );
 
+# BEGIN R12 native source-freshness policy
+sub storage_native_access_current {
+  my ($source_bytes, $classification, $build) = @_;
+  return 0
+    unless $build =~
+      /jvmArgs\s*[(]\s*"--enable-native-access=ALL-UNNAMED"\s*[)]/;
+  for my $path (sort keys %{$source_bytes}) {
+    next unless $path =~ m{\Astorage/src/main/java/.+[.]java\z};
+    next unless ($classification->{$path} // "") eq "zw3rk-retained";
+    return 1
+      if $source_bytes->{$path} =~
+        /[.]map\s*[(]\s*FileChannel[.]MapMode[.]READ_ONLY\s*,\s*0\s*,\s*
+          [A-Za-z_][A-Za-z0-9_]*[.]size\s*[(]\s*[)]\s*,\s*arena\s*[)]/x;
+  }
+  return 0;
+}
+
+sub native_row_source_current {
+  my ($row, $runtime_native_project, $restricted_native_project) = @_;
+  return $runtime_native_project->{$row->{provider_project}} // 0
+    if ($row->{id} eq "NATIVE-CRYPTO"
+        || $row->{id} eq "NATIVE-NODE.DIFFUSION")
+      && $row->{purpose} eq "native-runtime-closure-manual";
+  return $restricted_native_project->{$row->{provider_project}} // 0
+    if $row->{id} eq "NATIVE-STORAGE"
+      && $row->{purpose} eq "native-access-manual-no-shared-library";
+  return 0;
+}
+
+sub native_project_requires_row {
+  my ($project, $runtime_native_project, $restricted_native_project) = @_;
+  return ($runtime_native_project->{$project} // 0)
+    || ($restricted_native_project->{$project} // 0);
+}
+# END R12 native source-freshness policy
+
 sub evidence_deferral_shape {
   my ($row) = @_;
   if ($row->{kind} eq "artifact") {
@@ -1808,14 +1844,19 @@ sub generate_observations {
           && $service_rows[0]->{provider_symbol} eq "none-at-base";
     }
 
-    my %native_project;
+    my %runtime_native_project;
     for my $path (keys %source_bytes) {
       next unless $classification{$path} eq "zw3rk-retained";
       next unless $source_bytes{$path} =~
         /(?:System[.]load(?:Library)?|Linker[.]nativeLinker|SymbolLookup[.]libraryLookup)/;
       my ($project) = split(m{/}, $path, 2);
-      $native_project{$project} = 1;
+      $runtime_native_project{$project} = 1;
     }
+    my %restricted_native_project;
+    my $storage_build = git_bytes("show", "$base_sha:storage/build.gradle.kts");
+    $restricted_native_project{storage} = 1
+      if storage_native_access_current(
+        \%source_bytes, \%classification, $storage_build);
     my %native_row;
     for my $row (grep { $_->{kind} eq "native" } @rows) {
       fail("duplicate native closure metadata for $row->{provider_project}")
@@ -1840,7 +1881,11 @@ sub generate_observations {
     } grep {
       $_->{kind} eq "type" && $_->{classification} ne "prohibited"
     } @rows;
-    for my $project (sort keys %native_project) {
+    my %native_evidence_project = map { $_ => 1 } (
+      keys(%runtime_native_project), keys(%restricted_native_project));
+    for my $project (sort keys %native_evidence_project) {
+      next unless native_project_requires_row(
+        $project, \%runtime_native_project, \%restricted_native_project);
       next unless $nonprohibited_project{$project};
       fail("native project lacks explicit native closure row: $project")
         unless $native_row{$project};
@@ -1848,7 +1893,10 @@ sub generate_observations {
     if ($epoch eq "R12") {
       for my $project (sort keys %native_row) {
         fail("stale native closure metadata for $project")
-          unless $native_project{$project}
+          unless native_row_source_current(
+              $native_row{$project},
+              \%runtime_native_project,
+              \%restricted_native_project)
             && $nonprohibited_project{$project};
       }
     }
