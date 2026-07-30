@@ -18,11 +18,13 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -74,6 +76,71 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
   private static final byte[] EMPTY_WITNESS_SET_BYTES =
       new CborWriter().writeMapHeader(0).toByteArray();
+
+  /**
+   * Adapt one historical, value-only transaction into the raw block shape used by retained
+   * from-genesis indexing.
+   *
+   * <p>This is a transitional provider-owned bridge for Byron, whose transactions have only
+   * inputs and ADA-only outputs. It is deliberately hosted on the existing raw block-body seam,
+   * not the supported projection API. The original transaction id remains authoritative because
+   * there is no equivalent Conway body encoding from which to recompute it.
+   *
+   * @throws IllegalArgumentException if an id is not 32 bytes, an input index or lovelace amount
+   *     is negative, or an output carries native assets
+   */
+  public static BlockTransaction valueOnlyHistoricalTransaction(
+      byte[] transactionId,
+      List<LedgerTransactionProjection.Input> inputs,
+      List<LedgerTransactionProjection.Output> outputs) {
+    byte[] checkedTransactionId = requireHash32(transactionId, "transactionId");
+    Objects.requireNonNull(inputs, "inputs");
+    Objects.requireNonNull(outputs, "outputs");
+
+    List<Transaction.Input> rawInputs = new ArrayList<>(inputs.size());
+    for (int i = 0; i < inputs.size(); i++) {
+      LedgerTransactionProjection.Input input =
+          Objects.requireNonNull(inputs.get(i), "inputs[" + i + "]");
+      byte[] inputTransactionId = requireHash32(input.txId(), "inputs[" + i + "].txId");
+      if (input.index() < 0) {
+        throw new IllegalArgumentException("inputs[" + i + "].index must be non-negative");
+      }
+      rawInputs.add(new Transaction.Input(inputTransactionId, input.index()));
+    }
+
+    List<Transaction.Output> rawOutputs = new ArrayList<>(outputs.size());
+    for (int i = 0; i < outputs.size(); i++) {
+      LedgerTransactionProjection.Output output =
+          Objects.requireNonNull(outputs.get(i), "outputs[" + i + "]");
+      byte[] address = Objects.requireNonNull(output.address(), "outputs[" + i + "].address");
+      LedgerTransactionProjection.Value value =
+          Objects.requireNonNull(output.value(), "outputs[" + i + "].value");
+      if (value.lovelace() < 0) {
+        throw new IllegalArgumentException("outputs[" + i + "].lovelace must be non-negative");
+      }
+      if (!value.assets().isEmpty()) {
+        throw new IllegalArgumentException("outputs[" + i + "] must be ADA-only");
+      }
+      rawOutputs.add(new Transaction.Output(address, Transaction.Value.ada(value.lovelace())));
+    }
+
+    Transaction transaction =
+        new Transaction(
+            checkedTransactionId, List.copyOf(rawInputs), List.copyOf(rawOutputs), 0L);
+    byte[] bodyBytes = new byte[0];
+    byte[] witnessBytes = EMPTY_WITNESS_SET_BYTES.clone();
+    WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
+    return new BlockTransaction(
+        transaction, bodyBytes, witnessSet, witnessBytes, null, true);
+  }
+
+  private static byte[] requireHash32(byte[] value, String label) {
+    byte[] snapshot = Objects.requireNonNull(value, label).clone();
+    if (snapshot.length != 32) {
+      throw new IllegalArgumentException(label + " must be 32 bytes, got " + snapshot.length);
+    }
+    return snapshot;
+  }
 
   /** Decode the four body segments into paired, validity-tagged transactions. */
   public static ConwayBlockBody decode(List<byte[]> segments) {

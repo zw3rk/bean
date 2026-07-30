@@ -17,16 +17,13 @@
 package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -47,7 +44,8 @@ import java.util.Optional;
  * <ul>
  *   <li><b>Byron</b> — {@link ByronTransactionProjection} (a separate, non-segwit block + tx form).
  *       Byron has no assets/datums/scripts/certificates and no phase-2, so each tx maps to a
- *       Conway-model {@link Transaction} with {@code (address, coin)} outputs only, every tx valid.
+ *       provider-owned historical value transaction with {@code (address, coin)} outputs only,
+ *       every tx valid.
  *   <li><b>Shelley → Babbage</b> — the segregated-witness envelope (same shape as Conway); the
  *       segments feed {@link ConwayBlockBody#decode(List, boolean)} with {@code preConway=true}
  *       (the lenient value domain). Shelley/Allegra/Mary carry three segments, Alonzo/Babbage four.
@@ -62,10 +60,6 @@ import java.util.Optional;
  * pre-Conway segwit blocks we extract the (byte-identical) envelope segments here.
  */
 public final class MultiEraBlockDecoder {
-
-  private static final byte[] EMPTY_WITNESS_BYTES =
-      new CborWriter().writeMapHeader(0).toByteArray();
-  private static final WitnessSet EMPTY_WITNESS = ConwayTx.decodeWitnessSet(EMPTY_WITNESS_BYTES);
 
   private MultiEraBlockDecoder() {}
 
@@ -242,26 +236,30 @@ public final class MultiEraBlockDecoder {
   }
 
   /**
-   * Map a Byron block's transactions to the indexer's model. Byron {@code (txId, inputs, (address,
-   * coin) outputs)} → a Conway-model {@link Transaction}: inputs are output references, outputs
-   * carry the Byron bootstrap address + an ada-only value, and there are no
-   * assets/datums/scripts/witness-set-scripts/auxiliary-data — so every tx is valid with an empty
-   * witness set.
+   * Map a Byron block's transactions to the indexer's retained block model. The consumer first
+   * converts Byron's {@code (txId, inputs, (address, coin) outputs)} into the supported neutral
+   * value projection; the provider then owns the transitional historical adaptation into its raw
+   * block shape. Byron has no assets/datums/scripts/auxiliary-data, so every adapted transaction is
+   * valid and carries an empty witness set.
    */
   private static List<BlockTransaction> byronTransactions(byte[] blockBytes) {
     List<ByronTransactionProjection.TransactionView> byronTxs =
         ByronTransactionProjection.fromBlock(blockBytes);
     List<BlockTransaction> out = new ArrayList<>(byronTxs.size());
     for (ByronTransactionProjection.TransactionView bt : byronTxs) {
-      List<Transaction.Input> inputs =
-          bt.inputs().stream().map(i -> new Transaction.Input(i.txId(), i.index())).toList();
-      List<Transaction.Output> outputs =
-          bt.outputs().stream()
-              .map(o -> new Transaction.Output(o.address(), Transaction.Value.ada(o.coin())))
+      List<LedgerTransactionProjection.Input> inputs =
+          bt.inputs().stream()
+              .map(i -> new LedgerTransactionProjection.Input(i.txId(), i.index()))
               .toList();
-      Transaction tx = new Transaction(bt.txId(), inputs, outputs, 0L);
-      out.add(
-          new BlockTransaction(tx, new byte[0], EMPTY_WITNESS, EMPTY_WITNESS_BYTES, null, true));
+      List<LedgerTransactionProjection.Output> outputs =
+          bt.outputs().stream()
+              .map(
+                  o ->
+                      new LedgerTransactionProjection.Output(
+                          o.address(),
+                          new LedgerTransactionProjection.Value(o.coin(), List.of())))
+              .toList();
+      out.add(ConwayBlockBody.valueOnlyHistoricalTransaction(bt.txId(), inputs, outputs));
     }
     return out;
   }
