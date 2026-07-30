@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -98,6 +99,89 @@ final class LedgerGovernanceProjectionBoundaryTest {
     trailing[trailing.length - 1] = (byte) 0xf6;
     assertThrows(
         IllegalArgumentException.class, () -> LedgerGovernanceProjection.fromBody(trailing, true));
+  }
+
+  @Test
+  void rejectsUnsignedGovernanceDiscriminantsThatWouldAliasAfterIntNarrowing() {
+    byte[] highBodyKey =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0x1_0000_0014L)
+            .writeArrayHeader(0)
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class, () -> LedgerGovernanceProjection.fromBody(highBodyKey, true));
+
+    byte[] highVote =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(19)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(28, 0x41))
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x42))
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0x1_0000_0001L)
+            .writeNull()
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class, () -> LedgerGovernanceProjection.fromBody(highVote, true));
+
+    byte[] highActionTag =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(20)
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(5)
+            .writeBytes(filled(29, 0x43))
+            .writeArrayHeader(1)
+            .writeUInt(0x1_0000_0006L)
+            .writeNull()
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class,
+        () -> LedgerGovernanceProjection.fromBody(highActionTag, true));
+  }
+
+  @Test
+  void rejectsOutOfRangeActionIndexEvenForPhaseTwoInvalidAndRejectsHighVoterRole() {
+    byte[] highActionIndex =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(19)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(28, 0x51))
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x52))
+            .writeUInt(65_536)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeNull()
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class,
+        () -> LedgerGovernanceProjection.fromBody(highActionIndex, false));
+
+    byte[] highRole =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(19)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0x1_0000_0000L)
+            .writeBytes(filled(28, 0x53))
+            .writeMapHeader(0)
+            .toByteArray();
+    assertThrows(
+        IllegalStateException.class, () -> LedgerGovernanceProjection.fromBody(highRole, true));
   }
 
   @Test
@@ -222,6 +306,13 @@ final class LedgerGovernanceProjectionBoundaryTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new LedgerGovernanceProjection.Rational(BigInteger.TWO, BigInteger.ONE));
+    BigInteger aboveMaxWord64 = BigInteger.ONE.shiftLeft(64);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Rational(aboveMaxWord64, aboveMaxWord64));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Rational(BigInteger.ZERO, aboveMaxWord64));
   }
 
   @Test
@@ -257,12 +348,14 @@ final class LedgerGovernanceProjectionBoundaryTest {
     switch (type) {
       case Class<?> clazz -> {
         String name = clazz.getName();
-        assertFalse(
-            name.startsWith("com.zw3rk.bean.ledger.conway.")
-                && !name.startsWith("com.zw3rk.bean.ledger.conway.api."),
-            () -> "public governance projection leaks " + name + " through " + origin);
         if (clazz.isArray()) {
           assertOwnerNeutral(clazz.getComponentType(), origin);
+        } else {
+          assertTrue(
+              clazz.isPrimitive()
+                  || name.startsWith("java.")
+                  || name.startsWith("com.zw3rk.bean.ledger.conway.api."),
+              () -> "unsupported public governance type " + name + " through " + origin);
         }
       }
       case ParameterizedType parameterized -> {
