@@ -29,19 +29,23 @@ import org.junit.jupiter.api.Test;
 final class DexTransactionProjectionTest {
 
   @Test
-  void rejectsMixedTransactionIdentityAndOutputCardinality() {
+  void rejectsMissingOrEmptyNeutralTransactionIdentity() {
     Transaction transaction = transaction(0x11, 1);
     LedgerTransactionProjection.TransactionView matching = DexTestProjection.of(transaction);
-    Transaction differentId = transaction(0x22, 1);
-    Transaction differentOutputs = transaction(0x11, 2);
+    LedgerTransactionProjection.TransactionView emptyId =
+        new LedgerTransactionProjection.TransactionView(
+            new byte[0],
+            matching.inputs(),
+            matching.outputs(),
+            matching.fee(),
+            matching.phase2Valid(),
+            matching.components(),
+            matching.standaloneCbor());
 
-    assertDoesNotThrow(() -> DexTransactionProjection.requireMatching(transaction, matching));
+    assertDoesNotThrow(() -> DexTransactionProjection.requireUsable(matching));
+    assertThrows(NullPointerException.class, () -> DexTransactionProjection.requireUsable(null));
     assertThrows(
-        IllegalArgumentException.class,
-        () -> DexTransactionProjection.requireMatching(differentId, matching));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> DexTransactionProjection.requireMatching(differentOutputs, matching));
+        IllegalArgumentException.class, () -> DexTransactionProjection.requireUsable(emptyId));
   }
 
   private static Transaction transaction(int txIdByte, int outputCount) {
