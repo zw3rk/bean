@@ -47,10 +47,11 @@ catalog closes 208 generated/shared paths; 117 are split-coordinator-only.
 
 ## Blockers and pickup points
 
-The final cut still depends on the independently owned source/API, native, distribution, artifact,
-and cold-proof lanes. Coordinate conversion remains the one shared-placement blocker. The former
-durable coordinator archive input was removed on 2026-07-30 because fresh local outputs are
-recovered by deletion and exact rerun. This lane does not grant `D-01B` or source-cut authority.
+The final cut still depends first on source/API and coordinate closure, then on the serialized
+native, distribution, artifact, and cold-proof lanes. The former durable coordinator archive input
+was removed on 2026-07-30 because fresh local outputs are recovered by deletion and exact rerun.
+The coordinate catalog still needs source remediation; it must not be closed by the superseded
+acceptance-record machinery. This lane does not grant `D-01B` or source-cut authority.
 
 ## Verification
 
@@ -60,7 +61,8 @@ recovered by deletion and exact rerun. This lane does not grant `D-01B` or sourc
 - `check-cut-history-maps.sh`: PASS for both owner maps at `c76516d34`.
 - lode ownership classify/resolve checks: PASS and deterministic.
 - classifier, resolver, shared-placement, and three-owner manifest fixture suites: PASS.
-- shared-path placement: PASS with exactly the two declared authority blockers above.
+- shared-path placement: historical PASS for this lane's then-current catalog; rerun after CUT-03
+  source remediation rather than carrying its old blocker count forward.
 - `lode-check.sh` and `lode-index.sh --check`: PASS; links, anchors, ADR numbering, OKF frontmatter,
   and all 70 per-directory indexes are clean.
 - `git diff --check`: PASS.

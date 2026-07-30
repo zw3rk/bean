@@ -27,70 +27,43 @@ status: implementation-ready; real candidate and terminal proof evidence absent
 - `scripts/check-owner-coordinate-conversion.sh`
 - `scripts/test/owner-coordinate-readiness-test.sh`
 
-## Accepted implementation state
+## Historical implementation state
 
-The production checker validates the exact 51-row cross-owner coordinate contract: 30
+This package introduced a checker for the exact 51-row cross-owner coordinate contract: 30
 Bitgongjakso and 21 Kalxas edges, exact zw3rk artifact-family coordinates, strict byte order, exact
 discovered owner frontier, committed helper calls, and one atomic source status:
 `CONVERTED_DUAL_CONTEXT_PENDING_COLD_PROOF`. Source rows may not claim terminal proof.
 
-Two external evidence schemas close the exact-SHA lifecycle without writing a post-proof claim into
-the source tree:
+It also introduced transition and terminal-closure schemas that depended on the now-removed local
+acceptance-bundle and durable transaction design. Those schemas and their fixture results are
+retained only as historical implementation facts. They are not an acceptance predicate for the
+current split, and the fresh-output materializer does not consume them.
 
-1. `bean-owner-coordinate-readiness-transition-v1` binds candidate `C`, its derived version and
-   coordinate-contract SHA-256, all three owner bundle-manifest SHA-256 values, the local split
-   acceptance-manifest SHA-256, reviewer/time, and `terminal_replay_required=true`.
-2. `bean-owner-coordinate-terminal-closure-v1` binds terminal `T`, its derived version and
-   coordinate-contract SHA-256, all three terminal owner bundle-manifest SHA-256 values, the
-   terminal acceptance-manifest SHA-256, and `status=TERMINAL_COLD_PROOF_ACCEPTED`.
+The still-useful part is the exact coordinate inventory and validation of owner, CUT, version, and
+bundle-manifest identity. Evidence generation remains serialized after source closure; it cannot
+convert pending source rows or waive strict R12.
 
-The checker also verifies owner/CUT/version metadata in each owner manifest and verifies that the
-acceptance manifest binds those exact three manifest hashes. Records and manifests must remain
-external to the clean source repository.
+## Current pickup point
 
-`check-shared-path-placement.sh --require-cut-ready` now rejects a coordinate placement changed to
-bare `READY`. It accepts that row only when given either the exact reviewed transition inputs or the
-exact terminal closure inputs. The committed placement row remains `BLOCKED`; this package supplies
-mechanics, not evidence or authority.
-
-## Blockers and integration hook
-
-No real transition record, terminal closure, owner bundle, or acceptance bundle is included.
-`config/architecture/owner-root-coordinate-conversion.tsv` therefore retains all 51 pending rows,
-and its shared-placement row retains `coordinate-conversion-and-cold-owner-proof` / `BLOCKED`.
-
-The split runner is intentionally unchanged in this package. Its future integration should:
-
-1. pass the external transition record plus the exact three candidate owner manifests and candidate
-   acceptance manifest to the committed shared-placement cut-ready gate;
-2. repeat artifact, owner, acceptance, and cold checks at exact terminal `T`;
-3. map the terminal closure fields into the durable coordinator plan or store the closure beside
-   that plan; and
-4. bind the terminal coordinate-contract SHA, three terminal owner-manifest hashes, terminal
-   acceptance-manifest hash, and exact `TERMINAL_COLD_PROOF_ACCEPTED` status before reporting
-   terminal coordinate proof.
-
-A source edit after terminal proof would change `HEAD` and invalidate the exact-`T` evidence. Keep
-terminal status in the durable external archive rather than changing the 51 checked-in rows.
+`config/architecture/owner-root-coordinate-conversion.tsv` still has 51 pending rows and the
+shared-placement catalog still carries its legacy blocked gate. CUT-03B must resolve those source
+rows and revise or retire the obsolete transition/closure gate as source work. Do not attempt to
+satisfy it by manufacturing transition, acceptance, archive, or terminal-status files.
 
 ## Verification
 
-- `bash scripts/test/owner-coordinate-readiness-test.sh` — PASS for the positive pending,
-  candidate-transition, terminal-closure, and placement paths plus malformed/stale/non-51/mixed
-  source rows; source terminal claim; missing, swapped, wrong-C, wrong-version, wrong-contract,
-  owner, acceptance, terminal replay, terminal-T, and terminal-status negatives.
+- `bash scripts/test/owner-coordinate-readiness-test.sh` — historical PASS for pending rows and the
+  superseded transition/terminal schemas; this is not current split acceptance.
 - `bash scripts/test/owner-root-templates-test.sh` — PASS.
 - `bash scripts/test/shared-path-placement-test.sh` — PASS.
 - `bash scripts/check-owner-coordinate-conversion.sh` — PASS, pending status only.
 - `bash scripts/check-owner-root-templates.sh` — PASS, pending status only.
-- `bash scripts/check-shared-path-placement.sh` — PASS with the same two explicit blockers.
+- `bash scripts/check-shared-path-placement.sh` — historical PASS with the coordinate row blocked.
 - Bash syntax and `git diff --check` — PASS.
 - No Nix, Gradle, Java, formatter, network, publication, materialization, or deployment command ran.
 
 ## Next safe move
 
-Independently review this frozen package. Integrate it only after rebase onto the selected coordinator
-tip and rerun the focused static fixtures. At the eventual clean candidate `C`, produce and review
-the existing source-bound artifact, owner, and acceptance evidence; then create the external
-transition record from those exact manifest bytes. Do not change the placement row or claim terminal
-proof until that evidence exists.
+Resume CUT-03B at the 51-row coordinate source inventory alongside the strict R12 closure. Replace
+the obsolete evidence-gated transition with a source-closed predicate before freezing the CUT.
+Only after that exact source is green should the artifact and owner proof bundles be generated.

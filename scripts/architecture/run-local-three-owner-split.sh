@@ -7,6 +7,8 @@ usage() {
 usage: run-local-three-owner-split.sh materialize
        --repository DIR --cut-sha SHA
        --artifact-repository ABSOLUTE_DIR --artifact-tuple ABSOLUTE_FILE
+       --kalxas-owner-proof-bundle ABSOLUTE_DIR
+       --bitgongjakso-owner-proof-bundle ABSOLUTE_DIR
        --kalxas-output ABSOLUTE_ABSENT_PATH
        --kalxas-evidence ABSOLUTE_ABSENT_PATH
        --bitgongjakso-output ABSOLUTE_ABSENT_PATH
@@ -15,9 +17,10 @@ usage: run-local-three-owner-split.sh materialize
        --protected-bitgongjakso-www-head SHA
 
 The source must be clean at CUT_SHA and every output/evidence path must be absent. The command
-runs the strict source-closure gates, validates the immutable zw3rk artifact tuple, invokes the
-committed history filters, assembles byte-exact legal roots, and runs policy plus empty-cache cold
-checks. It does not change the source, create a remote, push, deploy, or prune zw3rk.
+runs the strict source-closure gates, validates the immutable zw3rk artifact tuple and independently
+reviewed owner cold-proof bundles, invokes the committed history filters, installs the exact reviewed
+locks and verification metadata, assembles byte-exact legal roots, and runs policy plus empty-cache
+cold checks. It does not change the source, create a remote, push, deploy, or prune zw3rk.
 
 Failure handling is intentionally simple: inspect the failure, remove all four explicit
 output/evidence paths, and rerun this exact command. No hidden continuation state is written.
@@ -177,6 +180,7 @@ require_source_tools() {
     scripts/check-owner-root-templates.sh \
     scripts/architecture/check-cut-history-maps.sh \
     scripts/verify-local-artifact-repository.sh \
+    scripts/architecture/verify-owner-cold-proof-bundle.sh \
     scripts/architecture/filter-kalxas-history.sh \
     scripts/architecture/filter-bitgongjakso-history.sh; do
     [[ -f "$repository/$path" && -x "$repository/$path" \
@@ -203,6 +207,53 @@ run_source_closure() {
     --repository "$repository"
   "$repository/scripts/verify-local-artifact-repository.sh" \
     --source-sha "$cut_sha" "$artifact_repository"
+}
+
+verify_owner_proof_bundle() {
+  local source=$1
+  local bundle=$2
+  local owner=$3
+  local cut_sha=$4
+  local version=$5
+  local result
+  result=$(
+    "$source/scripts/architecture/verify-owner-cold-proof-bundle.sh" \
+      --repository "$source" \
+      --bundle "$bundle" \
+      --owner "$owner" \
+      --cut-sha "$cut_sha" \
+      --version "$version"
+  )
+  [[ "$result" =~ ^bundle_sha256=[0-9a-f]{64}$ ]] \
+    || fail "$owner owner proof verifier emitted an invalid result"
+}
+
+install_owner_proof_bundle() {
+  local output=$1
+  local bundle=$2
+  local owner=$3
+  local manifest="$bundle/manifest.tsv"
+  local row path destination parent
+  exec 3<"$manifest"
+  for _ in 1 2 3 4 5; do
+    IFS= read -r _ <&3 \
+      || fail "$owner owner proof manifest is unexpectedly truncated"
+  done
+  while IFS= read -r row <&3; do
+    path=${row%%$'\t'*}
+    destination="$output/$path"
+    parent=${destination%/*}
+    [[ -d "$parent" && ! -L "$parent" ]] \
+      || fail "$owner materialization lacks owner proof destination parent: ${path%/*}"
+    [[ ! -L "$destination" && (! -e "$destination" || -f "$destination") ]] \
+      || fail "$owner materialization has an unsafe owner proof destination: $path"
+    cp "$bundle/$path" "$destination"
+    chmod 0644 "$destination"
+    cmp -s "$bundle/$path" "$destination" \
+      || fail "$owner materialized owner proof differs after copy: $path"
+    git -C "$output" add -- "$path"
+  done
+  exec 3<&-
 }
 
 assemble_legal_root() {
@@ -236,7 +287,7 @@ assemble_legal_root() {
   GIT_COMMITTER_EMAIL="split-coordinator@example.invalid" \
   GIT_COMMITTER_DATE="$date" \
     git -C "$output" -c commit.gpgsign=false \
-      commit -qm "cut: assemble $owner legal root at $cut_sha"
+      commit -qm "cut: assemble $owner legal and cold-proof root at $cut_sha"
 }
 
 assert_no_internal_symlinks() {
@@ -256,6 +307,7 @@ verify_owner() {
   local artifact_repository=$4
   local tuple=$5
   local cut_sha=$6
+  local owner_proof_bundle=$7
   local status version ledger_sha private_parent absent_cache
   assert_no_internal_symlinks "$repository" "$owner"
   status=$(git -C "$repository" status --porcelain=v1 --untracked-files=all)
@@ -282,6 +334,8 @@ verify_owner() {
     printf 'head=%s\n' "$(git -C "$repository" rev-parse HEAD)"
     printf 'tree=%s\n' "$(git -C "$repository" rev-parse 'HEAD^{tree}')"
     printf 'artifact_tuple_sha256=%s\n' "$(sha256_file "$tuple")"
+    printf 'owner_proof_bundle_sha256=%s\n' \
+      "$(sha256_file "$owner_proof_bundle/manifest.tsv")"
   } >"$evidence/final.properties"
 }
 
@@ -303,6 +357,8 @@ repository=
 cut_sha=
 artifact_repository=
 artifact_tuple=
+kalxas_owner_proof_bundle=
+bitgongjakso_owner_proof_bundle=
 kalxas_output=
 kalxas_evidence=
 bitgongjakso_output=
@@ -315,6 +371,11 @@ while (($#)); do
     --cut-sha) shift; cut_sha=${1-} ;;
     --artifact-repository) shift; artifact_repository=${1-} ;;
     --artifact-tuple) shift; artifact_tuple=${1-} ;;
+    --kalxas-owner-proof-bundle) shift; kalxas_owner_proof_bundle=${1-} ;;
+    --bitgongjakso-owner-proof-bundle)
+      shift
+      bitgongjakso_owner_proof_bundle=${1-}
+      ;;
     --kalxas-output) shift; kalxas_output=${1-} ;;
     --kalxas-evidence) shift; kalxas_evidence=${1-} ;;
     --bitgongjakso-output) shift; bitgongjakso_output=${1-} ;;
@@ -329,6 +390,7 @@ done
 
 for binding in \
   repository cut_sha artifact_repository artifact_tuple \
+  kalxas_owner_proof_bundle bitgongjakso_owner_proof_bundle \
   kalxas_output kalxas_evidence bitgongjakso_output bitgongjakso_evidence \
   protected_www protected_www_head; do
   [[ -n "${!binding}" ]] || fail "missing required option for $binding"
@@ -343,6 +405,14 @@ artifact_repository=$(
   canonical_existing_directory "$artifact_repository" "artifact repository"
 )
 artifact_tuple=$(canonical_existing_file "$artifact_tuple" "artifact tuple")
+kalxas_owner_proof_bundle=$(
+  canonical_existing_directory \
+    "$kalxas_owner_proof_bundle" "Kalxas owner proof bundle"
+)
+bitgongjakso_owner_proof_bundle=$(
+  canonical_existing_directory \
+    "$bitgongjakso_owner_proof_bundle" "Bitgongjakso owner proof bundle"
+)
 protected_www=$(
   canonical_existing_directory "$protected_www" "protected Bitgongjakso www"
 )
@@ -365,7 +435,13 @@ output_labels=(
 )
 for index in "${!output_paths[@]}"; do
   assert_outside "${output_paths[$index]}" "$repository" "${output_labels[$index]}"
+  assert_outside \
+    "${output_paths[$index]}" "$artifact_repository" "${output_labels[$index]}"
   assert_outside "${output_paths[$index]}" "$protected_www" "${output_labels[$index]}"
+  assert_outside \
+    "${output_paths[$index]}" "$kalxas_owner_proof_bundle" "${output_labels[$index]}"
+  assert_outside \
+    "${output_paths[$index]}" "$bitgongjakso_owner_proof_bundle" "${output_labels[$index]}"
   later=$((index + 1))
   while ((later < ${#output_paths[@]})); do
     assert_distinct \
@@ -374,6 +450,27 @@ for index in "${!output_paths[@]}"; do
     later=$((later + 1))
   done
 done
+
+owner_proof_paths=(
+  "$kalxas_owner_proof_bundle"
+  "$bitgongjakso_owner_proof_bundle"
+)
+owner_proof_labels=(
+  "Kalxas owner proof bundle"
+  "Bitgongjakso owner proof bundle"
+)
+for index in "${!owner_proof_paths[@]}"; do
+  assert_outside \
+    "${owner_proof_paths[$index]}" "$repository" "${owner_proof_labels[$index]}"
+  assert_outside \
+    "${owner_proof_paths[$index]}" "$artifact_repository" \
+    "${owner_proof_labels[$index]}"
+  assert_outside \
+    "${owner_proof_paths[$index]}" "$protected_www" "${owner_proof_labels[$index]}"
+done
+assert_distinct \
+  "$kalxas_owner_proof_bundle" "Kalxas owner proof bundle" \
+  "$bitgongjakso_owner_proof_bundle" "Bitgongjakso owner proof bundle"
 
 check_clean_head "$repository" "$cut_sha" "source repository"
 check_clean_head "$protected_www" "$protected_www_head" \
@@ -385,6 +482,12 @@ check_clean_head "$protected_www" "$protected_www_head" \
   || fail "source config/license-header.txt is absent or unsafe"
 check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
 require_source_tools "$repository"
+version=$(property "$artifact_tuple" version)
+verify_owner_proof_bundle \
+  "$repository" "$kalxas_owner_proof_bundle" kalxas "$cut_sha" "$version"
+verify_owner_proof_bundle \
+  "$repository" "$bitgongjakso_owner_proof_bundle" \
+  bitgongjakso "$cut_sha" "$version"
 run_source_closure "$repository" "$cut_sha" "$artifact_repository"
 check_clean_head "$repository" "$cut_sha" "source repository"
 
@@ -395,19 +498,30 @@ check_clean_head "$repository" "$cut_sha" "source repository"
   --repository "$repository" --cut-sha "$cut_sha" \
   --output "$bitgongjakso_output" --evidence "$bitgongjakso_evidence"
 
+install_owner_proof_bundle \
+  "$kalxas_output" "$kalxas_owner_proof_bundle" kalxas
+install_owner_proof_bundle \
+  "$bitgongjakso_output" "$bitgongjakso_owner_proof_bundle" bitgongjakso
 assemble_legal_root "$kalxas_output" "$repository" kalxas "$cut_sha"
 assemble_legal_root \
   "$bitgongjakso_output" "$repository" bitgongjakso "$cut_sha"
 verify_owner \
   "$kalxas_output" "$kalxas_evidence" kalxas \
-  "$artifact_repository" "$artifact_tuple" "$cut_sha"
+  "$artifact_repository" "$artifact_tuple" "$cut_sha" \
+  "$kalxas_owner_proof_bundle"
 verify_owner \
   "$bitgongjakso_output" "$bitgongjakso_evidence" bitgongjakso \
-  "$artifact_repository" "$artifact_tuple" "$cut_sha"
+  "$artifact_repository" "$artifact_tuple" "$cut_sha" \
+  "$bitgongjakso_owner_proof_bundle"
 
 check_clean_head "$repository" "$cut_sha" "source repository"
 check_clean_head "$protected_www" "$protected_www_head" \
   "protected Bitgongjakso www"
 check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
+verify_owner_proof_bundle \
+  "$repository" "$kalxas_owner_proof_bundle" kalxas "$cut_sha" "$version"
+verify_owner_proof_bundle \
+  "$repository" "$bitgongjakso_owner_proof_bundle" \
+  bitgongjakso "$cut_sha" "$version"
 printf 'PASS materialized fresh Kalxas and Bitgongjakso repositories at CUT_SHA %s\n' \
   "$cut_sha"

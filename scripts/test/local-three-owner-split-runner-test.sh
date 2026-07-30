@@ -88,7 +88,7 @@ write_owner_proof_bundle() {
   local bundle=$2
   local cut_sha=$3
   local version=$4
-  local project first_project= path
+  local project first_project='' path
   mkdir -p "$bundle/buildSrc" "$bundle/gradle"
   while IFS= read -r project; do
     mkdir -p "$bundle/$project"
@@ -245,7 +245,7 @@ GIT_COMMITTER_NAME='Split fixture' \
 GIT_COMMITTER_EMAIL='split-fixture@example.invalid' \
 GIT_COMMITTER_DATE=2026-07-30T00:00:00Z \
   git -C "$output" -c commit.gpgsign=false commit -qm "fixture: filter $owner"
-git -C "$output" tag "fixture-$owner"
+git -C "$output" tag --no-sign "fixture-$owner"
 printf 'format=fixture-history-v1\nowner=%s\ncut_sha=%s\n' \
   "$owner" "$cut_sha" >"$evidence/tuple.properties"
 FILTER
@@ -386,11 +386,18 @@ for owner in kalxas bitgongjakso; do
   cmp "$proof_bundle/gradle/verification-metadata.xml" \
     "$repository/gradle/verification-metadata.xml" \
     || fail "$owner reviewed verification metadata was not installed"
+  cmp "$proof_bundle/buildSrc/gradle.lockfile" \
+    "$repository/buildSrc/gradle.lockfile" \
+    || fail "$owner reviewed buildSrc lock was not installed"
   while IFS= read -r project; do
     cmp "$proof_bundle/$project/gradle.lockfile" \
       "$repository/$project/gradle.lockfile" \
       || fail "$owner $project reviewed lock was not installed"
   done < <(owner_projects "$owner")
+  proof_sha=$(shasum -a 256 "$proof_bundle/manifest.tsv" | awk '{print $1}')
+  grep -Fxq "owner_proof_bundle_sha256=$proof_sha" \
+    "$TMP/$owner.evidence/final.properties" \
+    || fail "$owner evidence does not bind the reviewed proof manifest"
   ! grep -q THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF \
     "$repository/gradle/verification-metadata.xml" \
     || fail "$owner retained the cold-proof pending marker"
@@ -493,7 +500,7 @@ for index in "${!inside_artifact_args[@]}"; do
     || inside_artifact_args[index]="$artifact_repository/output"
 done
 expect_failure "output inside artifact repository" \
-  "Kalxas output path is inside the $artifact_repository repository" \
+  "Kalxas output path is inside the" \
   "$RUNNER" "${inside_artifact_args[@]}"
 
 printf 'dirty\n' >"$source_repository/untracked"

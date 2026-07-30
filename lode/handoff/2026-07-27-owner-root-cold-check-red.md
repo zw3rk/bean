@@ -68,14 +68,12 @@ All three root builds and their independent `buildSrc` builds use dependency loc
 symlinks; a pre-created empty or reused cache is rejected.
 
 The fresh-output materializer runs independent policy and cold checks after each downstream
-history filter. Owner proof bundles remain optional later evidence; they are not pre-cut waiver
-inputs.
-It validates them before materialization, records caller directory identity and manifest SHA in the
-plan, safely captures every regular file into the private transaction, and revalidates caller and
-captured copies in later phases. It injects locks and metadata after extraction/legal assembly and
-before `commit_assembled_root`, so the proof bytes are part of each accepted Git tree without
-self-referencing the source SHA. The three prepare checks receive distinct absent stage-private
-Gradle homes.
+history filter. Marker-free Kalxas and Bitgongjakso proof bundles are explicit required inputs, not
+waivers. The runner validates each bundle against the clean exact CUT before creating either output,
+installs its exact lock and metadata payload after history filtering, commits those bytes with the
+legal root, then validates the unchanged bundle again after both cold checks. Each downstream cold
+check receives a distinct absent private Gradle home. There is no plan, journal, captured
+transaction copy, resume phase, or sealed acceptance wrapper.
 
 ## Blockers and pickup points
 
@@ -83,14 +81,14 @@ This implementation does not contain real reviewed owner bundles. The committed 
 `THIRD_PARTY_COLD_CHECKSUMS_PENDING_REAL_PROOF` deliberately; the runner accepts only an external
 marker-free bundle whose locks and exact reviewed component metadata agree.
 
-The remaining evidence work is:
+The remaining work, serialized after source closure, is:
 
-1. generate each real owner bundle from materialized roots at the eventual exact CUT;
-2. review every project/buildSrc lock row and every third-party/plugin artifact checksum;
-3. verify and preserve all three immutable bundles;
-4. produce/accept the exact-CUT local artifact tuple and repository;
-5. run the transactional prepare in the pinned shell with three genuinely cold checks; and
-6. retain downstream validation before any separate zw3rk prune feature commit.
+1. finish strict R12 source closure and freeze the exact CUT;
+2. produce and compare the exact-CUT immutable zw3rk artifact repositories and tuple;
+3. generate, independently review, package, and verify the two downstream proof bundles;
+4. run the fresh-output materializer with those bundles in the pinned shell;
+5. validate both clean downstream repositories independently from absent caches; and
+6. only then implement and review the separate zw3rk source-prune commit.
 
 The scheduler still had `scripts/regen-forge-pdfs.sh` active during this lane. Per project rules, no
 Nix, Gradle, Java, or formatter command was started. Therefore Kotlin DSL compilation, real
@@ -114,8 +112,7 @@ publish, deploy, or claim a completed split from these static/fixture results.
 
 ## Next safe move
 
-Rebase this branch only onto the exact integration tip chosen by the coordinator, rerun the shell
-gates, and preserve a backup ref before integration. Once the scheduler is clear, use a separately
-reviewed generator/package lane to produce the three exact-CUT bundles, inspect their complete
-metadata, then run `prepare` in the pinned shell. Stop if any owner cold check, captured binding, or
+Use the reviewed generator/package lane only after strict source closure freezes the CUT. Inspect
+the complete locks and metadata, supply the two downstream bundles plus exact artifact tuple to the
+fresh-output materializer, and stop if bundle verification, either cold check, or independent
 downstream validation differs.

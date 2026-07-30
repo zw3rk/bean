@@ -135,4 +135,5 @@ checks at `T`. A `C`-derived version or bundle is not final evidence for `T`.
 Review this source-only lane, rebase it onto the coordinator's final owner-proof tip if that tip
 advanced, rerun the shell fixtures, and fast-forward it into the combined candidate. Once the full
 source is frozen, execute the real two-artifact proof followed by three candidate generations,
-external metadata review, three packages, and the transactional cold checks.
+external metadata review, and three packages. Supply the Kalxas and Bitgongjakso bundles directly
+to the fresh-output materializer; verify the zw3rk bundle in the retained-node standalone closure.

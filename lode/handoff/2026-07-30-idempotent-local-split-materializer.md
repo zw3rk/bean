@@ -33,13 +33,17 @@ not protect an irreversible operation in the approved local-only workflow.
 - one exact clean committed source at `CUT_SHA`;
 - strict final manifests, shared placement, source boundary, and zero-remediation R12 gates;
 - one immutable artifact repository and its exact tuple;
+- explicit immutable, independently reviewed Kalxas and Bitgongjakso cold-proof bundles bound to
+  the same owner, CUT, and derived version;
 - absent, distinct, out-of-source Kalxas and Bitgongjakso output/evidence paths; and
 - the exact clean protected Bitgongjakso `www` HEAD.
 
 It then invokes the committed history filters, copies `LICENSE` and
 `config/license-header.txt` byte-for-byte, verifies each owner-specific root-template `NOTICE`,
-creates deterministic legal-root commits, and runs owner policy plus separate absent-cache cold
-checks. It creates no remote and does not alter zw3rk.
+installs the exact reviewed project/buildSrc locks and verification metadata, creates deterministic
+assembled-root commits, and runs owner policy plus separate absent-cache cold checks. Every
+output/evidence path must also be outside the immutable artifact repository and both proof bundles.
+It creates no remote and does not alter zw3rk.
 
 The supported-API checker no longer accepts proof inputs that remove remediation rows.
 `--require-remediated` means exactly zero adapter, prohibited, blocked, or overapproximation rows.
@@ -59,8 +63,10 @@ Evidence does not waive or precede source closure.
 ## Verification and remaining gates
 
 The focused fixture covers waiver-free R12 invocation, all source gates, immutable artifact tuple
-rejection, byte-exact legal roots, separate cold caches, clean no-remote outputs, protected `www`,
-unsafe path rejection, dirty source rejection, and deterministic delete-and-rerun results.
+rejection, required and tamper-evident owner proof inputs, exact proof-byte installation,
+byte-exact legal roots, separate cold caches, clean no-remote outputs, protected `www`, source and
+artifact path confinement, dirty source rejection, and deterministic delete-and-rerun comparison
+of all refs, the complete Git tree, and every evidence file.
 
 The real history filters, Gitleaks scan, full strict R12 closure, immutable artifact builds, and
 owner Gradle builds remain later serialized gates. They are not claimed by the focused fixture.
