@@ -26,6 +26,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -60,7 +61,37 @@ public final class InboundN2nListener {
   public static N2nResponderSession open(Settings settings, ChainView chain) throws IOException {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(chain, "chain");
-    return fromController(new RelayController(settings, chain));
+    return open(
+        settings,
+        chain,
+        ignored -> chain,
+        limit -> {
+          List<PeerDeliveryObserver.Peer> peers = settings.advertisedPeers();
+          return peers.subList(0, Math.min(limit, peers.size()));
+        });
+  }
+
+  /**
+   * Open a bound listener with a distinct view for each accepted peer and a live peer-sharing
+   * advertisement.
+   *
+   * <p>{@code sharedChain} is the compatibility base retained by the underlying listener; serving
+   * uses the view returned by {@code peerChains} after the handshake, so owner-local per-peer
+   * telemetry and lifecycle state stay outside the provider. {@code peerAdvertisement} is consulted
+   * for every request and is ignored when {@link Settings#peerSharingWilling()} is false.
+   */
+  public static N2nResponderSession open(
+      Settings settings,
+      ChainView sharedChain,
+      ChainViewFactory peerChains,
+      PeerAdvertisement peerAdvertisement)
+      throws IOException {
+    Objects.requireNonNull(settings, "settings");
+    Objects.requireNonNull(sharedChain, "sharedChain");
+    Objects.requireNonNull(peerChains, "peerChains");
+    Objects.requireNonNull(peerAdvertisement, "peerAdvertisement");
+    return fromController(
+        new RelayController(settings, sharedChain, peerChains, peerAdvertisement));
   }
 
   /** Listener limits and fixed peer-sharing advertisement. */
@@ -198,6 +229,29 @@ public final class InboundN2nListener {
   }
 
   /**
+   * Build the strictly read-only chain view for one handshaken peer label.
+   *
+   * <p>Implementations must be thread-safe: separate connections can ask for views concurrently.
+   * The returned view is owned by that peer's responder bundle and must not be {@code null}.
+   */
+  @FunctionalInterface
+  public interface ChainViewFactory {
+    ChainView forPeer(String peer);
+  }
+
+  /**
+   * Return the currently shareable public peers for one PeerSharing request.
+   *
+   * <p>The listener consults this capability for every request, passes a limit in {@code [0,255]},
+   * copies the returned list and addresses, and defensively truncates an over-limit result.
+   * Implementations must be thread-safe and must not return {@code null}.
+   */
+  @FunctionalInterface
+  public interface PeerAdvertisement {
+    List<PeerDeliveryObserver.Peer> peers(int limit);
+  }
+
+  /**
    * The only consumer-supplied capability: a thread-safe, strictly read-only chain snapshot view.
    *
    * <p>Implementations must return owned byte arrays. The facade clones them again at the provider
@@ -222,6 +276,71 @@ public final class InboundN2nListener {
 
     default boolean servesCursor(N2nResponderSession.Point cursor) {
       return true;
+    }
+
+    default void onUnserveableCursor(N2nResponderSession.Point cursor) {}
+
+    default void onServedForward(N2nResponderSession.Point point) {}
+
+    default void onRequestNext() {}
+
+    default void onAwaitTip() {}
+
+    default void onTipAvailable() {}
+
+    /**
+     * Wait for the header after {@code cursor}; event-driven implementations should override this
+     * fallback so newly available headers wake responders immediately.
+     */
+    default Optional<N2nResponderSession.Header> awaitNextHeader(
+        N2nResponderSession.Point cursor, Duration timeout) {
+      Objects.requireNonNull(cursor, "cursor");
+      requireTimeout(timeout);
+      long deadlineNanos = System.nanoTime() + timeout.toNanos();
+      while (true) {
+        Optional<N2nResponderSession.Header> header = nextHeader(cursor);
+        if (header.isPresent()) {
+          return header;
+        }
+        if (System.nanoTime() >= deadlineNanos) {
+          return Optional.empty();
+        }
+        try {
+          Thread.sleep(ChainReader.AWAIT_POLL_FALLBACK_MILLIS);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return Optional.empty();
+        }
+      }
+    }
+
+    /**
+     * Return every block in the inclusive contiguous range. Direct-store implementations should
+     * override this fallback to preserve their efficient batch lookup.
+     */
+    default List<byte[]> blockRange(N2nResponderSession.Point from, N2nResponderSession.Point to) {
+      Objects.requireNonNull(from, "from");
+      Objects.requireNonNull(to, "to");
+      List<byte[]> batch = new ArrayList<>();
+      Optional<byte[]> first = block(from);
+      if (first.isEmpty()) {
+        return batch;
+      }
+      batch.add(first.get());
+      N2nResponderSession.Point cursor = from;
+      while (!cursor.equals(to)) {
+        Optional<N2nResponderSession.Header> next = nextHeader(cursor);
+        if (next.isEmpty()) {
+          return List.of();
+        }
+        cursor = next.get().point();
+        Optional<byte[]> body = block(cursor);
+        if (body.isEmpty()) {
+          return List.of();
+        }
+        batch.add(body.get());
+      }
+      return batch;
     }
   }
 
@@ -408,9 +527,14 @@ public final class InboundN2nListener {
     private RuntimeException closeFailure;
     private Thread closeTask;
 
-    private RelayController(Settings settings, ChainView chain) throws IOException {
+    private RelayController(
+        Settings settings,
+        ChainView sharedChain,
+        ChainViewFactory peerChains,
+        PeerAdvertisement peerAdvertisement)
+        throws IOException {
       events = new ArrayBlockingQueue<>(settings.eventBufferCapacity());
-      ChainReader reader = adapt(chain, "?", this::emit);
+      ChainReader reader = adapt(sharedChain, "?", this::emit);
       TxConsumer txConsumer = transactionConsumer(settings, this::emitRequired);
       server =
           new RelayServer(
@@ -418,7 +542,12 @@ public final class InboundN2nListener {
               settings.networkMagic(),
               reader,
               txConsumer,
-              (ignored, peer) -> adapt(chain, peer, this::emit),
+              (ignored, peer) ->
+                  adapt(
+                      Objects.requireNonNull(
+                          peerChains.forPeer(peer), "peerChains returned a null view"),
+                      peer,
+                      this::emit),
               peer -> emit(new N2nResponderSession.Event.Connected(peer, Instant.now())),
               peer -> emit(new N2nResponderSession.Event.Disconnected(peer, Instant.now())),
               settings.maxConnections(),
@@ -435,9 +564,7 @@ public final class InboundN2nListener {
                           violation.at())));
       server.violationLog(violationLog);
       if (settings.peerSharingWilling()) {
-        List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> advertised =
-            settings.advertisedPeers().stream().map(InboundN2nListener::toInternalPeer).toList();
-        server.servePeerSharing(limit -> advertised.subList(0, Math.min(limit, advertised.size())));
+        server.servePeerSharing(limit -> advertisedPeers(peerAdvertisement, limit));
       }
       if (settings.experimentalLeiosHold()) {
         // The working demo wire remains explicitly pre-freeze. This option only preserves the
@@ -588,11 +715,11 @@ public final class InboundN2nListener {
     }
   }
 
-  private interface EventSink {
-    void emit(N2nResponderSession.Event event);
-  }
-
-  private static ChainReader adapt(ChainView chain, String peer, EventSink events) {
+  static ChainReader adapt(
+      ChainView chain, String peer, Consumer<N2nResponderSession.Event> events) {
+    Objects.requireNonNull(chain, "chain");
+    Objects.requireNonNull(peer, "peer");
+    Objects.requireNonNull(events, "events");
     return new ChainReader() {
       @Override
       public com.zw3rk.bean.network.protocols.Tip tip() {
@@ -639,11 +766,59 @@ public final class InboundN2nListener {
       }
 
       @Override
+      public void onUnserveableCursor(com.zw3rk.bean.network.protocols.Point cursor) {
+        chain.onUnserveableCursor(fromInternal(cursor));
+      }
+
+      @Override
       public void onServedForward(com.zw3rk.bean.network.protocols.Point point) {
-        events.emit(
+        chain.onServedForward(fromInternal(point));
+        events.accept(
             new N2nResponderSession.Event.HeaderServed(peer, fromInternal(point), Instant.now()));
       }
+
+      @Override
+      public void onRequestNext() {
+        chain.onRequestNext();
+      }
+
+      @Override
+      public void onAwaitTip() {
+        chain.onAwaitTip();
+      }
+
+      @Override
+      public void onTipAvailable() {
+        chain.onTipAvailable();
+      }
+
+      @Override
+      public Optional<ServedHeader> awaitNextHeader(
+          com.zw3rk.bean.network.protocols.Point cursor, Duration timeout) {
+        return chain
+            .awaitNextHeader(fromInternal(cursor), timeout)
+            .map(header -> new ServedHeader(toInternal(header.point()), header.rawCbor().clone()));
+      }
+
+      @Override
+      public List<byte[]> blockRange(
+          com.zw3rk.bean.network.protocols.Point from,
+          com.zw3rk.bean.network.protocols.Point to) {
+        return chain.blockRange(fromInternal(from), fromInternal(to)).stream()
+            .map(byte[]::clone)
+            .toList();
+      }
     };
+  }
+
+  private static List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
+      advertisedPeers(PeerAdvertisement advertisement, int requestedLimit) {
+    int limit = Math.max(0, Math.min(requestedLimit, MAX_ADVERTISED_PEERS));
+    List<PeerDeliveryObserver.Peer> peers =
+        List.copyOf(Objects.requireNonNull(advertisement.peers(limit), "advertised peers"));
+    return peers.subList(0, Math.min(limit, peers.size())).stream()
+        .map(InboundN2nListener::toInternalPeer)
+        .toList();
   }
 
   private static com.zw3rk.bean.network.protocols.Point toInternal(

@@ -16,18 +16,11 @@
  */
 package com.zw3rk.bean.node.follow;
 
-import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
-import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
-import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
+import com.zw3rk.bean.node.n2n.N2nFollowSession;
+import com.zw3rk.bean.node.n2n.N2nFollowSessions;
+import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -44,6 +37,8 @@ import java.util.function.Consumer;
  * and keeps its own; it shares only the {@link KeepAliveRunner} and {@link N2nFollowEngine}.
  */
 public final class FollowSession {
+
+  private static final int READ_TIMEOUT_MILLIS = 135_000;
 
   private FollowSession() {}
 
@@ -79,44 +74,17 @@ public final class FollowSession {
       TxProvider txForward,
       BooleanSupplier running,
       Consumer<Tip> tipObserver) {
-    try (Mux mux = Mux.connectTcp(host, port, dial.handshakeTimeoutMillis())) {
-      HandshakeResult handshake =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), dial.networkMagic());
-      if (!(handshake instanceof HandshakeResult.Accepted)) {
-        throw new ProtocolException("upstream handshake refused: " + handshake);
-      }
-      KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-      if (dial.initialKeepAliveProbe()) {
-        keepAlive.probe(dial.keepAliveCookie()); // fail fast on a dead dial
-      }
-      Thread.ofVirtual()
-          .name("n2n-follow-keepalive-" + host)
-          .start(
-              () ->
-                  KeepAliveRunner.runPeriodic(
-                      keepAlive,
-                      dial.keepAliveCookie(),
-                      KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
-                      running,
-                      mux::close));
-      if (txForward != null) {
-        // Push inbound peer txs up to the upstream (initiator/provider; the upstream consumes +
-        // validates). Ends when this connection drops, like the keepalive prober above.
-        Thread.ofVirtual()
-            .name("n2n-follow-tx-forward-" + host)
-            .start(
-                () -> {
-                  try {
-                    new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), txForward)
-                        .run();
-                  } catch (RuntimeException ended) {
-                    // connection dropped — the caller's reconnect loop handles it
-                  }
-                });
-      }
-      ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-      BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-      return N2nFollowEngine.run(chainSync, blockFetch, sink, policy, running, tipObserver);
+    N2nFollowSessions.Settings settings =
+        new N2nFollowSessions.Settings(
+            dial.networkMagic(),
+            dial.handshakeTimeoutMillis(),
+            READ_TIMEOUT_MILLIS,
+            dial.keepAliveCookie(),
+            dial.initialKeepAliveProbe());
+    try (N2nFollowSession session =
+        N2nFollowSessions.configured(settings, txForward, running)
+            .connect(new PeerEndpoint(host, port))) {
+      return N2nFollowEngine.run(session, sink, policy, running, tipObserver);
     }
   }
 }

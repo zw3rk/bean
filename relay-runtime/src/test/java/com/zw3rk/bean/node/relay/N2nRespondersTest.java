@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
@@ -67,18 +68,30 @@ final class N2nRespondersTest {
   }
 
   @Test
-  void publicApiExposesOnlyTheNeutralThreeArgumentResponderSeam() {
+  void publicApiExposesOnlyTheReviewedResponderSeams() {
     List<Method> publicMethods =
         Arrays.stream(N2nResponders.class.getDeclaredMethods())
             .filter(method -> Modifier.isPublic(method.getModifiers()))
             .toList();
 
     assertEquals(
-        1, publicMethods.size(), "node/internal behavior must not leak into the relay API");
-    Method start = publicMethods.get(0);
-    assertEquals("start", start.getName());
-    assertArrayEquals(
-        new Class<?>[] {Mux.class, ChainReader.class, TxConsumer.class}, start.getParameterTypes());
+        4, publicMethods.size(), "node/internal behavior must not leak into the relay API");
+    assertTrue(
+        publicMethods.stream()
+            .anyMatch(
+                method ->
+                    method.getName().equals("start")
+                        && Arrays.equals(
+                            method.getParameterTypes(),
+                            new Class<?>[] {Mux.class, ChainReader.class, TxConsumer.class})));
+    assertTrue(
+        publicMethods.stream()
+            .anyMatch(
+                method ->
+                    method.getName().equals("startKeepAlive")
+                        && Arrays.equals(method.getParameterTypes(), new Class<?>[] {Mux.class})));
+    assertTrue(
+        publicMethods.stream().anyMatch(method -> method.getName().equals("endOnViolation")));
   }
 
   @Test

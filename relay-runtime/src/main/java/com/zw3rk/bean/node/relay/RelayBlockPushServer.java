@@ -19,8 +19,6 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.follow.FollowBlock;
 import com.zw3rk.bean.node.follow.FollowSink;
@@ -55,22 +53,16 @@ public final class RelayBlockPushServer {
   private final MuxChannel channel;
   private final FollowSink window;
   private final String peer;
-  private final ProtocolViolationLog violations;
 
   public RelayBlockPushServer(MuxChannel channel, FollowSink window) {
-    this(channel, window, "?", ProtocolViolationLog.shared());
+    this(channel, window, "?");
   }
 
-  /**
-   * As above, attributing any producer protocol violation on this push channel to {@code peer} and
-   * routing it through {@code violations}.
-   */
-  public RelayBlockPushServer(
-      MuxChannel channel, FollowSink window, String peer, ProtocolViolationLog violations) {
+  /** As above, attributing any producer protocol violation to {@code peer}. */
+  public RelayBlockPushServer(MuxChannel channel, FollowSink window, String peer) {
     this.channel = channel;
     this.window = window;
     this.peer = peer;
-    this.violations = violations;
   }
 
   /**
@@ -98,7 +90,7 @@ public final class RelayBlockPushServer {
     } catch (RuntimeException violation) {
       // Malformed / out-of-protocol message from the (authenticated but still fallible) producer —
       // end cleanly (MUX-W2), attributing the violation to the peer so it is logged + counted.
-      Responders.endOnViolation(violations, peer, "relay-block-push", violation);
+      N2nResponders.endOnViolation(peer, "relay-block-push", violation);
     }
   }
 

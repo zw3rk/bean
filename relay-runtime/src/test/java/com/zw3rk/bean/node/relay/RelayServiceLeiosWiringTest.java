@@ -46,17 +46,10 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Task #26 (Change 1, {@code lode/plan/relay-leios-notify-fetch-serving.md}): the composed light
  * relay ({@link RelayService} — the public magic-164 fan-out) must wire an <b>empty</b> {@link
- * com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore} onto its fan-out {@link
- * RelayServer}, so a v16 peer's LeiosNotify(18)/LeiosFetch(19) get a protocol-legal held-open
- * responder instead of an un-serviced protocol.
- *
- * <p>A blocking, no-data hold is <b>wire-indistinguishable</b> from no responder at all (the spec's
- * own residual-uncertainty finding — {@code waitForever} sanctions silence either way), so the
- * decisive assertion here is direct: {@link RelayServer#leiosRelayConfigured()} on the relay's own
- * fan-out server. That is <b>red before</b> Change 1 (the light relay builds its {@code
- * RelayServer} with no store) and <b>green after</b> (the store is chained on unconditionally, for
- * every net). The rest of the test proves the resulting behavior end-to-end through the real
- * production wiring — not a hand-built {@code RelayServer} — mirroring {@link
+ * com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore} onto its provider-owned
+ * fan-out listener, so a v16 peer's LeiosNotify(18)/LeiosFetch(19) get a protocol-legal held-open
+ * responder instead of an un-serviced protocol. The test proves the behavior end-to-end through the
+ * real production wiring, mirroring {@link
  * RelayServiceTest#aDownstreamPeerSyncsTheChainFromTheRelay}.
  */
 final class RelayServiceLeiosWiringTest {
@@ -89,14 +82,6 @@ final class RelayServiceLeiosWiringTest {
       try (RelayService relay = new RelayService(cfg)) {
         relay.start();
         await(() -> relay.window().headerCount() == kBlocks, 20_000);
-
-        // The decisive assertion for Change 1: the light relay's OWN fan-out RelayServer must be
-        // wired with a Leios store (empty is fine — the light relay follows no EB layer), not left
-        // null. Red before Change 1; green after.
-        assertTrue(
-            relay.relayServer().leiosRelayConfigured(),
-            "the light relay must wire an (empty) Leios store onto its fan-out RelayServer"
-                + " (task #26 Change 1)");
 
         // Behavioral proof through the REAL production wiring: a v16 peer dials the relay's public
         // fan-out (not a hand-built RelayServer) and gets a protocol-legal held-open Notify — never

@@ -18,16 +18,12 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.commons.json.BoundedJson;
 import com.zw3rk.bean.diagnostics.EtaDiagnostics;
-import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.node.n2n.N2nFollowSession;
+import com.zw3rk.bean.node.n2n.N2nFollowSessions;
+import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -152,21 +148,9 @@ public final class EtaRefoldMain {
       out.printf(
           "peer continuation: %s:%d magic=%d from slot %d to stop-slot %d%n",
           host, port, magic, ourTip.slotNo(), stopSlot);
-      try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
-        HandshakeResult handshake =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
-        if (!(handshake instanceof HandshakeResult.Accepted)) {
-          err.println("handshake refused: " + handshake);
-          System.exit(1);
-          return;
-        }
-        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-        Thread.ofVirtual()
-            .name("eta-refold-keepalive")
-            .start(() -> KeepAliveRunner.runPeriodic(keepAlive, 0xBEA7, 20_000, () -> true));
-
-        ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-        ChainSyncMessage intersection = chainSync.findIntersect(List.of(ourTip));
+      try (N2nFollowSession session =
+          N2nFollowSessions.initiatorOnly(magic).connect(new PeerEndpoint(host, port))) {
+        ChainSyncMessage intersection = session.findIntersect(List.of(ourTip));
         if (!(intersection instanceof ChainSyncMessage.IntersectFound found)) {
           err.println(
               "intersect NOT found at the store tip — the peer does not carry this chain: "
@@ -186,7 +170,7 @@ public final class EtaRefoldMain {
         long streamed = 0;
         byte[] lastHash = storedTip.hash();
         while (true) {
-          ChainSyncMessage message = chainSync.requestNext();
+          ChainSyncMessage message = session.requestNext();
           if (message instanceof ChainSyncMessage.RollBackward rollback) {
             if (!positioned && rollback.point().slotNo() == ourTip.slotNo()) {
               positioned = true;

@@ -27,9 +27,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Mux-backed constructors for the neutral N2N follow surface. */
 public final class N2nFollowSessions {
@@ -57,23 +61,62 @@ public final class N2nFollowSessions {
    * node follower.
    */
   public static N2nFollowSessionFactory initiatorOnly(long networkMagic) {
-    return endpoint -> connectInitiator(endpoint, networkMagic);
+    return configured(
+        new Settings(
+            networkMagic, CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS, KEEP_ALIVE_COOKIE, true),
+        null,
+        () -> true);
   }
 
-  private static N2nFollowSession connectInitiator(PeerEndpoint endpoint, long networkMagic) {
+  /**
+   * Configured pure-initiator session, optionally forwarding transactions on the same bearer.
+   *
+   * <p>The returned factory owns dial, handshake, KeepAlive, optional TxSubmission2, and close.
+   * Callers retain only the owner-neutral {@link N2nFollowSession} operations.
+   */
+  public static N2nFollowSessionFactory configured(
+      Settings settings, TxProvider txForward, BooleanSupplier running) {
+    Objects.requireNonNull(settings, "settings");
+    Objects.requireNonNull(running, "running");
+    return endpoint -> connectInitiator(endpoint, settings, txForward, running);
+  }
+
+  /** Dial and liveness settings for a pure-initiator follow session. */
+  public record Settings(
+      long networkMagic,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      int keepAliveCookie,
+      boolean initialKeepAliveProbe) {
+    public Settings {
+      if (networkMagic < 0 || networkMagic > 0xFFFF_FFFFL) {
+        throw new IllegalArgumentException("networkMagic must be an unsigned word32");
+      }
+      if (connectTimeoutMillis < 1) {
+        throw new IllegalArgumentException("connectTimeoutMillis must be positive");
+      }
+      if (readTimeoutMillis < 0) {
+        throw new IllegalArgumentException("readTimeoutMillis must not be negative");
+      }
+    }
+  }
+
+  private static N2nFollowSession connectInitiator(
+      PeerEndpoint endpoint, Settings settings, TxProvider txForward, BooleanSupplier running) {
+    Objects.requireNonNull(endpoint, "endpoint");
     Mux mux =
         Mux.connectTcp(
             endpoint.host(),
             endpoint.port(),
-            CONNECT_TIMEOUT_MILLIS,
-            READ_TIMEOUT_MILLIS,
-            ALLOWED_PROTOCOLS);
+            settings.connectTimeoutMillis(),
+            settings.readTimeoutMillis(),
+            protocolsFor(txForward));
     HandshakeResult handshake;
     try {
       handshake =
           HandshakeClient.negotiate(
               mux.channel(MiniProtocolId.HANDSHAKE),
-              networkMagic,
+              settings.networkMagic(),
               HANDSHAKE_INITIATOR_ONLY,
               HANDSHAKE_PEER_SHARING);
     } catch (RuntimeException failed) {
@@ -90,7 +133,9 @@ public final class N2nFollowSessions {
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     AtomicBoolean open = new AtomicBoolean(true);
     try {
-      keepAlive.probe(KEEP_ALIVE_COOKIE);
+      if (settings.initialKeepAliveProbe()) {
+        keepAlive.probe(settings.keepAliveCookie());
+      }
     } catch (RuntimeException failed) {
       open.set(false);
       mux.close();
@@ -102,10 +147,23 @@ public final class N2nFollowSessions {
             () ->
                 KeepAliveRunner.runPeriodic(
                     keepAlive,
-                    KEEP_ALIVE_COOKIE,
+                    settings.keepAliveCookie(),
                     KeepAliveRunner.DEFAULT_INTERVAL_MILLIS,
-                    open::get,
+                    () -> open.get() && running.getAsBoolean(),
                     mux::close));
+    if (txForward != null) {
+      Thread.ofVirtual()
+          .name("n2n-follow-tx-forward-" + endpoint)
+          .start(
+              () -> {
+                try {
+                  new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), txForward)
+                      .run();
+                } catch (RuntimeException ended) {
+                  // The owner reconnects the whole session after a bearer drop.
+                }
+              });
+    }
 
     return new N2nFollowSession() {
       @Override
@@ -135,5 +193,17 @@ public final class N2nFollowSessions {
         }
       }
     };
+  }
+
+  private static Set<Integer> protocolsFor(TxProvider txForward) {
+    if (txForward == null) {
+      return ALLOWED_PROTOCOLS;
+    }
+    return Set.of(
+        MiniProtocolId.HANDSHAKE.number(),
+        MiniProtocolId.CHAIN_SYNC.number(),
+        MiniProtocolId.BLOCK_FETCH.number(),
+        MiniProtocolId.KEEP_ALIVE.number(),
+        MiniProtocolId.TX_SUBMISSION2.number());
   }
 }

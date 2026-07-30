@@ -119,11 +119,7 @@ public final class RelayMain {
     long memTotal = readMemTotalBytes();
     if (memTotal > 0 && memTotal < GOVERNOR_MAX_MEMTOTAL_BYTES) {
       List<LoadSheddable> surfaces =
-          services.stream()
-              .map(RelayService::relayServer)
-              .filter(Objects::nonNull)
-              .map(r -> (LoadSheddable) r)
-              .toList();
+          services.stream().map(RelayService::loadSheddable).filter(Objects::nonNull).toList();
       if (!surfaces.isEmpty()) {
         new RelayMemoryGovernor(memTotal, GOVERNOR_FLOOR_PER_NET, surfaces).start();
         System.out.printf(

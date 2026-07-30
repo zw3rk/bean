@@ -17,12 +17,16 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.api.InboundN2nListener;
+import com.zw3rk.bean.network.protocols.api.N2nResponderSession;
+import com.zw3rk.bean.network.protocols.api.PeerDeliveryObserver;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
-import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.network.protocols.relay.LoadSheddable;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,12 +35,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The composed light relay (the M58 light-relay): a single-upstream {@link RelayFollower} filling a
- * {@link WindowedChainReader}, and a public {@link RelayServer} fanning that window out to N peers
- * — plus an optional inbound-tx conduit ({@link RelayTxForwarder}) that the relay pushes up to its
- * upstream. <b>No ledger, no validation, no fork choice, no block production</b>: bean uploads each
- * block once to the relay, the relay serves it to all public peers from its datacenter uplink, and
- * public peers terminate at the relay (so the relay's listener logs <b>real source IPs</b>, unlike
- * the loopback splice of the socat/SSH forwarder it replaces).
+ * {@link WindowedChainReader}, and a public N2N responder session fanning that window out to N
+ * peers — plus an optional inbound-tx conduit ({@link RelayTxForwarder}) that the relay pushes up
+ * to its upstream. <b>No ledger, no validation, no fork choice, no block production</b>: bean
+ * uploads each block once to the relay, the relay serves it to all public peers from its datacenter
+ * uplink, and public peers terminate at the relay (so the relay's listener logs <b>real source
+ * IPs</b>, unlike the loopback splice of the socat/SSH forwarder it replaces).
  *
  * <p>Wiring is split out of {@link RelayMain} so it is testable without a process: construct it
  * against a fake upstream and a downstream peer, {@link #start()} it, and assert the peer syncs
@@ -227,10 +231,10 @@ public final class RelayService implements AutoCloseable {
   private final Config config;
   private final WindowedChainReader window;
   private final RelayTxForwarder txForwarder; // nullable ⇒ chain fan-out only
-  private final RelayServer relay;
+  private final N2nResponderSession relay;
   // #89 / package B: classify inbound peers external (real pools) vs internal fdaa: (fly-6PN swarm)
   // and count DISTINCT real external peers pulling on the fan-out port — the direct retire-socat
-  // readiness measurement. Fed by RelayServer's connect/disconnect callbacks (below).
+  // readiness measurement. Fed by the responder session's connect/disconnect events (below).
   private final RelayPeerRegistry peerRegistry = new RelayPeerRegistry();
   // #99: per-peer fan-out diffusion TIMING — when the relay announces each block's header and when
   // external vs swarm peers pull it, flushed to relay-diffusion-<net>.csv. Fed by the per-peer
@@ -247,15 +251,17 @@ public final class RelayService implements AutoCloseable {
   // #89: the PeerSharing self-advertise source (built from `advertise`), reused by the outbound
   // bootstrap dialer's PeerSharing responder so a dialled peer learns our reachable address; null
   // when advertise is off. Non-null bootstrapDialer ⇒ outbound peering active.
-  private final java.util.function.IntFunction<java.util.List<PeerAddress>> advertisePeerSource;
+  private java.util.function.IntFunction<java.util.List<PeerAddress>> advertisePeerSource;
   // volatile: set on the start() thread, but READ by the PeerSharing responder threads (both the
-  // inbound RelayServer's and the outbound dialer's) via advertisePeerSource — the write must be
+  // inbound listener's and the outbound dialer's) via advertisePeerSource — the write must be
   // visible to them.
   private volatile RelayBootstrapDialer bootstrapDialer;
   private final AtomicBoolean running = new AtomicBoolean(true);
   private volatile Thread follower;
+  private volatile Thread relayEvents;
   // 2026-07-17 freshness: optional network-follow of the bootstrap(s) into the served window (keeps
-  // it fresh between the producer's block-pushes). A FANOUT of follows (one per resolved upstream IP)
+  // it fresh between the producer's block-pushes). A FANOUT of follows (one per resolved upstream
+  // IP)
   // co-write the shared window so it tracks the FRESHEST peer's tip — a tighter tip than a single
   // follow. Gated via -Dbean.relay.networkFollow=true.
   private volatile List<Thread> networkFollowers = List.of();
@@ -287,6 +293,103 @@ public final class RelayService implements AutoCloseable {
       com.zw3rk.bean.node.DiffusionObserver diffusion) {
     return new ParkTrackingChainReader(
         new LoggingChainReader(base, peer, diffusion), peer, registry);
+  }
+
+  private static InboundN2nListener.ChainView chainView(ChainReader reader) {
+    return new InboundN2nListener.ChainView() {
+      @Override
+      public N2nResponderSession.Tip tip() {
+        com.zw3rk.bean.network.protocols.Tip tip = reader.tip();
+        return new N2nResponderSession.Tip(toExternal(tip.point()), tip.blockNo());
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Point> findIntersect(
+          List<N2nResponderSession.Point> points) {
+        return reader
+            .findIntersect(points.stream().map(RelayService::toInternal).toList())
+            .map(RelayService::toExternal);
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Header> nextHeader(N2nResponderSession.Point cursor) {
+        return reader
+            .nextHeader(toInternal(cursor))
+            .map(
+                header ->
+                    new N2nResponderSession.Header(toExternal(header.point()), header.header()));
+      }
+
+      @Override
+      public Optional<byte[]> block(N2nResponderSession.Point point) {
+        return reader.block(toInternal(point));
+      }
+
+      @Override
+      public Optional<byte[]> peekBlock(N2nResponderSession.Point point) {
+        return reader.peekBlock(toInternal(point));
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Point> rollbackPoint(N2nResponderSession.Point cursor) {
+        return reader.rollbackPoint(toInternal(cursor)).map(RelayService::toExternal);
+      }
+
+      @Override
+      public boolean servesCursor(N2nResponderSession.Point cursor) {
+        return reader.servesCursor(toInternal(cursor));
+      }
+
+      @Override
+      public void onUnserveableCursor(N2nResponderSession.Point cursor) {
+        reader.onUnserveableCursor(toInternal(cursor));
+      }
+
+      @Override
+      public void onServedForward(N2nResponderSession.Point point) {
+        reader.onServedForward(toInternal(point));
+      }
+
+      @Override
+      public void onRequestNext() {
+        reader.onRequestNext();
+      }
+
+      @Override
+      public void onAwaitTip() {
+        reader.onAwaitTip();
+      }
+
+      @Override
+      public void onTipAvailable() {
+        reader.onTipAvailable();
+      }
+
+      @Override
+      public Optional<N2nResponderSession.Header> awaitNextHeader(
+          N2nResponderSession.Point cursor, Duration timeout) {
+        return reader
+            .awaitNextHeader(toInternal(cursor), timeout)
+            .map(
+                header ->
+                    new N2nResponderSession.Header(toExternal(header.point()), header.header()));
+      }
+
+      @Override
+      public List<byte[]> blockRange(N2nResponderSession.Point from, N2nResponderSession.Point to) {
+        return reader.blockRange(toInternal(from), toInternal(to));
+      }
+    };
+  }
+
+  private static N2nResponderSession.Point toExternal(Point point) {
+    return point.isOrigin()
+        ? N2nResponderSession.Point.origin()
+        : N2nResponderSession.Point.at(point.slotNo(), point.hash());
+  }
+
+  private static Point toInternal(N2nResponderSession.Point point) {
+    return point.isOrigin() ? Point.ORIGIN : Point.at(point.slot(), point.hash());
   }
 
   public RelayService(Config config) throws IOException {
@@ -372,50 +475,54 @@ public final class RelayService implements AutoCloseable {
     // diffusion (#99, via a LoggingChainReader → the recorder) AND feeds the #96 park-at-tip gauge
     // (ParkTrackingChainReader); the connect/disconnect callbacks log + classify the peer — the
     // observability the socat forwarder could not give.
+    boolean peerSharingWilling = config.advertise() != null && !config.advertise().isBlank();
+    Optional<InboundN2nListener.TransactionDelivery> transactionDelivery =
+        txForwarder == null
+            ? Optional.empty()
+            : Optional.of(
+                new InboundN2nListener.TransactionDelivery() {
+                  @Override
+                  public boolean hasTransaction(byte[] transactionId) {
+                    return txForwarder.hasTx(transactionId);
+                  }
+
+                  @Override
+                  public void deliver(byte[] rawCbor) {
+                    txForwarder.receive(rawCbor);
+                  }
+                });
+    InboundN2nListener.Settings listenerSettings =
+        new InboundN2nListener.Settings(
+            config.listenPort(),
+            config.networkMagic(),
+            256,
+            config.expectProxyHeader(),
+            config.expectProxyHeader(),
+            txForwarder != null,
+            false,
+            4_096,
+            peerSharingWilling,
+            List.of(),
+            true,
+            transactionDelivery);
+    InboundN2nListener.ChainView sharedView = chainView(window);
     this.relay =
-        new RelayServer(
-                config.listenPort(),
-                config.networkMagic(),
-                window,
-                txForwarder,
-                // #99 + #96: per-connection decorator chain — diffusion timing (announce/pull,
-                // split
-                // external vs swarm) wrapped by the park-at-tip gauge (onAwaitTip/onTipAvailable).
-                // The
-                // window's event-driven tip-follow + reorg handling are forwarded verbatim through
-                // both.
-                (base, peer) -> perPeerDiffusionReader(base, peer, peerRegistry, relayDiffusion),
-                // On connect/disconnect, feed the peer registry (external-vs-fdaa classification,
-                // #89)
-                // AND keep the existing per-peer log line — the observability the socat forwarder
-                // could
-                // not give.
-                peer -> {
-                  peerRegistry.onConnect(peer);
-                  System.out.printf("📡 relay peer connected: %s%n", peer);
-                },
-                peer -> {
-                  peerRegistry.onDisconnect(peer);
-                  System.out.printf("📴 relay peer disconnected: %s%n", peer);
-                },
-                // #96: when the fan-out is fly-proxied, expect the PROXY header so a forwarded
-                // external
-                // peer's real IP becomes its identity (this overload also waives the per-IP eclipse
-                // cap
-                // for the shared fly-proxy socket source, as a WG/SSH forwarder does). Off ⇒
-                // unchanged.
-                config.expectProxyHeader())
-            // Task #26: serve LeiosNotify(18)/LeiosFetch(19) with a protocol-legal no-data blocking
-            // responder (an EMPTY store — the light relay follows no EB layer, so it has nothing to
-            // offer). Upstream's LeiosDemoOnlyTestNotify holds ServerAgency in StBusy with
-            // timeLimitsLeiosNotify = waitForever: "reply when ready, never otherwise" IS the legal
-            // steady state, so a relay that never replies is not a hang. Without this a v16 peer
-            // that opens 18/19 (unconditionally, not version-gated) reaches an un-serviced protocol
-            // and gets demoted instead of syncing. Applied unconditionally to every net: harmless
-            // on
-            // preview/preprod (no peer opens 18/19 there) and future-proof.
-            // lode/plan/relay-leios-notify-fetch-serving.md
-            .leiosRelay(new LeiosRelayStore());
+        InboundN2nListener.open(
+            listenerSettings,
+            sharedView,
+            peer -> {
+              peerRegistry.onConnect(peer);
+              System.out.printf("📡 relay peer connected: %s%n", peer);
+              return chainView(perPeerDiffusionReader(window, peer, peerRegistry, relayDiffusion));
+            },
+            limit -> {
+              java.util.function.IntFunction<List<PeerAddress>> source = advertisePeerSource;
+              return source == null
+                  ? List.of()
+                  : source.apply(limit).stream()
+                      .map(peer -> new PeerDeliveryObserver.Peer(peer.addressBytes(), peer.port()))
+                      .toList();
+            });
     // The relay-fleet heartbeat reads the peer registry + the served window tip (no new upstream
     // plumbing) and emits one scrapable line per interval; started/stopped with the service. When
     // the swarm is joined, it also reads the swarm's fleet-max leading-tip gossip so the stall
@@ -471,7 +578,6 @@ public final class RelayService implements AutoCloseable {
             }
             return sharePeersPreferringDialed(selfAddress, dialed, registry, count);
           };
-      relay.servePeerSharing(this.advertisePeerSource);
       System.out.printf("📣 relay: advertising %s via PeerSharing%n", advertise.strip());
     } else {
       this.advertisePeerSource = null;
@@ -494,13 +600,29 @@ public final class RelayService implements AutoCloseable {
     }
   }
 
-  /**
-   * The inbound fan-out surface ({@link RelayServer} implements {@link
-   * com.zw3rk.bean.network.protocols.relay.LoadSheddable}) — the memory governor's actuator
-   * for capping/shedding inbound connections under RSS pressure.
-   */
-  public RelayServer relayServer() {
-    return relay;
+  /** The memory governor's owner-local actuator for the inbound responder session. */
+  public LoadSheddable loadSheddable() {
+    return new LoadSheddable() {
+      @Override
+      public int maxConnections() {
+        return relay.snapshot().maxConnections();
+      }
+
+      @Override
+      public int activeConnections() {
+        return relay.snapshot().activeConnections();
+      }
+
+      @Override
+      public void setEffectiveMaxConnections(int n) {
+        relay.setConnectionLimit(Math.max(1, Math.min(n, maxConnections())));
+      }
+
+      @Override
+      public int shedExcess(int target) {
+        return relay.shedTo(target);
+      }
+    };
   }
 
   /** Start following the upstream (on a virtual thread) and accepting public peers. */
@@ -528,6 +650,7 @@ public final class RelayService implements AutoCloseable {
     // else: no direct upstream — a pure-swarm fan-out machine gets its chain from peer machines
     // only.
     relay.start();
+    relayEvents = Thread.ofVirtual().name("relay-inbound-events").start(this::observeRelayEvents);
     heartbeat.start(); // begin emitting the relay-fleet health line (peer counts + tip + parked)
     // #89: outbound peering — dial the configured public bootstrap relays so real pools discover +
     // dial us and pull our chain. Requires an advertise address (the reachable PeerSharing answer);
@@ -554,12 +677,14 @@ public final class RelayService implements AutoCloseable {
     // LATER-SLOT
     // orphans). Gated on -Dbean.relay.networkFollow=true for a one-machine canary before the fleet.
     if (Boolean.getBoolean("bean.relay.networkFollow") && !bootstrap.isEmpty()) {
-      // FANOUT: the configured bootstrap is a TRUSTED, official operator whose hostname load-balances
+      // FANOUT: the configured bootstrap is a TRUSTED, official operator whose hostname
+      // load-balances
       // over several relay IPs (play.dev.cardano.org → 8 IPs across regions). Follow up to `fanout`
       // of them CONCURRENTLY — each co-writes the shared window (networkFollow policy: re-anchor to
       // the leading tip, SKIP not wipe), so the window tracks whichever peer delivers each block
       // FIRST → a tighter tip than one follow. We fan out only over the TRUSTED bootstrap set (not
-      // the PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto a
+      // the PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto
+      // a
       // fake-ahead chain (#52: the relay validates nothing).
       int fanout = Integer.getInteger("bean.relay.networkFollow.fanout", 3);
       List<RelayBootstrapDialer.Peer> upstreams = resolveUpstreams(bootstrap, fanout);
@@ -582,6 +707,33 @@ public final class RelayService implements AutoCloseable {
       System.out.printf(
           "🌐 relay: network-follow %d upstream(s) of %s into the window%n",
           followers.size(), bootstrap.get(0).host());
+    }
+  }
+
+  private void observeRelayEvents() {
+    while (running.get() && !relay.isClosed()) {
+      try {
+        Optional<N2nResponderSession.Event> next = relay.poll(Duration.ofSeconds(1));
+        if (next.isEmpty()) {
+          continue;
+        }
+        switch (next.orElseThrow()) {
+          case N2nResponderSession.Event.Connected ignored -> {}
+          case N2nResponderSession.Event.Disconnected disconnected -> {
+            peerRegistry.onDisconnect(disconnected.peer());
+            System.out.printf("📴 relay peer disconnected: %s%n", disconnected.peer());
+          }
+          case N2nResponderSession.Event.Closed ignored -> {
+            return;
+          }
+          default -> {
+            // Per-peer readers own diffusion telemetry; other session events need no relay action.
+          }
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
     }
   }
 
@@ -703,16 +855,17 @@ public final class RelayService implements AutoCloseable {
 
   /**
    * Resolve the TRUSTED bootstrap peers to up to {@code fanout} distinct upstream endpoints for the
-   * multi-follow. The official bootstrap hostname load-balances over several relay IPs (e.g.
-   * {@code preview-node.play.dev.cardano.org} → 8 regional relays), so following a bounded, diverse
-   * subset of the resolved IPs concurrently lets the window track whichever peer delivers each block
-   * first — a tighter tip than one follow. We resolve only the operator-configured bootstrap set
-   * (not PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto a
+   * multi-follow. The official bootstrap hostname load-balances over several relay IPs (e.g. {@code
+   * preview-node.play.dev.cardano.org} → 8 regional relays), so following a bounded, diverse subset
+   * of the resolved IPs concurrently lets the window track whichever peer delivers each block first
+   * — a tighter tip than one follow. We resolve only the operator-configured bootstrap set (not
+   * PeerSharing-discovered peers) so a hostile peer can't re-anchor the served window onto a
    * fake-ahead chain (#52: the crypto-free relay validates nothing it serves).
    *
-   * <p>Falls back to the configured host verbatim when it is already an IP literal or DNS resolution
-   * fails (the follow's own per-reconnect dial re-resolves it). De-dups by {@code ip:port} and
-   * preserves discovery order, so the cap keeps the first (typically nearest) resolved addresses.
+   * <p>Falls back to the configured host verbatim when it is already an IP literal or DNS
+   * resolution fails (the follow's own per-reconnect dial re-resolves it). De-dups by {@code
+   * ip:port} and preserves discovery order, so the cap keeps the first (typically nearest) resolved
+   * addresses.
    */
   static List<RelayBootstrapDialer.Peer> resolveUpstreams(
       List<RelayBootstrapDialer.Peer> bootstrap, int fanout) {

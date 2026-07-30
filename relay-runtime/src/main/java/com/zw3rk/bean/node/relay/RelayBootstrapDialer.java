@@ -23,7 +23,6 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
-import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
@@ -438,16 +437,7 @@ public final class RelayBootstrapDialer implements AutoCloseable {
           peer.host(), peer.port(), accepted.version());
       // Serve-only responder bundle (ChainSync/BlockFetch/KeepAlive server/Tx); NEVER writes
       // window.
-      N2nResponders.start(mux, window, null);
-      // Serve the PeerSharing responder so this peer learns our REACHABLE advertised address and
-      // gossips it — the whole point of dialling out. Runs until the mux closes.
-      if (advertise != null) {
-        Thread.ofVirtual()
-            .name("bootstrap-ps-" + peer.host())
-            .start(
-                new PeerSharingServer(mux.responderChannel(MiniProtocolId.PEER_SHARING), advertise)
-                    ::run);
-      }
+      N2nResponders.start(mux, window, null, advertise);
       // #97 CONSUME side: if this peer advertised PeerSharing willingness, REQUEST a batch of its
       // peers and dial a bounded, de-duplicated subset of the new ones — actively expanding our
       // outbound view of the gossip graph rather than only advertising into it. Runs on its own

@@ -25,13 +25,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -126,6 +130,156 @@ final class InboundN2nListenerTest {
         java.util.Arrays.stream(InboundN2nListener.ChainView.class.getDeclaredMethods())
             .filter(method -> java.lang.reflect.Modifier.isAbstract(method.getModifiers()))
             .count());
+  }
+
+  @Test
+  void chainViewAdapterPreservesEventDrivenRangeAndObserverSemantics() {
+    N2nResponderSession.Point cursor = point(10, 1);
+    N2nResponderSession.Point next = point(11, 2);
+    byte[] rangeBody = {9, 8, 7};
+    List<String> hooks = new ArrayList<>();
+    List<N2nResponderSession.Event> events = new ArrayList<>();
+    AtomicReference<Duration> timeoutSeen = new AtomicReference<>();
+    InboundN2nListener.ChainView view =
+        new InboundN2nListener.ChainView() {
+          @Override
+          public N2nResponderSession.Tip tip() {
+            return new N2nResponderSession.Tip(next, 11);
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Point> findIntersect(
+              List<N2nResponderSession.Point> points) {
+            return Optional.of(cursor);
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Header> nextHeader(N2nResponderSession.Point point) {
+            throw new AssertionError("event-driven await must not fall back to polling nextHeader");
+          }
+
+          @Override
+          public Optional<byte[]> block(N2nResponderSession.Point point) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Header> awaitNextHeader(
+              N2nResponderSession.Point point, Duration timeout) {
+            assertEquals(cursor, point);
+            timeoutSeen.set(timeout);
+            return Optional.of(new N2nResponderSession.Header(next, new byte[] {1, 2, 3}));
+          }
+
+          @Override
+          public List<byte[]> blockRange(
+              N2nResponderSession.Point from, N2nResponderSession.Point to) {
+            assertEquals(cursor, from);
+            assertEquals(next, to);
+            return List.of(rangeBody);
+          }
+
+          @Override
+          public void onUnserveableCursor(N2nResponderSession.Point point) {
+            hooks.add("unserveable:" + point.slot());
+          }
+
+          @Override
+          public void onServedForward(N2nResponderSession.Point point) {
+            hooks.add("served:" + point.slot());
+          }
+
+          @Override
+          public void onRequestNext() {
+            hooks.add("request");
+          }
+
+          @Override
+          public void onAwaitTip() {
+            hooks.add("await");
+          }
+
+          @Override
+          public void onTipAvailable() {
+            hooks.add("available");
+          }
+        };
+
+    ChainReader reader = InboundN2nListener.adapt(view, "peer-a", events::add);
+    Duration timeout = Duration.ofMillis(7);
+    ChainReader.ServedHeader awaited =
+        reader
+            .awaitNextHeader(toInternal(cursor), timeout)
+            .orElseThrow(() -> new AssertionError("facade dropped event-driven header"));
+    assertEquals(toInternal(next), awaited.point());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 2, 3}, awaited.header());
+    assertEquals(timeout, timeoutSeen.get());
+
+    List<byte[]> range = reader.blockRange(toInternal(cursor), toInternal(next));
+    rangeBody[0] = 0;
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        new byte[] {9, 8, 7}, range.getFirst(), "provider must own returned block bytes");
+
+    reader.onUnserveableCursor(toInternal(cursor));
+    reader.onRequestNext();
+    reader.onAwaitTip();
+    reader.onTipAvailable();
+    reader.onServedForward(toInternal(next));
+    assertEquals(List.of("unserveable:10", "request", "await", "available", "served:11"), hooks);
+    N2nResponderSession.Event.HeaderServed served =
+        assertInstanceOf(N2nResponderSession.Event.HeaderServed.class, events.getFirst());
+    assertEquals("peer-a", served.peer());
+    assertEquals(next, served.point());
+  }
+
+  @Test
+  @Timeout(20)
+  void perPeerFactoryAndDynamicAdvertisementAreConsultedForEachLiveRequest() throws Exception {
+    InboundN2nListener.Settings settings =
+        new InboundN2nListener.Settings(
+            0, 2, 2, false, false, false, true, 32, true, List.of(), false, Optional.empty());
+    AtomicReference<String> peerSeen = new AtomicReference<>();
+    AtomicReference<List<PeerDeliveryObserver.Peer>> advertised =
+        new AtomicReference<>(
+            List.of(new PeerDeliveryObserver.Peer(new byte[] {10, 0, 0, 1}, 3001)));
+    List<Integer> requestedLimits = new ArrayList<>();
+
+    try (N2nResponderSession listener =
+        InboundN2nListener.open(
+            settings,
+            emptyChain(),
+            peer -> {
+              peerSeen.set(peer);
+              return emptyChain();
+            },
+            limit -> {
+              requestedLimits.add(limit);
+              return advertised.get();
+            })) {
+      listener.start();
+      try (Socket socket = new Socket("localhost", listener.port())) {
+        Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        try {
+          mux.start();
+          assertInstanceOf(
+              HandshakeResult.Accepted.class,
+              HandshakeClient.negotiate(
+                  mux.channel(MiniProtocolId.HANDSHAKE), settings.networkMagic(), false, 1));
+          PeerSharingClient client =
+              new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+          assertEquals(List.of(new PeerAddress.Ipv4(0x0A000001L, 3001)), client.requestPeers(1));
+
+          advertised.set(List.of(new PeerDeliveryObserver.Peer(new byte[] {10, 0, 0, 2}, 3002)));
+          assertEquals(List.of(new PeerAddress.Ipv4(0x0A000002L, 3002)), client.requestPeers(1));
+          client.done();
+        } finally {
+          mux.close();
+        }
+      }
+    }
+
+    assertTrue(peerSeen.get().startsWith("inbound:"), "factory must receive the real peer label");
+    assertEquals(List.of(1, 1), requestedLimits, "advertisement must be evaluated per request");
   }
 
   @Test
@@ -338,5 +492,16 @@ final class InboundN2nListenerTest {
         return Optional.empty();
       }
     };
+  }
+
+  private static N2nResponderSession.Point point(long slot, int marker) {
+    byte[] hash = new byte[32];
+    hash[0] = (byte) marker;
+    return N2nResponderSession.Point.at(slot, hash);
+  }
+
+  private static com.zw3rk.bean.network.protocols.Point toInternal(
+      N2nResponderSession.Point point) {
+    return com.zw3rk.bean.network.protocols.Point.at(point.slot(), point.hash());
   }
 }

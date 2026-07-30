@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.node.n2n.N2nFollowSession;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -154,6 +155,24 @@ public final class N2nFollowEngine {
       FollowPolicy policy,
       BooleanSupplier running,
       Consumer<Tip> tipObserver) {
+    return run(transport(chainSync, blockFetch), sink, policy, running, tipObserver);
+  }
+
+  /** Run the follow engine over the owner-neutral N2N session facade. */
+  public static int run(
+      N2nFollowSession session, FollowSink sink, FollowPolicy policy, BooleanSupplier running) {
+    return run(session, sink, policy, running, IGNORE_TIP);
+  }
+
+  /**
+   * Run the follow engine over the owner-neutral N2N session facade and observe advertised tips.
+   */
+  public static int run(
+      N2nFollowSession session,
+      FollowSink sink,
+      FollowPolicy policy,
+      BooleanSupplier running,
+      Consumer<Tip> tipObserver) {
     Consumer<Tip> observeTip = tipObserver == null ? IGNORE_TIP : tipObserver;
     int hotWindowBlocks = policy.hotWindowBlocks();
     boolean sharedWindow = policy.sharedWindow();
@@ -174,7 +193,7 @@ public final class N2nFollowEngine {
     // Fix S: a laggard swarm follower re-anchors FORWARD to a strictly-higher sibling (see below).
     // Set when the first roll-forward past the re-anchor must be tip-jumped (kept, not linked).
     boolean reanchoring = false;
-    ChainSyncMessage intersect = chainSync.findIntersect(checkpoints);
+    ChainSyncMessage intersect = session.findIntersect(checkpoints);
     if (intersect instanceof ChainSyncMessage.IntersectNotFound notFound) {
       observeTip.accept(notFound.tip()); // gossip the sibling's tip even when we share no point
       if (sharedWindow && sink.headerCount() > 0) {
@@ -198,7 +217,7 @@ public final class N2nFollowEngine {
         // as canonical (#52). A sibling whose tip is EQUAL or LOWER (an empty / behind sibling) is
         // still SKIPPED (return 0) without touching the window — never re-anchored.
         if (notFound.tip().blockNo() > sink.tip().blockNo() && !notFound.tip().point().isOrigin()) {
-          ChainSyncMessage ahead = chainSync.findIntersect(List.of(notFound.tip().point()));
+          ChainSyncMessage ahead = session.findIntersect(List.of(notFound.tip().point()));
           if (!(ahead instanceof ChainSyncMessage.IntersectFound)) {
             return 0; // the sibling moved on since it advertised its tip — retry next reconcile
           }
@@ -215,7 +234,7 @@ public final class N2nFollowEngine {
         if (upstreamTip.isOrigin()) {
           return 0; // the upstream has no chain to follow yet
         }
-        intersect = chainSync.findIntersect(List.of(upstreamTip));
+        intersect = session.findIntersect(List.of(upstreamTip));
       }
     }
     // Bounded-tip EGRESS re-anchor (#138 leios win-rate lever): the producer-dial-in relay egress
@@ -268,7 +287,7 @@ public final class N2nFollowEngine {
         // on sparse leios is minutes: carriesOurChain=false the whole gap, every parked downstream
         // peer stranded, and siblings hitting IntersectNotFound clearing THEIR windows too (the
         // fleet-wide relayTipSlot=-1 collapse). Install the producer tip BLOCK now instead.
-        intersect = installReanchorTip(chainSync, blockFetch, sink, found.tip().point());
+        intersect = installReanchorTip(session, sink, found.tip().point());
       }
     }
     if (intersect instanceof ChainSyncMessage.IntersectFound found
@@ -282,7 +301,7 @@ public final class N2nFollowEngine {
         // MsgFindIntersect is stateful on the upstream cursor: once ORIGIN is accepted, the next
         // RequestNext rolls backward to ORIGIN. Claim before probing so a reconnect with partial
         // backfill progress does not send another ORIGIN probe and clear itself again.
-        ChainSyncMessage deep = chainSync.findIntersect(List.of(Point.ORIGIN));
+        ChainSyncMessage deep = session.findIntersect(List.of(Point.ORIGIN));
         if (deep instanceof ChainSyncMessage.IntersectFound deepFound
             && deepFound.point().isOrigin()) {
           sink.rollbackTo(Point.ORIGIN);
@@ -318,14 +337,14 @@ public final class N2nFollowEngine {
       // always >= 1 (to make progress and to await the next block at the tip).
       int target = (int) Math.max(1, Math.min(PIPELINE_DEPTH, tip - received));
       while (inFlight < target) {
-        chainSync.sendRequestNext();
+        session.sendRequestNext();
         inFlight++;
       }
-      ChainSyncMessage update = chainSync.receiveNext();
+      ChainSyncMessage update = session.receiveNext();
       if (update instanceof ChainSyncMessage.AwaitReply) {
         // A request reached the tip; its final Roll* still follows. Flush the run and wait — do NOT
         // count this as a reply (the request stays in flight). This is the load-bearing accounting.
-        added += flushTracking(sink, blockFetch, batch, nonLanding);
+        added += flushTracking(sink, session, batch, nonLanding);
         if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
           return added; // RELAY-3: appends never land — reconnect rather than fetch-and-drop
         }
@@ -352,7 +371,7 @@ public final class N2nFollowEngine {
             // NOT link our (behind) tail — anchor it AHEAD (kept, not linked), preserving the tail.
             // Every subsequent block links normally onto this new tip via the hot/cold split below.
             // Flush first so ordering is respected (a no-op here — batch is empty at re-anchor).
-            added += flushTracking(sink, blockFetch, batch, nonLanding);
+            added += flushTracking(sink, session, batch, nonLanding);
             if (sink.reanchorAhead(
                 header.blockNo(),
                 header.slot(),
@@ -377,7 +396,7 @@ public final class N2nFollowEngine {
             // the hot suffix, so `batch` is already empty and the flush is a no-op; it only bites
             // if
             // the upstream tip jumps forward mid-catch-up and reclassifies a just-buffered block.)
-            added += flushTracking(sink, blockFetch, batch, nonLanding);
+            added += flushTracking(sink, session, batch, nonLanding);
             if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
               return added; // RELAY-3: buffered appends never land — reconnect
             }
@@ -398,7 +417,7 @@ public final class N2nFollowEngine {
             // re-serves) its FULL body without a per-consumer on-demand round-trip.
             batch.add(new BufferedHeader(rollForward.header(), header));
             if (flushHotBatchNow(batch.size(), bufferedBodyBytes(batch), target)) {
-              added += flushTracking(sink, blockFetch, batch, nonLanding);
+              added += flushTracking(sink, session, batch, nonLanding);
               if (nonLanding[0] >= MAX_CONSECUTIVE_NON_LANDING) {
                 return added; // RELAY-3: fetched bodies never land — reconnect
               }
@@ -444,7 +463,7 @@ public final class N2nFollowEngine {
           received = received(sink);
         }
         case ChainSyncMessage.Done ignored -> {
-          added += flushBatch(sink, blockFetch, batch);
+          added += flushBatch(sink, session, batch);
           batch.clear();
           return added; // upstream terminated ChainSync cleanly — reconnect
         }
@@ -510,9 +529,9 @@ public final class N2nFollowEngine {
    * number landed.
    */
   static int flushTracking(
-      FollowSink sink, BlockFetchClient blockFetch, List<BufferedHeader> batch, int[] nonLanding) {
+      FollowSink sink, N2nFollowSession session, List<BufferedHeader> batch, int[] nonLanding) {
     int attempted = batch.size();
-    int landed = flushBatch(sink, blockFetch, batch);
+    int landed = flushBatch(sink, session, batch);
     batch.clear();
     if (landed > 0) {
       nonLanding[0] = 0;
@@ -528,7 +547,7 @@ public final class N2nFollowEngine {
    * stores — and re-serves — the same verbatim block bytes the upstream served (a re-wrap on serve
    * is then byte-identical). Returns the number of blocks added.
    */
-  static int flushBatch(FollowSink sink, BlockFetchClient blockFetch, List<BufferedHeader> batch) {
+  static int flushBatch(FollowSink sink, N2nFollowSession session, List<BufferedHeader> batch) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -537,7 +556,7 @@ public final class N2nFollowEngine {
     List<FetchedBlockVerifier.VerifiedBlock> blocks = null;
     ProtocolException lastError = null;
     for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && blocks == null; attempt++) {
-      List<byte[]> fetched = blockFetch.fetchRange(from, to);
+      List<byte[]> fetched = session.fetchRange(from, to);
       if (fetched.size() != batch.size()) {
         lastError =
             new ProtocolException(
@@ -604,13 +623,13 @@ public final class N2nFollowEngine {
    * attempt falls through to the wipe (still recoverable on the next roll-forward).
    */
   static ChainSyncMessage installReanchorTip(
-      ChainSyncClient chainSync, BlockFetchClient blockFetch, FollowSink sink, Point producerTip) {
-    ChainSyncMessage reanchored = chainSync.findIntersect(List.of(producerTip));
+      N2nFollowSession session, FollowSink sink, Point producerTip) {
+    ChainSyncMessage reanchored = session.findIntersect(List.of(producerTip));
     Point anchor =
         reanchored instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
             ? found.point()
             : null;
-    FollowBlock tipBlock = anchor == null ? null : fetchTipBlockRetrying(blockFetch, anchor);
+    FollowBlock tipBlock = anchor == null ? null : fetchTipBlockRetrying(session, anchor);
     if (tipBlock != null) {
       sink.reanchorTo(tipBlock); // atomic, never-empty install of the leading tip
     } else {
@@ -631,9 +650,9 @@ public final class N2nFollowEngine {
    * link is reaped by the caller's keepalive/read-timeout shell). Returns {@code null} only when
    * every attempt fails, i.e. a genuinely-unfetchable tip.
    */
-  private static FollowBlock fetchTipBlockRetrying(BlockFetchClient blockFetch, Point point) {
+  private static FollowBlock fetchTipBlockRetrying(N2nFollowSession session, Point point) {
     for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS; attempt++) {
-      FollowBlock block = fetchTipBlock(blockFetch, point);
+      FollowBlock block = fetchTipBlock(session, point);
       if (block != null) {
         return block; // a clean tip on this attempt — install it, no wipe
       }
@@ -647,10 +666,10 @@ public final class N2nFollowEngine {
    * bytes, the body unwrapped from BlockFetch's tag-24). Returns {@code null} on any failure so the
    * caller falls back rather than installing a wrong/undecodable block.
    */
-  private static FollowBlock fetchTipBlock(BlockFetchClient blockFetch, Point point) {
+  private static FollowBlock fetchTipBlock(N2nFollowSession session, Point point) {
     List<byte[]> fetched;
     try {
-      fetched = blockFetch.fetchRange(point, point);
+      fetched = session.fetchRange(point, point);
     } catch (RuntimeException fetchFailed) {
       return null;
     }
@@ -695,6 +714,36 @@ public final class N2nFollowEngine {
     return new CborReader(MemorySegment.ofArray(cborInCbor))
         .readCborInCbor()
         .toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  private static N2nFollowSession transport(
+      ChainSyncClient chainSync, BlockFetchClient blockFetch) {
+    return new N2nFollowSession() {
+      @Override
+      public ChainSyncMessage findIntersect(List<Point> points) {
+        return chainSync.findIntersect(points);
+      }
+
+      @Override
+      public void sendRequestNext() {
+        chainSync.sendRequestNext();
+      }
+
+      @Override
+      public ChainSyncMessage receiveNext() {
+        return chainSync.receiveNext();
+      }
+
+      @Override
+      public List<byte[]> fetchRange(Point from, Point to) {
+        return blockFetch.fetchRange(from, to);
+      }
+
+      @Override
+      public void close() {
+        // The legacy overload does not own the caller's clients.
+      }
+    };
   }
 
   private static long received(FollowSink sink) {

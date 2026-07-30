@@ -25,13 +25,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
-import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -380,7 +380,7 @@ final class RelayUpstreamListener implements AutoCloseable {
         // A1 (#101): a transient accept() error — most plausibly FD exhaustion (EMFILE) caused by a
         // SIBLING net's connection churn in the same multi-net JVM — must NOT be treated as
         // shutdown. Returning here permanently kills THIS net's producer dial-in (the socket stays
-        // bound) — a real cross-net take-down vector. Mirror RelayServer.acceptLoop: log, back off
+        // bound) — a real cross-net take-down vector. Mirror the inbound accept loop: log, back off
         // briefly so a persistent EMFILE cannot hot-spin the 1-vCPU box, and keep listening. Only
         // the closed flag ends the loop.
         System.err.printf(
@@ -513,8 +513,7 @@ final class RelayUpstreamListener implements AutoCloseable {
                     new RelayBlockPushServer(
                             liveMux.responderChannel(MiniProtocolId.RELAY_BLOCK_PUSH),
                             window,
-                            "upstream " + socket.getRemoteSocketAddress(),
-                            com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared())
+                            "upstream " + socket.getRemoteSocketAddress())
                         .run());
       }
       // Keep the connection alive while we park at the tip (the producer answers KeepAlive).
@@ -526,7 +525,7 @@ final class RelayUpstreamListener implements AutoCloseable {
       // AT ONCE, rather than waiting out the steady-state read timeout. Belt-and-suspenders with
       // that
       // timeout, and the same responder-ends-closes-the-mux discipline as
-      // RelayServer#startResponder.
+      // the inbound responder bundle.
       KeepAliveClient keepAlive =
           new KeepAliveClient(
               liveMux.channel(MiniProtocolId.KEEP_ALIVE),
@@ -551,14 +550,7 @@ final class RelayUpstreamListener implements AutoCloseable {
       // mux
       // keys the two directions apart), and it leaks no topology (a generic liveness echo). It ends
       // when the mux closes.
-      Thread.ofVirtual()
-          .name("relay-upstream-keepalive-serve")
-          .start(
-              new KeepAliveServer(
-                      liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE),
-                      "upstream " + socket.getRemoteSocketAddress(),
-                      com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared())
-                  ::run);
+      N2nResponders.startKeepAlive(liveMux);
       // #155 carry-progress watchdog: the #90 keepalive prober above reaps a TCP/app-DEAD backhaul,
       // but NOT a backhaul that stays keepalive-ALIVE while the followed chain FREEZES (the
       // producer's ChainSync serve stalls, or a half-open fly-proxy path trickles keepalives but no
@@ -705,12 +697,18 @@ final class RelayUpstreamListener implements AutoCloseable {
 
   /**
    * The per-source cap key: IPv4 by exact address, IPv6 collapsed to its /64 routing prefix, so one
-   * allocation cannot defeat the cap by spreading across its 2⁶⁴ addresses. Delegates to the shared
-   * {@link RelayServer#ipCapKey} derivation (RELAY-10) — the same key the inbound relay accept loop
-   * uses; only the cap <em>count/limit</em> (here {@code maxActiveUpstreamConnectionsPerSource})
-   * differs, and that stays this caller's concern.
+   * allocation cannot defeat the cap by spreading across its 2⁶⁴ addresses.
    */
   static InetAddress sourceCapKey(InetAddress source) {
-    return RelayServer.ipCapKey(source);
+    byte[] address = source.getAddress();
+    if (address.length != 16) {
+      return source;
+    }
+    Arrays.fill(address, 8, 16, (byte) 0);
+    try {
+      return InetAddress.getByAddress(address);
+    } catch (UnknownHostException impossible) {
+      throw new IllegalArgumentException("invalid source address", impossible);
+    }
   }
 }

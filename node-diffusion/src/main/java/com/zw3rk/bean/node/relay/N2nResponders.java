@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
@@ -28,8 +29,12 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
+import java.util.List;
+import java.util.function.IntFunction;
 
 /**
  * The <b>responder (server) half</b> of the N2N mini-protocol bundle, started on a duplex {@link
@@ -57,6 +62,43 @@ public final class N2nResponders {
    */
   public static void start(Mux mux, ChainReader reader, TxConsumer txConsumer) {
     start(mux, reader, txConsumer, ProtocolViolationLog.shared(), null);
+  }
+
+  /** Start the responder bundle and advertise peers through the same provider-owned surface. */
+  public static void start(
+      Mux mux,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      IntFunction<List<PeerAddress>> advertisedPeers) {
+    start(mux, reader, txConsumer);
+    if (advertisedPeers != null) {
+      Thread.ofVirtual()
+          .name("serve-peer-sharing")
+          .start(
+              new PeerSharingServer(
+                      mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                      advertisedPeers,
+                      mux.peerLabel(),
+                      ProtocolViolationLog.shared())
+                  ::run);
+    }
+  }
+
+  /** Start only the KeepAlive responder on an already-negotiated duplex session. */
+  public static void startKeepAlive(Mux mux) {
+    Thread.ofVirtual()
+        .name("serve-keepalive")
+        .start(
+            new KeepAliveServer(
+                    mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                    mux.peerLabel(),
+                    ProtocolViolationLog.shared())
+                ::run);
+  }
+
+  /** Attribute a custom responder's malformed input without leaking the violation sink. */
+  public static void endOnViolation(String peer, String protocol, RuntimeException violation) {
+    Responders.endOnViolation(ProtocolViolationLog.shared(), peer, protocol, violation);
   }
 
   /**
