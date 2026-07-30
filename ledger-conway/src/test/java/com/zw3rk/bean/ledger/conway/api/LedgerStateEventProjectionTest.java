@@ -84,6 +84,9 @@ final class LedgerStateEventProjectionTest {
             Arrays.stream(method.getParameterTypes())
                 .anyMatch(type -> type.getName().startsWith(Cert.class.getName())),
             () -> "public projection parameter leaks Cert through " + method);
+        assertFalse(
+            Arrays.asList(method.getParameterTypes()).contains(BlockTransaction.class),
+            () -> "public projection parameter leaks BlockTransaction through " + method);
       }
     }
   }
@@ -168,6 +171,19 @@ final class LedgerStateEventProjectionTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> LedgerStateEventProjection.fromStandalone(dijkstraEnvelope));
+  }
+
+  @Test
+  void exactBodyProjectionRejectsTrailingBytesAndHonorsPhaseTwoValidity() {
+    byte[] emptyBody = new CborWriter().writeMapHeader(0).toByteArray();
+
+    assertEquals(List.of(), LedgerStateEventProjection.fromBody(emptyBody, true).vote());
+    assertEquals(List.of(), LedgerStateEventProjection.fromBody(emptyBody, false).vote());
+
+    byte[] trailing = Arrays.copyOf(emptyBody, emptyBody.length + 1);
+    trailing[trailing.length - 1] = (byte) 0xf6;
+    assertThrows(
+        IllegalArgumentException.class, () -> LedgerStateEventProjection.fromBody(trailing, true));
   }
 
   private static BlockTransaction transaction(boolean valid, Cert... certs) {

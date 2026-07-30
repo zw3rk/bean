@@ -38,16 +38,36 @@ final class GovernanceStateTrackerBoundaryTest {
         source.contains(
             "import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;"),
         "tracker must import the supported state-event projection");
+    assertTrue(
+        source.contains(
+            "LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())"),
+        "tracker must project the transaction's exact body bytes and validity");
     for (String forbidden :
         List.of(
             "import com.zw3rk.bean.ledger.conway.Cert;",
             "import com.zw3rk.bean.ledger.conway.Transaction;",
             "import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;",
             "Cert.",
-            "BlockTransaction")) {
+            "BlockTransaction",
+            "fromBlockTransaction(")) {
       assertFalse(
           source.contains(forbidden), () -> "tracker still uses raw ledger type: " + forbidden);
     }
+  }
+
+  @Test
+  void existingCommitteeTrackerAlsoUsesTheExactBodySeam() throws IOException {
+    String relative =
+        "bean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java";
+    String source = Files.readString(sourcePath(relative));
+
+    assertTrue(
+        source.contains(
+            "LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())"),
+        "committee tracker must project the transaction's exact body bytes and validity");
+    assertFalse(
+        source.contains("LedgerStateEventProjection.fromBlockTransaction("),
+        "committee tracker must not consume the raw decoded-transaction facade");
   }
 
   private static Path sourcePath(String relative) {
