@@ -27,6 +27,12 @@ import org.junit.jupiter.api.Test;
 /** Guards the exact KVM1 lane-E DEX closure against private ledger value-model reuse. */
 final class KalxasDexValueClosureTest {
 
+  private static final List<String> PROJECTED_OUTPUT_PATHS =
+      List.of(
+          "bean-index/src/main/java/com/zw3rk/bean/index/dex/Pools.java",
+          "bean-index/src/main/java/com/zw3rk/bean/index/dex/SundaeSwapV3TradeDecoder.java",
+          "bean-index/src/main/java/com/zw3rk/bean/index/dex/WingRidersV2ImmutableDbProbeMain.java");
+
   private static final List<String> PRODUCTION_PATHS =
       List.of(
           "bean-index/src/main/java/com/zw3rk/bean/index/defi/ConstantProductAdapter.java",
@@ -83,6 +89,21 @@ final class KalxasDexValueClosureTest {
       assertFalse(
           content.contains(".multiAsset()"),
           () -> source + " invokes the private ledger MultiAsset accessor");
+    }
+  }
+
+  @Test
+  void dexOutputConsumersUseOnlyTheOwnerNeutralProjection() throws IOException {
+    Path root = repositoryRoot();
+    for (String relative : PROJECTED_OUTPUT_PATHS) {
+      Path source = root.resolve(relative);
+      String content = Files.readString(source);
+      assertFalse(
+          content.contains("Transaction.Output"),
+          () -> source + " names the private ledger Transaction.Output");
+      assertFalse(
+          content.contains("Transaction.Value"),
+          () -> source + " names the private ledger Transaction.Value");
     }
   }
 

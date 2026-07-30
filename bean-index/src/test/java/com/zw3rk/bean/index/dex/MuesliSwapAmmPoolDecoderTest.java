@@ -347,6 +347,21 @@ final class MuesliSwapAmmPoolDecoderTest {
   }
 
   @Test
+  void poolOutputWithoutDatumFailsClosedThroughProjectionBoundary() {
+    Transaction.Output out =
+        new Transaction.Output(
+            poolAddress(),
+            new Transaction.Value(POOL.coin(), KalxasFixtures.toLedger(POOL.value())));
+    IngestBlock block =
+        new IngestBlock(
+            Fixtures.point(10, 0x54),
+            POOL.blockNo(),
+            List.of(Fixtures.btx(Fixtures.tx(0x55, List.of(), List.of(out)))));
+
+    assertBlockFoldingFindsNoMuesliPool(new DexRegistry(List.of(DEF)), block);
+  }
+
+  @Test
   void poolTrackerSeesHashOnlyDatumAfterIndexIngestPublishesLiveEvent() {
     IngestBlock block = blockWithHashOnlyPoolOutput();
     InMemoryIndex index = new InMemoryIndex();
