@@ -1542,6 +1542,91 @@ signature_value_types=$(awk -F '\t' '
 [[ "$signature_value_types" == $'adapter-needed\tREMEDIATION-REQUIRED' ]] \
   || fail "provider closure erased the adapter-needed Value consumer: $signature_value_types"
 
+# Project-api exceptions are safe only when a compiled dependency has one unambiguous provider
+# project. Exercise both ambiguity shapes against the exact resolver embedded in the refresh and
+# checker: one FQCN duplicated across projects, and one dotted symbol that can denote either a
+# nested binary name (Shape$Part) or a top-level package path (Shape/Part).
+javac -d "$signature_crypto_classes" "$signature_cbor_source"
+mkdir -p "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape"
+cat >"$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape.java" <<'EOF'
+package com.zw3rk.bean.cbor;
+public final class Shape {
+  public static final class Part {}
+  public static final class Only {}
+}
+EOF
+cat >"$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape/Part.java" <<'EOF'
+package com.zw3rk.bean.cbor.Shape;
+public final class Part {}
+EOF
+javac -d "$signature_cbor_classes" \
+  "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape.java"
+javac -d "$signature_crypto_classes" \
+  "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape/Part.java"
+perl - "$signature_repository" \
+  "$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  "$signature_repository/scripts/check-bean-supported-api.sh" <<'PERL'
+use strict;
+use warnings;
+
+our $fixture_root;
+my @script;
+($fixture_root, @script) = @ARGV;
+sub slurp {
+  my ($path) = @_;
+  open my $fh, "<:raw", $path or die "FAIL: cannot read $path: $!\n";
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or die "FAIL: cannot close $path: $!\n";
+  return defined($bytes) ? $bytes : "";
+}
+
+for my $index (0 .. $#script) {
+  my $source = slurp($script[$index]);
+  my ($resolver) = $source =~ m{
+    (my[ ]%compiled_symbol_project;\n
+     sub[ ]compiled_project_for_symbol[ ]\{\n
+     .*?
+     ^\})
+  }msx;
+  die "FAIL: cannot extract exact compiled-symbol resolver from $script[$index]\n"
+    unless defined $resolver;
+  my $package = "FixtureResolver$index";
+  my $compiled = eval
+    "package $package; my \$root = \$main::fixture_root; $resolver; 1;";
+  die "FAIL: cannot compile resolver from $script[$index]: $@\n"
+    unless $compiled;
+  my $call = $package->can("compiled_project_for_symbol")
+    or die "FAIL: resolver unavailable from $script[$index]\n";
+  my $duplicate = $call->("com.zw3rk.bean.cbor.CborReader");
+  die "FAIL: duplicate FQCN resolved to '$duplicate' in $script[$index]\n"
+    unless $duplicate eq "";
+  my $binary_ambiguous = $call->("com.zw3rk.bean.cbor.Shape.Part");
+  die "FAIL: dotted/binary ambiguity resolved to '$binary_ambiguous' in $script[$index]\n"
+    unless $binary_ambiguous eq "";
+  my $unique = $call->("com.zw3rk.bean.cbor.Shape.Only");
+  die "FAIL: unique compiled symbol resolved to '$unique' in $script[$index]\n"
+    unless $unique eq "cbor";
+}
+PERL
+if output=$("$signature_repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$signature_base" \
+  --fixture-observations-input "$TMP/r12-signature-observations.tsv" \
+  --output "$TMP/r12-signature-ambiguous.tsv" 2>&1); then
+  fail "nested signature refresh accepted an ambiguous compiled provider"
+fi
+assert_contains "ambiguous compiled provider" "$output" \
+  "generated nested API leaks foreign/unclassified signature"
+[[ ! -e "$TMP/r12-signature-ambiguous.tsv" ]] \
+  || fail "ambiguous compiled provider refresh published an output"
+rm "$signature_crypto_classes/com/zw3rk/bean/cbor/CborReader.class"
+rm -rf "$signature_crypto_classes/com/zw3rk/bean/cbor/Shape"
+
+if [[ "${BEAN_SUPPORTED_API_COMPILED_SYMBOL_ONLY:-0}" == "1" ]]; then
+  echo "PASS: bean supported API compiled-symbol ambiguity fixture"
+  exit 0
+fi
+
 "$signature_repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$signature_base" \
   --previous "$TMP/r12-signature-table-1.tsv" \
