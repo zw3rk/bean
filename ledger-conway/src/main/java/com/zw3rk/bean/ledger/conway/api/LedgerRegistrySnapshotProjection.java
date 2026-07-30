@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import java.lang.foreign.MemorySegment;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -38,6 +41,12 @@ public final class LedgerRegistrySnapshotProjection {
    */
   public static Map<String, LedgerStateEventProjection.Anchor> poolMetadata(byte[] state) {
     byte[] snapshot = Objects.requireNonNull(state, "state").clone();
+    CborReader reader = new CborReader(MemorySegment.ofArray(snapshot));
+    reader.skipValue();
+    if (reader.hasRemaining()) {
+      throw new CborException(
+          "trailing bytes after the registry snapshot at offset " + reader.position());
+    }
     Map<String, LedgerStateEventProjection.Anchor> projected = new LinkedHashMap<>();
     SnapshotLoader.loadStakePoolMetadata(snapshot).entrySet().stream()
         .sorted(Map.Entry.comparingByKey())
