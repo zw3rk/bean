@@ -22,6 +22,66 @@ assert_contains() {
     || fail "$label: expected '$expected' in: $output"
 }
 
+# Exercise the exact R12 distribution-policy expression embedded in the checker. Keeping this
+# source-only makes Perl precedence regressions reproducible without the full census fixture.
+perl - "$CHECKER" <<'PERL'
+use strict;
+use warnings;
+
+my ($checker) = @ARGV;
+open my $fh, "<:raw", $checker or die "FAIL: cannot read $checker: $!\n";
+local $/;
+my $source = <$fh>;
+close $fh or die "FAIL: cannot close $checker: $!\n";
+my $failure =
+  'fail("distribution remediation differs from exact application inventory for $owner")';
+my $failure_offset = index($source, $failure);
+my $assignment = 'my $expected_remediation =';
+my $assignment_offset =
+  rindex(substr($source, 0, $failure_offset), $assignment);
+my $expression_offset = $assignment_offset + length($assignment);
+my $semicolon_offset = index($source, ";", $expression_offset);
+die "FAIL: cannot extract exact R12 distribution-remediation expression\n"
+  if $failure_offset < 0 || $assignment_offset < 0
+    || $semicolon_offset < 0 || $semicolon_offset > $failure_offset;
+my $expression =
+  substr($source, $expression_offset, $semicolon_offset - $expression_offset);
+
+sub remediation {
+  my ($owner, @project) = @_;
+  my %application = ($owner => { map { $_ => 1 } @project });
+  my $value = eval $expression;
+  die "FAIL: cannot evaluate exact R12 distribution-remediation expression: $@\n"
+    if $@;
+  return $value;
+}
+
+sub assert_remediation {
+  my ($label, $expected, $owner, @project) = @_;
+  my $actual = remediation($owner, @project);
+  die "FAIL: $label: expected $expected, found $actual\n"
+    unless $actual eq $expected;
+}
+
+assert_remediation(
+  "Bitgong inventory without zw3rk applications",
+  "PKG-16D", "bitgongjakso", qw(bean-wallet relay-app));
+assert_remediation(
+  "Bitgong inventory including node-app",
+  "LEAN-05,PKG-16D", "bitgongjakso", qw(bean-wallet node-app));
+assert_remediation(
+  "Bitgong inventory including benchmark",
+  "LEAN-05,PKG-16D", "bitgongjakso", qw(benchmark bean-wallet));
+assert_remediation(
+  "Kalxas inventory",
+  "PKG-16C", "kalxas", qw(bean-index));
+PERL
+
+if [[ "${BEAN_SUPPORTED_API_DISTRIBUTION_PRECEDENCE_ONLY:-0}" == "1" ]]; then
+  echo "PASS: bean supported API distribution precedence fixture"
+  exit 0
+fi
+
 write_fixture() {
   local directory=$1
   mkdir -p "$directory"
