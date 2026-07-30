@@ -309,13 +309,15 @@ final class ScanGoldenScenario {
   private static String pool(Map<String, Object> in) {
     byte[] poolId = Fixtures.hash28((int) longVal(in, "poolFill", 0x0b));
     byte[] vrf = Fixtures.hash32((int) longVal(in, "vrfFill", 0x0c));
+    String metadataUrl = str(in, "metadataUrl");
     Cert.PoolRegister reg =
         new Cert.PoolRegister(
             poolId,
             vrf,
-            new Cert.PoolRegister.MetadataRef(
-                str(in, "metadataUrl"),
-                Fixtures.hash32((int) longVal(in, "metadataHashFill", 0x0f))),
+            metadataUrl == null
+                ? null
+                : new Cert.PoolRegister.MetadataRef(
+                    metadataUrl, Fixtures.hash32((int) longVal(in, "metadataHashFill", 0x0f))),
             longVal(in, "pledge", 0),
             longVal(in, "cost", 0),
             ((BigDecimal) in.get("margin")).doubleValue(),
@@ -446,6 +448,13 @@ final class ScanGoldenScenario {
     boolean isScript = bool(in, "isScript", false);
     byte[] hash = Fixtures.hash28((int) longVal(in, "drepFill", 0x44));
     Credential cred = isScript ? Credential.scriptHash(hash) : Credential.keyHash(hash);
+    String anchorUrl = str(in, "anchorUrl");
+    Optional<Cert.Anchor> anchor =
+        anchorUrl == null
+            ? Optional.empty()
+            : Optional.of(
+                new Cert.Anchor(
+                    anchorUrl, Fixtures.hash32((int) longVal(in, "anchorHashFill", 0x66))));
     LedgerProjection ledger = new LedgerProjection();
     ledger.apply(
         new IngestBlock(
@@ -455,15 +464,7 @@ final class ScanGoldenScenario {
                 Fixtures.btxStateEvents(
                     Fixtures.txCerts(
                         0x10,
-                        List.of(
-                            new Cert.RegDRep(
-                                cred,
-                                longVal(in, "deposit", 0),
-                                Optional.of(
-                                    new Cert.Anchor(
-                                        str(in, "anchorUrl"),
-                                        Fixtures.hash32(
-                                            (int) longVal(in, "anchorHashFill", 0x66)))))))))));
+                        List.of(new Cert.RegDRep(cred, longVal(in, "deposit", 0), anchor)))))));
     // A tabled action + this DRep's YES vote, so the drep page's votes[] is non-empty.
     Transaction propTx =
         Fixtures.txGov(
