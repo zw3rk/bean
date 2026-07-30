@@ -206,6 +206,62 @@ final class LedgerIndexingProjectionTest {
   }
 
   @Test
+  void eraNeutralStandaloneAcceptsExactDijkstraAndConwayButRejectsOtherEnvelopes() {
+    byte[] body = validBody();
+    byte[] witnesses = richWitnesses();
+    byte[] auxiliary =
+        new CborWriter().writeMapHeader(1).writeUInt(9).writeText("era-neutral").toByteArray();
+    byte[] conway = standalone(body, witnesses, true, auxiliary);
+    byte[] dijkstra = dijkstraStandalone(body, witnesses, auxiliary);
+
+    LedgerIndexingProjection.IndexingView conwayView =
+        LedgerIndexingProjection.fromEraNeutralStandalone(conway);
+    LedgerIndexingProjection.IndexingView dijkstraView =
+        LedgerIndexingProjection.fromEraNeutralStandalone(dijkstra);
+
+    assertArrayEquals(Blake2b.hash256(body), conwayView.transaction().txId());
+    assertArrayEquals(conwayView.transaction().txId(), dijkstraView.transaction().txId());
+    assertTrue(conwayView.transaction().phase2Valid());
+    assertTrue(dijkstraView.transaction().phase2Valid());
+    assertEquals(4, dijkstraView.declared().outputs().size());
+    assertTrue(
+        dijkstraView.declared().outputs().get(0).datum().orElseThrow()
+            instanceof LedgerIndexingProjection.InlineDatum);
+    assertTrue(
+        dijkstraView.declared().outputs().get(1).datum().orElseThrow()
+            instanceof LedgerIndexingProjection.DatumHash);
+    assertTrue(dijkstraView.declared().outputs().get(2).datum().isEmpty());
+    assertArrayEquals(auxiliary, dijkstraView.transaction().components().auxiliaryDataCbor());
+
+    byte[] twoElements =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .toByteArray();
+    byte[] fiveElements =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeBool(true)
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+    byte[] trailing = Arrays.copyOf(dijkstra, dijkstra.length + 1);
+    trailing[trailing.length - 1] = (byte) 0xf6;
+
+    assertThrows(
+        RuntimeException.class,
+        () -> LedgerIndexingProjection.fromEraNeutralStandalone(twoElements));
+    assertThrows(
+        RuntimeException.class,
+        () -> LedgerIndexingProjection.fromEraNeutralStandalone(fiveElements));
+    assertThrows(
+        RuntimeException.class, () -> LedgerIndexingProjection.fromEraNeutralStandalone(trailing));
+  }
+
+  @Test
   void phaseTwoInvalidTransactionAppliesOnlyCollateralButRetainsArtifacts() {
     byte[] body = invalidBody();
     byte[] witnesses = richWitnesses();
@@ -596,6 +652,17 @@ final class LedgerIndexingProjectionTest {
             .writeEncoded(body)
             .writeEncoded(witnesses)
             .writeBool(valid);
+    if (auxiliary == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(auxiliary);
+    }
+    return writer.toByteArray();
+  }
+
+  private static byte[] dijkstraStandalone(byte[] body, byte[] witnesses, byte[] auxiliary) {
+    CborWriter writer =
+        new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnesses);
     if (auxiliary == null) {
       writer.writeNull();
     } else {

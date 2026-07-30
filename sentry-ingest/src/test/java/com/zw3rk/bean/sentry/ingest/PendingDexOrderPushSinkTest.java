@@ -213,6 +213,29 @@ final class PendingDexOrderPushSinkTest {
   }
 
   @Test
+  void productionSinkLinksOnlyOwnerNeutralLedgerProjectionTypes() throws IOException {
+    String classResource =
+        "/" + PendingDexOrderPushSink.class.getName().replace('.', '/') + ".class";
+    String classBytes;
+    try (InputStream in = PendingDexOrderPushSink.class.getResourceAsStream(classResource)) {
+      if (in == null) {
+        throw new IllegalStateException("missing class resource " + classResource);
+      }
+      classBytes = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
+    }
+
+    assertTrue(
+        classBytes.contains("com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection"),
+        "sink must consume the owner-neutral indexing projection");
+    assertFalse(
+        classBytes.contains("com/zw3rk/bean/ledger/conway/ConwayTx"),
+        "sink must not link the Conway transaction decoder");
+    assertFalse(
+        classBytes.contains("com/zw3rk/bean/ledger/conway/Transaction"),
+        "sink must not link raw Transaction/Input/Output/Value/OutputDatum types");
+  }
+
+  @Test
   void fetchedBodyWithMismatchedAnnouncedTxIdDoesNotPostPendingOrder() throws InterruptedException {
     coordinatorBody = minswapV1OrderTransaction();
     String announcedTxId = HEX.formatHex(filled(32, 0x7e));
@@ -291,6 +314,27 @@ final class PendingDexOrderPushSinkTest {
             .orElseThrow();
     assertTrue(post.body().contains("\"status\":\"pending\""), post.body());
     assertTrue(post.body().contains("\"tx_id\":\"" + txId + "\""), post.body());
+  }
+
+  @Test
+  void datumHashAndAbsentDatumAreNotTreatedAsInlinePendingOrders() throws InterruptedException {
+    try (PendingDexOrderPushSink sink = sink()) {
+      for (byte[] transaction :
+          List.of(
+              minswapV1OrderTransactionWithDatumHash(), minswapV1OrderTransactionWithoutDatum())) {
+        requests.clear();
+        coordinatorHit = new CountDownLatch(1);
+        hubHit = new CountDownLatch(1);
+        coordinatorBody = transaction;
+        String txId =
+            HEX.formatHex(ConwayTx.txId(ConwayTx.decodeTransaction(transaction).rawBody()));
+
+        sink.accept(txBodyEvent("mainnet", txId, "raw/mainnet/tx/" + txId));
+
+        assertTrue(coordinatorHit.await(5, TimeUnit.SECONDS), "coordinator body fetch happened");
+        assertNoHubPost();
+      }
+    }
   }
 
   @Test
@@ -604,6 +648,18 @@ final class PendingDexOrderPushSinkTest {
   }
 
   private static byte[] minswapV1OrderTransaction() {
+    return minswapV1OrderTransaction(minswapV1OrderOutput());
+  }
+
+  private static byte[] minswapV1OrderTransactionWithDatumHash() {
+    return minswapV1OrderTransaction(minswapV1OrderOutputWithDatumHash());
+  }
+
+  private static byte[] minswapV1OrderTransactionWithoutDatum() {
+    return minswapV1OrderTransaction(minswapV1OrderOutputWithoutDatum());
+  }
+
+  private static byte[] minswapV1OrderTransaction(byte[] output) {
     byte[] rawBody =
         new CborWriter()
             .writeMapHeader(4)
@@ -615,7 +671,7 @@ final class PendingDexOrderPushSinkTest {
             .writeUInt(0)
             .writeUInt(1)
             .writeArrayHeader(1)
-            .writeEncoded(minswapV1OrderOutput())
+            .writeEncoded(output)
             .writeUInt(2)
             .writeUInt(170_000L)
             .writeUInt(15)
@@ -714,6 +770,30 @@ final class PendingDexOrderPushSinkTest {
         .writeArrayHeader(2)
         .writeUInt(1)
         .writeCborInCbor(orderDatum(0, asset(), 1_234L, BATCHER_FEE, DEPOSIT_ADA))
+        .toByteArray();
+  }
+
+  private static byte[] minswapV1OrderOutputWithDatumHash() {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeBytes(TestBech32.decode(MINSWAP_V1_ORDER_ADDRESS))
+        .writeUInt(1)
+        .writeUInt(9_000_000L)
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(32, 0x5a))
+        .toByteArray();
+  }
+
+  private static byte[] minswapV1OrderOutputWithoutDatum() {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(TestBech32.decode(MINSWAP_V1_ORDER_ADDRESS))
+        .writeUInt(1)
+        .writeUInt(9_000_000L)
         .toByteArray();
   }
 
