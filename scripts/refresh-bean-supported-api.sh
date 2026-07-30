@@ -1573,6 +1573,11 @@ my %live_proposed_provider_source = map {
   join("\t", @{$_}{qw(provider_project provider_source)}) => 1
 } grep { $_->{classification} eq "proposed-supported" } @type;
 my %classified_symbol = map { $_->{provider_symbol} => 1 } @type;
+my %proposed_classified_symbol = map {
+  $_->{provider_symbol} => 1
+} grep {
+  $_->{classification} eq "proposed-supported"
+} @type;
 for my $old_row (@old) {
   next unless $old_row->{kind} eq "native"
     || ($old_row->{kind} eq "closure" && $old_row->{id} ne "CLOSURE-CURRENT");
@@ -1596,6 +1601,9 @@ for my $old_row (@old) {
     };
   $classified_symbol{$row{provider_symbol}} = 1
     if $row{kind} eq "closure";
+  $proposed_classified_symbol{$row{provider_symbol}} = 1
+    if $row{kind} eq "closure"
+      && $row{classification} eq "proposed-supported";
   push @rows, \%row;
 }
 
@@ -1643,16 +1651,29 @@ if ($provider_consumers{"node-diffusion"}
   };
 }
 
-# Every generated nested class under an explicitly approved node-diffusion or diagnostics facade
-# source is exact. Public classes must be on that facade's supported-symbol closure; private
-# compiler products are recorded as current closure so the bytecode gate cannot silently skip them.
-my %closure_source = map {
-  $_->{provider_source} => $_->{provider_project}
-} grep {
-  ($_->{provider_project} eq "node-diffusion"
-      || (!$fixture_mode && $_->{provider_project} eq "node-diagnostics"))
-    && $_->{classification} eq "proposed-supported"
-} @type;
+# Every generated nested class under a still-proposed top-level provider source is exact. Direct
+# type rows are preserved equivalents; otherwise public classes become supported signature
+# closure and private compiler products become current closure. This never promotes a source whose
+# top-level symbol is not itself proposed.
+sub top_symbol_for_source {
+  my ($project, $source) = @_;
+  fail("proposed-supported source is not a main Java source: $source")
+    unless $source =~ m{\A\Q$project\E/src/main/java/(.+)[.]java\z};
+  (my $symbol = $1) =~ s{/}{.}g;
+  return $symbol;
+}
+
+my %closure_source;
+for my $row (@type) {
+  next unless $row->{classification} eq "proposed-supported";
+  my $top_symbol =
+    top_symbol_for_source($row->{provider_project}, $row->{provider_source});
+  next unless $row->{provider_symbol} eq $top_symbol;
+  fail("conflicting projects for proposed provider source: $row->{provider_source}")
+    if exists($closure_source{$row->{provider_source}})
+      && $closure_source{$row->{provider_source}} ne $row->{provider_project};
+  $closure_source{$row->{provider_source}} = $row->{provider_project};
+}
 if (!$fixture_mode) {
   for my $symbol (sort keys %approved_node_diagnostics_symbol) {
     my ($top_symbol) =
@@ -1680,13 +1701,34 @@ for my $source (sort keys %closure_source) {
     $class_relative =~ s/[.]class\z//;
     (my $symbol = $class_relative) =~ s{/}{.}g;
     $symbol =~ s/\$/./g;
-    next if $classified_symbol{$symbol}++;
     open my $javap, "-|", "javap", "-p", $class_file
       or fail("cannot javap $class_file");
     my $declaration = do { local $/; <$javap> };
     close $javap or fail("javap failed for $class_file");
     my $public = $declaration =~ /(?:\A|\n)public\s+(?:(?:static|final|sealed|abstract)\s+)*
       (?:class|interface|record|enum)\s+/x;
+    my $already_classified = $classified_symbol{$symbol};
+    my $proposed_public =
+      $public
+        && (!$already_classified || $proposed_classified_symbol{$symbol});
+    if ($proposed_public) {
+      fail("generated nested API is hard-denied: $symbol")
+        if hard_denied($project, $symbol);
+      open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
+        "-filter:none", $class_file
+        or fail("cannot run jdeps --api-only for $symbol: $!");
+      while (my $line = <$jdeps>) {
+        next unless $line =~
+          /^\s+\S+\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
+        (my $dependency = $1) =~ s/\$/./g;
+        next if $dependency eq $symbol;
+        fail("generated nested API leaks hard-denied signature: "
+          . "$symbol -> $dependency")
+          if hard_denied("-", $dependency);
+      }
+      close $jdeps or fail("jdeps --api-only failed for $symbol");
+    }
+    next if $already_classified;
     fail("unapproved public $project API closure: $symbol")
       if $public
         && (($project eq "node-diffusion" && !$approved_node_symbol{$symbol})
