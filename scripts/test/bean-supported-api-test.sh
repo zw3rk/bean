@@ -1442,16 +1442,30 @@ printf 'bean-supported-api synthetic fixture v1\n' \
 mv "$TMP/r12-signature-kalxas.paths" \
   "$signature_repository/config/architecture/kalxas-extraction.paths"
 signature_source="$signature_repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java"
+signature_factory_source="$signature_repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/FixtureFactory.java"
 signature_cbor_source="$signature_repository/cbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java"
 signature_crypto_source="$signature_repository/crypto/src/main/java/com/zw3rk/bean/crypto/FixtureCrypto.java"
+signature_duplicate_cbor_source="$signature_repository/crypto/src/main/java/com/zw3rk/bean/cbor/CborReader.java"
+signature_shape_source="$signature_repository/cbor/src/main/java/com/zw3rk/bean/cbor/Shape.java"
+signature_shape_part_source="$signature_repository/crypto/src/main/java/com/zw3rk/bean/cbor/Shape/Part.java"
+mkdir -p "$(dirname "$signature_duplicate_cbor_source")" \
+  "$(dirname "$signature_shape_part_source")"
 cat >"$signature_source" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 public final class Transaction {
-  public record Output(Value value, CborReader reader) {}
+  public record Output(Value value, CborReader reader, FixtureFactory factory) {}
   public record Value(Asset asset) {}
   public record Asset(long amount) {}
   public record Unrelated(String value) {}
+}
+EOF
+cat >"$signature_factory_source" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+public interface FixtureFactory {
+  Result create();
+  record Result(long value) {}
+  record Unrelated(String value) {}
 }
 EOF
 cat >"$signature_cbor_source" <<'EOF'
@@ -1461,6 +1475,21 @@ EOF
 cat >"$signature_crypto_source" <<'EOF'
 package com.zw3rk.bean.crypto;
 public final class FixtureCrypto {}
+EOF
+cat >"$signature_duplicate_cbor_source" <<'EOF'
+package com.zw3rk.bean.cbor;
+public final class CborReader {}
+EOF
+cat >"$signature_shape_source" <<'EOF'
+package com.zw3rk.bean.cbor;
+public final class Shape {
+  public static final class Part {}
+  public static final class Only {}
+}
+EOF
+cat >"$signature_shape_part_source" <<'EOF'
+package com.zw3rk.bean.cbor.Shape;
+public final class Part {}
 EOF
 signature_previous="$signature_repository/config/architecture/bean-supported-api.tsv"
 signature_previous_base=$(awk -F '\t' '$2 == "meta" { print $3 }' "$signature_previous")
@@ -1478,9 +1507,13 @@ mv "$TMP/r12-signature-previous.tsv" "$signature_previous"
 git -C "$signature_repository" add \
   .bean-supported-api-synthetic-fixture \
   cbor/src/main/java/com/zw3rk/bean/cbor/CborReader.java \
+  cbor/src/main/java/com/zw3rk/bean/cbor/Shape.java \
   config/architecture/bean-supported-api.tsv \
   config/architecture/kalxas-extraction.paths \
+  crypto/src/main/java/com/zw3rk/bean/cbor/CborReader.java \
+  crypto/src/main/java/com/zw3rk/bean/cbor/Shape/Part.java \
   crypto/src/main/java/com/zw3rk/bean/crypto/FixtureCrypto.java \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/FixtureFactory.java \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 git -C "$signature_repository" \
@@ -1493,7 +1526,9 @@ signature_crypto_classes="$signature_repository/crypto/build/classes/java/main"
 mkdir -p "$signature_classes" "$signature_cbor_classes" "$signature_crypto_classes"
 javac -d "$signature_cbor_classes" "$signature_cbor_source"
 javac -d "$signature_crypto_classes" "$signature_crypto_source"
-javac -cp "$signature_cbor_classes" -d "$signature_classes" "$signature_source"
+javac -d "$signature_classes" "$signature_factory_source"
+javac -cp "$signature_cbor_classes:$signature_classes" \
+  -d "$signature_classes" "$signature_source"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/fixture/OutputConsumer.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.Transaction.Output\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Transaction.java\tfixture-proposed-output\n'
@@ -1513,6 +1548,25 @@ signature_closure=$(awk -F '\t' '
 [[ "$signature_closure" == \
     $'com.zw3rk.bean.ledger.conway.Transaction.Asset\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.conway.Transaction.Value\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
   || fail "refresh did not close the proposed Output(Value)->Asset signature: $signature_closure"
+signature_cross_source_closure=$(awk -F '\t' '
+  $2 == "closure" &&
+    ($8 == "com.zw3rk.bean.ledger.conway.FixtureFactory" ||
+     $8 == "com.zw3rk.bean.ledger.conway.FixtureFactory.Result") {
+    print $8 "\t" $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-signature-table-1.tsv" | LC_ALL=C sort)
+[[ "$signature_cross_source_closure" == \
+    $'com.zw3rk.bean.ledger.conway.FixtureFactory\tproposed-supported\tapi-provider-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.conway.FixtureFactory.Result\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
+  || fail "refresh did not close the cross-source Output->Factory->Result signature: $signature_cross_source_closure"
+if awk -F '\t' '
+    ($2 == "type" || $2 == "closure") &&
+      $8 == "com.zw3rk.bean.ledger.conway.FixtureFactory.Unrelated" {
+      found=1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$TMP/r12-signature-table-1.tsv"; then
+  fail "cross-source signature closure promoted an unrelated nested sibling"
+fi
 if awk -F '\t' '
     ($2 == "type" || $2 == "closure") &&
       $10 == "proposed-supported" &&
@@ -1546,23 +1600,9 @@ signature_value_types=$(awk -F '\t' '
 # project. Exercise both ambiguity shapes against the exact resolver embedded in the refresh and
 # checker: one FQCN duplicated across projects, and one dotted symbol that can denote either a
 # nested binary name (Shape$Part) or a top-level package path (Shape/Part).
-javac -d "$signature_crypto_classes" "$signature_cbor_source"
-mkdir -p "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape"
-cat >"$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape.java" <<'EOF'
-package com.zw3rk.bean.cbor;
-public final class Shape {
-  public static final class Part {}
-  public static final class Only {}
-}
-EOF
-cat >"$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape/Part.java" <<'EOF'
-package com.zw3rk.bean.cbor.Shape;
-public final class Part {}
-EOF
-javac -d "$signature_cbor_classes" \
-  "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape.java"
-javac -d "$signature_crypto_classes" \
-  "$TMP/r12-signature-ambiguous/com/zw3rk/bean/cbor/Shape/Part.java"
+javac -d "$signature_crypto_classes" "$signature_duplicate_cbor_source"
+javac -d "$signature_cbor_classes" "$signature_shape_source"
+javac -d "$signature_crypto_classes" "$signature_shape_part_source"
 perl - "$signature_repository" \
   "$signature_repository/scripts/refresh-bean-supported-api.sh" \
   "$signature_repository/scripts/check-bean-supported-api.sh" <<'PERL'
@@ -1616,7 +1656,7 @@ if output=$("$signature_repository/scripts/refresh-bean-supported-api.sh" \
   fail "nested signature refresh accepted an ambiguous compiled provider"
 fi
 assert_contains "ambiguous compiled provider" "$output" \
-  "generated nested API leaks foreign/unclassified signature"
+  "generated nested API has ambiguous, unresolved, or sourceless signature"
 [[ ! -e "$TMP/r12-signature-ambiguous.tsv" ]] \
   || fail "ambiguous compiled provider refresh published an output"
 rm "$signature_crypto_classes/com/zw3rk/bean/cbor/CborReader.class"
@@ -1635,7 +1675,7 @@ fi
 cmp -s "$TMP/r12-signature-table-1.tsv" "$TMP/r12-signature-table-2.tsv" \
   || fail "nested signature closure is not byte-identical on a second refresh"
 
-# Removing Output's edge retires both generated closure rows on the next exact-base refresh.
+# Removing Output's edges retires all generated closure rows on the next exact-base refresh.
 cat >"$signature_source" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
 public final class Transaction {
@@ -1653,6 +1693,7 @@ git -C "$signature_repository" \
 signature_retired_base=$(git -C "$signature_repository" rev-parse HEAD)
 rm -rf "$signature_classes"
 mkdir -p "$signature_classes"
+javac -d "$signature_classes" "$signature_factory_source"
 javac -d "$signature_classes" "$signature_source"
 "$signature_repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$signature_retired_base" \
@@ -1662,7 +1703,9 @@ javac -d "$signature_classes" "$signature_source"
 if awk -F '\t' '
     $2 == "closure" &&
       ($8 == "com.zw3rk.bean.ledger.conway.Transaction.Asset" ||
-       $8 == "com.zw3rk.bean.ledger.conway.Transaction.Value") {
+       $8 == "com.zw3rk.bean.ledger.conway.Transaction.Value" ||
+       $8 == "com.zw3rk.bean.ledger.conway.FixtureFactory" ||
+       $8 == "com.zw3rk.bean.ledger.conway.FixtureFactory.Result") {
       found=1
     }
     END { exit found ? 0 : 1 }

@@ -825,6 +825,42 @@ sub ledger_diagnostics_family {
     /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]PParamsScalars(?:[.]|\z)/;
 }
 
+sub generated_symbol_restriction_allows {
+  my ($project, $symbol) = @_;
+  return 0 if hard_denied($project, $symbol);
+  return $approved_node_symbol{$symbol} // 0
+    if $project eq "node-diffusion";
+  return $approved_observability_symbol{$symbol} // 0
+    if $project eq "node-observability-api";
+  return $approved_node_diagnostics_symbol{$symbol} // 0
+    if $project eq "node-diagnostics";
+  return $approved_n2c_staking_symbol{$symbol} // 0
+    if $symbol =~
+      /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]n2c[.]StakingLsqQueries(?:[.]|\z)/;
+  return $approved_consensus_operator_symbol{$symbol} // 0
+    if consensus_operator_family($symbol);
+  return $approved_ledger_diagnostics_symbol{$symbol} // 0
+    if ledger_diagnostics_family($symbol);
+  return 1;
+}
+
+sub cross_source_symbol_is_supported {
+  my ($project, $symbol) = @_;
+  return 0 unless generated_symbol_restriction_allows($project, $symbol);
+  return 1
+    if $fixture_base ne ""
+      && $project eq "ledger-conway"
+      && $symbol eq "com.zw3rk.bean.ledger.conway.FixtureFactory";
+  return 1
+    if $project eq "node-diffusion"
+      || $project eq "node-observability-api"
+      || $project eq "node-diagnostics"
+      || $approved_n2c_staking_symbol{$symbol}
+      || $approved_consensus_operator_symbol{$symbol}
+      || $approved_ledger_diagnostics_symbol{$symbol};
+  return 0;
+}
+
 sub exact_class_for_symbol {
   my ($source, $symbol) = @_;
   fail("proposed-supported source is not a main Java source: $source")
@@ -1036,6 +1072,36 @@ while (my $line = <$table_fh>) {
         && $status eq "PROPOSED";
     my (undef, $is_nested) =
       exact_class_for_symbol($provider_source, $provider_symbol);
+    fail("$table_path:$line_number: generated API closure is not an approved supported seam: "
+      . $provider_symbol)
+      if $classification eq "proposed-supported"
+        && !generated_symbol_restriction_allows(
+          $provider_project, $provider_symbol);
+    if ($row_id =~ /\ACLOSURE-R[0-9]+-NODE-/) {
+      fail("$table_path:$line_number: generated API closure ownership is malformed")
+        unless $consumer_owner eq "zw3rk"
+          && $consumer_project eq $provider_project
+          && $consumer_path eq $provider_source
+          && $compatibility eq "lockstep-0.x";
+      fail("$table_path:$line_number: generated API closure purpose mismatches its class")
+        if ($purpose eq "api-provider-signature" && $is_nested)
+          || ($purpose =~ /\Aapi-nested-/ && !$is_nested);
+      fail("$table_path:$line_number: generated provider closure lacks durable authority")
+        if $purpose eq "api-provider-signature"
+          && !cross_source_symbol_is_supported(
+            $provider_project, $provider_symbol);
+      fail("$table_path:$line_number: generated provider closure evidence is malformed")
+        if $purpose eq "api-provider-signature"
+          && $evidence ne "jdeps-api-only-exact-class";
+      fail("$table_path:$line_number: generated nested closure evidence is malformed")
+        if $purpose eq "api-nested-signature"
+          && $evidence ne
+            "public-generated-nested+jdeps-api-only-exact-class";
+      fail("$table_path:$line_number: generated internal closure evidence is malformed")
+        if $purpose eq "api-nested-internal"
+          && $evidence ne
+            "nonpublic-generated-nested+jdeps-api-only-exact-class";
+    }
     if ($purpose eq "api-provider-signature") {
       fail("$table_path:$line_number: supported provider API closure is malformed")
         unless $classification eq "proposed-supported"
@@ -1284,7 +1350,7 @@ if ($observations_base eq "" && $fixture_base eq "") {
 }
 
 my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
-    %proposed_top_class, %proposed_top_symbol, %proposed_symbol_project);
+    %whole_source_top_class, %proposed_top_symbol, %proposed_symbol_project);
 for my $row (grep {
     $_->{kind} eq "type"
       || ($_->{kind} eq "closure"
@@ -1310,7 +1376,8 @@ for my $row (grep {
   $proposed_exact_class{$row->{provider_symbol}} = $class_file;
   $proposed_symbol_project{$row->{provider_symbol}} = $row->{provider_project};
   $proposed_nested{$row->{provider_symbol}} = 1 if $is_nested;
-  $proposed_top_class{$top_class} = 1;
+  $whole_source_top_class{$top_class} = 1
+    if $row->{kind} eq "type" && !$is_nested;
   $proposed_top_symbol{$top_class} = $top_symbol;
 }
 if ($fixture_base eq "") {
@@ -1332,7 +1399,7 @@ if ($fixture_base eq "") {
     $proposed_exact_class{$symbol} = $class_file;
     $proposed_symbol_project{$symbol} = "node-diagnostics";
     $proposed_nested{$symbol} = 1 if $is_nested;
-    $proposed_top_class{$top_class} = 1;
+    $whole_source_top_class{$top_class} = 1;
     $proposed_top_symbol{$top_class} = $resolved_top_symbol;
   }
 }
@@ -1369,22 +1436,29 @@ sub compiled_project_for_symbol {
   return $compiled_symbol_project{$symbol}
     if exists $compiled_symbol_project{$symbol};
   my @part = split(/[.]/, $symbol);
-  my %project;
+  my %identity;
   for my $classes (sort glob("$root/*/build/classes/java/main")) {
     next unless -d $classes;
     for my $split (reverse 1 .. scalar(@part)) {
-      my $relative = join("/", @part[0 .. $split - 1]);
-      $relative .= "\$" . join("\$", @part[$split .. $#part])
+      my $top_relative = join("/", @part[0 .. $split - 1]);
+      my $class_relative = $top_relative;
+      $class_relative .= "\$" . join("\$", @part[$split .. $#part])
         if $split <= $#part;
-      next unless -f "$classes/$relative.class";
-      (my $matched_project = $classes) =~ s{\A\Q$root/\E}{};
-      $matched_project =~ s{/build/classes/java/main\z}{};
-      $project{$matched_project} = 1;
+      next unless -f "$classes/$class_relative.class";
+      (my $project = $classes) =~ s{\A\Q$root/\E}{};
+      $project =~ s{/build/classes/java/main\z}{};
+      $identity{"$project\t$class_relative"} = {
+        project => $project,
+        source => "$project/src/main/java/$top_relative.java",
+      };
     }
   }
-  my @project = sort keys %project;
+  my @identity = sort keys %identity;
   return $compiled_symbol_project{$symbol} =
-    @project == 1 ? $project[0] : "";
+    @identity == 1
+        && -f "$root/$identity{$identity[0]}->{source}"
+      ? $identity{$identity[0]}->{project}
+      : "";
 }
 
 sub signature_dependency_allowed_by_api_edge {
@@ -2096,8 +2170,12 @@ for my $observation (@observations) {
       fail("proposed-supported signature leaks hard-denied type: $exporting -> "
         . $dependency)
         if hard_denied($observation->{provider_project}, $dependency);
+      my $dependency_project = compiled_project_for_symbol($dependency);
+      fail("proposed-supported signature has ambiguous, unresolved, or sourceless type: "
+        . "$exporting -> $dependency")
+        if $dependency_project eq "";
       next if signature_dependency_allowed_by_api_edge(
-        $exporting, $observation->{provider_project});
+        $exporting, $dependency_project);
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
         . "$exporting -> $dependency")
         unless exists $proposed_exact_class{$dependency};
@@ -2133,8 +2211,8 @@ my ($source_classes_checked, $source_edges_checked) = (0, 0);
 if ($fixture_base eq "") {
   my %proposed_symbol = map { $_ => 1 } keys %proposed_exact_class;
   my %symbol_for_class = reverse %proposed_exact_class;
-  my %scan_class;
-  for my $top_class (sort keys %proposed_top_class) {
+  my %scan_class = map { $_ => 1 } values %proposed_exact_class;
+  for my $top_class (sort keys %whole_source_top_class) {
     fail("missing top-level class for API-only source closure: $top_class")
       unless -f $top_class;
     $scan_class{$top_class} = 1;
@@ -2177,8 +2255,12 @@ if ($fixture_base eq "") {
       fail("proposed-supported signature leaks hard-denied type: "
         . "$exporter -> $dependency")
         if hard_denied("-", $dependency);
+      my $dependency_project = compiled_project_for_symbol($dependency);
+      fail("proposed-supported signature has ambiguous, unresolved, or sourceless type: "
+        . "$exporter -> $dependency")
+        if $dependency_project eq "";
       next if signature_dependency_allowed_by_api_edge(
-        $exporter, compiled_project_for_symbol($dependency));
+        $exporter, $dependency_project);
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
         . "$exporter -> $dependency")
         unless $proposed_symbol{$dependency};
