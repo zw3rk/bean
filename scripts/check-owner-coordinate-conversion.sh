@@ -202,7 +202,7 @@ while IFS=$'\t' read -r owner _source build_path _edge_kind configuration \
   grep -Fq "${configuration}(zw3rkDependency(\":$target\"))" "$ROOT/$build_path" \
     || fail "converted helper edge is absent: $build_path $configuration :$target"
   if grep -Eq \
-    "${configuration}[[:space:]]*\\([[:space:]]*project[[:space:]]*\\([[:space:]]*\\\"?:${target}\\\"?[[:space:]]*\\)[[:space:]]*\\)" \
+    "${configuration}[[:space:]]*\\([[:space:]]*project[[:space:]]*\\([[:space:]]*\"?:${target}\"?[[:space:]]*\\)[[:space:]]*\\)" \
     "$ROOT/$build_path"; then
     fail "direct cross-owner project edge survives: $build_path $configuration :$target"
   fi
