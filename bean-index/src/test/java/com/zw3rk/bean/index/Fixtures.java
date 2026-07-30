@@ -223,6 +223,29 @@ public final class Fixtures {
     return new WitnessSet(List.of());
   }
 
+  /** A projection restored from an owner-neutral governance/registry snapshot. */
+  public static LedgerProjection neutralGovernanceLedger(
+      LedgerProjection.GovernanceState governance,
+      java.util.Set<
+              com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential>
+          dreps) {
+    LedgerProjection ledger = new LedgerProjection();
+    ledger.restore(
+        new LedgerProjection.Snapshot(
+            point(1, 0x01),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            dreps,
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            governance));
+    return ledger;
+  }
+
   public static WitnessSet.PlutusScript plutusScript(
       WitnessSet.PlutusScript.Language lang, int fill) {
     return new WitnessSet.PlutusScript(lang, bytes(20, fill));
