@@ -72,6 +72,25 @@ final class LedgerProjectionCertificateEventBoundaryTest {
   }
 
   @Test
+  void byronEmptyTransactionBodiesAreSkippedAcrossCertificateConsumers() {
+    IngestBlock byron =
+        new IngestBlock(
+            Fixtures.point(100, 0xA1), 1, List.of(exactBodyTransaction(new byte[0])), 0, 0);
+    LedgerProjection ledger = new LedgerProjection();
+    GovernanceStateTracker governance = new GovernanceStateTracker();
+    CommitteeStateTracker committee = new CommitteeStateTracker();
+
+    ledger.apply(byron);
+    governance.apply(byron);
+    committee.apply(byron);
+
+    assertEquals(byron.point(), ledger.tip().orElseThrow());
+    assertEquals(byron.point(), governance.tip().orElseThrow());
+    assertEquals(byron.point(), committee.tip().orElseThrow());
+    assertTrue(AnchorFeed.blockAnchors(byron, "mainnet").isEmpty());
+  }
+
+  @Test
   void blockAnchorFeedUsesTheSameHistoricalExactBodyProjection() {
     var anchors = AnchorFeed.blockAnchors(block(7, bodyWithDuplicateInput()), "preview");
 
