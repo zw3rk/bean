@@ -109,7 +109,7 @@ conversion_header=$(
   IFS= read -r line <"$CONVERSIONS"
   printf '%s' "$line"
 )
-[[ "$conversion_header" == $'owner\tsource_project\tbuild_path\tedge_kind\tconfiguration\ttarget_project\ttarget_owner\trequired_coordinate\tstatus' ]] \
+[[ "$conversion_header" == $'owner\tsource_project\tbuild_path\tedge_kind\tconfiguration\ttarget_project\ttarget_owner\trequired_coordinate' ]] \
   || fail "malformed owner coordinate-conversion header"
 
 conversion_count=0
@@ -117,13 +117,13 @@ bitgongjakso_conversion_count=0
 kalxas_conversion_count=0
 previous_conversion=
 while IFS=$'\t' read -r owner source_project build_path edge_kind configuration \
-  target_project target_owner required_coordinate status extra; do
+  target_project target_owner required_coordinate extra; do
   [[ "$owner" == owner ]] && continue
   [[ -z "${extra:-}" ]] || fail "coordinate-conversion row has extra fields"
   row=$(
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
       "$owner" "$source_project" "$build_path" "$edge_kind" "$configuration" \
-      "$target_project" "$target_owner" "$required_coordinate" "$status"
+      "$target_project" "$target_owner" "$required_coordinate"
   )
   [[ -z "$previous_conversion" || "$row" > "$previous_conversion" ]] \
     || fail "coordinate-conversion rows are not strictly byte-sorted"
@@ -137,11 +137,10 @@ while IFS=$'\t' read -r owner source_project build_path edge_kind configuration 
   [[ "$target_owner" == zw3rk ]] || fail "conversion target is not zw3rk-owned: $target_project"
   [[ -n "${published_artifact[$target_project]+x}" ]] \
     || fail "conversion target is absent from the zw3rk artifact family: $target_project"
+  # shellcheck disable=SC2016 # The contract requires this literal Gradle placeholder.
   [[ "$required_coordinate" == \
     "com.zw3rk.bean:${published_artifact[$target_project]}:"'${ZW3RK_ARTIFACT_VERSION}' ]] \
     || fail "conversion row has the wrong immutable coordinate: $required_coordinate"
-  [[ "$status" == CONVERTED_DUAL_CONTEXT_PENDING_COLD_PROOF ]] \
-    || fail "conversion row does not record the GREEN implementation state: $status"
   ((conversion_count += 1))
   if [[ "$owner" == bitgongjakso ]]; then
     ((bitgongjakso_conversion_count += 1))
@@ -187,7 +186,7 @@ fi
 # call. The helper selects monorepo projects only for the exact cardano-bean root identity and exact
 # coordinates only for the two owner-root identities; project-presence probing is not a mode switch.
 while IFS=$'\t' read -r owner source_project build_path edge_kind configuration \
-  target_project target_owner required_coordinate status; do
+  target_project target_owner required_coordinate; do
   [[ "$owner" == owner ]] && continue
   grep -Fq "${configuration}(zw3rkDependency(\":$target_project\"))" "$ROOT/$build_path" \
     || fail "converted helper edge is absent: $build_path $configuration :$target_project"
@@ -272,6 +271,7 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner settings do not declare the exact Plugin Portal"
   [[ "$(grep -Fc 'gradlePluginPortal()' "$template/buildSrc/build.gradle.kts")" -eq 1 ]] \
     || fail "$owner buildSrc build does not declare the exact Plugin Portal"
+  # shellcheck disable=SC2016 # This is literal Make syntax, not a shell expansion.
   grep -Fq '$(addsuffix /gradle.lockfile,$(OWNER_PROJECTS))' "$template/Makefile" \
     || fail "$owner cold preflight does not cover every injected project lock"
   grep -Fq 'buildSrc/gradle.lockfile' "$template/Makefile" \

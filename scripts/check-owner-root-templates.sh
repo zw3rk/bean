@@ -6,10 +6,10 @@ usage() {
   cat <<'EOF'
 usage: check-owner-root-templates.sh [REPOSITORY]
 
-Validate owner membership, exact dual-context dependency wiring, root repository policy,
-build/Nix/CI overlays, and fail-closed readiness markers. This is static validation only. It does
-not perform a cold dependency proof, materialize repositories, publish artifacts, or grant cut
-authority.
+Validate owner membership, root repository policy, build/Nix/CI overlays, and fail-closed
+readiness markers. Source-coordinate conversion is validated separately by
+check-owner-coordinate-conversion.sh. This is static validation only. It does not perform a cold
+dependency proof, materialize repositories, publish artifacts, or grant cut authority.
 EOF
 }
 
@@ -24,15 +24,6 @@ fi
 
 ROOT_ARG=${1:-"$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"}
 ROOT=$(cd "$ROOT_ARG" && pwd -P)
-COORDINATE_CHECKER="$ROOT/scripts/check-owner-coordinate-conversion.sh"
-[[ -x "$COORDINATE_CHECKER" && -f "$COORDINATE_CHECKER" \
-  && ! -L "$COORDINATE_CHECKER" ]] \
-  || {
-    printf '%s\n' \
-      "owner root templates: committed owner coordinate checker is absent or non-executable" >&2
-    exit 1
-  }
-"$COORDINATE_CHECKER" "$ROOT"
 
 exec perl - "$ROOT" <<'PERL'
 use strict;
