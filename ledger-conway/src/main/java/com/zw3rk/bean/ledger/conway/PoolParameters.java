@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import java.util.List;
 import java.util.Optional;
@@ -121,8 +122,8 @@ public record PoolParameters(
   }
 
   /**
-   * Consume the OPTIONAL {@code leios_key} slot of {@code pool_params} if present, returning the
-   * number of CBOR items consumed (0 or 1).
+   * Validate and consume the OPTIONAL {@code leios_key} slot of {@code pool_params} if present,
+   * returning the number of CBOR items consumed (0 or 1).
    *
    * <p>The Leios {@code prototype-2026w30} ledger (cardano-ledger {@code fb8d6f8a8}) inserted
    * {@code ? leios_key : leios_key/ nil} between {@code vrf_keyhash} and {@code pledge}, gated on
@@ -131,7 +132,7 @@ public record PoolParameters(
    * at this position; we do the same:
    *
    * <ul>
-   *   <li><b>array</b> (major type 4) ⇒ {@code leios_key = [pubkey96, pop48]} — consume it;
+   *   <li><b>array</b> (major type 4) ⇒ require exactly {@code [bstr96, bstr48]}, then consume it;
    *   <li><b>null</b> (major type 7) ⇒ the slot is present but empty — consume it. Upstream's
    *       decoder accepts this even though its encoder never emits it;
    *   <li><b>anything else</b> (an unsigned integer ⇒ {@code pledge}) ⇒ the slot is absent; consume
@@ -146,10 +147,30 @@ public record PoolParameters(
    */
   static int skipOptionalLeiosKey(CborReader r) {
     int major = r.peekMajorType();
-    if (major == 4 || major == 7) {
-      r.skipValue();
+    if (major == 4) {
+      long fields = r.readArrayHeader();
+      if (fields != 2 && fields != -1) {
+        throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
+      }
+      requireLeiosKeyBytes(r, 96, "verification key");
+      requireLeiosKeyBytes(r, 48, "possession proof");
+      if (fields == -1 && !r.tryReadBreak()) {
+        throw new CborException("indefinite leios_key must end after exactly 2 items");
+      }
+      return 1;
+    }
+    if (major == 7) {
+      r.readNull(); // exact 0xF6 only; booleans/undefined/other simple values are malformed here
       return 1;
     }
     return 0;
+  }
+
+  private static void requireLeiosKeyBytes(CborReader r, long expected, String component) {
+    long actual = r.readByteString().byteSize();
+    if (actual != expected) {
+      throw new CborException(
+          "leios_key " + component + " must be " + expected + " bytes but found " + actual);
+    }
   }
 }
