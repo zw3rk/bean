@@ -1174,7 +1174,8 @@ printf 'bean-supported-api synthetic fixture v1\n' \
 mv "$TMP/r12-nested-kalxas.paths" \
   "$TMP/r12-nested-repository/config/architecture/kalxas-extraction.paths"
 mkdir -p \
-  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api"
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api" \
+  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api"
 cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway.api;
 import java.util.List;
@@ -1186,9 +1187,24 @@ public final class LedgerStateEventProjection {
   public record Events(List<byte[]> payloads) {}
 }
 EOF
+cat >"$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.byron.api;
+import java.util.List;
+public final class ByronTransactionProjection {
+  private ByronTransactionProjection() {}
+  public static List<TransactionView> fromBlock(byte[] block) {
+    return List.of(new TransactionView(block, List.of(), List.of()));
+  }
+  public record TransactionView(
+      byte[] txId, List<InputReference> inputs, List<Output> outputs) {}
+  public record InputReference(byte[] txId, long index) {}
+  public record Output(byte[] address, long coin) {}
+}
+EOF
 git -C "$TMP/r12-nested-repository" add \
   .bean-supported-api-synthetic-fixture \
   config/architecture/kalxas-extraction.paths \
+  ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 git -C "$TMP/r12-nested-repository" \
@@ -1196,9 +1212,11 @@ git -C "$TMP/r12-nested-repository" \
   commit -q -m 'test: install nested API refresh fixture'
 r12_nested_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
 r12_nested_classes="$TMP/r12-nested-repository/ledger-conway/build/classes/java/main"
+r12_byron_classes="$TMP/r12-nested-repository/ledger-byron/build/classes/java/main"
 mkdir -p \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway" \
-  "$r12_nested_classes"
+  "$r12_nested_classes" \
+  "$r12_byron_classes"
 cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
 public interface Cert {
@@ -1209,6 +1227,8 @@ javac -d "$r12_nested_classes" \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java"
 javac -d "$r12_nested_classes" \
   "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
+javac -d "$r12_byron_classes" \
+  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   awk -F '\t' '
@@ -1221,9 +1241,10 @@ javac -d "$r12_nested_classes" \
     }
   ' "$TMP/r12-nested-repository/config/architecture/bean-supported-api.tsv"
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tfixture-reviewed-state-event-facade\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java\tproduction\tledger-byron\tcom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection\tledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java\tfixture-reviewed-byron-transaction-facade\n'
 } >"$TMP/r12-nested-observations.tsv"
-[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 3 ]] \
-  || fail "nested refresh fixture did not retain its two top-level observations"
+[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 4 ]] \
+  || fail "nested refresh fixture did not retain its three top-level observations"
 "$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_nested_base" \
   --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
@@ -1255,6 +1276,24 @@ r12_state_nested=$(awk -F '\t' '
 [[ "$r12_state_nested" == \
     $'proposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
   || fail "refresh did not close the reviewed state-event facade DTO: $r12_state_nested"
+r12_byron_top=$(awk -F '\t' '
+  $2 == "type" &&
+    $8 == "com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv")
+[[ "$r12_byron_top" == \
+    $'proposed-supported\tbyron-transaction-projection\tproject::ledger-byron@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not apply the reviewed Byron transaction facade policy: $r12_byron_top"
+r12_byron_nested=$(awk -F '\t' '
+  $2 == "closure" &&
+    $8 ~ /^com[.]zw3rk[.]bean[.]ledger[.]byron[.]api[.]ByronTransactionProjection[.]/ {
+    print $8 "\t" $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv" | LC_ALL=C sort)
+[[ "$r12_byron_nested" == \
+    $'com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.InputReference\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.Output\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.TransactionView\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED' ]] \
+  || fail "refresh did not close the reviewed Byron transaction DTOs: $r12_byron_nested"
 
 # The same inventory must not turn a hard-denied API signature edge into supported closure.
 cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" <<'EOF'
@@ -1321,6 +1360,55 @@ assert_contains "R12 state-event raw ledger signature" "$output" \
   "reviewed ledger state-event API leaks raw ledger type"
 [[ ! -e "$TMP/r12-nested-raw-ledger.tsv" ]] \
   || fail "failed raw ledger state-event refresh published an output"
+
+# The reviewed Byron facade may expose only its own exact top/nested family, JDK types, primitives,
+# and byte arrays. A nested public DTO must not smuggle a raw ledger-byron implementation type into
+# the supported surface.
+cat >"$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.byron.api;
+import com.zw3rk.bean.ledger.byron.ByronTx;
+import java.util.List;
+public final class ByronTransactionProjection {
+  private ByronTransactionProjection() {}
+  public static List<TransactionView> fromBlock(byte[] block) {
+    return List.of();
+  }
+  public record TransactionView(
+      ByronTx raw, List<InputReference> inputs, List<Output> outputs) {}
+  public record InputReference(byte[] txId, long index) {}
+  public record Output(byte[] address, long coin) {}
+}
+EOF
+mkdir -p "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/byron"
+cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/byron/ByronTx.java" <<'EOF'
+package com.zw3rk.bean.ledger.byron;
+public final class ByronTx {}
+EOF
+git -C "$TMP/r12-nested-repository" add \
+  ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java
+git -C "$TMP/r12-nested-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: reintroduce raw Byron transaction signature'
+r12_byron_raw_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
+javac -d "$r12_byron_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/byron/ByronTx.java" \
+  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java"
+{
+  head -n 1 "$TMP/r12-nested-observations.tsv"
+  awk -F '\t' \
+    '$6 == "com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection"' \
+    "$TMP/r12-nested-observations.tsv"
+} >"$TMP/r12-byron-observations.tsv"
+if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_byron_raw_base" \
+  --fixture-observations-input "$TMP/r12-byron-observations.tsv" \
+  --output "$TMP/r12-nested-raw-byron.tsv" 2>&1); then
+  fail "R12 nested refresh accepted a raw Byron transaction signature"
+fi
+assert_contains "R12 Byron raw transaction signature" "$output" \
+  "reviewed Byron transaction API leaks raw Byron type"
+[[ ! -e "$TMP/r12-nested-raw-byron.tsv" ]] \
+  || fail "failed raw Byron transaction refresh published an output"
 
 if [[ "${BEAN_SUPPORTED_API_NESTED_REFRESH_ONLY:-0}" == "1" ]]; then
   echo "PASS: bean supported API nested refresh fixture"
