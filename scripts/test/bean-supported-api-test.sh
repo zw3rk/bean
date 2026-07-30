@@ -82,6 +82,129 @@ if [[ "${BEAN_SUPPORTED_API_DISTRIBUTION_PRECEDENCE_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
+# Exercise the exact source-freshness policy used by the generated R12 native-row validator. This
+# stays source-only: no class build is needed to distinguish runtime loaders from restricted JDK
+# native access such as storage's FileChannel FFM mapping.
+perl - "$CHECKER" "$ROOT" <<'PERL'
+use strict;
+use warnings;
+
+my ($checker, $root) = @ARGV;
+sub slurp {
+  my ($path) = @_;
+  open my $fh, "<:raw", $path or die "FAIL: cannot read $path: $!\n";
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or die "FAIL: cannot close $path: $!\n";
+  return defined($bytes) ? $bytes : "";
+}
+
+my $checker_source = slurp($checker);
+my ($policy_source) = $checker_source =~ m{
+  ^[ ]*\#[ ]BEGIN[ ]R12[ ]native[ ]source-freshness[ ]policy\n
+  (.*?)
+  ^[ ]*\#[ ]END[ ]R12[ ]native[ ]source-freshness[ ]policy\n
+}msx;
+die "FAIL: cannot extract exact R12 native source-freshness policy\n"
+  unless defined $policy_source;
+eval $policy_source;
+die "FAIL: cannot compile exact R12 native source-freshness policy: $@\n" if $@;
+my $storage_current = __PACKAGE__->can("storage_native_access_current")
+  or die "FAIL: R12 native policy lacks storage source/native-access detection\n";
+my $row_current = __PACKAGE__->can("native_row_source_current")
+  or die "FAIL: R12 native policy lacks row-aware source freshness\n";
+my $project_required = __PACKAGE__->can("native_project_requires_row")
+  or die "FAIL: R12 native policy lacks missing-row detection\n";
+
+my $table = slurp("$root/config/architecture/bean-supported-api.tsv");
+my @native_row;
+for my $line (split(/\n/, $table)) {
+  my @field = split(/\t/, $line, -1);
+  next unless @field == 18 && $field[1] eq "native";
+  push @native_row, {
+    id => $field[0],
+    provider_project => $field[6],
+    purpose => $field[10],
+  };
+}
+my $native_ids = join(",", sort map { $_->{id} } @native_row);
+my $exact_native_ids =
+  "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE";
+die "FAIL: R12 table native signature set differs: $native_ids\n"
+  unless $native_ids eq $exact_native_ids;
+my @signature_ids =
+  $checker_source =~ /^[ ]*"((?:NATIVE-CRYPTO|NATIVE-NODE[.]DIFFUSION|NATIVE-STORAGE))"[ ]*=>/mg;
+die "FAIL: R12 checker native signature set differs\n"
+  unless join(",", sort @signature_ids) eq $exact_native_ids;
+die "FAIL: R12 checker lost duplicate native-project rejection\n"
+  unless index(
+    $checker_source,
+    'fail("duplicate native closure metadata for $row->{provider_project}")'
+  ) >= 0;
+die "FAIL: R12 checker no longer requires non-prohibited native providers\n"
+  unless index(
+    $checker_source,
+    '&& $nonprohibited_project{$project};'
+  ) >= 0;
+
+my $storage_path =
+  "storage/src/main/java/com/zw3rk/bean/storage/RawUtxoStore.java";
+my %storage_source = ($storage_path => slurp("$root/$storage_path"));
+my %storage_classification = ($storage_path => "zw3rk-retained");
+my $storage_build = slurp("$root/storage/build.gradle.kts");
+die "FAIL: current storage source/native-access evidence was not detected\n"
+  unless $storage_current->(
+    \%storage_source, \%storage_classification, $storage_build);
+
+(my $no_map_source = $storage_source{$storage_path}) =~
+  s/FileChannel[.]MapMode[.]READ_ONLY/FileChannel.MapMode.PRIVATE/;
+my %storage_without_map = ($storage_path => $no_map_source);
+die "FAIL: storage evidence accepted source without the exact read-only FFM map\n"
+  if $storage_current->(
+    \%storage_without_map, \%storage_classification, $storage_build);
+(my $no_native_access = $storage_build) =~
+  s/--enable-native-access=ALL-UNNAMED/--enable-native-access=drift/;
+die "FAIL: storage evidence accepted a build without the exact native-access grant\n"
+  if $storage_current->(
+    \%storage_source, \%storage_classification, $no_native_access);
+my %moved_storage_classification = ($storage_path => "kalxas-moved");
+die "FAIL: storage evidence accepted a non-retained mapping source\n"
+  if $storage_current->(
+    \%storage_source, \%moved_storage_classification, $storage_build);
+
+my %runtime_native = (
+  "crypto-ffi-sodium" => 1,
+  "node-diffusion" => 1,
+);
+my %restricted_native = (storage => 1);
+for my $row (@native_row) {
+  die "FAIL: current native row is stale under its exact source policy: $row->{id}\n"
+    unless $row_current->($row, \%runtime_native, \%restricted_native);
+}
+my ($crypto_row) = grep { $_->{id} eq "NATIVE-CRYPTO" } @native_row;
+my ($storage_row) = grep { $_->{id} eq "NATIVE-STORAGE" } @native_row;
+my %no_runtime;
+my %wrong_restricted = ("crypto-ffi-sodium" => 1);
+die "FAIL: runtime-loader row accepted restricted-access evidence\n"
+  if $row_current->($crypto_row, \%no_runtime, \%wrong_restricted);
+my %wrong_runtime = (storage => 1);
+my %no_restricted;
+die "FAIL: storage row accepted runtime-loader evidence\n"
+  if $row_current->($storage_row, \%wrong_runtime, \%no_restricted);
+die "FAIL: storage source/native-access evidence does not require its row\n"
+  unless $project_required->("storage", \%no_runtime, \%restricted_native);
+die "FAIL: runtime native evidence does not require its row\n"
+  unless $project_required->(
+    "crypto-ffi-sodium", \%runtime_native, \%no_restricted);
+die "FAIL: project without native evidence requires a row\n"
+  if $project_required->("ghost", \%runtime_native, \%restricted_native);
+PERL
+
+if [[ "${BEAN_SUPPORTED_API_NATIVE_STALE_ONLY:-0}" == "1" ]]; then
+  echo "PASS: bean supported API native stale-detection fixture"
+  exit 0
+fi
+
 write_fixture() {
   local directory=$1
   mkdir -p "$directory"
