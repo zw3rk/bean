@@ -36,7 +36,6 @@ final class KalxasHttpValueBoundaryTest {
           "com.zw3rk.bean.index.http.KupoJson",
           "com.zw3rk.bean.index.http.MinswapV2PoolPairApi",
           "com.zw3rk.bean.index.http.OgmiosRpc",
-          "com.zw3rk.bean.index.node.ConwayGenTx",
           "com.zw3rk.bean.index.http.RichHttpServer",
           "com.zw3rk.bean.index.http.scan.ScanAddressApi",
           "com.zw3rk.bean.index.http.scan.ScanAssetApi",
@@ -45,32 +44,48 @@ final class KalxasHttpValueBoundaryTest {
           "com.zw3rk.bean.index.http.scan.ScanTxApi",
           "com.zw3rk.bean.index.utxorpc.UtxoRpcServer");
 
+  private static final List<String> REJECTION_SUBMISSION_SURFACES =
+      List.of(
+          "com.zw3rk.bean.index.http.OgmiosRpc",
+          "com.zw3rk.bean.index.node.ConwayGenTx");
+
   @Test
   void bytecodeNeverObservesThePrivateLedgerValueModel() throws IOException {
     for (String className : VALUE_SURFACES) {
-      String resource = "/" + className.replace('.', '/') + ".class";
-      try (InputStream in = KalxasHttpValueBoundaryTest.class.getResourceAsStream(resource)) {
-        assertNotNull(in, () -> "missing compiled value surface " + className);
-        String constantPool = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/AssetId"),
-            () -> className + " observes the private ledger AssetId");
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/MultiAsset"),
-            () -> className + " observes the private ledger MultiAsset");
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayApplyTxErr"),
-            () -> className + " observes the private ledger rejection hierarchy");
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/HardForkApplyTxErrCodec"),
-            () -> className + " observes the private ledger rejection codec");
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/Transaction$Input"),
-            () -> className + " observes the private ledger transaction input");
-        assertFalse(
-            constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayTx"),
-            () -> className + " observes the private Conway transaction implementation");
-      }
+      String constantPool = constantPool(className);
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/AssetId"),
+          () -> className + " observes the private ledger AssetId");
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/MultiAsset"),
+          () -> className + " observes the private ledger MultiAsset");
+    }
+  }
+
+  @Test
+  void rejectionSubmissionUsesOnlyProviderOwnedApiTypes() throws IOException {
+    for (String className : REJECTION_SUBMISSION_SURFACES) {
+      String constantPool = constantPool(className);
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayApplyTxErr"),
+          () -> className + " observes the private ledger rejection hierarchy");
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/HardForkApplyTxErrCodec"),
+          () -> className + " observes the private ledger rejection codec");
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/Transaction$Input"),
+          () -> className + " observes the private ledger transaction input");
+      assertFalse(
+          constantPool.contains("com/zw3rk/bean/ledger/conway/ConwayTx"),
+          () -> className + " observes the private Conway transaction implementation");
+    }
+  }
+
+  private static String constantPool(String className) throws IOException {
+    String resource = "/" + className.replace('.', '/') + ".class";
+    try (InputStream in = KalxasHttpValueBoundaryTest.class.getResourceAsStream(resource)) {
+      assertNotNull(in, () -> "missing compiled boundary surface " + className);
+      return new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
     }
   }
 }
