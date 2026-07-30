@@ -447,6 +447,7 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md](reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md) — PKG-07B-R12 API-remediation fan-out at `c7a7927b1`
 - [reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md](reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md) — PKG-07R12 proposed zw3rk API census at `c7a7927b1`
 - [reports/2026-07-27-tech-debt-sweep-75.md](reports/2026-07-27-tech-debt-sweep-75.md) — Rule 7 tech-debt sweep 75 - final audit evidence
+- [reports/2026-07-30-split-semantic-change-audit.md](reports/2026-07-30-split-semantic-change-audit.md) — Semantic changes riding along with the three-owner split
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10
