@@ -29,6 +29,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 /** Scripted, socket-free contract for the neutral follow facade and pipeline helper. */
@@ -38,6 +39,23 @@ final class PipelinedFollowTest {
   void neutralTransportAdvertisesPureInitiatorWithoutPeerSharing() {
     assertTrue(N2nFollowSessions.HANDSHAKE_INITIATOR_ONLY);
     assertEquals(0, N2nFollowSessions.HANDSHAKE_PEER_SHARING);
+  }
+
+  @Test
+  void configuredTransportBoundsTimeoutsAndRequiresItsRunningSignal() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new N2nFollowSessions.Settings(2, 0, 60_000, 1, true));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new N2nFollowSessions.Settings(2, 10_000, -1, 1, true));
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            N2nFollowSessions.configured(
+                new N2nFollowSessions.Settings(2, 10_000, 60_000, 1, true),
+                null,
+                (BooleanSupplier) null));
   }
 
   @Test
