@@ -1713,21 +1713,23 @@ sub verify_public_api_dependencies {
     next if $dependency eq $symbol;
     fail("$description leaks hard-denied signature: $symbol -> $dependency")
       if hard_denied("-", $dependency);
-    if ($source eq $reviewed_ledger_state_event_source
-        && $dependency =~
-          /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]/
-        && $dependency ne $reviewed_ledger_state_event_top
-        && index($dependency, "$reviewed_ledger_state_event_top.") != 0) {
-      fail("reviewed ledger state-event API leaks raw ledger type: "
-        . "$symbol -> $dependency");
+    my ($reviewed_top, $reviewed_error);
+    if ($source eq $reviewed_ledger_state_event_source) {
+      ($reviewed_top, $reviewed_error) = (
+        $reviewed_ledger_state_event_top,
+        "reviewed ledger state-event API leaks raw ledger type",
+      );
+    } elsif ($source eq $reviewed_byron_transaction_source) {
+      ($reviewed_top, $reviewed_error) = (
+        $reviewed_byron_transaction_top,
+        "reviewed Byron transaction API leaks raw Byron type",
+      );
     }
-    if ($source eq $reviewed_byron_transaction_source
-        && $dependency =~
-          /\Acom[.]zw3rk[.]bean[.]ledger[.]byron[.]/
-        && $dependency ne $reviewed_byron_transaction_top
-        && index($dependency, "$reviewed_byron_transaction_top.") != 0) {
-      fail("reviewed Byron transaction API leaks raw Byron type: "
-        . "$symbol -> $dependency");
+    if (defined($reviewed_top)
+        && $dependency =~ /\Acom[.]zw3rk[.]bean[.]/
+        && $dependency ne $reviewed_top
+        && index($dependency, "$reviewed_top.") != 0) {
+      fail("$reviewed_error: $symbol -> $dependency");
     }
   }
   close $jdeps or fail("jdeps --api-only failed for $symbol");

@@ -1361,6 +1361,43 @@ assert_contains "R12 state-event raw ledger signature" "$output" \
 [[ ! -e "$TMP/r12-nested-raw-ledger.tsv" ]] \
   || fail "failed raw ledger state-event refresh published an output"
 
+# The same exact-family rule must reject foreign Bean API types, even when a declared project API
+# edge would otherwise make the signature dependency look supported.
+mkdir -p "$TMP/r12-nested-sources/com/zw3rk/bean/cbor"
+cat >"$TMP/r12-nested-sources/com/zw3rk/bean/cbor/CborReader.java" <<'EOF'
+package com.zw3rk.bean.cbor;
+public final class CborReader {}
+EOF
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+import com.zw3rk.bean.cbor.CborReader;
+public final class LedgerStateEventProjection {
+  private LedgerStateEventProjection() {}
+  public static CborReader raw(CborReader reader) {
+    return reader;
+  }
+}
+EOF
+git -C "$TMP/r12-nested-repository" add \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java
+git -C "$TMP/r12-nested-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: expose foreign Bean state-event signature'
+r12_state_foreign_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
+javac -d "$r12_nested_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/cbor/CborReader.java" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
+if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_state_foreign_base" \
+  --fixture-observations-input "$TMP/r12-state-observations.tsv" \
+  --output "$TMP/r12-nested-foreign-ledger.tsv" 2>&1); then
+  fail "R12 nested refresh accepted a foreign Bean state-event signature"
+fi
+assert_contains "R12 state-event foreign Bean signature" "$output" \
+  "reviewed ledger state-event API leaks raw ledger type"
+[[ ! -e "$TMP/r12-nested-foreign-ledger.tsv" ]] \
+  || fail "failed foreign Bean state-event refresh published an output"
+
 # The reviewed Byron facade may expose only its own exact top/nested family, JDK types, primitives,
 # and byte arrays. A nested public DTO must not smuggle a raw ledger-byron implementation type into
 # the supported surface.
@@ -1409,6 +1446,36 @@ assert_contains "R12 Byron raw transaction signature" "$output" \
   "reviewed Byron transaction API leaks raw Byron type"
 [[ ! -e "$TMP/r12-nested-raw-byron.tsv" ]] \
   || fail "failed raw Byron transaction refresh published an output"
+
+cat >"$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.byron.api;
+import com.zw3rk.bean.cbor.CborReader;
+public final class ByronTransactionProjection {
+  private ByronTransactionProjection() {}
+  public static CborReader raw(CborReader reader) {
+    return reader;
+  }
+}
+EOF
+git -C "$TMP/r12-nested-repository" add \
+  ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java
+git -C "$TMP/r12-nested-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: expose foreign Bean Byron signature'
+r12_byron_foreign_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
+javac -d "$r12_byron_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/cbor/CborReader.java" \
+  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java"
+if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_byron_foreign_base" \
+  --fixture-observations-input "$TMP/r12-byron-observations.tsv" \
+  --output "$TMP/r12-nested-foreign-byron.tsv" 2>&1); then
+  fail "R12 nested refresh accepted a foreign Bean Byron signature"
+fi
+assert_contains "R12 Byron foreign Bean signature" "$output" \
+  "reviewed Byron transaction API leaks raw Byron type"
+[[ ! -e "$TMP/r12-nested-foreign-byron.tsv" ]] \
+  || fail "failed foreign Bean Byron refresh published an output"
 
 if [[ "${BEAN_SUPPORTED_API_NESTED_REFRESH_ONLY:-0}" == "1" ]]; then
   echo "PASS: bean supported API nested refresh fixture"
