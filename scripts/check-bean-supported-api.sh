@@ -1644,8 +1644,8 @@ if ($observations_base ne "") {
     if ($epoch eq "R12") {
       my $expected_remediation =
         $owner eq "kalxas" ? "PKG-16C"
-          : grep { $_ eq "benchmark" || $_ eq "node-app" }
-              keys %{$application{$owner} // {}}
+          : scalar(grep { $_ eq "benchmark" || $_ eq "node-app" }
+              keys %{$application{$owner} // {}})
             ? "LEAN-05,PKG-16D"
             : "PKG-16D";
       fail("distribution remediation differs from exact application inventory for $owner")
