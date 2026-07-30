@@ -102,9 +102,7 @@ final class ConwayBlockBodyTest {
             new LedgerTransactionProjection.Input(firstInputId, 7),
             new LedgerTransactionProjection.Input(secondInputId, 9));
     List<LedgerTransactionProjection.Output> outputs =
-        List.of(
-            output(firstAddress, 4_000_000L),
-            output(secondAddress, 2L));
+        List.of(output(firstAddress, 4_000_000L), output(secondAddress, 2L));
 
     ConwayBlockBody.BlockTransaction first =
         ConwayBlockBody.valueOnlyHistoricalTransaction(transactionId, inputs, outputs);
@@ -149,12 +147,10 @@ final class ConwayBlockBodyTest {
         new LedgerTransactionProjection.Input(filled(32, 0x61), 0);
     LedgerTransactionProjection.Output validOutput = output(filled(29, 0x71), 1L);
     LedgerTransactionProjection.Asset asset =
-        new LedgerTransactionProjection.Asset(
-            filled(28, 0x72), new byte[] {0x01}, BigInteger.ONE);
+        new LedgerTransactionProjection.Asset(filled(28, 0x72), new byte[] {0x01}, BigInteger.ONE);
     LedgerTransactionProjection.Output assetOutput =
         new LedgerTransactionProjection.Output(
-            filled(29, 0x73),
-            new LedgerTransactionProjection.Value(1L, List.of(asset)));
+            filled(29, 0x73), new LedgerTransactionProjection.Value(1L, List.of(asset)));
 
     assertThrows(
         IllegalArgumentException.class,

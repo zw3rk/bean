@@ -49,8 +49,10 @@ final class MultiEraBlockDecoderTest {
 
   @Test
   void byronAdaptationDelegatesPrivateValueConstructionToTheProvider() throws IOException {
-    Path source = repositoryRoot().resolve(
-        "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java");
+    Path source =
+        repositoryRoot()
+            .resolve(
+                "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java");
     String content = Files.readString(source);
 
     assertFalse(

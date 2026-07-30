@@ -81,8 +81,7 @@ public final class Pools {
     return out;
   }
 
-  private static byte[] datumBytes(
-      LedgerIndexingProjection.Output output, QueryIndex datumIndex) {
+  private static byte[] datumBytes(LedgerIndexingProjection.Output output, QueryIndex datumIndex) {
     if (output.datum().isEmpty()) {
       return null;
     }

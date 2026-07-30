@@ -81,13 +81,13 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * Adapt one historical, value-only transaction into the raw block shape used by retained
    * from-genesis indexing.
    *
-   * <p>This is a transitional provider-owned bridge for Byron, whose transactions have only
-   * inputs and ADA-only outputs. It is deliberately hosted on the existing raw block-body seam,
-   * not the supported projection API. The original transaction id remains authoritative because
-   * there is no equivalent Conway body encoding from which to recompute it.
+   * <p>This is a transitional provider-owned bridge for Byron, whose transactions have only inputs
+   * and ADA-only outputs. It is deliberately hosted on the existing raw block-body seam, not the
+   * supported projection API. The original transaction id remains authoritative because there is no
+   * equivalent Conway body encoding from which to recompute it.
    *
-   * @throws IllegalArgumentException if an id is not 32 bytes, an input index or lovelace amount
-   *     is negative, or an output carries native assets
+   * @throws IllegalArgumentException if an id is not 32 bytes, an input index or lovelace amount is
+   *     negative, or an output carries native assets
    */
   public static BlockTransaction valueOnlyHistoricalTransaction(
       byte[] transactionId,
@@ -125,13 +125,11 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     }
 
     Transaction transaction =
-        new Transaction(
-            checkedTransactionId, List.copyOf(rawInputs), List.copyOf(rawOutputs), 0L);
+        new Transaction(checkedTransactionId, List.copyOf(rawInputs), List.copyOf(rawOutputs), 0L);
     byte[] bodyBytes = new byte[0];
     byte[] witnessBytes = EMPTY_WITNESS_SET_BYTES.clone();
     WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
-    return new BlockTransaction(
-        transaction, bodyBytes, witnessSet, witnessBytes, null, true);
+    return new BlockTransaction(transaction, bodyBytes, witnessSet, witnessBytes, null, true);
   }
 
   private static byte[] requireHash32(byte[] value, String label) {
@@ -211,13 +209,16 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     // (0x9F … 0xFF), in which case readArrayHeader returns -1. The empty HF-boundary block (#184)
     // used a definite `[]` (fine), but a POPULATED live Dijkstra block uses the indefinite form,
     // which made `new ArrayList<>(-1)` throw `Illegal Capacity: -1` and the count-bounded loop skip
-    // every tx — wedging the follow at slot 571184 / block 28356. Drive both loops off tryReadBreak()
+    // every tx — wedging the follow at slot 571184 / block 28356. Drive both loops off
+    // tryReadBreak()
     // when the length is indefinite.
     long txCount = r.readArrayHeader(); // [*transaction]; -1 ⇒ indefinite-length
     boolean txIndefinite = txCount < 0;
     List<BlockTransaction> transactions = new ArrayList<>(txIndefinite ? 8 : (int) txCount);
     for (int i = 0; txIndefinite ? !r.tryReadBreak() : i < txCount; i++) {
-      long parts = r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒ indefinite
+      long parts =
+          r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒
+      // indefinite
       boolean partsIndefinite = parts < 0;
       byte[] bodyBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       byte[] witnessBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);

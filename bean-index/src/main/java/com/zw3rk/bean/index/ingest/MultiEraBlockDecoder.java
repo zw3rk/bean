@@ -256,8 +256,7 @@ public final class MultiEraBlockDecoder {
               .map(
                   o ->
                       new LedgerTransactionProjection.Output(
-                          o.address(),
-                          new LedgerTransactionProjection.Value(o.coin(), List.of())))
+                          o.address(), new LedgerTransactionProjection.Value(o.coin(), List.of())))
               .toList();
       out.add(ConwayBlockBody.valueOnlyHistoricalTransaction(bt.txId(), inputs, outputs));
     }

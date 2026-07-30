@@ -415,8 +415,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
         .orElse(null);
   }
 
-  private static byte[] resolvedDatum(
-      LedgerIndexingProjection.Output output, QueryIndex index) {
+  private static byte[] resolvedDatum(LedgerIndexingProjection.Output output, QueryIndex index) {
     if (output.datum().isEmpty()) {
       return null;
     }
