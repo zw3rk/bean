@@ -77,9 +77,10 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # two test edges. R11 adds the Bitgongjakso-owned node-ops-tools application, its seven supported
 # production dependencies, and the diagnostics facade's Byron dependency needed by the moved
 # genesis-sync probe. CUT-04 then removes tx-fuzzer's in-process node integration edge in favor of
-# its external distribution test.
+# its external distribution test. The complete accounting-provider state adds ledger-byron as an
+# independent test oracle for ledger-conway while keeping the same-layer production siblings apart.
 assert_contains "current project count" "$actual_output" \
-  "40 projects; 118 direct main edges; 18 declared test/integration edges"
+  "40 projects; 118 direct main edges; 19 declared test/integration edges"
 assert_contains "Kalxas chain model is a dependency-free owner-local leaf" "$actual_output" \
   $'PROJECT\tkalxas-chain-model\tlayer=0\towner=kalxas\trole=chain-model-library\tdisposition=move'
 assert_contains "Kalxas chain adapter is owner-local" "$actual_output" \
@@ -132,6 +133,10 @@ assert_not_contains "PKG-14 removes the ledger production network edge" "$actual
   $'MAIN\tledger-conway\timplementation\tnetwork-protocols'
 assert_contains "PKG-14 retains the ledger integration-test network edge" "$actual_output" \
   $'TEST\tledger-conway\tintegrationTestImplementation\tnetwork-protocols'
+assert_not_contains "ledger production stays independent of its Byron sibling" "$actual_output" \
+  $'MAIN\tledger-conway\timplementation\tledger-byron'
+assert_contains "ledger retains the independent Byron test oracle" "$actual_output" \
+  $'TEST\tledger-conway\ttestImplementation\tledger-byron'
 assert_not_contains "PKG-14 exception is discharged" "$actual_output" \
   $'EXCEPTION\tledger-conway\tnetwork-protocols\t'
 assert_contains "neutral observability API is an zw3rk leaf" "$actual_output" \
