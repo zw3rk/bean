@@ -17,8 +17,7 @@
 package com.zw3rk.bean.index.node;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import java.util.List;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 
 /**
  * The HardFork {@code GenTx} envelope LocalTxSubmission carries, for a standalone Conway
@@ -51,10 +50,6 @@ public final class ConwayGenTx {
    * {@code [body, witness_set, is_valid, auxiliary_data]} — the body is its first element.
    */
   public static byte[] txId(byte[] txCbor) {
-    List<byte[]> items = ConwayTx.rawItems(txCbor);
-    if (items.isEmpty()) {
-      throw new IllegalArgumentException("not a transaction array");
-    }
-    return ConwayTx.txId(items.get(0));
+    return LedgerTransactionProjection.fromStandalone(txCbor).txId();
   }
 }

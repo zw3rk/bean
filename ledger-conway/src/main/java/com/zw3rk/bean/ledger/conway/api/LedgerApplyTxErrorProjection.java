@@ -43,28 +43,25 @@ public final class LedgerApplyTxErrorProjection {
   private LedgerApplyTxErrorProjection() {}
 
   /** The value consumed by a value-not-conserved mismatch. */
-  public static LedgerTransactionProjection.Value consumed(
-      ConwayApplyTxErr.ValueNotConserved error) {
+  static LedgerTransactionProjection.Value consumed(ConwayApplyTxErr.ValueNotConserved error) {
     Objects.requireNonNull(error, "error");
     return value(error.consumedCoin(), error.consumed());
   }
 
   /** The value produced by a value-not-conserved mismatch. */
-  public static LedgerTransactionProjection.Value produced(
-      ConwayApplyTxErr.ValueNotConserved error) {
+  static LedgerTransactionProjection.Value produced(ConwayApplyTxErr.ValueNotConserved error) {
     Objects.requireNonNull(error, "error");
     return value(error.producedCoin(), error.produced());
   }
 
   /** The unsuitable non-ada collateral value. */
-  public static LedgerTransactionProjection.Value collateral(
-      ConwayApplyTxErr.NonAdaCollateral error) {
+  static LedgerTransactionProjection.Value collateral(ConwayApplyTxErr.NonAdaCollateral error) {
     Objects.requireNonNull(error, "error");
     return value(error.coin(), error.assets());
   }
 
   /** The address and value of an offending output. */
-  public static Output output(ConwayApplyTxErr.OutputTooBig.Output output) {
+  static Output output(ConwayApplyTxErr.OutputTooBig.Output output) {
     Objects.requireNonNull(output, "output");
     return new Output(output.address(), value(output.coin(), output.assets()));
   }

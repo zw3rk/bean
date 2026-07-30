@@ -47,9 +47,7 @@ final class LedgerApplyTxErrorDecoderTest {
     LedgerApplyTxErrorDecoder.BadInputsUtxo badInputs =
         assertInstanceOf(
             LedgerApplyTxErrorDecoder.BadInputsUtxo.class,
-            decode(
-                new ConwayApplyTxErr.BadInputsUtxo(
-                    List.of(new Transaction.Input(txId, 7)))));
+            decode(new ConwayApplyTxErr.BadInputsUtxo(List.of(new Transaction.Input(txId, 7)))));
     mutate(txId);
     mutate(badInputs.inputs().getFirst().txId());
     assertArrayEquals(filled(32, 0x11), badInputs.inputs().getFirst().txId());
@@ -58,8 +56,7 @@ final class LedgerApplyTxErrorDecoderTest {
     byte[] policy = filled(28, 0x22);
     byte[] name = new byte[] {0x33};
     MultiAsset assets =
-        new MultiAsset(
-            Map.of(new AssetId(policy, name), BigInteger.ONE.shiftLeft(70).negate()));
+        new MultiAsset(Map.of(new AssetId(policy, name), BigInteger.ONE.shiftLeft(70).negate()));
     LedgerApplyTxErrorDecoder.ValueNotConserved mismatch =
         assertInstanceOf(
             LedgerApplyTxErrorDecoder.ValueNotConserved.class,
@@ -69,7 +66,8 @@ final class LedgerApplyTxErrorDecoderTest {
     mutate(mismatch.consumed().assets().getFirst().policyId());
     assertArrayEquals(filled(28, 0x22), mismatch.consumed().assets().getFirst().policyId());
     assertArrayEquals(new byte[] {0x33}, mismatch.consumed().assets().getFirst().assetName());
-    assertEquals(BigInteger.ONE.shiftLeft(70).negate(), mismatch.consumed().assets().getFirst().quantity());
+    assertEquals(
+        BigInteger.ONE.shiftLeft(70).negate(), mismatch.consumed().assets().getFirst().quantity());
 
     byte[] voterHash = filled(28, 0x44);
     LedgerApplyTxErrorDecoder.VotersDoNotExist voters =
@@ -79,8 +77,8 @@ final class LedgerApplyTxErrorDecoderTest {
                 new ConwayApplyTxErr.VotersDoNotExist(
                     List.of(new ConwayApplyTxErr.Voter(2, voterHash)))));
     mutate(voterHash);
-    mutate(voters.voters().getFirst().hash().value());
-    assertArrayEquals(filled(28, 0x44), voters.voters().getFirst().hash().value());
+    mutate(voters.voters().getFirst().hash());
+    assertArrayEquals(filled(28, 0x44), voters.voters().getFirst().hash());
   }
 
   @Test
@@ -93,7 +91,8 @@ final class LedgerApplyTxErrorDecoderTest {
             LedgerApplyTxErrorDecoder.BabbageOutputTooSmall.class,
             decode(
                 new ConwayApplyTxErr.BabbageOutputTooSmall(
-                    List.of(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(rawOutput, 1_000_000)))));
+                    List.of(
+                        new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(rawOutput, 1_000_000)))));
     mutate(address);
     mutate(failure.entries().getFirst().output().address());
     assertArrayEquals(filled(29, 0x55), failure.entries().getFirst().output().address());

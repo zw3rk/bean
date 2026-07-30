@@ -26,9 +26,7 @@ import com.zw3rk.bean.index.leios.LeiosIndex;
 import com.zw3rk.bean.index.node.ConwayGenTx;
 import com.zw3rk.bean.index.node.TxSubmitter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
-import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
-import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerApplyTxErrorDecoder;
 import com.zw3rk.bean.ledger.conway.api.LedgerApplyTxErrorProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
@@ -421,17 +419,15 @@ final class OgmiosRpc {
   }
 
   /**
-   * Map a node's raw {@code ApplyTxErr} reject reason to an Ogmios {@code SubmitTransactionFailure}
-   * error (H1/H2). bean decodes the cases its codec models — currently {@code FeeTooSmall} → the
-   * typed {@code 3122 TransactionFeeTooSmall} with {@code {minimumRequiredFee, providedFee}}. An
-   * unclassified rejection (bean has no full ApplyTxErr decoder yet — see T1.9) carries the raw
-   * reason in {@code data} under a server-error code, instead of the old practice of stamping
-   * <em>every</em> rejection {@code 3122} (which falsely meant "fee too small") with a hex blob in
-   * the message.
+   * Map the provider's owner-neutral rejection model to an Ogmios {@code SubmitTransactionFailure}
+   * error (H1/H2). The ledger provider alone owns the raw wire hierarchy and codec. An unsupported
+   * wire shape carries the raw reason in {@code data} under a server-error code, rather than
+   * falsely classifying every rejection as fee-too-small.
    */
   private static JsonRpcError submitFailure(byte[] reason) {
-    ConwayApplyTxErr decoded = HardForkApplyTxErrCodec.decodeFirst(reason).orElse(null);
-    if (decoded instanceof ConwayApplyTxErr.FeeTooSmall fee) {
+    LedgerApplyTxErrorDecoder.Failure decoded =
+        LedgerApplyTxErrorDecoder.decodeFirst(reason).orElse(null);
+    if (decoded instanceof LedgerApplyTxErrorDecoder.FeeTooSmall fee) {
       String data =
           Json.obj()
               .raw("minimumRequiredFee", ada(fee.minFee()))
@@ -440,11 +436,11 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3122, "The transaction's fee is below the minimum required for its size.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.BadInputsUtxo bad) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.BadInputsUtxo bad) {
       // Ogmios 3117 UnknownOutputReferences: data.unknownOutputReferences =
       // [TransactionOutputReference].
       Json.Arr refs = Json.arr();
-      for (Transaction.Input in : bad.inputs()) {
+      for (LedgerTransactionProjection.Input in : bad.inputs()) {
         refs.raw(
             Json.obj()
                 .raw("transaction", Json.obj().str("id", HEX.formatHex(in.txId())).build())
@@ -457,10 +453,10 @@ final class OgmiosRpc {
           "The transaction refers to unknown UTxO inputs (already spent or non-existent).",
           unknownData);
     }
-    if (decoded instanceof ConwayApplyTxErr.InputSetEmpty) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InputSetEmpty) {
       return new JsonRpcError(3121, "The transaction does not spend any inputs."); // no data
     }
-    if (decoded instanceof ConwayApplyTxErr.MaxTxSize mx) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MaxTxSize mx) {
       String sizeData =
           Json.obj()
               .raw("measuredTransactionSize", numberOfBytes(mx.measured()))
@@ -469,55 +465,55 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3119, "The transaction exceeds the maximum permitted serialized size.", sizeData);
     }
-    if (decoded instanceof ConwayApplyTxErr.InvalidMetadata) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InvalidMetadata) {
       return new JsonRpcError(
           3108, "The transaction's metadata is structurally invalid."); // no data
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingScripts f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingScripts f) {
       return hashListError(
           3102, "missingScripts", f.scriptHashes(), "Required script witnesses are missing.");
     }
-    if (decoded instanceof ConwayApplyTxErr.FailingNativeScripts f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.FailingNativeScripts f) {
       return hashListError(
           3103, "failingNativeScripts", f.scriptHashes(), "Some native scripts do not validate.");
     }
-    if (decoded instanceof ConwayApplyTxErr.ExtraneousScripts f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ExtraneousScripts f) {
       return hashListError(
           3104,
           "extraneousScripts",
           f.scriptHashes(),
           "The transaction carries script witnesses it does not need.");
     }
-    if (decoded instanceof ConwayApplyTxErr.MalformedScripts f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MalformedScripts f) {
       return hashListError(
           3116, "malformedScripts", f.scriptHashes(), "Some script witnesses are malformed.");
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingMetadataHash f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingMetadataHash f) {
       return metadataHashError(
           3105,
           f.auxDataHash(),
           "The transaction has metadata but its body lacks the metadata hash.");
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingMetadata f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingMetadata f) {
       return metadataHashError(
           3106, f.auxDataHash(), "The body declares a metadata hash but the metadata is missing.");
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingSignatories f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingSignatories f) {
       return hashListError(
           3101,
           "missingSignatories",
           f.keyHashes(),
           "Required key-witness signatories are missing.");
     }
-    if (decoded instanceof ConwayApplyTxErr.NoCollateralInputs) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.NoCollateralInputs) {
       return new JsonRpcError(
           3132, "The script transaction provides no collateral input."); // no data
     }
-    if (decoded instanceof ConwayApplyTxErr.InvalidWitnesses f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InvalidWitnesses f) {
       return hashListError(
           3100, "invalidSignatories", f.vkeys(), "Some verification-key signatures do not verify.");
     }
-    if (decoded instanceof ConwayApplyTxErr.OutsideValidityInterval f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.OutsideValidityInterval f) {
       Json.Obj interval = Json.obj();
       f.invalidBefore().ifPresent(s -> interval.num("invalidBefore", s));
       f.invalidHereafter().ifPresent(s -> interval.num("invalidAfter", s));
@@ -529,7 +525,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3118, "The current slot is outside the transaction's validity interval.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ConflictingMetadataHash f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ConflictingMetadataHash f) {
       String data =
           Json.obj()
               .raw("provided", Json.obj().str("hash", HEX.formatHex(f.provided())).build())
@@ -538,7 +534,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3107, "The metadata hash in the body does not match the supplied metadata.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.InsufficientCollateral f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InsufficientCollateral f) {
       String data =
           Json.obj()
               .raw("providedCollateral", ada(f.balanceComputed())) // Value<Delta> — may be negative
@@ -547,7 +543,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3128, "The transaction's collateral is insufficient for its fee.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.IncorrectTotalCollateral f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.IncorrectTotalCollateral f) {
       String data =
           Json.obj()
               .raw("computedTotalCollateral", ada(f.collateralProvided())) // Value<Delta>
@@ -556,32 +552,28 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3135, "The declared total collateral does not match the computed collateral.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.OutsideForecast f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.OutsideForecast f) {
       String data = Json.obj().num("unforeseeableSlot", f.slot()).build();
       return new JsonRpcError(
           3130, "A slot in the validity interval is beyond the forecastable horizon.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ValueNotConserved f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ValueNotConserved f) {
       String data =
           Json.obj()
-              .raw("valueConsumed", rejectionValue(LedgerApplyTxErrorProjection.consumed(f)))
-              .raw("valueProduced", rejectionValue(LedgerApplyTxErrorProjection.produced(f)))
+              .raw("valueConsumed", rejectionValue(f.consumed()))
+              .raw("valueProduced", rejectionValue(f.produced()))
               .build();
       return new JsonRpcError(
           3123,
           "The transaction does not conserve value (consumed does not equal produced).",
           data);
     }
-    if (decoded instanceof ConwayApplyTxErr.NonAdaCollateral f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.NonAdaCollateral f) {
       String data =
-          Json.obj()
-              .raw(
-                  "unsuitableCollateralValue",
-                  rejectionValue(LedgerApplyTxErrorProjection.collateral(f)))
-              .build();
+          Json.obj().raw("unsuitableCollateralValue", rejectionValue(f.collateral())).build();
       return new JsonRpcError(3133, "The collateral contains non-ada assets.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ExecutionUnitsTooLarge f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ExecutionUnitsTooLarge f) {
       String data =
           Json.obj()
               .raw("providedExecutionUnits", exUnits(f.providedMem(), f.providedSteps()))
@@ -590,7 +582,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3134, "The transaction's execution units exceed the maximum allowed.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.WrongNetwork f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.WrongNetwork f) {
       Json.Arr invalidEntities = Json.arr();
       for (byte[] a : f.addresses()) {
         invalidEntities.str(CardanoAddress.toBech32(a));
@@ -604,7 +596,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3124, "The transaction references addresses from a different network.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.GovernanceProposalDepositMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.GovernanceProposalDepositMismatch f) {
       String data =
           Json.obj()
               .raw("providedDeposit", ada(f.provided()))
@@ -613,9 +605,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3155, "The governance proposal deposit does not match the required amount.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ScriptsNotPaidUtxo f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ScriptsNotPaidUtxo f) {
       Json.Arr refs = Json.arr();
-      for (ConwayApplyTxErr.CollateralEntry e : f.entries()) {
+      for (LedgerApplyTxErrorDecoder.CollateralEntry e : f.entries()) {
         refs.raw(
             Json.obj()
                 .raw("transaction", Json.obj().str("id", HEX.formatHex(e.input().txId())).build())
@@ -625,7 +617,7 @@ final class OgmiosRpc {
       String data = Json.obj().raw("unsuitableCollateralInputs", refs.build()).build();
       return new JsonRpcError(3129, "Some collateral inputs are locked by a script.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ScriptIntegrityHashMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ScriptIntegrityHashMismatch f) {
       String data =
           Json.obj()
               .raw("providedScriptIntegrity", hashOrNull(f.provided()))
@@ -634,7 +626,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3113, "The script-integrity hash does not match the computed one.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingCostModels f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingCostModels f) {
       Json.Arr langs = Json.arr();
       for (int lang : f.languages()) {
         langs.str(plutusLanguage(lang));
@@ -643,9 +635,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3115, "No cost model is available for some Plutus script languages.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingRedeemers f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingRedeemers f) {
       Json.Arr purposes = Json.arr();
-      for (ConwayApplyTxErr.SpendRedeemer sr : f.redeemers()) {
+      for (LedgerApplyTxErrorDecoder.SpendRedeemer sr : f.redeemers()) {
         purposes.raw(
             Json.obj()
                 .str("purpose", "spend")
@@ -662,9 +654,9 @@ final class OgmiosRpc {
       String data = Json.obj().raw("missingRedeemers", purposes.build()).build();
       return new JsonRpcError(3109, "Some Plutus scripts are missing their redeemers.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ExtraneousRedeemers f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ExtraneousRedeemers f) {
       Json.Arr pointers = Json.arr();
-      for (ConwayApplyTxErr.RedeemerPointer p : f.pointers()) {
+      for (LedgerApplyTxErrorDecoder.RedeemerPointer p : f.pointers()) {
         pointers.raw(
             Json.obj()
                 .str("purpose", redeemerPurpose(p.purpose()))
@@ -674,7 +666,7 @@ final class OgmiosRpc {
       String data = Json.obj().raw("extraneousRedeemers", pointers.build()).build();
       return new JsonRpcError(3110, "The transaction supplies redeemers it does not need.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.TooManyCollateralInputs f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.TooManyCollateralInputs f) {
       String data =
           Json.obj()
               .num("maximumCollateralInputs", f.maximum())
@@ -683,10 +675,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3131, "The transaction has more collateral inputs than allowed.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.BootstrapAddrAttrsTooBig f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.BootstrapAddrAttrsTooBig f) {
       Json.Arr outputs = Json.arr();
-      for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
-        LedgerApplyTxErrorProjection.Output projected = LedgerApplyTxErrorProjection.output(o);
+      for (LedgerApplyTxErrorProjection.Output projected : f.outputs()) {
         outputs.raw(
             Json.obj()
                 .str("address", CardanoAddress.toBech32(projected.address()))
@@ -697,10 +688,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3126, "Some bootstrap-address outputs have oversized attributes.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.OutputTooBig f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.OutputTooBig f) {
       Json.Arr outputs = Json.arr();
-      for (ConwayApplyTxErr.OutputTooBig.Output o : f.outputs()) {
-        LedgerApplyTxErrorProjection.Output projected = LedgerApplyTxErrorProjection.output(o);
+      for (LedgerApplyTxErrorProjection.Output projected : f.outputs()) {
         outputs.raw(
             Json.obj()
                 .str("address", CardanoAddress.toBech32(projected.address()))
@@ -710,11 +700,10 @@ final class OgmiosRpc {
       String data = Json.obj().raw("excessivelyLargeOutputs", outputs.build()).build();
       return new JsonRpcError(3120, "Some transaction outputs are excessively large.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.BabbageOutputTooSmall f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.BabbageOutputTooSmall f) {
       Json.Arr arr = Json.arr();
-      for (ConwayApplyTxErr.BabbageOutputTooSmall.Entry e : f.entries()) {
-        LedgerApplyTxErrorProjection.Output projected =
-            LedgerApplyTxErrorProjection.output(e.output());
+      for (LedgerApplyTxErrorDecoder.BabbageOutputTooSmall.Entry e : f.entries()) {
+        LedgerApplyTxErrorProjection.Output projected = e.output();
         arr.raw(
             Json.obj()
                 .raw(
@@ -730,9 +719,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3125, "Some transaction outputs hold less than the minimum required ada.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.BabbageNonDisjointRefInputs f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.BabbageNonDisjointRefInputs f) {
       Json.Arr refs = Json.arr();
-      for (Transaction.Input in : f.inputs()) {
+      for (LedgerTransactionProjection.Input in : f.inputs()) {
         refs.raw(
             Json.obj()
                 .raw("transaction", Json.obj().str("id", HEX.formatHex(in.txId())).build())
@@ -743,16 +732,16 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3164, "Some inputs are used both as spend inputs and reference inputs.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.WithdrawalsNotDelegatedToDRep f) {
       return hashListError(
           3150,
           "marginalizedCredentials",
           f.stakeKeyHashes(),
           "Some withdrawals are from staking credentials not delegated to a DRep.");
     }
-    if (decoded instanceof ConwayApplyTxErr.ConflictingCommitteeUpdate f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ConflictingCommitteeUpdate f) {
       Json.Arr members = Json.arr();
-      for (ConwayApplyTxErr.Cred c : f.members()) {
+      for (LedgerApplyTxErrorDecoder.Cred c : f.members()) {
         members.raw(
             Json.obj()
                 .str("id", HEX.formatHex(c.hash()))
@@ -763,25 +752,25 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3156, "Some committee members are named both for addition and removal.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.DRepAlreadyRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DRepAlreadyRegistered f) {
       return new JsonRpcError(
           3152,
           "The delegate-representative credential is already registered.",
           Json.obj().raw("knownDelegateRepresentative", drepJson(f.drep())).build());
     }
-    if (decoded instanceof ConwayApplyTxErr.DRepNotRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DRepNotRegistered f) {
       return new JsonRpcError(
           3153,
           "The delegate-representative credential is not registered.",
           Json.obj().raw("unknownDelegateRepresentative", drepJson(f.drep())).build());
     }
-    if (decoded instanceof ConwayApplyTxErr.UnknownCommitteeMember f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.UnknownCommitteeMember f) {
       return new JsonRpcError(
           3154,
           "The transaction references an unknown constitutional-committee member.",
           Json.obj().raw("unknownConstitutionalCommitteeMember", credJson(f.member())).build());
     }
-    if (decoded instanceof ConwayApplyTxErr.CommitteeHasPreviouslyResigned f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.CommitteeHasPreviouslyResigned f) {
       String data =
           Json.obj()
               .raw("alreadyRetiredMembers", Json.arr().raw(credJson(f.member())).build())
@@ -789,9 +778,9 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3157, "A committee member named in the update has already resigned.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.GovActionsDoNotExist f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.GovActionsDoNotExist f) {
       Json.Arr proposals = Json.arr();
-      for (Transaction.Input id : f.govActions()) {
+      for (LedgerTransactionProjection.Input id : f.govActions()) {
         proposals.raw(
             Json.obj()
                 .raw("transaction", Json.obj().str("id", HEX.formatHex(id.txId())).build())
@@ -802,7 +791,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3138, "The transaction references governance proposals that do not exist.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.DRepIncorrectDeposit f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DRepIncorrectDeposit f) {
       String data =
           Json.obj()
               .raw("providedDeposit", ada(f.provided()))
@@ -811,26 +800,26 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3151, "The DRep-registration deposit does not match the required amount.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.VotersDoNotExist f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.VotersDoNotExist f) {
       Json.Arr voters = Json.arr();
-      for (ConwayApplyTxErr.Voter v : f.voters()) {
+      for (LedgerApplyTxErrorDecoder.Voter v : f.voters()) {
         voters.raw(voterJson(v));
       }
       String data = Json.obj().raw("unknownVoters", voters.build()).build();
       return new JsonRpcError(
           3167, "The transaction includes votes from voters that do not exist.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.DisallowedVoters f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DisallowedVoters f) {
       String data = Json.obj().raw("unauthorizedVotes", votesArray(f.votes())).build();
       return new JsonRpcError(
           3137, "Some voters are not authorized to vote on the given proposals.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.VotingOnExpiredActions f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.VotingOnExpiredActions f) {
       String data = Json.obj().raw("invalidVotes", votesArray(f.votes())).build();
       return new JsonRpcError(
           3160, "Some votes are cast on governance actions that have expired.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.StakeKeyAlreadyRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakeKeyAlreadyRegistered f) {
       String data =
           Json.obj()
               .str("knownCredential", HEX.formatHex(f.cred().hash()))
@@ -838,7 +827,7 @@ final class OgmiosRpc {
               .build();
       return new JsonRpcError(3145, "The stake credential is already registered.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.StakeKeyNotRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakeKeyNotRegistered f) {
       String data =
           Json.obj()
               .str("unknownCredential", HEX.formatHex(f.cred().hash()))
@@ -846,18 +835,18 @@ final class OgmiosRpc {
               .build();
       return new JsonRpcError(3146, "The stake credential is not registered.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.StakeKeyNonZeroBalance f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakeKeyNonZeroBalance f) {
       String data = Json.obj().raw("nonEmptyRewardAccountBalance", ada(f.balance())).build();
       return new JsonRpcError(
           3147, "The stake credential's reward account still holds a balance.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.DelegateeStakePoolNotRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DelegateeStakePoolNotRegistered f) {
       String data =
           Json.obj().str("unknownStakePool", Bech32.encode("pool", f.poolKeyHash())).build();
       return new JsonRpcError(
           3140, "The transaction delegates to a stake pool that is not registered.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.DelegDepositMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DelegDepositMismatch f) {
       String data =
           Json.obj()
               .raw("providedDeposit", ada(f.provided()))
@@ -868,18 +857,18 @@ final class OgmiosRpc {
           "The stake-credential registration deposit does not match the required amount.",
           data);
     }
-    if (decoded instanceof ConwayApplyTxErr.MissingRequiredDatums f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.MissingRequiredDatums f) {
       return hashListError(
           3111, "missingDatums", f.missing(), "Some required Plutus datums are missing.");
     }
-    if (decoded instanceof ConwayApplyTxErr.NotAllowedSupplementalDatums f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.NotAllowedSupplementalDatums f) {
       return hashListError(
           3112,
           "extraneousDatums",
           f.notAllowed(),
           "The transaction supplies datums it is not allowed to.");
     }
-    if (decoded instanceof ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakePoolVrfKeyAlreadyRegistered f) {
       String data =
           Json.obj()
               .str("poolId", Bech32.encode("pool", f.poolKeyHash()))
@@ -888,7 +877,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3170, "The pool's VRF key is already registered to another pool.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.TreasuryValueMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.TreasuryValueMismatch f) {
       String data =
           Json.obj()
               .raw("computedWithdrawal", ada(f.computed()))
@@ -897,7 +886,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3158, "The declared current-treasury value does not match the ledger's.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ProposalCantFollow f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ProposalCantFollow f) {
       String data =
           Json.obj()
               .raw("proposedVersion", protocolVersion(f.proposedMajor(), f.proposedMinor()))
@@ -906,7 +895,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3162, "The proposed protocol version does not follow the current one.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.InvalidGuardrailsScriptHash f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InvalidGuardrailsScriptHash f) {
       String data =
           Json.obj()
               .raw("providedHash", hashOrNull(f.provided()))
@@ -915,7 +904,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3163, "The proposal's guardrails script hash does not match the constitution's.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.InvalidPrevGovActionId f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.InvalidPrevGovActionId f) {
       String proposal =
           Json.obj()
               .raw(
@@ -933,35 +922,35 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3159, "A proposal references an invalid or missing previous governance action.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.ZeroTreasuryWithdrawals) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ZeroTreasuryWithdrawals) {
       return new JsonRpcError(
           3168, "Some proposals contain empty (pointless) treasury withdrawals.");
     }
-    if (decoded instanceof ConwayApplyTxErr.DisallowedProposalDuringBootstrap) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DisallowedProposalDuringBootstrap) {
       return new JsonRpcError(
           3165,
           "The ledger is in a bootstrapping phase; only protocol-parameter changes, hard-fork"
               + " initiations and info actions are authorized.");
     }
-    if (decoded instanceof ConwayApplyTxErr.ProposalNetworkMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.ProposalNetworkMismatch f) {
       return new JsonRpcError(
           3124,
           "The proposal's return account is on a different network.",
           rewardAccountNetworkError(f.expectedNetwork(), List.of(f.rewardAccount())));
     }
-    if (decoded instanceof ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.TreasuryWithdrawalNetworkMismatch f) {
       return new JsonRpcError(
           3124,
           "Some treasury-withdrawal accounts are on a different network.",
           rewardAccountNetworkError(f.expectedNetwork(), f.rewardAccounts()));
     }
-    if (decoded instanceof ConwayApplyTxErr.DelegateeDRepNotRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.DelegateeDRepNotRegistered f) {
       return new JsonRpcError(
           3153,
           "The transaction delegates to a delegate-representative that is not registered.",
           Json.obj().raw("unknownDelegateRepresentative", drepJson(f.drep())).build());
     }
-    if (decoded instanceof ConwayApplyTxErr.WrongNetworkPool f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.WrongNetworkPool f) {
       String data =
           Json.obj()
               .str("expectedNetwork", f.expectedNetId() == 1 ? "mainnet" : "testnet")
@@ -971,13 +960,13 @@ final class OgmiosRpc {
               .build();
       return new JsonRpcError(3124, "The pool registration declares a different network id.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.PoolNotRegistered f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.PoolNotRegistered f) {
       String data =
           Json.obj().str("unknownStakePool", Bech32.encode("pool", f.poolKeyHash())).build();
       return new JsonRpcError(
           3140, "The certificate references a stake pool that is not registered.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.StakePoolCostTooLow f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakePoolCostTooLow f) {
       String data =
           Json.obj()
               .raw("declaredStakePoolCost", ada(f.declared()))
@@ -986,7 +975,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3143, "The stake pool's declared cost is below the protocol minimum.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.StakePoolRetirementWrongEpoch f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.StakePoolRetirementWrongEpoch f) {
       String data =
           Json.obj()
               .num("currentEpoch", f.currentEpoch())
@@ -996,7 +985,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3142, "The stake pool retirement names an epoch outside the valid window.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.PoolMetadataHashTooBig f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.PoolMetadataHashTooBig f) {
       String data =
           Json.obj()
               .raw(
@@ -1007,7 +996,7 @@ final class OgmiosRpc {
       return new JsonRpcError(
           3144, "The stake pool's metadata hash exceeds the maximum size.", data);
     }
-    if (decoded instanceof ConwayApplyTxErr.RefScriptsSizeTooBig f) {
+    if (decoded instanceof LedgerApplyTxErrorDecoder.RefScriptsSizeTooBig f) {
       String data =
           Json.obj()
               .raw("maximumReferenceScriptsSize", numberOfBytes(f.max()))
@@ -1117,7 +1106,7 @@ final class OgmiosRpc {
   }
 
   /** An Ogmios credential reference: {@code {id, from}} (from = verificationKey/script). */
-  private static String credJson(ConwayApplyTxErr.Cred c) {
+  private static String credJson(LedgerApplyTxErrorDecoder.Cred c) {
     return Json.obj()
         .str("id", HEX.formatHex(c.hash()))
         .str("from", c.kind() == 0 ? "verificationKey" : "script")
@@ -1125,7 +1114,7 @@ final class OgmiosRpc {
   }
 
   /** An Ogmios registered {@code DelegateRepresentative}: {@code {type:"registered", id, from}}. */
-  private static String drepJson(ConwayApplyTxErr.Cred c) {
+  private static String drepJson(LedgerApplyTxErrorDecoder.Cred c) {
     return Json.obj()
         .str("type", "registered")
         .str("id", HEX.formatHex(c.hash()))
@@ -1134,9 +1123,9 @@ final class OgmiosRpc {
   }
 
   /** An Ogmios array of {@code {proposal, voter}} votes (shared by 3137 / 3160). */
-  private static String votesArray(List<ConwayApplyTxErr.VoterVote> votes) {
+  private static String votesArray(List<LedgerApplyTxErrorDecoder.VoterVote> votes) {
     Json.Arr arr = Json.arr();
-    for (ConwayApplyTxErr.VoterVote vote : votes) {
+    for (LedgerApplyTxErrorDecoder.VoterVote vote : votes) {
       arr.raw(
           Json.obj()
               .raw(
@@ -1157,7 +1146,7 @@ final class OgmiosRpc {
    * An Ogmios {@code GovernanceVoter}: {@code {role, id[, from]}}. tag 0/1=constitutionalCommittee,
    * 2/3=delegateRepresentative, 4=stakePoolOperator (a key hash — no key/script {@code from}).
    */
-  private static String voterJson(ConwayApplyTxErr.Voter v) {
+  private static String voterJson(LedgerApplyTxErrorDecoder.Voter v) {
     String role =
         switch (v.tag()) {
           case 0, 1 -> "constitutionalCommittee";

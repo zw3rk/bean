@@ -1,0 +1,793 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway.api;
+
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+
+/**
+ * Decodes a node's Conway transaction rejection into an immutable, owner-neutral public model.
+ *
+ * <p>The wire hierarchy and codec are provider implementation details. Every array is copied both
+ * into and out of this API, every collection is immutable, and transaction references and values
+ * use the supported ledger projection types.
+ */
+public final class LedgerApplyTxErrorDecoder {
+
+  private LedgerApplyTxErrorDecoder() {}
+
+  /**
+   * Decode the first structured predicate failure in a HardFork {@code ApplyTxErr}.
+   *
+   * @param hardForkApplyTxErrCbor exact rejection bytes returned by LocalTxSubmission
+   * @return the copied failure, or empty when the wire shape is malformed or unsupported
+   */
+  public static Optional<Failure> decodeFirst(byte[] hardForkApplyTxErrCbor) {
+    byte[] snapshot =
+        Objects.requireNonNull(hardForkApplyTxErrCbor, "hardForkApplyTxErrCbor").clone();
+    return HardForkApplyTxErrCodec.decodeFirst(snapshot).map(LedgerApplyTxErrorDecoder::project);
+  }
+
+  /** A copied structured Conway transaction rejection. */
+  public sealed interface Failure {}
+
+  public record BadInputsUtxo(List<LedgerTransactionProjection.Input> inputs) implements Failure {
+    public BadInputsUtxo {
+      inputs = List.copyOf(inputs);
+    }
+  }
+
+  public record FeeTooSmall(long minFee, long suppliedFee) implements Failure {}
+
+  public record InputSetEmpty() implements Failure {}
+
+  public record MaxTxSize(long measured, long max) implements Failure {}
+
+  public record InvalidMetadata() implements Failure {}
+
+  public record MissingScripts(List<byte[]> scriptHashes) implements Failure {
+    public MissingScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
+  public record FailingNativeScripts(List<byte[]> scriptHashes) implements Failure {
+    public FailingNativeScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
+  public record ExtraneousScripts(List<byte[]> scriptHashes) implements Failure {
+    public ExtraneousScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
+  public record MalformedScripts(List<byte[]> scriptHashes) implements Failure {
+    public MalformedScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
+  public record MissingMetadataHash(byte[] auxDataHash) implements Failure {
+    public MissingMetadataHash {
+      auxDataHash = copy(auxDataHash);
+    }
+
+    @Override
+    public byte[] auxDataHash() {
+      return copy(auxDataHash);
+    }
+  }
+
+  public record MissingMetadata(byte[] auxDataHash) implements Failure {
+    public MissingMetadata {
+      auxDataHash = copy(auxDataHash);
+    }
+
+    @Override
+    public byte[] auxDataHash() {
+      return copy(auxDataHash);
+    }
+  }
+
+  public record MissingSignatories(List<byte[]> keyHashes) implements Failure {
+    public MissingSignatories {
+      keyHashes = copyBytes(keyHashes);
+    }
+
+    @Override
+    public List<byte[]> keyHashes() {
+      return copyBytes(keyHashes);
+    }
+  }
+
+  public record NoCollateralInputs() implements Failure {}
+
+  public record InvalidWitnesses(List<byte[]> vkeys) implements Failure {
+    public InvalidWitnesses {
+      vkeys = copyBytes(vkeys);
+    }
+
+    @Override
+    public List<byte[]> vkeys() {
+      return copyBytes(vkeys);
+    }
+  }
+
+  public record OutsideValidityInterval(
+      OptionalLong invalidBefore, OptionalLong invalidHereafter, long currentSlot)
+      implements Failure {
+    public OutsideValidityInterval {
+      Objects.requireNonNull(invalidBefore, "invalidBefore");
+      Objects.requireNonNull(invalidHereafter, "invalidHereafter");
+    }
+  }
+
+  public record ConflictingMetadataHash(byte[] provided, byte[] computed) implements Failure {
+    public ConflictingMetadataHash {
+      provided = copy(provided);
+      computed = copy(computed);
+    }
+
+    @Override
+    public byte[] provided() {
+      return copy(provided);
+    }
+
+    @Override
+    public byte[] computed() {
+      return copy(computed);
+    }
+  }
+
+  public record InsufficientCollateral(long balanceComputed, long required) implements Failure {}
+
+  public record IncorrectTotalCollateral(long collateralProvided, long declared)
+      implements Failure {}
+
+  public record OutsideForecast(long slot) implements Failure {}
+
+  public record ValueNotConserved(
+      LedgerTransactionProjection.Value consumed, LedgerTransactionProjection.Value produced)
+      implements Failure {
+    public ValueNotConserved {
+      Objects.requireNonNull(consumed, "consumed");
+      Objects.requireNonNull(produced, "produced");
+    }
+  }
+
+  public record NonAdaCollateral(LedgerTransactionProjection.Value collateral) implements Failure {
+    public NonAdaCollateral {
+      Objects.requireNonNull(collateral, "collateral");
+    }
+  }
+
+  public record ExecutionUnitsTooLarge(
+      long providedMem, long providedSteps, long maxMem, long maxSteps) implements Failure {}
+
+  public record WrongNetwork(int network, List<byte[]> addresses) implements Failure {
+    public WrongNetwork {
+      addresses = copyBytes(addresses);
+    }
+
+    @Override
+    public List<byte[]> addresses() {
+      return copyBytes(addresses);
+    }
+  }
+
+  public record GovernanceProposalDepositMismatch(long provided, long required)
+      implements Failure {}
+
+  public record OutputTooBig(List<LedgerApplyTxErrorProjection.Output> outputs) implements Failure {
+    public OutputTooBig {
+      outputs = List.copyOf(outputs);
+    }
+  }
+
+  public record BabbageOutputTooSmall(List<Entry> entries) implements Failure {
+    public BabbageOutputTooSmall {
+      entries = List.copyOf(entries);
+    }
+
+    public record Entry(LedgerApplyTxErrorProjection.Output output, long minimumRequired) {
+      public Entry {
+        Objects.requireNonNull(output, "output");
+      }
+    }
+  }
+
+  public record BabbageNonDisjointRefInputs(List<LedgerTransactionProjection.Input> inputs)
+      implements Failure {
+    public BabbageNonDisjointRefInputs {
+      inputs = List.copyOf(inputs);
+    }
+  }
+
+  public record WithdrawalsNotDelegatedToDRep(List<byte[]> stakeKeyHashes) implements Failure {
+    public WithdrawalsNotDelegatedToDRep {
+      stakeKeyHashes = copyBytes(stakeKeyHashes);
+    }
+
+    @Override
+    public List<byte[]> stakeKeyHashes() {
+      return copyBytes(stakeKeyHashes);
+    }
+  }
+
+  public record ConflictingCommitteeUpdate(List<Cred> members) implements Failure {
+    public ConflictingCommitteeUpdate {
+      members = List.copyOf(members);
+    }
+  }
+
+  public record Cred(int kind, byte[] hash) {
+    public Cred {
+      hash = copy(hash);
+    }
+
+    @Override
+    public byte[] hash() {
+      return copy(hash);
+    }
+  }
+
+  public record DRepAlreadyRegistered(Cred drep) implements Failure {
+    public DRepAlreadyRegistered {
+      Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  public record DRepNotRegistered(Cred drep) implements Failure {
+    public DRepNotRegistered {
+      Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  public record UnknownCommitteeMember(Cred member) implements Failure {
+    public UnknownCommitteeMember {
+      Objects.requireNonNull(member, "member");
+    }
+  }
+
+  public record CommitteeHasPreviouslyResigned(Cred member) implements Failure {
+    public CommitteeHasPreviouslyResigned {
+      Objects.requireNonNull(member, "member");
+    }
+  }
+
+  public record GovActionsDoNotExist(List<LedgerTransactionProjection.Input> govActions)
+      implements Failure {
+    public GovActionsDoNotExist {
+      govActions = List.copyOf(govActions);
+    }
+  }
+
+  public record DRepIncorrectDeposit(long provided, long expected) implements Failure {}
+
+  public record Voter(int tag, byte[] hash) {
+    public Voter {
+      hash = copy(hash);
+    }
+
+    @Override
+    public byte[] hash() {
+      return copy(hash);
+    }
+  }
+
+  public record VotersDoNotExist(List<Voter> voters) implements Failure {
+    public VotersDoNotExist {
+      voters = List.copyOf(voters);
+    }
+  }
+
+  public record VoterVote(Voter voter, LedgerTransactionProjection.Input proposal) {
+    public VoterVote {
+      Objects.requireNonNull(voter, "voter");
+      Objects.requireNonNull(proposal, "proposal");
+    }
+  }
+
+  public record DisallowedVoters(List<VoterVote> votes) implements Failure {
+    public DisallowedVoters {
+      votes = List.copyOf(votes);
+    }
+  }
+
+  public record VotingOnExpiredActions(List<VoterVote> votes) implements Failure {
+    public VotingOnExpiredActions {
+      votes = List.copyOf(votes);
+    }
+  }
+
+  public record RefScriptsSizeTooBig(long measured, long max) implements Failure {}
+
+  public record StakeKeyAlreadyRegistered(Cred cred) implements Failure {
+    public StakeKeyAlreadyRegistered {
+      Objects.requireNonNull(cred, "cred");
+    }
+  }
+
+  public record StakeKeyNotRegistered(Cred cred) implements Failure {
+    public StakeKeyNotRegistered {
+      Objects.requireNonNull(cred, "cred");
+    }
+  }
+
+  public record StakeKeyNonZeroBalance(long balance) implements Failure {}
+
+  public record DelegateeStakePoolNotRegistered(byte[] poolKeyHash) implements Failure {
+    public DelegateeStakePoolNotRegistered {
+      poolKeyHash = copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+  }
+
+  public record DelegDepositMismatch(long provided, long expected) implements Failure {}
+
+  public record PoolNotRegistered(byte[] poolKeyHash) implements Failure {
+    public PoolNotRegistered {
+      poolKeyHash = copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+  }
+
+  public record StakePoolCostTooLow(long declared, long minimum) implements Failure {}
+
+  public record StakePoolRetirementWrongEpoch(
+      long currentEpoch, long declaredEpoch, long firstInvalidEpoch) implements Failure {}
+
+  public record PoolMetadataHashTooBig(byte[] poolKeyHash, long computedSize) implements Failure {
+    public PoolMetadataHashTooBig {
+      poolKeyHash = copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+  }
+
+  public record DelegateeDRepNotRegistered(Cred drep) implements Failure {
+    public DelegateeDRepNotRegistered {
+      Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  public record WrongNetworkPool(long expectedNetId, long suppliedNetId, byte[] poolKeyHash)
+      implements Failure {
+    public WrongNetworkPool {
+      poolKeyHash = copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+  }
+
+  public record ProposalNetworkMismatch(byte[] rewardAccount, long expectedNetwork)
+      implements Failure {
+    public ProposalNetworkMismatch {
+      rewardAccount = copy(rewardAccount);
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return copy(rewardAccount);
+    }
+  }
+
+  public record TreasuryWithdrawalNetworkMismatch(List<byte[]> rewardAccounts, long expectedNetwork)
+      implements Failure {
+    public TreasuryWithdrawalNetworkMismatch {
+      rewardAccounts = copyBytes(rewardAccounts);
+    }
+
+    @Override
+    public List<byte[]> rewardAccounts() {
+      return copyBytes(rewardAccounts);
+    }
+  }
+
+  public record ZeroTreasuryWithdrawals() implements Failure {}
+
+  public record DisallowedProposalDuringBootstrap() implements Failure {}
+
+  public record TreasuryValueMismatch(long computed, long provided) implements Failure {}
+
+  public record MissingRequiredDatums(List<byte[]> missing, List<byte[]> received)
+      implements Failure {
+    public MissingRequiredDatums {
+      missing = copyBytes(missing);
+      received = copyBytes(received);
+    }
+
+    @Override
+    public List<byte[]> missing() {
+      return copyBytes(missing);
+    }
+
+    @Override
+    public List<byte[]> received() {
+      return copyBytes(received);
+    }
+  }
+
+  public record NotAllowedSupplementalDatums(List<byte[]> notAllowed, List<byte[]> allowed)
+      implements Failure {
+    public NotAllowedSupplementalDatums {
+      notAllowed = copyBytes(notAllowed);
+      allowed = copyBytes(allowed);
+    }
+
+    @Override
+    public List<byte[]> notAllowed() {
+      return copyBytes(notAllowed);
+    }
+
+    @Override
+    public List<byte[]> allowed() {
+      return copyBytes(allowed);
+    }
+  }
+
+  public record StakePoolVrfKeyAlreadyRegistered(byte[] poolKeyHash, byte[] vrfKeyHash)
+      implements Failure {
+    public StakePoolVrfKeyAlreadyRegistered {
+      poolKeyHash = copy(poolKeyHash);
+      vrfKeyHash = copy(vrfKeyHash);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] vrfKeyHash() {
+      return copy(vrfKeyHash);
+    }
+  }
+
+  public record TooManyCollateralInputs(long maximum, long counted) implements Failure {}
+
+  public record BootstrapAddrAttrsTooBig(List<LedgerApplyTxErrorProjection.Output> outputs)
+      implements Failure {
+    public BootstrapAddrAttrsTooBig {
+      outputs = List.copyOf(outputs);
+    }
+  }
+
+  public record RedeemerPointer(int purpose, long index) {}
+
+  public record ExtraneousRedeemers(List<RedeemerPointer> pointers) implements Failure {
+    public ExtraneousRedeemers {
+      pointers = List.copyOf(pointers);
+    }
+  }
+
+  public record ScriptIntegrityHashMismatch(byte[] provided, byte[] computed) implements Failure {
+    public ScriptIntegrityHashMismatch {
+      provided = copyNullable(provided);
+      computed = copyNullable(computed);
+    }
+
+    @Override
+    public byte[] provided() {
+      return copyNullable(provided);
+    }
+
+    @Override
+    public byte[] computed() {
+      return copyNullable(computed);
+    }
+  }
+
+  public record ScriptsNotPaidUtxo(List<CollateralEntry> entries) implements Failure {
+    public ScriptsNotPaidUtxo {
+      entries = List.copyOf(entries);
+    }
+  }
+
+  public record CollateralEntry(
+      LedgerTransactionProjection.Input input, LedgerApplyTxErrorProjection.Output output) {
+    public CollateralEntry {
+      Objects.requireNonNull(input, "input");
+      Objects.requireNonNull(output, "output");
+    }
+  }
+
+  public record MissingRedeemers(List<SpendRedeemer> redeemers) implements Failure {
+    public MissingRedeemers {
+      redeemers = List.copyOf(redeemers);
+    }
+  }
+
+  public record SpendRedeemer(LedgerTransactionProjection.Input input, byte[] scriptHash) {
+    public SpendRedeemer {
+      Objects.requireNonNull(input, "input");
+      scriptHash = copy(scriptHash);
+    }
+
+    @Override
+    public byte[] scriptHash() {
+      return copy(scriptHash);
+    }
+  }
+
+  public record InvalidPrevGovActionId(int govActionType, String anchorUrl, byte[] anchorHash)
+      implements Failure {
+    public InvalidPrevGovActionId {
+      Objects.requireNonNull(anchorUrl, "anchorUrl");
+      anchorHash = copy(anchorHash);
+    }
+
+    @Override
+    public byte[] anchorHash() {
+      return copy(anchorHash);
+    }
+  }
+
+  public record MissingCostModels(List<Integer> languages) implements Failure {
+    public MissingCostModels {
+      languages = List.copyOf(languages);
+    }
+  }
+
+  public record ProposalCantFollow(
+      LedgerTransactionProjection.Input prevAction,
+      long proposedMajor,
+      long proposedMinor,
+      long currentMajor,
+      long currentMinor)
+      implements Failure {}
+
+  public record InvalidGuardrailsScriptHash(byte[] provided, byte[] expected) implements Failure {
+    public InvalidGuardrailsScriptHash {
+      provided = copyNullable(provided);
+      expected = copyNullable(expected);
+    }
+
+    @Override
+    public byte[] provided() {
+      return copyNullable(provided);
+    }
+
+    @Override
+    public byte[] expected() {
+      return copyNullable(expected);
+    }
+  }
+
+  private static Failure project(ConwayApplyTxErr failure) {
+    return switch (failure) {
+      case ConwayApplyTxErr.BadInputsUtxo f -> new BadInputsUtxo(inputs(f.inputs()));
+      case ConwayApplyTxErr.FeeTooSmall f -> new FeeTooSmall(f.minFee(), f.suppliedFee());
+      case ConwayApplyTxErr.InputSetEmpty ignored -> new InputSetEmpty();
+      case ConwayApplyTxErr.MaxTxSize f -> new MaxTxSize(f.measured(), f.max());
+      case ConwayApplyTxErr.InvalidMetadata ignored -> new InvalidMetadata();
+      case ConwayApplyTxErr.MissingScripts f -> new MissingScripts(f.scriptHashes());
+      case ConwayApplyTxErr.FailingNativeScripts f -> new FailingNativeScripts(f.scriptHashes());
+      case ConwayApplyTxErr.ExtraneousScripts f -> new ExtraneousScripts(f.scriptHashes());
+      case ConwayApplyTxErr.MalformedScripts f -> new MalformedScripts(f.scriptHashes());
+      case ConwayApplyTxErr.MissingMetadataHash f -> new MissingMetadataHash(f.auxDataHash());
+      case ConwayApplyTxErr.MissingMetadata f -> new MissingMetadata(f.auxDataHash());
+      case ConwayApplyTxErr.MissingSignatories f -> new MissingSignatories(f.keyHashes());
+      case ConwayApplyTxErr.NoCollateralInputs ignored -> new NoCollateralInputs();
+      case ConwayApplyTxErr.InvalidWitnesses f -> new InvalidWitnesses(f.vkeys());
+      case ConwayApplyTxErr.OutsideValidityInterval f ->
+          new OutsideValidityInterval(f.invalidBefore(), f.invalidHereafter(), f.currentSlot());
+      case ConwayApplyTxErr.ConflictingMetadataHash f ->
+          new ConflictingMetadataHash(f.provided(), f.computed());
+      case ConwayApplyTxErr.InsufficientCollateral f ->
+          new InsufficientCollateral(f.balanceComputed(), f.required());
+      case ConwayApplyTxErr.IncorrectTotalCollateral f ->
+          new IncorrectTotalCollateral(f.collateralProvided(), f.declared());
+      case ConwayApplyTxErr.OutsideForecast f -> new OutsideForecast(f.slot());
+      case ConwayApplyTxErr.ValueNotConserved f ->
+          new ValueNotConserved(
+              LedgerApplyTxErrorProjection.consumed(f), LedgerApplyTxErrorProjection.produced(f));
+      case ConwayApplyTxErr.NonAdaCollateral f ->
+          new NonAdaCollateral(LedgerApplyTxErrorProjection.collateral(f));
+      case ConwayApplyTxErr.ExecutionUnitsTooLarge f ->
+          new ExecutionUnitsTooLarge(f.providedMem(), f.providedSteps(), f.maxMem(), f.maxSteps());
+      case ConwayApplyTxErr.WrongNetwork f -> new WrongNetwork(f.network(), f.addresses());
+      case ConwayApplyTxErr.GovernanceProposalDepositMismatch f ->
+          new GovernanceProposalDepositMismatch(f.provided(), f.required());
+      case ConwayApplyTxErr.OutputTooBig f ->
+          new OutputTooBig(f.outputs().stream().map(LedgerApplyTxErrorProjection::output).toList());
+      case ConwayApplyTxErr.BabbageOutputTooSmall f ->
+          new BabbageOutputTooSmall(
+              f.entries().stream()
+                  .map(
+                      entry ->
+                          new BabbageOutputTooSmall.Entry(
+                              LedgerApplyTxErrorProjection.output(entry.output()),
+                              entry.minimumRequired()))
+                  .toList());
+      case ConwayApplyTxErr.BabbageNonDisjointRefInputs f ->
+          new BabbageNonDisjointRefInputs(inputs(f.inputs()));
+      case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep f ->
+          new WithdrawalsNotDelegatedToDRep(f.stakeKeyHashes());
+      case ConwayApplyTxErr.ConflictingCommitteeUpdate f ->
+          new ConflictingCommitteeUpdate(
+              f.members().stream().map(LedgerApplyTxErrorDecoder::cred).toList());
+      case ConwayApplyTxErr.DRepAlreadyRegistered f -> new DRepAlreadyRegistered(cred(f.drep()));
+      case ConwayApplyTxErr.DRepNotRegistered f -> new DRepNotRegistered(cred(f.drep()));
+      case ConwayApplyTxErr.UnknownCommitteeMember f ->
+          new UnknownCommitteeMember(cred(f.member()));
+      case ConwayApplyTxErr.CommitteeHasPreviouslyResigned f ->
+          new CommitteeHasPreviouslyResigned(cred(f.member()));
+      case ConwayApplyTxErr.GovActionsDoNotExist f ->
+          new GovActionsDoNotExist(inputs(f.govActions()));
+      case ConwayApplyTxErr.DRepIncorrectDeposit f ->
+          new DRepIncorrectDeposit(f.provided(), f.expected());
+      case ConwayApplyTxErr.VotersDoNotExist f ->
+          new VotersDoNotExist(f.voters().stream().map(LedgerApplyTxErrorDecoder::voter).toList());
+      case ConwayApplyTxErr.DisallowedVoters f -> new DisallowedVoters(votes(f.votes()));
+      case ConwayApplyTxErr.VotingOnExpiredActions f ->
+          new VotingOnExpiredActions(votes(f.votes()));
+      case ConwayApplyTxErr.RefScriptsSizeTooBig f ->
+          new RefScriptsSizeTooBig(f.measured(), f.max());
+      case ConwayApplyTxErr.StakeKeyAlreadyRegistered f ->
+          new StakeKeyAlreadyRegistered(cred(f.cred()));
+      case ConwayApplyTxErr.StakeKeyNotRegistered f -> new StakeKeyNotRegistered(cred(f.cred()));
+      case ConwayApplyTxErr.StakeKeyNonZeroBalance f -> new StakeKeyNonZeroBalance(f.balance());
+      case ConwayApplyTxErr.DelegateeStakePoolNotRegistered f ->
+          new DelegateeStakePoolNotRegistered(f.poolKeyHash());
+      case ConwayApplyTxErr.DelegDepositMismatch f ->
+          new DelegDepositMismatch(f.provided(), f.expected());
+      case ConwayApplyTxErr.PoolNotRegistered f -> new PoolNotRegistered(f.poolKeyHash());
+      case ConwayApplyTxErr.StakePoolCostTooLow f ->
+          new StakePoolCostTooLow(f.declared(), f.minimum());
+      case ConwayApplyTxErr.StakePoolRetirementWrongEpoch f ->
+          new StakePoolRetirementWrongEpoch(
+              f.currentEpoch(), f.declaredEpoch(), f.firstInvalidEpoch());
+      case ConwayApplyTxErr.PoolMetadataHashTooBig f ->
+          new PoolMetadataHashTooBig(f.poolKeyHash(), f.computedSize());
+      case ConwayApplyTxErr.DelegateeDRepNotRegistered f ->
+          new DelegateeDRepNotRegistered(cred(f.drep()));
+      case ConwayApplyTxErr.WrongNetworkPool f ->
+          new WrongNetworkPool(f.expectedNetId(), f.suppliedNetId(), f.poolKeyHash());
+      case ConwayApplyTxErr.ProposalNetworkMismatch f ->
+          new ProposalNetworkMismatch(f.rewardAccount(), f.expectedNetwork());
+      case ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch f ->
+          new TreasuryWithdrawalNetworkMismatch(f.rewardAccounts(), f.expectedNetwork());
+      case ConwayApplyTxErr.ZeroTreasuryWithdrawals ignored -> new ZeroTreasuryWithdrawals();
+      case ConwayApplyTxErr.DisallowedProposalDuringBootstrap ignored ->
+          new DisallowedProposalDuringBootstrap();
+      case ConwayApplyTxErr.TreasuryValueMismatch f ->
+          new TreasuryValueMismatch(f.computed(), f.provided());
+      case ConwayApplyTxErr.MissingRequiredDatums f ->
+          new MissingRequiredDatums(f.missing(), f.received());
+      case ConwayApplyTxErr.NotAllowedSupplementalDatums f ->
+          new NotAllowedSupplementalDatums(f.notAllowed(), f.allowed());
+      case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered f ->
+          new StakePoolVrfKeyAlreadyRegistered(f.poolKeyHash(), f.vrfKeyHash());
+      case ConwayApplyTxErr.TooManyCollateralInputs f ->
+          new TooManyCollateralInputs(f.maximum(), f.counted());
+      case ConwayApplyTxErr.BootstrapAddrAttrsTooBig f ->
+          new BootstrapAddrAttrsTooBig(
+              f.outputs().stream().map(LedgerApplyTxErrorProjection::output).toList());
+      case ConwayApplyTxErr.ExtraneousRedeemers f ->
+          new ExtraneousRedeemers(
+              f.pointers().stream()
+                  .map(pointer -> new RedeemerPointer(pointer.purpose(), pointer.index()))
+                  .toList());
+      case ConwayApplyTxErr.ScriptIntegrityHashMismatch f ->
+          new ScriptIntegrityHashMismatch(f.provided(), f.computed());
+      case ConwayApplyTxErr.ScriptsNotPaidUtxo f ->
+          new ScriptsNotPaidUtxo(
+              f.entries().stream()
+                  .map(
+                      entry ->
+                          new CollateralEntry(
+                              input(entry.input()),
+                              LedgerApplyTxErrorProjection.output(entry.output())))
+                  .toList());
+      case ConwayApplyTxErr.MissingRedeemers f ->
+          new MissingRedeemers(
+              f.redeemers().stream()
+                  .map(
+                      redeemer -> new SpendRedeemer(input(redeemer.input()), redeemer.scriptHash()))
+                  .toList());
+      case ConwayApplyTxErr.InvalidPrevGovActionId f ->
+          new InvalidPrevGovActionId(f.govActionType(), f.anchorUrl(), f.anchorHash());
+      case ConwayApplyTxErr.MissingCostModels f -> new MissingCostModels(f.languages());
+      case ConwayApplyTxErr.ProposalCantFollow f ->
+          new ProposalCantFollow(
+              f.prevAction() == null ? null : input(f.prevAction()),
+              f.proposedMajor(),
+              f.proposedMinor(),
+              f.currentMajor(),
+              f.currentMinor());
+      case ConwayApplyTxErr.InvalidGuardrailsScriptHash f ->
+          new InvalidGuardrailsScriptHash(f.provided(), f.expected());
+    };
+  }
+
+  private static List<LedgerTransactionProjection.Input> inputs(List<Transaction.Input> inputs) {
+    return inputs.stream().map(LedgerApplyTxErrorDecoder::input).toList();
+  }
+
+  private static LedgerTransactionProjection.Input input(Transaction.Input input) {
+    return new LedgerTransactionProjection.Input(input.txId(), input.index());
+  }
+
+  private static Cred cred(ConwayApplyTxErr.Cred cred) {
+    return new Cred(cred.kind(), cred.hash());
+  }
+
+  private static Voter voter(ConwayApplyTxErr.Voter voter) {
+    return new Voter(voter.tag(), voter.hash());
+  }
+
+  private static List<VoterVote> votes(List<ConwayApplyTxErr.VoterVote> votes) {
+    return votes.stream()
+        .map(vote -> new VoterVote(voter(vote.voter()), input(vote.proposal())))
+        .toList();
+  }
+
+  private static byte[] copy(byte[] bytes) {
+    return Objects.requireNonNull(bytes, "bytes").clone();
+  }
+
+  private static byte[] copyNullable(byte[] bytes) {
+    return bytes == null ? null : bytes.clone();
+  }
+
+  private static List<byte[]> copyBytes(List<byte[]> values) {
+    Objects.requireNonNull(values, "values");
+    return values.stream().map(LedgerApplyTxErrorDecoder::copy).toList();
+  }
+}
