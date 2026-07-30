@@ -35,8 +35,8 @@ import java.util.function.Supplier;
  * the agent measures.
  *
  * <p>Unlike {@link EmptyChainReader}, {@link #tip} does not hardcode {@code Tip(ORIGIN, 0)}: the
- * sentry sees every header its followed peers roll forward ({@link CaptureFollow#followChain}), so
- * we track the best (highest {@link Tip#blockNo}) one in the shared {@link CaptureState} (see
+ * sentry sees every header its provider-backed outbound peers roll forward ({@link CaptureFollow}),
+ * so we track the best (highest {@link Tip#blockNo}) one in the shared {@link CaptureState} (see
  * {@link CaptureState#observeTip}) and advertise it here — live, not a snapshot taken at
  * construction.
  *

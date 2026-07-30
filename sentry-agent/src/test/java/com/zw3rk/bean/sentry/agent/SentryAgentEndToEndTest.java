@@ -16,34 +16,34 @@
  */
 package com.zw3rk.bean.sentry.agent;
 
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import com.zw3rk.bean.sentry.protocol.Network;
-import java.io.IOException;
-import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The whole agent, end-to-end over a real localhost socket: a fake peer offers a transaction; the
- * agent connects, captures it, spools it, and the periodic uploader writes it to {@code
- * events.jsonl}. Proves config → follow → capture → spool → upload as one wired pipeline.
+ * The whole agent, end-to-end over a real localhost socket: a fake peer dials the agent's inbound
+ * listener and pushes a transaction; the agent captures it, spools it, and the periodic uploader
+ * writes it to {@code events.jsonl}. Proves config → inbound capture → spool → upload as one wired
+ * pipeline while the retained provider-backed outbound is enabled unconditionally.
  */
 final class SentryAgentEndToEndTest {
 
@@ -54,50 +54,21 @@ final class SentryAgentEndToEndTest {
     byte[] tx = "conway-tx".getBytes();
     byte[] txId = new byte[32];
     txId[31] = 5;
-    List<TxProvider.Entry> offered = List.of(new TxProvider.Entry(txId, tx.length, tx));
+    List<TxProvider.Entry> offered =
+        List.of(new TxProvider.Entry(txId, TxSubmission2.txWireSize(tx.length), tx));
     TxProvider provider = (from, max) -> from == 0 ? offered : List.of();
 
-    ServerSocket server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
-    AtomicBoolean serving = new AtomicBoolean(true);
-    List<Mux> muxes = new CopyOnWriteArrayList<>();
-    Thread.ofVirtual()
-        .start(
-            () -> {
-              while (serving.get()) {
-                try {
-                  Socket s = server.accept();
-                  Mux mux = new Mux(new StreamBearer(s.getInputStream(), s.getOutputStream()));
-                  muxes.add(mux);
-                  mux.start();
-                  Thread.ofVirtual()
-                      .start(
-                          () -> {
-                            try {
-                              HandshakeServer.respond(
-                                  mux.responderChannel(MiniProtocolId.HANDSHAKE), magic);
-                            } catch (RuntimeException ignored) {
-                              // torn down at end of test
-                            }
-                          });
-                  Thread.ofVirtual()
-                      .start(
-                          new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE))
-                              ::run);
-                  Thread.ofVirtual()
-                      .start(
-                          new TxSubmission2Client(
-                                  mux.channel(MiniProtocolId.TX_SUBMISSION2), provider)
-                              ::run);
-                } catch (IOException closed) {
-                  return;
-                }
-              }
-            });
+    int inboundPort;
+    try (ServerSocket reservation = new ServerSocket(0)) {
+      inboundPort = reservation.getLocalPort();
+    }
 
     Properties p = new Properties();
     p.setProperty("sensor.id", "e2e");
     p.setProperty("network", "preview");
-    p.setProperty("peers", "127.0.0.1:" + server.getLocalPort());
+    p.setProperty("peers", "127.0.0.1:1"); // outbound may retry; tx capture is correctly inbound
+    p.setProperty("inbound.port", Integer.toString(inboundPort));
+    p.setProperty("outbound.peerselection", "false"); // retired spelling remains a no-op
     p.setProperty("spool.dir", dir.resolve("spool").toString());
     p.setProperty("out.dir", dir.resolve("out").toString());
     p.setProperty("upload.interval.millis", "200");
@@ -106,21 +77,31 @@ final class SentryAgentEndToEndTest {
     SentryAgent agent = new SentryAgent(config, new LocalDirUploader(config.outDir()));
     agent.start();
     try {
-      Path events = dir.resolve("out").resolve("events.jsonl");
-      boolean captured = false;
-      for (int i = 0; i < 400 && !captured; i++) {
-        captured =
-            Files.exists(events)
-                && Files.readString(events).contains("\"event_kind\":\"tx_id_seen\"");
-        Thread.sleep(50);
+      try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress("localhost", inboundPort), 5_000);
+        Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
+        mux.start();
+        HandshakeResult handshake =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+        assertInstanceOf(HandshakeResult.Accepted.class, handshake);
+        Thread.ofVirtual()
+            .start(
+                new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), provider)::run);
+
+        Path events = dir.resolve("out").resolve("events.jsonl");
+        boolean captured = false;
+        for (int i = 0; i < 400 && !captured; i++) {
+          captured =
+              Files.exists(events)
+                  && Files.readString(events).contains("\"event_kind\":\"tx_id_seen\"");
+          Thread.sleep(50);
+        }
+        assertTrue(captured, "the agent should capture a tx and write it to events.jsonl");
+        assertTrue(Files.readString(events).contains("tx_body_seen"), "the body is captured too");
+        mux.close();
       }
-      assertTrue(captured, "the agent should capture a tx and write it to events.jsonl");
-      assertTrue(Files.readString(events).contains("tx_body_seen"), "the body is captured too");
     } finally {
       agent.stop();
-      serving.set(false);
-      muxes.forEach(Mux::close);
-      server.close();
     }
   }
 }

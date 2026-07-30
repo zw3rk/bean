@@ -27,11 +27,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * A real-localhost-socket fake peer for follower tests. Unlike piped streams, a TCP socket survives
- * short-lived writer threads (e.g. our HandshakeServer, which exits after one response) — so the
- * full duplex bundle (handshake + keepalive + tx-submission + chain responders) can run without the
- * "Write end dead" fragility of {@code PipedInputStream}. It also exercises the real {@code
- * Mux.connectTcp} path the production agent uses. Accepts repeatedly, wiring {@code setup} onto
+ * A real-localhost-socket fake peer for outbound capture tests. Unlike piped streams, a TCP socket
+ * survives short-lived writer threads (e.g. our HandshakeServer, which exits after one response) —
+ * so the full duplex bundle (handshake + keepalive + tx-submission + chain responders) can run
+ * without the "Write end dead" fragility of {@code PipedInputStream}. It also exercises the real
+ * provider transport path the production agent uses. Accepts repeatedly, wiring {@code setup} onto
  * each accepted connection's server-side {@link Mux}.
  */
 public final class LoopbackServer implements AutoCloseable {

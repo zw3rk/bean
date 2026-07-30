@@ -31,9 +31,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * @param seenTx the transaction-id seenpool
  * @param seenBlocks the block-hash seenpool
  * @param bestTip the monotone best-seen-tip holder — mutate only via {@link #observeTip}, read via
- *     {@link #bestSeenTip()}. A single {@link AtomicReference}, CAS'd from many concurrent follower
- *     virtual threads (one per followed peer) — the smallest possible mutable surface for state
- *     that is inherently a running max over a concurrent stream.
+ *     {@link #bestSeenTip()}. A single {@link AtomicReference}, CAS'd from many concurrent provider
+ *     delivery tasks — the smallest possible mutable surface for state that is inherently a running
+ *     max over a concurrent stream.
  */
 public record CaptureState(SeenCache seenTx, SeenCache seenBlocks, AtomicReference<Tip> bestTip) {
 

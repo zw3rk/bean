@@ -29,10 +29,10 @@ import java.util.Optional;
 
 /**
  * A shared test fixture: a one-block {@link ChainReader} that reveals the real Conway block (the
- * ported {@code preview-conway-block.cbor}) only after {@link #reveal()} — so a follower first
- * positions at a synthetic tip (never decoded), then rolls forward to the real block, avoiding the
- * race where it positions directly at the fixture (its tip) and skips it. Used by the
- * SentryFollower and CapturePeerConnection capture tests.
+ * ported {@code preview-conway-block.cbor}) only after {@link #reveal()} — so outbound capture
+ * first positions at a synthetic tip (never decoded), then rolls forward to the real block,
+ * avoiding the race where it positions directly at the fixture (its tip) and skips it. Used by
+ * {@link PeerSelectionOutboundLoopbackTest}.
  */
 final class FixtureChain implements ChainReader {
 

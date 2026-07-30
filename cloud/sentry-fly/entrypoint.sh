@@ -107,7 +107,6 @@ export SENTRY_AGENT_OPTS="$JVM \
  -Dsentry.coordinator.url=${SENTRY_COORDINATOR_URL:-} \
  ${SENTRY_ADVERTISE_V4:+-Dsentry.advertise.v4=${SENTRY_ADVERTISE_V4}} \
  ${SENTRY_ADVERTISE_V6:+-Dsentry.advertise.v6=${SENTRY_ADVERTISE_V6}} \
- ${SENTRY_OUTBOUND_PEERSELECTION:+-Dsentry.outbound.peerselection=${SENTRY_OUTBOUND_PEERSELECTION}} \
  ${SENTRY_COLLECTOR_URL:+-Dsentry.collector.url=${SENTRY_COLLECTOR_URL}} \
  -Dsentry.spool.dir=/data/spool -Dsentry.out.dir=/data/out"
 

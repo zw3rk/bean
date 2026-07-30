@@ -70,9 +70,8 @@ import java.util.Properties;
  * @param advertiseV4 our public IPv4 to advertise over PeerSharing (so peers dial our inbound), or
  *     empty
  * @param advertiseV6 our public IPv6 to advertise over PeerSharing, or empty
- * @param outboundPeerselection drive outbound capture through master's PeerSelectionLoop
- *     (PeerSelectionOutbound) instead of the SentryFollower/PeerPool/governor (default off; the
- *     staged cutover for sentry-outbound-on-peerselection.md)
+ * @param outboundPeerselection compatibility accessor, always {@code true}; the retired {@code
+ *     outbound.peerselection} property is accepted but cannot revive the removed legacy path
  * @param inboundMaxConnections global inbound connection cap per network (SENTRY-3) — tier-
  *     appropriate, far below the node-sized 256, so the un-shed inbound capture path cannot OOM the
  *     memory-shed microVM; default {@link SentryInbound#DEFAULT_MAX_INBOUND_CONNECTIONS}
@@ -207,10 +206,8 @@ public record SentryConfig(
         (int) longProp(p, "seen.block.max", 4_096),
         p.getProperty("advertise.v4", "").trim(),
         p.getProperty("advertise.v6", "").trim(),
-        Boolean.parseBoolean(p.getProperty("outbound.peerselection", "false")),
-        (int)
-            longProp(
-                p, "inbound.max.connections", SentryInbound.DEFAULT_MAX_INBOUND_CONNECTIONS),
+        true, // retained compatibility accessor; provider-backed outbound is unconditional
+        (int) longProp(p, "inbound.max.connections", SentryInbound.DEFAULT_MAX_INBOUND_CONNECTIONS),
         regionFrom(p),
         networks);
   }
@@ -237,8 +234,8 @@ public record SentryConfig(
    * who knows it can HMAC any IP and de-anonymise the published {@code peer_id_hmac}, defeating
    * peer-id anonymisation fleet-wide. When {@code hmac.secret} is unset, blank, or the old public
    * default, generate a random per-boot secret instead and warn loudly — privacy is preserved (the
-   * secret is unknown to attackers), degrading gracefully to no cross-sensor/-boot correlation until
-   * a shared {@code hmac.secret} is set fleet-wide (the fly entrypoint injects {@code
+   * secret is unknown to attackers), degrading gracefully to no cross-sensor/-boot correlation
+   * until a shared {@code hmac.secret} is set fleet-wide (the fly entrypoint injects {@code
    * SENTRY_HMAC_SECRET} from {@code fly secrets}). An explicitly configured secret flows through
    * verbatim.
    */
@@ -250,9 +247,9 @@ public record SentryConfig(
     byte[] random = new byte[32];
     new SecureRandom().nextBytes(random);
     System.err.println(
-        "bean-sentry: hmac.secret unset — using a random per-boot secret; peer-id correlation across"
-            + " sensors/reboots is DISABLED until SENTRY_HMAC_SECRET is set fleet-wide (SENTRY-5:"
-            + " refusing the publicly-known default that would defeat anonymisation)");
+        "bean-sentry: hmac.secret unset — using a random per-boot secret; peer-id correlation"
+            + " across sensors/reboots is DISABLED until SENTRY_HMAC_SECRET is set fleet-wide"
+            + " (SENTRY-5: refusing the publicly-known default that would defeat anonymisation)");
     return random;
   }
 

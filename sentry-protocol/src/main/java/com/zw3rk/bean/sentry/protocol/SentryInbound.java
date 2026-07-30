@@ -38,8 +38,8 @@ import java.util.Optional;
  * never compete with or disappear behind the bounded generic observation queue.
  *
  * <p>One consumer serves this network's inbound connections: the {@link CaptureState}'s {@link
- * SeenCache} is shared with the network's outbound followers (network-wide body-fetch dedup, and
- * the same followers' headers are what feed the best-seen tip this listener advertises), and —
+ * SeenCache} is shared with the network's provider-backed outbound capture (network-wide body-fetch
+ * dedup, and the same outbound headers feed the best-seen tip this listener advertises), and —
  * unlike the per-connection outbound {@link PeerContext} — a single network-level inbound context
  * suffices, since through a proxy/NAT we do not see the dialing peer's real address anyway.
  */
@@ -101,8 +101,9 @@ public final class SentryInbound implements AutoCloseable {
    * @param hmacKeyId identifier of the current HMAC key
    * @param captureConfig the capture policy + txid-compute flag
    * @param state the network's shared {@link CaptureState} — its {@code seenTx} cache is shared
-   *     with the network's outbound followers, and its best-seen-tip holder (fed by those same
-   *     followers) is what {@link BestSeenTipReader} advertises over this listener's ChainSync
+   *     with the network's outbound capture, and its best-seen-tip holder (fed by that same
+   *     outbound capture) is what {@link BestSeenTipReader} advertises over this listener's
+   *     ChainSync
    * @param knownSet the fleet bloom for global-dedup, or {@code null}
    * @param bodyCoordinator the body coordinator for global-dedup, or {@code null}
    * @param maxConnections the global inbound connection cap (SENTRY-3 — tier-appropriate, {@code <}

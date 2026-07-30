@@ -30,42 +30,37 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.sentry.event.SentryPayload;
 import com.zw3rk.bean.sentry.protocol.CaptureConfig;
 import com.zw3rk.bean.sentry.protocol.CaptureState;
 import com.zw3rk.bean.sentry.protocol.CollectingSentryEventSink;
 import com.zw3rk.bean.sentry.protocol.LoopbackServer;
 import com.zw3rk.bean.sentry.protocol.Network;
-import com.zw3rk.bean.sentry.protocol.SentryConnector;
-import com.zw3rk.bean.sentry.protocol.SentryFollower;
-import com.zw3rk.bean.sentry.event.SentryPayload;
+import com.zw3rk.bean.sentry.protocol.PeerSelectionOutbound;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
  * Regression for #173: on the magic-164 (Leios) testnet the followed tip is <b>Dijkstra</b>. The
- * sentry's chain-follow loop ({@code SentryFollower.followChain} and the active-path
- * {@code CapturePeerConnection.followChain}) gated header emission on {@code !header.isConway()} —
- * so every Dijkstra roll-forward fell through the guard and {@code block_header_seen} was
- * <b>never</b> emitted for the Leios chain. The observatory therefore showed no leios blocks (empty
- * {@code /v1/chain?network=leios}).
+ * sentry's outbound capture path gated header emission on {@code !header.isConway()} — so every
+ * Dijkstra roll-forward fell through the guard and {@code block_header_seen} was <b>never</b>
+ * emitted for the Leios chain. The observatory therefore showed no leios blocks (empty {@code
+ * /v1/chain?network=leios}).
  *
- * <p>This is the same bug CLASS as #133 (a Dijkstra header wrongly skipped behind an
- * {@code isConway()}-only gate). The fix opens the gate to {@link BlockHeader#isParsed()} (Conway
+ * <p>This is the same bug CLASS as #133 (a Dijkstra header wrongly skipped behind an {@code
+ * isConway()}-only gate). The fix opens the gate to {@link BlockHeader#isParsed()} (Conway
  * <em>or</em> Dijkstra — both carry the 10-field Praos header a follower reads), so a current
  * Dijkstra tip is captured like any Conway one.
  *
- * <p>The test drives the real production follow path ({@link SentryFollower#follow}) over a real
- * loopback socket: a fake peer serves a genuine captured Dijkstra ranking-block header (rb-81117)
- * over ChainSync, and the sentry must emit {@code block_header_seen} for it. Pre-fix this asserts
- * <em>nothing</em> is emitted (the header is skipped); post-fix the Dijkstra header's
- * {@code block_header_seen} appears with the header's real slot. Both follow loops carry the
- * identical guard, so this one deterministic path pins the fix; the active
- * {@code CapturePeerConnection} copy receives the same one-line change.
+ * <p>The test drives the retained provider-backed production path ({@link PeerSelectionOutbound})
+ * over a real loopback socket: a fake peer serves a genuine captured Dijkstra ranking-block header
+ * (rb-81117) over ChainSync, and the sentry must emit {@code block_header_seen} for it. Pre-fix
+ * this asserts <em>nothing</em> is emitted (the header is skipped); post-fix the Dijkstra header's
+ * {@code block_header_seen} appears with the header's real slot.
  */
 final class Regression_173_sentry_dijkstra_block_header_seen {
 
@@ -112,27 +107,30 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
             })) {
 
       CollectingSentryEventSink sink = new CollectingSentryEventSink();
-      AtomicBoolean running = new AtomicBoolean(true);
-      SentryFollower follower =
-          new SentryFollower(
+      try (PeerSelectionOutbound outbound =
+          new PeerSelectionOutbound(
               Network.of("leios", magic),
-              sink,
+              List.of(peer.address()),
+              /* targetPeers= */ 1,
+              5_000,
+              60_000,
+              /* peerSharing= */ false,
               new byte[] {1, 2, 3},
               "k",
-              SentryConnector.tcp(5_000),
+              sink,
               CaptureState.create(1000, 1000),
-              CaptureConfig.lightId()); // headers-only: isolate the header-seen path
-      Thread.ofVirtual().start(() -> follower.follow(peer.address(), running::get));
+              CaptureConfig.lightId(),
+              /* knownSet= */ null,
+              /* bodyCoordinator= */ null,
+              List.of())) {
+        outbound.start();
 
-      try {
         Thread.sleep(1_200); // let the sentry position at the synthetic tip, then reveal the block
         chain.reveal();
 
         SentryPayload.BlockHeaderSeen seen = null;
         for (int i = 0; i < 300 && seen == null; i++) {
-          seen =
-              (SentryPayload.BlockHeaderSeen)
-                  sink.firstOfKind("block_header_seen").orElse(null);
+          seen = (SentryPayload.BlockHeaderSeen) sink.firstOfKind("block_header_seen").orElse(null);
           if (seen == null) {
             Thread.sleep(50);
           }
@@ -144,14 +142,13 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
             view.header().slot(),
             seen.slotNo(),
             "the emitted header-seen is the captured Dijkstra header (its real slot)");
-      } finally {
-        running.set(false);
       }
     }
   }
 
   private static byte[] readFixture(String path) {
-    try (var in = Regression_173_sentry_dijkstra_block_header_seen.class.getResourceAsStream(path)) {
+    try (var in =
+        Regression_173_sentry_dijkstra_block_header_seen.class.getResourceAsStream(path)) {
       if (in == null) {
         throw new IOException("missing fixture: " + path);
       }

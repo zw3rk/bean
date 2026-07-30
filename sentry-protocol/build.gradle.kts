@@ -5,7 +5,7 @@ plugins {
 }
 
 // bean-sentry capture protocol layer: the capturing TxConsumer, the empty ChainReader, the
-// per-connection SentryFollower, capture policies, the seen-cache, and the spool-backed event sink.
+// provider-backed outbound capture, capture policies, the seen-cache, and the spool-backed event sink.
 // Depends ONLY on the network stack + event model + spool — NO ledger, NO storage. This is the
 // "lightweight" promise of lode/plan/bean-sentry-design.md §2.
 dependencies {

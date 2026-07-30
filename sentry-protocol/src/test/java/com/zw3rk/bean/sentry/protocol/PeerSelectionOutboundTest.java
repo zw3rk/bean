@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Timeout;
  * The per-network framework outbound starts + stops cleanly and, with only an unreachable seed, the
  * {@link com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop} bounds its connect
  * retries then forgets it — establishing nothing without spinning or throwing. (The capture over a
- * live peer is covered by the CapturePeerConnection + SentryBlockCaptureTest tests.)
+ * live peer is covered by {@link PeerSelectionOutboundLoopbackTest}.)
  */
 final class PeerSelectionOutboundTest {
 
