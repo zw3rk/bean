@@ -7,6 +7,7 @@ repository=
 source_sha=
 gradle_user_home=
 gradle=
+emit_tasks=0
 
 usage() {
   cat <<'USAGE'
@@ -15,6 +16,11 @@ Usage: build-r12-census-classes.sh \
   --source-sha FULL_SHA \
   --gradle-user-home ABSENT_ABSOLUTE_DIRECTORY \
   --gradle ABSOLUTE_GRADLE_EXECUTABLE
+
+       build-r12-census-classes.sh \
+  --repository CLEAN_GIT_TOP \
+  --source-sha FULL_SHA \
+  --emit-tasks
 USAGE
 }
 
@@ -29,6 +35,7 @@ while (($#)); do
     --source-sha) shift; source_sha=${1-} ;;
     --gradle-user-home) shift; gradle_user_home=${1-} ;;
     --gradle) shift; gradle=${1-} ;;
+    --emit-tasks) emit_tasks=1 ;;
     -h|--help)
       usage
       exit 0
@@ -113,21 +120,6 @@ repository=$(canonical_git_top_level "$repository" "repository")
 [[ "$ROOT" == "$repository" ]] \
   || fail "helper must execute from the exact repository being compiled"
 assert_exact_clean_source "$ROOT" "repository"
-gradle_user_home=$(
-  canonical_absent_directory "$gradle_user_home" "Gradle user home"
-)
-case "$gradle_user_home" in
-  "$repository"|"$repository"/*)
-    fail "Gradle user home must be outside the repository"
-    ;;
-esac
-gradle=$(canonical_executable "$gradle" "Gradle executable")
-
-version_count=$(
-  GRADLE_USER_HOME="$gradle_user_home" "$gradle" --version \
-    | grep -c '^Gradle 9[.]4[.]1$' || true
-)
-[[ "$version_count" -eq 1 ]] || fail "Gradle version must be exactly 9.4.1"
 
 task_manifest="$repository/config/architecture/r12-census-class-tasks.txt"
 [[ -f "$task_manifest" && ! -L "$task_manifest" ]] \
@@ -180,6 +172,29 @@ for ((task_index = 0; task_index < 24; ++task_index)); do
   [[ "${tasks[$task_index]}" == "${expected_tasks[$task_index]}" ]] \
     || fail "committed R12 census task manifest differs from the exact 24-project census domain"
 done
+
+if ((emit_tasks)); then
+  [[ -z "$gradle_user_home$gradle" ]] \
+    || fail "--emit-tasks cannot be combined with Gradle build options"
+  printf '%s\n' "${tasks[@]}"
+  exit 0
+fi
+
+gradle_user_home=$(
+  canonical_absent_directory "$gradle_user_home" "Gradle user home"
+)
+case "$gradle_user_home" in
+  "$repository"|"$repository"/*)
+    fail "Gradle user home must be outside the repository"
+    ;;
+esac
+gradle=$(canonical_executable "$gradle" "Gradle executable")
+
+version_count=$(
+  GRADLE_USER_HOME="$gradle_user_home" "$gradle" --version \
+    | grep -c '^Gradle 9[.]4[.]1$' || true
+)
+[[ "$version_count" -eq 1 ]] || fail "Gradle version must be exactly 9.4.1"
 
 GRADLE_USER_HOME="$gradle_user_home" \
   "$gradle" \

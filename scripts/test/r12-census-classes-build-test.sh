@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 HELPER_SOURCE="$ROOT/scripts/architecture/build-r12-census-classes.sh"
+REFRESH_SOURCE="$ROOT/scripts/refresh-bean-supported-api.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-r12-classes-build-test.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
@@ -26,6 +27,16 @@ expect_failure() {
 
 [[ -x "$HELPER_SOURCE" ]] \
   || fail "missing executable R12 census class helper: $HELPER_SOURCE"
+[[ -x "$REFRESH_SOURCE" ]] \
+  || fail "missing executable R12 census refresh: $REFRESH_SOURCE"
+grep -Fq 'build-r12-census-classes.sh' "$REFRESH_SOURCE" \
+  || fail "R12 refresh does not consume the validated census task domain"
+grep -Fq -- '--emit-tasks' "$REFRESH_SOURCE" \
+  || fail "R12 refresh does not request the validated census task list"
+# The refresh source must expand this array at runtime; this assertion is intentionally literal.
+# shellcheck disable=SC2016
+grep -Fq '"${R12_CENSUS_TASKS[@]}"' "$REFRESH_SOURCE" \
+  || fail "R12 refresh does not pass the validated census task list to Gradle"
 
 repository="$TMP/repository"
 mkdir -p "$repository/scripts/architecture" "$repository/config/architecture"
@@ -92,6 +103,19 @@ expected_args="--project-dir $repository --no-daemon --no-build-cache --rerun-ta
   || fail "class helper Gradle invocation differs from the exact task/flag list"
 [[ "$(<"$version_capture")" == "$cache" ]] \
   || fail "Gradle version check escaped the exact dedicated user home"
+"$helper" \
+  --repository "$repository" \
+  --source-sha "$source_sha" \
+  --emit-tasks >"$TMP/emitted-tasks"
+cmp -s "$repository/config/architecture/r12-census-class-tasks.txt" \
+  "$TMP/emitted-tasks" \
+  || fail "class helper did not emit the exact committed task domain"
+for kalxas_task in \
+  :kalxas-chain-adapter:classes \
+  :kalxas-chain-model:classes; do
+  grep -Fxq -- "$kalxas_task" "$TMP/emitted-tasks" \
+    || fail "emitted census task domain omitted $kalxas_task"
+done
 
 cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
   "$repository/config/architecture/r12-census-class-tasks.txt"
@@ -109,8 +133,7 @@ expect_failure "short task domain" \
   "$helper" \
   --repository "$repository" \
   --source-sha "$short_source_sha" \
-  --gradle-user-home "$cache_parent/short-domain" \
-  --gradle "$fake_gradle"
+  --emit-tasks
 
 cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
   "$repository/config/architecture/r12-census-class-tasks.txt"
@@ -126,8 +149,7 @@ expect_failure "omitted required task" \
   "$helper" \
   --repository "$repository" \
   --source-sha "$omitted_source_sha" \
-  --gradle-user-home "$cache_parent/omitted-task" \
-  --gradle "$fake_gradle"
+  --emit-tasks
 
 cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
   "$repository/config/architecture/r12-census-class-tasks.txt"
@@ -142,8 +164,7 @@ expect_failure "duplicate task" "task manifest repeats a task" \
   "$helper" \
   --repository "$repository" \
   --source-sha "$duplicate_source_sha" \
-  --gradle-user-home "$cache_parent/duplicate-task" \
-  --gradle "$fake_gradle"
+  --emit-tasks
 
 cp "$ROOT/config/architecture/r12-census-class-tasks.txt" \
   "$repository/config/architecture/r12-census-class-tasks.txt"

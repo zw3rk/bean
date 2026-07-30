@@ -1892,30 +1892,12 @@ assert_contains "R12 production publication pair" "$output" \
   "R12 production refresh requires --observations"
 [[ ! -e "$TMP/r12-unpaired-production.tsv" ]] \
   || fail "R12 unpaired production rejection left an output"
+R12_FIXTURE_CENSUS_TASKS=()
+while IFS= read -r r12_fixture_census_task; do
+  R12_FIXTURE_CENSUS_TASKS+=("$r12_fixture_census_task")
+done <"$R12_PRODUCTION_REPOSITORY/config/architecture/r12-census-class-tasks.txt"
 (cd "$R12_PRODUCTION_REPOSITORY" && gradle --no-daemon --no-build-cache \
-  --rerun-tasks --max-workers=1 \
-  :bean-commons:classes \
-  :bean-index:classes \
-  :bean-wallet:classes \
-  :dex-pending:classes \
-  :node-app:classes \
-  :node-diagnostics:classes \
-  :node-ops-forge:classes \
-  :node-ops-perf:classes \
-  :node-ops-tools:classes \
-  :relay-app:classes \
-  :relay-runtime:classes \
-  :sentry-agent:classes \
-  :sentry-coordinator:classes \
-  :sentry-domain:classes \
-  :sentry-enricher:classes \
-  :sentry-event:classes \
-  :sentry-forktracker:classes \
-  :sentry-ingest:classes \
-  :sentry-protocol:classes \
-  :sentry-spool:classes \
-  :sentry-validator:classes \
-  :tx-fuzzer:classes) \
+  --rerun-tasks --max-workers=1 "${R12_FIXTURE_CENSUS_TASKS[@]}") \
   >"$TMP/r12-classes.log"
 [[ -f "$R12_PRODUCTION_REPOSITORY/node-diagnostics/build/classes/java/main/com/zw3rk/bean/diagnostics/CheckpointDiagnostics.class" ]] \
   || {
@@ -2249,6 +2231,16 @@ fi
 for exact_build_flag in --no-build-cache --rerun-tasks --max-workers=1; do
   grep -Fxq -- "$exact_build_flag" "$TMP/r12-refresh-gradle-args" \
     || fail "R12 refresh exact build omitted $exact_build_flag"
+done
+while IFS= read -r exact_census_task; do
+  grep -Fxq -- "$exact_census_task" "$TMP/r12-refresh-gradle-args" \
+    || fail "R12 refresh exact build omitted $exact_census_task"
+done <"$R12_PRODUCTION_REPOSITORY/config/architecture/r12-census-class-tasks.txt"
+for kalxas_census_task in \
+  :kalxas-chain-adapter:classes \
+  :kalxas-chain-model:classes; do
+  grep -Fxq -- "$kalxas_census_task" "$TMP/r12-refresh-gradle-args" \
+    || fail "R12 refresh exact build omitted $kalxas_census_task"
 done
 [[ ! -e "$TMP/r12-fake-gradle-table.tsv" \
     && ! -e "$TMP/r12-fake-gradle-observations.tsv" ]] \

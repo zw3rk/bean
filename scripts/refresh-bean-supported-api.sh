@@ -437,29 +437,26 @@ PERL_MKDIR
   EVIDENCE_ALLOWED_IGNORED=$(derive_exact_build_allowlist "$BASE")
   fixture_wait_barrier "$FIXTURE_EVIDENCE_READY" "$FIXTURE_EVIDENCE_CONTINUE"
   verify_exact_evidence_prebuild
+  r12_census_task_output=$(
+    "$EVIDENCE_ABSOLUTE_ROOT/scripts/architecture/build-r12-census-classes.sh" \
+      --repository "$EVIDENCE_ABSOLUTE_ROOT" \
+      --source-sha "$BASE" \
+      --emit-tasks
+  ) || {
+    printf '✗ R12 exact-base task manifest failed strict validation\n' >&2
+    exit 1
+  }
+  R12_CENSUS_TASKS=()
+  while IFS= read -r r12_census_task; do
+    [[ -n "$r12_census_task" ]] || {
+      printf '✗ R12 exact-base task manifest emitted an empty task\n' >&2
+      exit 1
+    }
+    R12_CENSUS_TASKS+=("$r12_census_task")
+  done <<<"$r12_census_task_output"
+  verify_exact_evidence_prebuild
   gradle --no-daemon --no-build-cache --rerun-tasks --max-workers=1 \
-    :bean-commons:classes \
-    :bean-index:classes \
-    :bean-wallet:classes \
-    :dex-pending:classes \
-    :node-app:classes \
-    :node-diagnostics:classes \
-    :node-ops-forge:classes \
-    :node-ops-perf:classes \
-    :node-ops-tools:classes \
-    :relay-app:classes \
-    :relay-runtime:classes \
-    :sentry-agent:classes \
-    :sentry-coordinator:classes \
-    :sentry-domain:classes \
-    :sentry-enricher:classes \
-    :sentry-event:classes \
-    :sentry-forktracker:classes \
-    :sentry-ingest:classes \
-    :sentry-protocol:classes \
-    :sentry-spool:classes \
-    :sentry-validator:classes \
-    :tx-fuzzer:classes
+    "${R12_CENSUS_TASKS[@]}"
   verify_exact_evidence_postbuild
 }
 
