@@ -99,7 +99,7 @@ public final class SundaeSwapV3TradeDecoder {
       LedgerTransactionProjection.TransactionView projected,
       String poolId) {
     LedgerIndexingProjection.IndexingView indexing =
-        LedgerIndexingProjection.fromTransaction(projected);
+        LedgerIndexingProjection.fromEraNeutralStandalone(projected.standaloneCbor());
     String txId = HexFormat.of().formatHex(indexing.transaction().txId());
     List<PoolState> matches = new ArrayList<>();
     for (LedgerIndexingProjection.Output projectedOutput : indexing.declared().outputs()) {
