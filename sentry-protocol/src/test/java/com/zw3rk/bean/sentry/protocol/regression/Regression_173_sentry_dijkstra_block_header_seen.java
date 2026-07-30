@@ -41,6 +41,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -125,7 +127,10 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
               List.of())) {
         outbound.start();
 
-        Thread.sleep(1_200); // let the sentry position at the synthetic tip, then reveal the block
+        assertTrue(
+            chain.awaitPositioned(),
+            "the provider must park at the synthetic tip before the fixture is revealed");
+        assertEquals(1, outbound.activePeers(), "the positioned provider connection is active");
         chain.reveal();
 
         SentryPayload.BlockHeaderSeen seen = null;
@@ -170,6 +175,7 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
     private final Point fixturePoint;
     private final byte[] fixtureNs8Header;
     private final byte[] fixtureBlock;
+    private final CountDownLatch positionedAtSyntheticTip = new CountDownLatch(1);
     private volatile boolean revealed = false;
 
     DijkstraChain(byte[] fixtureBlock) {
@@ -194,6 +200,10 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
 
     void reveal() {
       revealed = true;
+    }
+
+    boolean awaitPositioned() throws InterruptedException {
+      return positionedAtSyntheticTip.await(10, TimeUnit.SECONDS);
     }
 
     @Override
@@ -223,6 +233,9 @@ final class Regression_173_sentry_dijkstra_block_header_seen {
       }
       if (cursor.equals(tipPoint) && revealed) {
         return Optional.of(new ServedHeader(fixturePoint, fixtureNs8Header));
+      }
+      if (cursor.equals(tipPoint)) {
+        positionedAtSyntheticTip.countDown();
       }
       return Optional.empty();
     }
