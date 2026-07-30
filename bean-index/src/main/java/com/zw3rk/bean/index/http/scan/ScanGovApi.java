@@ -39,6 +39,8 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteTally;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -48,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
 
@@ -172,9 +175,9 @@ public final class ScanGovApi {
 
   /** {@code /governance/dRep/list}: every registered DRep credential + its anchor. */
   public String dreps() {
-    Map<Credential, Cert.Anchor> anchors = ledger.drepAnchors();
+    Map<LedgerStateEventProjection.Credential, Anchor> anchors = ledger.drepAnchors();
     Json.Arr arr = Json.arr();
-    for (Credential drep : ledger.dreps()) {
+    for (LedgerStateEventProjection.Credential drep : ledger.dreps()) {
       arr.raw(drepJson(drep, anchors.get(drep)));
     }
     return arr.build();
@@ -183,22 +186,22 @@ public final class ScanGovApi {
   /**
    * {@code /drep/:x} + {@code /api/v1/governance/dRep}: a DRep's registration, anchor, and votes.
    */
-  public Optional<String> drep(Credential drep) {
+  public Optional<String> drep(LedgerStateEventProjection.Credential drep) {
     if (!ledger.isRegisteredDRep(drep)) {
       return Optional.empty();
     }
     Json.Obj o =
         Json.obj()
             .str("drepIdHex", HEX.formatHex(drep.hash()))
-            .bool("isScript", drep.isScript())
+            .bool("isScript", drep.script())
             .bool("registered", true);
-    Cert.Anchor anchor = ledger.drepAnchors().get(drep);
+    Anchor anchor = ledger.drepAnchors().get(drep);
     o = anchor == null ? o.nul("anchor") : o.raw("anchor", anchorJson(anchor));
     o.raw("votes", votesByVoter(drep));
     // Stake-weighted voting power = Σ active stake of the credentials that vote-delegate to this
     // DRep — served when the vote-delegation graph + a stake source are wired, else honestly null.
     if (gov != null && stakeOf != null) {
-      o.num("votingPower", gov.votingPowerOfCredential(drep, stakeOf));
+      o.num("votingPower", gov.votingPowerOfCredential(rawCredential(drep), stakeOf));
     } else {
       ScanStubs.GOVERNANCE.stub(o, "votingPower");
     }
@@ -319,9 +322,9 @@ public final class ScanGovApi {
 
   // ---- helpers -------------------------------------------------------------------------------
 
-  private String drepJson(Credential drep, Cert.Anchor anchor) {
+  private String drepJson(LedgerStateEventProjection.Credential drep, Anchor anchor) {
     Json.Obj o =
-        Json.obj().str("drepIdHex", HEX.formatHex(drep.hash())).bool("isScript", drep.isScript());
+        Json.obj().str("drepIdHex", HEX.formatHex(drep.hash())).bool("isScript", drep.script());
     return (anchor == null ? o.nul("anchor") : o.raw("anchor", anchorJson(anchor))).build();
   }
 
@@ -383,7 +386,7 @@ public final class ScanGovApi {
         BeanRatifyInputs.assemble(
             gov,
             accounting,
-            ledger.dreps(), // the DRep registry (registered credentials the tracker does not fold)
+            rawDReps(), // the DRep registry (registered credentials the tracker does not fold)
             cred -> false, // best-effort: no DRep-expiry info (does not affect the accepted ratios)
             cs, // the folded committee as-of the current epoch (null ⇒ empty placeholder)
             actionId -> Long.MAX_VALUE); // best-effort expiry (unused by the accepted-ratio tally)
@@ -465,7 +468,7 @@ public final class ScanGovApi {
         .toPlainString();
   }
 
-  private String votesByVoter(Credential drep) {
+  private String votesByVoter(LedgerStateEventProjection.Credential drep) {
     Json.Arr arr = Json.arr();
     ledger
         .governance()
@@ -492,9 +495,19 @@ public final class ScanGovApi {
    * would leak a key DRep's votes onto a script DRep's page (and vice versa). Non-DRep voters (CC /
    * pool) never match.
    */
-  static boolean matchesDrep(Voter voter, Credential drep) {
-    Role want = drep.isScript() ? Role.DREP_SCRIPT : Role.DREP_KEY;
+  static boolean matchesDrep(Voter voter, LedgerStateEventProjection.Credential drep) {
+    Role want = drep.script() ? Role.DREP_SCRIPT : Role.DREP_KEY;
     return voter.role() == want && Arrays.equals(voter.hash(), drep.hash());
+  }
+
+  private static Credential rawCredential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
+  }
+
+  private Set<Credential> rawDReps() {
+    return ledger.dreps().stream()
+        .map(ScanGovApi::rawCredential)
+        .collect(java.util.stream.Collectors.toUnmodifiableSet());
   }
 
   private static String actionId(GovActionId id) {
@@ -502,6 +515,10 @@ public final class ScanGovApi {
   }
 
   private static String anchorJson(Cert.Anchor anchor) {
+    return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
+  }
+
+  private static String anchorJson(Anchor anchor) {
     return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
   }
 }

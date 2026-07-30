@@ -127,9 +127,9 @@ final class LedgerProjectionTest {
     assertTrue(p.isRegisteredPool(poolId));
     assertArrayEquals(vrf, p.poolVrf(poolId).orElseThrow());
     assertEquals(1, p.drepCount());
-    assertTrue(p.isRegisteredDRep(drep));
+    assertTrue(p.isRegisteredDRep(neutral(drep)));
     assertEquals(1, p.delegatorCount());
-    assertArrayEquals(poolId, p.delegationOf(staker).orElseThrow());
+    assertArrayEquals(poolId, p.delegationOf(neutral(staker)).orElseThrow());
     assertEquals(GovState.EMPTY, p.governance());
   }
 
@@ -183,13 +183,13 @@ final class LedgerProjectionTest {
                         List.of(
                             new Cert.PoolRetire(poolId, 300L), new Cert.UnRegDRep(drep, 500L)))))));
     assertEquals(0, p.registeredPoolCount());
-    assertFalse(p.isRegisteredDRep(drep));
+    assertFalse(p.isRegisteredDRep(neutral(drep)));
 
     // Roll back block 2: pool re-registered, DRep re-registered.
     p.rollbackTo(Fixtures.point(100, 0xA1));
     assertEquals(1, p.registeredPoolCount());
-    assertTrue(p.isRegisteredDRep(drep));
-    assertArrayEquals(poolId, p.delegationOf(staker).orElseThrow());
+    assertTrue(p.isRegisteredDRep(neutral(drep)));
+    assertArrayEquals(poolId, p.delegationOf(neutral(staker)).orElseThrow());
 
     p.rollbackToOrigin();
     assertEquals(0, p.registeredPoolCount());
@@ -242,7 +242,12 @@ final class LedgerProjectionTest {
 
     // Settled seed from a snapshot's pool set: the anchor is present and the tip is set, with no
     // undo entry (a rollback into the prefix is refused).
-    p.seedPoolMetadata(Map.of(poolHex, ref), snap);
+    p.seedPoolMetadata(
+        Map.of(
+            poolHex,
+            new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor(
+                ref.url(), ref.hash())),
+        snap);
     assertEquals(1, p.poolAnchors().size());
     assertEquals("https://snapshot-pool/meta.json", p.poolMetadata(poolId).orElseThrow().url());
     assertEquals(snap, p.tip().orElseThrow(), "seed sets the tip");
@@ -272,11 +277,11 @@ final class LedgerProjectionTest {
     assertEquals(
         "https://pool.example/meta.json", restored.poolMetadata(poolId).orElseThrow().url());
     assertEquals(1_000_000L, restored.poolParams().get(poolHex).pledge());
-    assertArrayEquals(poolId, restored.delegationOf(staker).orElseThrow());
+    assertArrayEquals(poolId, restored.delegationOf(neutral(staker)).orElseThrow());
     assertEquals(1, restored.delegations().size());
-    assertTrue(restored.isRegisteredDRep(drep));
+    assertTrue(restored.isRegisteredDRep(neutral(drep)));
     assertEquals(1, restored.dreps().size());
-    assertEquals("https://drep.example/meta.json", restored.drepAnchors().get(drep).url());
+    assertEquals("https://drep.example/meta.json", restored.drepAnchors().get(neutral(drep)).url());
     assertEquals(2, restored.proposalAnchors().size() + restored.constitutionAnchors().size());
     assertEquals(1, restored.voteAnchors().size());
     assertEquals(2, restored.tabledProposalCount());
@@ -303,10 +308,10 @@ final class LedgerProjectionTest {
                     Fixtures.txCerts(0x20, List.of(new Cert.UnRegDRep(drep, 500L)))))));
 
     restored.rollbackTo(baseline);
-    assertTrue(restored.isRegisteredDRep(drep));
+    assertTrue(restored.isRegisteredDRep(neutral(drep)));
     assertThrows(
         IllegalArgumentException.class, () -> restored.rollbackTo(Fixtures.point(50, 0x50)));
-    assertTrue(restored.isRegisteredDRep(drep));
+    assertTrue(restored.isRegisteredDRep(neutral(drep)));
   }
 
   @Test
@@ -316,7 +321,7 @@ final class LedgerProjectionTest {
 
     snapshot.pools().get(poolHex)[0] ^= 0x7F;
     p.poolVrfs().get(poolHex)[1] ^= 0x7F;
-    p.delegations().get(staker)[0] ^= 0x7F;
+    p.delegations().get(neutral(staker))[0] ^= 0x7F;
     p.dreps().iterator().next().hash()[0] ^= 0x7F;
 
     LedgerProjection.PoolParams params = p.poolParams().get(poolHex);
@@ -324,8 +329,8 @@ final class LedgerProjectionTest {
     params.owners().get(0)[0] ^= 0x7F;
 
     assertArrayEquals(vrf, p.poolVrf(poolId).orElseThrow());
-    assertArrayEquals(poolId, p.delegationOf(staker).orElseThrow());
-    assertTrue(p.isRegisteredDRep(drep));
+    assertArrayEquals(poolId, p.delegationOf(neutral(staker)).orElseThrow());
+    assertTrue(p.isRegisteredDRep(neutral(drep)));
     assertArrayEquals(Fixtures.bytes(29, 0x44), p.poolParams().get(poolHex).rewardAccount());
     assertArrayEquals(Fixtures.hash28(0x77), p.poolParams().get(poolHex).owners().get(0));
   }
@@ -344,5 +349,11 @@ final class LedgerProjectionTest {
                     null,
                     false))));
     assertEquals(0, p.registeredPoolCount(), "phase-2-failed tx registers no pool");
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential
+      neutral(Credential credential) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+        credential.isScript(), credential.hash());
   }
 }

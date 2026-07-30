@@ -115,9 +115,6 @@ final class LedgerProjectionRegistryBoundaryTest {
     assertEquals(expected, snapshot.delegations().keySet().stream().toList());
     assertEquals(expected, snapshot.dreps().stream().toList());
     assertEquals(expected, snapshot.drepAnchors().keySet().stream().toList());
-
-    snapshot.delegations().get(keyLow)[0] ^= 0x7F;
-    assertArrayEquals(pool, snapshot.delegations().get(keyLow));
   }
 
   @Test

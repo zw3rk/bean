@@ -59,7 +59,9 @@ final class LedgerProjectionCertificateEventBoundaryTest {
       assertArrayEquals(
           POOL,
           projection
-              .delegationOf(com.zw3rk.bean.ledger.conway.Credential.keyHash(STAKE))
+              .delegationOf(
+                  new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+                      false, STAKE))
               .orElseThrow());
       assertEquals(METADATA_URL, projection.poolMetadata(POOL).orElseThrow().url());
     }

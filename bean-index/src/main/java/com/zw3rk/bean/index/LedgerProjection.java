@@ -18,15 +18,18 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -55,16 +58,19 @@ import java.util.Set;
 public final class LedgerProjection {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final Comparator<Credential> CREDENTIAL_ORDER =
+      Comparator.comparing(Credential::script)
+          .thenComparing((left, right) -> Arrays.compareUnsigned(left.hash(), right.hash()));
 
   /** Settled export state. Rollback undo entries are intentionally not part of the snapshot. */
   public record Snapshot(
       IndexPoint tip,
       Map<String, byte[]> pools,
-      Map<String, Cert.PoolRegister.MetadataRef> poolMetadata,
+      Map<String, Anchor> poolMetadata,
       Map<String, PoolParams> poolParams,
       Map<Credential, byte[]> delegations,
       Set<Credential> dreps,
-      Map<Credential, Cert.Anchor> drepAnchors,
+      Map<Credential, Anchor> drepAnchors,
       Map<String, Cert.Anchor> proposalAnchors,
       Map<String, Cert.Anchor> constitutionAnchors,
       Map<String, Cert.Anchor> voteAnchors,
@@ -85,13 +91,13 @@ public final class LedgerProjection {
   }
 
   private final Map<String, byte[]> pools = new HashMap<>(); // hex poolId -> vrf key hash
-  private final Map<String, Cert.PoolRegister.MetadataRef> poolMetadata =
+  private final Map<String, Anchor> poolMetadata =
       new HashMap<>(); // hex poolId -> SMASH metadata anchor (url + hash), for pools that have one
   private final Map<String, PoolParams> poolParams =
       new HashMap<>(); // hex poolId -> on-chain registration params (rollback-aware), for pool_dim
   private final Map<Credential, byte[]> delegations = new HashMap<>(); // stake cred -> poolId
   private final Set<Credential> dreps = new HashSet<>();
-  private final Map<Credential, Cert.Anchor> drepAnchors =
+  private final Map<Credential, Anchor> drepAnchors =
       new HashMap<>(); // DRep cred -> registration metadata anchor (url + hash), for the archive
   // Governance anchors for the metadata archive, keyed by a subject string (rollback-aware):
   private final Map<String, Cert.Anchor> proposalAnchors = new HashMap<>(); // "txIdHex#index"
@@ -132,10 +138,7 @@ public final class LedgerProjection {
       Optional<Long> retiredEpoch) {
     public PoolParams {
       rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
-      owners =
-          owners == null
-              ? List.of()
-              : owners.stream().map(byte[]::clone).toList();
+      owners = owners == null ? List.of() : owners.stream().map(byte[]::clone).toList();
       relays = relays == null ? List.of() : List.copyOf(relays);
       retiredEpoch = retiredEpoch == null ? Optional.empty() : retiredEpoch;
     }
@@ -163,18 +166,17 @@ public final class LedgerProjection {
 
   /**
    * Seed the pool metadata anchors from a node snapshot's registered-pool set (e.g. {@link
-   * com.zw3rk.bean.ledger.conway.SnapshotLoader#loadStakePoolMetadata}) as a settled prefix,
-   * and set the tip. No undo log is created — a later {@link #apply} folds the post-snapshot tail
-   * on top; a rollback into the seeded prefix is refused. Without this the anchor archive
-   * (Workstream E) is blind to pre-snapshot pools' SMASH metadata until each pool happens to
-   * re-register.
+   * com.zw3rk.bean.ledger.conway.api.LedgerRegistrySnapshotProjection#poolMetadata}) as a
+   * settled prefix, and set the tip. No undo log is created — a later {@link #apply} folds the
+   * post-snapshot tail on top; a rollback into the seeded prefix is refused. Without this the
+   * anchor archive (Workstream E) is blind to pre-snapshot pools' SMASH metadata until each pool
+   * happens to re-register.
    *
    * <p>Scope: pool metadata only. Seeding DRep / governance anchors from the snapshot's VState /
    * ConwayGovState is the next increment (those are Conway-native, so a from-genesis fold already
    * sees them; the gap is purely the snapshot-bootstrap path).
    */
-  public void seedPoolMetadata(
-      Map<String, Cert.PoolRegister.MetadataRef> anchors, IndexPoint snapshotTip) {
+  public void seedPoolMetadata(Map<String, Anchor> anchors, IndexPoint snapshotTip) {
     Objects.requireNonNull(anchors, "anchors");
     Objects.requireNonNull(snapshotTip, "snapshotTip");
     poolMetadata.putAll(anchors);
@@ -233,12 +235,9 @@ public final class LedgerProjection {
         byte[] prev = pools.put(id, registration.vrfKeyHash());
         undo.add(() -> restore(pools, id, prev));
         // The latest registration sets (or, with no anchor, clears) the pool's metadata pointer.
-        Cert.PoolRegister.MetadataRef prevMeta;
+        Anchor prevMeta;
         if (registration.metadata().isPresent()) {
-          var metadata = registration.metadata().get();
-          prevMeta =
-              poolMetadata.put(
-                  id, new Cert.PoolRegister.MetadataRef(metadata.url(), metadata.hash()));
+          prevMeta = poolMetadata.put(id, registration.metadata().get());
         } else {
           prevMeta = poolMetadata.remove(id);
         }
@@ -263,7 +262,7 @@ public final class LedgerProjection {
         if (prev != null) {
           undo.add(() -> pools.put(id, prev));
         }
-        Cert.PoolRegister.MetadataRef prevMeta = poolMetadata.remove(id);
+        Anchor prevMeta = poolMetadata.remove(id);
         if (prevMeta != null) {
           undo.add(() -> poolMetadata.put(id, prevMeta));
         }
@@ -285,7 +284,7 @@ public final class LedgerProjection {
               .pool()
               .ifPresent(
                   pool -> {
-                    Credential stake = credential(delegation.credential());
+                    Credential stake = delegation.credential();
                     byte[] prev = delegations.put(stake, pool.id());
                     undo.add(() -> restore(delegations, stake, prev));
                   });
@@ -297,7 +296,7 @@ public final class LedgerProjection {
   private void foldDRepEvent(Undo undo, LedgerStateEventProjection.DRepEvent event) {
     switch (event) {
       case LedgerStateEventProjection.DRepRegistered registration -> {
-        Credential drep = credential(registration.credential());
+        Credential drep = registration.credential();
         if (dreps.add(drep)) {
           undo.add(() -> dreps.remove(drep));
         }
@@ -305,26 +304,21 @@ public final class LedgerProjection {
             .anchor()
             .ifPresent(
                 anchor -> {
-                  Cert.Anchor prevAnchor =
-                      drepAnchors.put(drep, new Cert.Anchor(anchor.url(), anchor.hash()));
+                  Anchor prevAnchor = drepAnchors.put(drep, anchor);
                   undo.add(() -> putOrRemove(drepAnchors, drep, prevAnchor));
                 });
       }
       case LedgerStateEventProjection.DRepUnregistered unregistration -> {
-        Credential drep = credential(unregistration.credential());
+        Credential drep = unregistration.credential();
         if (dreps.remove(drep)) {
           undo.add(() -> dreps.add(drep));
         }
-        Cert.Anchor prevAnchor = drepAnchors.remove(drep);
+        Anchor prevAnchor = drepAnchors.remove(drep);
         if (prevAnchor != null) {
           undo.add(() -> drepAnchors.put(drep, prevAnchor));
         }
       }
     }
-  }
-
-  private static Credential credential(LedgerStateEventProjection.Credential credential) {
-    return new Credential(credential.script(), credential.hash());
   }
 
   /**
@@ -424,7 +418,9 @@ public final class LedgerProjection {
     pools.clear();
     snapshot.pools().forEach((poolId, vrf) -> pools.put(poolId, vrf.clone()));
     poolMetadata.clear();
-    snapshot.poolMetadata().forEach((poolId, ref) -> poolMetadata.put(poolId, copyMetadata(ref)));
+    snapshot
+        .poolMetadata()
+        .forEach((poolId, ref) -> poolMetadata.put(poolId, copyNeutralAnchor(ref)));
     poolParams.clear();
     snapshot
         .poolParams()
@@ -438,11 +434,10 @@ public final class LedgerProjection {
     drepAnchors.clear();
     snapshot
         .drepAnchors()
-        .forEach((drep, anchor) -> drepAnchors.put(copyCredential(drep), copyAnchor(anchor)));
+        .forEach(
+            (drep, anchor) -> drepAnchors.put(copyCredential(drep), copyNeutralAnchor(anchor)));
     proposalAnchors.clear();
-    snapshot
-        .proposalAnchors()
-        .forEach((id, anchor) -> proposalAnchors.put(id, copyAnchor(anchor)));
+    snapshot.proposalAnchors().forEach((id, anchor) -> proposalAnchors.put(id, copyAnchor(anchor)));
     constitutionAnchors.clear();
     snapshot
         .constitutionAnchors()
@@ -469,7 +464,9 @@ public final class LedgerProjection {
     return vrf == null ? Optional.empty() : Optional.of(vrf.clone());
   }
 
-  /** All currently registered pools' VRF key hashes, keyed by hex pool id. Returns cloned values. */
+  /**
+   * All currently registered pools' VRF key hashes, keyed by hex pool id. Returns cloned values.
+   */
   public Map<String, byte[]> poolVrfs() {
     return copyByteMap(pools);
   }
@@ -480,7 +477,7 @@ public final class LedgerProjection {
    * com.zw3rk.bean.index.pool.PoolMetadataResolver}). Empty when the pool has no metadata
    * pointer or is unknown.
    */
-  public Optional<Cert.PoolRegister.MetadataRef> poolMetadata(byte[] poolId) {
+  public Optional<Anchor> poolMetadata(byte[] poolId) {
     return Optional.ofNullable(poolMetadata.get(HEX.formatHex(poolId)));
   }
 
@@ -490,7 +487,7 @@ public final class LedgerProjection {
    * Returns an unmodifiable snapshot. (DRep/governance anchors join this once ledger-conway retains
    * them — see lode/plan/bean-sentry-enrichment-design.md §E.)
    */
-  public Map<String, Cert.PoolRegister.MetadataRef> poolAnchors() {
+  public Map<String, Anchor> poolAnchors() {
     return copyMetadataMap(poolMetadata);
   }
 
@@ -509,7 +506,7 @@ public final class LedgerProjection {
    * credential — the DRep half of the {@code anchor} archive feed (Workstream E). Unmodifiable
    * snapshot.
    */
-  public Map<Credential, Cert.Anchor> drepAnchors() {
+  public Map<Credential, Anchor> drepAnchors() {
     return copyCredentialAnchorMap(drepAnchors);
   }
 
@@ -579,12 +576,11 @@ public final class LedgerProjection {
     return Collections.unmodifiableMap(copy);
   }
 
-  private static Map<String, Cert.PoolRegister.MetadataRef> copyMetadataMap(
-      Map<String, Cert.PoolRegister.MetadataRef> input) {
-    Map<String, Cert.PoolRegister.MetadataRef> copy = new LinkedHashMap<>();
+  private static Map<String, Anchor> copyMetadataMap(Map<String, Anchor> input) {
+    Map<String, Anchor> copy = new LinkedHashMap<>();
     input.entrySet().stream()
         .sorted(Map.Entry.comparingByKey())
-        .forEach(e -> copy.put(e.getKey(), copyMetadata(e.getValue())));
+        .forEach(e -> copy.put(e.getKey(), copyNeutralAnchor(e.getValue())));
     return Collections.unmodifiableMap(copy);
   }
 
@@ -599,25 +595,22 @@ public final class LedgerProjection {
   private static Map<Credential, byte[]> copyCredentialByteMap(Map<Credential, byte[]> input) {
     Map<Credential, byte[]> copy = new LinkedHashMap<>();
     input.entrySet().stream()
-        .sorted(Map.Entry.comparingByKey((a, b) -> a.toString().compareTo(b.toString())))
+        .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
         .forEach(e -> copy.put(copyCredential(e.getKey()), e.getValue().clone()));
     return Collections.unmodifiableMap(copy);
   }
 
   private static Set<Credential> copyCredentialSet(Set<Credential> input) {
     Set<Credential> copy = new LinkedHashSet<>();
-    input.stream()
-        .sorted((a, b) -> a.toString().compareTo(b.toString()))
-        .forEach(c -> copy.add(copyCredential(c)));
+    input.stream().sorted(CREDENTIAL_ORDER).forEach(c -> copy.add(copyCredential(c)));
     return Collections.unmodifiableSet(copy);
   }
 
-  private static Map<Credential, Cert.Anchor> copyCredentialAnchorMap(
-      Map<Credential, Cert.Anchor> input) {
-    Map<Credential, Cert.Anchor> copy = new LinkedHashMap<>();
+  private static Map<Credential, Anchor> copyCredentialAnchorMap(Map<Credential, Anchor> input) {
+    Map<Credential, Anchor> copy = new LinkedHashMap<>();
     input.entrySet().stream()
-        .sorted(Map.Entry.comparingByKey((a, b) -> a.toString().compareTo(b.toString())))
-        .forEach(e -> copy.put(copyCredential(e.getKey()), copyAnchor(e.getValue())));
+        .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
+        .forEach(e -> copy.put(copyCredential(e.getKey()), copyNeutralAnchor(e.getValue())));
     return Collections.unmodifiableMap(copy);
   }
 
@@ -629,9 +622,8 @@ public final class LedgerProjection {
     return Collections.unmodifiableMap(copy);
   }
 
-  private static Cert.PoolRegister.MetadataRef copyMetadata(
-      Cert.PoolRegister.MetadataRef metadata) {
-    return new Cert.PoolRegister.MetadataRef(metadata.url(), metadata.hash());
+  private static Anchor copyNeutralAnchor(Anchor anchor) {
+    return new Anchor(anchor.url(), anchor.hash());
   }
 
   private static Cert.Anchor copyAnchor(Cert.Anchor anchor) {
@@ -650,7 +642,7 @@ public final class LedgerProjection {
   }
 
   private static Credential copyCredential(Credential credential) {
-    return new Credential(credential.isScript(), credential.hash());
+    return new Credential(credential.script(), credential.hash());
   }
 
   private static GovState copyGovState(GovState state) {
@@ -704,12 +696,12 @@ public final class LedgerProjection {
       case Governance.GovAction.UpdateCommittee a ->
           new Governance.GovAction.UpdateCommittee(
               a.prevActionId().map(LedgerProjection::copyGovActionId),
-              a.removed().stream().map(LedgerProjection::copyCredential).toList(),
+              a.removed().stream().map(LedgerProjection::copyRawCredential).toList(),
               a.added().stream()
                   .map(
                       m ->
                           new Governance.CommitteeMember(
-                              copyCredential(m.coldCredential()), m.epoch()))
+                              copyRawCredential(m.coldCredential()), m.epoch()))
                   .toList(),
               a.quorum());
       case Governance.GovAction.NewConstitution a ->
@@ -727,6 +719,12 @@ public final class LedgerProjection {
 
   private static Governance.Voter copyVoter(Governance.Voter voter) {
     return new Governance.Voter(voter.role(), voter.hash());
+  }
+
+  private static com.zw3rk.bean.ledger.conway.Credential copyRawCredential(
+      com.zw3rk.bean.ledger.conway.Credential credential) {
+    return new com.zw3rk.bean.ledger.conway.Credential(
+        credential.isScript(), credential.hash());
   }
 
   private static int compareGovActionId(Governance.GovActionId a, Governance.GovActionId b) {

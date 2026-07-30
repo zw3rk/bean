@@ -75,7 +75,7 @@ final class Regression_24_DrepVotingPower {
 
     ToLongFunction<Credential> stake = c -> Map.of(staker, 42_000_000L).getOrDefault(c, 0L);
     ScanGovApi api = new ScanGovApi(ledger, gov, stake);
-    String drepJson = api.drep(drep).orElseThrow();
+    String drepJson = api.drep(Fixtures.registryCredential(drep)).orElseThrow();
     assertTrue(drepJson.contains("\"votingPower\":42000000"), drepJson);
   }
 }

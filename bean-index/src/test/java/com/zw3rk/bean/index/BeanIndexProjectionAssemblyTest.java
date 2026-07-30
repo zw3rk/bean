@@ -49,6 +49,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -863,10 +864,11 @@ final class BeanIndexProjectionAssemblyTest {
     assertPoolParamsEquals(
         expectedLedger.poolParams().get(poolHex), actualLedger.poolParams().get(poolHex));
     assertOptionalBytesEquals(
-        expectedLedger.delegationOf(fixture.staker()), actualLedger.delegationOf(fixture.staker()));
+        expectedLedger.delegationOf(neutral(fixture.staker())),
+        actualLedger.delegationOf(neutral(fixture.staker())));
     assertEquals(
-        expectedLedger.isRegisteredDRep(fixture.drep()),
-        actualLedger.isRegisteredDRep(fixture.drep()));
+        expectedLedger.isRegisteredDRep(neutral(fixture.drep())),
+        actualLedger.isRegisteredDRep(neutral(fixture.drep())));
     assertEquals(expectedLedger.drepCount(), actualLedger.drepCount());
     assertEquals(expectedLedger.tabledProposalCount(), actualLedger.tabledProposalCount());
     assertProposalEquals(
@@ -977,15 +979,12 @@ final class BeanIndexProjectionAssemblyTest {
     assertArrayEquals(expected.assetName(), actual.assetName());
   }
 
-  private static void assertMetadataRefEquals(
-      Optional<Cert.PoolRegister.MetadataRef> expected,
-      Optional<Cert.PoolRegister.MetadataRef> actual) {
+  private static void assertMetadataRefEquals(Optional<Anchor> expected, Optional<Anchor> actual) {
     assertEquals(expected.isPresent(), actual.isPresent());
     expected.ifPresent(metadata -> assertMetadataRefEquals(metadata, actual.orElseThrow()));
   }
 
-  private static void assertMetadataRefEquals(
-      Cert.PoolRegister.MetadataRef expected, Cert.PoolRegister.MetadataRef actual) {
+  private static void assertMetadataRefEquals(Anchor expected, Anchor actual) {
     assertEquals(expected.url(), actual.url());
     assertArrayEquals(expected.hash(), actual.hash());
   }
@@ -1050,6 +1049,12 @@ final class BeanIndexProjectionAssemblyTest {
     assertEquals(expected, projections.dexPools().tip().orElseThrow());
     assertEquals(expected, projections.dexTrades().tip().orElseThrow());
     assertEquals(expected, projections.ledgerProjection().tip().orElseThrow());
+  }
+
+  private static com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential
+      neutral(Credential credential) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+        credential.isScript(), credential.hash());
   }
 
   private static ProjectionBundleStore.Bundle emptyBundleAt(IndexPoint tip) {

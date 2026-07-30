@@ -19,6 +19,7 @@ package com.zw3rk.bean.index.http.scan;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.index.Fixtures;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
@@ -41,25 +42,41 @@ final class ScanGovVoteMatchTest {
   @Test
   void keyDrepMatchesOnlyKeyVoteWithSameHash() {
     Credential keyDrep = Credential.keyHash(hash(0xAA));
-    assertTrue(ScanGovApi.matchesDrep(new Voter(Role.DREP_KEY, hash(0xAA)), keyDrep));
+    assertTrue(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.DREP_KEY, hash(0xAA)), Fixtures.registryCredential(keyDrep)));
     // Same hash, but a SCRIPT-role vote — the bug was a hash-only match that wrongly included it.
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.DREP_SCRIPT, hash(0xAA)), keyDrep));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.DREP_SCRIPT, hash(0xAA)), Fixtures.registryCredential(keyDrep)));
     // Different hash → no match.
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.DREP_KEY, hash(0xBB)), keyDrep));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.DREP_KEY, hash(0xBB)), Fixtures.registryCredential(keyDrep)));
   }
 
   @Test
   void scriptDrepMatchesOnlyScriptVoteWithSameHash() {
     Credential scriptDrep = Credential.scriptHash(hash(0xAA));
-    assertTrue(ScanGovApi.matchesDrep(new Voter(Role.DREP_SCRIPT, hash(0xAA)), scriptDrep));
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.DREP_KEY, hash(0xAA)), scriptDrep));
+    assertTrue(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.DREP_SCRIPT, hash(0xAA)), Fixtures.registryCredential(scriptDrep)));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.DREP_KEY, hash(0xAA)), Fixtures.registryCredential(scriptDrep)));
   }
 
   @Test
   void nonDrepVotersNeverMatch() {
     Credential keyDrep = Credential.keyHash(hash(0xAA));
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.POOL_KEY, hash(0xAA)), keyDrep));
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.CC_HOT_KEY, hash(0xAA)), keyDrep));
-    assertFalse(ScanGovApi.matchesDrep(new Voter(Role.CC_HOT_SCRIPT, hash(0xAA)), keyDrep));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.POOL_KEY, hash(0xAA)), Fixtures.registryCredential(keyDrep)));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.CC_HOT_KEY, hash(0xAA)), Fixtures.registryCredential(keyDrep)));
+    assertFalse(
+        ScanGovApi.matchesDrep(
+            new Voter(Role.CC_HOT_SCRIPT, hash(0xAA)), Fixtures.registryCredential(keyDrep)));
   }
 }

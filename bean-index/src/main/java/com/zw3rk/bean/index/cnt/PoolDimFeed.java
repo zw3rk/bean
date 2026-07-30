@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.cnt;
 
 import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -146,8 +146,8 @@ public final class PoolDimFeed {
       byte[] idBytes = HEX.parseHex(idHex);
       LedgerProjection.PoolParams p = e.getValue();
       String vrfHex = projection.poolVrf(idBytes).map(HEX::formatHex).orElse("");
-      Optional<Cert.PoolRegister.MetadataRef> meta = projection.poolMetadata(idBytes);
-      String metaUrl = meta.map(Cert.PoolRegister.MetadataRef::url).orElse("");
+      Optional<Anchor> meta = projection.poolMetadata(idBytes);
+      String metaUrl = meta.map(Anchor::url).orElse("");
       String metaHash = meta.map(m -> HEX.formatHex(m.hash())).orElse("");
       out.add(
           new PoolDimRecord(

@@ -18,7 +18,7 @@ package com.zw3rk.bean.index.pool;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.index.http.JsonParser;
-import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,11 +33,11 @@ import java.util.Optional;
 
 /**
  * Resolves a stake pool's off-chain metadata — the SMASH role (ADR-0011) — from the metadata anchor
- * a pool-registration cert carries ({@link Cert.PoolRegister.MetadataRef}: a URL + a Blake2b-256
- * hash). It fetches the URL, <b>verifies {@code Blake2b-256(body) == hash} fail-closed</b> (SMASH
- * must reject metadata that does not match the on-chain registration), and parses the JSON {@code
- * {name, ticker, homepage, description}} into a {@link PoolMetadata}. Mirrors the CIP-26 registry
- * fetcher; verification is the same on-chain-hash-vs-fetched-bytes check the chain pins.
+ * a pool-registration cert carries ({@link Anchor}: a URL + a Blake2b-256 hash). It fetches the
+ * URL, <b>verifies {@code Blake2b-256(body) == hash} fail-closed</b> (SMASH must reject metadata
+ * that does not match the on-chain registration), and parses the JSON {@code {name, ticker,
+ * homepage, description}} into a {@link PoolMetadata}. Mirrors the CIP-26 registry fetcher;
+ * verification is the same on-chain-hash-vs-fetched-bytes check the chain pins.
  */
 public final class PoolMetadataResolver {
 
@@ -56,8 +56,7 @@ public final class PoolMetadataResolver {
    * fetched bytes' hash does not match {@code ref.hash()} (rejected, not trusted). Other non-200s
    * throw.
    */
-  public Optional<PoolMetadata> resolve(Cert.PoolRegister.MetadataRef ref)
-      throws IOException, InterruptedException {
+  public Optional<PoolMetadata> resolve(Anchor ref) throws IOException, InterruptedException {
     HttpResponse<byte[]> resp =
         http.send(
             HttpRequest.newBuilder(URI.create(ref.url())).GET().build(),

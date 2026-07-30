@@ -82,7 +82,7 @@ final class ScanGovVotingPowerTest {
   @Test
   void servesStakeWeightedVotingPower() {
     ScanGovApi api = new ScanGovApi(ledger(), tracker(), stake);
-    String drep = api.drep(drepA).orElseThrow();
+    String drep = api.drep(Fixtures.registryCredential(drepA)).orElseThrow();
     // s1 (12M) + s2 (8M) = 20M.
     assertTrue(drep.contains("\"votingPower\":20000000"), drep);
   }
@@ -90,7 +90,7 @@ final class ScanGovVotingPowerTest {
   @Test
   void registeredDRepWithNoDelegatorsHasZeroPower() {
     ScanGovApi api = new ScanGovApi(ledger(), tracker(), stake);
-    String drep = api.drep(drepEmpty).orElseThrow();
+    String drep = api.drep(Fixtures.registryCredential(drepEmpty)).orElseThrow();
     assertTrue(drep.contains("\"votingPower\":0"), drep);
   }
 
@@ -98,9 +98,17 @@ final class ScanGovVotingPowerTest {
   void withoutTheGraphOrStakeSourceVotingPowerStaysStubbed() {
     // No tracker/stake source → honest null stub (the default single-arg constructor path).
     ScanGovApi stubbed = new ScanGovApi(ledger());
-    assertTrue(stubbed.drep(drepA).orElseThrow().contains("\"votingPower\":null"));
+    assertTrue(
+        stubbed
+            .drep(Fixtures.registryCredential(drepA))
+            .orElseThrow()
+            .contains("\"votingPower\":null"));
     // Tracker present but no stake source → still null (cannot weight without stake).
     ScanGovApi noStake = new ScanGovApi(ledger(), tracker(), null);
-    assertTrue(noStake.drep(drepA).orElseThrow().contains("\"votingPower\":null"));
+    assertTrue(
+        noStake
+            .drep(Fixtures.registryCredential(drepA))
+            .orElseThrow()
+            .contains("\"votingPower\":null"));
   }
 }

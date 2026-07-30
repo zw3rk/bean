@@ -191,7 +191,7 @@ final class ScanGovNetworkEpochTest {
     ScanGovApi api = new ScanGovApi(govLedger());
     assertTrue(api.dreps().contains("https://drep.example/meta"));
 
-    String drep = api.drep(Credential.keyHash(drepHash)).orElseThrow();
+    String drep = api.drep(Fixtures.registryCredential(Credential.keyHash(drepHash))).orElseThrow();
     assertTrue(drep.contains("\"registered\":true"), drep);
     assertTrue(drep.contains("\"vote\":\"YES\""), drep);
     assertTrue(drep.contains("\"votingPower\":null"), drep); // stubbed
@@ -203,7 +203,7 @@ final class ScanGovNetworkEpochTest {
     assertTrue(proposals.contains("\"abstain\":1"), proposals);
 
     // Unknown DRep → empty.
-    assertTrue(api.drep(Credential.keyHash(new byte[28])).isEmpty());
+    assertTrue(api.drep(Fixtures.registryCredential(Credential.keyHash(new byte[28]))).isEmpty());
   }
 
   @Test

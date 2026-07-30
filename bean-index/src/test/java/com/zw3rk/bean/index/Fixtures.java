@@ -45,6 +45,13 @@ public final class Fixtures {
 
   private Fixtures() {}
 
+  /** Convert a raw ledger fixture credential to the owner-neutral registry projection value. */
+  public static com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential
+      registryCredential(Credential credential) {
+    return new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+        credential.isScript(), credential.hash());
+  }
+
   public static byte[] bytes(int len, int fill) {
     byte[] b = new byte[len];
     Arrays.fill(b, (byte) fill);

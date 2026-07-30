@@ -20,10 +20,11 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
 import com.zw3rk.bean.index.LedgerStateEvents;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -42,8 +43,8 @@ public final class AnchorFeed {
   public static List<MetadataArchive.AnchorRecord> poolAnchors(
       LedgerProjection projection, String network) {
     List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
-    for (Map.Entry<String, Cert.PoolRegister.MetadataRef> e : projection.poolAnchors().entrySet()) {
-      Cert.PoolRegister.MetadataRef ref = e.getValue();
+    for (Map.Entry<String, Anchor> e : projection.poolAnchors().entrySet()) {
+      Anchor ref = e.getValue();
       out.add(new MetadataArchive.AnchorRecord(network, "pool", e.getKey(), ref.url(), ref.hash()));
     }
     return out;
@@ -146,9 +147,9 @@ public final class AnchorFeed {
   public static List<MetadataArchive.AnchorRecord> drepAnchors(
       LedgerProjection projection, String network) {
     List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
-    for (Map.Entry<Credential, Cert.Anchor> e : projection.drepAnchors().entrySet()) {
+    for (Map.Entry<Credential, Anchor> e : projection.drepAnchors().entrySet()) {
       Credential cred = e.getKey();
-      Cert.Anchor anchor = e.getValue();
+      Anchor anchor = e.getValue();
       out.add(
           new MetadataArchive.AnchorRecord(
               network, "drep", credentialSubject(cred), anchor.url(), anchor.hash()));
@@ -157,10 +158,6 @@ public final class AnchorFeed {
   }
 
   private static String credentialSubject(Credential cred) {
-    return (cred.isScript() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
-  }
-
-  private static String credentialSubject(LedgerStateEventProjection.Credential cred) {
     return (cred.script() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
   }
 

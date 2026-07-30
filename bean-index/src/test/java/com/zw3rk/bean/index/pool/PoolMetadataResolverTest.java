@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
@@ -61,22 +61,19 @@ final class PoolMetadataResolverTest {
       PoolMetadataResolver resolver = new PoolMetadataResolver();
 
       // Correct on-chain hash → fetched, verified, parsed.
-      PoolMetadata ok =
-          resolver
-              .resolve(new Cert.PoolRegister.MetadataRef(url, Blake2b.hash256(body)))
-              .orElseThrow();
+      PoolMetadata ok = resolver.resolve(new Anchor(url, Blake2b.hash256(body))).orElseThrow();
       assertEquals("BEAN", ok.ticker());
 
       // Wrong hash → rejected (fail-closed), not trusted.
       assertTrue(
-          resolver.resolve(new Cert.PoolRegister.MetadataRef(url, new byte[32])).isEmpty(),
+          resolver.resolve(new Anchor(url, new byte[32])).isEmpty(),
           "metadata whose hash does not match the registration is rejected");
 
       // Absent metadata (404) → empty.
       assertTrue(
           resolver
               .resolve(
-                  new Cert.PoolRegister.MetadataRef(
+                  new Anchor(
                       "http://127.0.0.1:" + server.getAddress().getPort() + "/missing.json",
                       new byte[32]))
               .isEmpty());

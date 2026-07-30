@@ -22,13 +22,12 @@ import com.zw3rk.bean.index.LedgerProjection.PoolParams;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -232,7 +231,7 @@ public final class ScanPoolApi {
 
   private int delegatorCount(String idHex) {
     int n = 0;
-    for (Map.Entry<Credential, byte[]> e : ledger.delegations().entrySet()) {
+    for (var e : ledger.delegations().entrySet()) {
       if (HEX.formatHex(e.getValue()).equals(idHex)) {
         n++;
       }
@@ -252,7 +251,7 @@ public final class ScanPoolApi {
     return arr.build();
   }
 
-  private static String metadata(Cert.PoolRegister.MetadataRef ref) {
+  private static String metadata(Anchor ref) {
     return Json.obj().str("url", ref.url()).str("metadataHash", HEX.formatHex(ref.hash())).build();
   }
 }

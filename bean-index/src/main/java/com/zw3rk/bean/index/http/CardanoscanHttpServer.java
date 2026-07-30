@@ -45,10 +45,10 @@ import com.zw3rk.bean.index.http.scan.ScanTxApi;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.net.URLDecoder;
@@ -888,7 +888,7 @@ public final class CardanoscanHttpServer implements AutoCloseable {
    * and the script-cred variant are not yet distinguished — a hex hash is read as a key credential.
    */
   private static Credential drepCredential(String s) {
-    return Credential.keyHash(HEX.parseHex(s));
+    return new Credential(false, HEX.parseHex(s));
   }
 
   /** A governance action id: {@code txIdHex#index}. */

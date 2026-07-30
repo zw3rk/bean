@@ -21,7 +21,6 @@ import com.zw3rk.bean.index.LedgerProjection.PoolParams;
 import com.zw3rk.bean.index.cnt.Bech32;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -29,33 +28,38 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Anchor;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The Tier-2, ledger-accounting read model (ADR-0011) — the Koios-style pool-registry and governance
- * entities derived from {@link LedgerProjection}. Separate from {@link EntityApi} (Tier-1: UTxO /
- * asset / tx) because the data source is the ledger projection, not the index, and the concern is
- * distinct (stake pools, DReps, governance proposals/votes).
+ * The Tier-2, ledger-accounting read model (ADR-0011) — the Koios-style pool-registry and
+ * governance entities derived from {@link LedgerProjection}. Separate from {@link EntityApi}
+ * (Tier-1: UTxO / asset / tx) because the data source is the ledger projection, not the index, and
+ * the concern is distinct (stake pools, DReps, governance proposals/votes).
  *
- * <p><b>What it can and cannot serve.</b> The projection holds the <em>current</em> on-chain registry
- * state folded from certificates: pool params (pledge/cost/margin/owners/relays/metadata/retirement),
- * the registered DRep set + anchors, and the tabled governance proposals + raw votes. It does
- * <em>not</em> hold ledger epoch/reward state — live stake-weighted voting power, per-epoch stake
- * snapshots, reward amounts, committee membership — so those fields are omitted (or surfaced as a
- * {@code null} with a {@code *_note}); see {@code lode/plan/koios-parity-roadmap.md} Phase 4.
+ * <p><b>What it can and cannot serve.</b> The projection holds the <em>current</em> on-chain
+ * registry state folded from certificates: pool params
+ * (pledge/cost/margin/owners/relays/metadata/retirement), the registered DRep set + anchors, and
+ * the tabled governance proposals + raw votes. It does <em>not</em> hold ledger epoch/reward state
+ * — live stake-weighted voting power, per-epoch stake snapshots, reward amounts, committee
+ * membership — so those fields are omitted (or surfaced as a {@code null} with a {@code *_note});
+ * see {@code lode/plan/koios-parity-roadmap.md} Phase 4.
  *
  * <p>Pool ids are emitted as both hex and CIP-5 bech32 ({@code pool1…}); a pool id is the 28-byte
- * Blake2b-224 operator key hash, and the projection keys {@link LedgerProjection#poolParams()} by its
- * hex string.
+ * Blake2b-224 operator key hash, and the projection keys {@link LedgerProjection#poolParams()} by
+ * its hex string.
  */
 public final class LedgerEntityApi {
 
   private static final HexFormat HEX = HexFormat.of();
+
   /** Koios labels live-stake fields it cannot derive here; we omit the value and say why once. */
-  private static final String NEEDS_LEDGER_STATE = "live stake/rewards require ledger epoch state (not indexed)";
+  private static final String NEEDS_LEDGER_STATE =
+      "live stake/rewards require ledger epoch state (not indexed)";
 
   private final LedgerProjection ledger;
 
@@ -73,9 +77,9 @@ public final class LedgerEntityApi {
   }
 
   /**
-   * Pool entity (Koios {@code pool_info} + {@code pool_relays} + {@code pool_metadata} +
-   * {@code pool_retirements} for one pool): full current registry state. Empty when the pool id is
-   * not (and never was) registered in the folded history.
+   * Pool entity (Koios {@code pool_info} + {@code pool_relays} + {@code pool_metadata} + {@code
+   * pool_retirements} for one pool): full current registry state. Empty when the pool id is not
+   * (and never was) registered in the folded history.
    *
    * @param poolId the 28-byte operator key hash
    */
@@ -89,8 +93,7 @@ public final class LedgerEntityApi {
     ledger.poolVrf(poolId).ifPresent(vrf -> o.str("vrf_key_hash", HEX.formatHex(vrf)));
     ledger
         .poolMetadata(poolId)
-        .ifPresentOrElse(
-            ref -> o.raw("metadata", metadataObj(ref)), () -> o.nul("metadata"));
+        .ifPresentOrElse(ref -> o.raw("metadata", metadataObj(ref)), () -> o.nul("metadata"));
     return Optional.of(o.build());
   }
 
@@ -113,7 +116,7 @@ public final class LedgerEntityApi {
         arr.raw(
             Json.obj()
                 .str("stake_credential", credentialHex(e.getKey()))
-                .bool("is_script", e.getKey().isScript())
+                .bool("is_script", e.getKey().script())
                 .nul("live_stake")
                 .build());
         count++;
@@ -147,7 +150,9 @@ public final class LedgerEntityApi {
         Json.obj()
             .str("pool_id", idHex)
             .str("pool_id_bech32", Bech32.encode("pool", poolId))
-            .str("history_note", "current folded params only; per-epoch update history needs ledger state")
+            .str(
+                "history_note",
+                "current folded params only; per-epoch update history needs ledger state")
             .raw("updates", Json.arr().raw(cur.build()).build())
             .build());
   }
@@ -165,7 +170,9 @@ public final class LedgerEntityApi {
                             arr.raw(
                                 Json.obj()
                                     .str("pool_id", idHex)
-                                    .str("pool_id_bech32", Bech32.encode("pool", HEX.parseHex(idHex)))
+                                    .str(
+                                        "pool_id_bech32",
+                                        Bech32.encode("pool", HEX.parseHex(idHex)))
                                     .num("retiring_epoch", epoch)
                                     .build())));
     return arr.build();
@@ -198,13 +205,17 @@ public final class LedgerEntityApi {
     ledger
         .governance()
         .votes()
-        .forEach((id, perVoter) -> perVoter.forEach((voter, vote) -> arr.raw(voteJson(id, voter, vote))));
+        .forEach(
+            (id, perVoter) ->
+                perVoter.forEach((voter, vote) -> arr.raw(voteJson(id, voter, vote))));
     return arr.build();
   }
 
-  /** DRep list (Koios {@code drep_list}): every registered DRep credential + its metadata anchor. */
+  /**
+   * DRep list (Koios {@code drep_list}): every registered DRep credential + its metadata anchor.
+   */
   public String dreps() {
-    Map<Credential, Cert.Anchor> anchors = ledger.drepAnchors();
+    Map<Credential, Anchor> anchors = ledger.drepAnchors();
     Json.Arr arr = Json.arr();
     for (Credential drep : ledger.dreps()) {
       arr.raw(drepObj(drep, anchors.get(drep)).build());
@@ -234,7 +245,9 @@ public final class LedgerEntityApi {
     return Optional.of(votesByVoter(v -> isDrep(v.role()) && matchesHash(v.hash(), hash)));
   }
 
-  /** Committee votes (Koios {@code committee_votes}): all CC-hot votes (member mapping not tracked). */
+  /**
+   * Committee votes (Koios {@code committee_votes}): all CC-hot votes (member mapping not tracked).
+   */
   public String committeeVotes() {
     return votesByVoter(v -> v.role() == Role.CC_HOT_KEY || v.role() == Role.CC_HOT_SCRIPT);
   }
@@ -244,12 +257,14 @@ public final class LedgerEntityApi {
     if (!ledger.poolParams().containsKey(HEX.formatHex(poolId))) {
       return Optional.empty();
     }
-    return Optional.of(votesByVoter(v -> v.role() == Role.POOL_KEY && matchesHash(v.hash(), poolId)));
+    return Optional.of(
+        votesByVoter(v -> v.role() == Role.POOL_KEY && matchesHash(v.hash(), poolId)));
   }
 
   // ---- governance helpers ----
 
-  private static String proposalJson(GovActionId id, ProposalProcedure proc, Map<Voter, Vote> votes) {
+  private static String proposalJson(
+      GovActionId id, ProposalProcedure proc, Map<Voter, Vote> votes) {
     int yes = 0;
     int no = 0;
     int abstain = 0;
@@ -296,7 +311,8 @@ public final class LedgerEntityApi {
     Json.Obj o = Json.obj();
     switch (a) {
       case GovAction.ParameterChange pc ->
-          o.str("type", "parameter_change").str("param_update_cbor", HEX.formatHex(pc.protocolParamUpdate()));
+          o.str("type", "parameter_change")
+              .str("param_update_cbor", HEX.formatHex(pc.protocolParamUpdate()));
       case GovAction.HardForkInitiation hf ->
           o.str("type", "hard_fork_initiation")
               .num("major", hf.protocolVersion().major())
@@ -307,7 +323,9 @@ public final class LedgerEntityApi {
               .num("withdrawal_count", tw.rewardAccounts().size());
       case GovAction.NoConfidence nc -> o.str("type", "no_confidence");
       case GovAction.UpdateCommittee uc ->
-          o.str("type", "update_committee").num("added", uc.added().size()).num("removed", uc.removed().size());
+          o.str("type", "update_committee")
+              .num("added", uc.added().size())
+              .num("removed", uc.removed().size());
       case GovAction.NewConstitution ncn -> {
         o.str("type", "new_constitution");
         ncn.scriptHash().ifPresent(h -> o.str("guardrail_script_hash", HEX.formatHex(h)));
@@ -318,11 +336,11 @@ public final class LedgerEntityApi {
     return o;
   }
 
-  private Json.Obj drepObj(Credential drep, Cert.Anchor anchor) {
+  private Json.Obj drepObj(Credential drep, Anchor anchor) {
     Json.Obj o =
         Json.obj()
             .str("drep_id", HEX.formatHex(drep.hash()))
-            .bool("is_script", drep.isScript())
+            .bool("is_script", drep.script())
             .bool("registered", true);
     if (anchor != null) {
       o.raw("anchor", anchorJson(anchor));
@@ -352,13 +370,14 @@ public final class LedgerEntityApi {
   /** The registered DRep credential (key- or script-) matching {@code hash}, or null. */
   private Credential matchingDrep(byte[] hash) {
     if (hash.length != 28) {
-      throw new IllegalArgumentException("drep credential hash must be 28 bytes, was " + hash.length);
+      throw new IllegalArgumentException(
+          "drep credential hash must be 28 bytes, was " + hash.length);
     }
-    Credential key = Credential.keyHash(hash);
+    Credential key = new Credential(false, hash);
     if (ledger.dreps().contains(key)) {
       return key;
     }
-    Credential script = Credential.scriptHash(hash);
+    Credential script = new Credential(true, hash);
     return ledger.dreps().contains(script) ? script : null;
   }
 
@@ -378,7 +397,12 @@ public final class LedgerEntityApi {
     return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
   }
 
-  // ============================== helpers =========================================================
+  private static String anchorJson(Anchor anchor) {
+    return Json.obj().str("url", anchor.url()).str("hash", HEX.formatHex(anchor.hash())).build();
+  }
+
+  // ============================== helpers
+  // =========================================================
 
   /** The shared core pool object (no vrf/metadata — those are added per route). */
   private static Json.Obj poolObj(String idHex, PoolParams p) {
@@ -419,11 +443,13 @@ public final class LedgerEntityApi {
         .build();
   }
 
-  private static String metadataObj(Cert.PoolRegister.MetadataRef ref) {
+  private static String metadataObj(Anchor ref) {
     return Json.obj().str("url", ref.url()).str("hash", HEX.formatHex(ref.hash())).build();
   }
 
-  /** Render a {@code key:HEX}/{@code script:HEX} stake credential as bare hex (Koios uses the hash). */
+  /**
+   * Render a {@code key:HEX}/{@code script:HEX} stake credential as bare hex (Koios uses the hash).
+   */
   private static String credentialHex(Credential cred) {
     return HEX.formatHex(cred.hash());
   }

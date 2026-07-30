@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -185,16 +186,24 @@ public final class ProjectionBundleStore {
     requireSameTip(headerTip, tip, LEDGER);
     Map<String, byte[]> pools = new LinkedHashMap<>();
     readMap(r, "ledger pools", () -> pools.put(r.readTextString(), readBytes(r)));
-    Map<String, Cert.PoolRegister.MetadataRef> poolMetadata = new LinkedHashMap<>();
-    readMap(r, "ledger pool metadata", () -> poolMetadata.put(r.readTextString(), readMetadata(r)));
+    Map<String, LedgerStateEventProjection.Anchor> poolMetadata = new LinkedHashMap<>();
+    readMap(
+        r,
+        "ledger pool metadata",
+        () -> poolMetadata.put(r.readTextString(), readRegistryAnchor(r)));
     Map<String, LedgerProjection.PoolParams> poolParams = new LinkedHashMap<>();
     readMap(r, "ledger pool params", () -> poolParams.put(r.readTextString(), readPoolParams(r)));
-    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
-    readMap(r, "ledger delegations", () -> delegations.put(readCredential(r), readBytes(r)));
-    Set<Credential> dreps = new LinkedHashSet<>();
-    readArray(r, "ledger dreps", () -> dreps.add(readCredential(r)));
-    Map<Credential, Cert.Anchor> drepAnchors = new LinkedHashMap<>();
-    readMap(r, "ledger drep anchors", () -> drepAnchors.put(readCredential(r), readAnchor(r)));
+    Map<LedgerStateEventProjection.Credential, byte[]> delegations = new LinkedHashMap<>();
+    readMap(
+        r, "ledger delegations", () -> delegations.put(readRegistryCredential(r), readBytes(r)));
+    Set<LedgerStateEventProjection.Credential> dreps = new LinkedHashSet<>();
+    readArray(r, "ledger dreps", () -> dreps.add(readRegistryCredential(r)));
+    Map<LedgerStateEventProjection.Credential, LedgerStateEventProjection.Anchor> drepAnchors =
+        new LinkedHashMap<>();
+    readMap(
+        r,
+        "ledger drep anchors",
+        () -> drepAnchors.put(readRegistryCredential(r), readRegistryAnchor(r)));
     Map<String, Cert.Anchor> proposalAnchors = readStringAnchorMap(r, "ledger proposal anchors");
     Map<String, Cert.Anchor> constitutionAnchors =
         readStringAnchorMap(r, "ledger constitution anchors");
@@ -363,7 +372,7 @@ public final class ProjectionBundleStore {
     w.writeMapHeader(snapshot.poolMetadata().size());
     snapshot
         .poolMetadata()
-        .forEach((poolId, ref) -> w.writeText(poolId).writeEncoded(encodeMetadata(ref)));
+        .forEach((poolId, ref) -> w.writeText(poolId).writeEncoded(encodeRegistryAnchor(ref)));
     w.writeMapHeader(snapshot.poolParams().size());
     snapshot
         .poolParams()
@@ -373,18 +382,18 @@ public final class ProjectionBundleStore {
         .delegations()
         .forEach(
             (stake, poolId) -> {
-              writeCredential(w, stake);
+              writeRegistryCredential(w, stake);
               w.writeBytes(poolId);
             });
     w.writeArrayHeader(snapshot.dreps().size());
-    snapshot.dreps().forEach(drep -> writeCredential(w, drep));
+    snapshot.dreps().forEach(drep -> writeRegistryCredential(w, drep));
     w.writeMapHeader(snapshot.drepAnchors().size());
     snapshot
         .drepAnchors()
         .forEach(
             (drep, anchor) -> {
-              writeCredential(w, drep);
-              w.writeEncoded(encodeAnchor(anchor));
+              writeRegistryCredential(w, drep);
+              w.writeEncoded(encodeRegistryAnchor(anchor));
             });
     writeStringAnchorMap(w, snapshot.proposalAnchors());
     writeStringAnchorMap(w, snapshot.constitutionAnchors());
@@ -517,15 +526,15 @@ public final class ProjectionBundleStore {
     return new LedgerProjection.PoolParams(pledge, cost, margin, reward, owners, relays, retired);
   }
 
-  private static byte[] encodeMetadata(Cert.PoolRegister.MetadataRef metadata) {
+  private static byte[] encodeRegistryAnchor(LedgerStateEventProjection.Anchor anchor) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeText(metadata.url()).writeBytes(metadata.hash());
+    w.writeArrayHeader(2).writeText(anchor.url()).writeBytes(anchor.hash());
     return w.toByteArray();
   }
 
-  private static Cert.PoolRegister.MetadataRef readMetadata(CborReader r) {
-    requireArray(r, 2, "metadata ref");
-    return new Cert.PoolRegister.MetadataRef(r.readTextString(), readBytes(r));
+  private static LedgerStateEventProjection.Anchor readRegistryAnchor(CborReader r) {
+    requireArray(r, 2, "registry anchor");
+    return new LedgerStateEventProjection.Anchor(r.readTextString(), readBytes(r));
   }
 
   private static byte[] encodeAnchor(Cert.Anchor anchor) {
@@ -729,6 +738,16 @@ public final class ProjectionBundleStore {
   private static Credential readCredential(CborReader r) {
     requireArray(r, 2, "credential");
     return new Credential(r.readBool(), readBytes(r));
+  }
+
+  private static void writeRegistryCredential(
+      CborWriter w, LedgerStateEventProjection.Credential credential) {
+    w.writeArrayHeader(2).writeBool(credential.script()).writeBytes(credential.hash());
+  }
+
+  private static LedgerStateEventProjection.Credential readRegistryCredential(CborReader r) {
+    requireArray(r, 2, "registry credential");
+    return new LedgerStateEventProjection.Credential(r.readBool(), readBytes(r));
   }
 
   private static void writeGovActionId(CborWriter w, Governance.GovActionId id) {

@@ -490,7 +490,7 @@ final class ScanGoldenScenario {
             List.of(
                 Fixtures.btxStateEvents(
                     Fixtures.txGov(0x31, new TxGovernance(List.of(), votes))))));
-    return new ScanGovApi(ledger).drep(cred).orElseThrow();
+    return new ScanGovApi(ledger).drep(Fixtures.registryCredential(cred)).orElseThrow();
   }
 
   // ---- network ---------------------------------------------------------------------------------

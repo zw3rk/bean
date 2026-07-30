@@ -35,9 +35,9 @@ import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -374,9 +374,13 @@ final class ProjectionBundleStoreTest {
 
   private static LedgerProjection.Snapshot ledger(IndexPoint tip) {
     byte[] poolId = Fixtures.hash28(0x0B);
-    Credential staker = Credential.keyHash(Fixtures.hash28(0x0E));
-    Credential drep = Credential.keyHash(Fixtures.hash28(0x0D));
+    LedgerStateEventProjection.Credential staker =
+        new LedgerStateEventProjection.Credential(false, Fixtures.hash28(0x0E));
+    LedgerStateEventProjection.Credential drep =
+        new LedgerStateEventProjection.Credential(false, Fixtures.hash28(0x0D));
     Cert.Anchor anchor = new Cert.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
+    LedgerStateEventProjection.Anchor registryAnchor =
+        new LedgerStateEventProjection.Anchor("https://anchor.example/doc", Fixtures.hash32(0x21));
     Governance.GovActionId actionId = new Governance.GovActionId(Fixtures.txId(0x30), 0);
     Governance.Voter voter = new Governance.Voter(Governance.Role.DREP_KEY, Fixtures.hash28(0x44));
     GovState gov =
@@ -394,7 +398,7 @@ final class ProjectionBundleStoreTest {
         Map.of(poolHex(), Fixtures.hash32(0x0C)),
         Map.of(
             poolHex(),
-            new Cert.PoolRegister.MetadataRef("https://pool.example", Fixtures.hash32(0x0F))),
+            new LedgerStateEventProjection.Anchor("https://pool.example", Fixtures.hash32(0x0F))),
         Map.of(
             poolHex(),
             new LedgerProjection.PoolParams(
@@ -407,7 +411,7 @@ final class ProjectionBundleStoreTest {
                 Optional.of(300L))),
         Map.of(staker, poolId),
         java.util.Set.of(drep),
-        Map.of(drep, anchor),
+        Map.of(drep, registryAnchor),
         Map.of("proposal", anchor),
         Map.of("constitution", anchor),
         Map.of("vote", anchor),

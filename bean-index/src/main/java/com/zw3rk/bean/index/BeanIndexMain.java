@@ -77,6 +77,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.api.LedgerRegistrySnapshotProjection;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -1078,7 +1079,9 @@ public final class BeanIndexMain {
     return new AbstractSet<>() {
       @Override
       public Iterator<Credential> iterator() {
-        return ledgerProjection.dreps().iterator();
+        return ledgerProjection.dreps().stream()
+            .map(drep -> new Credential(drep.script(), drep.hash()))
+            .iterator();
       }
 
       @Override
@@ -1088,7 +1091,10 @@ public final class BeanIndexMain {
 
       @Override
       public boolean contains(Object o) {
-        return o instanceof Credential c && ledgerProjection.isRegisteredDRep(c);
+        return o instanceof Credential c
+            && ledgerProjection.isRegisteredDRep(
+                new com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Credential(
+                    c.isScript(), c.hash()));
       }
     };
   }
@@ -2610,7 +2616,7 @@ public final class BeanIndexMain {
                 try {
                   byte[] snapState = Files.readAllBytes(Path.of(snapshotDir).resolve("state"));
                   projection.seedPoolMetadata(
-                      SnapshotLoader.loadStakePoolMetadata(snapState), snapshotTip);
+                      LedgerRegistrySnapshotProjection.poolMetadata(snapState), snapshotTip);
                   System.out.println(
                       "[bean-index] seeded "
                           + projection.poolAnchors().size()
