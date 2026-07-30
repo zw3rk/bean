@@ -46,11 +46,9 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
 
   @Override
   public List<DexTrade> decode(
-      long slot,
-      long blockNo,
-      LedgerTransactionProjection.TransactionView transaction,
-      QueryIndex index) {
-    DexTransactionProjection.requireUsable(transaction);
+      long slot, long blockNo, LedgerIndexingProjection.IndexingView indexing, QueryIndex index) {
+    LedgerTransactionProjection.TransactionView transaction =
+        DexTransactionProjection.requireUsable(indexing);
     Objects.requireNonNull(index, "index");
     try {
       List<PoolState> previousPools = new ArrayList<>();
@@ -70,7 +68,7 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
       Map<String, DexTrade> out = new LinkedHashMap<>();
       for (PoolState previous : previousPools) {
         tradeDecoder
-            .decodeConsumedOrders(slot, blockNo, transaction, previous, orders)
+            .decodeConsumedOrders(slot, blockNo, indexing, previous, orders)
             .ifPresent(t -> out.put(DexTradeTracker.tradeKey(t), t));
       }
       return List.copyOf(out.values());

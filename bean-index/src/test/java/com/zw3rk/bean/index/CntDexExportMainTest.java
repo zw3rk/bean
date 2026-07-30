@@ -1299,7 +1299,9 @@ final class CntDexExportMainTest {
     Path outDir = dir.resolve("orderbook-out");
     DexTransactionContextOrderBookFillDecoder decoder =
         (slot, blockNo, transaction, index) ->
-            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(transaction.txId())));
+            List.of(
+                syntheticOrderBookFill(
+                    slot, blockNo, HEX.formatHex(transaction.transaction().txId())));
 
     long applied;
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
@@ -1368,7 +1370,7 @@ final class CntDexExportMainTest {
     Path outDir = dir.resolve("orderbook-filtered");
     DexTransactionContextOrderBookFillDecoder decoder =
         (slot, blockNo, transaction, index) ->
-            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.txId()));
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.transaction().txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
       CntDexExportMain.exportDexRows(
@@ -1742,7 +1744,7 @@ final class CntDexExportMainTest {
     Path outDir = dir.resolve("orderbook-filter-" + dex.name().toLowerCase());
     DexTransactionContextOrderBookFillDecoder decoder =
         (slot, blockNo, transaction, index) ->
-            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.txId()));
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.transaction().txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
       CntDexExportMain.exportDexRows(

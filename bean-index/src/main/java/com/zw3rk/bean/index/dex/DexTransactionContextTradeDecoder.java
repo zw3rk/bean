@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.dex;
 
 import com.zw3rk.bean.index.QueryIndex;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.List;
 
 /**
@@ -27,8 +27,5 @@ import java.util.List;
 public interface DexTransactionContextTradeDecoder {
 
   List<DexTrade> decode(
-      long slot,
-      long blockNo,
-      LedgerTransactionProjection.TransactionView transaction,
-      QueryIndex index);
+      long slot, long blockNo, LedgerIndexingProjection.IndexingView transaction, QueryIndex index);
 }

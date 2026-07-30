@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.index.dex;
 
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.Objects;
 
@@ -24,10 +25,13 @@ final class DexTransactionProjection {
 
   private DexTransactionProjection() {}
 
-  static void requireUsable(LedgerTransactionProjection.TransactionView transaction) {
-    Objects.requireNonNull(transaction, "transaction");
+  static LedgerTransactionProjection.TransactionView requireUsable(
+      LedgerIndexingProjection.IndexingView indexing) {
+    Objects.requireNonNull(indexing, "indexing");
+    LedgerTransactionProjection.TransactionView transaction = indexing.transaction();
     if (transaction.txId().length == 0) {
       throw new IllegalArgumentException("transaction id must not be empty");
     }
+    return transaction;
   }
 }

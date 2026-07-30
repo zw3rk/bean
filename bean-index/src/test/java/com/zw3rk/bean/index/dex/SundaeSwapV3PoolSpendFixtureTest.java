@@ -41,7 +41,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -145,7 +145,7 @@ final class SundaeSwapV3PoolSpendFixtureTest {
               .decodeConsumedOrders(
                   f.slot(),
                   f.blockNo(),
-                  LedgerTransactionProjection.fromEraNeutralStandalone(f.txCbor()),
+                  LedgerIndexingProjection.fromEraNeutralStandalone(f.txCbor()),
                   previous,
                   List.of(new SundaeSwapV3TradeDecoder.ConsumedOrder(f.orderRef(), f.orderDatum())))
               .isEmpty(),
@@ -165,7 +165,7 @@ final class SundaeSwapV3PoolSpendFixtureTest {
               .decode(
                   f.slot(),
                   f.blockNo(),
-                  LedgerTransactionProjection.fromEraNeutralStandalone(f.txCbor()),
+                  LedgerIndexingProjection.fromEraNeutralStandalone(f.txCbor()),
                   index)
               .isEmpty(),
           resource);

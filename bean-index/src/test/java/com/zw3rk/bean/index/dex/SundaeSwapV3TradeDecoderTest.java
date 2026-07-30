@@ -27,7 +27,7 @@ import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -76,8 +76,8 @@ final class SundaeSwapV3TradeDecoderTest {
   void decodesSameScoopFromDijkstraThreeElementProjection() {
     byte[] dijkstraStandalone = dijkstraStandalone(NIGHT_USDM.scoop().txCbor());
     assertEquals((byte) 0x83, dijkstraStandalone[0], "fixture is a three-element envelope");
-    LedgerTransactionProjection.TransactionView projected =
-        LedgerTransactionProjection.fromEraNeutralStandalone(dijkstraStandalone);
+    LedgerIndexingProjection.IndexingView projected =
+        LedgerIndexingProjection.fromEraNeutralStandalone(dijkstraStandalone);
 
     DexTrade dijkstraTrade =
         DECODER
@@ -378,7 +378,7 @@ final class SundaeSwapV3TradeDecoderTest {
     return DECODER.decodeConsumedOrders(
         c.scoop().slot(),
         c.scoop().blockNo(),
-        LedgerTransactionProjection.fromEraNeutralStandalone(c.scoop().txCbor()),
+        LedgerIndexingProjection.fromEraNeutralStandalone(c.scoop().txCbor()),
         c.previousPool(),
         orderDatums.stream()
             .map(datum -> new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(c, datum), datum))

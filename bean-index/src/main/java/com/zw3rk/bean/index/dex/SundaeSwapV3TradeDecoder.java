@@ -20,7 +20,6 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -54,7 +53,7 @@ public final class SundaeSwapV3TradeDecoder {
   public Optional<DexTrade> decode(
       long slot,
       long blockNo,
-      LedgerTransactionProjection.TransactionView transaction,
+      LedgerIndexingProjection.IndexingView transaction,
       PoolState previousPool,
       List<byte[]> consumedOrderDatums) {
     return decodeConsumedOrders(
@@ -68,7 +67,7 @@ public final class SundaeSwapV3TradeDecoder {
   public Optional<DexTrade> decodeConsumedOrders(
       long slot,
       long blockNo,
-      LedgerTransactionProjection.TransactionView transaction,
+      LedgerIndexingProjection.IndexingView transaction,
       PoolState previousPool,
       List<ConsumedOrder> consumedOrders) {
     DexTransactionProjection.requireUsable(transaction);
@@ -90,12 +89,7 @@ public final class SundaeSwapV3TradeDecoder {
   }
 
   private Optional<PoolState> currentPool(
-      long slot,
-      long blockNo,
-      LedgerTransactionProjection.TransactionView projected,
-      String poolId) {
-    LedgerIndexingProjection.IndexingView indexing =
-        LedgerIndexingProjection.fromEraNeutralStandalone(projected.standaloneCbor());
+      long slot, long blockNo, LedgerIndexingProjection.IndexingView indexing, String poolId) {
     String txId = HexFormat.of().formatHex(indexing.transaction().txId());
     List<PoolState> matches = new ArrayList<>();
     for (LedgerIndexingProjection.Output projectedOutput : indexing.declared().outputs()) {

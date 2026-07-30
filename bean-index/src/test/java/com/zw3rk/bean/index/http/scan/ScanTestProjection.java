@@ -40,6 +40,7 @@ public final class ScanTestProjection {
 
   public static LedgerIndexingProjection.IndexingView of(
       Transaction transaction, boolean valid, WitnessSet witnesses, byte[] scriptDataHash) {
+    WitnessSet effectiveWitnesses = witnesses == null ? EMPTY_WITNESSES : witnesses;
     byte[] body =
         scriptDataHash == null
             ? EMPTY_MAP
@@ -49,13 +50,15 @@ public final class ScanTestProjection {
                 .writeBytes(scriptDataHash)
                 .toByteArray();
     LedgerIndexingProjection.IndexingView projected =
-        new ConwayBlockBody.BlockTransaction(transaction, body, witnesses, EMPTY_MAP, null, valid)
+        new ConwayBlockBody.BlockTransaction(
+                transaction, body, effectiveWitnesses, EMPTY_MAP, null, valid)
             .indexingView();
     LedgerTransactionProjection.TransactionView view = projected.transaction();
     LedgerTransactionProjection.TransactionView matching =
         new LedgerTransactionProjection.TransactionView(
             transaction.txId(),
             view.inputs(),
+            view.referenceInputs(),
             view.outputs(),
             view.fee(),
             view.phase2Valid(),

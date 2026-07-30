@@ -26,6 +26,7 @@ import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -60,11 +61,9 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
 
   @Override
   public List<DexOrderBookFill> decode(
-      long slot,
-      long blockNo,
-      LedgerTransactionProjection.TransactionView transaction,
-      QueryIndex index) {
-    DexTransactionProjection.requireUsable(transaction);
+      long slot, long blockNo, LedgerIndexingProjection.IndexingView indexing, QueryIndex index) {
+    LedgerTransactionProjection.TransactionView transaction =
+        DexTransactionProjection.requireUsable(indexing);
     Objects.requireNonNull(index, "index");
     try {
       List<OrderInput> orders = orderInputs(slot, transaction, index);

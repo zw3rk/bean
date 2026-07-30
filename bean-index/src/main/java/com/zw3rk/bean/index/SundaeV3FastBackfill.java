@@ -376,7 +376,7 @@ final class SundaeV3FastBackfill {
         for (PoolState previousPool : previousPoolsByTx.getOrDefault(txId, List.of())) {
           Optional<DexTrade> trade =
               decoder.decodeConsumedOrders(
-                  block.slot(), block.blockNo(), transaction.transaction(), previousPool, orders);
+                  block.slot(), block.blockNo(), transaction, previousPool, orders);
           if (trade.isPresent()
               && trade.get().dex() == Dex.SUNDAESWAP_V3
               && emittedSwaps.add(tradeKey(trade.get()))) {

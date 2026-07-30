@@ -20,7 +20,6 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -118,17 +117,16 @@ public final class DexBlockStep {
       if (!indexing.transaction().phase2Valid()) {
         continue;
       }
-      LedgerTransactionProjection.TransactionView projected = indexing.transaction();
       for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
         try {
-          trades.addAll(decoder.decode(block.slot(), block.blockNo(), projected, contextIndex));
+          trades.addAll(decoder.decode(block.slot(), block.blockNo(), indexing, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }
       }
       for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
         try {
-          fills.addAll(decoder.decode(block.slot(), block.blockNo(), projected, contextIndex));
+          fills.addAll(decoder.decode(block.slot(), block.blockNo(), indexing, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }

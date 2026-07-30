@@ -19,7 +19,7 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.util.List;
 
 /** Builds the matching owner-neutral value view used by direct DEX decoder unit tests. */
@@ -30,19 +30,10 @@ final class DexTestProjection {
 
   private DexTestProjection() {}
 
-  static LedgerTransactionProjection.TransactionView of(Transaction transaction) {
+  static LedgerIndexingProjection.IndexingView of(Transaction transaction) {
     ConwayBlockBody.BlockTransaction blockTransaction =
         new ConwayBlockBody.BlockTransaction(
             transaction, EMPTY_MAP, EMPTY_WITNESSES, EMPTY_MAP, null, true);
-    LedgerTransactionProjection.TransactionView projected =
-        blockTransaction.indexingView().transaction();
-    return new LedgerTransactionProjection.TransactionView(
-        transaction.txId(),
-        projected.inputs(),
-        projected.outputs(),
-        projected.fee(),
-        projected.phase2Valid(),
-        projected.components(),
-        projected.standaloneCbor());
+    return blockTransaction.indexingView();
   }
 }

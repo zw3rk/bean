@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.Arrays;
 import java.util.List;
@@ -31,16 +32,23 @@ final class DexTransactionProjectionTest {
   @Test
   void rejectsMissingOrEmptyNeutralTransactionIdentity() {
     Transaction transaction = transaction(0x11, 1);
-    LedgerTransactionProjection.TransactionView matching = DexTestProjection.of(transaction);
-    LedgerTransactionProjection.TransactionView emptyId =
+    LedgerIndexingProjection.IndexingView matching = DexTestProjection.of(transaction);
+    LedgerTransactionProjection.TransactionView emptyTransaction =
         new LedgerTransactionProjection.TransactionView(
             new byte[0],
-            matching.inputs(),
-            matching.outputs(),
-            matching.fee(),
-            matching.phase2Valid(),
-            matching.components(),
-            matching.standaloneCbor());
+            matching.transaction().inputs(),
+            matching.transaction().outputs(),
+            matching.transaction().fee(),
+            matching.transaction().phase2Valid(),
+            matching.transaction().components(),
+            matching.transaction().standaloneCbor());
+    LedgerIndexingProjection.IndexingView emptyId =
+        new LedgerIndexingProjection.IndexingView(
+            emptyTransaction,
+            matching.declared(),
+            matching.effects(),
+            matching.artifacts(),
+            matching.bodyFacts());
 
     assertDoesNotThrow(() -> DexTransactionProjection.requireUsable(matching));
     assertThrows(NullPointerException.class, () -> DexTransactionProjection.requireUsable(null));
