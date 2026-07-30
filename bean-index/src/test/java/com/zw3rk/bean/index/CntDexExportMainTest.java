@@ -900,8 +900,8 @@ final class CntDexExportMainTest {
       Path outDir = dir.resolve("wingriders-treasury-" + c.scoop().txId());
       IngestBlock beforeBlock = c.beforeBlock();
       IngestBlock afterBlock = c.afterBlock();
-      String beforeTxId = HEX.formatHex(beforeBlock.transactions().getFirst().tx().txId());
-      String afterTxId = HEX.formatHex(afterBlock.transactions().getFirst().tx().txId());
+      String beforeTxId = HEX.formatHex(beforeBlock.transactions().getFirst().transaction().txId());
+      String afterTxId = HEX.formatHex(afterBlock.transactions().getFirst().transaction().txId());
 
       long applied;
       try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
@@ -971,7 +971,9 @@ final class CntDexExportMainTest {
     assertTrue(pool.contains("\"fee_denominator\":1000"), pool);
     assertTrue(
         pool.contains(
-            "\"tx_id\":\"" + HEX.formatHex(block.transactions().getFirst().tx().txId()) + "\""),
+            "\"tx_id\":\""
+                + HEX.formatHex(block.transactions().getFirst().transaction().txId())
+                + "\""),
         pool);
     assertTrue(pool.contains("\"block_no\":" + c.blockNo()), pool);
     assertFalse(
@@ -1296,8 +1298,8 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-out");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, projected, index) ->
-            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(tx.txId())));
+        (slot, blockNo, transaction, index) ->
+            List.of(syntheticOrderBookFill(slot, blockNo, HEX.formatHex(transaction.txId())));
 
     long applied;
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
@@ -1319,7 +1321,7 @@ final class CntDexExportMainTest {
     assertTrue(
         fill.contains(
             "\"order_ref\":\""
-                + HEX.formatHex(block.transactions().getFirst().tx().txId())
+                + HEX.formatHex(block.transactions().getFirst().transaction().txId())
                 + "#0\""),
         fill);
     assertTrue(fill.contains("\"amount_in\":42"), fill);
@@ -1335,7 +1337,7 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-fail-closed");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, projected, index) -> {
+        (slot, blockNo, transaction, index) -> {
           throw new IllegalArgumentException("malformed order-book context");
         };
 
@@ -1365,8 +1367,8 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-filtered");
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, projected, index) ->
-            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
+        (slot, blockNo, transaction, index) ->
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
       CntDexExportMain.exportDexRows(
@@ -1739,8 +1741,8 @@ final class CntDexExportMainTest {
     IngestBlock block = minswapPoolBlock(300, 0xC3, 3, 0x30, 1_000_000L, 100);
     Path outDir = dir.resolve("orderbook-filter-" + dex.name().toLowerCase());
     DexTransactionContextOrderBookFillDecoder decoder =
-        (slot, blockNo, tx, projected, index) ->
-            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(tx.txId()));
+        (slot, blockNo, transaction, index) ->
+            syntheticOrderBookFills(slot, blockNo, HEX.formatHex(transaction.txId()));
 
     try (JsonEachRowSinks.DirectorySink sink = new JsonEachRowSinks.DirectorySink(outDir)) {
       CntDexExportMain.exportDexRows(

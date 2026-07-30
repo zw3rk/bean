@@ -19,7 +19,6 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -104,6 +103,6 @@ public final class KalxasFixtures {
 
   /** Project a raw transaction through the production owner-neutral indexing seam. */
   public static LedgerTransactionProjection.TransactionView projected(Transaction transaction) {
-    return LedgerIndexingProjection.fromBlockTransaction(Fixtures.btx(transaction)).transaction();
+    return Fixtures.btx(transaction).indexingView().transaction();
   }
 }

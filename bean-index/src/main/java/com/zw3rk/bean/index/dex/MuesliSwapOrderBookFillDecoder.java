@@ -26,7 +26,6 @@ import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -63,13 +62,12 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
   public List<DexOrderBookFill> decode(
       long slot,
       long blockNo,
-      Transaction tx,
-      LedgerTransactionProjection.TransactionView projected,
+      LedgerTransactionProjection.TransactionView transaction,
       QueryIndex index) {
-    DexTransactionProjection.requireMatching(tx, projected);
+    DexTransactionProjection.requireUsable(transaction);
     Objects.requireNonNull(index, "index");
     try {
-      List<OrderInput> orders = orderInputs(slot, tx, index);
+      List<OrderInput> orders = orderInputs(slot, transaction, index);
       if (orders.isEmpty()) {
         return List.of();
       }
@@ -83,7 +81,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       orders = resolvedOrders.get();
       List<Integer> payoutIndexes = new ArrayList<>();
       for (OrderInput order : orders) {
-        Optional<Integer> payout = exactPayoutIndex(projected, order);
+        Optional<Integer> payout = exactPayoutIndex(transaction, order);
         if (payout.isEmpty()) {
           return List.of();
         }
@@ -94,7 +92,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       }
       List<DexOrderBookFill> rows = new ArrayList<>();
       for (int i = 0; i < orders.size(); i++) {
-        rows.add(row(slot, blockNo, tx, orders.get(i), i, payoutIndexes.get(i)));
+        rows.add(row(slot, blockNo, transaction, orders.get(i), i, payoutIndexes.get(i)));
       }
       return rows;
     } catch (RuntimeException e) {
@@ -102,11 +100,12 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     }
   }
 
-  private List<OrderInput> orderInputs(long slot, Transaction tx, QueryIndex index) {
+  private List<OrderInput> orderInputs(
+      long slot, LedgerTransactionProjection.TransactionView transaction, QueryIndex index) {
     List<OrderInput> orders = new ArrayList<>();
-    List<Transaction.Input> inputs = tx.inputs();
+    List<LedgerTransactionProjection.Input> inputs = transaction.inputs();
     for (int i = 0; i < inputs.size(); i++) {
-      OutputRef ref = OutputRef.of(inputs.get(i));
+      OutputRef ref = new OutputRef(inputs.get(i).txId(), inputs.get(i).index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isEmpty()) {
         continue;
@@ -117,7 +116,7 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
       }
       Optional<OrderDatum> datum = datum(match.get(), index);
       Optional<AssetAmount> offer = offer(match.get());
-      Optional<RedeemerAction> redeemer = redeemer(match.get(), tx);
+      Optional<RedeemerAction> redeemer = redeemer(match.get(), transaction);
       if (datum.isEmpty() || offer.isEmpty() || redeemer.isEmpty()) {
         return List.of();
       }
@@ -182,10 +181,11 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     return Optional.empty();
   }
 
-  private Optional<RedeemerAction> redeemer(Match match, Transaction tx) {
+  private Optional<RedeemerAction> redeemer(
+      Match match, LedgerTransactionProjection.TransactionView transaction) {
     Optional<Match.Spend> spend = match.spent();
     if (spend.isEmpty()
-        || !Arrays.equals(spend.get().spendingTxId(), tx.txId())
+        || !Arrays.equals(spend.get().spendingTxId(), transaction.txId())
         || spend.get().redeemer() == null) {
       return Optional.empty();
     }
@@ -316,8 +316,13 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
   }
 
   private DexOrderBookFill row(
-      long slot, long blockNo, Transaction tx, OrderInput order, int fillIndex, int payoutIndex) {
-    String txId = HEX.formatHex(tx.txId());
+      long slot,
+      long blockNo,
+      LedgerTransactionProjection.TransactionView transaction,
+      OrderInput order,
+      int fillIndex,
+      int payoutIndex) {
+    String txId = HEX.formatHex(transaction.txId());
     return new DexOrderBookFill(
         Dex.MUESLISWAP_ORDERBOOK,
         txId,

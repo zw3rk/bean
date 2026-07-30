@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.QueryIndex;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,16 +48,15 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
   public List<DexTrade> decode(
       long slot,
       long blockNo,
-      Transaction tx,
-      LedgerTransactionProjection.TransactionView projected,
+      LedgerTransactionProjection.TransactionView transaction,
       QueryIndex index) {
-    DexTransactionProjection.requireMatching(tx, projected);
+    DexTransactionProjection.requireUsable(transaction);
     Objects.requireNonNull(index, "index");
     try {
       List<PoolState> previousPools = new ArrayList<>();
       List<SundaeSwapV3TradeDecoder.ConsumedOrder> orders = new ArrayList<>();
-      for (Transaction.Input input : tx.inputs()) {
-        OutputRef ref = OutputRef.of(input);
+      for (LedgerTransactionProjection.Input input : transaction.inputs()) {
+        OutputRef ref = new OutputRef(input.txId(), input.index());
         Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty()) {
           continue;
@@ -72,7 +70,7 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
       Map<String, DexTrade> out = new LinkedHashMap<>();
       for (PoolState previous : previousPools) {
         tradeDecoder
-            .decodeConsumedOrders(slot, blockNo, tx, projected, previous, orders)
+            .decodeConsumedOrders(slot, blockNo, transaction, previous, orders)
             .ifPresent(t -> out.put(DexTradeTracker.tradeKey(t), t));
       }
       return List.copyOf(out.values());

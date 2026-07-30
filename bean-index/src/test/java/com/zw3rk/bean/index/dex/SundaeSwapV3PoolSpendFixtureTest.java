@@ -145,7 +145,6 @@ final class SundaeSwapV3PoolSpendFixtureTest {
               .decodeConsumedOrders(
                   f.slot(),
                   f.blockNo(),
-                  tx,
                   LedgerTransactionProjection.fromEraNeutralStandalone(f.txCbor()),
                   previous,
                   List.of(new SundaeSwapV3TradeDecoder.ConsumedOrder(f.orderRef(), f.orderDatum())))
@@ -166,7 +165,6 @@ final class SundaeSwapV3PoolSpendFixtureTest {
               .decode(
                   f.slot(),
                   f.blockNo(),
-                  tx,
                   LedgerTransactionProjection.fromEraNeutralStandalone(f.txCbor()),
                   index)
               .isEmpty(),

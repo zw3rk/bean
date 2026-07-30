@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
@@ -115,24 +114,21 @@ public final class DexBlockStep {
     }
     List<DexTrade> trades = new ArrayList<>();
     List<DexOrderBookFill> fills = new ArrayList<>();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
+    for (LedgerIndexingProjection.IndexingView indexing : block.transactions()) {
+      if (!indexing.transaction().phase2Valid()) {
         continue;
       }
-      LedgerTransactionProjection.TransactionView projected =
-          LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
+      LedgerTransactionProjection.TransactionView projected = indexing.transaction();
       for (DexTransactionContextTradeDecoder decoder : contextTradeDecoders) {
         try {
-          trades.addAll(
-              decoder.decode(block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
+          trades.addAll(decoder.decode(block.slot(), block.blockNo(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }
       }
       for (DexTransactionContextOrderBookFillDecoder decoder : contextOrderBookFillDecoders) {
         try {
-          fills.addAll(
-              decoder.decode(block.slot(), block.blockNo(), btx.tx(), projected, contextIndex));
+          fills.addAll(decoder.decode(block.slot(), block.blockNo(), projected, contextIndex));
         } catch (RuntimeException ignored) {
           // Optional context decoders are additive; malformed protocol context must fail closed.
         }

@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.List;
 
@@ -36,7 +35,7 @@ final class DexTestProjection {
         new ConwayBlockBody.BlockTransaction(
             transaction, EMPTY_MAP, EMPTY_WITNESSES, EMPTY_MAP, null, true);
     LedgerTransactionProjection.TransactionView projected =
-        LedgerIndexingProjection.fromBlockTransaction(blockTransaction).transaction();
+        blockTransaction.indexingView().transaction();
     return new LedgerTransactionProjection.TransactionView(
         transaction.txId(),
         projected.inputs(),

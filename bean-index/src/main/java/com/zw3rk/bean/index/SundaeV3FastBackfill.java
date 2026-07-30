@@ -24,10 +24,6 @@ import com.zw3rk.bean.index.dex.PoolState;
 import com.zw3rk.bean.index.dex.SundaeSwapV3;
 import com.zw3rk.bean.index.dex.SundaeSwapV3TradeDecoder;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
@@ -231,18 +227,18 @@ final class SundaeV3FastBackfill {
                   () ->
                       new IllegalStateException(
                           "missing block " + poolSpendBlock.getKey() + " for Sundae pool spends"));
-      for (BlockTransaction btx : block.transactions()) {
-        if (!btx.valid()) {
+      for (LedgerIndexingProjection.IndexingView transaction : block.transactions()) {
+        if (!transaction.transaction().phase2Valid()) {
           continue;
         }
-        String txIdHex = HEX.formatHex(btx.tx().txId());
+        String txIdHex = HEX.formatHex(transaction.transaction().txId());
         if (!poolSpendBlock.getValue().contains(txIdHex)) {
           continue;
         }
         processedPoolSpendingTxs++;
         Set<OutputRef> poolRefs = previousPoolRefsByTx.getOrDefault(txIdHex, Set.of());
-        for (Transaction.Input input : spendingRedeemerInputs(btx)) {
-          OutputRef ref = OutputRef.of(input);
+        for (LedgerTransactionProjection.Input input : spendingRedeemerInputs(transaction)) {
+          OutputRef ref = new OutputRef(input.txId(), input.index());
           if (poolRefs.contains(ref)) {
             continue;
           }
@@ -364,11 +360,11 @@ final class SundaeV3FastBackfill {
                       new IllegalStateException(
                           "missing block " + candidate.getKey() + " for Sundae candidate txs"));
       counters.decodedBlocks++;
-      for (BlockTransaction btx : block.transactions()) {
-        if (!btx.valid()) {
+      for (LedgerIndexingProjection.IndexingView transaction : block.transactions()) {
+        if (!transaction.transaction().phase2Valid()) {
           continue;
         }
-        String txId = HEX.formatHex(btx.tx().txId());
+        String txId = HEX.formatHex(transaction.transaction().txId());
         if (!candidate.getValue().contains(txId)) {
           continue;
         }
@@ -377,12 +373,10 @@ final class SundaeV3FastBackfill {
         if (orders.isEmpty()) {
           continue;
         }
-        LedgerTransactionProjection.TransactionView projected =
-            LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
         for (PoolState previousPool : previousPoolsByTx.getOrDefault(txId, List.of())) {
           Optional<DexTrade> trade =
               decoder.decodeConsumedOrders(
-                  block.slot(), block.blockNo(), btx.tx(), projected, previousPool, orders);
+                  block.slot(), block.blockNo(), transaction.transaction(), previousPool, orders);
           if (trade.isPresent()
               && trade.get().dex() == Dex.SUNDAESWAP_V3
               && emittedSwaps.add(tradeKey(trade.get()))) {
@@ -546,16 +540,14 @@ final class SundaeV3FastBackfill {
     return processed == total || processed % every == 0;
   }
 
-  private static List<Transaction.Input> spendingRedeemerInputs(BlockTransaction btx) {
-    List<Transaction.Input> sortedInputs = ScriptContextBuilder.sortedInputs(btx.tx().inputs());
-    List<Transaction.Input> out = new ArrayList<>();
-    for (WitnessSet.Redeemer redeemer : btx.witnessSet().redeemers()) {
-      if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND
-          && redeemer.index() < sortedInputs.size()) {
-        out.add(sortedInputs.get(redeemer.index()));
-      }
-    }
-    return out.isEmpty() ? btx.tx().inputs() : out;
+  private static List<LedgerTransactionProjection.Input> spendingRedeemerInputs(
+      LedgerIndexingProjection.IndexingView transaction) {
+    List<LedgerTransactionProjection.Input> out =
+        transaction.effects().spends().stream()
+            .filter(spend -> spend.redeemer().isPresent())
+            .map(LedgerIndexingProjection.Spend::input)
+            .toList();
+    return out.isEmpty() ? transaction.transaction().inputs() : out;
   }
 
   private static void log(String message) {

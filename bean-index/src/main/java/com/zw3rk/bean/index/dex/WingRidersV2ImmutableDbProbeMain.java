@@ -27,7 +27,6 @@ import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
@@ -223,8 +222,8 @@ public final class WingRidersV2ImmutableDbProbeMain {
 
     boolean found = false;
     for (int i = 0; i < block.transactions().size(); i++) {
-      BlockTransaction btx = block.transactions().get(i);
-      String txId = HEX.formatHex(btx.tx().txId());
+      LedgerIndexingProjection.IndexingView transaction = block.transactions().get(i);
+      String txId = HEX.formatHex(transaction.transaction().txId());
       if (!txId.equals(target.txIdHex())) {
         continue;
       }
@@ -235,18 +234,18 @@ public final class WingRidersV2ImmutableDbProbeMain {
           .append(i)
           .append('\n')
           .append("target_tx_valid=")
-          .append(btx.valid())
+          .append(transaction.transaction().phase2Valid())
           .append('\n')
           .append("target_tx_inputs=")
-          .append(btx.tx().inputs().size())
+          .append(transaction.transaction().inputs().size())
           .append('\n')
           .append("target_tx_outputs=")
-          .append(btx.tx().outputs().size())
+          .append(transaction.transaction().outputs().size())
           .append('\n')
           .append("target_tx_witness_datums=")
-          .append(btx.witnessSet() == null ? 0 : btx.witnessSet().plutusDatums().size())
+          .append(transaction.artifacts().datums().size())
           .append('\n');
-      probeOutputs(report, block, btx, replayIndex);
+      probeOutputs(report, block, transaction, replayIndex);
     }
     if (!found) {
       report.append("target_tx_present=false\n");
@@ -255,7 +254,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
         if (i > 0) {
           report.append(',');
         }
-        report.append(HEX.formatHex(block.transactions().get(i).tx().txId()));
+        report.append(HEX.formatHex(block.transactions().get(i).transaction().txId()));
       }
       report.append('\n');
     }
@@ -285,9 +284,10 @@ public final class WingRidersV2ImmutableDbProbeMain {
   }
 
   private static void probeOutputs(
-      StringBuilder report, IngestBlock block, BlockTransaction blockTx, QueryIndex replayIndex) {
-    LedgerIndexingProjection.IndexingView indexing =
-        LedgerIndexingProjection.fromBlockTransaction(blockTx);
+      StringBuilder report,
+      IngestBlock block,
+      LedgerIndexingProjection.IndexingView indexing,
+      QueryIndex replayIndex) {
     LedgerTransactionProjection.TransactionView projected = indexing.transaction();
     for (int i = 0; i < indexing.declared().outputs().size(); i++) {
       int outputIndex = i;

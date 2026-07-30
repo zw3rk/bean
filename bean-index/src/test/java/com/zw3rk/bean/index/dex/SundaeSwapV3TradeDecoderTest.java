@@ -84,7 +84,6 @@ final class SundaeSwapV3TradeDecoderTest {
             .decodeConsumedOrders(
                 NIGHT_USDM.scoop().slot(),
                 NIGHT_USDM.scoop().blockNo(),
-                NIGHT_USDM.tx(),
                 projected,
                 NIGHT_USDM.previousPool(),
                 List.of(
@@ -275,7 +274,6 @@ final class SundaeSwapV3TradeDecoderTest {
             .decode(
                 NIGHT_USDM.scoop().slot(),
                 NIGHT_USDM.scoop().blockNo(),
-                NIGHT_USDM.tx(),
                 DexTestProjection.of(NIGHT_USDM.tx()),
                 adjustedPrevious,
                 List.of(NIGHT_USDM.order().inlineDatum()))
@@ -306,7 +304,6 @@ final class SundaeSwapV3TradeDecoderTest {
             .decode(
                 NIGHT_USDM.scoop().slot(),
                 NIGHT_USDM.scoop().blockNo(),
-                malformedCurrentPool,
                 DexTestProjection.of(malformedCurrentPool),
                 NIGHT_USDM.previousPool(),
                 List.of(NIGHT_USDM.order().inlineDatum()))
@@ -381,7 +378,6 @@ final class SundaeSwapV3TradeDecoderTest {
     return DECODER.decodeConsumedOrders(
         c.scoop().slot(),
         c.scoop().blockNo(),
-        c.tx(),
         LedgerTransactionProjection.fromEraNeutralStandalone(c.scoop().txCbor()),
         c.previousPool(),
         orderDatums.stream()

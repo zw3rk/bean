@@ -70,7 +70,7 @@ final class MuesliSwapOrderBookFillDecoderTest {
 
   private static List<DexOrderBookFill> decode(
       long slot, long blockNo, Transaction tx, QueryIndex index) {
-    return DECODER.decode(slot, blockNo, tx, DexTestProjection.of(tx), index);
+    return DECODER.decode(slot, blockNo, DexTestProjection.of(tx), index);
   }
 
   private static final AssetId MILK = KalxasFixtures.asset(0xA1, "MILK");

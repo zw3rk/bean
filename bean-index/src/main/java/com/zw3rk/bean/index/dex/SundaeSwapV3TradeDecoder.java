@@ -19,7 +19,6 @@ package com.zw3rk.bean.index.dex;
 import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
@@ -55,15 +54,13 @@ public final class SundaeSwapV3TradeDecoder {
   public Optional<DexTrade> decode(
       long slot,
       long blockNo,
-      Transaction tx,
-      LedgerTransactionProjection.TransactionView projected,
+      LedgerTransactionProjection.TransactionView transaction,
       PoolState previousPool,
       List<byte[]> consumedOrderDatums) {
     return decodeConsumedOrders(
         slot,
         blockNo,
-        tx,
-        projected,
+        transaction,
         previousPool,
         consumedOrderDatums.stream().map(datum -> new ConsumedOrder("", datum)).toList());
   }
@@ -71,17 +68,16 @@ public final class SundaeSwapV3TradeDecoder {
   public Optional<DexTrade> decodeConsumedOrders(
       long slot,
       long blockNo,
-      Transaction tx,
-      LedgerTransactionProjection.TransactionView projected,
+      LedgerTransactionProjection.TransactionView transaction,
       PoolState previousPool,
       List<ConsumedOrder> consumedOrders) {
-    DexTransactionProjection.requireMatching(tx, projected);
+    DexTransactionProjection.requireUsable(transaction);
     Objects.requireNonNull(previousPool, "previousPool");
     Objects.requireNonNull(consumedOrders, "consumedOrders");
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {
       return Optional.empty();
     }
-    Optional<PoolState> current = currentPool(slot, blockNo, projected, previousPool.poolId());
+    Optional<PoolState> current = currentPool(slot, blockNo, transaction, previousPool.poolId());
     if (current.isEmpty() || !sameAssetPair(previousPool, current.get())) {
       return Optional.empty();
     }

@@ -103,7 +103,7 @@ final class DexBlockStepTest {
             DexRegistry.mainnet(),
             new InMemoryIndex(),
             List.of(
-                (slot, blockNo, tx, projected, index) -> {
+                (slot, blockNo, transaction, index) -> {
                   throw new IllegalStateException("bad context");
                 }),
             DexTransactionContextOrderBookFillDecoders.none());

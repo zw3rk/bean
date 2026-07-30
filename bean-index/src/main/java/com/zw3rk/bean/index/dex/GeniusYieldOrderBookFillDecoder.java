@@ -26,7 +26,6 @@ import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -65,27 +64,27 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   public List<DexOrderBookFill> decode(
       long slot,
       long blockNo,
-      Transaction tx,
-      LedgerTransactionProjection.TransactionView projected,
+      LedgerTransactionProjection.TransactionView transaction,
       QueryIndex index) {
-    DexTransactionProjection.requireMatching(tx, projected);
+    DexTransactionProjection.requireUsable(transaction);
     Objects.requireNonNull(index, "index");
     try {
-      Optional<ConfigContext> config = configContext(tx, index);
-      Optional<OutputRef> reference = singleReferenceContext(tx, index);
+      Optional<ConfigContext> config = configContext(transaction, index);
+      Optional<OutputRef> reference = singleReferenceContext(transaction, index);
       if (config.isEmpty() || reference.isEmpty()) {
         return List.of();
       }
       List<DexOrderBookFill> out = new ArrayList<>();
       int fillIndex = 0;
-      for (int i = 0; i < tx.inputs().size(); i++) {
-        OutputRef ref = OutputRef.of(tx.inputs().get(i));
+      for (int i = 0; i < transaction.inputs().size(); i++) {
+        LedgerTransactionProjection.Input input = transaction.inputs().get(i);
+        OutputRef ref = new OutputRef(input.txId(), input.index());
         Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty() || !isV2OrderSpend(match.get())) {
           continue;
         }
         Optional<DexOrderBookFill> row =
-            decodeOrder(slot, blockNo, tx, projected, fillIndex, ref, match.get(), config.get());
+            decodeOrder(slot, blockNo, transaction, fillIndex, ref, match.get(), config.get());
         if (row.isPresent()) {
           out.add(row.get());
           fillIndex++;
@@ -100,7 +99,6 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
   private Optional<DexOrderBookFill> decodeOrder(
       long slot,
       long blockNo,
-      Transaction tx,
       LedgerTransactionProjection.TransactionView projected,
       int fillIndex,
       OutputRef ref,
@@ -110,7 +108,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     if (datum.isEmpty()
         || datum.get().priceKind() != PriceKind.FIXED
         || !datum.get().validAt(slot)
-        || !fillRedeemer(match, tx)
+        || !fillRedeemer(match, projected)
         || !offerMatches(match, datum.get(), config.config())) {
       return Optional.empty();
     }
@@ -118,7 +116,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     if (payoutIndex.isEmpty()) {
       return Optional.empty();
     }
-    String txId = HEX.formatHex(tx.txId());
+    String txId = HEX.formatHex(projected.txId());
     BigInteger makerFee = config.config().makerFlatFee();
     BigInteger takerFee = config.config().takerFee();
     return Optional.of(
@@ -145,10 +143,11 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
             blockNo));
   }
 
-  private Optional<ConfigContext> configContext(Transaction tx, QueryIndex index) {
+  private Optional<ConfigContext> configContext(
+      LedgerTransactionProjection.TransactionView transaction, QueryIndex index) {
     List<ConfigContext> found = new ArrayList<>();
-    for (Transaction.Input input : tx.referenceInputs()) {
-      OutputRef ref = OutputRef.of(input);
+    for (LedgerTransactionProjection.Input input : transaction.referenceInputs()) {
+      OutputRef ref = new OutputRef(input.txId(), input.index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isEmpty() || !isConfig(match.get())) {
         continue;
@@ -172,10 +171,11 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
   }
 
-  private Optional<OutputRef> singleReferenceContext(Transaction tx, QueryIndex index) {
+  private Optional<OutputRef> singleReferenceContext(
+      LedgerTransactionProjection.TransactionView transaction, QueryIndex index) {
     List<OutputRef> found = new ArrayList<>();
-    for (Transaction.Input input : tx.referenceInputs()) {
-      OutputRef ref = OutputRef.of(input);
+    for (LedgerTransactionProjection.Input input : transaction.referenceInputs()) {
+      OutputRef ref = new OutputRef(input.txId(), input.index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isPresent() && isReference(match.get())) {
         found.add(ref);
@@ -280,10 +280,11 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
     return Optional.of(new AssetRef(Optional.of(new AssetId(policy.bytes(), name.bytes()))));
   }
 
-  private static boolean fillRedeemer(Match match, Transaction tx) {
+  private static boolean fillRedeemer(
+      Match match, LedgerTransactionProjection.TransactionView transaction) {
     Optional<Match.Spend> spent = match.spent();
     if (spent.isEmpty()
-        || !Arrays.equals(spent.get().spendingTxId(), tx.txId())
+        || !Arrays.equals(spent.get().spendingTxId(), transaction.txId())
         || spent.get().redeemer() == null) {
       return false;
     }

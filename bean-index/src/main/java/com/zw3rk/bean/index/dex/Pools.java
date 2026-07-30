@@ -21,7 +21,6 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.Arrays;
@@ -52,12 +51,10 @@ public final class Pools {
     Map<String, PoolState> out = new LinkedHashMap<>();
     long slot = block.slot();
     long blockNo = block.blockNo();
-    for (BlockTransaction btx : block.transactions()) {
-      if (!btx.valid()) {
+    for (LedgerIndexingProjection.IndexingView indexing : block.transactions()) {
+      if (!indexing.transaction().phase2Valid()) {
         continue; // phase-2-failed txs produce only collateral
       }
-      LedgerIndexingProjection.IndexingView indexing =
-          LedgerIndexingProjection.fromBlockTransaction(btx);
       LedgerTransactionProjection.TransactionView projected = indexing.transaction();
       String txId = HexFormat.of().formatHex(projected.txId());
       for (LedgerIndexingProjection.Output projectedOutput : indexing.declared().outputs()) {
