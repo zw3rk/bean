@@ -20,7 +20,6 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.UnitInterval;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.ArrayDeque;
 import java.util.Collections;
@@ -216,7 +215,7 @@ public final class CommitteeStateTracker {
     }
     for (var transaction : block.transactions()) {
       for (LedgerStateEventProjection.CommitteeEvent event :
-          LedgerIndexingProjection.fromBlockTransaction(transaction).stateEvents().committee()) {
+          LedgerStateEventProjection.fromBlockTransaction(transaction).committee()) {
         foldCommitteeEvent(undo, event);
       }
     }

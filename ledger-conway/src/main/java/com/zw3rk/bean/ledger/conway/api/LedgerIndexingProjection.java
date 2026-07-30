@@ -170,15 +170,13 @@ public final class LedgerIndexingProjection {
       boolean hasExactRawBody) {
     WitnessArtifacts artifacts = projectArtifacts(witnesses);
     DeclaredBody declared = declaredBody(body, rawBody, hasExactRawBody);
-    LedgerStateEventProjection.Events stateEvents =
-        phase2Valid
-            ? LedgerStateEventProjection.fromTransaction(body)
-            : LedgerStateEventProjection.Events.EMPTY;
+    List<LedgerStateEventProjection.StakeEvent> stakeEvents =
+        phase2Valid ? LedgerStateEventProjection.fromTransaction(body).stake() : List.of();
     AppliedEffects effects =
         phase2Valid
-            ? validEffects(body, declared, artifacts.redeemers(), stateEvents.stake())
+            ? validEffects(body, declared, artifacts.redeemers(), stakeEvents)
             : invalidEffects(body, declared);
-    return new IndexingView(transaction, declared, effects, artifacts, stateEvents);
+    return new IndexingView(transaction, declared, effects, artifacts);
   }
 
   private static DeclaredBody declaredBody(
@@ -474,15 +472,13 @@ public final class LedgerIndexingProjection {
       LedgerTransactionProjection.TransactionView transaction,
       DeclaredBody declared,
       AppliedEffects effects,
-      WitnessArtifacts artifacts,
-      LedgerStateEventProjection.Events stateEvents) {
+      WitnessArtifacts artifacts) {
 
     public IndexingView {
       Objects.requireNonNull(transaction, "transaction");
       Objects.requireNonNull(declared, "declared");
       Objects.requireNonNull(effects, "effects");
       Objects.requireNonNull(artifacts, "artifacts");
-      Objects.requireNonNull(stateEvents, "stateEvents");
     }
   }
 

@@ -49,11 +49,7 @@ public final class ScanTestProjection {
             view.components(),
             view.standaloneCbor());
     return new LedgerIndexingProjection.IndexingView(
-        matching,
-        projected.declared(),
-        projected.effects(),
-        projected.artifacts(),
-        projected.stateEvents());
+        matching, projected.declared(), projected.effects(), projected.artifacts());
   }
 
   public static List<LedgerIndexingProjection.IndexingView> all(List<Transaction> transactions) {

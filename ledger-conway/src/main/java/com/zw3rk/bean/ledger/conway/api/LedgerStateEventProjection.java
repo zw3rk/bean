@@ -41,7 +41,7 @@ public final class LedgerStateEventProjection {
    * Project one trusted decoded block transaction. A phase-2-invalid transaction has no ledger
    * state events because only its collateral effects apply.
    */
-  static Events fromBlockTransaction(BlockTransaction transaction) {
+  public static Events fromBlockTransaction(BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
     return transaction.valid() ? fromTransaction(transaction.tx()) : Events.EMPTY;
   }
@@ -52,6 +52,7 @@ public final class LedgerStateEventProjection {
    */
   public static Events fromStandalone(byte[] standaloneCbor) {
     byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    LedgerTransactionProjection.fromStandalone(snapshot);
     ConwayTx.DecodedTransaction transaction = ConwayTx.decodeTransaction(snapshot);
     return transaction.valid() ? fromTransaction(transaction.body()) : Events.EMPTY;
   }
