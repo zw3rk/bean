@@ -96,12 +96,9 @@ public final class GovernanceStateTracker {
           "non-monotonic apply: " + block.point() + " <= tip " + tip);
     }
     Undo undo = new Undo(tip);
-    for (var transaction : block.transactions()) {
-      for (LedgerStateEventProjection.VoteEvent event :
-          LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())
-              .vote()) {
-        foldVoteEvent(undo, event);
-      }
+    for (int i = 0; i < block.transactions().size(); i++) {
+      LedgerStateEvents.project(block, i)
+          .ifPresent(events -> events.vote().forEach(event -> foldVoteEvent(undo, event)));
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {

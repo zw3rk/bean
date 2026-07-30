@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.CredentialRef;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -189,14 +190,19 @@ public final class LedgerProjection {
     }
     Undo undo = new Undo(tip, gov);
     List<GovState.TxGov> govs = new ArrayList<>();
-    for (BlockTransaction btx : block.transactions()) {
+    List<Optional<LedgerStateEventProjection.Events>> projectedEvents =
+        new ArrayList<>(block.transactions().size());
+    for (int i = 0; i < block.transactions().size(); i++) {
+      BlockTransaction btx = block.transactions().get(i);
+      projectedEvents.add(btx.valid() ? LedgerStateEvents.project(block, i) : Optional.empty());
+    }
+    for (int i = 0; i < block.transactions().size(); i++) {
+      BlockTransaction btx = block.transactions().get(i);
       if (!btx.valid()) {
         continue; // phase-2-failed txs apply no certificates/governance (only collateral)
       }
+      projectedEvents.get(i).ifPresent(events -> foldCertificateEvents(undo, events));
       Transaction tx = btx.tx();
-      for (Cert cert : tx.certificates().certs()) {
-        foldCert(undo, cert);
-      }
       if (!tx.governance().isEmpty()) {
         govs.add(new GovState.TxGov(tx.txId(), tx.governance()));
       }
@@ -214,32 +220,45 @@ public final class LedgerProjection {
     tip = block.point();
   }
 
-  private void foldCert(Undo undo, Cert cert) {
-    switch (cert) {
-      case Cert.PoolRegister pr -> {
-        String id = HEX.formatHex(pr.poolId());
-        byte[] prev = pools.put(id, pr.vrfKeyHash());
+  private void foldCertificateEvents(Undo undo, LedgerStateEventProjection.Events events) {
+    events.pool().forEach(event -> foldPoolEvent(undo, event));
+    events.stake().forEach(event -> foldStakeEvent(undo, event));
+    events.drep().forEach(event -> foldDRepEvent(undo, event));
+  }
+
+  private void foldPoolEvent(Undo undo, LedgerStateEventProjection.PoolEvent event) {
+    switch (event) {
+      case LedgerStateEventProjection.PoolRegistered registration -> {
+        String id = HEX.formatHex(registration.pool().id());
+        byte[] prev = pools.put(id, registration.vrfKeyHash());
         undo.add(() -> restore(pools, id, prev));
         // The latest registration sets (or, with no anchor, clears) the pool's metadata pointer.
-        Cert.PoolRegister.MetadataRef prevMeta =
-            pr.metadata() != null ? poolMetadata.put(id, pr.metadata()) : poolMetadata.remove(id);
+        Cert.PoolRegister.MetadataRef prevMeta;
+        if (registration.metadata().isPresent()) {
+          var metadata = registration.metadata().get();
+          prevMeta =
+              poolMetadata.put(
+                  id, new Cert.PoolRegister.MetadataRef(metadata.url(), metadata.hash()));
+        } else {
+          prevMeta = poolMetadata.remove(id);
+        }
         undo.add(() -> putOrRemove(poolMetadata, id, prevMeta));
         // The economic/topology params; a fresh registration also clears any pending retirement.
         PoolParams prevParams =
             poolParams.put(
                 id,
                 new PoolParams(
-                    pr.pledge(),
-                    pr.cost(),
-                    pr.margin(),
-                    pr.rewardAccount(),
-                    pr.owners(),
-                    pr.relays(),
+                    registration.pledge(),
+                    registration.cost(),
+                    registration.margin(),
+                    registration.rewardAccount(),
+                    registration.owners(),
+                    registration.relays(),
                     Optional.empty()));
         undo.add(() -> putOrRemove(poolParams, id, prevParams));
       }
-      case Cert.PoolRetire pr -> {
-        String id = HEX.formatHex(pr.poolId());
+      case LedgerStateEventProjection.PoolRetired retirement -> {
+        String id = HEX.formatHex(retirement.pool().id());
         byte[] prev = pools.remove(id);
         if (prev != null) {
           undo.add(() -> pools.put(id, prev));
@@ -252,48 +271,60 @@ public final class LedgerProjection {
         // it).
         PoolParams prevParams = poolParams.get(id);
         if (prevParams != null) {
-          poolParams.put(id, prevParams.withRetiredEpoch(pr.epoch()));
+          poolParams.put(id, prevParams.withRetiredEpoch(retirement.epoch()));
           undo.add(() -> poolParams.put(id, prevParams));
         }
-      }
-      case Cert.DelegStaking d -> delegate(undo, d.stake(), d.delegatee());
-      case Cert.RegDeleg d -> delegate(undo, d.stake(), d.delegatee());
-      case Cert.RegDRep r -> {
-        if (dreps.add(r.drep())) {
-          undo.add(() -> dreps.remove(r.drep()));
-        }
-        if (r.anchor().isPresent()) {
-          Cert.Anchor prevAnchor = drepAnchors.put(r.drep(), r.anchor().get());
-          undo.add(() -> putOrRemove(drepAnchors, r.drep(), prevAnchor));
-        }
-      }
-      case Cert.UnRegDRep u -> {
-        if (dreps.remove(u.drep())) {
-          undo.add(() -> dreps.add(u.drep()));
-        }
-        Cert.Anchor prevAnchor = drepAnchors.remove(u.drep());
-        if (prevAnchor != null) {
-          undo.add(() -> drepAnchors.put(u.drep(), prevAnchor));
-        }
-      }
-      default -> {
-        /* RegStaking/UnRegStaking/committee certs: no projected state here */
       }
     }
   }
 
-  private void delegate(Undo undo, Credential stake, Cert.Delegatee delegatee) {
-    byte[] poolId =
-        switch (delegatee) {
-          case Cert.Delegatee.Stake s -> s.poolId();
-          case Cert.Delegatee.StakeVote sv -> sv.poolId();
-          case Cert.Delegatee.Vote ignored -> null; // vote-only delegation: no pool
-        };
-    if (poolId == null) {
-      return;
+  private void foldStakeEvent(Undo undo, LedgerStateEventProjection.StakeEvent event) {
+    switch (event) {
+      case LedgerStateEventProjection.StakeDelegated delegation ->
+          delegation
+              .pool()
+              .ifPresent(
+                  pool -> {
+                    Credential stake = credential(delegation.credential());
+                    byte[] prev = delegations.put(stake, pool.id());
+                    undo.add(() -> restore(delegations, stake, prev));
+                  });
+      case LedgerStateEventProjection.StakeRegistered ignored -> {}
+      case LedgerStateEventProjection.StakeUnregistered ignored -> {}
     }
-    byte[] prev = delegations.put(stake, poolId);
-    undo.add(() -> restore(delegations, stake, prev));
+  }
+
+  private void foldDRepEvent(Undo undo, LedgerStateEventProjection.DRepEvent event) {
+    switch (event) {
+      case LedgerStateEventProjection.DRepRegistered registration -> {
+        Credential drep = credential(registration.credential());
+        if (dreps.add(drep)) {
+          undo.add(() -> dreps.remove(drep));
+        }
+        registration
+            .anchor()
+            .ifPresent(
+                anchor -> {
+                  Cert.Anchor prevAnchor =
+                      drepAnchors.put(drep, new Cert.Anchor(anchor.url(), anchor.hash()));
+                  undo.add(() -> putOrRemove(drepAnchors, drep, prevAnchor));
+                });
+      }
+      case LedgerStateEventProjection.DRepUnregistered unregistration -> {
+        Credential drep = credential(unregistration.credential());
+        if (dreps.remove(drep)) {
+          undo.add(() -> dreps.add(drep));
+        }
+        Cert.Anchor prevAnchor = drepAnchors.remove(drep);
+        if (prevAnchor != null) {
+          undo.add(() -> drepAnchors.put(drep, prevAnchor));
+        }
+      }
+    }
+  }
+
+  private static Credential credential(LedgerStateEventProjection.Credential credential) {
+    return new Credential(credential.script(), credential.hash());
   }
 
   /**

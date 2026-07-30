@@ -213,12 +213,10 @@ public final class CommitteeStateTracker {
     for (GovAction enacted : enactedActions) {
       foldEnacted(undo, enacted);
     }
-    for (var transaction : block.transactions()) {
-      for (LedgerStateEventProjection.CommitteeEvent event :
-          LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())
-              .committee()) {
-        foldCommitteeEvent(undo, event);
-      }
+    for (int i = 0; i < block.transactions().size(); i++) {
+      LedgerStateEvents.project(block, i)
+          .ifPresent(
+              events -> events.committee().forEach(event -> foldCommitteeEvent(undo, event)));
     }
     undoLog.addLast(undo);
     while (undoLog.size() > maxRollbackDepth) {

@@ -18,11 +18,12 @@ package com.zw3rk.bean.index.anchor;
 
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.LedgerProjection;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.index.LedgerStateEvents;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -51,37 +52,54 @@ public final class AnchorFeed {
   /** Metadata anchors introduced by the valid transactions in one block. */
   public static List<MetadataArchive.AnchorRecord> blockAnchors(IngestBlock block, String network) {
     List<MetadataArchive.AnchorRecord> out = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction btx : block.transactions()) {
+    for (int i = 0; i < block.transactions().size(); i++) {
+      var btx = block.transactions().get(i);
       if (!btx.valid()) {
         continue;
       }
-      collectTransactionAnchors(out, btx.tx(), network);
+      LedgerStateEvents.project(block, i)
+          .ifPresent(events -> collectCertificateAnchors(out, events, network));
+      collectGovernanceAnchors(out, btx.tx(), network);
     }
     return out;
   }
 
-  private static void collectTransactionAnchors(
-      List<MetadataArchive.AnchorRecord> out, Transaction tx, String network) {
-    for (Cert cert : tx.certificates().certs()) {
-      switch (cert) {
-        case Cert.PoolRegister pr when pr.metadata() != null -> {
-          Cert.PoolRegister.MetadataRef ref = pr.metadata();
-          out.add(
-              new MetadataArchive.AnchorRecord(
-                  network, "pool", HexFormat.of().formatHex(pr.poolId()), ref.url(), ref.hash()));
-        }
-        case Cert.RegDRep r ->
-            r.anchor()
-                .ifPresent(
-                    anchor ->
-                        out.add(
-                            new MetadataArchive.AnchorRecord(
-                                network, "drep", credentialSubject(r.drep()), anchor.url(),
-                                anchor.hash())));
-        default -> {}
-      }
-    }
-    collectGovernanceAnchors(out, tx, network);
+  private static void collectCertificateAnchors(
+      List<MetadataArchive.AnchorRecord> out,
+      LedgerStateEventProjection.Events events,
+      String network) {
+    events.pool().stream()
+        .filter(LedgerStateEventProjection.PoolRegistered.class::isInstance)
+        .map(LedgerStateEventProjection.PoolRegistered.class::cast)
+        .forEach(
+            registration ->
+                registration
+                    .metadata()
+                    .ifPresent(
+                        anchor ->
+                            out.add(
+                                new MetadataArchive.AnchorRecord(
+                                    network,
+                                    "pool",
+                                    HexFormat.of().formatHex(registration.pool().id()),
+                                    anchor.url(),
+                                    anchor.hash()))));
+    events.drep().stream()
+        .filter(LedgerStateEventProjection.DRepRegistered.class::isInstance)
+        .map(LedgerStateEventProjection.DRepRegistered.class::cast)
+        .forEach(
+            registration ->
+                registration
+                    .anchor()
+                    .ifPresent(
+                        anchor ->
+                            out.add(
+                                new MetadataArchive.AnchorRecord(
+                                    network,
+                                    "drep",
+                                    credentialSubject(registration.credential()),
+                                    anchor.url(),
+                                    anchor.hash()))));
   }
 
   private static void collectGovernanceAnchors(
@@ -144,6 +162,10 @@ public final class AnchorFeed {
 
   private static String credentialSubject(Credential cred) {
     return (cred.isScript() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
+  }
+
+  private static String credentialSubject(LedgerStateEventProjection.Credential cred) {
+    return (cred.script() ? "script:" : "key:") + HexFormat.of().formatHex(cred.hash());
   }
 
   /**
