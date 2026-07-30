@@ -416,7 +416,10 @@ final class LedgerIndexingProjectionTest {
     List<Class<?>> apiTypes =
         List.of(
             LedgerIndexingProjection.class,
+            LedgerIndexingProjection.ProjectableTransaction.class,
             LedgerIndexingProjection.IndexingView.class,
+            LedgerIndexingProjection.BodyFacts.class,
+            LedgerIndexingProjection.Withdrawal.class,
             LedgerIndexingProjection.DeclaredBody.class,
             LedgerIndexingProjection.AppliedEffects.class,
             LedgerIndexingProjection.WitnessArtifacts.class,
@@ -445,6 +448,32 @@ final class LedgerIndexingProjectionTest {
         }
       }
     }
+  }
+
+  @Test
+  void historicalValueOnlyRetainsAuthoritativeByronFactsDefensively() {
+    byte[] transactionId = filled(32, 0x71);
+    byte[] inputId = filled(32, 0x72);
+    byte[] address = filled(43, 0x73);
+    LedgerIndexingProjection.IndexingView view =
+        LedgerIndexingProjection.historicalValueOnly(
+            transactionId,
+            List.of(new LedgerTransactionProjection.Input(inputId, 4)),
+            List.of(
+                new LedgerTransactionProjection.Output(
+                    address, new LedgerTransactionProjection.Value(9_000_000, List.of()))));
+
+    transactionId[0] = 0;
+    inputId[0] = 0;
+    address[0] = 0;
+    assertEquals(0x71, Byte.toUnsignedInt(view.transaction().txId()[0]));
+    assertEquals(0x72, Byte.toUnsignedInt(view.transaction().inputs().getFirst().txId()[0]));
+    assertEquals(0x73, Byte.toUnsignedInt(view.declared().outputs().getFirst().address()[0]));
+    assertEquals(9_000_000, view.transaction().outputs().getFirst().value().lovelace());
+    assertTrue(view.transaction().phase2Valid());
+    assertEquals(1, view.effects().spends().size());
+    assertEquals(1, view.effects().createdOutputs().size());
+    assertEquals(LedgerIndexingProjection.BodyFacts.EMPTY, view.bodyFacts());
   }
 
   private static byte[] validBody() {

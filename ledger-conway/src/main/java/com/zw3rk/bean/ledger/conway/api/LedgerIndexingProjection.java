@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * Immutable, owner-neutral projection of the facts a chain index applies from a Conway transaction.
@@ -50,10 +51,9 @@ import java.util.Optional;
  *   <li>the exact datum, script, and redeemer artifacts carried by the witness set.
  * </ul>
  *
- * <p>Every mutable result is copied and every result collection is unmodifiable. The sole
- * provider-owned input seam is {@link #fromBlockTransaction}: it accepts the ledger's decoded block
- * transaction so era-aware callers do not have to re-decode it under Conway-only rules, but its
- * returned projection remains owner-neutral.
+ * <p>Every mutable result is copied and every result collection is unmodifiable. Decoded
+ * provider-owned transactions may implement {@link ProjectableTransaction}; consumers retain only
+ * the returned neutral view.
  */
 public final class LedgerIndexingProjection {
 
@@ -75,6 +75,24 @@ public final class LedgerIndexingProjection {
   public static List<IndexingView> fromBlockSegments(List<byte[]> bodySegments) {
     return LedgerTransactionProjection.fromBlockSegments(bodySegments).stream()
         .map(LedgerIndexingProjection::projectTrusted)
+        .toList();
+  }
+
+  /**
+   * Project transactions from a segregated-witness block body under an explicit owner-neutral body
+   * format.
+   *
+   * <p>The Conway path retains the strict vector checks. The pre-Conway path admits the historical
+   * three-segment form and the earlier value/set encodings while preserving exact component bytes.
+   */
+  public static List<IndexingView> fromBlockSegments(
+      List<byte[]> bodySegments, LedgerStateEventProjection.BodyFormat bodyFormat) {
+    Objects.requireNonNull(bodyFormat, "bodyFormat");
+    if (bodyFormat == LedgerStateEventProjection.BodyFormat.CONWAY) {
+      return fromBlockSegments(bodySegments);
+    }
+    return ConwayBlockBody.decode(bodySegments, true).transactions().stream()
+        .map(LedgerIndexingProjection::projectBlockTransaction)
         .toList();
   }
 
@@ -128,14 +146,25 @@ public final class LedgerIndexingProjection {
   }
 
   /**
-   * Project one already-decoded block transaction without re-decoding it under Conway-only rules.
+   * Project one provider-owned decoded transaction through its owner-neutral adapter.
    *
-   * <p>This trusted provider entry preserves the supplied transaction identity and decoded
-   * pre-Conway/Byron semantics. Exact raw components remain snapshotted in the transaction view;
-   * when a raw body is one complete CBOR map, it is also used to retain native and Plutus reference
-   * script bodies.
+   * <p>Callers should normally retain the result of {@link ProjectableTransaction#indexingView()}
+   * instead. This entry exists so the provider can adapt historical decoded values without exposing
+   * their implementation class in the supported signature.
    */
-  public static IndexingView fromBlockTransaction(
+  public static IndexingView fromDecodedTransaction(ProjectableTransaction source) {
+    Objects.requireNonNull(source, "source");
+    if (source instanceof IndexingView view) {
+      return view;
+    }
+    if (source instanceof ConwayBlockBody.BlockTransaction blockTransaction) {
+      return projectBlockTransaction(blockTransaction);
+    }
+    throw new IllegalArgumentException(
+        "unsupported decoded transaction source " + source.getClass().getName());
+  }
+
+  private static IndexingView projectBlockTransaction(
       ConwayBlockBody.BlockTransaction blockTransaction) {
     Objects.requireNonNull(blockTransaction, "blockTransaction");
     LedgerTransactionProjection.TransactionView transaction =
@@ -147,6 +176,66 @@ public final class LedgerIndexingProjection {
         transaction.components().bodyCbor(),
         blockTransaction.valid(),
         hasExactRawBody(transaction.components().bodyCbor()));
+  }
+
+  /**
+   * Build the neutral value/effect view for a Byron transaction.
+   *
+   * <p>Byron has no witness artifacts, metadata, native assets, certificates, or phase-2 failure.
+   * The supplied transaction id remains authoritative because Byron has no Conway body encoding
+   * from which it could be recomputed.
+   */
+  public static IndexingView historicalValueOnly(
+      byte[] transactionId,
+      List<LedgerTransactionProjection.Input> inputs,
+      List<LedgerTransactionProjection.Output> outputs) {
+    byte[] checkedId = requireHash32(transactionId, "transactionId");
+    List<LedgerTransactionProjection.Input> checkedInputs =
+        List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+    List<LedgerTransactionProjection.Output> checkedOutputs =
+        List.copyOf(Objects.requireNonNull(outputs, "outputs"));
+    for (int i = 0; i < checkedInputs.size(); i++) {
+      LedgerTransactionProjection.Input input =
+          Objects.requireNonNull(checkedInputs.get(i), "inputs[" + i + "]");
+      requireHash32(input.txId(), "inputs[" + i + "].txId");
+      if (input.index() < 0) {
+        throw new IllegalArgumentException("inputs[" + i + "].index must be non-negative");
+      }
+    }
+    List<Output> declaredOutputs = new ArrayList<>(checkedOutputs.size());
+    for (int i = 0; i < checkedOutputs.size(); i++) {
+      LedgerTransactionProjection.Output output =
+          Objects.requireNonNull(checkedOutputs.get(i), "outputs[" + i + "]");
+      if (!output.value().assets().isEmpty()) {
+        throw new IllegalArgumentException("outputs[" + i + "] must be ADA-only");
+      }
+      declaredOutputs.add(
+          new Output(output.address(), output.value(), Optional.empty(), null, Optional.empty()));
+    }
+    byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    LedgerTransactionProjection.TransactionView transaction =
+        new LedgerTransactionProjection.TransactionView(
+            checkedId,
+            checkedInputs,
+            List.of(),
+            checkedOutputs,
+            0L,
+            true,
+            new LedgerTransactionProjection.Components(new byte[0], emptyMap, null),
+            new byte[0]);
+    DeclaredBody declared = new DeclaredBody(declaredOutputs, Optional.empty(), List.of());
+    List<Spend> spends =
+        checkedInputs.stream().map(input -> new Spend(input, Optional.empty())).toList();
+    List<CreatedOutput> created = new ArrayList<>(declaredOutputs.size());
+    for (int i = 0; i < declaredOutputs.size(); i++) {
+      created.add(new CreatedOutput(i, declaredOutputs.get(i)));
+    }
+    return new IndexingView(
+        transaction,
+        declared,
+        new AppliedEffects(spends, created, List.of(), List.of()),
+        new WitnessArtifacts(List.of(), List.of(), List.of()),
+        BodyFacts.EMPTY);
   }
 
   /**
@@ -188,7 +277,39 @@ public final class LedgerIndexingProjection {
         phase2Valid
             ? validEffects(body, declared, artifacts.redeemers(), stakeEvents)
             : invalidEffects(body, declared);
-    return new IndexingView(transaction, declared, effects, artifacts);
+    return new IndexingView(
+        transaction, declared, effects, artifacts, bodyFacts(body, rawBody, hasExactRawBody));
+  }
+
+  private static BodyFacts bodyFacts(
+      Transaction transaction, byte[] rawBody, boolean hasExactRawBody) {
+    List<LedgerTransactionProjection.Input> collateralInputs =
+        transaction.collateral().inputs().stream()
+            .map(LedgerIndexingProjection::projectInput)
+            .toList();
+    List<Withdrawal> withdrawals =
+        transaction.withdrawalEntries().stream()
+            .map(entry -> new Withdrawal(entry.rewardAccount(), entry.coin()))
+            .toList();
+    List<String> certificateTypes =
+        transaction.certificates().certs().stream()
+            .map(certificate -> certificate.getClass().getSimpleName())
+            .toList();
+    byte[] scriptDataHash = hasExactRawBody ? ConwayTx.scriptDataHash(rawBody) : null;
+    return new BodyFacts(
+        collateralInputs,
+        transaction.collateral().total(),
+        transaction.validityInterval().start(),
+        transaction.validityInterval().end(),
+        transaction.currentTreasuryValue(),
+        transaction.donation(),
+        transaction.networkId(),
+        withdrawals,
+        certificateTypes,
+        transaction.requiredSigners(),
+        transaction.governance().proposals().size(),
+        transaction.governance().votes().size(),
+        scriptDataHash);
   }
 
   private static DeclaredBody declaredBody(
@@ -477,6 +598,24 @@ public final class LedgerIndexingProjection {
     return snapshot;
   }
 
+  private static byte[] requireHash32(byte[] value, String label) {
+    byte[] snapshot = Objects.requireNonNull(value, label).clone();
+    if (snapshot.length != 32) {
+      throw new IllegalArgumentException(label + " must be 32 bytes, got " + snapshot.length);
+    }
+    return snapshot;
+  }
+
+  /**
+   * Provider-owned decoded values implement this interface so consumers can immediately retain an
+   * immutable owner-neutral view.
+   */
+  public interface ProjectableTransaction {
+
+    /** The immutable owner-neutral indexing view. */
+    IndexingView indexingView();
+  }
+
   /**
    * One trusted transaction, its declared body, applied effects, and retained witness artifacts.
    */
@@ -484,13 +623,91 @@ public final class LedgerIndexingProjection {
       LedgerTransactionProjection.TransactionView transaction,
       DeclaredBody declared,
       AppliedEffects effects,
-      WitnessArtifacts artifacts) {
+      WitnessArtifacts artifacts,
+      BodyFacts bodyFacts)
+      implements ProjectableTransaction {
 
     public IndexingView {
       Objects.requireNonNull(transaction, "transaction");
       Objects.requireNonNull(declared, "declared");
       Objects.requireNonNull(effects, "effects");
       Objects.requireNonNull(artifacts, "artifacts");
+      Objects.requireNonNull(bodyFacts, "bodyFacts");
+    }
+
+    /** This value is already the immutable projection. */
+    @Override
+    public IndexingView indexingView() {
+      return this;
+    }
+  }
+
+  /** Additional body facts used by explorer and operational projections. */
+  public record BodyFacts(
+      List<LedgerTransactionProjection.Input> collateralInputs,
+      long totalCollateral,
+      OptionalLong validityStart,
+      OptionalLong validityEnd,
+      long currentTreasuryValue,
+      long donation,
+      int networkId,
+      List<Withdrawal> withdrawals,
+      List<String> certificateTypes,
+      List<byte[]> requiredSigners,
+      int governanceProposalCount,
+      int governanceVoterCount,
+      byte[] scriptDataHash) {
+
+    public static final BodyFacts EMPTY =
+        new BodyFacts(
+            List.of(),
+            0,
+            OptionalLong.empty(),
+            OptionalLong.empty(),
+            -1,
+            0,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            0,
+            0,
+            null);
+
+    public BodyFacts {
+      collateralInputs = List.copyOf(Objects.requireNonNull(collateralInputs, "collateralInputs"));
+      Objects.requireNonNull(validityStart, "validityStart");
+      Objects.requireNonNull(validityEnd, "validityEnd");
+      withdrawals = List.copyOf(Objects.requireNonNull(withdrawals, "withdrawals"));
+      certificateTypes = List.copyOf(Objects.requireNonNull(certificateTypes, "certificateTypes"));
+      requiredSigners =
+          Objects.requireNonNull(requiredSigners, "requiredSigners").stream()
+              .map(byte[]::clone)
+              .toList();
+      scriptDataHash = scriptDataHash == null ? null : scriptDataHash.clone();
+    }
+
+    @Override
+    public List<byte[]> requiredSigners() {
+      return requiredSigners.stream().map(byte[]::clone).toList();
+    }
+
+    @Override
+    public byte[] scriptDataHash() {
+      return scriptDataHash == null ? null : scriptDataHash.clone();
+    }
+  }
+
+  /** One reward-account withdrawal. */
+  public record Withdrawal(byte[] rewardAccount, long coin) {
+
+    public Withdrawal {
+      rewardAccount = Objects.requireNonNull(rewardAccount, "rewardAccount").clone();
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
     }
   }
 

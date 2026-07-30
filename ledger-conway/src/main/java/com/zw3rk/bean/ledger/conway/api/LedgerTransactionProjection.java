@@ -192,11 +192,16 @@ public final class LedgerTransactionProjection {
       byte[] standaloneCbor) {
     List<Input> inputs =
         transaction.inputs().stream().map(input -> new Input(input.txId(), input.index())).toList();
+    List<Input> referenceInputs =
+        transaction.referenceInputs().stream()
+            .map(input -> new Input(input.txId(), input.index()))
+            .toList();
     List<Output> outputs =
         transaction.outputs().stream().map(LedgerTransactionProjection::projectOutput).toList();
     return new TransactionView(
         transaction.txId(),
         inputs,
+        referenceInputs,
         outputs,
         transaction.fee(),
         phase2Valid,
@@ -259,6 +264,7 @@ public final class LedgerTransactionProjection {
   public record TransactionView(
       byte[] txId,
       List<Input> inputs,
+      List<Input> referenceInputs,
       List<Output> outputs,
       long fee,
       boolean phase2Valid,
@@ -269,9 +275,22 @@ public final class LedgerTransactionProjection {
     public TransactionView {
       txId = Objects.requireNonNull(txId, "txId").clone();
       inputs = List.copyOf(Objects.requireNonNull(inputs, "inputs"));
+      referenceInputs = List.copyOf(Objects.requireNonNull(referenceInputs, "referenceInputs"));
       outputs = List.copyOf(Objects.requireNonNull(outputs, "outputs"));
       components = Objects.requireNonNull(components, "components");
       standaloneCbor = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
+    }
+
+    /** Compatibility constructor for value-only callers that have no reference inputs. */
+    public TransactionView(
+        byte[] txId,
+        List<Input> inputs,
+        List<Output> outputs,
+        long fee,
+        boolean phase2Valid,
+        Components components,
+        byte[] standaloneCbor) {
+      this(txId, inputs, List.of(), outputs, fee, phase2Valid, components, standaloneCbor);
     }
 
     @Override

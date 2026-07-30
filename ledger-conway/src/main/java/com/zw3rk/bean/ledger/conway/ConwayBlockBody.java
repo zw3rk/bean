@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -42,7 +43,14 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       WitnessSet witnessSet,
       byte[] witnessBytes,
       byte[] auxBytes, // null when the transaction has no auxiliary data
-      boolean valid) {
+      boolean valid)
+      implements LedgerIndexingProjection.ProjectableTransaction {
+
+    /** Adapt this provider-owned decoded value to the supported owner-neutral indexing boundary. */
+    @Override
+    public LedgerIndexingProjection.IndexingView indexingView() {
+      return LedgerIndexingProjection.fromDecodedTransaction(this);
+    }
 
     /**
      * The serialized size both min-fee and {@code maxTxSize} are charged against. The ledger
