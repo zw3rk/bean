@@ -17,6 +17,7 @@
 package com.zw3rk.bean.sentry.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -65,7 +66,27 @@ final class PeerSelectionOutboundNetworkBoundaryTest {
           new BoundaryRow(
               "API-R12-1438",
               "PeerSelectionOutbound.java",
-              "import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop;"));
+              "import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop;"),
+          new BoundaryRow(
+              "API-R12-1447",
+              "SentryFollower.java",
+              "import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;"),
+          new BoundaryRow(
+              "API-R12-1448",
+              "SentryFollower.java",
+              "import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;"),
+          new BoundaryRow(
+              "API-R12-1455",
+              "SentryFollower.java",
+              "import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;"),
+          new BoundaryRow(
+              "API-R12-1458",
+              "SentryFollower.java",
+              "import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;"),
+          new BoundaryRow(
+              "API-R12-1460",
+              "SentryFollower.java",
+              "import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;"));
 
   @Test
   void outboundUsesOnlyReviewedNetworkProviderFacades() throws IOException {
@@ -80,6 +101,9 @@ final class PeerSelectionOutboundNetworkBoundaryTest {
     assertTrue(
         violations.isEmpty(),
         () -> "sentry outbound still names private network implementation types: " + violations);
+    assertFalse(
+        Files.exists(repository.resolve(SOURCE_ROOT + "SentryFollower.java")),
+        "API-R12-1447/1448/1455/1458/1460: the superseded legacy follower must be retired");
 
     String outbound =
         Files.readString(repository.resolve(SOURCE_ROOT + "PeerSelectionOutbound.java"));

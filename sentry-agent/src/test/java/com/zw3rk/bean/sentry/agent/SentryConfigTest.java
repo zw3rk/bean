@@ -86,11 +86,16 @@ final class SentryConfigTest {
   }
 
   @Test
-  void outboundPeerselectionFlagParses() {
+  void retiredOutboundPeerselectionFlagIsAcceptedAsANoOp() {
     Properties p = new Properties();
     p.setProperty("peers", "r:3001");
-    assertFalse(
-        SentryConfig.fromProperties(p).outboundPeerselection(), "default off (the proven path)");
+    assertTrue(
+        SentryConfig.fromProperties(p).outboundPeerselection(),
+        "provider-backed outbound is unconditional");
+    p.setProperty("outbound.peerselection", "false");
+    assertTrue(
+        SentryConfig.fromProperties(p).outboundPeerselection(),
+        "the retired false spelling remains parse-compatible but cannot revive legacy code");
     p.setProperty("outbound.peerselection", "true");
     assertTrue(SentryConfig.fromProperties(p).outboundPeerselection());
   }
