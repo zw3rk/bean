@@ -28,7 +28,6 @@ import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.storage.api.SettledBlockReader;
@@ -287,13 +286,12 @@ public final class WingRidersV2ImmutableDbProbeMain {
 
   private static void probeOutputs(
       StringBuilder report, IngestBlock block, BlockTransaction blockTx, QueryIndex replayIndex) {
-    Transaction tx = blockTx.tx();
-    LedgerTransactionProjection.TransactionView projected =
-        LedgerIndexingProjection.fromBlockTransaction(blockTx).transaction();
-    for (int i = 0; i < tx.outputs().size(); i++) {
+    LedgerIndexingProjection.IndexingView indexing =
+        LedgerIndexingProjection.fromBlockTransaction(blockTx);
+    LedgerTransactionProjection.TransactionView projected = indexing.transaction();
+    for (int i = 0; i < indexing.declared().outputs().size(); i++) {
       int outputIndex = i;
-      Transaction.Output out = tx.outputs().get(i);
-      LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
+      LedgerIndexingProjection.Output projectedOutput = indexing.declared().outputs().get(i);
       MultiAsset value = LedgerValueAdapter.multiAsset(projectedOutput.value());
       String paymentCredential =
           CardanoAddress.paymentCredentialHex(projectedOutput.address()).orElse("");
@@ -310,8 +308,8 @@ public final class WingRidersV2ImmutableDbProbeMain {
         continue;
       }
 
-      byte[] directDatum = directDatum(out);
-      byte[] resolvedDatum = resolvedDatum(out, replayIndex);
+      byte[] directDatum = directDatum(projectedOutput);
+      byte[] resolvedDatum = resolvedDatum(projectedOutput, replayIndex);
       Optional<PoolState> directPool =
           DEF.decodePool(
               value,
@@ -373,7 +371,7 @@ public final class WingRidersV2ImmutableDbProbeMain {
           .append("output#")
           .append(i)
           .append("_datum=")
-          .append(datumSummary(out.datum()))
+          .append(datumSummary(projectedOutput.datum()))
           .append('\n')
           .append("output#")
           .append(i)
@@ -408,42 +406,39 @@ public final class WingRidersV2ImmutableDbProbeMain {
     }
   }
 
-  private static byte[] directDatum(Transaction.Output output) {
-    Transaction.Output.OutputDatum datum = output.datum();
-    return datum == null ? null : datum.inline();
-  }
-
-  private static byte[] resolvedDatum(Transaction.Output output, QueryIndex index) {
-    Transaction.Output.OutputDatum datum = output.datum();
-    if (datum == null) {
-      return null;
-    }
-    if (datum.inline() != null) {
-      return datum.inline();
-    }
-    if (datum.hash() == null) {
-      return null;
-    }
-    return index
-        .datum(datum.hash())
-        .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), datum.hash()))
+  private static byte[] directDatum(LedgerIndexingProjection.Output output) {
+    return output
+        .datum()
+        .filter(LedgerIndexingProjection.InlineDatum.class::isInstance)
+        .map(LedgerIndexingProjection.InlineDatum.class::cast)
+        .map(LedgerIndexingProjection.InlineDatum::cbor)
         .orElse(null);
   }
 
-  private static String datumSummary(Transaction.Output.OutputDatum datum) {
-    if (datum == null) {
+  private static byte[] resolvedDatum(
+      LedgerIndexingProjection.Output output, QueryIndex index) {
+    if (output.datum().isEmpty()) {
+      return null;
+    }
+    return switch (output.datum().orElseThrow()) {
+      case LedgerIndexingProjection.InlineDatum inline -> inline.cbor();
+      case LedgerIndexingProjection.DatumHash hash ->
+          index
+              .datum(hash.hash())
+              .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), hash.hash()))
+              .orElse(null);
+    };
+  }
+
+  private static String datumSummary(Optional<LedgerIndexingProjection.OutputDatum> datum) {
+    if (datum.isEmpty()) {
       return "none";
     }
-    if (datum.inline() != null) {
-      return "inline:"
-          + datum.inline().length
-          + ":"
-          + HEX.formatHex(Blake2b.hash256(datum.inline()));
-    }
-    if (datum.hash() != null) {
-      return "hash:" + HEX.formatHex(datum.hash());
-    }
-    return "empty";
+    return switch (datum.orElseThrow()) {
+      case LedgerIndexingProjection.InlineDatum inline ->
+          "inline:" + inline.cbor().length + ":" + HEX.formatHex(inline.hash());
+      case LedgerIndexingProjection.DatumHash hash -> "hash:" + HEX.formatHex(hash.hash());
+    };
   }
 
   private static String wingPolicyAssets(MultiAsset value) {

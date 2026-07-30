@@ -22,7 +22,6 @@ import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
-import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.Arrays;
@@ -57,14 +56,13 @@ public final class Pools {
       if (!btx.valid()) {
         continue; // phase-2-failed txs produce only collateral
       }
-      LedgerTransactionProjection.TransactionView projected =
-          LedgerIndexingProjection.fromBlockTransaction(btx).transaction();
+      LedgerIndexingProjection.IndexingView indexing =
+          LedgerIndexingProjection.fromBlockTransaction(btx);
+      LedgerTransactionProjection.TransactionView projected = indexing.transaction();
       String txId = HexFormat.of().formatHex(projected.txId());
-      for (int i = 0; i < btx.tx().outputs().size(); i++) {
-        Transaction.Output o = btx.tx().outputs().get(i);
-        LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
+      for (LedgerIndexingProjection.Output projectedOutput : indexing.declared().outputs()) {
         MultiAsset value = LedgerValueAdapter.multiAsset(projectedOutput.value());
-        byte[] datum = datumBytes(o, datumIndex);
+        byte[] datum = datumBytes(projectedOutput, datumIndex);
         registry
             .poolDexOf(value)
             .flatMap(
@@ -83,20 +81,22 @@ public final class Pools {
     return out;
   }
 
-  private static byte[] datumBytes(Transaction.Output output, QueryIndex datumIndex) {
-    Transaction.Output.OutputDatum datum = output.datum();
-    if (datum == null) {
+  private static byte[] datumBytes(
+      LedgerIndexingProjection.Output output, QueryIndex datumIndex) {
+    if (output.datum().isEmpty()) {
       return null;
     }
-    if (datum.inline() != null) {
-      return datum.inline();
-    }
-    if (datumIndex == null || datum.hash() == null) {
-      return null;
-    }
-    return datumIndex
-        .datum(datum.hash())
-        .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), datum.hash()))
-        .orElse(null);
+    return switch (output.datum().orElseThrow()) {
+      case LedgerIndexingProjection.InlineDatum inline -> inline.cbor();
+      case LedgerIndexingProjection.DatumHash hash -> {
+        if (datumIndex == null) {
+          yield null;
+        }
+        yield datumIndex
+            .datum(hash.hash())
+            .filter(bytes -> Arrays.equals(Blake2b.hash256(bytes), hash.hash()))
+            .orElse(null);
+      }
+    };
   }
 }

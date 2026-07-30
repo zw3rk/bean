@@ -20,6 +20,7 @@ import com.zw3rk.bean.dex.pending.Dex;
 import com.zw3rk.bean.kalxas.adapter.LedgerValueAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -80,7 +81,7 @@ public final class SundaeSwapV3TradeDecoder {
     if (previousPool.dex() != Dex.SUNDAESWAP_V3) {
       return Optional.empty();
     }
-    Optional<PoolState> current = currentPool(slot, blockNo, tx, projected, previousPool.poolId());
+    Optional<PoolState> current = currentPool(slot, blockNo, projected, previousPool.poolId());
     if (current.isEmpty() || !sameAssetPair(previousPool, current.get())) {
       return Optional.empty();
     }
@@ -95,15 +96,20 @@ public final class SundaeSwapV3TradeDecoder {
   private Optional<PoolState> currentPool(
       long slot,
       long blockNo,
-      Transaction tx,
       LedgerTransactionProjection.TransactionView projected,
       String poolId) {
-    String txId = HexFormat.of().formatHex(projected.txId());
+    LedgerIndexingProjection.IndexingView indexing =
+        LedgerIndexingProjection.fromTransaction(projected);
+    String txId = HexFormat.of().formatHex(indexing.transaction().txId());
     List<PoolState> matches = new ArrayList<>();
-    for (int i = 0; i < tx.outputs().size(); i++) {
-      Transaction.Output o = tx.outputs().get(i);
-      LedgerTransactionProjection.Output projectedOutput = projected.outputs().get(i);
-      byte[] inline = o.datum() == null ? null : o.datum().inline();
+    for (LedgerIndexingProjection.Output projectedOutput : indexing.declared().outputs()) {
+      byte[] inline =
+          projectedOutput
+              .datum()
+              .filter(LedgerIndexingProjection.InlineDatum.class::isInstance)
+              .map(LedgerIndexingProjection.InlineDatum.class::cast)
+              .map(LedgerIndexingProjection.InlineDatum::cbor)
+              .orElse(null);
       def.decodePool(
               LedgerValueAdapter.multiAsset(projectedOutput.value()),
               projectedOutput.value().lovelace(),
