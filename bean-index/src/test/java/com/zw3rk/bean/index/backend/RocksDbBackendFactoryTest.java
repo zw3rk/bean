@@ -122,7 +122,11 @@ final class RocksDbBackendFactoryTest {
         new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()),
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of()));
     RocksDbBackendFactory.writeProjectionBundle(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), emptyBundleAt(Fixtures.point(100, 0xA1)));
+        dir,
+        "preview",
+        "/immutable",
+        Fixtures.point(100, 0xA1),
+        emptyBundleAt(Fixtures.point(100, 0xA1)));
 
     assertThrows(
         IllegalStateException.class,
@@ -137,7 +141,11 @@ final class RocksDbBackendFactoryTest {
         new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()),
         new IngestBlock(Fixtures.point(200, 0xB2), 2, List.of()));
     RocksDbBackendFactory.writeProjectionBundle(
-        dir, "preview", "/immutable", Fixtures.point(100, 0xA1), emptyBundleAt(Fixtures.point(100, 0xA1)));
+        dir,
+        "preview",
+        "/immutable",
+        Fixtures.point(100, 0xA1),
+        emptyBundleAt(Fixtures.point(100, 0xA1)));
 
     IllegalStateException failure =
         assertThrows(
@@ -151,13 +159,11 @@ final class RocksDbBackendFactoryTest {
                             "--immutabledb",
                             dir.resolve("empty-immutable").toString())));
     assertTrue(failure.getMessage().contains("cannot replay stale RocksDB projection bundle"));
-    assertEquals(
-        SettledBlockReader.InvalidStoreRootException.class, failure.getCause().getClass());
+    assertEquals(SettledBlockReader.InvalidStoreRootException.class, failure.getCause().getClass());
   }
 
   @Test
-  void stillValidatesProjectionSnapshotIntegrityBeforeRepair(@TempDir Path dir)
-      throws Exception {
+  void stillValidatesProjectionSnapshotIntegrityBeforeRepair(@TempDir Path dir) throws Exception {
     buildRocksDbBase(
         dir,
         new IngestBlock(Fixtures.point(100, 0xA1), 1, List.of()),

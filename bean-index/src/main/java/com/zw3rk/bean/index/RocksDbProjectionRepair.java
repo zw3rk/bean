@@ -92,6 +92,15 @@ public final class RocksDbProjectionRepair {
     long applied;
     try (SettledBlockReader db = SettledBlockReader.open(Path.of(immutableDb))) {
       applied = ImmutableDbBackfill.runUntil(db, folders::apply, decoder, manifestTip, indexTip);
+    } catch (SettledBlockReader.InvalidStoreRootException e) {
+      throw new IllegalStateException(
+          "cannot replay stale RocksDB projection bundle from "
+              + manifestTip
+              + " to "
+              + indexTip
+              + ": configured ImmutableDB root is invalid: "
+              + immutableDb,
+          e);
     }
 
     ProjectionBundleStore.Bundle repaired = folders.snapshot();
