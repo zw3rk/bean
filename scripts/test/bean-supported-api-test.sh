@@ -1284,13 +1284,17 @@ assert_contains "R12 nested hard-denied signature" "$output" \
 # The reviewed facade may expose only its own DTOs, JDK types, primitives, and byte arrays.
 cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway.api;
-import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Transaction;
 public final class LedgerStateEventProjection {
   private LedgerStateEventProjection() {}
-  public static Mempool raw(Mempool state) {
+  public static Transaction raw(Transaction state) {
     return state;
   }
 }
+EOF
+cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Transaction.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway;
+public final class Transaction {}
 EOF
 git -C "$TMP/r12-nested-repository" add \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java
@@ -1299,11 +1303,17 @@ git -C "$TMP/r12-nested-repository" \
   commit -q -m 'test: reintroduce raw ledger state-event signature'
 r12_nested_raw_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
 javac -d "$r12_nested_classes" \
-  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Transaction.java" \
   "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
+{
+  head -n 1 "$TMP/r12-nested-observations.tsv"
+  awk -F '\t' \
+    '$6 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection"' \
+    "$TMP/r12-nested-observations.tsv"
+} >"$TMP/r12-state-observations.tsv"
 if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_nested_raw_base" \
-  --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
+  --fixture-observations-input "$TMP/r12-state-observations.tsv" \
   --output "$TMP/r12-nested-raw-ledger.tsv" 2>&1); then
   fail "R12 nested refresh accepted a raw ledger state-event signature"
 fi

@@ -1209,6 +1209,11 @@ my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
 my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.ledger.conway.PParamsScalars
 );
+my $reviewed_ledger_state_event_top =
+  "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection";
+my $reviewed_ledger_state_event_source =
+  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/"
+  . "LedgerStateEventProjection.java";
 my %approved_node_diagnostics_symbol =
   map { $_ => 1 } grep { $_ ne "" } split(/\n/, $node_diagnostics_supported_symbols);
 
@@ -1224,6 +1229,14 @@ sub ledger_diagnostics_family {
   my ($symbol) = @_;
   return $symbol =~
     /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]PParamsScalars(?:[.]|\z)/;
+}
+
+sub reviewed_ledger_state_event_symbol {
+  my ($project, $symbol, $source) = @_;
+  return $project eq "ledger-conway"
+    && $source eq $reviewed_ledger_state_event_source
+    && ($symbol eq $reviewed_ledger_state_event_top
+      || index($symbol, "$reviewed_ledger_state_event_top.") == 0);
 }
 
 my @old = parse_table(slurp($previous_path), $previous_path);
@@ -1358,6 +1371,12 @@ for my $key (sort keys %observation) {
        "project::ledger-conway\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
        "REMEDIATION-REQUIRED");
+  } elsif (reviewed_ledger_state_event_symbol(
+      $provider_project, $provider_symbol, $provider_source)) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "ledger-state-event-projection",
+       "project::ledger-conway\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
   } elsif ($provider_project eq "node-diagnostics"
       && $approved_node_diagnostics_symbol{$provider_symbol}) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
@@ -1663,6 +1682,30 @@ sub top_symbol_for_source {
   return $symbol;
 }
 
+sub verify_public_api_dependencies {
+  my ($source, $symbol, $class_file, $description) = @_;
+  open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
+    "-filter:none", $class_file
+    or fail("cannot run jdeps --api-only for $symbol: $!");
+  while (my $line = <$jdeps>) {
+    next unless $line =~
+      /^\s+\S+\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
+    (my $dependency = $1) =~ s/\$/./g;
+    next if $dependency eq $symbol;
+    fail("$description leaks hard-denied signature: $symbol -> $dependency")
+      if hard_denied("-", $dependency);
+    if ($source eq $reviewed_ledger_state_event_source
+        && $dependency =~
+          /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]/
+        && $dependency ne $reviewed_ledger_state_event_top
+        && index($dependency, "$reviewed_ledger_state_event_top.") != 0) {
+      fail("reviewed ledger state-event API leaks raw ledger type: "
+        . "$symbol -> $dependency");
+    }
+  }
+  close $jdeps or fail("jdeps --api-only failed for $symbol");
+}
+
 my %closure_source;
 for my $row (@type) {
   next unless $row->{classification} eq "proposed-supported";
@@ -1695,6 +1738,11 @@ for my $source (sort keys %closure_source) {
   my $top_class = "$root/$project/build/classes/java/main/$relative.class";
   next if $fixture_mode && !-f $top_class;
   fail("missing compiled class for $source") unless -f $top_class;
+  if ($source eq $reviewed_ledger_state_event_source) {
+    verify_public_api_dependencies(
+      $source, $reviewed_ledger_state_event_top, $top_class,
+      "reviewed ledger state-event API");
+  }
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
   for my $class_file (sort glob($glob)) {
     (my $class_relative = $class_file) =~
@@ -1715,19 +1763,8 @@ for my $source (sort keys %closure_source) {
     if ($proposed_public) {
       fail("generated nested API is hard-denied: $symbol")
         if hard_denied($project, $symbol);
-      open my $jdeps, "-|", "jdeps", "--api-only", "-verbose:class",
-        "-filter:none", $class_file
-        or fail("cannot run jdeps --api-only for $symbol: $!");
-      while (my $line = <$jdeps>) {
-        next unless $line =~
-          /^\s+\S+\s+->\s+(com[.]zw3rk[.]bean[.]\S+)/;
-        (my $dependency = $1) =~ s/\$/./g;
-        next if $dependency eq $symbol;
-        fail("generated nested API leaks hard-denied signature: "
-          . "$symbol -> $dependency")
-          if hard_denied("-", $dependency);
-      }
-      close $jdeps or fail("jdeps --api-only failed for $symbol");
+      verify_public_api_dependencies(
+        $source, $symbol, $class_file, "generated nested API");
     }
     next if $already_classified;
     fail("unapproved public $project API closure: $symbol")
