@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -437,16 +436,6 @@ final class LedgerIndexingProjectionTest {
     for (Class<?> apiType : apiTypes) {
       for (Method method : apiType.getDeclaredMethods()) {
         if (Modifier.isPublic(method.getModifiers())) {
-          if (apiType == LedgerIndexingProjection.class
-              && method.getName().equals("fromBlockTransaction")) {
-            assertEquals(
-                ConwayBlockBody.BlockTransaction.class,
-                method.getParameterTypes()[0],
-                "the sole provider-owned input seam is explicit");
-            assertOwnerNeutral(
-                method.getGenericReturnType().getTypeName(), rejectedPrefix, allowedPrefix);
-            continue;
-          }
           assertOwnerNeutral(method.toGenericString(), rejectedPrefix, allowedPrefix);
         }
       }
