@@ -12,7 +12,12 @@ date: 2026-07-30
 - Branch: `split/idempotent-materializer-99d99`.
 - Worktree:
   `/Users/angerman/Projects/iohk/cardano-bean-idempotent-materializer`.
-- RED contract: `5b9f36641345b1135475a89b349eb647f6d2cc61`.
+- Initial simplification RED/GREEN:
+  `5b9f36641345b1135475a89b349eb647f6d2cc61` /
+  `cad32c0f00d6303d58634d338f7b78c28ff49c80`.
+- Reviewed-owner-input RED/GREEN:
+  `3468709c3d7e7db97d097357dc08b7caae610044` /
+  `b5a6f04d199cdf4f8388366d4ebc0f85b13ef8ed`.
 - No downstream repository, remote, push, deployment, or zw3rk source removal was performed.
 
 ## Decision
