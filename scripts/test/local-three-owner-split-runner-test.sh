@@ -236,6 +236,10 @@ cut-cold-check: policy-check
 	@printf '%s\t%s\n' "$(CURDIR)" "$$GRADLE_USER_HOME" \
 	  >>"$$BEAN_SPLIT_TEST_COLD_LOG"
 	@mkdir "$$GRADLE_USER_HOME"
+	@if [ "$${BEAN_SPLIT_TEST_DIRTY_AFTER_COLD:-}" = \
+	  "$$(awk 'NR == 1 { print $$1 }' product.txt)" ]; then \
+	  printf 'dirty after cold check\n' >>product.txt; \
+	fi
 MAKE
 git -C "$output" add -A
 GIT_AUTHOR_NAME='Split fixture' \
@@ -246,6 +250,14 @@ GIT_COMMITTER_EMAIL='split-fixture@example.invalid' \
 GIT_COMMITTER_DATE=2026-07-30T00:00:00Z \
   git -C "$output" -c commit.gpgsign=false commit -qm "fixture: filter $owner"
 git -C "$output" tag --no-sign "fixture-$owner"
+if [[ "$owner" == kalxas && -n ${BEAN_SPLIT_TEST_MUTATE_PROOF:-} ]]; then
+  manifest="$BEAN_SPLIT_TEST_MUTATE_PROOF/manifest.tsv"
+  payload="$BEAN_SPLIT_TEST_MUTATE_PROOF/../www/index.html"
+  chmod u+w "$manifest"
+  printf '../www/index.html\t%s\n' \
+    "$(shasum -a 256 "$payload" | awk '{print $1}')" >>"$manifest"
+  chmod a-w "$manifest"
+fi
 printf 'format=fixture-history-v1\nowner=%s\ncut_sha=%s\n' \
   "$owner" "$cut_sha" >"$evidence/tuple.properties"
 FILTER
@@ -470,6 +482,34 @@ expect_failure "tampered owner proof" "bundle payload SHA-256 mismatch" \
   "$RUNNER" "${tampered_args[@]}"
 [[ ! -e "$TMP/kalxas" && ! -e "$TMP/bitgongjakso" ]] \
   || fail "tampered owner proof rejection created output"
+
+mutable_proof_parent="$TMP/mutable-proof"
+mkdir -p "$mutable_proof_parent"
+cp -R "$kalxas_owner_proof_bundle" "$mutable_proof_parent/kalxas"
+mkdir -p "$mutable_proof_parent/www"
+printf 'malicious replacement\n' >"$mutable_proof_parent/www/index.html"
+mutable_proof="$mutable_proof_parent/kalxas"
+mutable_args=("${common_args[@]}")
+for index in "${!mutable_args[@]}"; do
+  [[ "${mutable_args[$index]}" != "$kalxas_owner_proof_bundle" ]] \
+    || mutable_args[index]=$mutable_proof
+done
+expect_failure "post-verification proof mutation" \
+  "Kalxas owner proof manifest changed after initial verification" \
+  env BEAN_SPLIT_TEST_MUTATE_PROOF="$mutable_proof" \
+    "$RUNNER" "${mutable_args[@]}"
+[[ $(<"$protected_www/index.html") == protected ]] \
+  || fail "post-verification proof mutation escaped the disposable owner output"
+rm -rf \
+  "$TMP/kalxas" "$TMP/kalxas.evidence" \
+  "$TMP/bitgongjakso" "$TMP/bitgongjakso.evidence"
+
+expect_failure "cold target dirties owner" \
+  "kalxas materialized repository is dirty after cold check" \
+  env BEAN_SPLIT_TEST_DIRTY_AFTER_COLD=kalxas \
+    "$RUNNER" "${common_args[@]}"
+[[ -n $(git -C "$TMP/kalxas" status --porcelain=v1 --untracked-files=all) ]] \
+  || fail "cold dirtying fixture did not modify the Kalxas output"
 
 bad_tuple="$TMP/bad-artifact-tuple.properties"
 sed 's/^cut_sha=.*/cut_sha=0000000000000000000000000000000000000000/' \
