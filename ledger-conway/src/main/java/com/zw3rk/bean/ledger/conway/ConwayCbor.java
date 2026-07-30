@@ -77,13 +77,21 @@ final class ConwayCbor {
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        entry.read((int) r.readUInt());
+        entry.read(readIntKey(r));
       }
     } else {
       for (long i = 0; i < n; i++) {
-        entry.read((int) r.readUInt());
+        entry.read(readIntKey(r));
       }
     }
+  }
+
+  private static int readIntKey(CborReader r) {
+    long key = r.readUInt();
+    if (key < 0 || key > Integer.MAX_VALUE) {
+      throw new IllegalStateException("unsigned map key exceeds supported integer range: " + key);
+    }
+    return (int) key;
   }
 
   /**

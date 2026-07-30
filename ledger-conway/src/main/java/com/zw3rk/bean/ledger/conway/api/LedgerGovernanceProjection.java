@@ -38,6 +38,9 @@ import java.util.Optional;
  */
 public final class LedgerGovernanceProjection {
 
+  private static final BigInteger MAX_WORD64 =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
   private LedgerGovernanceProjection() {}
 
   /**
@@ -594,6 +597,9 @@ public final class LedgerGovernanceProjection {
       }
       if (denominator.signum() <= 0) {
         throw new IllegalArgumentException("denominator must be positive");
+      }
+      if (numerator.compareTo(MAX_WORD64) > 0 || denominator.compareTo(MAX_WORD64) > 0) {
+        throw new IllegalArgumentException("unit-interval values must fit max_word64");
       }
       if (numerator.compareTo(denominator) > 0) {
         throw new IllegalArgumentException("unit-interval numerator must not exceed denominator");

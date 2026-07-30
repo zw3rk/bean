@@ -74,12 +74,16 @@ public final class Governance {
     ABSTAIN;
 
     static Vote of(long v) {
-      return switch ((int) v) {
-        case 0 -> NO;
-        case 1 -> YES;
-        case 2 -> ABSTAIN;
-        default -> throw new IllegalStateException("invalid vote " + v);
-      };
+      if (v == 0) {
+        return NO;
+      }
+      if (v == 1) {
+        return YES;
+      }
+      if (v == 2) {
+        return ABSTAIN;
+      }
+      throw new IllegalStateException("invalid vote " + v);
     }
   }
 
@@ -437,6 +441,9 @@ public final class Governance {
   private static GovAction decodeGovAction(CborReader r) {
     long n = r.readArrayHeader(); // [discriminant, ...fields]
     long tag = r.readUInt();
+    if (tag < 0 || tag > 6) {
+      throw new IllegalStateException("unknown gov_action discriminant " + tag);
+    }
     int read = 1; // the discriminant
     GovAction action;
     switch ((int) tag) {
@@ -486,7 +493,7 @@ public final class Governance {
         action = new GovAction.NewConstitution(prev, scriptHash, Optional.ofNullable(anchor));
       }
       case 6 -> action = new GovAction.InfoAction();
-      default -> throw new IllegalStateException("unknown gov_action discriminant " + tag);
+      default -> throw new AssertionError("checked governance action discriminant " + tag);
     }
     // Consume any fields of this variant we didn't model, to leave the reader correctly positioned.
     for (long i = read; i < n; i++) {
@@ -546,8 +553,11 @@ public final class Governance {
   private static GovActionId decodeGovActionId(CborReader r) {
     r.readArrayHeader(); // [transaction_id, index]
     byte[] txId = bytes(r.readByteString());
-    int index = (int) r.readUInt();
-    return new GovActionId(txId, index);
+    long index = r.readUInt();
+    if (index < 0 || index > 0xffff) {
+      throw new IllegalStateException("governance action index exceeds uint16: " + index);
+    }
+    return new GovActionId(txId, (int) index);
   }
 
   /** {@code gov_action_id / nil}. */
