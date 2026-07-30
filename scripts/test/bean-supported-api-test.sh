@@ -131,15 +131,15 @@ write_source_closed_fixture() {
   perl -ni -e 'print unless /^API-0002\t/' "$directory/api.tsv"
   perl -ni -e 'print unless /^bitgongjakso\twallet\t/' "$directory/observations.tsv"
   {
-    printf 'ARTIFACT-CBOR\tartifact\t%s\tkalxas\tanalytics\t-\tcbor\tcandidate-artifact\tcbor/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\tfixture\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
+    printf 'ARTIFACT-CBOR\tartifact\t%s\tkalxas\tanalytics\t-\tcbor\tcandidate-artifact\tcbor/build.gradle.kts\tproposed-supported\tprovider-artifact-budget\tproject::cbor@0.0.1-SNAPSHOT\tlockstep-0.x\tapi+runtime;resolved-not-machine-verified\ttype-row-derived\tPKG-16B\tD-02A\tBLOCKED-D06\n' \
       "$BASE"
-    printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime\tfixture\tPKG-16C,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
+    printf 'CLOSURE-CURRENT\tclosure\t%s\t-\t-\t-\tgradle\tall-resolvable-configurations\tsettings.gradle.kts\toverapproximation\tdeclared-only-resolved-not-measured\t-\tlockstep-0.x\tcompile+runtime+compileOnly+runtimeOnly+annotationProcessor+test+propertyTest+integrationTest\tsettings-sha256:1111111111111111111111111111111111111111111111111111111111111111;build-tree-sha256:2222222222222222222222222222222222222222222222222222222222222222\tPKG-16C,PKG-16D\tD-02A\tOVERAPPROXIMATION\n' \
       "$BASE"
-    printf 'CONFIG-ANALYTICS-COMPILECLASSPATH\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tcompileClasspath\tanalytics/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+    printf 'CONFIG-ANALYTICS-COMPILECLASSPATH\tconfiguration\t%s\tkalxas\tanalytics\tanalytics/build.gradle.kts\tgradle\tcompileClasspath\tanalytics/build.gradle.kts\toverapproximation\tproduction-compile\t-\tlockstep-0.x\tdeclared-current;resolved-not-machine-verified\tbuild-script+java-conventions\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
       "$BASE"
-    printf 'DIST-KALXAS\tdistribution\t%s\tkalxas\tanalytics\t-\tgradle\tapplication+installDist\t-\toverapproximation\tdestination-closure-not-measured\t-\tlockstep-0.x\truntimeClasspath\tfixture\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
+    printf 'DIST-KALXAS\tdistribution\t%s\tkalxas\tanalytics\t-\tgradle\tapplication+installDist+JavaExec\t-\toverapproximation\tdestination-closure-not-measured\t-\tlockstep-0.x\truntimeClasspath+applicationDefaultJvmArgs+native-access\tr12-committed-application-plugin-inventory\tPKG-16C\tD-02A\tOVERAPPROXIMATION\n' \
       "$BASE"
-    printf 'NATIVE-CRYPTO\tnative\t%s\tzw3rk\tcrypto\tcrypto/build.gradle.kts\tnix\tlibsodium+blst\tflake.nix\trequired\tnative-runtime-bundle\t-\tlockstep-0.x\truntime\tfixture\tPKG-16,PKG-16B\tD-02A\tBLOCKED-D06\n' \
+    printf 'NATIVE-CRYPTO\tnative\t%s\tkalxas+bitgongjakso\tcrypto-ffi-sodium\t-\tcrypto-ffi-sodium\tlibsodium+blst+ed25519batch+libsecp256k1\tcrypto-ffi-sodium/src/main/java\trequired\tnative-runtime-closure-manual\tproject::crypto-ffi-sodium@0.0.1-SNAPSHOT\tlockstep-0.x\tmacos-aarch64+linux-x86_64+linux-aarch64\tbase-source-scan+flake-native-bundle+System.mapLibraryName+FFM+enable-native-access\tPKG-16,PKG-16B\tD-02A\tBLOCKED-D06\n' \
       "$BASE"
   } >>"$directory/api.tsv"
   resort_table "$directory/api.tsv"
@@ -601,7 +601,7 @@ perl -0pi -e \
   's/ARTIFACT-CBOR\tartifact\t/ARTIFACT-CBOR\tservice\t/' \
   "$TMP/source-closed-artifact-shape/api.tsv"
 expect_source_closed_failure "source-closed rejects artifact-shaped service deferral" \
-  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
   "$TMP/source-closed-artifact-shape/api.tsv" \
   "$TMP/source-closed-artifact-shape/observations.tsv"
 
@@ -610,7 +610,7 @@ perl -0pi -e \
   's/^(NATIVE-CRYPTO\t.*\t)BLOCKED-D06$/${1}REMEDIATION-REQUIRED/m' \
   "$TMP/source-closed-native-shape/api.tsv"
 expect_source_closed_failure "source-closed rejects non-deferred native red" \
-  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
   "$TMP/source-closed-native-shape/api.tsv" \
   "$TMP/source-closed-native-shape/observations.tsv"
 
@@ -619,7 +619,7 @@ perl -0pi -e \
   's/^(CONFIG-ANALYTICS-COMPILECLASSPATH\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
   "$TMP/source-closed-config-shape/api.tsv"
 expect_source_closed_failure "source-closed rejects blocked configuration deferral" \
-  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
   "$TMP/source-closed-config-shape/api.tsv" \
   "$TMP/source-closed-config-shape/observations.tsv"
 
@@ -628,7 +628,7 @@ perl -0pi -e \
   's/^(DIST-KALXAS\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
   "$TMP/source-closed-distribution-shape/api.tsv"
 expect_source_closed_failure "source-closed rejects blocked distribution deferral" \
-  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
   "$TMP/source-closed-distribution-shape/api.tsv" \
   "$TMP/source-closed-distribution-shape/observations.tsv"
 
@@ -637,9 +637,93 @@ perl -0pi -e \
   's/^(CLOSURE-CURRENT\t.*\t)OVERAPPROXIMATION$/${1}BLOCKED-D04B/m' \
   "$TMP/source-closed-closure-shape/api.tsv"
 expect_source_closed_failure "source-closed rejects blocked global closure deferral" \
-  "--require-source-closed: 1 unexpected non-source red rows remain" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
   "$TMP/source-closed-closure-shape/api.tsv" \
   "$TMP/source-closed-closure-shape/observations.tsv"
+
+expect_source_closed_field_mutation() {
+  local label=$1
+  local directory=$2
+  local row_id=$3
+  local field=$4
+  local value=$5
+  local expected=${6:---require-source-closed: 1 unexpected non-source rows remain}
+  cp -R "$TMP/source-closed" "$TMP/$directory"
+  awk -F '\t' -v OFS='\t' -v row_id="$row_id" -v field="$field" -v value="$value" '
+    $1 == row_id { $field = value }
+    { print }
+  ' "$TMP/$directory/api.tsv" >"$TMP/$directory/api.tsv.mutated"
+  mv "$TMP/$directory/api.tsv.mutated" "$TMP/$directory/api.tsv"
+  resort_table "$TMP/$directory/api.tsv"
+  expect_source_closed_failure "$label" "$expected" \
+    "$TMP/$directory/api.tsv" "$TMP/$directory/observations.tsv"
+}
+
+while IFS='|' read -r label directory row_id field value expected; do
+  expect_source_closed_field_mutation \
+    "$label" "$directory" "$row_id" "$field" "$value" "$expected"
+done <<'MUTATIONS'
+source-closed partitions proposed native evidence|source-closed-native-proposed|NATIVE-CRYPTO|18|PROPOSED|
+source-closed partitions proposed artifact evidence|source-closed-artifact-proposed|ARTIFACT-CBOR|18|PROPOSED|artifact metadata must remain blocked by D-06
+source-closed pins distribution identity|source-closed-distribution-id|DIST-KALXAS|1|DIST-RENAMED|
+source-closed pins artifact provider symbol|source-closed-artifact-symbol|ARTIFACT-CBOR|8|candidate-artifact-drift|
+source-closed pins artifact consumer owner|source-closed-artifact-owner|ARTIFACT-CBOR|4|zw3rk|
+source-closed pins artifact consumer project|source-closed-artifact-consumer|ARTIFACT-CBOR|5|analytics/drift|
+source-closed pins artifact classification|source-closed-artifact-classification|ARTIFACT-CBOR|10|required|
+source-closed pins artifact remediation|source-closed-artifact-remediation|ARTIFACT-CBOR|16|PKG-16C|
+source-closed pins configuration purpose|source-closed-configuration-purpose|CONFIG-ANALYTICS-COMPILECLASSPATH|11|production-runtime|
+source-closed pins configuration owner|source-closed-configuration-owner|CONFIG-ANALYTICS-COMPILECLASSPATH|4|zw3rk|
+source-closed pins configuration evidence|source-closed-configuration-evidence|CONFIG-ANALYTICS-COMPILECLASSPATH|15|fixture|
+source-closed pins configuration remediation|source-closed-configuration-remediation|CONFIG-ANALYTICS-COMPILECLASSPATH|16|PKG-16D|Kalxas configuration must remediate through PKG-16C
+source-closed pins native source shape|source-closed-native-source|NATIVE-CRYPTO|9|fixture/native.java|
+source-closed pins native owner|source-closed-native-owner|NATIVE-CRYPTO|4|bitgongjakso+kalxas|
+source-closed pins native symbol|source-closed-native-symbol|NATIVE-CRYPTO|8|libsodium+blst|
+source-closed pins native purpose|source-closed-native-purpose|NATIVE-CRYPTO|11|native-runtime-bundle|
+source-closed pins native closure|source-closed-native-closure|NATIVE-CRYPTO|14|runtime|
+source-closed pins native evidence|source-closed-native-evidence|NATIVE-CRYPTO|15|fixture|
+source-closed pins native remediation|source-closed-native-remediation|NATIVE-CRYPTO|16|PKG-16|
+source-closed pins distribution remediation|source-closed-distribution-remediation|DIST-KALXAS|16|PKG-16D|Kalxas distribution must remediate through PKG-16C
+source-closed rejects extra closure evidence|source-closed-closure-extra-evidence|CLOSURE-CURRENT|15|settings-sha256:1111111111111111111111111111111111111111111111111111111111111111;build-tree-sha256:2222222222222222222222222222222222222222222222222222222222222222;extra-sha256:3333333333333333333333333333333333333333333333333333333333333333|
+source-closed pins closure evidence order|source-closed-closure-evidence-order|CLOSURE-CURRENT|15|build-tree-sha256:2222222222222222222222222222222222222222222222222222222222222222;settings-sha256:1111111111111111111111111111111111111111111111111111111111111111|
+source-closed pins closure remediation|source-closed-closure-remediation|CLOSURE-CURRENT|16|PKG-16C|global closure must name both PKG-16C and PKG-16D
+MUTATIONS
+
+for duplicate_kind in distribution native; do
+  duplicate_directory="$TMP/source-closed-$duplicate_kind-duplicate"
+  cp -R "$TMP/source-closed" "$duplicate_directory"
+  if [[ "$duplicate_kind" == distribution ]]; then
+    sed -n 's/^DIST-KALXAS\t/DIST-KALXAS.COPY\t/p' \
+      "$TMP/source-closed/api.tsv" >>"$duplicate_directory/api.tsv"
+  else
+    sed -n 's/^NATIVE-CRYPTO\t/NATIVE-CRYPTO.COPY\t/p' \
+      "$TMP/source-closed/api.tsv" >>"$duplicate_directory/api.tsv"
+  fi
+  resort_table "$duplicate_directory/api.tsv"
+  expect_source_closed_failure "source-closed rejects duplicate $duplicate_kind evidence" \
+    "--require-source-closed: 1 unexpected non-source rows remain" \
+    "$duplicate_directory/api.tsv" "$duplicate_directory/observations.tsv"
+done
+
+cp -R "$TMP/source-closed" "$TMP/source-closed-native-stale"
+awk -F '\t' -v OFS='\t' '
+  $1 == "NATIVE-CRYPTO" {
+    $1 = "NATIVE-GHOST";
+    $5 = $7 = "ghost";
+    $9 = "ghost/src/main/java";
+    $12 = "project::ghost@0.0.1-SNAPSHOT";
+    print
+  }
+' "$TMP/source-closed/api.tsv" >>"$TMP/source-closed-native-stale/api.tsv"
+resort_table "$TMP/source-closed-native-stale/api.tsv"
+expect_source_closed_failure "source-closed rejects stale native evidence" \
+  "--require-source-closed: 1 unexpected non-source rows remain" \
+  "$TMP/source-closed-native-stale/api.tsv" \
+  "$TMP/source-closed-native-stale/observations.tsv"
+
+if [[ ${BEAN_SUPPORTED_API_TEST_SOURCE_CLOSURE_ONLY:-0} == 1 ]]; then
+  printf 'PASS: source-closure supported-API fixtures\n'
+  exit 0
+fi
 
 if "$CHECKER" --local-split-acceptance-bundle "$TMP/positive" \
   >"$TMP/removed-waiver.out" 2>&1; then

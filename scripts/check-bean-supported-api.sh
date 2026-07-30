@@ -1090,6 +1090,127 @@ for my $row (@rows) {
   fail("$table_path:$row->{line}: mixed base SHA")
     unless $row->{base} eq $base;
 }
+
+sub remediation_token {
+  my ($row, $token) = @_;
+  return scalar grep { $_ eq $token } split(/,/, $row->{remediation});
+}
+
+sub row_has {
+  my ($row, @expected) = @_;
+  while (@expected) {
+    my ($field, $value) = splice(@expected, 0, 2);
+    return 0 unless $row->{$field} eq $value;
+  }
+  return 1;
+}
+
+my @native_deferral_field = qw(consumer_owner consumer_project consumer_path
+  provider_project provider_symbol provider_source classification purpose artifact
+  compatibility closure evidence remediation status);
+my %native_deferral_signature = (
+  "NATIVE-CRYPTO" => "kalxas+bitgongjakso\tcrypto-ffi-sodium\t-\tcrypto-ffi-sodium\tlibsodium+blst+ed25519batch+libsecp256k1\tcrypto-ffi-sodium/src/main/java\trequired\tnative-runtime-closure-manual\tproject::crypto-ffi-sodium\@0.0.1-SNAPSHOT\tlockstep-0.x\tmacos-aarch64+linux-x86_64+linux-aarch64\tbase-source-scan+flake-native-bundle+System.mapLibraryName+FFM+enable-native-access\tPKG-16,PKG-16B\tBLOCKED-D06",
+  "NATIVE-NODE.DIFFUSION" => "bitgongjakso\tnode-diffusion\t-\tnode-diffusion\tmacos-libproc+FFM\tnode-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java\trequired\tnative-runtime-closure-manual\tproject::node-diffusion\@0.0.1-SNAPSHOT\tlockstep-0.x\tmacos-aarch64+macos-x86_64;linux-procfs-no-shared-library\tbase-source-scan+libproc+FFM+enable-native-access\tPKG-16,PKG-16B\tBLOCKED-D06",
+  "NATIVE-STORAGE" => "kalxas+bitgongjakso\tstorage\t-\tstorage\tFFM-mmap\tstorage/src/main/java\trequired\tnative-access-manual-no-shared-library\tproject::storage\@0.0.1-SNAPSHOT\tlockstep-0.x\tenable-native-access=ALL-UNNAMED\tADR-0008+ADR-0010\tPKG-16\tBLOCKED-D06",
+);
+
+sub evidence_deferral_shape {
+  my ($row) = @_;
+  if ($row->{kind} eq "artifact") {
+    (my $component = uc($row->{provider_project})) =~ s/-/./g;
+    my %unblocked =
+      map { $_ => 1 } qw(node-diagnostics node-diffusion node-observability-api);
+    return "artifact"
+      if row_has($row, id => "ARTIFACT-$component", consumer_path => "-",
+          provider_symbol => "candidate-artifact",
+          provider_source => "$row->{provider_project}/build.gradle.kts",
+          purpose => "provider-artifact-budget",
+          artifact => "project::$row->{provider_project}\@0.0.1-SNAPSHOT",
+          compatibility => "lockstep-0.x",
+          closure => "api+runtime;resolved-not-machine-verified",
+          evidence => "type-row-derived", status => "BLOCKED-D06")
+        && $row->{consumer_owner}
+          =~ /\A(?:bitgongjakso(?:[+]kalxas)?|kalxas)\z/
+        && $row->{consumer_project}
+          =~ /\A[A-Za-z0-9_-]+(?:[+][A-Za-z0-9_-]+)*\z/
+        && ($row->{classification} eq "proposed-supported"
+          || $row->{classification} eq "adapter-needed")
+        && ($unblocked{$row->{provider_project}}
+          ? $row->{classification} eq "proposed-supported"
+            && $row->{remediation} eq "-"
+          : remediation_token($row, "PKG-16B"));
+  } elsif ($row->{kind} eq "native") {
+    return "native"
+      if exists($native_deferral_signature{$row->{id}})
+        && join("\t", map { $row->{$_} } @native_deferral_field)
+          eq $native_deferral_signature{$row->{id}};
+  } elsif ($row->{kind} eq "configuration") {
+    my %purpose = (
+      annotationProcessor => "production-annotation-processor",
+      compileClasspath => "production-compile",
+      runtimeClasspath => "production-runtime",
+      "test-family" => "test+propertyTest+integrationTest",
+    );
+    (my $component = uc($row->{consumer_project})) =~ s/-/./g;
+    return "configuration"
+      if exists($purpose{$row->{provider_symbol}})
+        && row_has($row,
+          id => "CONFIG-$component-" . uc($row->{provider_symbol}),
+          consumer_path => "$row->{consumer_project}/build.gradle.kts",
+          provider_project => "gradle",
+          provider_source => "$row->{consumer_project}/build.gradle.kts",
+          classification => "overapproximation",
+          purpose => $purpose{$row->{provider_symbol}}, artifact => "-",
+          compatibility => "lockstep-0.x",
+          closure => "declared-current;resolved-not-machine-verified",
+          status => "OVERAPPROXIMATION")
+        && ($row->{consumer_owner} eq "kalxas"
+          || $row->{consumer_owner} eq "bitgongjakso")
+        && $row->{remediation}
+          eq ($row->{consumer_owner} eq "kalxas" ? "PKG-16C" : "PKG-16D")
+        && ($row->{provider_symbol} eq "test-family"
+          ? $row->{evidence}
+            =~ /\A(?:no-declared-cross-owner-test-edge|external-verified-node-distribution:distributionTest;no-declared-cross-owner-test-edge|declared-cross-owner-test-edges:[A-Za-z0-9_.:-]+(?:,[A-Za-z0-9_.:-]+)*)\z/
+          : $row->{evidence} eq "build-script+java-conventions");
+  } elsif ($row->{kind} eq "distribution") {
+    my %id = (kalxas => "DIST-KALXAS", bitgongjakso => "DIST-BITGONG");
+    my %purpose = (
+      kalxas => "destination-closure-not-measured",
+      bitgongjakso => "inventory-not-path-sliced-closure",
+    );
+    my $expected_remediation =
+      $row->{consumer_owner} eq "kalxas" ? "PKG-16C"
+        : $row->{consumer_project} =~
+            /(?:\A|[+])(?:benchmark|node-app)(?:[+]|\z)/
+          ? "LEAN-05,PKG-16D" : "PKG-16D";
+    return "distribution"
+      if row_has($row, id => ($id{$row->{consumer_owner}} // ""),
+        consumer_path => "-", provider_project => "gradle",
+        provider_symbol => "application+installDist+JavaExec",
+        provider_source => "-", classification => "overapproximation",
+        purpose => ($purpose{$row->{consumer_owner}} // ""), artifact => "-",
+        compatibility => "lockstep-0.x",
+        closure => "runtimeClasspath+applicationDefaultJvmArgs+native-access",
+        evidence => "r12-committed-application-plugin-inventory",
+        remediation => $expected_remediation, status => "OVERAPPROXIMATION");
+  } elsif ($row->{kind} eq "closure" && $row->{id} eq "CLOSURE-CURRENT") {
+    return "closure-current"
+      if row_has($row, consumer_owner => "-", consumer_project => "-",
+        consumer_path => "-", provider_project => "gradle",
+        provider_symbol => "all-resolvable-configurations",
+        provider_source => "settings.gradle.kts",
+        classification => "overapproximation",
+        purpose => "declared-only-resolved-not-measured", artifact => "-",
+        compatibility => "lockstep-0.x",
+        closure => "compile+runtime+compileOnly+runtimeOnly+annotationProcessor+test+propertyTest+integrationTest",
+        remediation => "PKG-16C,PKG-16D",
+        status => "OVERAPPROXIMATION")
+        && $row->{evidence}
+          =~ /\Asettings-sha256:[0-9a-f]{64};build-tree-sha256:[0-9a-f]{64}\z/;
+  }
+  return "";
+}
+
 if ($observations_base eq "" && $fixture_base eq "") {
   for my $row (grep { $_->{kind} eq "type" } @rows) {
     fail("$table_path:$row->{line}: type ID is not scoped to $epoch")
@@ -1362,13 +1483,28 @@ if ($observations_base ne "") {
         m{\d+ projects; \d+ direct main edges; \d+ declared test/integration edges; 0 live declared exceptions};
   }
 
-  my %consumed_provider = map {
-    $_->{provider_project} => 1
-  } grep { $_->{kind} eq "type" } @rows;
+  my (%consumed_provider, %provider_consumer, %provider_owner);
+  for my $row (grep { $_->{kind} eq "type" } @rows) {
+    $consumed_provider{$row->{provider_project}} = 1;
+    $provider_consumer{$row->{provider_project}}{$row->{consumer_project}} = 1;
+    $provider_owner{$row->{provider_project}}{$row->{consumer_owner}} = 1;
+  }
   my %artifact_row;
   for my $row (grep { $_->{kind} eq "artifact" } @rows) {
     fail("duplicate artifact metadata for $row->{provider_project}")
       if $artifact_row{$row->{provider_project}}++;
+    next if $row->{provider_project} eq "node-app";
+    next unless $epoch eq "R12";
+    fail("malformed artifact evidence deferral for $row->{provider_project}")
+      unless evidence_deferral_shape($row) eq "artifact";
+    my $expected_owner =
+      join("+", sort keys %{$provider_owner{$row->{provider_project}} // {}});
+    my $expected_consumer =
+      join("+", sort keys %{$provider_consumer{$row->{provider_project}} // {}});
+    fail("artifact consumer owner set mismatch for $row->{provider_project}")
+      unless $row->{consumer_owner} eq $expected_owner;
+    fail("artifact consumer project set mismatch for $row->{provider_project}")
+      unless $row->{consumer_project} eq $expected_consumer;
   }
   for my $project (sort keys %consumed_provider) {
     fail("consumed provider lacks artifact metadata: $project")
@@ -1485,8 +1621,15 @@ if ($observations_base ne "") {
     $application{$declared_downstream_project{$project}}{$project} = 1
       if $build =~ /(?:\A|\n)[ \t]*(?:application|id[ \t]*\([ \t]*["']application["'][ \t]*\))[ \t]*(?:\n|\z)/;
   }
-  my %distribution_row =
-    map { $_->{consumer_owner} => $_ } grep { $_->{kind} eq "distribution" } @rows;
+  my %distribution_row;
+  for my $row (grep { $_->{kind} eq "distribution" } @rows) {
+    fail("duplicate distribution metadata for $row->{consumer_owner}")
+      if exists $distribution_row{$row->{consumer_owner}};
+    $distribution_row{$row->{consumer_owner}} = $row;
+    fail("malformed distribution evidence deferral for $row->{consumer_owner}")
+      if $epoch eq "R12"
+        && evidence_deferral_shape($row) ne "distribution";
+  }
   fail("distribution metadata must contain exactly Kalxas and Bitgongjakso")
     unless keys(%distribution_row) == 2
       && $distribution_row{kalxas}
@@ -1498,6 +1641,17 @@ if ($observations_base ne "") {
       unless $distribution_row{$owner}->{consumer_project} eq $expected
         && $distribution_row{$owner}->{evidence}
           eq "$epoch_lower-committed-application-plugin-inventory";
+    if ($epoch eq "R12") {
+      my $expected_remediation =
+        $owner eq "kalxas" ? "PKG-16C"
+          : grep { $_ eq "benchmark" || $_ eq "node-app" }
+              keys %{$application{$owner} // {}}
+            ? "LEAN-05,PKG-16D"
+            : "PKG-16D";
+      fail("distribution remediation differs from exact application inventory for $owner")
+        unless $distribution_row{$owner}->{remediation}
+          eq $expected_remediation;
+    }
   }
 }
 
@@ -1662,9 +1816,15 @@ sub generate_observations {
       my ($project) = split(m{/}, $path, 2);
       $native_project{$project} = 1;
     }
-    my %native_row = map {
-      $_->{provider_project} => 1
-    } grep { $_->{kind} eq "native" } @rows;
+    my %native_row;
+    for my $row (grep { $_->{kind} eq "native" } @rows) {
+      fail("duplicate native closure metadata for $row->{provider_project}")
+        if exists $native_row{$row->{provider_project}};
+      $native_row{$row->{provider_project}} = $row;
+      fail("malformed native evidence deferral: $row->{id}")
+        if $epoch eq "R12"
+          && evidence_deferral_shape($row) ne "native";
+    }
     my @crypto_native = grep { $_->{id} eq "NATIVE-CRYPTO" } @rows;
     fail("NATIVE-CRYPTO must record the exact base native bundle")
       unless @crypto_native == 1
@@ -1684,6 +1844,13 @@ sub generate_observations {
       next unless $nonprohibited_project{$project};
       fail("native project lacks explicit native closure row: $project")
         unless $native_row{$project};
+    }
+    if ($epoch eq "R12") {
+      for my $project (sort keys %native_row) {
+        fail("stale native closure metadata for $project")
+          unless $native_project{$project}
+            && $nonprohibited_project{$project};
+      }
     }
   }
 
@@ -1981,35 +2148,21 @@ my @remediation = grep {
     || $_->{status} eq "OVERAPPROXIMATION"
 } @rows;
 
-sub evidence_deferral_shape {
-  my ($row) = @_;
-  return "artifact"
-    if $row->{kind} eq "artifact" && $row->{status} eq "BLOCKED-D06";
-  return "native"
-    if $row->{kind} eq "native" && $row->{status} eq "BLOCKED-D06";
-  return "configuration"
-    if $row->{kind} eq "configuration"
-      && $row->{classification} eq "overapproximation"
-      && $row->{status} eq "OVERAPPROXIMATION";
-  return "distribution"
-    if $row->{kind} eq "distribution"
-      && $row->{classification} eq "overapproximation"
-      && $row->{status} eq "OVERAPPROXIMATION";
-  return "closure-current"
-    if $row->{kind} eq "closure"
-      && $row->{id} eq "CLOSURE-CURRENT"
-      && $row->{classification} eq "overapproximation"
-      && $row->{status} eq "OVERAPPROXIMATION";
-  return "";
-}
-
 my @source_remediation =
   grep { $_->{kind} eq "type" } @remediation;
 my @evidence_deferred =
-  grep { evidence_deferral_shape($_) ne "" } @remediation;
+  grep { evidence_deferral_shape($_) ne "" } @rows;
 my @unexpected_non_source = grep {
+  my $deferrable =
+    $_->{kind} =~ /\A(?:artifact|native|configuration|distribution)\z/
+      || $_->{id} eq "CLOSURE-CURRENT";
   $_->{kind} ne "type" && evidence_deferral_shape($_) eq ""
-} @remediation;
+    && ($deferrable
+      || $_->{classification} eq "adapter-needed"
+      || $_->{classification} eq "prohibited"
+      || $_->{classification} eq "overapproximation"
+      || $_->{status} =~ /\A(?:REMEDIATION-REQUIRED|BLOCKED-D04B|BLOCKED-D06|OVERAPPROXIMATION)\z/)
+} @rows;
 my %evidence_deferral_count;
 ++ $evidence_deferral_count{evidence_deferral_shape($_)}
   for @evidence_deferred;
@@ -2066,7 +2219,7 @@ if ($require_source_closed) {
   fail("--require-source-closed: " . scalar(@source_remediation)
     . " kind=type remediation rows remain") if @source_remediation;
   fail("--require-source-closed: " . scalar(@unexpected_non_source)
-    . " unexpected non-source red rows remain") if @unexpected_non_source;
+    . " unexpected non-source rows remain") if @unexpected_non_source;
   print "STATUS SOURCE_CLOSED\n";
 }
 PERL
