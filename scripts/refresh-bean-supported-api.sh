@@ -1214,6 +1214,11 @@ my $reviewed_ledger_state_event_top =
 my $reviewed_ledger_state_event_source =
   "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/"
   . "LedgerStateEventProjection.java";
+my $reviewed_byron_transaction_top =
+  "com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection";
+my $reviewed_byron_transaction_source =
+  "ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/"
+  . "ByronTransactionProjection.java";
 my %approved_node_diagnostics_symbol =
   map { $_ => 1 } grep { $_ ne "" } split(/\n/, $node_diagnostics_supported_symbols);
 
@@ -1237,6 +1242,14 @@ sub reviewed_ledger_state_event_symbol {
     && $source eq $reviewed_ledger_state_event_source
     && ($symbol eq $reviewed_ledger_state_event_top
       || index($symbol, "$reviewed_ledger_state_event_top.") == 0);
+}
+
+sub reviewed_byron_transaction_symbol {
+  my ($project, $symbol, $source) = @_;
+  return $project eq "ledger-byron"
+    && $source eq $reviewed_byron_transaction_source
+    && ($symbol eq $reviewed_byron_transaction_top
+      || index($symbol, "$reviewed_byron_transaction_top.") == 0);
 }
 
 my @old = parse_table(slurp($previous_path), $previous_path);
@@ -1376,6 +1389,12 @@ for my $key (sort keys %observation) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
       ("proposed-supported", "ledger-state-event-projection",
        "project::ledger-conway\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+  } elsif (reviewed_byron_transaction_symbol(
+      $provider_project, $provider_symbol, $provider_source)) {
+    ($classification, $purpose, $artifact, $closure, $remediation, $status) =
+      ("proposed-supported", "byron-transaction-projection",
+       "project::ledger-byron\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
   } elsif ($provider_project eq "node-diagnostics"
       && $approved_node_diagnostics_symbol{$provider_symbol}) {
@@ -1702,6 +1721,14 @@ sub verify_public_api_dependencies {
       fail("reviewed ledger state-event API leaks raw ledger type: "
         . "$symbol -> $dependency");
     }
+    if ($source eq $reviewed_byron_transaction_source
+        && $dependency =~
+          /\Acom[.]zw3rk[.]bean[.]ledger[.]byron[.]/
+        && $dependency ne $reviewed_byron_transaction_top
+        && index($dependency, "$reviewed_byron_transaction_top.") != 0) {
+      fail("reviewed Byron transaction API leaks raw Byron type: "
+        . "$symbol -> $dependency");
+    }
   }
   close $jdeps or fail("jdeps --api-only failed for $symbol");
 }
@@ -1742,6 +1769,11 @@ for my $source (sort keys %closure_source) {
     verify_public_api_dependencies(
       $source, $reviewed_ledger_state_event_top, $top_class,
       "reviewed ledger state-event API");
+  }
+  if ($source eq $reviewed_byron_transaction_source) {
+    verify_public_api_dependencies(
+      $source, $reviewed_byron_transaction_top, $top_class,
+      "reviewed Byron transaction API");
   }
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
   for my $class_file (sort glob($glob)) {
