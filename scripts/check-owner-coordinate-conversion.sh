@@ -155,7 +155,8 @@ for my $line (@line) {
   fail("coordinate differs from the zw3rk artifact family: $coordinate")
     unless $coordinate eq $expected;
   print {$frontier} join(
-    "\t", $owner, $source, $edge_kind, $configuration, $target, $target_owner
+    "\t", $owner, $source, $edge_kind, $configuration, $target, $target_owner,
+    "zw3rkDependency"
   ), "\n";
   ++$rows;
   $owner eq "bitgongjakso" ? ++$bitgong : ++$kalxas;
@@ -174,7 +175,7 @@ then
   exit 1
 fi
 
-"$DEPENDENCY_CHECKER" "$ROOT" |
+"$DEPENDENCY_CHECKER" --emit-declaration-kind "$ROOT" |
   awk -F '\t' '
     $1 == "PROJECT" {
       project = $2
@@ -186,8 +187,16 @@ fi
       }
     }
     $1 == "MAIN" || $1 == "TEST" {
+      declaration = ""
+      for (field = 5; field <= NF; ++field) {
+        split($field, pair, "=")
+        if (pair[1] == "declaration") {
+          declaration = pair[2]
+        }
+      }
       if (owner[$2] != owner[$4]) {
-        print owner[$2] "\t" $2 "\t" $1 "\t" $3 "\t" $4 "\t" owner[$4]
+        print owner[$2] "\t" $2 "\t" $1 "\t" $3 "\t" $4 "\t" owner[$4] \
+          "\t" declaration
       }
     }
   ' | LC_ALL=C sort >"$TMP/discovered-frontier.tsv"
@@ -195,18 +204,6 @@ if ! cmp -s "$contract_frontier" "$TMP/discovered-frontier.tsv"; then
   diff -u "$contract_frontier" "$TMP/discovered-frontier.tsv" >&2 || true
   fail "coordinate contract differs from the discovered owner frontier"
 fi
-
-while IFS=$'\t' read -r owner _source build_path _edge_kind configuration \
-  target _target_owner _coordinate; do
-  [[ "$owner" == owner ]] && continue
-  grep -Fq "${configuration}(zw3rkDependency(\":$target\"))" "$ROOT/$build_path" \
-    || fail "converted helper edge is absent: $build_path $configuration :$target"
-  if grep -Eq \
-    "${configuration}[[:space:]]*\\([[:space:]]*project[[:space:]]*\\([[:space:]]*\"?:${target}\"?[[:space:]]*\\)[[:space:]]*\\)" \
-    "$ROOT/$build_path"; then
-    fail "direct cross-owner project edge survives: $build_path $configuration :$target"
-  fi
-done <"$CONTRACT"
 
 rows=$(awk -F= '$1 == "rows" { print $2 }' "$counts")
 bitgongjakso_rows=$(awk -F= '$1 == "bitgongjakso" { print $2 }' "$counts")

@@ -70,6 +70,8 @@ done
 fixture="$TMP/coordinate-source"
 git clone -q --shared "$ROOT" "$fixture"
 cp "$ROOT/$CONTRACT_REL" "$fixture/$CONTRACT_REL"
+cp "$ROOT/scripts/check-dependency-direction.sh" \
+  "$fixture/scripts/check-dependency-direction.sh"
 contract="$fixture/$CONTRACT_REL"
 artifact_family="$fixture/$ARTIFACT_FAMILY_REL"
 build_file="$fixture/bean-wallet/build.gradle.kts"
@@ -140,15 +142,36 @@ perl -pi -e \
   's/implementation[(]zw3rkDependency[(]":cbor"[)][)]/implementation(project(":cbor"))/' \
   "$build_file"
 expect_failure "converted helper is required" \
-  "converted helper edge is absent: bean-wallet/build.gradle.kts implementation :cbor" \
+  "coordinate contract differs from the discovered owner frontier" \
   "$CHECKER" "$fixture"
 restore_fixture
 
-printf '\n// implementation(project(":cbor")) is forbidden even beside the helper.\n' \
-  >>"$build_file"
-expect_failure "direct cross-owner project call is forbidden" \
-  "direct cross-owner project edge survives: bean-wallet/build.gradle.kts implementation :cbor" \
+perl -0pi -e \
+  's{implementation\(zw3rkDependency\(":cbor"\)\)}{// implementation(zw3rkDependency(":cbor"))\n    implementation(\n        project(\n            ":cbor"\n        )\n    )}' \
+  "$build_file"
+expect_failure "commented helper cannot mask a multiline direct project call" \
+  "coordinate contract differs from the discovered owner frontier" \
   "$CHECKER" "$fixture"
+restore_fixture
+
+cat >>"$build_file" <<'EOF'
+
+// implementation(project(":cbor")) is non-executable diagnostic text.
+val coordinateDiagnostic = """implementation(project(":cbor"))"""
+EOF
+non_code_output=$("$CHECKER" "$fixture" 2>&1) \
+  || fail "comments or strings were mistaken for dependency syntax: $non_code_output"
+assert_contains "comments and strings preserve the source contract" "$non_code_output" \
+  $'PASS\tOwner coordinate source conversion is exact'
+restore_fixture
+
+perl -0pi -e \
+  's{implementation\(zw3rkDependency\(":cbor"\)\)}{implementation(\n        zw3rkDependency(\n            ":cbor"\n        )\n    )}' \
+  "$build_file"
+multiline_helper_output=$("$CHECKER" "$fixture" 2>&1) \
+  || fail "legitimate multiline helper was rejected: $multiline_helper_output"
+assert_contains "multiline helper preserves the source contract" "$multiline_helper_output" \
+  $'PASS\tOwner coordinate source conversion is exact'
 restore_fixture
 
 printf 'PASS: owner coordinate source contract and deferred-evidence boundary\n'

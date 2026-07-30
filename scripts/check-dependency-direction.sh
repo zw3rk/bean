@@ -6,7 +6,28 @@
 # declared test/integration project edges come from each discovered project's build.gradle.kts.
 set -euo pipefail
 
-ROOT=${1:-"$(cd "$(dirname "$0")/.." && pwd)"}
+EMIT_DECLARATION_KIND=0
+ROOT=
+while (($#)); do
+  case "$1" in
+    --emit-declaration-kind)
+      EMIT_DECLARATION_KIND=1
+      ;;
+    -*)
+      printf '✗ unknown option: %s\n' "$1" >&2
+      exit 1
+      ;;
+    *)
+      [[ -z "$ROOT" ]] || {
+        printf '✗ only one repository argument is allowed\n' >&2
+        exit 1
+      }
+      ROOT=$1
+      ;;
+  esac
+  shift
+done
+ROOT=${ROOT:-"$(cd "$(dirname "$0")/.." && pwd)"}
 cd "$ROOT"
 
 SETTINGS=settings.gradle.kts
@@ -387,12 +408,12 @@ while IFS= read -r project; do
     continue
   }
 
-  while IFS=$'\t' read -r configuration dependency accounted_references; do
+  while IFS=$'\t' read -r configuration dependency declaration_kind; do
     [[ -n "$configuration" && -n "$dependency" ]] || continue
     if [[ "$configuration" == "__ACCOUNT__" ]]; then
-      if [[ "$dependency" != "$accounted_references" ]]; then
+      if [[ "$dependency" != "$declaration_kind" ]]; then
         printf 'dependency project reference accounting mismatch in %s: %s occurrences, %s accounted references\n' \
-          "$build_file" "$dependency" "$accounted_references" >>"$ERRORS"
+          "$build_file" "$dependency" "$declaration_kind" >>"$ERRORS"
       fi
       continue
     fi
@@ -400,6 +421,15 @@ while IFS= read -r project; do
       printf 'unsupported project dependency declaration in %s\n' "$build_file" >>"$ERRORS"
       continue
     fi
+    case "$declaration_kind" in
+      project|project-alias|zw3rkDependency)
+        ;;
+      *)
+        printf 'unsupported project dependency declaration kind in %s: %s\n' \
+          "$build_file" "$declaration_kind" >>"$ERRORS"
+        continue
+        ;;
+    esac
     if [[ -z "${SETTINGS_PROJECT[$dependency]+x}" ]]; then
       printf '%s depends on unknown settings project: %s (%s)\n' \
         "$project" "$dependency" "$configuration" >>"$ERRORS"
@@ -408,11 +438,13 @@ while IFS= read -r project; do
 
     case "$configuration" in
       api|implementation|compileOnly|runtimeOnly)
-        printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$MAIN_EDGES"
+        printf '%s\t%s\t%s\t%s\n' \
+          "$project" "$configuration" "$dependency" "$declaration_kind" >>"$MAIN_EDGES"
         ;;
       *)
         if is_test_or_integration_configuration "$configuration"; then
-          printf '%s\t%s\t%s\n' "$project" "$configuration" "$dependency" >>"$TEST_EDGES"
+          printf '%s\t%s\t%s\t%s\n' \
+            "$project" "$configuration" "$dependency" "$declaration_kind" >>"$TEST_EDGES"
         else
           printf 'unsupported project dependency configuration: %s -> %s (%s)\n' \
             "$project" "$dependency" "$configuration" >>"$ERRORS"
@@ -802,12 +834,15 @@ while IFS= read -r project; do
       my $emit_edge = sub {
         my ($configuration, $operand_index) = @_;
         my $dependency;
+        my $declaration_kind;
         my $literal = $literal_project_call->($operand_index);
         if ($literal) {
           $dependency = $literal->[0];
+          $declaration_kind = "project";
           $parsed_direct{$operand_index} = 1;
         } elsif (my $zw3rk = $literal_zw3rk_dependency_call->($operand_index)) {
           $dependency = $zw3rk->[0];
+          $declaration_kind = "zw3rkDependency";
           $parsed_zw3rk_dependency{$operand_index} = 1;
         } elsif (
           $is_ident->($operand_index, undef)
@@ -815,6 +850,7 @@ while IFS= read -r project; do
           && exists $alias_project{$token[$operand_index]{value}}
         ) {
           $dependency = $alias_project{$token[$operand_index]{value}};
+          $declaration_kind = "project-alias";
           $parsed_alias{$operand_index} = 1;
         } else {
           return;
@@ -822,6 +858,7 @@ while IFS= read -r project; do
         push @emitted_edge, {
           configuration => $configuration,
           dependency => $dependency,
+          declaration_kind => $declaration_kind,
         };
       };
 
@@ -886,7 +923,8 @@ while IFS= read -r project; do
           =~ /^(?:api|implementation|compileOnly|runtimeOnly)$/) {
           $main_target{$edge->{dependency}} = 1;
         }
-        print "$edge->{configuration}\t$edge->{dependency}\n";
+        print "$edge->{configuration}\t$edge->{dependency}\t"
+          . "$edge->{declaration_kind}\n";
       }
 
       my $task_wiring_target = sub {
@@ -945,7 +983,7 @@ sort -o "$MAIN_EDGES" "$MAIN_EDGES"
 sort -o "$TEST_EDGES" "$TEST_EDGES"
 sort -o "$EXCEPTION_ROWS" "$EXCEPTION_ROWS"
 
-while IFS=$'\t' read -r depender configuration dependency; do
+while IFS=$'\t' read -r depender configuration dependency _declaration_kind; do
   [[ -n "$depender" ]] || continue
   key="$depender|$dependency"
   check_test_fixture_edge_policy "$depender" "$configuration" "$dependency"
@@ -989,7 +1027,7 @@ while IFS=$'\t' read -r depender configuration dependency; do
   fi
 done <"$MAIN_EDGES"
 
-while IFS=$'\t' read -r depender configuration dependency; do
+while IFS=$'\t' read -r depender configuration dependency _declaration_kind; do
   [[ -n "$depender" ]] || continue
   check_test_fixture_edge_policy "$depender" "$configuration" "$dependency"
   if [[ "$depender" == "sentry-domain" ]]; then
@@ -1099,14 +1137,24 @@ while IFS= read -r project; do
     "${ROLE[$project]}" "${DISPOSITION[$project]}"
 done <"$PROJECTS"
 
-while IFS=$'\t' read -r depender configuration dependency; do
+while IFS=$'\t' read -r depender configuration dependency declaration_kind; do
   [[ -n "$depender" ]] || continue
-  printf 'MAIN\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+  if ((EMIT_DECLARATION_KIND)); then
+    printf 'MAIN\t%s\t%s\t%s\tdeclaration=%s\n' \
+      "$depender" "$configuration" "$dependency" "$declaration_kind"
+  else
+    printf 'MAIN\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+  fi
 done <"$MAIN_EDGES"
 
-while IFS=$'\t' read -r depender configuration dependency; do
+while IFS=$'\t' read -r depender configuration dependency declaration_kind; do
   [[ -n "$depender" ]] || continue
-  printf 'TEST\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+  if ((EMIT_DECLARATION_KIND)); then
+    printf 'TEST\t%s\t%s\t%s\tdeclaration=%s\n' \
+      "$depender" "$configuration" "$dependency" "$declaration_kind"
+  else
+    printf 'TEST\t%s\t%s\t%s\n' "$depender" "$configuration" "$dependency"
+  fi
 done <"$TEST_EDGES"
 
 while IFS=$'\t' read -r depender dependency; do
