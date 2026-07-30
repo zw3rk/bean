@@ -1173,9 +1173,23 @@ printf 'bean-supported-api synthetic fixture v1\n' \
 } >"$TMP/r12-nested-kalxas.paths"
 mv "$TMP/r12-nested-kalxas.paths" \
   "$TMP/r12-nested-repository/config/architecture/kalxas-extraction.paths"
+mkdir -p \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api"
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+import java.util.List;
+public final class LedgerStateEventProjection {
+  private LedgerStateEventProjection() {}
+  public static Events fromBody(byte[] body, boolean valid) {
+    return new Events(valid ? List.of(body.clone()) : List.of());
+  }
+  public record Events(List<byte[]> payloads) {}
+}
+EOF
 git -C "$TMP/r12-nested-repository" add \
   .bean-supported-api-synthetic-fixture \
   config/architecture/kalxas-extraction.paths \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 git -C "$TMP/r12-nested-repository" \
   -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
@@ -1193,6 +1207,8 @@ public interface Cert {
 EOF
 javac -d "$r12_nested_classes" \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java"
+javac -d "$r12_nested_classes" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   awk -F '\t' '
@@ -1204,9 +1220,10 @@ javac -d "$r12_nested_classes" \
       exit
     }
   ' "$TMP/r12-nested-repository/config/architecture/bean-supported-api.tsv"
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tfixture-reviewed-state-event-facade\n'
 } >"$TMP/r12-nested-observations.tsv"
-[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 2 ]] \
-  || fail "nested refresh fixture did not retain one proposed top-level Cert observation"
+[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 3 ]] \
+  || fail "nested refresh fixture did not retain its two top-level observations"
 "$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_nested_base" \
   --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
@@ -1220,6 +1237,24 @@ r12_nested_row=$(awk -F '\t' '
 [[ "$r12_nested_row" == \
     $'ledger-conway\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Cert.java\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tapi-only-jdeps-enforced\tpublic-generated-nested+jdeps-api-only-exact-class\tPROPOSED' ]] \
   || fail "refresh lost exact public nested closure for Cert.RegStaking: $r12_nested_row"
+r12_state_top=$(awk -F '\t' '
+  $2 == "type" &&
+    $8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection" {
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv")
+[[ "$r12_state_top" == \
+    $'proposed-supported\tledger-state-event-projection\tproject::ledger-conway@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not apply the reviewed state-event facade policy: $r12_state_top"
+r12_state_nested=$(awk -F '\t' '
+  $2 == "closure" &&
+    $8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Events" {
+    print $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv")
+[[ "$r12_state_nested" == \
+    $'proposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
+  || fail "refresh did not close the reviewed state-event facade DTO: $r12_state_nested"
 
 # The same inventory must not turn a hard-denied API signature edge into supported closure.
 cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" <<'EOF'
@@ -1245,6 +1280,37 @@ assert_contains "R12 nested hard-denied signature" "$output" \
   "generated nested API leaks hard-denied signature"
 [[ ! -e "$TMP/r12-nested-hard-denied.tsv" ]] \
   || fail "failed nested hard-denied refresh published an output"
+
+# The reviewed facade may expose only its own DTOs, JDK types, primitives, and byte arrays.
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+import com.zw3rk.bean.ledger.conway.Mempool;
+public final class LedgerStateEventProjection {
+  private LedgerStateEventProjection() {}
+  public static Mempool raw(Mempool state) {
+    return state;
+  }
+}
+EOF
+git -C "$TMP/r12-nested-repository" add \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java
+git -C "$TMP/r12-nested-repository" \
+  -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
+  commit -q -m 'test: reintroduce raw ledger state-event signature'
+r12_nested_raw_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
+javac -d "$r12_nested_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
+if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_nested_raw_base" \
+  --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
+  --output "$TMP/r12-nested-raw-ledger.tsv" 2>&1); then
+  fail "R12 nested refresh accepted a raw ledger state-event signature"
+fi
+assert_contains "R12 state-event raw ledger signature" "$output" \
+  "reviewed ledger state-event API leaks raw ledger type"
+[[ ! -e "$TMP/r12-nested-raw-ledger.tsv" ]] \
+  || fail "failed raw ledger state-event refresh published an output"
 
 if [[ "${BEAN_SUPPORTED_API_NESTED_REFRESH_ONLY:-0}" == "1" ]]; then
   echo "PASS: bean supported API nested refresh fixture"
