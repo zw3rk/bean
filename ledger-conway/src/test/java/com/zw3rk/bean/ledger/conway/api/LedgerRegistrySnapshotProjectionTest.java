@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.util.Arrays;
 import java.util.List;
@@ -68,6 +69,16 @@ final class LedgerRegistrySnapshotProjectionTest {
     assertThrows(
         RuntimeException.class,
         () -> LedgerRegistrySnapshotProjection.poolMetadata(new byte[] {(byte) 0x80}));
+  }
+
+  @Test
+  void rejectsASecondTopLevelCborItem() {
+    byte[] snapshot = snapshotState();
+    byte[] withTrailingItem = Arrays.copyOf(snapshot, snapshot.length + 1);
+    withTrailingItem[snapshot.length] = 0;
+
+    assertThrows(
+        CborException.class, () -> LedgerRegistrySnapshotProjection.poolMetadata(withTrailingItem));
   }
 
   private static byte[] snapshotState() {
