@@ -1693,6 +1693,7 @@ for my $source (sort keys %closure_source) {
   (my $relative = $source) =~ s{\A\Q$project\E/src/main/java/}{};
   $relative =~ s/[.]java\z//;
   my $top_class = "$root/$project/build/classes/java/main/$relative.class";
+  next if $fixture_mode && !-f $top_class;
   fail("missing compiled class for $source") unless -f $top_class;
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
   for my $class_file (sort glob($glob)) {
