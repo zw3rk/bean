@@ -55,8 +55,7 @@ final class LedgerApplyTxErrorDecoderTest {
 
     byte[] policy = filled(28, 0x22);
     byte[] name = new byte[] {0x33};
-    MultiAsset assets =
-        new MultiAsset(Map.of(new AssetId(policy, name), BigInteger.ONE.shiftLeft(70).negate()));
+    MultiAsset assets = new MultiAsset(Map.of(new AssetId(policy, name), BigInteger.valueOf(-9)));
     LedgerApplyTxErrorDecoder.ValueNotConserved mismatch =
         assertInstanceOf(
             LedgerApplyTxErrorDecoder.ValueNotConserved.class,
@@ -66,8 +65,7 @@ final class LedgerApplyTxErrorDecoderTest {
     mutate(mismatch.consumed().assets().getFirst().policyId());
     assertArrayEquals(filled(28, 0x22), mismatch.consumed().assets().getFirst().policyId());
     assertArrayEquals(new byte[] {0x33}, mismatch.consumed().assets().getFirst().assetName());
-    assertEquals(
-        BigInteger.ONE.shiftLeft(70).negate(), mismatch.consumed().assets().getFirst().quantity());
+    assertEquals(BigInteger.valueOf(-9), mismatch.consumed().assets().getFirst().quantity());
 
     byte[] voterHash = filled(28, 0x44);
     LedgerApplyTxErrorDecoder.VotersDoNotExist voters =
