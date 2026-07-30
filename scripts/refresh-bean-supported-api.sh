@@ -1565,8 +1565,13 @@ for my $project (sort keys %downstream) {
   }
 }
 
-# Preserve exact API closure/native rows, mapped to the new tree. Service rows are regenerated
+# Preserve exact API closure/native rows, mapped to the new tree. An API closure remains live only
+# while a regenerated proposed-supported type reaches its provider source; carrying a closure after
+# the last such use disappears would reopen a retired source shell. Service rows are regenerated
 # below because the current base retains the exact versioned tip provider seam.
+my %live_proposed_provider_source = map {
+  join("\t", @{$_}{qw(provider_project provider_source)}) => 1
+} grep { $_->{classification} eq "proposed-supported" } @type;
 my %classified_symbol = map { $_->{provider_symbol} => 1 } @type;
 for my $old_row (@old) {
   next unless $old_row->{kind} eq "native"
@@ -1584,6 +1589,11 @@ for my $old_row (@old) {
   next if $row{provider_project} eq "node-app"
     && $row{kind} eq "closure"
     && $row{purpose} =~ /\Aapi-/;
+  next if $row{kind} eq "closure"
+    && $row{purpose} =~ /\Aapi-/
+    && !$live_proposed_provider_source{
+      join("\t", @row{qw(provider_project provider_source)})
+    };
   $classified_symbol{$row{provider_symbol}} = 1
     if $row{kind} eq "closure";
   push @rows, \%row;

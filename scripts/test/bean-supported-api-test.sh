@@ -2342,4 +2342,57 @@ hard_deny_row=$(awk -F '\t' \
   $'prohibited\tinternal-implementation-not-api\t-\tLEAN-05\tREMEDIATION-REQUIRED' ]] \
   || fail "R12 refresh carried a hard-denied classification: $hard_deny_row"
 
+# Exact API-closure rows remain authoritative only while the regenerated type census reaches their
+# provider source. Preserve a live nested closure, but retire a stale source shell whose last
+# downstream type use disappeared.
+{
+  printf '%s\n' "$HEADER"
+  printf 'API-R12-0001\ttype\t%s\tkalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tfixture-live-provider-source\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tcompile+runtime;api-only-jdeps-enforced\tfixture\t-\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+  printf 'CLOSURE-API-ED25519.BACKEND\tclosure\t%s\tzw3rk\tcrypto\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tcrypto\tcom.zw3rk.bean.crypto.Ed25519.Backend\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tproposed-supported\tapi-nested-signature\tproject::crypto@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+  printf 'CLOSURE-API-POOLDISTRIBUTION.POOLSTAKE\tclosure\t%s\tzw3rk\tledger-conway\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PoolDistribution.java\tledger-conway\tcom.zw3rk.bean.ledger.conway.PoolDistribution.PoolStake\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PoolDistribution.java\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tlockstep-0.x\tapi-only-jdeps-enforced\tjdeps-api-only-exact-class\t-\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+  printf 'META-BASE\tmeta\t%s\t-\t-\t-\t-\t-\t-\tproposal-only\tpinned-census\t-\tlockstep-0.x\t-\tfixture\tPKG-07B\tD-02A\tPROPOSED\n' \
+    "$r12_base"
+} >"$TMP/r12-source-closure-previous.tsv"
+{
+  printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tcrypto\tcom.zw3rk.bean.crypto.Ed25519\tcrypto/src/main/java/com/zw3rk/bean/crypto/Ed25519.java\tfixture-live-provider-source\n'
+} >"$TMP/r12-source-closure-observations.tsv"
+"$TMP/r12-repository/scripts/refresh-bean-supported-api.sh" \
+  --epoch R12 --base "$r12_base" \
+  --previous "$TMP/r12-source-closure-previous.tsv" \
+  --fixture-observations-input "$TMP/r12-source-closure-observations.tsv" \
+  --output "$TMP/r12-source-closure-output.tsv" >/dev/null
+rg -q $'^CLOSURE-API-ED25519[.]BACKEND\t' \
+  "$TMP/r12-source-closure-output.tsv" \
+  || fail "R12 refresh dropped a live provider-source API closure"
+if rg -q $'^CLOSURE-API-POOLDISTRIBUTION[.]POOLSTAKE\t' \
+    "$TMP/r12-source-closure-output.tsv"; then
+  fail "R12 refresh retained a stale provider-source API closure"
+fi
+
+# Keep the checker fail-closed: reintroducing the stale nested row must expose its unclassified
+# generated top-level source shell.
+cp "$TMP/r12-source-closure-output.tsv" \
+  "$TMP/r12-source-closure-reintroduced.tsv"
+sed -n '/^CLOSURE-API-POOLDISTRIBUTION[.]POOLSTAKE\t/p' \
+  "$TMP/r12-source-closure-previous.tsv" \
+  >>"$TMP/r12-source-closure-reintroduced.tsv"
+resort_table "$TMP/r12-source-closure-reintroduced.tsv"
+cp "$TMP/r12-source-closure-observations.tsv" \
+  "$TMP/r12-source-closure-reintroduced-observations.tsv"
+printf 'zw3rk\tledger-conway\tcom.zw3rk.bean.ledger.conway.PoolDistribution.PoolStake\tapi-generated-class\tledger-conway\tcom.zw3rk.bean.ledger.conway.PoolDistribution\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PoolDistribution.java\tclassfile-enumeration\n' \
+  >>"$TMP/r12-source-closure-reintroduced-observations.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-source-closure-reintroduced.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-source-closure-reintroduced-observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$r12_base" \
+  "$TMP/r12-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 2>&1); then
+  fail "R12 checker accepted a reintroduced stale provider-source closure"
+fi
+assert_contains "R12 stale provider-source shell remains fail-closed" "$output" \
+  "unclassified generated class under proposed provider source: com.zw3rk.bean.ledger.conway.PoolDistribution"
+
 echo "PASS: bean supported API checker fixtures"
