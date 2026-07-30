@@ -127,6 +127,36 @@ final class SettledBlockReaderTest {
   }
 
   @Test
+  void acceptsContiguousBlocksAtTheSameSlot() {
+    Path root = temporaryDirectory.resolve("same-slot");
+    byte[] ebbHash = filled(32, 0x12);
+    byte[] blockHash = filled(32, 0x13);
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(40, 43_200, ebbHash, new byte[] {0x00}, new byte[] {0x01});
+      db.append(41, 43_200, blockHash, new byte[] {0x02}, new byte[] {0x03});
+    }
+
+    try (SettledBlockReader reader = SettledBlockReader.open(root)) {
+      assertEquals(40, reader.first().orElseThrow().blockNumber());
+      assertEquals(41, reader.tip().orElseThrow().blockNumber());
+      assertEquals(43_200, reader.read(40).orElseThrow().point().slot());
+      assertEquals(43_200, reader.read(41).orElseThrow().point().slot());
+    }
+  }
+
+  @Test
+  void rejectsDecreasingSlots() {
+    Path root = temporaryDirectory.resolve("decreasing-slot");
+    try (ImmutableDb db = new ImmutableDb(root)) {
+      db.append(40, 101, filled(32, 0x14), new byte[] {0x00}, new byte[] {0x01});
+      db.append(41, 100, filled(32, 0x15), new byte[] {0x02}, new byte[] {0x03});
+    }
+
+    assertThrows(
+        SettledBlockReader.CorruptStoreException.class, () -> SettledBlockReader.open(root));
+  }
+
+  @Test
   void makesMissingBlocksAndEmptyEndOfStreamExplicit() {
     Path root = temporaryDirectory.resolve("empty");
     try (ImmutableDb ignored = new ImmutableDb(root)) {
