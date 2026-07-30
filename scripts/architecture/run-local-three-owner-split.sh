@@ -40,6 +40,14 @@ sha256_file() {
   fi
 }
 
+entry_links() {
+  if stat -c '%h' "$1" >/dev/null 2>&1; then
+    stat -c '%h' "$1"
+  else
+    stat -f '%l' "$1"
+  fi
+}
+
 property() {
   local file=$1
   local key=$2
@@ -226,34 +234,137 @@ verify_owner_proof_bundle() {
   )
   [[ "$result" =~ ^bundle_sha256=[0-9a-f]{64}$ ]] \
     || fail "$owner owner proof verifier emitted an invalid result"
+  printf '%s\n' "${result#bundle_sha256=}"
+}
+
+owner_projects() {
+  case "$1" in
+    bitgongjakso)
+      printf '%s\n' \
+        bean-commons bean-wallet node-ops-forge node-ops-perf node-ops-tools \
+        relay-app relay-runtime tx-fuzzer
+      ;;
+    kalxas)
+      printf '%s\n' \
+        bean-index dex-pending kalxas-chain-adapter kalxas-chain-model \
+        sentry-agent sentry-coordinator sentry-domain sentry-enricher \
+        sentry-event sentry-forktracker sentry-ingest sentry-protocol \
+        sentry-spool sentry-validator
+      ;;
+    *) fail "unsupported downstream owner: $1" ;;
+  esac
+}
+
+owner_proof_paths() {
+  local owner=$1
+  local project
+  printf '%s\n' buildSrc/gradle.lockfile gradle/verification-metadata.xml
+  while IFS= read -r project; do
+    printf '%s/gradle.lockfile\n' "$project"
+  done < <(owner_projects "$owner")
+}
+
+owner_label() {
+  case "$1" in
+    kalxas) printf 'Kalxas\n' ;;
+    bitgongjakso) printf 'Bitgongjakso\n' ;;
+    *) fail "unsupported downstream owner: $1" ;;
+  esac
+}
+
+assert_owner_proof_manifest_unchanged() {
+  local bundle=$1
+  local owner=$2
+  local expected_sha=$3
+  local actual_sha
+  actual_sha=$(sha256_file "$bundle/manifest.tsv")
+  [[ "$actual_sha" == "$expected_sha" ]] \
+    || fail "$(owner_label "$owner") owner proof manifest changed after initial verification"
+}
+
+owner_proof_payload_sha() {
+  local bundle=$1
+  local path=$2
+  local value
+  value=$(
+    awk -F $'\t' -v wanted="$path" '
+      NR > 5 && $1 == wanted {
+        ++count
+        sha = $2
+      }
+      END {
+        if (count != 1 || sha !~ /^[0-9a-f]{64}$/) exit 1
+        print sha
+      }
+    ' "$bundle/manifest.tsv"
+  ) || fail "owner proof manifest lost exact payload binding for $path"
+  printf '%s\n' "$value"
+}
+
+assert_safe_proof_destination() {
+  local destination=$1
+  local owner=$2
+  local path=$3
+  [[ ! -L "$destination" && (! -e "$destination" || -f "$destination") ]] \
+    || fail "$owner materialization has an unsafe owner proof destination: $path"
+  if [[ -e "$destination" ]]; then
+    [[ $(entry_links "$destination") == 1 ]] \
+      || fail "$owner materialization has a hard-linked owner proof destination: $path"
+  fi
 }
 
 install_owner_proof_bundle() {
   local output=$1
   local bundle=$2
   local owner=$3
-  local manifest="$bundle/manifest.tsv"
-  local row path destination parent
-  exec 3<"$manifest"
-  for _ in 1 2 3 4 5; do
-    IFS= read -r _ <&3 \
-      || fail "$owner owner proof manifest is unexpectedly truncated"
-  done
-  while IFS= read -r row <&3; do
-    path=${row%%$'\t'*}
+  local expected_manifest_sha=$4
+  local path destination parent expected_sha actual_sha
+  assert_owner_proof_manifest_unchanged \
+    "$bundle" "$owner" "$expected_manifest_sha"
+  while IFS= read -r path; do
+    expected_sha=$(owner_proof_payload_sha "$bundle" "$path")
+    [[ -f "$bundle/$path" && ! -L "$bundle/$path" ]] \
+      || fail "$owner owner proof payload became unsafe: $path"
+    actual_sha=$(sha256_file "$bundle/$path")
+    [[ "$actual_sha" == "$expected_sha" ]] \
+      || fail "$owner owner proof payload changed after initial verification: $path"
     destination="$output/$path"
     parent=${destination%/*}
     [[ -d "$parent" && ! -L "$parent" ]] \
       || fail "$owner materialization lacks owner proof destination parent: ${path%/*}"
-    [[ ! -L "$destination" && (! -e "$destination" || -f "$destination") ]] \
-      || fail "$owner materialization has an unsafe owner proof destination: $path"
+    assert_safe_proof_destination "$destination" "$owner" "$path"
     cp "$bundle/$path" "$destination"
     chmod 0644 "$destination"
-    cmp -s "$bundle/$path" "$destination" \
+    actual_sha=$(sha256_file "$destination")
+    [[ "$actual_sha" == "$expected_sha" ]] \
       || fail "$owner materialized owner proof differs after copy: $path"
     git -C "$output" add -- "$path"
-  done
-  exec 3<&-
+  done < <(owner_proof_paths "$owner")
+  assert_owner_proof_manifest_unchanged \
+    "$bundle" "$owner" "$expected_manifest_sha"
+}
+
+verify_installed_owner_proof() {
+  local repository=$1
+  local bundle=$2
+  local owner=$3
+  local expected_manifest_sha=$4
+  local path installed expected_sha actual_sha
+  assert_owner_proof_manifest_unchanged \
+    "$bundle" "$owner" "$expected_manifest_sha"
+  while IFS= read -r path; do
+    installed="$repository/$path"
+    [[ -f "$installed" && ! -L "$installed" ]] \
+      || fail "$owner installed owner proof became unsafe after cold check: $path"
+    [[ $(entry_links "$installed") == 1 ]] \
+      || fail "$owner installed owner proof became hard-linked after cold check: $path"
+    expected_sha=$(owner_proof_payload_sha "$bundle" "$path")
+    actual_sha=$(sha256_file "$installed")
+    [[ "$actual_sha" == "$expected_sha" ]] \
+      || fail "$owner installed owner proof changed after cold check: $path"
+  done < <(owner_proof_paths "$owner")
+  assert_owner_proof_manifest_unchanged \
+    "$bundle" "$owner" "$expected_manifest_sha"
 }
 
 assemble_legal_root() {
@@ -300,6 +411,18 @@ assert_no_internal_symlinks() {
     || fail "$owner repository contains an internal symlink: $found"
 }
 
+check_owner_repository_state() {
+  local repository=$1
+  local owner=$2
+  local phase=$3
+  local status
+  status=$(git -C "$repository" status --porcelain=v1 --untracked-files=all)
+  [[ -z "$status" ]] \
+    || fail "$owner materialized repository is dirty $phase"
+  [[ -z $(git -C "$repository" remote) ]] \
+    || fail "$owner materialized repository retained a remote $phase"
+}
+
 verify_owner() {
   local repository=$1
   local evidence=$2
@@ -308,12 +431,12 @@ verify_owner() {
   local tuple=$5
   local cut_sha=$6
   local owner_proof_bundle=$7
-  local status version ledger_sha private_parent absent_cache
+  local owner_proof_manifest_sha=$8
+  local version ledger_sha private_parent absent_cache
   assert_no_internal_symlinks "$repository" "$owner"
-  status=$(git -C "$repository" status --porcelain=v1 --untracked-files=all)
-  [[ -z "$status" ]] || fail "$owner materialized repository is dirty"
-  [[ -z $(git -C "$repository" remote) ]] \
-    || fail "$owner materialized repository retained a remote"
+  check_owner_repository_state "$repository" "$owner" "before cold check"
+  verify_installed_owner_proof \
+    "$repository" "$owner_proof_bundle" "$owner" "$owner_proof_manifest_sha"
   make -C "$repository" policy-check >/dev/null
   version=$(property "$tuple" version)
   ledger_sha=$(property "$tuple" ledger_sha256)
@@ -327,6 +450,10 @@ verify_owner() {
     GRADLE_USER_HOME="$absent_cache" \
       make -C "$repository" cut-cold-check >/dev/null
   )
+  assert_no_internal_symlinks "$repository" "$owner"
+  check_owner_repository_state "$repository" "$owner" "after cold check"
+  verify_installed_owner_proof \
+    "$repository" "$owner_proof_bundle" "$owner" "$owner_proof_manifest_sha"
   {
     printf 'format=bean-local-split-owner-output-v1\n'
     printf 'owner=%s\n' "$owner"
@@ -335,7 +462,7 @@ verify_owner() {
     printf 'tree=%s\n' "$(git -C "$repository" rev-parse 'HEAD^{tree}')"
     printf 'artifact_tuple_sha256=%s\n' "$(sha256_file "$tuple")"
     printf 'owner_proof_bundle_sha256=%s\n' \
-      "$(sha256_file "$owner_proof_bundle/manifest.tsv")"
+      "$owner_proof_manifest_sha"
   } >"$evidence/final.properties"
 }
 
@@ -451,7 +578,7 @@ for index in "${!output_paths[@]}"; do
   done
 done
 
-owner_proof_paths=(
+owner_proof_input_paths=(
   "$kalxas_owner_proof_bundle"
   "$bitgongjakso_owner_proof_bundle"
 )
@@ -459,14 +586,14 @@ owner_proof_labels=(
   "Kalxas owner proof bundle"
   "Bitgongjakso owner proof bundle"
 )
-for index in "${!owner_proof_paths[@]}"; do
+for index in "${!owner_proof_input_paths[@]}"; do
   assert_outside \
-    "${owner_proof_paths[$index]}" "$repository" "${owner_proof_labels[$index]}"
+    "${owner_proof_input_paths[$index]}" "$repository" "${owner_proof_labels[$index]}"
   assert_outside \
-    "${owner_proof_paths[$index]}" "$artifact_repository" \
+    "${owner_proof_input_paths[$index]}" "$artifact_repository" \
     "${owner_proof_labels[$index]}"
   assert_outside \
-    "${owner_proof_paths[$index]}" "$protected_www" "${owner_proof_labels[$index]}"
+    "${owner_proof_input_paths[$index]}" "$protected_www" "${owner_proof_labels[$index]}"
 done
 assert_distinct \
   "$kalxas_owner_proof_bundle" "Kalxas owner proof bundle" \
@@ -483,11 +610,15 @@ check_clean_head "$protected_www" "$protected_www_head" \
 check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
 require_source_tools "$repository"
 version=$(property "$artifact_tuple" version)
-verify_owner_proof_bundle \
+kalxas_owner_proof_sha=$(
+  verify_owner_proof_bundle \
   "$repository" "$kalxas_owner_proof_bundle" kalxas "$cut_sha" "$version"
-verify_owner_proof_bundle \
+)
+bitgongjakso_owner_proof_sha=$(
+  verify_owner_proof_bundle \
   "$repository" "$bitgongjakso_owner_proof_bundle" \
   bitgongjakso "$cut_sha" "$version"
+)
 run_source_closure "$repository" "$cut_sha" "$artifact_repository"
 check_clean_head "$repository" "$cut_sha" "source repository"
 
@@ -499,29 +630,34 @@ check_clean_head "$repository" "$cut_sha" "source repository"
   --output "$bitgongjakso_output" --evidence "$bitgongjakso_evidence"
 
 install_owner_proof_bundle \
-  "$kalxas_output" "$kalxas_owner_proof_bundle" kalxas
+  "$kalxas_output" "$kalxas_owner_proof_bundle" \
+  kalxas "$kalxas_owner_proof_sha"
 install_owner_proof_bundle \
-  "$bitgongjakso_output" "$bitgongjakso_owner_proof_bundle" bitgongjakso
+  "$bitgongjakso_output" "$bitgongjakso_owner_proof_bundle" \
+  bitgongjakso "$bitgongjakso_owner_proof_sha"
 assemble_legal_root "$kalxas_output" "$repository" kalxas "$cut_sha"
 assemble_legal_root \
   "$bitgongjakso_output" "$repository" bitgongjakso "$cut_sha"
 verify_owner \
   "$kalxas_output" "$kalxas_evidence" kalxas \
   "$artifact_repository" "$artifact_tuple" "$cut_sha" \
-  "$kalxas_owner_proof_bundle"
+  "$kalxas_owner_proof_bundle" "$kalxas_owner_proof_sha"
 verify_owner \
   "$bitgongjakso_output" "$bitgongjakso_evidence" bitgongjakso \
   "$artifact_repository" "$artifact_tuple" "$cut_sha" \
-  "$bitgongjakso_owner_proof_bundle"
+  "$bitgongjakso_owner_proof_bundle" "$bitgongjakso_owner_proof_sha"
 
 check_clean_head "$repository" "$cut_sha" "source repository"
 check_clean_head "$protected_www" "$protected_www_head" \
   "protected Bitgongjakso www"
 check_artifact_tuple "$artifact_tuple" "$artifact_repository" "$cut_sha"
-verify_owner_proof_bundle \
-  "$repository" "$kalxas_owner_proof_bundle" kalxas "$cut_sha" "$version"
-verify_owner_proof_bundle \
+[[ $(verify_owner_proof_bundle \
+  "$repository" "$kalxas_owner_proof_bundle" kalxas "$cut_sha" "$version") \
+  == "$kalxas_owner_proof_sha" ]] \
+  || fail "Kalxas owner proof manifest changed after initial verification"
+[[ $(verify_owner_proof_bundle \
   "$repository" "$bitgongjakso_owner_proof_bundle" \
-  bitgongjakso "$cut_sha" "$version"
+  bitgongjakso "$cut_sha" "$version") == "$bitgongjakso_owner_proof_sha" ]] \
+  || fail "Bitgongjakso owner proof manifest changed after initial verification"
 printf 'PASS materialized fresh Kalxas and Bitgongjakso repositories at CUT_SHA %s\n' \
   "$cut_sha"
