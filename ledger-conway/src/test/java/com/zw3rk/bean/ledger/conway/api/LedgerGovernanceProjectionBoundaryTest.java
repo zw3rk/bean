@@ -23,9 +23,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
+import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -114,7 +121,7 @@ final class LedgerGovernanceProjectionBoundaryTest {
         new LedgerGovernanceProjection.Proposal(
             actionId, 7, rewardAccount, action, Optional.of(anchor));
     var vote =
-        new LedgerGovernanceProjection.VotingProcedure(
+        new LedgerGovernanceProjection.VoteRecord(
             voter, actionId, LedgerGovernanceProjection.Vote.YES, Optional.of(anchor));
     var projected =
         new LedgerGovernanceProjection.TransactionGovernance(
@@ -168,7 +175,7 @@ final class LedgerGovernanceProjectionBoundaryTest {
                     Optional.of(
                         new LedgerStateEventProjection.Anchor("https://a", filled(32, 0x15))))),
             java.util.List.of(
-                new LedgerGovernanceProjection.VotingProcedure(
+                new LedgerGovernanceProjection.VoteRecord(
                     new LedgerGovernanceProjection.Voter(
                         LedgerGovernanceProjection.Role.CC_HOT_KEY, filled(28, 0x12)),
                     new LedgerGovernanceProjection.ActionId(filled(32, 0x11), 2),
@@ -184,34 +191,105 @@ final class LedgerGovernanceProjectionBoundaryTest {
   }
 
   @Test
+  void publicValuesRejectOutOfRangeUnsignedWireValues() {
+    var actionId = new LedgerGovernanceProjection.ActionId(filled(32, 0x31), 0);
+    var action = new LedgerGovernanceProjection.InfoAction();
+    var credential = new LedgerStateEventProjection.Credential(false, filled(28, 0x32));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LedgerGovernanceProjection.Proposal(
+                actionId, -1, filled(29, 0x33), action, Optional.empty()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Withdrawal(filled(29, 0x34), -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.CommitteeMember(credential, -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.ProtocolVersion(-1, 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.ProtocolVersion(0, -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Rational(BigInteger.valueOf(-1), BigInteger.ONE));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Rational(BigInteger.ZERO, BigInteger.ZERO));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new LedgerGovernanceProjection.Rational(BigInteger.TWO, BigInteger.ONE));
+  }
+
+  @Test
   void publicAbiContainsOnlyJdkAndOwnerNeutralApiTypes() {
-    for (Class<?> type : LedgerGovernanceProjection.class.getDeclaredClasses()) {
+    List<Class<?>> publicSurface = new java.util.ArrayList<>();
+    publicSurface.add(LedgerGovernanceProjection.class);
+    publicSurface.addAll(Arrays.asList(LedgerGovernanceProjection.class.getDeclaredClasses()));
+    for (Class<?> type : publicSurface) {
       for (Method method : type.getDeclaredMethods()) {
         if (Modifier.isPublic(method.getModifiers())) {
-          assertOwnerNeutral(method.getGenericReturnType().getTypeName(), method.toString());
+          assertOwnerNeutral(method.getGenericReturnType(), method.toString());
           for (var parameter : method.getGenericParameterTypes()) {
-            assertOwnerNeutral(parameter.getTypeName(), method.toString());
+            assertOwnerNeutral(parameter, method.toString());
           }
         }
       }
-    }
-    for (Method method : LedgerGovernanceProjection.class.getDeclaredMethods()) {
-      if (Modifier.isPublic(method.getModifiers())) {
-        assertOwnerNeutral(method.getGenericReturnType().getTypeName(), method.toString());
-        for (var parameter : method.getGenericParameterTypes()) {
-          assertOwnerNeutral(parameter.getTypeName(), method.toString());
+      for (var constructor : type.getDeclaredConstructors()) {
+        if (Modifier.isPublic(constructor.getModifiers())) {
+          for (var parameter : constructor.getGenericParameterTypes()) {
+            assertOwnerNeutral(parameter, constructor.toString());
+          }
+        }
+      }
+      if (type.isRecord()) {
+        for (var component : type.getRecordComponents()) {
+          assertOwnerNeutral(component.getGenericType(), component.toString());
         }
       }
     }
   }
 
-  private static void assertOwnerNeutral(String signature, String method) {
-    String internalPrefix = "com.zw3rk.bean.ledger.conway.";
-    String apiPrefix = "com.zw3rk.bean.ledger.conway.api.";
-    String withoutApiTypes = signature.replace(apiPrefix, "");
-    assertFalse(
-        withoutApiTypes.contains(internalPrefix),
-        () -> "public governance projection leaks an internal ledger type through " + method);
+  private static void assertOwnerNeutral(Type type, String origin) {
+    switch (type) {
+      case Class<?> clazz -> {
+        String name = clazz.getName();
+        assertFalse(
+            name.startsWith("com.zw3rk.bean.ledger.conway.")
+                && !name.startsWith("com.zw3rk.bean.ledger.conway.api."),
+            () -> "public governance projection leaks " + name + " through " + origin);
+        if (clazz.isArray()) {
+          assertOwnerNeutral(clazz.getComponentType(), origin);
+        }
+      }
+      case ParameterizedType parameterized -> {
+        assertOwnerNeutral(parameterized.getRawType(), origin);
+        if (parameterized.getOwnerType() != null) {
+          assertOwnerNeutral(parameterized.getOwnerType(), origin);
+        }
+        for (Type argument : parameterized.getActualTypeArguments()) {
+          assertOwnerNeutral(argument, origin);
+        }
+      }
+      case GenericArrayType array -> assertOwnerNeutral(array.getGenericComponentType(), origin);
+      case WildcardType wildcard -> {
+        for (Type bound : wildcard.getLowerBounds()) {
+          assertOwnerNeutral(bound, origin);
+        }
+        for (Type bound : wildcard.getUpperBounds()) {
+          assertOwnerNeutral(bound, origin);
+        }
+      }
+      case TypeVariable<?> variable -> {
+        for (Type bound : variable.getBounds()) {
+          assertOwnerNeutral(bound, origin);
+        }
+      }
+      default -> throw new AssertionError("unhandled reflection type " + type);
+    }
   }
 
   private static byte[] filled(int size, int value) {

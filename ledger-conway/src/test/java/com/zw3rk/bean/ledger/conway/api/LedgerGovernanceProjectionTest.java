@@ -113,7 +113,7 @@ final class LedgerGovernanceProjectionTest {
 
     assertEquals(3, projected.votes().size());
     assertEquals(
-        new LedgerGovernanceProjection.VotingProcedure(
+        new LedgerGovernanceProjection.VoteRecord(
             new LedgerGovernanceProjection.Voter(
                 LedgerGovernanceProjection.Role.DREP_SCRIPT, filled(28, 0x61)),
             new LedgerGovernanceProjection.ActionId(filled(32, 0x62), 1),
@@ -185,7 +185,7 @@ final class LedgerGovernanceProjectionTest {
             LedgerGovernanceProjection.Vote.ABSTAIN,
             LedgerGovernanceProjection.Vote.NO,
             LedgerGovernanceProjection.Vote.YES),
-        projected.votes().stream().map(LedgerGovernanceProjection.VotingProcedure::vote).toList());
+        projected.votes().stream().map(LedgerGovernanceProjection.VoteRecord::vote).toList());
   }
 
   private static byte[] governanceBody() {
