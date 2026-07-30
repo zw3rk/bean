@@ -25,6 +25,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection.ActionId;
@@ -92,7 +93,7 @@ final class LedgerProjectionGovernanceBoundaryTest {
     projection.apply(block(50, 9, voteOnlyBody(Vote.ABSTAIN), true));
     LedgerProjection.Snapshot before = projection.snapshot();
 
-    byte[] good = governanceBody(Vote.YES, true);
+    byte[] good = certificateAndGovernanceBody(Vote.YES);
     byte[] bad = proposalWithRewardAccountLength(28);
     IngestBlock batch =
         new IngestBlock(
@@ -108,16 +109,42 @@ final class LedgerProjectionGovernanceBoundaryTest {
     assertEquals(before.proposalAnchors(), projection.snapshot().proposalAnchors());
     assertEquals(before.constitutionAnchors(), projection.snapshot().constitutionAnchors());
     assertEquals(before.voteAnchors(), projection.snapshot().voteAnchors());
+    assertEquals(before.dreps(), projection.snapshot().dreps());
+  }
+
+  @Test
+  void malformedPhaseTwoInvalidGovernanceAlsoRejectsBeforeMutation() {
+    LedgerProjection projection = new LedgerProjection();
+    projection.apply(block(50, 9, governanceBody(Vote.ABSTAIN, false), true));
+    LedgerProjection.Snapshot before = projection.snapshot();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> projection.apply(block(100, 9, proposalWithRewardAccountLength(28), false)));
+
+    assertEquals(before.tip(), projection.snapshot().tip());
+    assertEquals(before.governance(), projection.snapshot().governance());
   }
 
   @Test
   void exactBodyIsAuthoritativeWhenDecodedTransactionGovernanceDisagrees() {
     byte[] body = governanceBody(Vote.YES, true);
+    Transaction conflictingDecoded =
+        Fixtures.txGov(
+            0x7A,
+            new Governance.TxGovernance(
+                List.of(
+                    new Governance.ProposalProcedure(
+                        9,
+                        filled(29, 0x09),
+                        new Governance.GovAction.InfoAction(),
+                        Optional.empty())),
+                Map.of()));
     IngestBlock block =
         new IngestBlock(
             Fixtures.point(100, 0x64),
             100,
-            List.of(decodedEmptyWithBody(body, true)),
+            List.of(decodedWithBody(conflictingDecoded, body, true)),
             9,
             0);
 
@@ -125,6 +152,12 @@ final class LedgerProjectionGovernanceBoundaryTest {
     projection.apply(block);
 
     assertEquals(1, projection.tabledProposalCount());
+    assertEquals(
+        new ActionId(com.zw3rk.bean.crypto.Blake2b.hash256(body), 0),
+        projection.governance().tabledProposals().keySet().iterator().next());
+    assertInstanceOf(
+        LedgerGovernanceProjection.NewConstitution.class,
+        projection.governance().tabledProposals().values().iterator().next().action());
     assertEquals(Vote.YES, projection.governance().votesFor(VOTED_ACTION).get(VOTER));
   }
 
@@ -157,6 +190,7 @@ final class LedgerProjectionGovernanceBoundaryTest {
   @Test
   void snapshotAndGovernanceSurfaceDoNotExposeNodeInternalGovernanceTypes() {
     Set<Class<?>> visited = new HashSet<>();
+    assertNoRawGovernanceTypes(LedgerProjection.class, visited);
     assertNoRawGovernanceTypes(LedgerProjection.Snapshot.class, visited);
     assertNoRawGovernanceTypes(LedgerProjection.GovernanceState.class, visited);
   }
@@ -183,9 +217,12 @@ final class LedgerProjectionGovernanceBoundaryTest {
       return;
     }
     assertAllowed(type.getName());
-    for (RecordComponent component : type.getRecordComponents()) {
-      assertAllowed(component.getGenericType().getTypeName());
-      recurse(component.getType(), visited);
+    RecordComponent[] components = type.getRecordComponents();
+    if (components != null) {
+      for (RecordComponent component : components) {
+        assertAllowed(component.getGenericType().getTypeName());
+        recurse(component.getType(), visited);
+      }
     }
     for (Constructor<?> constructor : type.getDeclaredConstructors()) {
       for (Type parameter : constructor.getGenericParameterTypes()) {
@@ -234,13 +271,13 @@ final class LedgerProjectionGovernanceBoundaryTest {
   }
 
   private static BlockTransaction decodedEmptyWithBody(byte[] body, boolean valid) {
+    return decodedWithBody(
+        Fixtures.txGov(0x7A, Governance.TxGovernance.EMPTY), body, valid);
+  }
+
+  private static BlockTransaction decodedWithBody(Transaction decoded, byte[] body, boolean valid) {
     return new BlockTransaction(
-        Fixtures.txGov(0x7A, Governance.TxGovernance.EMPTY),
-        body,
-        new WitnessSet(List.of()),
-        new byte[0],
-        null,
-        valid);
+        decoded, body, new WitnessSet(List.of()), new byte[0], null, valid);
   }
 
   private static byte[] governanceBody(Vote vote, boolean includeAnchors) {
@@ -269,6 +306,33 @@ final class LedgerProjectionGovernanceBoundaryTest {
   private static byte[] voteOnlyBody(Vote vote) {
     CborWriter writer = new CborWriter().writeMapHeader(1).writeUInt(19);
     votes(writer, vote, false);
+    return writer.toByteArray();
+  }
+
+  private static byte[] certificateAndGovernanceBody(Vote vote) {
+    CborWriter writer =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(4)
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(28, 0x5A))
+            .writeUInt(500);
+    anchor(writer, "https://drep.example/meta", 0x5B);
+    writer.writeUInt(19);
+    votes(writer, vote, true);
+    writer
+        .writeUInt(20)
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeUInt(1_000_000)
+        .writeBytes(filled(29, 0x70))
+        .writeArrayHeader(1)
+        .writeUInt(6)
+        .writeNull();
     return writer.toByteArray();
   }
 
