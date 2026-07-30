@@ -83,17 +83,33 @@ final class LedgerProjectionCertificateEventBoundaryTest {
   }
 
   @Test
+  void certificateTrackersTreatHistoricalBodiesAsNoOpInsteadOfStrictConwayFailures() {
+    IngestBlock historical = block(2, bodyWithLegacyUpdate());
+    GovernanceStateTracker governance = new GovernanceStateTracker();
+    CommitteeStateTracker committee = new CommitteeStateTracker();
+
+    governance.apply(historical);
+    committee.apply(historical);
+
+    assertEquals(historical.point(), governance.tip().orElseThrow());
+    assertEquals(historical.point(), committee.tip().orElseThrow());
+  }
+
+  @Test
   void migratedMethodsDoNotScanRawCertificateVariants() throws IOException {
+    String eventFacade =
+        Files.readString(
+            sourcePath(
+                "bean-index/src/main/java/com/zw3rk/bean/index/LedgerStateEvents.java"));
+    assertTrue(eventFacade.contains("LedgerStateEventProjection.fromBody("));
+    assertTrue(eventFacade.contains("LedgerStateEventProjection.BodyFormat.PRE_CONWAY"));
+    assertTrue(eventFacade.contains("LedgerStateEventProjection.BodyFormat.CONWAY"));
+
     String ledger =
         Files.readString(
             sourcePath(
                 "bean-index/src/main/java/com/zw3rk/bean/index/LedgerProjection.java"));
-    assertTrue(
-        ledger.contains(
-            "import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;"));
-    assertTrue(ledger.contains("LedgerStateEventProjection.fromBody("));
-    assertTrue(ledger.contains("LedgerStateEventProjection.BodyFormat.PRE_CONWAY"));
-    assertTrue(ledger.contains("LedgerStateEventProjection.BodyFormat.CONWAY"));
+    assertTrue(ledger.contains("LedgerStateEvents.project("));
     assertTrue(
         !ledger.contains("for (Cert cert : tx.certificates().certs())"),
         "certificate fold must not iterate raw Cert variants");
@@ -105,7 +121,7 @@ final class LedgerProjectionCertificateEventBoundaryTest {
         Files.readString(
             sourcePath(
                 "bean-index/src/main/java/com/zw3rk/bean/index/anchor/AnchorFeed.java"));
-    assertTrue(anchors.contains("LedgerStateEventProjection.fromBody("));
+    assertTrue(anchors.contains("LedgerStateEvents.project("));
     assertTrue(
         !anchors.contains("for (Cert cert : tx.certificates().certs())"),
         "block anchor feed must not iterate raw Cert variants");

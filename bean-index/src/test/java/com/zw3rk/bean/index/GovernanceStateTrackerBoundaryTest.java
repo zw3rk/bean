@@ -39,9 +39,8 @@ final class GovernanceStateTrackerBoundaryTest {
             "import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;"),
         "tracker must import the supported state-event projection");
     assertTrue(
-        source.contains(
-            "LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())"),
-        "tracker must project the transaction's exact body bytes and validity");
+        source.contains("LedgerStateEvents.project("),
+        "tracker must use the block's era-aware exact-body projection");
     for (String forbidden :
         List.of(
             "import com.zw3rk.bean.ledger.conway.Cert;",
@@ -62,9 +61,8 @@ final class GovernanceStateTrackerBoundaryTest {
     String source = Files.readString(sourcePath(relative));
 
     assertTrue(
-        source.contains(
-            "LedgerStateEventProjection.fromBody(transaction.bodyBytes(), transaction.valid())"),
-        "committee tracker must project the transaction's exact body bytes and validity");
+        source.contains("LedgerStateEvents.project("),
+        "committee tracker must use the block's era-aware exact-body projection");
     assertFalse(
         source.contains("LedgerStateEventProjection.fromBlockTransaction("),
         "committee tracker must not consume the raw decoded-transaction facade");
