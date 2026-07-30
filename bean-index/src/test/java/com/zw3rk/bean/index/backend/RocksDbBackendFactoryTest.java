@@ -30,6 +30,7 @@ import com.zw3rk.bean.index.cnt.AdaHandle;
 import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.storage.api.SettledBlockReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -138,16 +139,20 @@ final class RocksDbBackendFactoryTest {
     RocksDbBackendFactory.writeProjectionBundle(
         dir, "preview", "/immutable", Fixtures.point(100, 0xA1), emptyBundleAt(Fixtures.point(100, 0xA1)));
 
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            new RocksDbBackendFactory()
-                .open(
-                    Map.of(
-                        "--rocksdb-dir",
-                        dir.toString(),
-                        "--immutabledb",
-                        dir.resolve("empty-immutable").toString())));
+    IllegalStateException failure =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                new RocksDbBackendFactory()
+                    .open(
+                        Map.of(
+                            "--rocksdb-dir",
+                            dir.toString(),
+                            "--immutabledb",
+                            dir.resolve("empty-immutable").toString())));
+    assertTrue(failure.getMessage().contains("cannot replay stale RocksDB projection bundle"));
+    assertEquals(
+        SettledBlockReader.InvalidStoreRootException.class, failure.getCause().getClass());
   }
 
   @Test
