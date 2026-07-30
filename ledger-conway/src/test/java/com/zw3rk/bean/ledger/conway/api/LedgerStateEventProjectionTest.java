@@ -20,7 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
@@ -111,6 +113,21 @@ final class LedgerStateEventProjectionTest {
     byte[] exposed = projected.hash();
     exposed[0] = 0;
     assertEquals((byte) 0x66, projected.hash()[0]);
+  }
+
+  @Test
+  void standaloneProjectionRejectsDijkstraThreeElementEnvelope() {
+    byte[] dijkstraEnvelope =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeNull()
+            .toByteArray();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LedgerStateEventProjection.fromStandalone(dijkstraEnvelope));
   }
 
   private static BlockTransaction transaction(boolean valid, Cert... certs) {
