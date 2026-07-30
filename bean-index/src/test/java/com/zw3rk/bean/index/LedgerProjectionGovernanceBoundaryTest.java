@@ -77,14 +77,35 @@ final class LedgerProjectionGovernanceBoundaryTest {
 
     assertEquals(Vote.NO, projection.governance().votesFor(VOTED_ACTION).get(VOTER));
     assertEquals(
-        "https://vote.example/revised",
-        projection.voteAnchors().values().iterator().next().url());
+        "https://vote.example/revised", projection.voteAnchors().values().iterator().next().url());
+    assertEquals(1, projection.voteAnchors().size());
+    assertEquals(Set.of(voteAnchorKey()), projection.voteAnchors().keySet());
+    assertEquals(
+        List.of(
+            new LedgerProjection.GovernanceAnchor(
+                LedgerProjection.GovernanceAnchorKind.VOTE,
+                voteAnchorKey(),
+                projection.voteAnchors().get(voteAnchorKey()))),
+        projection.governanceAnchors().stream()
+            .filter(anchor -> anchor.kind() == LedgerProjection.GovernanceAnchorKind.VOTE)
+            .toList());
 
     projection.rollbackTo(Fixtures.point(100, 0x64));
     assertEquals(Vote.YES, projection.governance().votesFor(VOTED_ACTION).get(VOTER));
     assertEquals(
         "https://vote.example/rationale",
         projection.voteAnchors().values().iterator().next().url());
+    assertEquals(1, projection.voteAnchors().size());
+    assertEquals(Set.of(voteAnchorKey()), projection.voteAnchors().keySet());
+    assertEquals(
+        List.of(
+            new LedgerProjection.GovernanceAnchor(
+                LedgerProjection.GovernanceAnchorKind.VOTE,
+                voteAnchorKey(),
+                projection.voteAnchors().get(voteAnchorKey()))),
+        projection.governanceAnchors().stream()
+            .filter(anchor -> anchor.kind() == LedgerProjection.GovernanceAnchorKind.VOTE)
+            .toList());
   }
 
   @Test
@@ -110,6 +131,7 @@ final class LedgerProjectionGovernanceBoundaryTest {
     assertEquals(before.constitutionAnchors(), projection.snapshot().constitutionAnchors());
     assertEquals(before.voteAnchors(), projection.snapshot().voteAnchors());
     assertEquals(before.dreps(), projection.snapshot().dreps());
+    assertEquals(before.drepAnchors(), projection.snapshot().drepAnchors());
   }
 
   @Test
@@ -262,22 +284,15 @@ final class LedgerProjectionGovernanceBoundaryTest {
 
   private static BlockTransaction blockTransaction(byte[] body, boolean valid) {
     return new BlockTransaction(
-        ConwayTx.decodeBody(body),
-        body,
-        new WitnessSet(List.of()),
-        new byte[0],
-        null,
-        valid);
+        ConwayTx.decodeBody(body), body, new WitnessSet(List.of()), new byte[0], null, valid);
   }
 
   private static BlockTransaction decodedEmptyWithBody(byte[] body, boolean valid) {
-    return decodedWithBody(
-        Fixtures.txGov(0x7A, Governance.TxGovernance.EMPTY), body, valid);
+    return decodedWithBody(Fixtures.txGov(0x7A, Governance.TxGovernance.EMPTY), body, valid);
   }
 
   private static BlockTransaction decodedWithBody(Transaction decoded, byte[] body, boolean valid) {
-    return new BlockTransaction(
-        decoded, body, new WitnessSet(List.of()), new byte[0], null, valid);
+    return new BlockTransaction(decoded, body, new WitnessSet(List.of()), new byte[0], null, valid);
   }
 
   private static byte[] governanceBody(Vote vote, boolean includeAnchors) {
@@ -379,6 +394,14 @@ final class LedgerProjectionGovernanceBoundaryTest {
 
   private static void voter(CborWriter writer, Voter voter) {
     writer.writeArrayHeader(2).writeUInt(voter.role().ordinal()).writeBytes(voter.hash());
+  }
+
+  private static String voteAnchorKey() {
+    return java.util.HexFormat.of().formatHex(VOTER.hash())
+        + "@"
+        + java.util.HexFormat.of().formatHex(VOTED_ACTION.txId())
+        + "#"
+        + VOTED_ACTION.index();
   }
 
   private static void anchor(CborWriter writer, String url, int hashByte) {
