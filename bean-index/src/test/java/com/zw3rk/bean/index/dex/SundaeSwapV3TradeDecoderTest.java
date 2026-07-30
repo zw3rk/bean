@@ -73,6 +73,32 @@ final class SundaeSwapV3TradeDecoderTest {
   }
 
   @Test
+  void decodesSameScoopFromDijkstraThreeElementProjection() {
+    byte[] dijkstraStandalone = dijkstraStandalone(NIGHT_USDM.scoop().txCbor());
+    assertEquals((byte) 0x83, dijkstraStandalone[0], "fixture is a three-element envelope");
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromEraNeutralStandalone(dijkstraStandalone);
+
+    DexTrade dijkstraTrade =
+        DECODER
+            .decodeConsumedOrders(
+                NIGHT_USDM.scoop().slot(),
+                NIGHT_USDM.scoop().blockNo(),
+                NIGHT_USDM.tx(),
+                projected,
+                NIGHT_USDM.previousPool(),
+                List.of(
+                    new SundaeSwapV3TradeDecoder.ConsumedOrder(
+                        NIGHT_USDM.order().ref(), NIGHT_USDM.order().inlineDatum())))
+            .orElseThrow();
+
+    assertEquals(
+        decode(NIGHT_USDM, List.of(NIGHT_USDM.order().inlineDatum())).orElseThrow(),
+        dijkstraTrade,
+        "Conway and Dijkstra envelopes expose identical pool facts");
+  }
+
+  @Test
   void decodesRealNightUsdaScoopWhenConsumedOrderMatchesPoolDelta() {
     assertTrade(NIGHT_USDA);
   }
@@ -361,6 +387,21 @@ final class SundaeSwapV3TradeDecoderTest {
         orderDatums.stream()
             .map(datum -> new SundaeSwapV3TradeDecoder.ConsumedOrder(orderRef(c, datum), datum))
             .toList());
+  }
+
+  private static byte[] dijkstraStandalone(byte[] conwayStandalone) {
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(conwayStandalone);
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(decoded.rawBody())
+            .writeEncoded(decoded.rawWitnessSet());
+    if (decoded.rawAuxiliaryData() == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(decoded.rawAuxiliaryData());
+    }
+    return writer.toByteArray();
   }
 
   private static String orderRef(FixtureCase c, byte[] datum) {
