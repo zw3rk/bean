@@ -56,7 +56,8 @@ final class ByronTransactionProjectionTest {
         ByronTransactionProjection.fromBlock(
             block(
                 List.of(new InputWire(firstInput, 7), new InputWire(secondInput, 9)),
-                List.of(new OutputWire(firstAddress, 4_000_000), new OutputWire(secondAddress, 2))));
+                List.of(
+                    new OutputWire(firstAddress, 4_000_000), new OutputWire(secondAddress, 2))));
 
     ByronTransactionProjection.TransactionView transaction = synthetic.getFirst();
     assertEquals(2, transaction.inputs().size());
@@ -84,7 +85,8 @@ final class ByronTransactionProjectionTest {
     assertEquals("6497b33b10fa2619", HexFormat.of().formatHex(direct.txId()).substring(0, 16));
     assertArrayEquals(direct.txId(), wrapped.txId());
     assertArrayEquals(direct.inputs().getFirst().txId(), wrapped.inputs().getFirst().txId());
-    assertArrayEquals(direct.outputs().getFirst().address(), wrapped.outputs().getFirst().address());
+    assertArrayEquals(
+        direct.outputs().getFirst().address(), wrapped.outputs().getFirst().address());
     assertEquals(direct.outputs().getFirst().coin(), wrapped.outputs().getFirst().coin());
     assertTrue(
         ByronTransactionProjection.fromBlock(resource("preprod-byron-block-0.cbor")).isEmpty(),
@@ -150,7 +152,11 @@ final class ByronTransactionProjectionTest {
         RuntimeException.class,
         () ->
             ByronTransactionProjection.fromBlock(
-                new CborWriter().writeArrayHeader(2).writeUInt(7).writeArrayHeader(0).toByteArray()),
+                new CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(7)
+                    .writeArrayHeader(0)
+                    .toByteArray()),
         "a non-Byron era arm is outside this facade");
     assertThrows(
         RuntimeException.class,
@@ -190,7 +196,10 @@ final class ByronTransactionProjectionTest {
         for (RecordComponent component : type.getRecordComponents()) {
           assertAllowed(component.getType(), component.toString());
           assertFalse(
-              component.getGenericType().getTypeName().contains("com.zw3rk.bean.ledger.byron.")
+              component
+                      .getGenericType()
+                      .getTypeName()
+                      .contains("com.zw3rk.bean.ledger.byron.")
                   && !component
                       .getGenericType()
                       .getTypeName()
@@ -207,7 +216,8 @@ final class ByronTransactionProjectionTest {
             || type == byte[].class
             || type.getName().startsWith("java.")
             || type.getName().startsWith(ByronTransactionProjection.class.getName() + "$");
-    assertTrue(allowed, () -> "owner-external signature leaks " + type.getName() + ": " + signature);
+    assertTrue(
+        allowed, () -> "owner-external signature leaks " + type.getName() + ": " + signature);
   }
 
   private static byte[] block(List<InputWire> inputs, List<OutputWire> outputs) {
@@ -223,10 +233,7 @@ final class ByronTransactionProjectionTest {
     }
     transaction.writeArrayHeader(outputs.size());
     for (OutputWire output : outputs) {
-      transaction
-          .writeArrayHeader(2)
-          .writeEncoded(output.address())
-          .writeUInt(output.coin());
+      transaction.writeArrayHeader(2).writeEncoded(output.address()).writeUInt(output.coin());
     }
     transaction.writeMapHeader(0);
 

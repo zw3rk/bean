@@ -34,13 +34,13 @@ final class ByronTransactionProjectionBoundaryTest {
         "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java";
     String source = Files.readString(sourcePath(relative));
     int methodStart =
-        source.indexOf("private static List<BlockTransaction> byronTransactions(byte[] blockBytes)");
+        source.indexOf(
+            "private static List<BlockTransaction> byronTransactions(byte[] blockBytes)");
     assertTrue(methodStart >= 0, "the focused Byron mapping method must remain present");
     String byronMapping = source.substring(methodStart);
 
     assertTrue(
-        source.contains(
-            "import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;"),
+        source.contains("import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;"),
         "the decoder must import the supported owner-neutral Byron facade");
     assertTrue(
         byronMapping.contains("ByronTransactionProjection.fromBlock(blockBytes)"),

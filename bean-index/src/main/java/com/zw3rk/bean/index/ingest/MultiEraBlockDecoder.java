@@ -21,7 +21,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
-import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -45,9 +45,9 @@ import java.util.Optional;
  * rules), so it is much smaller than the node's replay. One decoder set, two consumers.
  *
  * <ul>
- *   <li><b>Byron</b> — {@link ByronTx} (a separate, non-segwit block + tx form). Byron has no
- *       assets/datums/scripts/certificates and no phase-2, so each tx maps to a Conway-model {@link
- *       Transaction} with {@code (address, coin)} outputs only, every tx valid.
+ *   <li><b>Byron</b> — {@link ByronTransactionProjection} (a separate, non-segwit block + tx form).
+ *       Byron has no assets/datums/scripts/certificates and no phase-2, so each tx maps to a
+ *       Conway-model {@link Transaction} with {@code (address, coin)} outputs only, every tx valid.
  *   <li><b>Shelley → Babbage</b> — the segregated-witness envelope (same shape as Conway); the
  *       segments feed {@link ConwayBlockBody#decode(List, boolean)} with {@code preConway=true}
  *       (the lenient value domain). Shelley/Allegra/Mary carry three segments, Alonzo/Babbage four.
@@ -77,7 +77,7 @@ public final class MultiEraBlockDecoder {
   public static Optional<List<BlockTransaction>> transactions(byte[] blockBytes) {
     // Dispatch on the raw cardanoBlock arm, not the Era registry: Byron is arm 0 (EBB) AND arm 1
     // (main block) — the main-block arm 1 is not a registry blockArm — so `era()` returns empty for
-    // it. Byron blocks pass through verbatim (ByronTx reads the whole [arm, block]);
+    // it. Byron blocks pass through verbatim (the projection reads the whole [arm, block]);
     // Shelley→Babbage
     // are arms 2-6 (preConway), Conway is arm 7, Dijkstra arm 8 (skipped, codecs pending).
     int arm = blockArm(blockBytes);
@@ -243,14 +243,10 @@ public final class MultiEraBlockDecoder {
    * witness set.
    */
   private static List<BlockTransaction> byronTransactions(byte[] blockBytes) {
-    CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
-    // ByronTx reads a raw [arm, block]; unwrap the optional #6.24 wrapper the live BlockFetch path
-    // carries (the settled-store path is already unwrapped).
-    byte[] raw =
-        r.peekMajorType() == 6 ? r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE) : blockBytes;
-    List<ByronTx> byronTxs = ByronTx.decodeBlockTxs(raw);
+    List<ByronTransactionProjection.TransactionView> byronTxs =
+        ByronTransactionProjection.fromBlock(blockBytes);
     List<BlockTransaction> out = new ArrayList<>(byronTxs.size());
-    for (ByronTx bt : byronTxs) {
+    for (ByronTransactionProjection.TransactionView bt : byronTxs) {
       List<Transaction.Input> inputs =
           bt.inputs().stream().map(i -> new Transaction.Input(i.txId(), i.index())).toList();
       List<Transaction.Output> outputs =
