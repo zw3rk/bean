@@ -26,6 +26,9 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
@@ -280,6 +283,90 @@ final class InboundN2nListenerTest {
 
     assertTrue(peerSeen.get().startsWith("inbound:"), "factory must receive the real peer label");
     assertEquals(List.of(1, 1), requestedLimits, "advertisement must be evaluated per request");
+  }
+
+  @Test
+  @Timeout(20)
+  void lifecycleObserverIsLosslessWhenHeaderTelemetrySaturatesTheEventQueue() throws Exception {
+    InboundN2nListener.Settings settings =
+        new InboundN2nListener.Settings(
+            0, 2, 1, false, false, false, true, 1, false, List.of(), false, Optional.empty());
+    AtomicReference<String> connected = new AtomicReference<>();
+    AtomicReference<String> disconnected = new AtomicReference<>();
+    CountDownLatch disconnectedDirectly = new CountDownLatch(1);
+    N2nResponderSession.Point servedPoint = point(1, 7);
+    InboundN2nListener.ChainView oneHeader =
+        new InboundN2nListener.ChainView() {
+          @Override
+          public N2nResponderSession.Tip tip() {
+            return new N2nResponderSession.Tip(servedPoint, 0);
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Point> findIntersect(
+              List<N2nResponderSession.Point> points) {
+            return Optional.of(N2nResponderSession.Point.origin());
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Header> nextHeader(N2nResponderSession.Point cursor) {
+            return cursor.isOrigin()
+                ? Optional.of(new N2nResponderSession.Header(servedPoint, new byte[] {0}))
+                : Optional.empty();
+          }
+
+          @Override
+          public Optional<byte[]> block(N2nResponderSession.Point point) {
+            return Optional.empty();
+          }
+        };
+
+    try (N2nResponderSession listener =
+        InboundN2nListener.open(
+            settings,
+            oneHeader,
+            ignored -> oneHeader,
+            ignored -> List.of(),
+            new InboundN2nListener.ConnectionObserver() {
+              @Override
+              public void onConnected(String peer) {
+                connected.set(peer);
+              }
+
+              @Override
+              public void onDisconnected(String peer) {
+                disconnected.set(peer);
+                disconnectedDirectly.countDown();
+              }
+            })) {
+      listener.start();
+      Mux mux = Mux.connectTcp("localhost", listener.port(), 5_000);
+      assertInstanceOf(
+          HandshakeResult.Accepted.class,
+          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), 2));
+      assertInstanceOf(
+          N2nResponderSession.Event.Connected.class,
+          listener.poll(Duration.ofSeconds(5)).orElseThrow());
+
+      ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+      assertInstanceOf(
+          ChainSyncMessage.IntersectFound.class, chainSync.findIntersect(List.of(Point.ORIGIN)));
+      assertInstanceOf(ChainSyncMessage.RollBackward.class, chainSync.requestNext());
+      assertInstanceOf(ChainSyncMessage.RollForward.class, chainSync.requestNext());
+
+      // HeaderServed now fills the one-slot telemetry queue; drop the peer without draining it.
+      mux.close();
+
+      assertTrue(
+          disconnectedDirectly.await(5, TimeUnit.SECONDS),
+          "disconnect cleanup must not depend on space in the telemetry queue");
+      assertEquals(connected.get(), disconnected.get(), "lifecycle labels must pair exactly");
+      assertTrue(listener.snapshot().droppedEvents() > 0, "the queue must actually be saturated");
+      assertInstanceOf(
+          N2nResponderSession.Event.HeaderServed.class,
+          listener.poll(Duration.ZERO).orElseThrow(),
+          "optional telemetry should remain bounded while lifecycle cleanup bypasses it");
+    }
   }
 
   @Test
