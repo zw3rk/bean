@@ -518,12 +518,12 @@ for my $field_value (
   ["destination", "-"],
   ["generator", "-"],
   ["authority", "split-coordinator"],
-  ["gate", "durable-coordinator-archive-path"],
-  ["status", "BLOCKED"],
+  ["gate", "-"],
+  ["status", "READY"],
 ) {
   require_exact(
     $catalog_path, $field_value->[0], $field_value->[1],
-    "$catalog_path must remain BLOCKED on durable-coordinator-archive-path");
+    "$catalog_path must be READY without an external archive authority");
 }
 
 my @stale_kalxas_chain = qw(

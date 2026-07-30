@@ -98,8 +98,9 @@ The reconciled ledger is exact:
 - placement catalog: 167 rows,
   SHA-256 `b4fb0ce0125e6ab7beb1ce2956541167cc32bc75aad6b96ae69110febdf91fa6`.
 
-The durable coordinator archive path is now the only blocked placement row; owner-specific NOTICE
-wording was granted on 2026-07-27.
+The earlier durable coordinator archive placement was removed on 2026-07-30. Local materialization
+uses absent outputs and deletion plus exact rerun, so CUT-05 no longer waits on an external archive
+authority. Coordinate/source closure remains a normal pre-cut gate.
 
 ## Verification
 

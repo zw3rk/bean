@@ -38,18 +38,14 @@ expect_failure() {
 required_coordinator_paths=(
   lode/handoff/2026-07-27-owner-proof-generation-package.md
   lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md
+  lode/handoff/2026-07-30-idempotent-local-split-materializer.md
   scripts/architecture/build-r12-census-classes.sh
   scripts/architecture/generate-owner-cold-proof-candidate.sh
-  scripts/architecture/local-split-machine-proof-policy.pl
-  scripts/architecture/package-local-split-acceptance-bundle.sh
   scripts/architecture/package-owner-cold-proof-bundle.sh
   scripts/architecture/run-two-build-artifact-proof.sh
-  scripts/architecture/verify-local-split-acceptance-bundle.sh
   scripts/architecture/verify-owner-cold-proof-bundle.sh
   scripts/check-owner-coordinate-conversion.sh
   scripts/test/generate-owner-cold-proof-candidate-test.sh
-  scripts/test/local-split-acceptance-bundle-test.sh
-  scripts/test/local-split-machine-proof-policy-test.sh
   scripts/test/owner-cold-proof-bundle-test.sh
   scripts/test/owner-coordinate-readiness-test.sh
   scripts/test/package-owner-cold-proof-bundle-test.sh
@@ -68,20 +64,18 @@ output=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "current repository pass" "$output" \
   $'PASS\tShared-path placement is explicit and complete'
 assert_contains "base shared-set evidence" "$output" \
-  $'BASE_SHARED_SET\tpaths=228\tsha256=b1a80b9a397ade2d353a90a759e9223b6a2383f966017dc1d2bf34058eef5719'
+  $'BASE_SHARED_SET\tpaths=217\tsha256=a0c6e311d615b1325915e7998c2f65f0f939523b080df0fab11a66e13d5b7c9e'
 assert_contains "current expanded set" "$output" \
-  $'SHARED_SET\tpaths=231\tsha256=1ba80dbac7a4c60757ab80308087b13e6eef63cbdb65ad2d1b664fb9c73c1c66'
+  $'SHARED_SET\tpaths=220\tsha256=896e8dc3e138acc751f86561d7c2ef80e4b5b1ba150f3ae5b72056b07992ddc6'
 assert_contains "current placement catalog" "$output" \
-  $'PLACEMENT_CATALOG\tsha256=7e0478799bdf629e33e8790912cac0d001f0059e9b9899c52931da8c01e6ac91\trows=231'
+  $'PLACEMENT_CATALOG\tsha256=f4a5dda89428cfa72c08f9649b59344e407b405c71260b208c6e2d8983e958a9\trows=220'
 [[ "$output" != *$'BLOCKED\tNOTICE'* ]] \
   || fail "notice authority is granted: NOTICE is still an explicit blocker"
 blocker_count=$(printf '%s\n' "$output" | grep -c $'^BLOCKED\t' || true)
-[[ "$blocker_count" == "2" ]] \
-  || fail "expected exactly two remaining placement blockers, got $blocker_count"
+[[ "$blocker_count" == "1" ]] \
+  || fail "expected exactly one remaining placement blocker, got $blocker_count"
 assert_contains "coordinate conversion remains explicit" "$output" \
   $'BLOCKED\tconfig/architecture/owner-root-coordinate-conversion.tsv\tcoordinate-conversion-and-cold-owner-proof'
-assert_contains "coordinator archive remains explicit" "$output" \
-  $'BLOCKED\tconfig/architecture/shared-path-placement.tsv\tdurable-coordinator-archive-path'
 
 fixture="$TMP/source"
 git clone -q --shared "$ROOT" "$fixture"
@@ -99,15 +93,8 @@ cp "$ROOT/lode/handoff/2026-07-28-split-metadata-reconciliation.md" \
   "$fixture/lode/handoff/2026-07-28-split-metadata-reconciliation.md"
 cp "$ROOT/lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md" \
   "$fixture/lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md"
-for path in \
-  lode/handoff/2026-07-27-zw3rk-source-finalization.md \
-  lode/reports/2026-07-27-zw3rk-source-finalization.md \
-  scripts/architecture/finalize-zw3rk-source.sh \
-  scripts/architecture/rename-no-replace.c \
-  scripts/test/zw3rk-source-finalization-test.sh; do
-  mkdir -p "$fixture/$(dirname "$path")"
-  cp "$ROOT/$path" "$fixture/$path"
-done
+cp "$ROOT/lode/handoff/2026-07-30-idempotent-local-split-materializer.md" \
+  "$fixture/lode/handoff/2026-07-30-idempotent-local-split-materializer.md"
 for owner in zw3rk bitgongjakso kalxas; do
   rm -rf "$fixture/config/architecture/$owner-root-template"
   cp -R "$ROOT/config/architecture/$owner-root-template" \
@@ -122,11 +109,7 @@ git -C "$fixture" add \
   "$MANIFEST_REL" \
   lode/handoff/2026-07-28-owner-coordinate-readiness-contract.md \
   lode/handoff/2026-07-28-split-metadata-reconciliation.md \
-  lode/handoff/2026-07-27-zw3rk-source-finalization.md \
-  lode/reports/2026-07-27-zw3rk-source-finalization.md \
-  scripts/architecture/finalize-zw3rk-source.sh \
-  scripts/architecture/rename-no-replace.c \
-  scripts/test/zw3rk-source-finalization-test.sh \
+  lode/handoff/2026-07-30-idempotent-local-split-materializer.md \
   scripts/check-owner-coordinate-conversion.sh \
   scripts/check-shared-path-placement.sh \
   config/architecture/zw3rk-root-template \
@@ -142,7 +125,7 @@ cp "$catalog" "$catalog_backup"
 cp "$manifest" "$manifest_backup"
 
 expect_failure "cut-ready rejects authority blockers" \
-  "--require-cut-ready rejects 2 blocked or planned placements" \
+  "--require-cut-ready rejects 1 blocked or planned placements" \
   "$CHECKER" --require-cut-ready "$fixture"
 
 restore_fixture() {

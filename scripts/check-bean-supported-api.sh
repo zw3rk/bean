@@ -135,18 +135,6 @@ PERL_BARRIER
 usage() {
   cat <<'EOF'
 usage: check-bean-supported-api.sh [--epoch R10|R12] [--require-remediated]
-                                   [--local-split-acceptance-bundle DIRECTORY]
-                                   [--local-split-proof-tool-root DIRECTORY
-                                    --local-split-artifact-repository DIRECTORY
-                                    --local-split-expected-git FILE
-                                    --local-split-expected-gradle FILE
-                                    --local-split-expected-java FILE
-                                    --local-split-expected-cargo FILE
-                                    --local-split-expected-rustc FILE
-                                    --local-split-expected-java-home DIRECTORY
-                                    --local-split-expected-libsodium DIRECTORY
-                                    --local-split-expected-libblst DIRECTORY
-                                    --local-split-expected-libsecp256k1 DIRECTORY]
                                    [--emit-observations]
                                    [--observations-base COMMIT]
                                    [--validate-generated MANIFEST] [REPOSITORY]
@@ -155,8 +143,6 @@ The default mode validates the exact proposal census and permits explicitly reco
 The default epoch is the immutable R10 census. R12 must be selected explicitly.
 --require-remediated rejects every adapter/prohibited/overapproximation row, but still grants no
 D-02B, publication, source-cut, remote, or deployment authority.
---local-split-acceptance-bundle admits only exact machine-proof-eligible R12 rows under
---require-remediated. It does not change the proposal table or grant publication authority.
 --observations-base is a refresh-only input for --emit-observations. It extracts observations from
 the named committed tree without relaxing the default pinned-census validation path.
 --validate-generated is a refresh-only validation path. It applies the full real-census checks
@@ -168,18 +154,6 @@ REQUIRE_REMEDIATED=0
 EMIT_OBSERVATIONS=0
 OBSERVATIONS_BASE=
 GENERATED_MANIFEST=
-LOCAL_SPLIT_ACCEPTANCE_BUNDLE=
-LOCAL_SPLIT_PROOF_TOOL_ROOT=
-LOCAL_SPLIT_ARTIFACT_REPOSITORY=
-LOCAL_SPLIT_EXPECTED_GIT=
-LOCAL_SPLIT_EXPECTED_GRADLE=
-LOCAL_SPLIT_EXPECTED_JAVA=
-LOCAL_SPLIT_EXPECTED_CARGO=
-LOCAL_SPLIT_EXPECTED_RUSTC=
-LOCAL_SPLIT_EXPECTED_JAVA_HOME=
-LOCAL_SPLIT_EXPECTED_LIBSODIUM=
-LOCAL_SPLIT_EXPECTED_LIBBLST=
-LOCAL_SPLIT_EXPECTED_LIBSECP256K1=
 EPOCH=R10
 ROOT_ARG=
 FIXTURE_EVIDENCE_READY=
@@ -195,58 +169,6 @@ while (($#)); do
       EPOCH=$1
       ;;
     --require-remediated) REQUIRE_REMEDIATED=1 ;;
-    --local-split-acceptance-bundle)
-      shift
-      (($#)) || {
-        printf '✗ --local-split-acceptance-bundle requires a directory\n' >&2
-        exit 2
-      }
-      LOCAL_SPLIT_ACCEPTANCE_BUNDLE=$1
-      ;;
-    --local-split-proof-tool-root)
-      shift
-      LOCAL_SPLIT_PROOF_TOOL_ROOT=${1-}
-      ;;
-    --local-split-artifact-repository)
-      shift
-      LOCAL_SPLIT_ARTIFACT_REPOSITORY=${1-}
-      ;;
-    --local-split-expected-git)
-      shift
-      LOCAL_SPLIT_EXPECTED_GIT=${1-}
-      ;;
-    --local-split-expected-gradle)
-      shift
-      LOCAL_SPLIT_EXPECTED_GRADLE=${1-}
-      ;;
-    --local-split-expected-java)
-      shift
-      LOCAL_SPLIT_EXPECTED_JAVA=${1-}
-      ;;
-    --local-split-expected-cargo)
-      shift
-      LOCAL_SPLIT_EXPECTED_CARGO=${1-}
-      ;;
-    --local-split-expected-rustc)
-      shift
-      LOCAL_SPLIT_EXPECTED_RUSTC=${1-}
-      ;;
-    --local-split-expected-java-home)
-      shift
-      LOCAL_SPLIT_EXPECTED_JAVA_HOME=${1-}
-      ;;
-    --local-split-expected-libsodium)
-      shift
-      LOCAL_SPLIT_EXPECTED_LIBSODIUM=${1-}
-      ;;
-    --local-split-expected-libblst)
-      shift
-      LOCAL_SPLIT_EXPECTED_LIBBLST=${1-}
-      ;;
-    --local-split-expected-libsecp256k1)
-      shift
-      LOCAL_SPLIT_EXPECTED_LIBSECP256K1=${1-}
-      ;;
     --emit-observations) EMIT_OBSERVATIONS=1 ;;
     --observations-base)
       shift
@@ -342,64 +264,6 @@ case "$FIXTURE_EVIDENCE_CONTINUE" in ""|/*) ;; *)
   FIXTURE_EVIDENCE_CONTINUE="$INVOCATION_CWD/$FIXTURE_EVIDENCE_CONTINUE"
   ;;
 esac
-LOCAL_SPLIT_MACHINE_AUTHORITY=$(
-  printf '%s' \
-    "$LOCAL_SPLIT_PROOF_TOOL_ROOT" \
-    "$LOCAL_SPLIT_ARTIFACT_REPOSITORY" \
-    "$LOCAL_SPLIT_EXPECTED_GIT" \
-    "$LOCAL_SPLIT_EXPECTED_GRADLE" \
-    "$LOCAL_SPLIT_EXPECTED_JAVA" \
-    "$LOCAL_SPLIT_EXPECTED_CARGO" \
-    "$LOCAL_SPLIT_EXPECTED_RUSTC" \
-    "$LOCAL_SPLIT_EXPECTED_JAVA_HOME" \
-    "$LOCAL_SPLIT_EXPECTED_LIBSODIUM" \
-    "$LOCAL_SPLIT_EXPECTED_LIBBLST" \
-    "$LOCAL_SPLIT_EXPECTED_LIBSECP256K1"
-)
-if [[ -z "$LOCAL_SPLIT_ACCEPTANCE_BUNDLE" \
-  && -n "$LOCAL_SPLIT_MACHINE_AUTHORITY" ]]; then
-  printf '✗ local split machine authority requires --local-split-acceptance-bundle\n' >&2
-  exit 2
-fi
-if [[ -n "$LOCAL_SPLIT_ACCEPTANCE_BUNDLE" ]]; then
-  [[ "$EPOCH" == R12 ]] || {
-    printf '✗ --local-split-acceptance-bundle requires --epoch R12\n' >&2
-    exit 2
-  }
-  [[ "$REQUIRE_REMEDIATED" -eq 1 ]] || {
-    printf '✗ --local-split-acceptance-bundle requires --require-remediated\n' >&2
-    exit 2
-  }
-  [[ -z "$FIXTURE_BASE$FIXTURE_CHANGED_PATHS$FIXTURE_UNIVERSAL_BASE" \
-      && -z "$FIXTURE_UNIVERSAL_CURRENT$FIXTURE_PROJECT_EDGES" ]] || {
-    printf '✗ --local-split-acceptance-bundle is unavailable in fixture mode\n' >&2
-    exit 2
-  }
-  [[ "$EMIT_OBSERVATIONS" -eq 0 && -z "$OBSERVATIONS_BASE$GENERATED_MANIFEST" ]] || {
-    printf '✗ --local-split-acceptance-bundle is unavailable in refresh mode\n' >&2
-    exit 2
-  }
-  [[ "$TABLE" == "$ROOT/config/architecture/bean-supported-api.tsv" ]] || {
-    printf '✗ --local-split-acceptance-bundle requires the committed R12 table\n' >&2
-    exit 2
-  }
-  for required_name in \
-    LOCAL_SPLIT_PROOF_TOOL_ROOT LOCAL_SPLIT_ARTIFACT_REPOSITORY \
-    LOCAL_SPLIT_EXPECTED_GIT LOCAL_SPLIT_EXPECTED_GRADLE \
-    LOCAL_SPLIT_EXPECTED_JAVA LOCAL_SPLIT_EXPECTED_CARGO \
-    LOCAL_SPLIT_EXPECTED_RUSTC LOCAL_SPLIT_EXPECTED_JAVA_HOME \
-    LOCAL_SPLIT_EXPECTED_LIBSODIUM LOCAL_SPLIT_EXPECTED_LIBBLST \
-    LOCAL_SPLIT_EXPECTED_LIBSECP256K1; do
-    [[ -n "${!required_name}" ]] || {
-      option=${required_name#LOCAL_SPLIT_}
-      option=${option//_/-}
-      option=$(printf '%s' "$option" | tr '[:upper:]' '[:lower:]')
-      printf '✗ --local-split-%s is required with the acceptance bundle\n' \
-        "$option" >&2
-      exit 2
-    }
-  done
-fi
 if [[ -n "${BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE+x}" ]]; then
   printf '✗ BEAN_SUPPORTED_API_HERMETIC_SKIP_BYTECODE is forbidden\n' >&2
   exit 2
@@ -416,86 +280,6 @@ if [[ -n "$GENERATED_MANIFEST" ]]; then
   fi
 fi
 
-MACHINE_PROOF_CLOSED_IDS=
-MACHINE_PROOF_SCOPE=
-if [[ -n "$LOCAL_SPLIT_ACCEPTANCE_BUNDLE" ]]; then
-  ACCEPTANCE_VERIFIER=$(
-    printf '%s\n' \
-      "$LOCAL_SPLIT_PROOF_TOOL_ROOT/scripts/architecture/verify-local-split-acceptance-bundle.sh"
-  )
-  MACHINE_POLICY="$ROOT/scripts/architecture/local-split-machine-proof-policy.pl"
-  [[ -x "$ACCEPTANCE_VERIFIER" && -f "$ACCEPTANCE_VERIFIER" \
-      && ! -L "$ACCEPTANCE_VERIFIER" ]] \
-    || {
-      printf '✗ source-bound local split acceptance verifier is unavailable\n' >&2
-      exit 1
-    }
-  [[ -x "$MACHINE_POLICY" && -f "$MACHINE_POLICY" && ! -L "$MACHINE_POLICY" ]] \
-    || {
-      printf '✗ source-bound local split machine-proof policy is unavailable\n' >&2
-      exit 1
-    }
-  ACCEPTANCE_OUTPUT=$(
-    "$ACCEPTANCE_VERIFIER" \
-      --repository "$ROOT" \
-      --bundle "$LOCAL_SPLIT_ACCEPTANCE_BUNDLE" \
-      --accepted-table "$TABLE" \
-      --proof-tool-root "$LOCAL_SPLIT_PROOF_TOOL_ROOT" \
-      --artifact-repository "$LOCAL_SPLIT_ARTIFACT_REPOSITORY" \
-      --expected-git "$LOCAL_SPLIT_EXPECTED_GIT" \
-      --expected-gradle "$LOCAL_SPLIT_EXPECTED_GRADLE" \
-      --expected-java "$LOCAL_SPLIT_EXPECTED_JAVA" \
-      --expected-cargo "$LOCAL_SPLIT_EXPECTED_CARGO" \
-      --expected-rustc "$LOCAL_SPLIT_EXPECTED_RUSTC" \
-      --expected-java-home "$LOCAL_SPLIT_EXPECTED_JAVA_HOME" \
-      --expected-libsodium "$LOCAL_SPLIT_EXPECTED_LIBSODIUM" \
-      --expected-libblst "$LOCAL_SPLIT_EXPECTED_LIBBLST" \
-      --expected-libsecp256k1 "$LOCAL_SPLIT_EXPECTED_LIBSECP256K1"
-  ) || {
-    printf '✗ local split acceptance bundle failed source-bound verification\n' >&2
-    exit 1
-  }
-  MACHINE_PROOF_SCOPE=$(
-    printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-      | awk -F= '$1 == "machine_proof_scope" { print $2 }'
-  )
-  [[ "$MACHINE_PROOF_SCOPE" == \
-      "artifact+configuration+native+distribution+global-closure" \
-      && "$(printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-        | grep -c '^machine_proof_scope=')" -eq 1 ]] || {
-    printf '✗ local split acceptance bundle emitted an unsupported proof scope\n' >&2
-    exit 1
-  }
-  NATIVE_PROOF_ROWS=$(
-    printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-      | awk -F= '$1 == "native_rows" { print $2 }'
-  )
-  DISTRIBUTION_PROOF_ROWS=$(
-    printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-      | awk -F= '$1 == "distribution_rows" { print $2 }'
-  )
-  [[ "$NATIVE_PROOF_ROWS" == \
-      "NATIVE-CRYPTO,NATIVE-NODE.DIFFUSION,NATIVE-STORAGE" \
-      && "$(printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-        | grep -c '^native_rows=')" -eq 1 \
-      && "$DISTRIBUTION_PROOF_ROWS" == "DIST-BITGONG,DIST-KALXAS" \
-      && "$(printf '%s\n' "$ACCEPTANCE_OUTPUT" \
-        | grep -c '^distribution_rows=')" -eq 1 ]] || {
-    printf '✗ local split acceptance bundle emitted unsupported proof rows\n' >&2
-    exit 1
-  }
-  MACHINE_PROOF_CLOSED_IDS=$(
-    "$MACHINE_POLICY" \
-      --table "$TABLE" \
-      --artifact-family "$ROOT/config/architecture/zw3rk-artifact-family.tsv" \
-      --scope "$MACHINE_PROOF_SCOPE" \
-      --native-rows "$NATIVE_PROOF_ROWS" \
-      --distribution-rows "$DISTRIBUTION_PROOF_ROWS"
-  ) || {
-    printf '✗ local split machine-proof row policy failed\n' >&2
-    exit 1
-  }
-fi
 if [[ -n "$FIXTURE_EVIDENCE_READY$FIXTURE_EVIDENCE_CONTINUE" ]]; then
   [[ -n "$GENERATED_MANIFEST" && "$EPOCH" == R12 ]] || {
     printf '✗ fixture evidence barrier requires R12 generated validation\n' >&2
@@ -737,8 +521,7 @@ run_validation() {
   "$REQUIRE_REMEDIATED" "$EMIT_OBSERVATIONS" "$FIXTURE_CHANGED_PATHS" \
   "$FIXTURE_UNIVERSAL_BASE" "$FIXTURE_UNIVERSAL_CURRENT" "$OBSERVATIONS_BASE" \
   "$FIXTURE_PROJECT_EDGES" "$node_diagnostics_supported_symbols" "$EPOCH" \
-  "$GENERATED_MANIFEST" "$preflight_only" "$MACHINE_PROOF_CLOSED_IDS" \
-  "$MACHINE_PROOF_SCOPE" <<'PERL'
+  "$GENERATED_MANIFEST" "$preflight_only" <<'PERL'
 use strict;
 use warnings;
 use bytes;
@@ -751,7 +534,7 @@ my ($root, $table_path, $observation_path, $fixture_base, $require_remediated,
     $emit_observations, $fixture_changed_paths, $fixture_universal_base,
     $fixture_universal_current, $observations_base, $fixture_project_edges,
     $node_diagnostics_supported_symbols, $epoch, $generated_manifest,
-    $preflight_only, $machine_proof_closed_ids, $machine_proof_scope) = @ARGV;
+    $preflight_only) = @ARGV;
 my $epoch_lower = lc($epoch);
 my $header =
   "id\tkind\tbase_sha\tconsumer_owner\tconsumer_project\tconsumer_path"
@@ -2177,23 +1960,6 @@ my @remediation = grep {
     || $_->{status} eq "OVERAPPROXIMATION"
 } @rows;
 
-my %machine_closed_id;
-if ($machine_proof_closed_ids ne "") {
-  for my $row_id (split(/\n/, $machine_proof_closed_ids)) {
-    fail("machine-proof policy emitted an invalid row ID: $row_id")
-      unless $row_id =~
-        /\A(?:ARTIFACT|CONFIG|CLOSURE|DIST|NATIVE)-[A-Z0-9][A-Z0-9.-]*\z/;
-    fail("machine-proof policy repeated row ID: $row_id")
-      if $machine_closed_id{$row_id}++;
-  }
-  my %remediation_id = map { $_->{id} => 1 } @remediation;
-  for my $row_id (sort keys %machine_closed_id) {
-    fail("machine-proof policy emitted a non-remediation row: $row_id")
-      unless $remediation_id{$row_id};
-  }
-  @remediation = grep { !$machine_closed_id{$_->{id}} } @remediation;
-}
-
 my @type_rows = grep { $_->{kind} eq "type" } @rows;
 my %symbol;
 my %owner_symbol;
@@ -2222,10 +1988,6 @@ for my $classification (sort keys %classification_count) {
   print "$classification=$classification_count{$classification}\n";
 }
 print "remediation_rows=" . scalar(@remediation) . "\n";
-if ($machine_proof_scope ne "") {
-  print "machine_proof_scope=$machine_proof_scope\n";
-  print "machine_proof_closed_rows=" . scalar(keys %machine_closed_id) . "\n";
-}
 print "$authority\n";
 if ($require_remediated) {
   print STDERR "NOT_D02B_NOT_PUBLICATION_AUTHORITY\n";

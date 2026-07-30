@@ -22,7 +22,7 @@ status: implementation-ready; real candidate and terminal proof evidence absent
 
 - [Owner proof generation/package handoff](2026-07-27-owner-proof-generation-package.md)
 - [Owner reviewed-bundle handoff](2026-07-27-owner-root-cold-check-red.md)
-- [Transactional split runner handoff](2026-07-27-transactional-local-split-runner.md)
+- [Idempotent materializer handoff](2026-07-30-idempotent-local-split-materializer.md)
 - [Metadata reconciliation handoff](2026-07-28-split-metadata-reconciliation.md)
 - `scripts/check-owner-coordinate-conversion.sh`
 - `scripts/test/owner-coordinate-readiness-test.sh`

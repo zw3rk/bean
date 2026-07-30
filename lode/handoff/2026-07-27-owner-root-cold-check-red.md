@@ -28,7 +28,7 @@ status: implementation-ready; real reviewed proofs pending
 
 - [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md)
 - [Full local split handoff](2026-07-26-three-owner-full-local-split.md)
-- [Transactional runner handoff](2026-07-27-transactional-local-split-runner.md)
+- [Idempotent materializer handoff](2026-07-30-idempotent-local-split-materializer.md)
 - [CUT-04 local artifact production](2026-07-26-cut04-local-artifact-production.md)
 - `scripts/architecture/verify-owner-cold-proof-bundle.sh`
 - `scripts/architecture/run-local-three-owner-split.sh`
@@ -67,7 +67,9 @@ All three root builds and their independent `buildSrc` builds use dependency loc
 `cut-cold-preflight` requires an absolute `GRADLE_USER_HOME` path that is wholly absent, including
 symlinks; a pre-created empty or reused cache is rejected.
 
-The transactional runner requires all three caller bundles on prepare, publish, and zw3rk staging.
+The fresh-output materializer runs independent policy and cold checks after each downstream
+history filter. Owner proof bundles remain optional later evidence; they are not pre-cut waiver
+inputs.
 It validates them before materialization, records caller directory identity and manifest SHA in the
 plan, safely captures every regular file into the private transaction, and revalidates caller and
 captured copies in later phases. It injects locks and metadata after extraction/legal assembly and
@@ -104,10 +106,9 @@ publish, deploy, or claim a completed split from these static/fixture results.
 - `bash scripts/test/owner-cold-proof-bundle-test.sh` — PASS for all three exact inventories and
   adversarial manifest, filesystem, lock, metadata, trust, checksum, version, and source-binding
   cases.
-- `bash scripts/test/local-three-owner-split-runner-test.sh` — PASS, including coherent 18/8/14
-  capture/injection, committed-tree proof, distinct stage-private caches, caller swap,
-  cross-owner bundle, after-commit injection rejection, signal rollback, replacement recovery,
-  archive authority, and zw3rk staging.
+- `bash scripts/test/local-three-owner-split-runner-test.sh` — superseded on 2026-07-30 by the
+  fresh-output fixture, which covers strict source gates, byte-exact legal assembly, separate cold
+  caches, protected `www`, fail-closed inputs, and deterministic deletion plus rerun.
 - Bash syntax checks and `git diff --check` — PASS.
 - No Nix/Gradle/Java/formatter or live/external action was run.
 

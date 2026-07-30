@@ -511,6 +511,13 @@ if BEAN_SUPPORTED_API_TABLE="$TMP/positive/api.tsv" \
 fi
 assert_contains "remediated authority" "$(<"$TMP/remediated.out")" \
   "NOT_D02B_NOT_PUBLICATION_AUTHORITY"
+if "$CHECKER" --local-split-acceptance-bundle "$TMP/positive" \
+  >"$TMP/removed-waiver.out" 2>&1; then
+  fail "removed local split acceptance waiver unexpectedly passed"
+fi
+assert_contains "removed local split acceptance waiver" \
+  "$(<"$TMP/removed-waiver.out")" \
+  "unknown option: --local-split-acceptance-bundle"
 
 write_fixture "$TMP/new"
 printf 'kalxas\tanalytics\tanalytics/src/main/java/k/New.java\tproduction\tcrypto\tcom.zw3rk.bean.crypto.Blake2b\tcrypto/src/main/java/com/zw3rk/bean/crypto/Blake2b.java\tfully-qualified\n' \

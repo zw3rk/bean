@@ -141,14 +141,13 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [handoff/2026-07-26-pkg-08b-dex-pending.md](handoff/2026-07-26-pkg-08b-dex-pending.md) — PKG-08B pending-DEX extraction
 - [handoff/2026-07-26-three-owner-full-local-split.md](handoff/2026-07-26-three-owner-full-local-split.md) — Three-owner full local repository split
 - [handoff/2026-07-27-artifact-bom-v0-readiness.md](handoff/2026-07-27-artifact-bom-v0-readiness.md) — ARTIFACT-BOM-V0 accepted family readiness — handoff
-- [handoff/2026-07-27-zw3rk-source-finalization.md](handoff/2026-07-27-zw3rk-source-finalization.md) — zw3rk source finalization handoff
 - [handoff/2026-07-27-local-native-proof.md](handoff/2026-07-27-local-native-proof.md) — Local current-platform native split proof handoff
 - [handoff/2026-07-27-local-split-distribution-proof.md](handoff/2026-07-27-local-split-distribution-proof.md) — Local split distribution proof handoff
 - [handoff/2026-07-27-owner-proof-generation-package.md](handoff/2026-07-27-owner-proof-generation-package.md) — Owner cold-proof candidate generation and reviewed packaging handoff
 - [handoff/2026-07-27-owner-root-cold-check-red.md](handoff/2026-07-27-owner-root-cold-check-red.md) — Owner-root reviewed cold-proof bundle handoff
-- [handoff/2026-07-27-transactional-local-split-runner.md](handoff/2026-07-27-transactional-local-split-runner.md) — Transactional local split runner handoff
 - [handoff/2026-07-28-owner-coordinate-readiness-contract.md](handoff/2026-07-28-owner-coordinate-readiness-contract.md) — Owner coordinate cold-readiness contract handoff
 - [handoff/2026-07-28-split-metadata-reconciliation.md](handoff/2026-07-28-split-metadata-reconciliation.md) — Three-owner split metadata reconciliation handoff
+- [handoff/2026-07-30-idempotent-local-split-materializer.md](handoff/2026-07-30-idempotent-local-split-materializer.md) — Idempotent local split materializer handoff
 - [plan/157-ledger-checkpoint-resume.md](plan/157-ledger-checkpoint-resume.md) — #157 — LedgerCheckpoint: resume σ+η+gov+UTxO from a recent on-disk point
 - [plan/2026-07-17-relay-network-follow-freshness.md](plan/2026-07-17-relay-network-follow-freshness.md) — Plan — relay served-window freshness (preview diffusion) — FOR REVIEW
 - [plan/2026-07-18-repository-boundaries-and-lean-execution.md](plan/2026-07-18-repository-boundaries-and-lean-execution.md) — Repository boundaries and lean architecture — multi-agent execution plan
@@ -443,13 +442,11 @@ also generated — give an agent the same listing scoped to one subtree.)
 - [reports/2026-07-26-placeholder-retirement-9196949a6.md](reports/2026-07-26-placeholder-retirement-9196949a6.md) — Accepted placeholder retirement rebased onto the R4 parent
 - [reports/2026-07-27-artifact-bom-v0-readiness.md](reports/2026-07-27-artifact-bom-v0-readiness.md) — ARTIFACT-BOM-V0 accepted family readiness
 - [reports/2026-07-27-cut05b-owner-root-overlays.md](reports/2026-07-27-cut05b-owner-root-overlays.md) — CUT-05B complete owner root overlays
-- [reports/2026-07-27-zw3rk-source-finalization.md](reports/2026-07-27-zw3rk-source-finalization.md) — Recoverable zw3rk source finalization
 - [reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md](reports/2026-07-27-p3-ledger-accounting-provider-r12-frontier.md) — P3 ledger-accounting provider exact R12 frontier
 - [reports/2026-07-27-pkg-06b-repository-boundary-contracts.md](reports/2026-07-27-pkg-06b-repository-boundary-contracts.md) — PKG-06B repository boundary contract catalog
 - [reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md](reports/2026-07-27-pkg-07b-api-remediation-fanout-r12.md) — PKG-07B-R12 API-remediation fan-out at `c7a7927b1`
 - [reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md](reports/2026-07-27-pkg-07r12-supported-zw3rk-api-census.md) — PKG-07R12 proposed zw3rk API census at `c7a7927b1`
 - [reports/2026-07-27-tech-debt-sweep-75.md](reports/2026-07-27-tech-debt-sweep-75.md) — Rule 7 tech-debt sweep 75 - final audit evidence
-- [reports/2026-07-27-transactional-local-split-runner.md](reports/2026-07-27-transactional-local-split-runner.md) — Fail-closed transactional local split runner
 - [reports/bean-index-query-profile/20260629T213932Z-query2/README.md](reports/bean-index-query-profile/20260629T213932Z-query2/README.md) — bean-index query profile 20260629T213932Z-query2
 - [reports/bean-index-query-profile/20260630Treadfix-final/README.md](reports/bean-index-query-profile/20260630Treadfix-final/README.md) — bean-index query profile 20260630Treadfix-final
 - [reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md](reports/bean-index-query-profile/20260630Trocksdb-promotion-8a9743336-query-s50-w10/README.md) — bean-index query profile 20260630Trocksdb-promotion-8a9743336-query-s50-w10

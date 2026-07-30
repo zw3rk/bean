@@ -97,7 +97,7 @@ trusted signing key requires a separate owner authority decision.
 The active final bundle v1 schema contains only owner/CUT/version and exact payload hashes. It does
 not embed the candidate, tuple, or attestation digest. Preserve the candidate manifest and review
 attestation beside each final bundle: together they bind reviewed metadata back to the two-build
-tuple/ledger/tree. The transactional runner separately captures and binds the artifact tuple and
+tuple/ledger/tree. The fresh-output materializer separately validates the artifact tuple and
 owner bundles. Making a final bundle self-contained would require a coordinated verifier/runner
 schema revision outside this lane's new-file-only authority.
 

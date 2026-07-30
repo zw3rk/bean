@@ -48,9 +48,9 @@ catalog closes 208 generated/shared paths; 117 are split-coordinator-only.
 ## Blockers and pickup points
 
 The final cut still depends on the independently owned source/API, native, distribution, artifact,
-and cold-proof lanes. Two pre-existing shared-placement authority blockers remain intentional:
-coordinate conversion with cold owner proof, and a durable coordinator archive path. This lane
-does not grant `D-01B` or source-cut authority.
+and cold-proof lanes. Coordinate conversion remains the one shared-placement blocker. The former
+durable coordinator archive input was removed on 2026-07-30 because fresh local outputs are
+recovered by deletion and exact rerun. This lane does not grant `D-01B` or source-cut authority.
 
 ## Verification
 

@@ -190,10 +190,11 @@ cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split m
 		scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
 		scripts/architecture/materialize-zw3rk-rehearsal.sh \
 		scripts/architecture/generate-cut-history-map.sh \
-		scripts/architecture/finalize-zw3rk-source.sh \
 		scripts/architecture/filter-three-owner-history.sh \
 		scripts/architecture/filter-kalxas-history.sh \
-		scripts/architecture/filter-bitgongjakso-history.sh
+		scripts/architecture/filter-bitgongjakso-history.sh \
+		scripts/architecture/run-local-three-owner-split.sh \
+		scripts/test/local-three-owner-split-runner-test.sh
 	$(NIX) shellcheck \
 		scripts/architecture/check-cut-history-maps.sh \
 		scripts/architecture/resolve-three-owner-cut.sh \
@@ -202,18 +203,18 @@ cut-materializer-check: ## ✂️  Verify deterministic snapshot/history split m
 		scripts/architecture/materialize-bitgongjakso-rehearsal.sh \
 		scripts/architecture/materialize-zw3rk-rehearsal.sh \
 		scripts/architecture/generate-cut-history-map.sh \
-		scripts/architecture/finalize-zw3rk-source.sh \
 		scripts/architecture/filter-three-owner-history.sh \
 		scripts/architecture/filter-kalxas-history.sh \
 		scripts/architecture/filter-bitgongjakso-history.sh \
 		scripts/test/cut-materializer-fixture.sh \
 		scripts/test/cut-materializer-test.sh \
 		scripts/test/cut-history-filter-test.sh \
-		scripts/test/zw3rk-source-finalization-test.sh
+		scripts/architecture/run-local-three-owner-split.sh \
+		scripts/test/local-three-owner-split-runner-test.sh
 	$(NIX) bash scripts/architecture/check-cut-history-maps.sh
 	$(NIX) bash scripts/test/cut-materializer-test.sh
 	$(NIX) bash scripts/test/cut-history-filter-test.sh
-	$(NIX) bash scripts/test/zw3rk-source-finalization-test.sh
+	$(NIX) bash scripts/test/local-three-owner-split-runner-test.sh
 
 conformance-upstream: ## 🔬 Run UPLC conformance vs the upstream plutus-conformance corpus (SUBSET=builtin/semantics/<b> to scope)
 	$(NIX) ./scripts/fetch-plutus-conformance.sh

@@ -194,7 +194,7 @@ loads its packaged libsecp256k1. It does not prove the ed25519-batch replay libr
 bundle can discharge the two exact `DIST-*` rows only. Every `NATIVE-*` row remains open under D-06
 and D-08.
 
-The verifier interface reserved for the outer acceptance bundle is:
+The verifier remains an independent post-source-closure proof interface:
 
     scripts/architecture/verify-local-split-distribution-proof.sh \
       --repository CLEAN_GIT_TOP \

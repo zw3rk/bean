@@ -216,7 +216,8 @@ done
 "$RUNNER" "${common_args[@]}"
 [[ $(wc -l <"$gate_log" | tr -d ' ') == 8 ]] \
   || fail "runner did not execute all eight strict source gates"
-grep -Fxq $'check-bean-supported-api.sh\t--epoch R12 --require-remediated '"$source_repository" \
+physical_source=$(cd "$source_repository" && pwd -P)
+grep -Fxq $'check-bean-supported-api.sh\t--epoch R12 --require-remediated '"$physical_source" \
   "$gate_log" || fail "supported API gate was not strict and waiver-free"
 [[ $(wc -l <"$cold_log" | tr -d ' ') == 2 ]] \
   || fail "runner did not run both cold owner checks"
@@ -271,7 +272,7 @@ rm -rf \
   "$TMP/bitgongjakso" "$TMP/bitgongjakso.evidence"
 bad_args=("${common_args[@]}")
 for index in "${!bad_args[@]}"; do
-  [[ "${bad_args[$index]}" != "$artifact_tuple" ]] || bad_args[$index]=$bad_tuple
+  [[ "${bad_args[$index]}" != "$artifact_tuple" ]] || bad_args[index]=$bad_tuple
 done
 expect_failure "artifact tuple cut" "artifact tuple CUT_SHA mismatch" \
   "$RUNNER" "${bad_args[@]}"
@@ -281,9 +282,9 @@ expect_failure "artifact tuple cut" "artifact tuple CUT_SHA mismatch" \
 inside_args=("${common_args[@]}")
 for index in "${!inside_args[@]}"; do
   [[ "${inside_args[$index]}" != "$TMP/kalxas" ]] \
-    || inside_args[$index]="$source_repository/output"
+    || inside_args[index]="$source_repository/output"
 done
-expect_failure "output inside source" "output path is inside the source repository" \
+expect_failure "output inside source" "Kalxas output path is inside" \
   "$RUNNER" "${inside_args[@]}"
 
 printf 'dirty\n' >"$source_repository/untracked"
