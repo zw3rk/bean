@@ -1708,6 +1708,7 @@ sub compiled_project_for_symbol {
   return $compiled_symbol_project{$symbol}
     if exists $compiled_symbol_project{$symbol};
   my @part = split(/[.]/, $symbol);
+  my %project;
   for my $classes (sort glob("$root/*/build/classes/java/main")) {
     next unless -d $classes;
     for my $split (reverse 1 .. scalar(@part)) {
@@ -1715,12 +1716,14 @@ sub compiled_project_for_symbol {
       $relative .= "\$" . join("\$", @part[$split .. $#part])
         if $split <= $#part;
       next unless -f "$classes/$relative.class";
-      (my $project = $classes) =~ s{\A\Q$root/\E}{};
-      $project =~ s{/build/classes/java/main\z}{};
-      return $compiled_symbol_project{$symbol} = $project;
+      (my $matched_project = $classes) =~ s{\A\Q$root/\E}{};
+      $matched_project =~ s{/build/classes/java/main\z}{};
+      $project{$matched_project} = 1;
     }
   }
-  return $compiled_symbol_project{$symbol} = "";
+  my @project = sort keys %project;
+  return $compiled_symbol_project{$symbol} =
+    @project == 1 ? $project[0] : "";
 }
 
 my %public_api_dependency;
