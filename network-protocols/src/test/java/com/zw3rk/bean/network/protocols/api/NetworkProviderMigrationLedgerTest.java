@@ -58,6 +58,12 @@ final class NetworkProviderMigrationLedgerTest {
     assertEquals(expected, ledger.keySet());
     assertEquals("MIGRATED", ledger.get("API-R12-1462")[4]);
     assertEquals("MIGRATED", ledger.get("API-R12-1463")[4]);
+    for (int id = 1233; id <= 1254; id++) {
+      assertEquals("MIGRATED", ledger.get("API-R12-" + id)[4]);
+    }
+    assertEquals("MIGRATED", ledger.get("API-R12-1287")[4]);
+    assertEquals("MIGRATED", ledger.get("API-R12-1301")[4]);
+    assertEquals("MIGRATED", ledger.get("API-R12-1305")[4]);
     for (String id : expected) {
       String[] source = census.get(id);
       String[] migration = ledger.get(id);
