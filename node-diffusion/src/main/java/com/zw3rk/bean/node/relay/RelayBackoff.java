@@ -18,10 +18,10 @@ package com.zw3rk.bean.node.relay;
 
 /**
  * A5 (#101): escalating reconnect backoff for a persistently-failing upstream. A per-block poison —
- * the leios Dijkstra-CDDL-shift class, where every block decode throws — is already CONTAINED to its
- * own net's follow loop (a decode throw → reconnect), but at a FIXED backoff it churns
- * connect→throw→backoff forever, burning shared CPU + log volume on the 1-vCPU box that also carries
- * the healthy nets. This bounds that cost: the base backoff holds for the first {@link
+ * the leios Dijkstra-CDDL-shift class, where every block decode throws — is already CONTAINED to
+ * its own net's follow loop (a decode throw → reconnect), but at a FIXED backoff it churns
+ * connect→throw→backoff forever, burning shared CPU + log volume on the 1-vCPU box that also
+ * carries the healthy nets. This bounds that cost: the base backoff holds for the first {@link
  * #ESCALATE_AFTER_CONSECUTIVE_FAILURES} consecutive failures (so a normal transient reconnect is
  * unchanged), then doubles per further consecutive failure up to {@link #MAX_BACKOFF_MILLIS}. Any
  * clean session resets the count (the caller passes 0), so a recovered upstream is followed at the
@@ -30,13 +30,13 @@ package com.zw3rk.bean.node.relay;
  * <p>A pure function so the policy is unit-testable in isolation (rule 0); the loops that own the
  * consecutive-failure counter live in {@link RelayFollower} and {@link RelaySwarm}.
  */
-final class RelayBackoff {
+public final class RelayBackoff {
 
   /** The base backoff holds for this many consecutive failures before escalation begins. */
-  static final int ESCALATE_AFTER_CONSECUTIVE_FAILURES = 5;
+  public static final int ESCALATE_AFTER_CONSECUTIVE_FAILURES = 5;
 
   /** The escalated backoff never exceeds this ceiling. */
-  static final long MAX_BACKOFF_MILLIS = 60_000L;
+  public static final long MAX_BACKOFF_MILLIS = 60_000L;
 
   private RelayBackoff() {}
 
@@ -46,7 +46,7 @@ final class RelayBackoff {
    * doubled per further failure, capped at {@link #MAX_BACKOFF_MILLIS}. A clean session resets the
    * caller's count to 0 ⇒ the base cadence.
    */
-  static long backoffMillis(long baseMillis, int consecutiveFailures) {
+  public static long backoffMillis(long baseMillis, int consecutiveFailures) {
     long base = Math.max(0L, baseMillis);
     if (consecutiveFailures <= ESCALATE_AFTER_CONSECUTIVE_FAILURES) {
       return Math.min(base, MAX_BACKOFF_MILLIS);
