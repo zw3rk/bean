@@ -131,8 +131,8 @@ my @required_id = qw(
 );
 my %required_id = map { $_ => 1 } @required_id;
 my $expected_semantics_tsv = <<'SEMANTICS';
-API-JAVA-BITGONG-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	bitgongjakso	repo:bean-wallet	source:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted	D-02B	SOURCE-BLOCKED
-API-JAVA-KALXAS-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	kalxas	repo:bean-index	source:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted	D-02B	SOURCE-BLOCKED
+API-JAVA-BITGONG-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	bitgongjakso	repo:bean-wallet	source:landed	D-02B	SOURCE-READY
+API-JAVA-KALXAS-V0	source-api	zw3rk	repo:config/architecture/bean-supported-api.tsv	kalxas	repo:bean-index	source:landed	D-02B	SOURCE-READY
 ARTIFACT-BOM-V0	source-artifact	zw3rk	repo:bean-platform	bitgongjakso	artifact:com.zw3rk.bean:bean-platform:cut	source:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted	D-02B	SOURCE-BLOCKED
 ARTIFACT-NATIVE-RUNTIME-V0	source-artifact	zw3rk	repo:crypto-ffi-sodium	bitgongjakso	artifact:native-runtime-closure	source:landed	ADR-0041	SOURCE-READY
 ARTIFACT-NIX-LOCK-V1	source-artifact	split-coordinator	repo:flake.lock	zw3rk	artifact:nix-development-inputs	source:landed	ADR-0041	SOURCE-READY

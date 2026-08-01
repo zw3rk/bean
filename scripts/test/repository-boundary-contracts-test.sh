@@ -59,10 +59,12 @@ repeat=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "catalog pass" "$output" \
   $'PASS\tRepository-boundary contract catalog is complete'
 assert_contains "catalog hash" "$output" \
-  $'CATALOG\tsha256=ad5018eeabbe8f1b6e108f480095f88b6c45473dcf639beb12117bea6899c5c8\trows=48'
+  $'CATALOG\tsha256=88c6031104cbd2d70d5b33203be50d88f854be2a6e7557b53b27299008b06e1d\trows=48'
 assert_contains "catalog scope" "$output" $'SCOPE\tcontracts=48\tcategories=9'
 assert_contains "source blockers remain explicit" "$output" \
-  $'STATUS\tSOURCE-BLOCKED\tcount=3'
+  $'STATUS\tSOURCE-BLOCKED\tcount=1'
+assert_contains "source-ready contracts remain explicit" "$output" \
+  $'STATUS\tSOURCE-READY\tcount=41'
 assert_contains "deploy blockers remain explicit" "$output" \
   $'STATUS\tDEPLOY-BLOCKED\tcount=6'
 
@@ -99,7 +101,7 @@ resort_catalog() {
 }
 
 expect_failure "source readiness rejects unresolved hard contracts" \
-  "--require-source-ready rejects 3 unresolved hard-source contracts" \
+  "--require-source-ready rejects 1 unresolved hard-source contracts" \
   "$CHECKER" --require-source-ready "$fixture"
 
 printf '%s\n' \
@@ -159,10 +161,10 @@ expect_failure "unauthorized deployment gate" \
 restore_catalog
 
 perl -pi -e \
-  'if (/^API-JAVA-BITGONG-V0\t/) { s/\tsource-api\t/\tdeploy-surface\t/; s/\tSOURCE-BLOCKED$/\tDEPLOY-BLOCKED/; s#\tsource:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted\t#\tdeploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green\t# } elsif (/^DEPLOY-SENTRY-FLY-V1\t/) { s/\tdeploy-surface\t/\tsource-api\t/; s/\tDEPLOY-BLOCKED$/\tSOURCE-BLOCKED/; s#\tdeploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green\t#\tsource:PKG-07R12:owner=zw3rk:predicate=d02b-api-accepted\t# }' \
+  'if (/^API-JAVA-BITGONG-V0\t/) { s/\tsource:landed\t/\tsource:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted\t/; s/\tSOURCE-READY$/\tSOURCE-BLOCKED/ } elsif (/^ARTIFACT-BOM-V0\t/) { s/\tsource:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted\t/\tsource:landed\t/; s/\tSOURCE-BLOCKED$/\tSOURCE-READY/ }' \
   "$catalog"
 resort_catalog
-expect_failure "category and status swap preserves aggregate counts" \
+expect_failure "gate and status swap preserves aggregate counts" \
   "closed semantic mapping differs for API-JAVA-BITGONG-V0" \
   "$CHECKER" "$fixture"
 restore_catalog
