@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -211,6 +212,13 @@ public final class EbFoldingBlockSink implements BlockSink {
   private final Map<String, Announced> announcers = new ConcurrentHashMap<>();
 
   /**
+   * P2a — the CIP-0164 work-reuse set for the chain currently applied through this sink. Per-sink
+   * (the UTxO and σ decorators each own one, and see the same blocks): sharing a single instance
+   * would let the UTxO fold's marks starve the σ fold of the same block's transactions.
+   */
+  private final LeiosEbReuseSet reuse = new LeiosEbReuseSet();
+
+  /**
    * @param delegate the underlying sink (its 3-arg {@code applyBlock} folds closure + block)
    * @param ebClosure resolves an (announce slot, EB hash) to the retained EB tx closure, if held
    * @param parentAnnouncementFallback resolves a parent header hash to its announcement when the
@@ -378,8 +386,29 @@ public final class EbFoldingBlockSink implements BlockSink {
       // first-time-correct-once for the σ sink (LedgerStateTracker's per-point idempotency guard).
       // Above the frontier Gate B runs UNCHANGED — the M9.2 monitor banner / enforce park is fully
       // preserved there (it is the genuine-divergence detector for freshly-followed EBs).
+      // P2a — CIP-0164 WORK REUSE. Linear Leios's ~30-slot announce→certify gap means consecutive
+      // EBs are built from overlapping mempools, so EB k+1 routinely re-references a transaction EB
+      // k already folded. Applying it twice is wrong in both directions: validation reads its input
+      // as an already-spent tombstone and false-rejects ("input not found in UTxO: …#0" — the
+      // observed park cascade), and the fold writes Present over an older Tombstone, resurrecting an
+      // already-spent output. Reduce the closure to the references this chain has NOT applied; the
+      // reduced list is what Gate B validates AND what the delegate folds, so the gate and
+      // UtxoBlockDiff share one source of truth. See LeiosEbReuseSet for the lifecycle.
+      LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
+      List<byte[]> toApply = unseen.closure();
+      if (toApply.size() != closure.size()) {
+        System.out.printf(
+            "🌿 Leios reuse: certified EB %s (announce slot %d) re-references %d of %d transaction(s)"
+                + " already applied — folding %d%n",
+            shortHex(parent.ebHash()),
+            parent.announceSlot(),
+            closure.size() - toApply.size(),
+            closure.size(),
+            toApply.size());
+      }
       if (point.slot() <= durableSettledFrontier.getAsLong()) {
-        delegate.applyBlock(point, rawBlock, closure);
+        delegate.applyBlock(point, rawBlock, toApply);
+        reuse.markFolded(point.slot(), unseen.referenceHashes());
         return;
       }
       // Gate B (M9.2 P2 §6.3): phase-1-validate the obtained closure before folding it into live
@@ -387,9 +416,14 @@ public final class EbFoldingBlockSink implements BlockSink {
       // path — closure THEN the (empty-bodied) cert block, one undo frame via the 3-arg apply. On
       // BODY_ONLY (monitor: a divergent EB) banner + body-only, never wedging. On PARK (enforce:
       // owner-gated) refuse to fold the divergent state (halt on the CertRB).
-      Verdict verdict = closureValidator.validate(parent.announceSlot(), parent.ebHash(), closure);
+      Verdict verdict = closureValidator.validate(parent.announceSlot(), parent.ebHash(), toApply);
       switch (verdict.decision()) {
-        case FOLD -> delegate.applyBlock(point, rawBlock, closure);
+        case FOLD -> {
+          delegate.applyBlock(point, rawBlock, toApply);
+          // ONLY here: the fold committed, so these references are now applied on this chain. Every
+          // other branch below leaves the reuse set untouched — their transactions never landed.
+          reuse.markFolded(point.slot(), unseen.referenceHashes());
+        }
         case BODY_ONLY ->
             applyBodyOnlyWithBanner(
                 point,
@@ -415,6 +449,10 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   @Override
   public void rollbackTo(LedgerPoint point) {
+    // P2a: the reuse set is a property of the APPLIED chain, so it unwinds with it. Everything
+    // folded above the rollback point is no longer applied and must be re-applied if a later
+    // branch references it — a global set would poison the winning fork here.
+    reuse.rollbackTo(point.slot());
     delegate.rollbackTo(point);
   }
 

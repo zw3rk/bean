@@ -223,16 +223,24 @@ final class Regression_gateb_reref_across_ebs {
       assertEquals(3, fold.folds.size());
       assertEquals(1, fold.folds.get(2).size(), "a re-presented EB k+1 still reuses T2");
 
-      // Now roll back BELOW EB k's CertRB. Its fold is undone, so T2 is no longer applied and a
-      // re-presented EB k+1 must apply T2 AND T3 again.
+      // Now roll back BELOW EB k's CertRB: its fold is undone, so T1 and T2 are no longer applied
+      // anywhere. Re-presenting EB k must apply BOTH again — a global seen-set would report them
+      // as already applied and fold NOTHING, silently losing them from the winning fork.
       sink.rollbackTo(new LedgerPoint(EB_K_ANNOUNCE, new byte[32]));
-      applyCert(sink, EB_K1_ANNOUNCE, EB_K1_CERT, EB_K1_HASH);
+      applyCert(sink, EB_K_ANNOUNCE, EB_K_CERT, EB_K_HASH);
       assertEquals(4, fold.folds.size());
       assertEquals(
           2,
           fold.folds.get(3).size(),
-          "after the rollback undid EB k, EB k+1 must apply T2 again — the seen state is"
+          "after the rollback undid EB k, EB k must apply T1 AND T2 again — the seen state is"
               + " fork-local, not global");
+
+      // …and the re-established chain still reuses T2 for EB k+1.
+      applyCert(sink, EB_K1_ANNOUNCE, EB_K1_CERT, EB_K1_HASH);
+      assertEquals(5, fold.folds.size());
+      assertEquals(1, fold.folds.get(4).size(), "EB k+1 reuses T2 again on the re-applied branch");
+      assertTrue(present(fold.live(), txId(t3), 0), "the end state is the same T3#0-only UTxO");
+      assertFalse(present(fold.live(), txId(t2), 0), "T2#0 spent");
     }
   }
 

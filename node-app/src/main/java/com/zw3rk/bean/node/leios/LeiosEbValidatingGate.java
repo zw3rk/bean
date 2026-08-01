@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
@@ -24,6 +25,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -111,10 +113,23 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   private final Supplier<LedgerHandle> liveBase;
   private final Mode mode;
 
-  /** EB hash (hex) → the verdict computed once for it, so both fold sinks route identically. */
-  private final Map<String, Memo> memo = new ConcurrentHashMap<>();
+  /**
+   * EB hash (hex) → the announce slot at which this EB's closure was validated <b>FOLD</b>, so the
+   * sibling σ sink routes identically without re-validating against a state the UTxO fold has
+   * already advanced.
+   *
+   * <p><b>P2d — only FOLD is memoized</b> ({@code lode/plan/leios-fork-recovery.md}). The memo
+   * exists for exactly one reason: the σ wrapper consults the gate <em>after</em> the UTxO fold has
+   * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply to
+   * BODY_ONLY/PARK — nothing was folded, and a CertRB's own body is empty, so the σ wrapper sees the
+   * base the UTxO wrapper saw and recomputes the same verdict. Memoizing them instead created the
+   * cascade's ratchet: a PARK computed against one base was served for up to {@link
+   * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
+   */
+  private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
 
-  private record Memo(long announceSlot, EbFoldingBlockSink.Verdict verdict) {}
+  /** Closure entries skipped because they are not standalone Dijkstra transactions (P2c). */
+  private final AtomicLong undecodableSkips = new AtomicLong();
 
   /**
    * @param liveBase the current live UTxO handle the EB builds on — typically {@code
@@ -136,15 +151,22 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   public EbFoldingBlockSink.Verdict validate(
       long announceSlot, byte[] ebHash, List<byte[]> closure) {
     String key = HexFormat.of().formatHex(ebHash);
-    Memo cached = memo.get(key);
-    if (cached != null) {
-      return cached
-          .verdict(); // the sibling fold sink already validated this EB — route identically
+    if (foldMemo.containsKey(key)) {
+      // The sibling fold sink already validated this EB as FOLD — route identically rather than
+      // re-validating against the state its fold just advanced.
+      return EbFoldingBlockSink.Verdict.FOLD;
     }
     EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure);
-    memo.put(key, new Memo(announceSlot, verdict));
-    pruneMemo(announceSlot);
+    if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
+      foldMemo.put(key, announceSlot);
+      pruneMemo(announceSlot);
+    }
     return verdict;
+  }
+
+  /** How many closure entries have been skipped as undecodable (P2c — a divergence signal). */
+  public long undecodableSkips() {
+    return undecodableSkips.get();
   }
 
   /**
@@ -166,7 +188,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // matters.
     LedgerHandleTxApplier applier = new LedgerHandleTxApplier(announceSlot);
     LedgerHandle work = base;
-    for (byte[] txBytes : closure) {
+    for (int index = 0; index < closure.size(); index++) {
+      byte[] txBytes = closure.get(index);
       try {
         work =
             applier.apply(work, txBytes); // decode → validate → extend (chained EB txs see prior)
@@ -182,19 +205,34 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
         return mode == Mode.ENFORCE
             ? EbFoldingBlockSink.Verdict.park(reason)
             : EbFoldingBlockSink.Verdict.bodyOnly(reason);
-      } catch (RuntimeException undecodable) {
-        // Not a standalone Dijkstra transaction (synthetic Musashi load / a bare-body forge
-        // payload):
-        // skip it, exactly as the live fold does (#172-B). It creates/spends nothing in the fold,
-        // so
-        // skipping it in validation is never a false-reject of settled/certified history.
+      } catch (CborException
+          | IllegalStateException
+          | IllegalArgumentException
+          | IndexOutOfBoundsException undecodable) {
+        // P2c — the DEFINED decode failures only. Not a standalone Dijkstra transaction: malformed
+        // CBOR (CborException), a shape/arity the Dijkstra transaction_mempool rule does not admit
+        // (DijkstraTx throws IllegalStateException — including the is_valid=false form), or a
+        // truncated item. Skip it, exactly as the live fold does (#172-B): it creates/spends nothing
+        // there either, so skipping it in validation is never a false-reject. Anything else — a
+        // storage fault, an NPE, a programming error — now PROPAGATES instead of being silently
+        // swallowed as "undecodable".
+        long n = undecodableSkips.incrementAndGet();
+        System.err.printf(
+            "🌿 Leios Gate B: skipping closure entry %d of certified EB %s (announce slot %d) — not"
+                + " a standalone Dijkstra transaction [%s: %s] (%d skipped this run)%n",
+            index,
+            shortHex(ebHash),
+            announceSlot,
+            undecodable.getClass().getSimpleName(),
+            undecodable.getMessage(),
+            n);
       }
     }
     return EbFoldingBlockSink.Verdict.FOLD;
   }
 
   private void pruneMemo(long nowSlot) {
-    memo.values().removeIf(m -> nowSlot - m.announceSlot() > MEMO_RETENTION_SLOTS);
+    foldMemo.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
   }
 
   private static String shortHex(byte[] b) {

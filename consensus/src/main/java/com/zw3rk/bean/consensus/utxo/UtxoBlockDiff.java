@@ -91,8 +91,8 @@ public final class UtxoBlockDiff {
    * reference order), all newest-wins into one net diff — so an output created by the RB and spent
    * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
    * it. Each EB transaction arrives in its standalone wire form (or, from our own forge, as a bare
-   * body); {@link #applyEndorserTx} accepts both and honours its {@code is_valid} flag when
-   * present.
+   * body); {@link #applyEndorserTx} accepts both and, per the Dijkstra {@code transaction_mempool}
+   * rule, rejects a 4-element entry whose {@code is_valid} is {@code false} (P2b).
    *
    * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
    * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
@@ -139,51 +139,43 @@ public final class UtxoBlockDiff {
    * body (always valid). {@code txId} is over the <em>body</em> bytes in both cases (the canonical
    * key its outputs use), so a later spend of an EB-created output tombstones correctly.
    *
-   * <p>The {@code is_valid=false} branch mirrors {@link #applyTx}: a phase-2-invalid transaction
-   * spends only its collateral inputs and, if present, produces the collateral-return output at
-   * index {@code |outputs|} (the Babbage rule). Package-visible for the diff test; a caller folds
-   * best-effort (a payload that fails to decode is skipped — see {@link #of(ConwayBlockBody,
-   * List)}).
+   * <p><b>P2b — the Dijkstra decode contract</b> ({@code lode/plan/leios-fork-recovery.md}). An EB
+   * closure entry is a Dijkstra {@code transaction_mempool}: either the 3-element {@code
+   * transaction}, or the backwards-compatible 4-element form whose {@code is_valid} is the
+   * <b>literal {@code true}</b>. {@code false} appears in no Dijkstra rule — phase-2 invalidity
+   * moved to the block-level {@code invalid_transactions} index set — so an entry carrying {@code
+   * is_valid = false} is not a Dijkstra transaction at all and is <b>rejected</b> here (the caller's
+   * #172-B best-effort skip then logs it). Applying Conway's collateral-spend + collateral-return
+   * rule to it, as this used to, both diverged the state and made the fold disagree with Gate B
+   * (which decodes with {@code DijkstraTx} and rejects the form) — see {@code
+   * lode/research/leios/eb-park-cascade.md} hole 1. Package-visible for the diff test.
    */
   static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {
     Transaction tx;
     byte[] rawBody;
-    boolean valid;
     if (isCborArray(ebTx)) {
-      // Standalone transaction wire form [body, witness_set, valid, auxiliary_data] — decode it and
-      // recover the body bytes + is_valid flag (Conway 4-tuple; Dijkstra drops the flag ⇒ valid).
+      // Standalone transaction wire form — decode it and recover the body bytes. A 4-element form
+      // must carry is_valid == true (Dijkstra transaction_mempool); anything else is not admissible.
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(ebTx);
+      if (!decoded.valid()) {
+        throw new IllegalStateException(
+            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction rule"
+                + " admits (phase-2 invalidity is a block-level invalid_transactions index set)");
+      }
       tx = decoded.body();
       rawBody = decoded.rawBody();
-      valid = decoded.valid();
     } else {
       // Bare transaction body map (our own EB forge / #129 vectors) — always valid, no collateral.
       rawBody = ebTx;
       tx = ConwayTx.decodeBody(ebTx);
-      valid = true;
     }
     byte[] txId = ConwayTx.txId(rawBody);
-    if (valid) {
-      for (Transaction.Input in : tx.inputs()) {
-        diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
-      }
-      List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
-      for (int i = 0; i < outs.size(); i++) {
-        diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(outs.get(i)));
-      }
-    } else {
-      // Phase-2-invalid: consume collateral and (if present) produce the collateral-return output
-      // at index = the number of regular outputs (Babbage rule) — same as the block fold's applyTx.
-      Transaction.Collateral col = tx.collateral();
-      if (col != null && !col.isEmpty()) {
-        for (Transaction.Input in : col.inputs()) {
-          diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
-        }
-        byte[] ret = ConwayTx.rawCollateralReturn(rawBody);
-        if (ret != null) {
-          diff.put(new UtxoKey(txId, tx.outputs().size()), new UtxoLookup.Present(ret));
-        }
-      }
+    for (Transaction.Input in : tx.inputs()) {
+      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+    }
+    List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
+    for (int i = 0; i < outs.size(); i++) {
+      diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(outs.get(i)));
     }
   }
 
