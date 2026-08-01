@@ -18,9 +18,11 @@ package com.zw3rk.bean.network.protocols.api;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
 import java.time.Duration;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -164,5 +166,32 @@ final class LeiosObservationSessionTest {
                 Integer.MAX_VALUE,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(1)));
+  }
+
+  @Test
+  void blockTxOffersFetchAtSlotZeroAndDuplicateFetchesAreBoundedPerSession() {
+    LeiosObservationSession.OfferFetchPolicy policy =
+        new LeiosObservationSession.OfferFetchPolicy(2);
+    byte[] firstHash = filled(32, 1);
+    LeiosBlockNotify.BlockTxsOffer first = new LeiosBlockNotify.BlockTxsOffer(firstHash, 3);
+
+    LeiosObservationSession.OfferFetch firstFetch = policy.firstFetch(first).orElseThrow();
+
+    assertTrue(firstFetch.observedSlot().isEmpty());
+    assertEquals(0L, firstFetch.fetchSlot());
+    assertArrayEquals(firstHash, firstFetch.objectId());
+    assertTrue(policy.firstFetch(first).isEmpty(), "a duplicate must not redial LeiosFetch");
+
+    policy.firstFetch(new LeiosBlockNotify.BlockOffer(11, filled(32, 2), 1)).orElseThrow();
+    policy.firstFetch(new LeiosBlockNotify.BlockOffer(12, filled(32, 3), 1)).orElseThrow();
+    assertEquals(2, policy.rememberedOffers(), "the per-session dedup window must stay bounded");
+    assertFalse(
+        policy.firstFetch(first).isEmpty(), "the oldest hash is fetchable after bounded eviction");
+  }
+
+  private static byte[] filled(int size, int value) {
+    byte[] bytes = new byte[size];
+    java.util.Arrays.fill(bytes, (byte) value);
+    return bytes;
   }
 }
