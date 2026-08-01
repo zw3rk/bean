@@ -55,7 +55,7 @@ final class SundaeSwapV3ContextTradeDecoder implements DexTransactionContextTrad
       List<PoolState> previousPools = new ArrayList<>();
       List<SundaeSwapV3TradeDecoder.ConsumedOrder> orders = new ArrayList<>();
       for (LedgerTransactionProjection.Input input : transaction.inputs()) {
-        OutputRef ref = new OutputRef(input.txId(), input.index());
+        OutputRef ref = OutputRef.projected(input.txId(), input.index());
         Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty()) {
           continue;

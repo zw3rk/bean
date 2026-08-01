@@ -104,7 +104,8 @@ final class MuesliSwapOrderBookFillDecoder implements DexTransactionContextOrder
     List<OrderInput> orders = new ArrayList<>();
     List<LedgerTransactionProjection.Input> inputs = transaction.inputs();
     for (int i = 0; i < inputs.size(); i++) {
-      OutputRef ref = new OutputRef(inputs.get(i).txId(), inputs.get(i).index());
+      var input = inputs.get(i);
+      OutputRef ref = OutputRef.projected(input.txId(), input.index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isEmpty()) {
         continue;

@@ -22,8 +22,8 @@ import java.util.Objects;
 
 /**
  * An output reference: the {@code (transaction-id, output-index)} pair that uniquely names a
- * transaction output across all of history (ADR-0011, the index's primary key), modelled as a
- * decoupled index key with value semantics and Kupo's textual form.
+ * transaction output across all of history (ADR-0011, the index's primary key), projected here as
+ * neutral transaction-id bytes plus an output index.
  *
  * <p>Immutable value: the 32-byte txId is defensively copied, {@code equals}/{@code hashCode} are
  * by value, and {@link #compareTo} gives the sorted-key order the storage segments rely on.
@@ -43,6 +43,11 @@ public record OutputRef(byte[] txId, long index) implements Comparable<OutputRef
       throw new IllegalArgumentException("output index must be non-negative: " + index);
     }
     txId = txId.clone();
+  }
+
+  /** Project a neutral transaction-id/output-index pair into the Kalxas-owned key. */
+  public static OutputRef projected(byte[] txId, long index) {
+    return new OutputRef(txId, index);
   }
 
   /** The transaction id. <b>Returns a copy.</b> */

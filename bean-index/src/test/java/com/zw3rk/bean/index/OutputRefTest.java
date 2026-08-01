@@ -55,6 +55,13 @@ final class OutputRefTest {
   }
 
   @Test
+  void projectsNeutralReferenceComponents() {
+    OutputRef r = OutputRef.projected(txId(0x09), 7);
+    assertEquals(7, r.index());
+    assertTrue(r.hasTxId(txId(0x09)));
+  }
+
+  @Test
   void valueEqualityAndOrder() {
     assertEquals(new OutputRef(txId(0x05), 1), new OutputRef(txId(0x05), 1));
     assertEquals(new OutputRef(txId(0x05), 1).hashCode(), new OutputRef(txId(0x05), 1).hashCode());

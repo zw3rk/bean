@@ -77,7 +77,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       int fillIndex = 0;
       for (int i = 0; i < transaction.inputs().size(); i++) {
         LedgerTransactionProjection.Input input = transaction.inputs().get(i);
-        OutputRef ref = new OutputRef(input.txId(), input.index());
+        OutputRef ref = OutputRef.projected(input.txId(), input.index());
         Optional<Match> match = index.getMatch(ref);
         if (match.isEmpty() || !isV2OrderSpend(match.get())) {
           continue;
@@ -146,7 +146,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       LedgerTransactionProjection.TransactionView transaction, QueryIndex index) {
     List<ConfigContext> found = new ArrayList<>();
     for (LedgerTransactionProjection.Input input : transaction.referenceInputs()) {
-      OutputRef ref = new OutputRef(input.txId(), input.index());
+      OutputRef ref = OutputRef.projected(input.txId(), input.index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isEmpty() || !isConfig(match.get())) {
         continue;
@@ -174,7 +174,7 @@ final class GeniusYieldOrderBookFillDecoder implements DexTransactionContextOrde
       LedgerTransactionProjection.TransactionView transaction, QueryIndex index) {
     List<OutputRef> found = new ArrayList<>();
     for (LedgerTransactionProjection.Input input : transaction.referenceInputs()) {
-      OutputRef ref = new OutputRef(input.txId(), input.index());
+      OutputRef ref = OutputRef.projected(input.txId(), input.index());
       Optional<Match> match = index.getMatch(ref);
       if (match.isPresent() && isReference(match.get())) {
         found.add(ref);

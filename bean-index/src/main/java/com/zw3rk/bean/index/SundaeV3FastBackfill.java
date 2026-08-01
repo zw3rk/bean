@@ -238,7 +238,7 @@ final class SundaeV3FastBackfill {
         processedPoolSpendingTxs++;
         Set<OutputRef> poolRefs = previousPoolRefsByTx.getOrDefault(txIdHex, Set.of());
         for (LedgerTransactionProjection.Input input : spendingRedeemerInputs(transaction)) {
-          OutputRef ref = new OutputRef(input.txId(), input.index());
+          OutputRef ref = OutputRef.projected(input.txId(), input.index());
           if (poolRefs.contains(ref)) {
             continue;
           }
