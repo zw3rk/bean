@@ -927,6 +927,12 @@ sub apply_overlay {
     } else {
       fail("unsupported overlay mode $row->{mode}");
     }
+    {
+      local $ENV{GIT_LITERAL_PATHSPECS} = 1;
+      run_checked(
+        "cannot stage overlay " . encode_path($row->{destination}),
+        "git", "-C", $staging, "add", "--force", "--", $row->{destination});
+    }
   }
 }
 

@@ -336,6 +336,8 @@ for forbidden_root in build raw; do
   mkdir -p "$forbidden/config/architecture/kalxas-root-template/$forbidden_root"
   printf 'must not materialize\n' \
     >"$forbidden/config/architecture/kalxas-root-template/$forbidden_root/content.txt"
+  git -C "$forbidden" add -f -- \
+    "config/architecture/kalxas-root-template/$forbidden_root/content.txt"
   cut_fixture_commit "$forbidden" "fixture: add forbidden root $forbidden_root"
   forbidden_sha=$(git -C "$forbidden" rev-parse HEAD)
   expect_failure "root $forbidden_root destination" \

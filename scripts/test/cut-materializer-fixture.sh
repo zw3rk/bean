@@ -62,6 +62,10 @@ cut_fixture_new_repository() {
       "$destination/config/architecture/${owner}-root-template/presentation_expose/raw"
     printf 'package com.zw3rk.bean.build\n' \
       >"$destination/config/architecture/${owner}-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt"
+    printf 'literal overlay path\n' \
+      >"$destination/config/architecture/${owner}-root-template/literal%[overlay].txt"
+    printf '%s\n' '**/build/' \
+      >"$destination/config/architecture/${owner}-root-template/.gitignore"
     printf 'committed presentation source\n' \
       >"$destination/config/architecture/${owner}-root-template/presentation_expose/raw/summary.txt"
     printf '%s\n' \
@@ -97,6 +101,10 @@ printf 'PASS fixture committed manifest checker\n'
 CHECKER
   chmod +x "$destination/scripts/check-three-owner-extraction-manifests.sh"
   cut_fixture_write_manifests "$destination"
+  git -C "$destination" add -f -- \
+    config/architecture/kalxas-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
+    config/architecture/bitgongjakso-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
+    config/architecture/zw3rk-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt
   cut_fixture_commit "$destination" "fixture: add historical source"
   git -C "$destination" -c tag.gpgsign=false tag -a -m "fixture old tag" fixture-old
 

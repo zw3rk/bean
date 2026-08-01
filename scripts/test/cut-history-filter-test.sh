@@ -118,6 +118,21 @@ git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
   || fail "filtered rehearsal did not normalize the local branch to master"
 [[ -f "$TMP/history-a/kalxas-product/current.txt" ]] \
   || fail "Kalxas history filter omitted an exact owner path"
+owner_dependencies=buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt
+git -C "$TMP/history-a" check-ignore -q --no-index "$owner_dependencies" \
+  || fail "fixture owner helper is not covered by the build-directory ignore rule"
+git -C "$TMP/history-a" ls-files --error-unmatch "$owner_dependencies" >/dev/null 2>&1 \
+  || fail "Kalxas history filter left the ignored owner helper untracked"
+cmp "$fixture/config/architecture/kalxas-root-template/$owner_dependencies" \
+  <(git -C "$TMP/history-a" show "HEAD:$owner_dependencies") \
+  || fail "Kalxas history filter changed the ignored owner helper"
+literal_overlay='literal%[overlay].txt'
+GIT_LITERAL_PATHSPECS=1 git -C "$TMP/history-a" \
+  ls-files --error-unmatch -- "$literal_overlay" >/dev/null 2>&1 \
+  || fail "Kalxas history filter omitted the literal overlay path"
+cmp "$fixture/config/architecture/kalxas-root-template/$literal_overlay" \
+  <(git -C "$TMP/history-a" show "HEAD:$literal_overlay") \
+  || fail "Kalxas history filter changed the literal overlay path"
 [[ ! -e "$TMP/history-a/bitgong/app.txt" ]] \
   || fail "Kalxas history filter retained Bitgongjakso-owned source"
 [[ ! -e "$TMP/history-a/zw3rk/node.txt" ]] \
@@ -130,6 +145,19 @@ git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
   --evidence "$TMP/bitgong-history.evidence"
 [[ $(<"$TMP/bitgong-history/bitgong-product/app.txt") == "bitgong source" ]] \
   || fail "Bitgongjakso history wrapper selected the wrong source"
+git -C "$TMP/bitgong-history" check-ignore -q --no-index "$owner_dependencies" \
+  || fail "fixture owner helper is not covered by the build-directory ignore rule"
+git -C "$TMP/bitgong-history" ls-files --error-unmatch "$owner_dependencies" >/dev/null 2>&1 \
+  || fail "Bitgongjakso history filter left the ignored owner helper untracked"
+cmp "$fixture/config/architecture/bitgongjakso-root-template/$owner_dependencies" \
+  <(git -C "$TMP/bitgong-history" show "HEAD:$owner_dependencies") \
+  || fail "Bitgongjakso history filter changed the ignored owner helper"
+GIT_LITERAL_PATHSPECS=1 git -C "$TMP/bitgong-history" \
+  ls-files --error-unmatch -- "$literal_overlay" >/dev/null 2>&1 \
+  || fail "Bitgongjakso history filter omitted the literal overlay path"
+cmp "$fixture/config/architecture/bitgongjakso-root-template/$literal_overlay" \
+  <(git -C "$TMP/bitgong-history" show "HEAD:$literal_overlay") \
+  || fail "Bitgongjakso history filter changed the literal overlay path"
 [[ ! -e "$TMP/bitgong-history/owned/current.txt" ]] \
   || fail "Bitgongjakso history filter retained Kalxas-owned source"
 [[ ! -e "$TMP/bitgong-history/zw3rk/node.txt" ]] \
