@@ -17,9 +17,6 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
-import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
@@ -45,6 +42,20 @@ import java.util.List;
  * which case only the storage switches.
  */
 public final class ReorgCoordinator {
+
+  /**
+   * P3 — the chain store could not be rolled back after a failed apply, so it is left LEADING the
+   * derived sinks: a later adoption computes its common ancestor from the advanced store and
+   * gap-skips the unapplied blocks through the per-sink idempotency guards (σ-drift #35). {@link
+   * ChainDb#rollbackTo} refuses a target outside the volatile fragment or a roll deeper than {@code
+   * k}; the recovery used to ignore that boolean and print a rollback that never happened. The
+   * original apply failure is attached as the cause.
+   */
+  public static final class ChainRollbackRefusedException extends IllegalStateException {
+    public ChainRollbackRefusedException(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
 
   /** One block of the new branch: its {@link ChainDb} form, its point, and its raw block bytes. */
   public record ForkBlock(ChainDb.Block stored, LedgerPoint point, byte[] rawBlock) {
