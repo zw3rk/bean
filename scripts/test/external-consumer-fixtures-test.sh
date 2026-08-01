@@ -136,11 +136,29 @@ grep -Fq 'cardano.bean.libblst.path' "$ROOT/scripts/run-external-consumer.sh" \
     printf 'FAIL: clean runner does not provision an explicit libblst path for the application\n' >&2
     exit 1
   }
-grep -Fq ':consensus-only:compileJava' "$ROOT/scripts/run-external-consumer.sh" \
-  || {
-    printf 'FAIL: clean runner does not execute the isolated consensus-only compile proof\n' >&2
-    exit 1
+if ! perl -0777 -e '
+  my $script = <>;
+  die "missing ordered common positive tasks\n"
+    unless $script =~ /positive_tasks=\(\s*clean\s+compileJava\s+test\s+installDist\s*\)/;
+  my @owner_scope;
+  while ($script =~ /if \[\[ "\$OWNER" == bitgongjakso \]\]; then\n(.*?)\nfi/sg) {
+    my $body = $1;
+    push @owner_scope, $body if $body =~ /positive_tasks\+=/;
   }
+  die "consensus-only task is not in one Bitgongjakso owner scope\n"
+    unless @owner_scope == 1
+      && $owner_scope[0] =~
+        /^\s*positive_tasks\+=\(:consensus-only:compileJava\)\s*$/m;
+  my $consensus_only_count = () =
+    $script =~ /:consensus-only:compileJava/g;
+  die "consensus-only task is duplicated or unconditional\n"
+    unless $consensus_only_count == 1;
+  die "positive task array is not passed to Gradle\n"
+    unless $script =~ /"\$\{positive_tasks\[@\]\}"/;
+' "$ROOT/scripts/run-external-consumer.sh"; then
+  printf 'FAIL: clean runner does not select positive tasks by owner\n' >&2
+  exit 1
+fi
 grep -Fq 'com.zw3rk.bean.network.protocols.n2c.StakingLsqQueries' "$bitgong_main" \
   || {
     printf 'FAIL: Bitgongjakso application does not compile the pinned staking-query seam\n' >&2
