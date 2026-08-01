@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.index.http.scan;
 
-import com.zw3rk.bean.consensus.HeaderFacts;
+import com.zw3rk.bean.consensus.ConsensusHeaderProjection;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.SlotClock;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
@@ -43,7 +43,8 @@ import java.util.OptionalLong;
  *
  * <p>The deep Praos header crypto — {@code vrfVKey}, the operational cert's {@code hotVKey}/{@code
  * kesPeriod}/{@code sigma}, and the {@code leaderVrf}/{@code nonceVrf} split — is decoded from the
- * raw Conway header CBOR via {@link HeaderFacts} (available since bean-index gained the downward
+ * raw Conway header CBOR via {@link ConsensusHeaderProjection} (available since bean-index gained
+ * the downward
  * {@code consensus} edge — ADR-0033's revisit trigger). Praos carries a single certified VRF, so
  * {@code leaderVrf}/{@code nonceVrf} share that proof as their {@code cert} and differ only in the
  * {@code natural}: the {@code "L"}-domain leader value and the {@code "N"}-domain nonce
@@ -115,7 +116,7 @@ public final class ScanBlockApi {
     }
 
     // Decode the deep Praos header crypto from the raw Conway header CBOR (empty ⇒ stubbed).
-    Optional<HeaderFacts> ph = decodePraos(h.eraIndex(), h.rawHeader());
+    Optional<ConsensusHeaderProjection> ph = decodePraos(h.eraIndex(), h.rawHeader());
     byte[] prev = h.prevHash();
     Json.Obj o =
         Json.obj()
@@ -142,7 +143,7 @@ public final class ScanBlockApi {
         .raw("protocolVersion", protocolVersion(h))
         .str("vrfOutput", ScanJson.hexOrNull(h.vrfOutput()))
         .raw("operationalCert", operationalCert(h, ph));
-    // Deep Praos header crypto — decoded through HeaderFacts (or null on an undecodable header).
+    // Deep Praos header crypto — decoded through the projection (or null when undecodable).
     emitHeaderCrypto(o, ph);
     return o.raw("transactions", txIds.build()).build();
   }
@@ -159,12 +160,14 @@ public final class ScanBlockApi {
   /**
    * Decode the raw Conway header CBOR as a Praos header; empty for an absent/undecodable header.
    */
-  private static Optional<HeaderFacts> decodePraos(int telescopeIndex, byte[] rawHeader) {
+  private static Optional<ConsensusHeaderProjection> decodePraos(
+      int telescopeIndex, byte[] rawHeader) {
     if (rawHeader == null || rawHeader.length == 0) {
       return Optional.empty();
     }
     try {
-      HeaderFacts facts = HeaderFacts.decodeTelescopeIndex(telescopeIndex, rawHeader);
+      ConsensusHeaderProjection facts =
+          ConsensusHeaderProjection.decodeTelescopeIndex(telescopeIndex, rawHeader);
       return facts.praosCrypto().isPresent() ? Optional.of(facts) : Optional.empty();
     } catch (RuntimeException e) {
       return Optional.empty(); // a synthetic / non-Praos header ⇒ keep the crypto fields null
@@ -178,14 +181,15 @@ public final class ScanBlockApi {
    * — the {@code "L"}-domain leader value and the {@code "N"}-domain nonce contribution. Null when
    * the header could not be decoded (see {@link #decodePraos}).
    */
-  private static void emitHeaderCrypto(Json.Obj o, Optional<HeaderFacts> ph) {
+  private static void emitHeaderCrypto(Json.Obj o, Optional<ConsensusHeaderProjection> ph) {
     if (ph.isEmpty()) {
       // Served-when-wired fallback (a synthetic / non-Praos header) — a plain null, not a
       // documented ScanStubs stub (the crypto is served whenever the raw header decodes).
       o.nul("vrfVKey").nul("leaderVrf").nul("nonceVrf");
       return;
     }
-    HeaderFacts.PraosCrypto crypto = ph.orElseThrow().praosCrypto().orElseThrow();
+    ConsensusHeaderProjection.PraosCrypto crypto =
+        ph.orElseThrow().praosCrypto().orElseThrow();
     String certHex = HEX.formatHex(crypto.vrfProof());
     o.str("vrfVKey", HEX.formatHex(crypto.vrfVkey()))
         .raw("leaderVrf", vrfNatCert(crypto.leaderNatural(), certHex))
@@ -204,12 +208,14 @@ public final class ScanBlockApi {
   /**
    * The operational cert: the counter (= cardanoscan's {@code sequenceNumber}) always comes from
    * the network-protocols header; the hot vkey / kes period / sigma come from the decoded {@link
-   * HeaderFacts} when present, else a served-when-wired null fallback.
+   * ConsensusHeaderProjection} when present, else a served-when-wired null fallback.
    */
-  private static String operationalCert(BlockHeader h, Optional<HeaderFacts> ph) {
+  private static String operationalCert(
+      BlockHeader h, Optional<ConsensusHeaderProjection> ph) {
     Json.Obj o = Json.obj().num("sequenceNumber", h.opcertCounter());
     if (ph.isPresent()) {
-      HeaderFacts.PraosCrypto crypto = ph.orElseThrow().praosCrypto().orElseThrow();
+      ConsensusHeaderProjection.PraosCrypto crypto =
+          ph.orElseThrow().praosCrypto().orElseThrow();
       o.str("hotVKey", HEX.formatHex(crypto.ocertHotVkey()))
           .num("kesPeriod", crypto.ocertKesPeriod())
           .str("sigma", HEX.formatHex(crypto.ocertSigma()));
