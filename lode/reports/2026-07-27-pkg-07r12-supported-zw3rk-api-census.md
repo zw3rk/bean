@@ -6,6 +6,28 @@ date: 2026-07-27
 
 # PKG-07R12 proposed zw3rk API census at `c7a7927b1`
 
+## Current terminal-cut refresh (2026-08-01)
+
+The machine table linked below was refreshed after source closure at exact committed base
+`83e692612edfbea9a1afeedbf28b951c651959a5`. Two complete production refreshes used separate fresh
+Gradle caches; each refresh also performed its own two-extraction byte-identity check. The two
+published candidates are byte-identical:
+
+- table: 1,473 data rows, SHA-256
+  `27c20a461ee521d8aae12ecf9a331ab8457e882a5d7e2d1b32ad084377751b6d`;
+- observation stream: 1,804 data rows, SHA-256
+  `c168614d9d84926d901ae9fa3e6f799c49b930f17a1a8328a48c95587fd4a3c9`;
+- production types: 1,243, all `proposed-supported` / `PROPOSED` (410 Bitgongjakso and 833
+  Kalxas); and
+- non-type rows: 12 artifacts, 123 closures, 88 configurations, two distributions, three native
+  requirements, one service, and one proposal-only meta row.
+
+The remaining 91 `OVERAPPROXIMATION` and 15 `BLOCKED-D06` statuses are artifact/deployment proof
+states, not cross-owner source remediation. This refresh grants no publication, deployment, remote,
+or live authority. The original R12 structural checkpoint and its then-current remediation analysis
+are retained below as historical evidence; their counts and hashes do not describe the current
+machine table.
+
 ## Result and authority
 
 R12 refreshes the proposal-only supported-API census after the final mechanical node-operations
