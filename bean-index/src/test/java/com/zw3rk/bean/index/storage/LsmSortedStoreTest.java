@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.storage.StorageException;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -134,8 +133,7 @@ final class LsmSortedStoreTest {
   }
 
   @Test
-  void forEachEntryWithKeyPrefixStreamsAcrossRunsAndMemtable(@TempDir Path dir)
-      throws IOException {
+  void forEachEntryWithKeyPrefixStreamsAcrossRunsAndMemtable(@TempDir Path dir) throws IOException {
     try (LsmSortedStore m =
         LsmSortedStore.create(dir, "byAsset", new MergePolicy.KeepAll(), 1 << 20, 10)) {
       m.add(b("asset:pool:a"), b("ref1"));

@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.index.storage;
 
-import com.zw3rk.bean.storage.RawUtxoStore;
-import com.zw3rk.bean.storage.StorageException;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -37,10 +35,9 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * A generic off-heap sorted key→value store (ADR-0011, Tier&nbsp;0) — {@link RawUtxoStore}
- * generalised from the fixed {@code (txId, ix)} key to <b>variable-length</b> byte keys, so it backs
- * the index's many secondary segments (address, asset, output-ref, datum-hash, …). Two mmap'd files
- * in a directory:
+ * A generic off-heap sorted key→value store (ADR-0011, Tier&nbsp;0), using <b>variable-length</b>
+ * byte keys for the index's many secondary segments (address, asset, output-ref, datum-hash, …).
+ * Two mmap'd files in a directory:
  *
  * <ul>
  *   <li>{@code seg.idx} — a header then a sorted array of fixed 24-byte records {@code
@@ -53,8 +50,9 @@ import java.util.Optional;
  * </ul>
  *
  * <p>Lookups touch only mmap'd OS pages, so heap does not scale with the entry count; {@link
- * MemorySegment}'s 64-bit offsets address files past 2&nbsp;GiB (unlike a {@code MappedByteBuffer}).
- * Build streams values to disk and holds only the (small) keys + records on the heap to sort.
+ * MemorySegment}'s 64-bit offsets address files past 2&nbsp;GiB (unlike a {@code
+ * MappedByteBuffer}). Build streams values to disk and holds only the (small) keys + records on the
+ * heap to sort.
  */
 public final class IndexSegment implements AutoCloseable {
 
@@ -162,12 +160,14 @@ public final class IndexSegment implements AutoCloseable {
     long count = idx.get(LONG_BE, 8);
     if (magic != MAGIC || version != VERSION) {
       arena.close();
-      throw new StorageException("index segment " + idxPath + " bad header: " + magic + "/" + version);
+      throw new StorageException(
+          "index segment " + idxPath + " bad header: " + magic + "/" + version);
     }
     long expect = (long) HEADER_BYTES + count * RECORD_BYTES;
     if (idx.byteSize() < expect) {
       arena.close();
-      throw new StorageException("index segment " + idxPath + " short: " + idx.byteSize() + " < " + expect);
+      throw new StorageException(
+          "index segment " + idxPath + " short: " + idx.byteSize() + " < " + expect);
     }
     MemorySegment dat = count == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
     return new IndexSegment(arena, idx, dat, count);
@@ -235,7 +235,9 @@ public final class IndexSegment implements AutoCloseable {
     return lo;
   }
 
-  /** Compare record {@code i}'s key against {@code key}, unsigned, reading key bytes from the mmap. */
+  /**
+   * Compare record {@code i}'s key against {@code key}, unsigned, reading key bytes from the mmap.
+   */
   private int compareRecordKey(long i, byte[] key) {
     long base = HEADER_BYTES + i * RECORD_BYTES;
     long keyOff = index.get(LONG_BE, base);
@@ -276,7 +278,8 @@ public final class IndexSegment implements AutoCloseable {
   private void boundsCheck(long offset, int len) {
     long dataSize = data.byteSize();
     if (len < 0 || offset < 0 || offset > dataSize || len > dataSize - offset) {
-      throw new StorageException("corrupt index segment record (offset " + offset + ", len " + len + ")");
+      throw new StorageException(
+          "corrupt index segment record (offset " + offset + ", len " + len + ")");
     }
   }
 

@@ -17,7 +17,6 @@
 package com.zw3rk.bean.index.storage;
 
 import com.zw3rk.bean.index.storage.SortedRun.Entry;
-import com.zw3rk.bean.storage.StorageException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -192,8 +191,8 @@ public final class LsmSortedStore implements AutoCloseable {
    * Stream entries whose key starts with {@code prefix}.
    *
    * <p>This is for compacted read-only high-fan-out secondary indexes where the caller needs a
-   * narrower range than an exact key, for example an asset-name label under one policy. Like
-   * {@link #forEachValue(byte[], Consumer)}, it does not de-duplicate across un-compacted runs.
+   * narrower range than an exact key, for example an asset-name label under one policy. Like {@link
+   * #forEachValue(byte[], Consumer)}, it does not de-duplicate across un-compacted runs.
    */
   public void forEachEntryWithKeyPrefix(byte[] prefix, BiConsumer<byte[], byte[]> consumer) {
     memtable.scan(prefix).forEachRemaining(e -> consumer.accept(e.key(), e.value()));
@@ -205,9 +204,9 @@ public final class LsmSortedStore implements AutoCloseable {
   /**
    * Stream values for exact keys after sorting and de-duplicating the requested keys.
    *
-   * <p>For compacted read-only stores this turns many random exact lookups into one monotonic pass per
-   * run. It is intended for unique-key side tables such as {@code matches}; for un-compacted stores
-   * duplicate key appearances across runs can still be emitted.
+   * <p>For compacted read-only stores this turns many random exact lookups into one monotonic pass
+   * per run. It is intended for unique-key side tables such as {@code matches}; for un-compacted
+   * stores duplicate key appearances across runs can still be emitted.
    */
   public void forEachValueBySortedKeys(List<byte[]> keys, BiConsumer<byte[], byte[]> consumer) {
     if (keys.isEmpty()) {

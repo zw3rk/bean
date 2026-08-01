@@ -277,7 +277,7 @@ final class Regression_store01_corrupt_metadata_fuzz {
     // First record's keyLen is the first 4 bytes of .sdat. Patch to a length past the data segment.
     patch(dir.resolve("s-key.sdat"), 0, beInt(1_000_000));
     try (SortedRun r = SortedRun.open(dir, "s-key")) {
-      assertThrows(StorageException.class, () -> r.all().next());
+      assertThrows(com.zw3rk.bean.index.storage.StorageException.class, () -> r.all().next());
     }
   }
 
@@ -295,7 +295,7 @@ final class Regression_store01_corrupt_metadata_fuzz {
     // offset[0] lives at .sidx byte 8 (after magic ‖ version). Patch to a value past the .sdat.
     patch(dir.resolve("s-off.sidx"), 8, beLong(1L << 40));
     try (SortedRun r = SortedRun.open(dir, "s-off")) {
-      assertThrows(StorageException.class, () -> r.all().next());
+      assertThrows(com.zw3rk.bean.index.storage.StorageException.class, () -> r.all().next());
     }
   }
 

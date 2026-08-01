@@ -16,9 +16,6 @@
  */
 package com.zw3rk.bean.index.storage;
 
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.StorageException;
-import com.zw3rk.bean.storage.UtxoRun;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -41,8 +38,7 @@ import java.util.function.BiConsumer;
 
 /**
  * One immutable LSM run with <b>variable-length {@code byte[]} keys</b>, the building block of the
- * analytics-index LSM (ADR-0025). Where {@link UtxoRun} is fixed 40-byte {@code txId‖ix} keys with
- * tombstones, this run is general: keys are arbitrary bytes (addresses, assets, hashes — all
+ * analytics-index LSM (ADR-0025). Keys are arbitrary bytes (addresses, assets, hashes — all
  * different lengths), a key <b>may repeat</b> (a multimap stores {@code address → ref*} as
  * duplicate-key entries), and there are no tombstones (the analytics index is append-only). Sorting
  * is unsigned-lexicographic by key, then by value — so equal keys group together and {@link
