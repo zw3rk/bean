@@ -227,6 +227,37 @@ expect_failure "wrong verifier source HEAD" \
   --source-sha "$SOURCE_SHA" "$positive"
 git -C "$source_identity" checkout -q --detach "$SOURCE_SHA"
 
+foreign_cwd="$TMP/foreign-cwd"
+foreign_output="$TMP/foreign-cwd-artifacts"
+foreign_gradle="$TMP/foreign-cwd-gradle"
+foreign_gradle_pwd="$TMP/foreign-cwd-gradle.pwd"
+foreign_gradle_fixture=$(fresh_repository foreign-cwd-gradle-fixture)
+mkdir "$foreign_cwd"
+cat >"$foreign_gradle" <<'FAKE_FOREIGN_CWD_GRADLE'
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$PWD" >"$BEAN_TEST_GRADLE_PWD"
+staging="$PWD/build/cut04/maven-staging"
+rm -rf "$staging"
+mkdir -p "$staging"
+cp -R "$BEAN_TEST_GRADLE_FIXTURE/." "$staging/"
+FAKE_FOREIGN_CWD_GRADLE
+chmod 0755 "$foreign_gradle"
+if ! foreign_output_log=$(
+  cd "$foreign_cwd"
+  BEAN_TEST_GRADLE_FIXTURE="$foreign_gradle_fixture" \
+    BEAN_TEST_GRADLE_PWD="$foreign_gradle_pwd" \
+    "$source_identity/scripts/stage-local-artifact-repository.sh" \
+    --source-sha "$SOURCE_SHA" --output "$foreign_output" --gradle "$foreign_gradle" 2>&1
+); then
+  fail "foreign-CWD staging failed after Gradle ran in $(<"$foreign_gradle_pwd"): $foreign_output_log"
+fi
+[[ "$(<"$foreign_gradle_pwd")" == "$source_identity" ]] \
+  || fail "artifact staging invoked Gradle outside repository root: $(<"$foreign_gradle_pwd")"
+assert_contains "foreign-CWD staging" "$foreign_output_log" \
+  "PASS: atomically staged disposable local artifact repository"
+
 unrelated_source="$TMP/unrelated-source"
 git init -q "$unrelated_source"
 git -C "$unrelated_source" config user.name "Artifact proof fixture"
