@@ -232,6 +232,7 @@ foreign_output="$TMP/foreign-cwd-artifacts"
 foreign_gradle="$TMP/foreign-cwd-gradle"
 foreign_gradle_pwd="$TMP/foreign-cwd-gradle.pwd"
 foreign_gradle_fixture=$(fresh_repository foreign-cwd-gradle-fixture)
+foreign_source_root=$(cd "$source_identity" && pwd -P)
 mkdir "$foreign_cwd"
 cat >"$foreign_gradle" <<'FAKE_FOREIGN_CWD_GRADLE'
 #!/usr/bin/env bash
@@ -253,7 +254,7 @@ if ! foreign_output_log=$(
 ); then
   fail "foreign-CWD staging failed after Gradle ran in $(<"$foreign_gradle_pwd"): $foreign_output_log"
 fi
-[[ "$(<"$foreign_gradle_pwd")" == "$source_identity" ]] \
+[[ "$(<"$foreign_gradle_pwd")" == "$foreign_source_root" ]] \
   || fail "artifact staging invoked Gradle outside repository root: $(<"$foreign_gradle_pwd")"
 assert_contains "foreign-CWD staging" "$foreign_output_log" \
   "PASS: atomically staged disposable local artifact repository"

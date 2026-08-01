@@ -88,9 +88,12 @@ HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
   || fail "source repository must be clean before artifact staging"
 "$CHECKER" "$ROOT" >/dev/null
 
-"$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" \
-  cleanCut04LocalArtifactStaging cut04PublishLocalArtifacts \
-  --max-workers=1 --console=plain
+(
+  cd "$ROOT"
+  "$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" \
+    cleanCut04LocalArtifactStaging cut04PublishLocalArtifacts \
+    --max-workers=1 --console=plain
+)
 
 BUILD_REPOSITORY="$ROOT/build/cut04/maven-staging"
 [[ -d "$BUILD_REPOSITORY" ]] || fail "Gradle did not create the fixed CUT-04 staging repository"
