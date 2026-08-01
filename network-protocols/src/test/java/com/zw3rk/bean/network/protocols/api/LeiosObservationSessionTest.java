@@ -22,8 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
+import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
 import java.time.Duration;
+import java.util.List;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -41,6 +45,7 @@ final class LeiosObservationSessionTest {
             OptionalLong.of(42),
             id,
             LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+            OptionalInt.of(0),
             raw);
     id[0] = 9;
     raw[0] = 9;
@@ -59,6 +64,7 @@ final class LeiosObservationSessionTest {
                 OptionalLong.empty(),
                 new byte[32],
                 LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+                OptionalInt.empty(),
                 new byte[] {1}));
   }
 
@@ -84,6 +90,7 @@ final class LeiosObservationSessionTest {
             OptionalLong.of(42),
             new byte[32],
             LeiosObservationSession.Encoding.OPAQUE_RECEIVED,
+            OptionalInt.empty(),
             nonCanonical);
 
     nonCanonical[1] = 9;
@@ -99,6 +106,7 @@ final class LeiosObservationSessionTest {
                 OptionalLong.empty(),
                 new byte[32],
                 LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+                OptionalInt.empty(),
                 new byte[] {1}));
   }
 
@@ -187,6 +195,25 @@ final class LeiosObservationSessionTest {
     assertEquals(2, policy.rememberedOffers(), "the per-session dedup window must stay bounded");
     assertFalse(
         policy.firstFetch(first).isEmpty(), "the oldest hash is fetchable after bounded eviction");
+  }
+
+  @Test
+  void partialBlockFetchesRemainObservableWithoutRejectingTheEndorserBlock() {
+    EndorserBlock block =
+        new EndorserBlock(
+            List.of(
+                new EndorserBlock.TxRef(filled(32, 1), 11),
+                new EndorserBlock.TxRef(filled(32, 2), 22)));
+
+    List<LeiosObservationSession.Observation> observations =
+        LeiosObservationSession.blockObservations(
+            42, block.id(), new LeiosFetch.Block(block, List.of(filled(3, 7))));
+
+    assertEquals(2, observations.size(), "one EB plus the one available transaction body");
+    assertEquals(LeiosObservationSession.Kind.ENDORSER_BLOCK, observations.getFirst().kind());
+    assertEquals(OptionalInt.of(1), observations.getFirst().fetchedTransactionCount());
+    assertEquals(LeiosObservationSession.Kind.TRANSACTION, observations.get(1).kind());
+    assertEquals(OptionalInt.empty(), observations.get(1).fetchedTransactionCount());
   }
 
   private static byte[] filled(int size, int value) {

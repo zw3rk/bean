@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
 final class ProtocolObservationSourceClosureTest {
 
   @Test
-  void exactFiveConsumersUseTheReviewedOwnerNeutralFacades() throws IOException {
+  void exactSixConsumersUseTheReviewedOwnerNeutralFacades() throws IOException {
     Path root = repositoryRoot();
     assertSource(
         root,

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.api.LeiosObservationSession;
 import java.nio.ByteBuffer;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
@@ -85,14 +86,50 @@ final class LeiosObservationAdapterTest {
     assertEquals(1, index.votesByEb(ebHash).size());
   }
 
+  @Test
+  void followerPreservesPartialFetchCountsFromNeutralObservations() {
+    InMemoryLeiosIndex index = new InMemoryLeiosIndex();
+    LeiosEbFollower follower = new LeiosEbFollower(index, "localhost", 1, 2L, 1_000L);
+    byte[] ebHash = filled(32, 0x33);
+    byte[] ebCbor = endorserBlock(filled(32, 0x11), 123L, filled(32, 0x22), 456L);
+
+    follower.acceptObservation(
+        observation(
+            LeiosObservationSession.Kind.ENDORSER_BLOCK,
+            OptionalLong.of(42L),
+            ebHash,
+            OptionalInt.of(1),
+            ebCbor));
+
+    assertEquals(1, index.decodeRate(ebHash).orElseThrow().decodedTxs());
+    assertEquals(2, index.decodeRate(ebHash).orElseThrow().totalTxs());
+  }
+
   private static LeiosObservationSession.Observation observation(
       LeiosObservationSession.Kind kind, OptionalLong slot, byte[] objectId, byte[] payload) {
+    return observation(
+        kind,
+        slot,
+        objectId,
+        kind == LeiosObservationSession.Kind.ENDORSER_BLOCK
+            ? OptionalInt.of(2)
+            : OptionalInt.empty(),
+        payload);
+  }
+
+  private static LeiosObservationSession.Observation observation(
+      LeiosObservationSession.Kind kind,
+      OptionalLong slot,
+      byte[] objectId,
+      OptionalInt fetchedTransactionCount,
+      byte[] payload) {
     return new LeiosObservationSession.Observation(
         LeiosObservationSession.EXPERIMENTAL_VERSION,
         kind,
         slot,
         objectId,
         LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+        fetchedTransactionCount,
         payload);
   }
 
