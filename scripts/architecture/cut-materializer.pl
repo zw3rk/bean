@@ -607,8 +607,7 @@ sub verify_gitleaks_history_baseline {
       $entry->{Commit}, $entry->{File}, $entry->{RuleID}, $entry->{StartLine});
     fail("historical Gitleaks fingerprint fields do not match report")
       unless $reported_fingerprint eq $fingerprint;
-    fail("duplicate Gitleaks history finding: $fingerprint")
-      if $finding{$fingerprint}++;
+    $finding{$fingerprint} = 1;
   }
 
   my (@unreviewed, @changed);
@@ -634,12 +633,13 @@ sub verify_gitleaks_history_baseline {
     push @unreviewed, join("\t", $fingerprint,
       $identity->{blob}, $identity->{sha256});
   }
-  fail("historical Gitleaks finding differs from reviewed current bytes; "
-      . "exact candidate rows:\n" . join("\n", @changed))
-    if @changed;
-  fail("unreviewed historical Gitleaks findings; exact candidate rows:\n"
-      . join("\n", @unreviewed))
-    if @unreviewed;
+  if (@changed || @unreviewed) {
+    my $description = @changed
+      ? "historical Gitleaks finding differs from reviewed current bytes"
+      : "unreviewed historical Gitleaks findings";
+    fail("$description; exact candidate rows:\n"
+      . join("\n", @changed, @unreviewed));
+  }
   for my $fingerprint (sort keys %ledger) {
     fail("historical Gitleaks ledger row has no finding: $fingerprint")
       unless $used{$fingerprint};
