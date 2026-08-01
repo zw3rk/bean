@@ -752,6 +752,7 @@ my %approved_node_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.node.n2n.N2nFollowSession
   com.zw3rk.bean.node.n2n.N2nFollowSessionFactory
   com.zw3rk.bean.node.n2n.N2nFollowSessions
+  com.zw3rk.bean.node.n2n.N2nFollowSessions.Settings
   com.zw3rk.bean.node.n2n.PeerDiscovery
   com.zw3rk.bean.node.n2n.PeerEndpoint
   com.zw3rk.bean.node.n2n.PipelinedFollow

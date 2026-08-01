@@ -1139,6 +1139,10 @@ add_proposed_type "$TMP/n2n-follow-approved" API-0003 bitgongjakso node-app \
   node-app/src/main/java/com/zw3rk/bean/node/FollowStallProbeMain.java \
   node-diffusion com.zw3rk.bean.node.n2n.ChainSyncPipeline \
   node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/ChainSyncPipeline.java
+add_proposed_type "$TMP/n2n-follow-approved" API-0004 bitgongjakso relay-runtime \
+  relay-runtime/src/main/java/com/zw3rk/bean/node/follow/FollowSession.java \
+  node-diffusion com.zw3rk.bean.node.n2n.N2nFollowSessions.Settings \
+  node-diffusion/src/main/java/com/zw3rk/bean/node/n2n/N2nFollowSessions.java
 BEAN_SUPPORTED_API_TABLE="$TMP/n2n-follow-approved/api.tsv" \
   BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/n2n-follow-approved/observations.tsv" \
   BEAN_SUPPORTED_API_FIXTURE_BASE="$BASE" "$CHECKER" >/dev/null
