@@ -37,9 +37,9 @@ import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -728,11 +728,11 @@ public final class RocksDbIndex
     ctx.addSecondary(Cf.BY_SLOT, IndexCodecs.slotRefKey(match.createdAt().slot(), ref));
     ctx.addSecondary(Cf.BY_CREATING_TX, fixedKey(ref.txId(), rk));
     ctx.addSecondary(Cf.BY_ADDRESS, variableKey(match.address(), rk));
-    Credential pay = Addresses.paymentCredentialOf(match.address());
+    Credential pay = LedgerAddressAdapter.paymentCredentialOf(match.address());
     if (pay != null) {
       ctx.addSecondary(Cf.BY_PAYMENT_CRED, variableKey(credKey(pay), rk));
     }
-    Credential stake = Addresses.stakeCredentialOf(match.address());
+    Credential stake = LedgerAddressAdapter.stakeCredentialOf(match.address());
     if (stake != null) {
       ctx.addSecondary(Cf.BY_STAKE_CRED, variableKey(credKey(stake), rk));
     }

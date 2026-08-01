@@ -25,7 +25,7 @@ import com.zw3rk.bean.index.TxRecord;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HexFormat;
@@ -89,8 +89,7 @@ public final class SplashSpectrumConsumedOrderAudit {
           new Operation("depositWeighted", DEPOSIT_WEIGHTED_CRED_HEX, OperationKind.DEPOSIT),
           new Operation("redeemWeightedV2", REDEEM_WEIGHTED_V2_CRED_HEX, OperationKind.REDEEM));
 
-  private static final Map<String, Operation> OPERATIONS_BY_CREDENTIAL =
-      byCredential(OPERATIONS);
+  private static final Map<String, Operation> OPERATIONS_BY_CREDENTIAL = byCredential(OPERATIONS);
 
   private static final List<PoolCredential> POOL_CONTEXT_CREDENTIALS =
       List.of(
@@ -156,7 +155,8 @@ public final class SplashSpectrumConsumedOrderAudit {
       if (index instanceof OffHeapIndex offHeap) {
         for (Operation operation : OPERATIONS) {
           offHeap.forEachMatchByPaymentCredential(
-              scriptCredential(operation.credentialHex()), match -> accept.accept(operation, match));
+              scriptCredential(operation.credentialHex()),
+              match -> accept.accept(operation, match));
         }
       } else {
         for (Operation operation : OPERATIONS) {

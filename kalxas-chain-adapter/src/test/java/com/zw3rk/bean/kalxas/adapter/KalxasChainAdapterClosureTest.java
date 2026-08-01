@@ -42,7 +42,7 @@ final class KalxasChainAdapterClosureTest {
   private static final String PRIVATE_MULTI_ASSET = "com.zw3rk.bean.ledger.conway.MultiAsset";
 
   @Test
-  void ownsExactlyOneProductionAdapter() throws IOException {
+  void ownsExactlyTheAcceptedProductionAdapters() throws IOException {
     Path source =
         repositoryRoot()
             .resolve("kalxas-chain-adapter/src/main/java")
@@ -55,7 +55,7 @@ final class KalxasChainAdapterClosureTest {
           .forEach(actual::add);
     }
 
-    assertEquals(Set.of("LedgerValueAdapter.java"), actual);
+    assertEquals(Set.of("LedgerAddressAdapter.java", "LedgerValueAdapter.java"), actual);
   }
 
   @Test

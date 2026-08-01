@@ -21,16 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.index.Fixtures;
-import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.InMemoryIndex;
+import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.index.OffHeapIndex;
+import com.zw3rk.bean.kalxas.model.Credential;
 import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.Credential;
-import java.nio.file.Path;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.OptionalLong;
@@ -68,10 +68,21 @@ final class RichHttpServerAccountUpdatesTest {
   }
 
   private static void seed(Consumer<IngestBlock> apply) {
-    apply.accept(certBlock(100, 0xA1, 0x10, new Cert.RegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
     apply.accept(
-        certBlock(200, 0xB2, 0x20, new Cert.DelegStaking(Credential.keyHash(STAKE), new Cert.Delegatee.Stake(POOL))));
-    apply.accept(certBlock(300, 0xC3, 0x30, new Cert.UnRegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
+        certBlock(
+            100, 0xA1, 0x10, new Cert.RegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
+    apply.accept(
+        certBlock(
+            200,
+            0xB2,
+            0x20,
+            new Cert.DelegStaking(Credential.keyHash(STAKE), new Cert.Delegatee.Stake(POOL))));
+    apply.accept(
+        certBlock(
+            300,
+            0xC3,
+            0x30,
+            new Cert.UnRegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
   }
 
   private static IngestBlock certBlock(long slot, int hashFill, int txFill, Cert cert) {
@@ -136,7 +147,8 @@ final class RichHttpServerAccountUpdatesTest {
     try (OffHeapIndex off = new OffHeapIndex(dir, 4096)) {
       seed(off::apply);
       List<com.zw3rk.bean.index.QueryIndex.AccountUpdate> mem = index.accountUpdates(stake);
-      List<com.zw3rk.bean.index.QueryIndex.AccountUpdate> offUpdates = off.accountUpdates(stake);
+      List<com.zw3rk.bean.index.QueryIndex.AccountUpdate> offUpdates =
+          off.accountUpdates(stake);
       assertEquals(3, mem.size());
       assertEquals(mem.size(), offUpdates.size(), "same update count");
       for (int i = 0; i < mem.size(); i++) {

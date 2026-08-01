@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.index;
 
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -106,8 +106,10 @@ public sealed interface Pattern {
     return switch (this) {
       case Any ignored -> true;
       case Address a -> Arrays.equals(match.address(), a.address());
-      case Payment p -> p.credential().equals(Addresses.paymentCredentialOf(match.address()));
-      case Stake s -> s.credential().equals(Addresses.stakeCredentialOf(match.address()));
+      case Payment p ->
+          p.credential().equals(LedgerAddressAdapter.paymentCredentialOf(match.address()));
+      case Stake s ->
+          s.credential().equals(LedgerAddressAdapter.stakeCredentialOf(match.address()));
       case Asset a ->
           a.isWholePolicy()
               ? hasPolicy(match, a.policyId())

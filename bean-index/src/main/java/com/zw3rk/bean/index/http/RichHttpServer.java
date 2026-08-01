@@ -442,7 +442,7 @@ public final class RichHttpServer implements AutoCloseable {
   }
 
   /** A stake-account path segment: bech32 reward address ({@code stake…}) or raw 29-byte hex. */
-  private static com.zw3rk.bean.ledger.conway.Credential stakeCred(String s) {
+  private static com.zw3rk.bean.kalxas.model.Credential stakeCred(String s) {
     byte[] addr = s.startsWith("stake") ? Bech32.decode(s).data() : HEX.parseHex(s);
     if (addr.length < 29) {
       throw new IllegalArgumentException("not a stake/reward address: " + s);
@@ -450,8 +450,8 @@ public final class RichHttpServer implements AutoCloseable {
     byte[] hash = java.util.Arrays.copyOfRange(addr, 1, 29);
     boolean isScript = (addr[0] & 0xF0) == 0xF0; // 0xE_ = key, 0xF_ = script reward address
     return isScript
-        ? com.zw3rk.bean.ledger.conway.Credential.scriptHash(hash)
-        : com.zw3rk.bean.ledger.conway.Credential.keyHash(hash);
+        ? com.zw3rk.bean.kalxas.model.Credential.scriptHash(hash)
+        : com.zw3rk.bean.kalxas.model.Credential.keyHash(hash);
   }
 
   /** A path address: bech32 ({@code addr…}/{@code stake…}) or raw hex. */

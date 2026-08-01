@@ -30,9 +30,9 @@ import com.zw3rk.bean.index.cnt.Cip25;
 import com.zw3rk.bean.index.cnt.Cip25Metadata;
 import com.zw3rk.bean.index.cnt.Cip26Cache;
 import com.zw3rk.bean.index.cnt.Cip68;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -127,7 +127,7 @@ public final class EntityApi {
             .num("transaction_count", txs.size())
             .raw("transactions", txArr.build())
             .raw("handles", handleArr.build());
-    Credential stake = Addresses.stakeCredentialOf(address);
+    Credential stake = LedgerAddressAdapter.stakeCredentialOf(address);
     return (stake == null
             ? o.nul("stake_address")
             : o.str("stake_address", rewardBech32(address, stake)))

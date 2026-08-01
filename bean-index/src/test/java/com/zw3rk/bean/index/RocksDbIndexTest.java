@@ -971,9 +971,9 @@ final class RocksDbIndexTest {
     }
     for (var credential :
         List.of(
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x01)),
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x03)),
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x05)))) {
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x01)),
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x03)),
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x05)))) {
       assertEquals(
           asSet(expected.matchesByPaymentCredential(credential)),
           asSet(actual.matchesByPaymentCredential(credential)),
@@ -981,9 +981,9 @@ final class RocksDbIndexTest {
     }
     for (var credential :
         List.of(
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x02)),
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x04)),
-            com.zw3rk.bean.ledger.conway.Credential.keyHash(Fixtures.hash28(0x06)))) {
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x02)),
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x04)),
+            com.zw3rk.bean.kalxas.model.Credential.keyHash(Fixtures.hash28(0x06)))) {
       assertEquals(
           asSet(expected.matchesByStakeCredential(credential)),
           asSet(actual.matchesByStakeCredential(credential)),

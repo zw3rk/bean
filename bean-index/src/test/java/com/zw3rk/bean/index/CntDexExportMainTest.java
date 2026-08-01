@@ -39,9 +39,9 @@ import com.zw3rk.bean.index.dex.WingRidersV2FixtureSupport;
 import com.zw3rk.bean.index.projection.ProjectionSink;
 import com.zw3rk.bean.index.projection.ProjectionTableSpecs;
 import com.zw3rk.bean.index.projection.TableSpec;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -1889,7 +1889,7 @@ final class CntDexExportMainTest {
     @Override
     public List<Match> matchesByPaymentCredential(Credential cred) {
       return orderCandidates.stream()
-          .filter(match -> cred.equals(Addresses.paymentCredentialOf(match.address())))
+          .filter(match -> cred.equals(LedgerAddressAdapter.paymentCredentialOf(match.address())))
           .toList();
     }
 

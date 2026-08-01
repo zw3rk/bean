@@ -38,9 +38,9 @@ import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.index.storage.LsmSortedStore;
 import com.zw3rk.bean.index.storage.MergePolicy;
 import com.zw3rk.bean.index.storage.SortedRun;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -281,11 +281,11 @@ public final class OffHeapIndex implements QueryIndex, AutoCloseable {
     bySlot.put(IndexCodecs.slotRefKey(match.createdAt().slot(), ref), EMPTY);
     byCreatingTx.add(ref.txId(), rk);
     byAddress.add(address, rk);
-    Credential pay = Addresses.paymentCredentialOf(address);
+    Credential pay = LedgerAddressAdapter.paymentCredentialOf(address);
     if (pay != null) {
       byPaymentCred.add(credKey(pay), rk);
     }
-    Credential stake = Addresses.stakeCredentialOf(address);
+    Credential stake = LedgerAddressAdapter.stakeCredentialOf(address);
     if (stake != null) {
       byStakeCred.add(credKey(stake), rk);
     }

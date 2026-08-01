@@ -24,7 +24,7 @@ import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.cnt.PlutusData;
 import com.zw3rk.bean.index.http.Json;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;

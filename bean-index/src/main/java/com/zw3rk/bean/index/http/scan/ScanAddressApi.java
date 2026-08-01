@@ -20,10 +20,10 @@ import com.zw3rk.bean.index.Match;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
+import com.zw3rk.bean.kalxas.model.Credential;
 import com.zw3rk.bean.kalxas.model.MultiAsset;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -112,7 +112,7 @@ public final class ScanAddressApi {
             .raw("transactions", txArr.build())
             .raw("utxos", utxos.build())
             .bool("truncated", truncated);
-    Credential stake = Addresses.stakeCredentialOf(address);
+    Credential stake = LedgerAddressAdapter.stakeCredentialOf(address);
     return (stake == null
             ? o.nul("stakeAddress")
             : o.str("stakeAddress", rewardBech32(address, stake)))

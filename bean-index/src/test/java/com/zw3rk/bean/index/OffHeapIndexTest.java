@@ -25,11 +25,11 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.index.cnt.Cip67;
 import com.zw3rk.bean.index.cnt.Cip68;
 import com.zw3rk.bean.index.ingest.MultiEraBlockDecoder;
-import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
+import com.zw3rk.bean.kalxas.model.Credential;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -576,7 +576,7 @@ final class OffHeapIndexTest {
           "byAddress");
       assertEquals(
           asSet(heap.createdBy(m.ref().txId())), asSet(off.createdBy(m.ref().txId())), "createdBy");
-      Credential payment = Addresses.paymentCredentialOf(m.address());
+      Credential payment = LedgerAddressAdapter.paymentCredentialOf(m.address());
       if (payment != null) {
         List<Match> streamedPaymentMatches = new ArrayList<>();
         off.forEachMatchByPaymentCredential(payment, streamedPaymentMatches::add);

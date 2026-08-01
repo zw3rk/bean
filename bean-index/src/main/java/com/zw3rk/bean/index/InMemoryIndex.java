@@ -19,9 +19,9 @@ package com.zw3rk.bean.index;
 import com.zw3rk.bean.index.QueryIndex.AccountUpdate;
 import com.zw3rk.bean.index.QueryIndex.BlockProtoCount;
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -169,11 +169,11 @@ public final class InMemoryIndex implements LiveIndex {
 
     addToIndex(undo, byCreatingTx, new ByteKey(ref.txId()), ref);
     addToIndex(undo, byAddress, new ByteKey(address), ref);
-    Credential pay = Addresses.paymentCredentialOf(address);
+    Credential pay = LedgerAddressAdapter.paymentCredentialOf(address);
     if (pay != null) {
       addToIndex(undo, byPaymentCred, pay, ref);
     }
-    Credential stake = Addresses.stakeCredentialOf(address);
+    Credential stake = LedgerAddressAdapter.stakeCredentialOf(address);
     if (stake != null) {
       addToIndex(undo, byStakeCred, stake, ref);
     }
@@ -701,11 +701,11 @@ public final class InMemoryIndex implements LiveIndex {
       matches.put(ref, m);
       addRef(byCreatingTx, new ByteKey(ref.txId()), ref);
       addRef(byAddress, new ByteKey(address), ref);
-      Credential pay = Addresses.paymentCredentialOf(address);
+      Credential pay = LedgerAddressAdapter.paymentCredentialOf(address);
       if (pay != null) {
         addRef(byPaymentCred, pay, ref);
       }
-      Credential stake = Addresses.stakeCredentialOf(address);
+      Credential stake = LedgerAddressAdapter.stakeCredentialOf(address);
       if (stake != null) {
         addRef(byStakeCred, stake, ref);
       }

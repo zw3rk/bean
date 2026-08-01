@@ -19,8 +19,8 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Addresses;
 import org.junit.jupiter.api.Test;
 
 /** The per-match {@link Pattern#matches} predicate, per variant (ADR-0011; rules 4/8). */
@@ -46,8 +46,8 @@ final class PatternMatchTest {
     assertTrue(new Pattern.Address(addrA).matches(m));
     assertFalse(new Pattern.Address(Fixtures.baseAddress(0x09, 0x09)).matches(m));
 
-    assertTrue(new Pattern.Payment(Addresses.paymentCredentialOf(addrA)).matches(m));
-    assertTrue(new Pattern.Stake(Addresses.stakeCredentialOf(addrA)).matches(m));
+    assertTrue(new Pattern.Payment(LedgerAddressAdapter.paymentCredentialOf(addrA)).matches(m));
+    assertTrue(new Pattern.Stake(LedgerAddressAdapter.stakeCredentialOf(addrA)).matches(m));
 
     assertTrue(new Pattern.Asset(bean.policyId(), bean.assetName()).matches(m));
     assertTrue(new Pattern.Asset(bean.policyId(), null).matches(m), "whole policy");

@@ -23,7 +23,7 @@ import com.zw3rk.bean.index.OffHeapIndex;
 import com.zw3rk.bean.index.QueryIndex;
 import com.zw3rk.bean.index.cnt.CardanoAddress;
 import com.zw3rk.bean.index.http.Json;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
@@ -140,7 +140,8 @@ public final class SundaeSwapV3OrderAudit {
               CandidateExample.of(match, addressForm(match.address()), "malformed"));
         }
       }
-      CandidateExample example = CandidateExample.of(match, addressForm(match.address()), kindName(kind));
+      CandidateExample example =
+          CandidateExample.of(match, addressForm(match.address()), kindName(kind));
       capture(orderExamples, example);
       if (kind == SundaeSwapV3.OrderKind.RECORD) {
         capture(recordExamples, example);

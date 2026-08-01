@@ -19,7 +19,7 @@ package com.zw3rk.bean.index;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.util.List;
@@ -33,9 +33,12 @@ final class IndexQueryTest {
   private final byte[] addrB = Fixtures.baseAddress(0x03, 0x04);
   private final AssetId bean = Fixtures.asset(0x0A, "BEAN");
 
-  private final OutputRef refA0 = new OutputRef(Fixtures.txId(0x10), 0); // addrA, created 100, spent 200
-  private final OutputRef refB = new OutputRef(Fixtures.txId(0x10), 1); // addrB, BEAN, created 100, unspent
-  private final OutputRef refA1 = new OutputRef(Fixtures.txId(0x20), 0); // addrA, created 200, unspent
+  private final OutputRef refA0 =
+      new OutputRef(Fixtures.txId(0x10), 0); // addrA, created 100, spent 200
+  private final OutputRef refB =
+      new OutputRef(Fixtures.txId(0x10), 1); // addrB, BEAN, created 100, unspent
+  private final OutputRef refA1 =
+      new OutputRef(Fixtures.txId(0x20), 0); // addrA, created 200, unspent
 
   private IndexQuery q;
 
@@ -52,14 +55,19 @@ final class IndexQueryTest {
                     Fixtures.tx(
                         0x10,
                         List.of(),
-                        List.of(Fixtures.adaOut(addrA, 1_000_000L), Fixtures.assetOut(addrB, 2_000_000L, beanBundle)))))));
+                        List.of(
+                            Fixtures.adaOut(addrA, 1_000_000L),
+                            Fixtures.assetOut(addrB, 2_000_000L, beanBundle)))))));
     idx.apply(
         new IngestBlock(
             Fixtures.point(200, 0xB2),
             2,
             List.of(
                 Fixtures.btx(
-                    Fixtures.tx(0x20, List.of(Fixtures.input(0x10, 0)), List.of(Fixtures.adaOut(addrA, 900_000L)))))));
+                    Fixtures.tx(
+                        0x20,
+                        List.of(Fixtures.input(0x10, 0)),
+                        List.of(Fixtures.adaOut(addrA, 900_000L)))))));
     q = new IndexQuery(idx);
   }
 
@@ -74,34 +82,43 @@ final class IndexQueryTest {
 
   @Test
   void addressPatternWithSpentness() {
-    assertEquals(List.of(refA0, refA1), refs(q.query(new Pattern.Address(addrA)))); // created 100 then 200
+    assertEquals(
+        List.of(refA0, refA1), refs(q.query(new Pattern.Address(addrA)))); // created 100 then 200
     assertEquals(List.of(refA1), refs(q.query(new Pattern.Address(addrA), MatchFilter.unspent())));
     assertEquals(List.of(refA0), refs(q.query(new Pattern.Address(addrA), MatchFilter.spent())));
   }
 
   @Test
   void credentialPatterns() {
-    assertEquals(2, q.query(new Pattern.Payment(Addresses.paymentCredentialOf(addrA))).size());
-    assertEquals(2, q.query(new Pattern.Stake(Addresses.stakeCredentialOf(addrA))).size());
+    assertEquals(
+        2, q.query(new Pattern.Payment(LedgerAddressAdapter.paymentCredentialOf(addrA))).size());
+    assertEquals(
+        2, q.query(new Pattern.Stake(LedgerAddressAdapter.stakeCredentialOf(addrA))).size());
   }
 
   @Test
   void assetPatternsWholePolicyAndSpecific() {
-    assertEquals(List.of(refB), refs(q.query(new Pattern.Asset(bean.policyId(), bean.assetName()))));
-    assertEquals(List.of(refB), refs(q.query(new Pattern.Asset(bean.policyId(), null)))); // whole policy
+    assertEquals(
+        List.of(refB), refs(q.query(new Pattern.Asset(bean.policyId(), bean.assetName()))));
+    assertEquals(
+        List.of(refB), refs(q.query(new Pattern.Asset(bean.policyId(), null)))); // whole policy
   }
 
   @Test
   void outputReferencePattern() {
     assertEquals(List.of(refA1), refs(q.query(new Pattern.OutputReference(refA1))));
-    assertTrue(q.query(new Pattern.OutputReference(new OutputRef(Fixtures.txId(0x99), 0))).isEmpty());
+    assertTrue(
+        q.query(new Pattern.OutputReference(new OutputRef(Fixtures.txId(0x99), 0))).isEmpty());
   }
 
   @Test
   void mostRecentFirstOrdering() {
     assertEquals(
         List.of(refA1, refA0),
-        refs(q.query(new Pattern.Address(addrA), MatchFilter.ALL.withOrder(MatchFilter.Order.MOST_RECENT_FIRST))));
+        refs(
+            q.query(
+                new Pattern.Address(addrA),
+                MatchFilter.ALL.withOrder(MatchFilter.Order.MOST_RECENT_FIRST))));
   }
 
   @Test
@@ -112,7 +129,9 @@ final class IndexQueryTest {
 
   @Test
   void spentSlotRangeExcludesUnspent() {
-    assertEquals(List.of(refA0), refs(q.query(new Pattern.Address(addrA), MatchFilter.ALL.withSpentAfter(200))));
+    assertEquals(
+        List.of(refA0),
+        refs(q.query(new Pattern.Address(addrA), MatchFilter.ALL.withSpentAfter(200))));
     assertTrue(q.query(new Pattern.Address(addrA), MatchFilter.ALL.withSpentBefore(199)).isEmpty());
   }
 }

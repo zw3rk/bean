@@ -19,15 +19,16 @@ package com.zw3rk.bean.index.http;
 import com.zw3rk.bean.index.OutputRef;
 import com.zw3rk.bean.index.Pattern;
 import com.zw3rk.bean.index.cnt.Bech32;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.util.HexFormat;
 
 /**
  * Parse Kupo's textual pattern grammar into a typed {@link Pattern} (ADR-0011, Kupo-compatible
- * surface): {@code *} (any), {@code output_index@transaction_id}, {@code policy_id[.asset_name|.*]},
- * a credential pair {@code payment/delegation} (each hex or {@code *}), and bech32 addresses ({@code
- * addr1…}/{@code addr_test1…}/{@code stake1…}). Whole-address patterns match on the raw address; a
- * credential pair resolves to its payment credential (or stake, if payment is wildcarded).
+ * surface): {@code *} (any), {@code output_index@transaction_id}, {@code
+ * policy_id[.asset_name|.*]}, a credential pair {@code payment/delegation} (each hex or {@code *}),
+ * and bech32 addresses ({@code addr1…}/{@code addr_test1…}/{@code stake1…}). Whole-address patterns
+ * match on the raw address; a credential pair resolves to its payment credential (or stake, if
+ * payment is wildcarded).
  */
 public final class KupoPattern {
 

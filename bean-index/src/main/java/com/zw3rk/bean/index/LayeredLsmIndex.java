@@ -18,7 +18,7 @@ package com.zw3rk.bean.index;
 
 import com.zw3rk.bean.index.QueryIndex.MintEvent;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;

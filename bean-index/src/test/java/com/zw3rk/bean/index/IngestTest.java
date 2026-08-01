@@ -58,7 +58,7 @@ final class IngestTest {
     assertEquals(
         1,
         idx.matchesByPaymentCredential(
-                com.zw3rk.bean.ledger.conway.Addresses.paymentCredentialOf(addrA))
+                com.zw3rk.bean.kalxas.adapter.LedgerAddressAdapter.paymentCredentialOf(addrA))
             .size());
     assertEquals(1, idx.tx(Fixtures.txId(0x10)).orElseThrow().blockNo());
   }
