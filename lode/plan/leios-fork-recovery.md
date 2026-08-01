@@ -85,16 +85,74 @@ skips references already applied by an earlier certified EB. The live fold
 The seen-reference state is **not** a global mutable set. It must be:
 fork-local; rolled back with its fork; reconstructible on restart; marked only
 *after* the state fold commits; and correct for duplicate references within one
-closure. A global set poisons the winning fork after a rollback. Specify this
-before implementing it.
+closure. A global set poisons the winning fork after a rollback.
 
-**Change 2b — settle the Dijkstra decode contract, do not pick a decoder.**
-The gate decodes with `DijkstraTx` (which rejects `is_valid=false` in the
-backward-compatible 4-element form, `DijkstraTx.java:105`); the fold decodes with
-`ConwayTx`, which honours it. Resolve which is correct **from the Dijkstra
-transaction contract** (cardano-ledger CDDL + the Musashi wire), then make both
-paths obey it. Rev 1's proposed collateral-return test encoded Conway semantics
-into Dijkstra and is withdrawn pending that answer.
+##### The lifecycle, specified (2026-08-01)
+
+The set lives in `EbFoldingBlockSink` — the single place a certified EB's closure
+enters the derived state — as `LeiosEbReuseSet`, a slot-bucketed map
+`certRbSlot → {txHash}`:
+
+| property | how it is obtained |
+|---|---|
+| **fork-local** | the sink only ever tracks the *applied* chain. `ReorgCoordinator` rolls the sink back to the common ancestor and re-applies the new branch, so the set always describes the currently-applied chain. No per-fork map is needed, and none is kept — a per-fork map would need its own lifecycle and would be the thing that goes stale. |
+| **rolled back with its fork** | `EbFoldingBlockSink.rollbackTo(point)` drops every bucket with `certRbSlot > point.slot()` before delegating. The re-apply then re-marks exactly what the new branch folds. |
+| **marked only after the fold commits** | `markFolded` runs *after* `delegate.applyBlock(point, raw, closure)` returns. A `BODY_ONLY` (monitor divergence), a WP9 missing-closure fallback, a park→monitor degrade and a thrown apply all leave the set untouched — their transactions were **not** applied, so they must stay unseen. |
+| **reconstructible on restart** | the boot re-folds (`FromGenesisCertStateReplay`, the settled replay) drive the *same* `EbFoldingBlockSink`, so replaying the retained window rebuilds the set. Nothing is persisted. |
+| **duplicates within one closure** | filtering is one pass over the closure with a local seen-set seeded from the persistent one, so a reference repeated inside a single EB is applied once. |
+| **bounded** | buckets older than `REUSE_RETENTION_SLOTS = 4320` (the announcer/memo window) are pruned. Leios's announce→certify gap is ~30 slots, which is what re-reference comes from; 4320 is ~2 orders of magnitude of margin. Past the window a re-reference is simply applied again — i.e. today's behaviour, never a skip based on stale state. |
+| **per sink** | the UTxO and σ `EbFoldingBlockSink`s each own an instance. They see the same blocks and evolve identically; sharing one would let the UTxO sink's marks starve the σ fold of the same block's transactions. |
+
+The **filtered** closure — not the raw one — is what Gate B validates *and* what
+the delegate folds. So `LeiosEbValidatingGate` and `UtxoBlockDiff.applyEndorserTx`
+both get reuse semantics from one place, with no second source of truth to drift.
+
+Known residue, deliberately not closed here: the 3-arg pass-through
+(`EbFoldingBlockSink.applyBlock(point, raw, closure)`, used by the boot
+`ParallelSettledReplay` — RCA finding 4) carries no announcement identity, so it
+neither filters nor marks. It is the same ungated path the RCA already records.
+
+**Change 2b — the Dijkstra decode contract, settled (2026-08-01).**
+The gate decoded with `DijkstraTx` (which rejects `is_valid=false` in the
+4-element form, `DijkstraTx.java:145-157`); the fold decoded with `ConwayTx`,
+which honours it and applies the collateral path. **`DijkstraTx` is right.**
+
+Authority — the CDDL vendored from cardano-ledger at the commit Musashi deploys
+(`ledger-dijkstra/src/test/resources/golden/dijkstra.cddl`, provenance pinned in
+`PinnedCddl.java`: commit `9edd1c664054803348e5f9edfa13529e4e844284`, CDDL sha256
+`0b74bfff…`, drift-gated by `PinnedCddlDriftTest`):
+
+```cddl
+transaction = [transaction_body, transaction_witness_set, auxiliary_data/ nil]
+
+; In Dijkstra we're deprecating the `is_valid` flag, but for backwards
+; compatibility we still allow this flag to be present in incoming
+; transactions. Once the transaction is added to a block, the flag will
+; be stripped …
+transaction_mempool =
+  transaction
+  / [transaction_body, transaction_witness_set, true, auxiliary_data/ nil]
+
+block_body = [ invalid_transactions : invalid_transactions/ nil, … ]
+invalid_transactions = nonempty_set<transaction_index>
+```
+
+So in Dijkstra the per-transaction `is_valid` boolean is **`true` or absent** —
+`false` is in no rule — and phase-2 invalidity moved to a block-level
+`invalid_transactions` index set. Corroborated by two independent goldens: the
+upstream `dijkstra-tx.cbor` starts `83` (array(3)), and ouroboros-consensus'
+`GenTx_Dijkstra` N2N golden wraps an array(3) where `GenTx_Conway` wraps an
+array(4). Musashi's own `cardano-cli 11.0.0.0` emits arity 3
+(`Regression_120_dijkstra_tx_native_shape_on_admission`), and a 4-element body
+bean re-emitted was rejected at forge time by real producers
+(`Regression_dijkstra_tx_diffusion_reencode_arity`).
+
+**Therefore:** an EB closure entry with `is_valid=false` is **not an admissible
+Dijkstra transaction**. The fold must skip it (counted + logged), exactly as it
+skips any other payload that is not a standalone Dijkstra transaction — not apply
+the Conway collateral-spend path. Rev 1's collateral-return test encoded Conway
+semantics into Dijkstra and stays withdrawn; its replacement is a negative test
+asserting the fold refuses the `false` form.
 
 **Change 2c — narrow the catch.** `LeiosEbValidatingGate.java:185-191` catches
 *every* `RuntimeException` as "undecodable", which silently swallows programming
@@ -104,6 +162,14 @@ and storage faults. Catch the defined decode exceptions only, and count + log sk
 (`:115`, `validate:139-143`). A `PARK` computed against one base is served for up
 to 4,320 slots including across a reorg onto a fork where the EB would validate.
 Key on `(ebHash, base identity)`, or do not memoize non-`FOLD` verdicts.
+
+*Resolution:* **do not memoize non-`FOLD` verdicts.** The memo exists for exactly
+one reason — the σ sink consults the gate *after* the UTxO fold has already spent
+the EB's inputs, so re-validating a `FOLD` would false-reject. That reason does
+not apply to `BODY_ONLY`/`PARK`: on those the closure was never folded, and a
+CertRB's own body is empty, so the base the σ sink sees is the base the UTxO sink
+saw and a recomputation returns the same verdict. Inventing a base identity buys
+nothing here and adds a new thing that can be wrong.
 
 **Tests (synthetic ground truth, no oracle — CLAUDE.md).**
 `Regression_gateb_reref_across_ebs`: settled `G#0`; `T1: G#0→T1#0`, `T2: T1#0→T2#0`,
