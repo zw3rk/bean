@@ -59,7 +59,8 @@ forbid "$FOLLOW" 'network\.mux\.(Mux|MuxChannel)|\bMux\b' "API-R12-0265/0266"
 forbid "$PUSH" '\bProtocolViolationLog\b|\bResponders\b' "API-R12-0309/0310"
 forbid "$BOOTSTRAP" '\bPeerSharingServer\b' "API-R12-0328"
 forbid "$SERVICE" '\bLeiosRelayStore\b|\bRelayServer\b' "API-R12-0345/0347"
-forbid "$TX" '\bTxSubmission2WireSizes\b' "API-R12-0361"
+forbid "$TX" 'txsubmission2\.TxSubmission2[.;]|\bTxSubmission2\.' \
+  "raw TxSubmission2 implementation surface"
 forbid "$UPSTREAM" '\bProtocolViolationLog\b|\bKeepAliveServer\b|\bRelayServer\b' \
   "API-R12-0367/0376/0377"
 
@@ -70,7 +71,8 @@ require "$PUSH" 'N2nResponders\.endOnViolation' "the accepted responder violatio
 require "$BOOTSTRAP" 'N2nResponders\.start' "the accepted responder/PeerSharing facade"
 require "$SERVICE" '\bInboundN2nListener\b' "the accepted inbound listener facade"
 require "$SERVICE" '\bN2nResponderSession\b' "the accepted responder session handle"
-require "$TX" 'TxSubmission2\.txWireSize' "the accepted TxSubmission2 wire-size API"
+require "$TX" '\bTxSubmission2WireSizes\.txWireSize' \
+  "the reviewed TxSubmission2WireSizes wire-size API"
 require "$UPSTREAM" 'N2nResponders\.startKeepAlive' "the accepted keepalive responder facade"
 
 printf 'PASS cut03b relay source boundary (14 historical rows, 8 consumers)\n'
