@@ -155,6 +155,93 @@ expect_failure "full history secret scan" "leaks found" \
 [[ ! -e "$TMP/secret" && ! -e "$TMP/secret.evidence" ]] \
   || fail "history secret rejection left partial outputs"
 
+reviewed_history="$TMP/reviewed-history-source"
+git clone -q "$fixture" "$reviewed_history"
+git -C "$reviewed_history" config user.name "Reviewed history fixture"
+git -C "$reviewed_history" config user.email \
+  "reviewed-history@example.invalid"
+printf '%s\n' \
+  'api_key = "Z5D31YJ7r1Qn8VgT2pL9mK4xC6bH0sWa"' \
+  >"$reviewed_history/owned/current.txt"
+cut_fixture_commit "$reviewed_history" \
+  "fixture: add historical reviewed credential"
+printf '%s\n' \
+  'api_key = "Q8mC2vN6xR4kP7sT9wL3bH5jF1dG0aYe"' \
+  >"$reviewed_history/owned/current.txt"
+current_history_digest=$(shasum -a 256 \
+  "$reviewed_history/owned/current.txt" | awk '{print $1}')
+current_history_fingerprint=kalxas-product/current.txt:generic-api-key:1
+printf '%s\n' \
+  'fixture-identifiers.properties:generic-api-key:1' \
+  "$current_history_fingerprint" \
+  >"$reviewed_history/config/architecture/kalxas-root-template/.gitleaksignore"
+printf '%s\n' \
+  $'fingerprint\tsha256' \
+  $'fixture-identifiers.properties:generic-api-key:1\t01b427e57c78224871d910739929f92ccc2ad86e99eaf8ac590fb904564d2add' \
+  "$current_history_fingerprint"$'\t'"$current_history_digest" \
+  >"$reviewed_history/config/architecture/kalxas-root-template/.gitleaksignore.sha256"
+cut_fixture_commit "$reviewed_history" \
+  "fixture: review only the changed current credential"
+reviewed_history_sha=$(git -C "$reviewed_history" rev-parse HEAD)
+history_poison="$TMP/history-poisoned-gitleaks.toml"
+printf '%s\n' \
+  '[[rules]]' \
+  'id = "poisoned-no-match"' \
+  'description = "ambient config must not suppress history policy"' \
+  "regex = '''THIS_LITERAL_MUST_NEVER_APPEAR_762fc8431d864e94'''" \
+  >"$history_poison"
+
+if reviewed_history_output=$(
+  env \
+    GITLEAKS_CONFIG="$history_poison" \
+    GITLEAKS_CONFIG_TOML="$(<"$history_poison")" \
+    "$KALXAS_FILTER" \
+      --repository "$reviewed_history" \
+      --cut-sha "$reviewed_history_sha" \
+      --output "$TMP/reviewed-history" \
+      --evidence "$TMP/reviewed-history.evidence" 2>&1
+); then
+  fail "changed historical credential with only current review unexpectedly passed"
+fi
+[[ "$reviewed_history_output" == \
+  *"historical Gitleaks finding differs from reviewed current bytes"* ]] \
+  || fail "changed historical credential did not reach the history verifier"
+[[ ! -e "$TMP/reviewed-history" \
+  && ! -e "$TMP/reviewed-history.evidence" ]] \
+  || fail "changed historical credential rejection left partial outputs"
+
+history_candidate=
+while IFS=$'\t' read -r fingerprint blob digest extra; do
+  if [[ -z "${extra:-}" \
+    && "$fingerprint" =~ ^[0-9a-f]{40}:kalxas-product/current\.txt:generic-api-key:1$ \
+    && "$blob" =~ ^[0-9a-f]{40}$ \
+    && "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+    [[ -z "$history_candidate" ]] \
+      || fail "changed historical credential emitted multiple candidate rows"
+    history_candidate="$fingerprint"$'\t'"$blob"$'\t'"$digest"
+  fi
+done <<<"$reviewed_history_output"
+[[ -n "$history_candidate" ]] \
+  || fail "changed historical credential emitted no exact candidate row"
+printf '%s\n' \
+  $'fingerprint\tblob\tsha256' \
+  "$history_candidate" \
+  >"$reviewed_history/config/architecture/kalxas-root-template/.gitleaks-history.sha256"
+cut_fixture_commit "$reviewed_history" \
+  "fixture: approve the exact historical credential blob"
+reviewed_history_sha=$(git -C "$reviewed_history" rev-parse HEAD)
+env \
+  GITLEAKS_CONFIG="$history_poison" \
+  GITLEAKS_CONFIG_TOML="$(<"$history_poison")" \
+  "$KALXAS_FILTER" \
+    --repository "$reviewed_history" \
+    --cut-sha "$reviewed_history_sha" \
+    --output "$TMP/reviewed-history" \
+    --evidence "$TMP/reviewed-history.evidence"
+[[ -d "$TMP/reviewed-history" \
+  && -d "$TMP/reviewed-history.evidence" ]] \
+  || fail "exact historical candidate row did not produce complete outputs"
+
 printf '# stale\n' >>"$map"
 cut_fixture_commit "$fixture" "fixture: stale checked map"
 stale_sha=$(git -C "$fixture" rev-parse HEAD)
