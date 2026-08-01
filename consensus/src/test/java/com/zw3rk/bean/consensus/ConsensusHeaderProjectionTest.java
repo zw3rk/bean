@@ -46,6 +46,8 @@ final class ConsensusHeaderProjectionTest {
     assertArrayEquals(existing.headerHash(), projection.headerHash());
     assertArrayEquals(existing.blockBodyHash(), projection.blockBodyHash());
     assertArrayEquals(existing.issuerPoolId(), projection.issuerPoolId());
+    assertArrayEquals(
+        existing.issuerPoolId(), ConsensusHeaderProjection.issuerPoolId(7, raw));
     assertEquals(existing.protocolMajor(), projection.protocolMajor());
     assertEquals(existing.protocolMinor(), projection.protocolMinor());
     assertArrayEquals(
