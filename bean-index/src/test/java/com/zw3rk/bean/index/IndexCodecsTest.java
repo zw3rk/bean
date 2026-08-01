@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.index.InMemoryIndex.MetadataEntry;
 import com.zw3rk.bean.kalxas.model.AssetId;
-import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.kalxas.model.Credential;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;

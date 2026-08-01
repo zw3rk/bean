@@ -70,19 +70,28 @@ final class RichHttpServerAccountUpdatesTest {
   private static void seed(Consumer<IngestBlock> apply) {
     apply.accept(
         certBlock(
-            100, 0xA1, 0x10, new Cert.RegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
+            100,
+            0xA1,
+            0x10,
+            new Cert.RegStaking(
+                com.zw3rk.bean.ledger.conway.Credential.keyHash(STAKE),
+                OptionalLong.empty())));
     apply.accept(
         certBlock(
             200,
             0xB2,
             0x20,
-            new Cert.DelegStaking(Credential.keyHash(STAKE), new Cert.Delegatee.Stake(POOL))));
+            new Cert.DelegStaking(
+                com.zw3rk.bean.ledger.conway.Credential.keyHash(STAKE),
+                new Cert.Delegatee.Stake(POOL))));
     apply.accept(
         certBlock(
             300,
             0xC3,
             0x30,
-            new Cert.UnRegStaking(Credential.keyHash(STAKE), OptionalLong.empty())));
+            new Cert.UnRegStaking(
+                com.zw3rk.bean.ledger.conway.Credential.keyHash(STAKE),
+                OptionalLong.empty())));
   }
 
   private static IngestBlock certBlock(long slot, int hashFill, int txFill, Cert cert) {
