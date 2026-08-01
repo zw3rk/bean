@@ -154,6 +154,43 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner positive bundle did not emit its canonical manifest SHA"
 done
 
+bundle=$(make_bundle zw3rk positive-mixed-lock-state)
+chmod u+w "$bundle/bean-platform/gradle.lockfile" "$bundle/manifest.tsv"
+printf 'empty=testRuntimeClasspath\n' >>"$bundle/bean-platform/gradle.lockfile"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+if ! output=$(
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION" 2>&1
+); then
+  fail "valid mixed coordinate and empty lock state failed: $output"
+fi
+[[ "$output" == bundle_sha256=* ]] \
+  || fail "mixed lock-state bundle did not emit its canonical manifest SHA"
+
+bundle=$(make_bundle zw3rk positive-reviewed-metadata-closure)
+chmod u+w \
+  "$bundle/gradle" "$bundle/gradle/verification-metadata.xml" "$bundle/manifest.tsv"
+perl -0pi -e '
+  s#</components>#    <component group="org.example.parent" name="reviewed-parent" version="3.0">
+      <artifact name="reviewed-parent-3.0.pom">
+        <sha256 value="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          origin="Reviewed candidate dependency metadata closure fixture"/>
+      </artifact>
+    </component>
+  </components>#
+' "$bundle/gradle/verification-metadata.xml"
+write_manifest zw3rk "$bundle"
+freeze_bundle "$bundle"
+if ! output=$(
+  "$VERIFIER" --repository "$ROOT" --bundle "$bundle" --owner zw3rk \
+    --cut-sha "$CUT_SHA" --version "$VERSION" 2>&1
+); then
+  fail "valid reviewed metadata closure failed: $output"
+fi
+[[ "$output" == bundle_sha256=* ]] \
+  || fail "reviewed metadata-closure bundle did not emit its canonical manifest SHA"
+
 expect_failure "nested repository path" \
   "repository must be its true Git top-level" \
   "$VERIFIER" --repository "$REVIEW_REPOSITORY/subdirectory" \
