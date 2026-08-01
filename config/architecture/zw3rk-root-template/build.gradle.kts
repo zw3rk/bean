@@ -16,8 +16,10 @@ allprojects {
 subprojects {
     configurations.configureEach {
         resolutionStrategy {
-            failOnDynamicVersions()
-            failOnChangingVersions()
+            if (!gradle.startParameter.isWriteDependencyLocks) {
+                failOnDynamicVersions()
+                failOnChangingVersions()
+            }
             eachDependency {
                 if (requested.group == "com.zw3rk.bean" && requested.version != null) {
                     check(requested.version == exactZw3rkArtifactVersion) {

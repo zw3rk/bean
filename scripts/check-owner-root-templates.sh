@@ -470,10 +470,13 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless $build =~ /^\s*version\s*=\s*"0[.]0[.]0-structural"\s*$/m;
   fail("$owner build root must not declare dependency resolution or cross-project dependencies")
     if $build =~ /\b(?:repositories|dependencies)\s*\{|\bproject\s*\(/;
-  fail("$owner build root does not reject dynamic or changing dependency versions")
-    unless $build =~ /\bfailOnDynamicVersions\s*\(\)/
-      && $build =~ /\bfailOnChangingVersions\s*\(\)/
-      && index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
+  fail("$owner build root does not narrowly suspend non-reproducible-version rejection while writing locks")
+    unless (() = $build =~ /\bfailOnDynamicVersions\s*\(\)/g) == 1
+      && (() = $build =~ /\bfailOnChangingVersions\s*\(\)/g) == 1
+      && $build =~
+        /if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnDynamicVersions\s*\(\)\s*failOnChangingVersions\s*\(\)\s*\}/s;
+  fail("$owner build root does not enforce the exact immutable zw3rk version")
+    unless index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
       && index($build, 'requested.group == "com.zw3rk.bean"') >= 0;
   fail("$owner build root does not lock every project in strict mode")
     unless index($build, "import org.gradle.api.artifacts.dsl.LockMode\n") == 0
