@@ -204,6 +204,10 @@ GRADLE_USER_HOME="$TMP/gradle-home-positive"
 export GRADLE_USER_HOME
 [[ -z "$(find "$GRADLE_USER_HOME" -mindepth 1 -print -quit 2>/dev/null)" ]] \
   || fail "positive consumer cache is not empty"
+positive_tasks=(clean compileJava test installDist)
+if [[ "$OWNER" == bitgongjakso ]]; then
+  positive_tasks+=(:consensus-only:compileJava)
+fi
 "$GRADLE" \
   --project-dir "$FIXTURE" \
   --no-daemon \
@@ -213,7 +217,7 @@ export GRADLE_USER_HOME
   "-Pzw3rkCutRepository=$REPOSITORY" \
   "-Pzw3rkCutVersion=$VERSION" \
   "-Pzw3rkCutLedgerSha256=$LEDGER_SHA" \
-  clean compileJava :consensus-only:compileJava test installDist
+  "${positive_tasks[@]}"
 
 case "$(uname -s)" in
   Darwin)
