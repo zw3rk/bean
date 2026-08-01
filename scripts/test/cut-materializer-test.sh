@@ -136,6 +136,146 @@ expect_failure "missing overlay" "committed overlay is absent" \
   --owner kalxas --overlay config/architecture/absent-root-template \
   --output "$TMP/missing-overlay" --evidence "$TMP/missing-overlay.evidence"
 
+historical_baseline="$TMP/historical-gitleaks-baseline"
+mkdir -p "$historical_baseline"
+git -C "$historical_baseline" init -q
+git -C "$historical_baseline" config user.name "Historical Gitleaks fixture"
+git -C "$historical_baseline" config user.email \
+  "historical-gitleaks@example.invalid"
+historical_path=historical-credential.properties
+current_reviewed_path=current-reviewed-credential.properties
+printf '%s\n' \
+  'payment_credential=0123456789abcdef0123456789abcdef0123456789abcdef01234567' \
+  >"$historical_baseline/$historical_path"
+printf '%s\n' \
+  'api_key = "Z5D31YJ7r1Qn8VgT2pL9mK4xC6bH0sWa"' \
+  >"$historical_baseline/$current_reviewed_path"
+cut_fixture_commit "$historical_baseline" "fixture: add historical false positive"
+historical_commit=$(git -C "$historical_baseline" rev-parse HEAD)
+historical_blob=$(
+  git -C "$historical_baseline" rev-parse "$historical_commit:$historical_path"
+)
+current_reviewed_blob=$(
+  git -C "$historical_baseline" \
+    rev-parse "$historical_commit:$current_reviewed_path"
+)
+historical_blob_sha256=$(
+  git -C "$historical_baseline" cat-file blob "$historical_blob" \
+    | shasum -a 256 \
+    | awk '{print $1}'
+)
+current_reviewed_blob_sha256=$(
+  git -C "$historical_baseline" cat-file blob "$current_reviewed_blob" \
+    | shasum -a 256 \
+    | awk '{print $1}'
+)
+[[ "$historical_commit" =~ ^[0-9a-f]{40}$ \
+  && "$historical_blob" =~ ^[0-9a-f]{40}$ \
+  && "$current_reviewed_blob" =~ ^[0-9a-f]{40}$ \
+  && "$historical_blob_sha256" =~ ^[0-9a-f]{64}$ \
+  && "$current_reviewed_blob_sha256" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "historical Gitleaks fixture lacks exact commit/blob identities"
+
+printf '%s\n' 'payment_credential=fixture-current-safe-value' \
+  >"$historical_baseline/$historical_path"
+cut_fixture_commit "$historical_baseline" "fixture: change current false-positive bytes"
+current_blob=$(git -C "$historical_baseline" rev-parse "HEAD:$historical_path")
+current_blob_sha256=$(
+  git -C "$historical_baseline" cat-file blob "$current_blob" \
+    | shasum -a 256 \
+    | awk '{print $1}'
+)
+[[ "$current_blob" =~ ^[0-9a-f]{40}$ \
+  && "$current_blob_sha256" =~ ^[0-9a-f]{64}$ \
+  && "$current_blob_sha256" != "$historical_blob_sha256" ]] \
+  || fail "historical and current Gitleaks fixture blobs are not distinct"
+
+historical_fingerprint="$historical_commit:$historical_path:generic-api-key:1"
+current_fingerprint="$current_reviewed_path:generic-api-key:1"
+current_history_fingerprint="$historical_commit:$current_reviewed_path:generic-api-key:1"
+printf '%s\n' "$current_fingerprint" \
+  >"$historical_baseline/.gitleaksignore"
+printf '%s\n' \
+  $'fingerprint\tsha256' \
+  "$current_fingerprint"$'\t'"$current_reviewed_blob_sha256" \
+  >"$historical_baseline/.gitleaksignore.sha256"
+printf '%s\n' \
+  $'fingerprint\tblob\tsha256' \
+  "$historical_fingerprint"$'\t'"$historical_blob"$'\t'"$historical_blob_sha256" \
+  >"$historical_baseline/.gitleaks-history.sha256"
+cut_fixture_commit "$historical_baseline" \
+  "fixture: bind historical finding to its exact blob"
+
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-baseline --staging "$historical_baseline"
+(
+  cd "$historical_baseline"
+  gitleaks detect --no-banner --redact --no-git --source . \
+    --gitleaks-ignore-path .gitleaksignore >/dev/null
+) || fail "current-tree Gitleaks review did not remain independent"
+
+empty_history_ignore="$TMP/empty-history-gitleaksignore"
+history_report="$TMP/historical-gitleaks-report.json"
+history_scan="$TMP/historical-gitleaks-scan"
+: >"$empty_history_ignore"
+git clone -q --no-local "$historical_baseline" "$history_scan"
+rm "$history_scan/.gitleaksignore"
+[[ ! -e "$history_scan/.gitleaksignore" \
+  && ! -L "$history_scan/.gitleaksignore" ]] \
+  || fail "full-history Gitleaks scan retained a repository ignore file"
+gitleaks git --no-banner --redact --exit-code 0 \
+  --gitleaks-ignore-path "$empty_history_ignore" \
+  --report-format json --report-path "$history_report" \
+  "$history_scan" >/dev/null
+[[ -s "$history_report" ]] \
+  || fail "unignored full-history Gitleaks scan emitted no findings"
+history_fingerprints=$(
+  perl -MJSON::PP -0777 -e '
+    my $report = decode_json(<>);
+    print join("\n", sort map { $_->{Fingerprint} // "" } @{$report}), "\n";
+  ' "$history_report"
+)
+expected_history_fingerprints=$(printf '%s\n' \
+  "$current_history_fingerprint" "$historical_fingerprint" | LC_ALL=C sort)
+[[ "$history_fingerprints" == "$expected_history_fingerprints" ]] \
+  || fail "full-history Gitleaks report differs from both exact reviewed findings"
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-history-baseline \
+  --staging "$historical_baseline" --report "$history_report"
+
+current_digest_baseline="$TMP/current-digest-gitleaks-baseline"
+git clone -q --no-local "$historical_baseline" "$current_digest_baseline"
+printf '%s\n' \
+  $'fingerprint\tblob\tsha256' \
+  "$historical_fingerprint"$'\t'"$historical_blob"$'\t'"$current_blob_sha256" \
+  >"$current_digest_baseline/.gitleaks-history.sha256"
+expect_failure "current-tip digest for historical Gitleaks finding" \
+  "historical Gitleaks blob digest mismatch" \
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+    verify-gitleaks-history-baseline \
+    --staging "$current_digest_baseline" --report "$history_report"
+
+current_only_baseline="$TMP/current-only-gitleaks-baseline"
+git clone -q --no-local "$historical_baseline" "$current_only_baseline"
+printf '%s\n' \
+  "$current_fingerprint" \
+  "$historical_path:generic-api-key:1" \
+  >"$current_only_baseline/.gitleaksignore"
+printf '%s\n' \
+  $'fingerprint\tsha256' \
+  "$current_fingerprint"$'\t'"$current_reviewed_blob_sha256" \
+  "$historical_path:generic-api-key:1"$'\t'"$current_blob_sha256" \
+  >"$current_only_baseline/.gitleaksignore.sha256"
+printf '%s\n' $'fingerprint\tblob\tsha256' \
+  >"$current_only_baseline/.gitleaks-history.sha256"
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-baseline --staging "$current_only_baseline"
+expect_failure "changed historical bytes claimed by current-tree review" \
+  "historical Gitleaks finding differs from reviewed current bytes" \
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+    verify-gitleaks-history-baseline \
+    --staging "$current_only_baseline" --report "$history_report"
+
 changed_baseline="$TMP/changed-baseline-source"
 git clone -q "$fixture" "$changed_baseline"
 git -C "$changed_baseline" config user.name "Changed baseline fixture"
