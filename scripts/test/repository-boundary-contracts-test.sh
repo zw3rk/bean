@@ -59,14 +59,16 @@ repeat=$("$CHECKER" "$ROOT" 2>&1) \
 assert_contains "catalog pass" "$output" \
   $'PASS\tRepository-boundary contract catalog is complete'
 assert_contains "catalog hash" "$output" \
-  $'CATALOG\tsha256=88c6031104cbd2d70d5b33203be50d88f854be2a6e7557b53b27299008b06e1d\trows=48'
+  $'CATALOG\tsha256=c64334336e980ac55f9a3212fd75092014bfe87b2e4aba6dfabd94de9db4a76a\trows=48'
 assert_contains "catalog scope" "$output" $'SCOPE\tcontracts=48\tcategories=9'
 assert_contains "source blockers remain explicit" "$output" \
-  $'STATUS\tSOURCE-BLOCKED\tcount=1'
+  $'STATUS\tSOURCE-BLOCKED\tcount=0'
 assert_contains "source-ready contracts remain explicit" "$output" \
-  $'STATUS\tSOURCE-READY\tcount=41'
+  $'STATUS\tSOURCE-READY\tcount=42'
 assert_contains "deploy blockers remain explicit" "$output" \
   $'STATUS\tDEPLOY-BLOCKED\tcount=6'
+assert_contains "deploy-ready contracts remain explicit" "$output" \
+  $'STATUS\tDEPLOY-READY\tcount=0'
 
 fixture="$TMP/source"
 git clone -q --shared "$ROOT" "$fixture"
@@ -100,9 +102,10 @@ resort_catalog() {
   mv "$catalog.sorted" "$catalog"
 }
 
-expect_failure "source readiness rejects unresolved hard contracts" \
-  "--require-source-ready rejects 1 unresolved hard-source contracts" \
-  "$CHECKER" --require-source-ready "$fixture"
+source_ready_output=$("$CHECKER" --require-source-ready "$fixture" 2>&1) \
+  || fail "source readiness rejected the closed catalog: $source_ready_output"
+assert_contains "source readiness accepts the closed catalog" "$source_ready_output" \
+  $'STATUS\tSOURCE-BLOCKED\tcount=0'
 
 printf '%s\n' \
   $'ARTIFACT-TEST-FIXTURES-V0\tsource-artifact\tzw3rk\trepo:testkit\tkalxas\tartifact:accepted-test-fixtures\t0.x-proposed-fixtures\tlockstep-0.x\trepo:config/architecture/bean-supported-api.tsv\tmanual-versioned\tbash scripts/check-bean-supported-api.sh\tbash scripts/test/bean-supported-api-test.sh\tadditive-fixture-version-then-consumer-migration\tsource:CUT-06:owner=zw3rk:predicate=accepted-test-fixture-family\tD-02B\tSOURCE-BLOCKED' \
@@ -160,12 +163,24 @@ expect_failure "unauthorized deployment gate" \
   "$CHECKER" "$fixture"
 restore_catalog
 
-perl -pi -e \
-  'if (/^API-JAVA-BITGONG-V0\t/) { s/\tsource:landed\t/\tsource:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted\t/; s/\tSOURCE-READY$/\tSOURCE-BLOCKED/ } elsif (/^ARTIFACT-BOM-V0\t/) { s/\tsource:CUT-06:owner=zw3rk:predicate=immutable-artifact-family-accepted\t/\tsource:landed\t/; s/\tSOURCE-BLOCKED$/\tSOURCE-READY/ }' \
-  "$catalog"
+perl -pi -e '
+  if (/^(ARTIFACT-BOM-V0|DEPLOY-SENTRY-FLY-V1)\t/) {
+    chomp;
+    @f = split(/\t/, $_, -1);
+    if ($f[0] eq "ARTIFACT-BOM-V0") {
+      $f[1] = "deploy-surface";
+      $f[13] = "deploy:PKG-12D:owner=kalxas:predicate=sentry-canary-green";
+      $f[15] = "DEPLOY-BLOCKED";
+    } else {
+      $f[1] = "source-artifact";
+      $f[13] = "source:landed";
+      $f[15] = "SOURCE-READY";
+    }
+    $_ = join("\t", @f) . "\n";
+  }' "$catalog"
 resort_catalog
-expect_failure "gate and status swap preserves aggregate counts" \
-  "closed semantic mapping differs for API-JAVA-BITGONG-V0" \
+expect_failure "category, gate, and status swap preserves aggregate counts" \
+  "closed semantic mapping differs for ARTIFACT-BOM-V0" \
   "$CHECKER" "$fixture"
 restore_catalog
 
