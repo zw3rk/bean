@@ -34,6 +34,7 @@ final class NeutralBlockTransactionSourceClosureTest {
           "bean-index/src/main/java/com/zw3rk/bean/index/HandleIndex.java",
           "bean-index/src/main/java/com/zw3rk/bean/index/IngestBlock.java",
           "bean-index/src/main/java/com/zw3rk/bean/index/LedgerProjection.java",
+          "bean-index/src/main/java/com/zw3rk/bean/index/OutputRef.java",
           "bean-index/src/main/java/com/zw3rk/bean/index/SundaeV3FastBackfill.java",
           "bean-index/src/main/java/com/zw3rk/bean/index/TxMetadataProjection.java",
           "bean-index/src/main/java/com/zw3rk/bean/index/dex/DexBlockStep.java",
