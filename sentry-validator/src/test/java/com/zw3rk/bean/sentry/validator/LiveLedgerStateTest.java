@@ -90,7 +90,7 @@ final class LiveLedgerStateTest {
     Set<String> spent = spentInBlock(body);
     HexFormat hex = HexFormat.of();
 
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       assertTrue(state.tip().isEmpty(), "no tip before any block is applied");
       state.applyBlock(new LedgerStatePoint(view.header().slot(), view.headerHash()), raw);
       assertEquals(view.header().slot(), state.tip().orElseThrow().slot());
@@ -145,7 +145,7 @@ final class LiveLedgerStateTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(0, new byte[32]),
             List.of(ValidatorTestState.output(spentInput.txId(), spentInput.index(), someTxOut)))) {
@@ -161,7 +161,7 @@ final class LiveLedgerStateTest {
 
   @Test
   void absentInputResolvesEmpty(@TempDir Path dir) throws Exception {
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       byte[] txId = new byte[32];
       txId[0] = (byte) 0xAB;
       assertTrue(state.resolve(txId, 0).isEmpty(), "unknown input resolves empty");
@@ -182,7 +182,7 @@ final class LiveLedgerStateTest {
     byte[] suppliedPparams = PP_RAW.clone();
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             suppliedPparams,
             new LedgerStatePoint(0, new byte[32]),
             List.of(ValidatorTestState.output(txId, 2, txOut)))) {
@@ -212,7 +212,7 @@ final class LiveLedgerStateTest {
   void repinUpdatesProtocolParamsAndHash(@TempDir Path dir) throws Exception {
     byte[] raw2 = PP_RAW.clone();
     raw2[raw2.length - 1] = 1;
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       String before = state.protocolParamsHash();
       state.repin(raw2); // a governance ParameterChange re-pins the exact bytes
       raw2[0] ^= 0x7F;
@@ -234,7 +234,7 @@ final class LiveLedgerStateTest {
     BlockView view = BlockView.decode(raw);
     long slot = view.header().slot();
 
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       state.applyBlock(new LedgerStatePoint(slot, view.headerHash()), raw);
       assertEquals(slot, state.tip().orElseThrow().slot());
 
@@ -267,7 +267,7 @@ final class LiveLedgerStateTest {
             List.of(
                 new LedgerTransactionProjection.Output(
                     new byte[29], new LedgerTransactionProjection.Value(1, List.of()))));
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       assertThrows(
           IllegalArgumentException.class,
           () ->
@@ -286,7 +286,7 @@ final class LiveLedgerStateTest {
             List.of(new LedgerTransactionProjection.Input(first.transaction().txId(), 0)), 900_000);
     LedgerIndexingProjection.IndexingView second = projection(secondBody, true);
 
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       state.applyProjectedBlock(new LedgerStatePoint(1, filled(0x66)), List.of(first, second));
       assertTrue(
           state.resolve(first.transaction().txId(), 0).isEmpty(),
@@ -337,7 +337,7 @@ final class LiveLedgerStateTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(0, filled(0)),
             List.of(

@@ -112,7 +112,7 @@ final class Phase2DryRunTest {
 
   private static LiveLedgerState seeded(Path dir, byte[] inTxId, long coin) throws IOException {
     return ValidatorTestState.seeded(
-        dir,
+        dir.resolve("utxo"),
         PP_RAW,
         new LedgerStatePoint(10, filled(32, 0)),
         java.util.List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(coin))));

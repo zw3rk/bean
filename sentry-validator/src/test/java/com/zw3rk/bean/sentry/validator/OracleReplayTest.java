@@ -103,7 +103,7 @@ final class OracleReplayTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(10, filled(32, 0)),
             List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(1_170_000))))) {
@@ -135,7 +135,7 @@ final class OracleReplayTest {
     byte[] body = txBody(filled(32, 0x22), 0, 1_000_000, 170_000);
     try (LiveLedgerState state =
         ValidatorTestState.at(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(5, filled(32, 0)),
             LiveLedgerState.SECURITY_PARAM_K)) {
@@ -163,7 +163,7 @@ final class OracleReplayTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(20, filled(32, 0)),
             List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(1_170_000))))) {
@@ -190,7 +190,7 @@ final class OracleReplayTest {
         OracleReplayTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
       raw = in.readAllBytes();
     }
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       OracleReplay.Result r =
           OracleReplay.run("preview", state, new DryRunValidator(0), List.of(raw).iterator(), 100);
       assertTrue(r.validated() > 0, "the real block has is_valid txs to validate");

@@ -77,7 +77,8 @@ final class DryRunValidatorTest {
     CapturedTxFeed.CapturedTx captured = capturedTx();
     LedgerStatePoint base = new LedgerStatePoint(5, new byte[32]);
     try (LiveLedgerState state =
-        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
+        ValidatorTestState.at(
+            dir.resolve("utxo"), PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       assertTrue(
           new DryRunValidator(0).validate(captured, state).settled(),
           "at the snapshot base the tip is settled (reorg-proof)");
@@ -91,7 +92,7 @@ final class DryRunValidatorTest {
   @Test
   void rejectsWhenInputsDoNotResolveAtTheTip(@TempDir Path dir) throws Exception {
     CapturedTxFeed.CapturedTx captured = capturedTx();
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       DryRunValidator.Verdict v = new DryRunValidator(0).validate(captured, state);
       assertEquals(DryRunValidator.Result.REJECT, v.result(), "no inputs resolve ⇒ reject at tip");
       assertFalse(v.rejectReason().isBlank(), "a reject must carry a reason");
@@ -138,7 +139,7 @@ final class DryRunValidatorTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             new LedgerStatePoint(10, new byte[32]),
             java.util.List.of(ValidatorTestState.output(inTxId, 0, seedOut)))) {
@@ -171,7 +172,7 @@ final class DryRunValidatorTest {
     tipHash[0] = (byte) 0xC0;
     LedgerStatePoint tip = new LedgerStatePoint(987_654L, tipHash);
     try (LiveLedgerState state =
-        ValidatorTestState.at(dir, PP_RAW, tip, LiveLedgerState.SECURITY_PARAM_K)) {
+        ValidatorTestState.at(dir.resolve("utxo"), PP_RAW, tip, LiveLedgerState.SECURITY_PARAM_K)) {
       DryRunValidator.Verdict v = new DryRunValidator(0).validate(captured, state);
       assertEquals(987_654L, v.tipSlot(), "the verdict is relative to the live tip's slot");
       assertEquals(HexFormat.of().formatHex(tipHash), v.tipHash());
@@ -191,7 +192,7 @@ final class DryRunValidatorTest {
     LedgerStatePoint tip = new LedgerStatePoint(100L, new byte[32]);
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             tip,
             java.util.List.of(ValidatorTestState.output(input.txId(), input.index(), aTxOut)))) {
@@ -241,7 +242,7 @@ final class DryRunValidatorTest {
   @Test
   void acceptsTheFacadeOwnedSlotClock(@TempDir Path dir) throws Exception {
     LedgerDryRun.SlotClock clock = new LedgerDryRun.SlotClock(0, 100, 20_000, 1_000);
-    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir.resolve("utxo"), PP_RAW)) {
       DryRunValidator.Verdict verdict = new DryRunValidator(0, clock).validate(capturedTx(), state);
       assertEquals(DryRunValidator.REJECT_UNRESOLVED_INPUT, verdict.rejectClass());
     }

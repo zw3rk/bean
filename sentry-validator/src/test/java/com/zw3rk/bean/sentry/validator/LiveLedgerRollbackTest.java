@@ -104,7 +104,8 @@ final class LiveLedgerRollbackTest {
     Transaction.Input created = survivingOutput(raw);
 
     try (LiveLedgerState state =
-        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
+        ValidatorTestState.at(
+            dir.resolve("utxo"), PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
       assertTrue(
           state.resolve(created.txId(), created.index()).isPresent(),
@@ -141,7 +142,7 @@ final class LiveLedgerRollbackTest {
 
     try (LiveLedgerState state =
         ValidatorTestState.seeded(
-            dir,
+            dir.resolve("utxo"),
             PP_RAW,
             base,
             List.of(
@@ -172,7 +173,8 @@ final class LiveLedgerRollbackTest {
     Transaction.Input created = survivingOutput(raw);
 
     try (LiveLedgerState state =
-        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
+        ValidatorTestState.at(
+            dir.resolve("utxo"), PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
       state.rollbackTo(new LedgerStatePoint(1, filled(32, 0x77))); // unknown — below the window
       assertTrue(
@@ -229,7 +231,8 @@ final class LiveLedgerRollbackTest {
     Transaction.Input created = survivingOutput(raw);
 
     try (LiveLedgerState state =
-        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
+        ValidatorTestState.at(
+            dir.resolve("utxo"), PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
       state.rollbackTo(base);
       state.applyBlock(p1, raw); // re-adopt the block after the reorg
