@@ -20,7 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
-import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.time.Duration;
@@ -127,7 +127,7 @@ public final class RelayTxForwarder implements TxConsumer, TxProvider {
       if (queue.size() >= maxBuffered || bufferedBytes + tx.length > maxBufferedBytes) {
         return;
       }
-      queue.addLast(new Entry(txId, TxSubmission2.txWireSize(tx.length), tx));
+      queue.addLast(new Entry(txId, TxSubmission2WireSizes.txWireSize(tx.length), tx));
       ids.add(key);
       bufferedBytes += tx.length;
       bumpChangeVersion(); // wake the upstream announce loop parked in awaitChange (#197)
