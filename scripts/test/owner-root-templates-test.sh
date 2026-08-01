@@ -265,6 +265,9 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner verification metadata lacks the zw3rk ledger-binding marker"
   grep -Fq 'LockMode.STRICT' "$template/build.gradle.kts" \
     || fail "$owner root build does not use strict dependency locking"
+  grep -Fq 'if (!gradle.startParameter.isWriteDependencyLocks)' \
+    "$template/build.gradle.kts" \
+    || fail "$owner root build does not narrowly suspend non-reproducible-version rejection while writing locks"
   grep -Fq 'LockMode.STRICT' "$template/buildSrc/build.gradle.kts" \
     || fail "$owner buildSrc build does not use strict dependency locking"
   [[ "$(grep -Fc 'gradlePluginPortal()' "$template/settings.gradle.kts")" -eq 1 ]] \
@@ -349,6 +352,15 @@ printf '\nrepositories { mavenLocal() }\n' \
   >>"$fixture/config/architecture/kalxas-root-template/gradle.properties"
 expect_failure "local dependency fallback" \
   "kalxas root contains forbidden dependency fallback syntax" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+kalxas_build="$fixture/config/architecture/kalxas-root-template/build.gradle.kts"
+perl -pi -e \
+  's/if \(!gradle[.]startParameter[.]isWriteDependencyLocks\)/if (!providers.gradleProperty("writeLocks").isPresent)/' \
+  "$kalxas_build"
+expect_failure "lock-writing exception cannot be caller-controlled" \
+  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
   "$CHECKER" "$fixture"
 restore_fixture
 
