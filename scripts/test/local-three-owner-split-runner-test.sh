@@ -23,6 +23,36 @@ expect_failure() {
     || fail "$label: expected '$expected', got: $output"
 }
 
+assert_clean_repository_identity() {
+  local repository=$1
+  local expected_head=$2
+  local expected_tree=$3
+  local label=$4
+  local actual_head actual_tree status
+  actual_head=$(git -C "$repository" rev-parse HEAD)
+  [[ "$actual_head" == "$expected_head" ]] \
+    || fail "$label changed source HEAD"
+  actual_tree=$(git -C "$repository" rev-parse 'HEAD^{tree}')
+  [[ "$actual_tree" == "$expected_tree" ]] \
+    || fail "$label changed source HEAD tree"
+  status=$(git -C "$repository" status --porcelain=v1 --untracked-files=all)
+  [[ -z "$status" ]] || fail "$label left the source repository dirty"
+}
+
+assert_no_rejected_runner_state() {
+  local candidate
+  for candidate in \
+    "$TMP/coordinator/transaction" \
+    "$TMP/zw3rk-prune-rehearsal" \
+    "$TMP/kalxas.evidence/plan.properties" \
+    "$TMP/kalxas.evidence/state.properties" \
+    "$TMP/bitgongjakso.evidence/plan.properties" \
+    "$TMP/bitgongjakso.evidence/state.properties"; do
+    [[ ! -e "$candidate" && ! -L "$candidate" ]] \
+      || fail "runner created rejected transaction/finalization state: $candidate"
+  done
+}
+
 commit_all() {
   local repository=$1
   local message=$2
@@ -303,6 +333,17 @@ cp "$ROOT/scripts/architecture/verify-owner-cold-proof-bundle.sh" \
 chmod +x "$source_repository/scripts/architecture/verify-owner-cold-proof-bundle.sh"
 commit_all "$source_repository" "fixture: complete source closure"
 cut_sha=$(git -C "$source_repository" rev-parse HEAD)
+source_head_before=$(git -C "$source_repository" rev-parse HEAD)
+source_tree_before=$(git -C "$source_repository" rev-parse 'HEAD^{tree}')
+source_status_before=$(
+  git -C "$source_repository" status --porcelain=v1 --untracked-files=all
+)
+[[ "$source_head_before" == "$cut_sha" ]] \
+  || fail "source fixture HEAD does not equal CUT_SHA before the runner"
+[[ -n "$source_tree_before" ]] \
+  || fail "source fixture has no readable HEAD tree before the runner"
+[[ -z "$source_status_before" ]] \
+  || fail "source fixture is dirty before the runner"
 version="0.1.0-cut.${cut_sha:0:12}"
 
 kalxas_owner_proof_bundle="$TMP/kalxas-owner-proof"
@@ -372,8 +413,15 @@ for rejected_word in prepare publish recover rollback resume sealed archive fina
   [[ "$help" != *"$rejected_word"* ]] \
     || fail "help retains rejected transaction concept: $rejected_word"
 done
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "runner help"
 
 "$RUNNER" "${common_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "successful materialization"
+assert_no_rejected_runner_state
 [[ $(wc -l <"$gate_log" | tr -d ' ') == 9 ]] \
   || fail "runner did not execute all nine strict source-closure gates"
 physical_source=$(cd "$source_repository" && pwd -P)
@@ -433,6 +481,9 @@ snapshot_evidence "$TMP/bitgongjakso.evidence" "$TMP/bitgong.evidence.first"
 
 expect_failure "existing output" "output already exists" \
   "$RUNNER" "${common_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "existing-output rejection"
 
 rm -rf \
   "$TMP/kalxas" "$TMP/kalxas.evidence" \
@@ -440,6 +491,10 @@ rm -rf \
 : >"$gate_log"
 : >"$cold_log"
 "$RUNNER" "${common_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "delete-and-rerun materialization"
+assert_no_rejected_runner_state
 snapshot_repository "$TMP/kalxas" "$TMP/kalxas.repository.second"
 snapshot_repository "$TMP/bitgongjakso" "$TMP/bitgong.repository.second"
 snapshot_evidence "$TMP/kalxas.evidence" "$TMP/kalxas.evidence.second"
@@ -470,6 +525,9 @@ done
 expect_failure "missing owner proof" \
   "missing required option for kalxas_owner_proof_bundle" \
   "$RUNNER" "${missing_proof_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "missing-owner-proof rejection"
 [[ ! -e "$TMP/kalxas" && ! -e "$TMP/bitgongjakso" ]] \
   || fail "missing owner proof rejection created output"
 
@@ -487,6 +545,9 @@ for index in "${!tampered_args[@]}"; do
 done
 expect_failure "tampered owner proof" "bundle payload SHA-256 mismatch" \
   "$RUNNER" "${tampered_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "tampered-owner-proof rejection"
 [[ ! -e "$TMP/kalxas" && ! -e "$TMP/bitgongjakso" ]] \
   || fail "tampered owner proof rejection created output"
 
@@ -505,6 +566,9 @@ expect_failure "post-verification proof mutation" \
   "Kalxas owner proof manifest changed after initial verification" \
   env BEAN_SPLIT_TEST_MUTATE_PROOF="$mutable_proof" \
     "$RUNNER" "${mutable_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "post-verification-proof-mutation rejection"
 [[ $(<"$protected_www/index.html") == protected ]] \
   || fail "post-verification proof mutation escaped the disposable owner output"
 rm -rf \
@@ -515,6 +579,9 @@ expect_failure "cold target dirties owner" \
   "kalxas materialized repository is dirty after cold check" \
   env BEAN_SPLIT_TEST_DIRTY_AFTER_COLD=kalxas \
     "$RUNNER" "${common_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "dirty-owner-output rejection"
 [[ -n $(git -C "$TMP/kalxas" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "cold dirtying fixture did not modify the Kalxas output"
 
@@ -530,6 +597,9 @@ for index in "${!bad_args[@]}"; do
 done
 expect_failure "artifact tuple cut" "artifact tuple CUT_SHA mismatch" \
   "$RUNNER" "${bad_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "artifact-tuple rejection"
 [[ ! -e "$TMP/kalxas" && ! -e "$TMP/bitgongjakso" ]] \
   || fail "artifact rejection created output"
 
@@ -540,6 +610,9 @@ for index in "${!inside_args[@]}"; do
 done
 expect_failure "output inside source" "Kalxas output path is inside" \
   "$RUNNER" "${inside_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "source-contained-output rejection"
 
 inside_artifact_args=("${common_args[@]}")
 for index in "${!inside_artifact_args[@]}"; do
@@ -549,15 +622,22 @@ done
 expect_failure "output inside artifact repository" \
   "Kalxas output path is inside the" \
   "$RUNNER" "${inside_artifact_args[@]}"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "artifact-contained-output rejection"
 
 printf 'dirty\n' >"$source_repository/untracked"
 expect_failure "dirty source" "source repository is not clean at CUT_SHA" \
   "$RUNNER" "${common_args[@]}"
 rm "$source_repository/untracked"
+assert_clean_repository_identity \
+  "$source_repository" "$source_head_before" "$source_tree_before" \
+  "dirty-source rejection"
 
 [[ $(git -C "$protected_www" rev-parse HEAD) == "$www_head" \
   && -z $(git -C "$protected_www" status --porcelain=v1 --untracked-files=all) ]] \
   || fail "protected www changed"
+assert_no_rejected_runner_state
 [[ -z $(find "$TMP" \( -name state.properties -o -name plan.properties \
   -o -iname '*archive*' -o -iname '*prune*' \) -print -quit) ]] \
   || fail "runner created rejected transaction/finalization state"
