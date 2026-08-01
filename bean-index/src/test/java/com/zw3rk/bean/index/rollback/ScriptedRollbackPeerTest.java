@@ -125,7 +125,7 @@ final class ScriptedRollbackPeerTest {
         IllegalArgumentException.class,
         () ->
             new ScriptedRollbackChainSyncServer(
-                null, reader, reader.firstPoint(), 2, 0, ignored -> {}));
+                reader, reader.firstPoint(), 2, 0, ignored -> {}));
   }
 
   @Test

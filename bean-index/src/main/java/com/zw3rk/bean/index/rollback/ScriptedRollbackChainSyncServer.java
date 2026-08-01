@@ -16,42 +16,39 @@
  */
 package com.zw3rk.bean.index.rollback;
 
-import com.zw3rk.bean.network.mux.MuxChannel;
-import com.zw3rk.bean.network.mux.MuxException;
-import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.Responders;
-import com.zw3rk.bean.network.protocols.Tip;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
-import com.zw3rk.bean.network.protocols.chainsync.ChainSyncRequest;
+import com.zw3rk.bean.network.protocols.api.InboundN2nListener;
+import com.zw3rk.bean.network.protocols.api.N2nResponderSession;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
- * ChainSync responder for a controlled rollback drill.
+ * Owner-local chain view that scripts one controlled rollback through the supported N2N listener.
  *
- * <p>The first {@code RequestNext} after {@code FindIntersect} emits the normal cursor-positioning
- * rollback. It then emits a configured number of real roll-forward headers and finally emits the
- * rollback event under test back to the original rollback point.
+ * <p>The provider responder supplies the mandatory cursor-positioning rollback after intersection.
+ * This view then serves a configured number of real headers and reports one reorg back to the
+ * original point through {@link #rollbackPoint(N2nResponderSession.Point)}.
  */
-public final class ScriptedRollbackChainSyncServer {
+public final class ScriptedRollbackChainSyncServer implements InboundN2nListener.ChainView {
 
-  private final MuxChannel channel;
+  private static final HexFormat HEX = HexFormat.of();
+
   private final RollbackWindowChainReader reader;
   private final Point rollbackPoint;
   private final int forwardCount;
   private final long rollbackDelayMillis;
   private final Consumer<String> eventSink;
 
-  private Point cursor;
-  private boolean cursorRollbackPending;
-  private int nextForwardWindowIndex;
+  private Point intersection;
+  private int requestCount;
   private int emittedForwards;
   private boolean emittedRealRollback;
 
   public ScriptedRollbackChainSyncServer(
-      MuxChannel channel,
       RollbackWindowChainReader reader,
       Point rollbackPoint,
       int forwardCount,
@@ -67,9 +64,9 @@ public final class ScriptedRollbackChainSyncServer {
               + " exceeds rollback window forward blocks "
               + (reader.windowSize() - 1));
     }
-    reader.block(rollbackPoint)
+    reader
+        .block(rollbackPoint)
         .orElseThrow(() -> new IllegalArgumentException("rollback point is not in the window"));
-    this.channel = channel;
     this.reader = reader;
     this.rollbackPoint = rollbackPoint;
     this.forwardCount = forwardCount;
@@ -77,95 +74,104 @@ public final class ScriptedRollbackChainSyncServer {
     this.eventSink = eventSink == null ? ignored -> {} : eventSink;
   }
 
-  public void run() {
-    try {
-      while (true) {
-        ChainSyncRequest request = channel.receive(ChainSync::decodeRequest);
-        switch (request) {
-          case ChainSyncRequest.ClientDone ignored -> {
-            return;
-          }
-          case ChainSyncRequest.FindIntersect findIntersect -> handleFindIntersect(findIntersect);
-          case ChainSyncRequest.RequestNext ignored -> handleRequestNext();
-        }
-      }
-    } catch (MuxException disconnected) {
-      // Expected when the drill client disconnects or the peer is closed.
-    } catch (RuntimeException violation) {
-      Responders.endOnViolation("scripted-rollback-chain-sync", violation);
-    }
+  @Override
+  public synchronized N2nResponderSession.Tip tip() {
+    com.zw3rk.bean.network.protocols.Tip tip =
+        emittedRealRollback ? reader.tipAt(rollbackPoint) : reader.tip();
+    return new N2nResponderSession.Tip(external(tip.point()), tip.blockNo());
   }
 
-  private void handleFindIntersect(ChainSyncRequest.FindIntersect request) {
-    Optional<Point> intersection = reader.findIntersect(request.points());
-    if (intersection.isEmpty()) {
-      channel.send(ChainSync.intersectNotFound(reader.tip()));
+  @Override
+  public synchronized Optional<N2nResponderSession.Point> findIntersect(
+      List<N2nResponderSession.Point> points) {
+    List<Point> candidates = points.stream().map(ScriptedRollbackChainSyncServer::internal).toList();
+    Optional<Point> found = reader.findIntersect(candidates);
+    if (found.isPresent()) {
+      intersection = found.orElseThrow();
+      requestCount = 0;
+      emittedForwards = 0;
+      emittedRealRollback = false;
+      emit("intersect", intersection);
+    } else {
       emit("intersect-not-found", reader.tip().point());
-      return;
     }
-    cursor = intersection.get();
-    cursorRollbackPending = true;
-    nextForwardWindowIndex = cursor.isOrigin() ? 0 : windowIndexAfter(cursor);
-    emittedForwards = 0;
-    emittedRealRollback = false;
-    channel.send(ChainSync.intersectFound(cursor, reader.tip()));
-    emit("intersect", cursor);
+    return found.map(ScriptedRollbackChainSyncServer::external);
   }
 
-  private int windowIndexAfter(Point point) {
-    for (int i = 0; i < reader.windowSize(); i++) {
-      if (reader.pointAtWindowIndex(i).equals(point)) {
-        return i + 1;
+  @Override
+  public synchronized Optional<N2nResponderSession.Header> nextHeader(
+      N2nResponderSession.Point cursor) {
+    if (emittedRealRollback || emittedForwards >= forwardCount) {
+      return Optional.empty();
+    }
+    return reader
+        .nextHeader(internal(cursor))
+        .map(header -> new N2nResponderSession.Header(external(header.point()), header.header()));
+  }
+
+  @Override
+  public Optional<byte[]> block(N2nResponderSession.Point point) {
+    return reader.block(internal(point));
+  }
+
+  @Override
+  public Optional<byte[]> peekBlock(N2nResponderSession.Point point) {
+    return reader.peekBlock(internal(point));
+  }
+
+  @Override
+  public synchronized Optional<N2nResponderSession.Point> rollbackPoint(
+      N2nResponderSession.Point cursor) {
+    if (emittedRealRollback || emittedForwards < forwardCount) {
+      return Optional.empty();
+    }
+    sleepBeforeRollback();
+    emittedRealRollback = true;
+    emit("roll-backward", rollbackPoint);
+    return Optional.of(external(rollbackPoint));
+  }
+
+  @Override
+  public boolean servesCursor(N2nResponderSession.Point cursor) {
+    Point point = internal(cursor);
+    return point.isOrigin() || reader.block(point).isPresent();
+  }
+
+  @Override
+  public synchronized void onServedForward(N2nResponderSession.Point point) {
+    emittedForwards++;
+    emit("roll-forward", internal(point));
+  }
+
+  @Override
+  public synchronized void onRequestNext() {
+    if (requestCount++ == 0 && intersection != null) {
+      emit("cursor-rollback", intersection);
+    }
+  }
+
+  @Override
+  public List<byte[]> blockRange(
+      N2nResponderSession.Point from, N2nResponderSession.Point to) {
+    Point cursor = internal(from);
+    Point last = internal(to);
+    List<byte[]> blocks = new ArrayList<>();
+    while (true) {
+      Optional<byte[]> block = reader.block(cursor);
+      if (block.isEmpty()) {
+        return List.of();
       }
-    }
-    throw new IllegalStateException("cursor disappeared from rollback window: " + point);
-  }
-
-  private void handleRequestNext() {
-    if (cursor == null) {
-      channel.send(ChainSync.intersectNotFound(reader.tip()));
-      emit("request-before-intersect", reader.tip().point());
-      return;
-    }
-    if (cursorRollbackPending) {
-      channel.send(ChainSync.rollBackward(cursor, reader.tip()));
-      cursorRollbackPending = false;
-      emit("cursor-rollback", cursor);
-      return;
-    }
-    if (emittedForwards < forwardCount) {
-      Optional<ChainReader.ServedHeader> next = reader.nextHeader(cursor);
+      blocks.add(block.orElseThrow());
+      if (cursor.equals(last)) {
+        return List.copyOf(blocks);
+      }
+      Optional<com.zw3rk.bean.network.protocols.ChainReader.ServedHeader> next =
+          reader.nextHeader(cursor);
       if (next.isEmpty()) {
-        channel.send(ChainSync.awaitReply());
-        emit("await", cursor);
-        parkUntilDisconnected();
-        return;
+        return List.of();
       }
-      ChainReader.ServedHeader header = next.get();
-      if (nextForwardWindowIndex >= reader.windowSize()
-          || !reader.pointAtWindowIndex(nextForwardWindowIndex).equals(header.point())) {
-        throw new IllegalStateException("rollback window cursor advanced unexpectedly");
-      }
-      cursor = header.point();
-      emittedForwards++;
-      nextForwardWindowIndex++;
-      reader.onServedForward(cursor);
-      channel.send(ChainSync.rollForward(header.header(), reader.tip()));
-      emit("roll-forward", cursor);
-      return;
+      cursor = next.orElseThrow().point();
     }
-    if (!emittedRealRollback) {
-      sleepBeforeRollback();
-      cursor = rollbackPoint;
-      emittedRealRollback = true;
-      Tip rollbackTip = reader.tipAt(rollbackPoint);
-      channel.send(ChainSync.rollBackward(rollbackPoint, rollbackTip));
-      emit("roll-backward", rollbackPoint);
-      return;
-    }
-    channel.send(ChainSync.awaitReply());
-    emit("await-after-rollback", cursor);
-    parkUntilDisconnected();
   }
 
   private void sleepBeforeRollback() {
@@ -179,10 +185,6 @@ public final class ScriptedRollbackChainSyncServer {
     }
   }
 
-  private void parkUntilDisconnected() {
-    channel.receive(ChainSync::decodeRequest);
-  }
-
   private void emit(String kind, Point point) {
     long blockNo = point.isOrigin() ? -1L : reader.blockNo(point);
     eventSink.accept(
@@ -194,6 +196,16 @@ public final class ScriptedRollbackChainSyncServer {
             + "\tslot="
             + point.slotNo()
             + "\thash="
-            + java.util.HexFormat.of().formatHex(point.hash()));
+            + HEX.formatHex(point.hash()));
+  }
+
+  private static N2nResponderSession.Point external(Point point) {
+    return point.isOrigin()
+        ? N2nResponderSession.Point.origin()
+        : N2nResponderSession.Point.at(point.slotNo(), point.hash());
+  }
+
+  private static Point internal(N2nResponderSession.Point point) {
+    return point.isOrigin() ? Point.ORIGIN : Point.at(point.slot(), point.hash());
   }
 }
