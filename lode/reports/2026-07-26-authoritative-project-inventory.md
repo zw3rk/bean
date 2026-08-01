@@ -30,8 +30,8 @@ classification change, edge change, or application-root change makes verificatio
 | Measure | Count |
 |---|---:|
 | Projects | 40 |
-| Direct production edges | 118 |
-| Direct test/integration edges | 18 |
+| Direct production edges | 117 |
+| Direct test/integration edges | 20 |
 | Live temporary exceptions | 0 |
 | Application distributions | 13 |
 | Unconditional libraries | 27 |
@@ -200,7 +200,6 @@ not transitive.
 | `sentry-protocol` | `api` | `sentry-event` |
 | `sentry-protocol` | `api` | `sentry-spool` |
 | `sentry-protocol` | `implementation` | `crypto` |
-| `sentry-validator` | `implementation` | `cbor` |
 | `sentry-validator` | `implementation` | `crypto` |
 | `sentry-validator` | `implementation` | `ledger-conway` |
 | `sentry-validator` | `implementation` | `network-protocols` |
@@ -221,6 +220,7 @@ These edges are reported separately and are never promoted to production depende
 |---|---|---|
 | `consensus` | `testImplementation` | `testkit` |
 | `ledger-conway` | `integrationTestImplementation` | `network-protocols` |
+| `ledger-conway` | `testImplementation` | `ledger-byron` |
 | `ledger-conway` | `testImplementation` | `testkit` |
 | `ledger-dijkstra` | `testImplementation` | `testkit` |
 | `network-protocols` | `testImplementation` | `testkit` |
@@ -236,6 +236,7 @@ These edges are reported separately and are never promoted to production depende
 | `relay-runtime` | `testImplementation` | `crypto-ffi-sodium` |
 | `relay-runtime` | `testImplementation` | `ledger-conway` |
 | `sentry-coordinator` | `testImplementation` | `sentry-protocol` |
+| `sentry-validator` | `testImplementation` | `cbor` |
 | `storage` | `testImplementation` | `testkit` |
 
 ## Live temporary exceptional edges
@@ -395,7 +396,6 @@ graph TD
   sentry_protocol -->|api| sentry_event
   sentry_protocol -->|api| sentry_spool
   sentry_protocol -->|implementation| crypto
-  sentry_validator -->|implementation| cbor
   sentry_validator -->|implementation| crypto
   sentry_validator -->|implementation| ledger_conway
   sentry_validator -->|implementation| network_protocols

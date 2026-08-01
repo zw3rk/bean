@@ -80,7 +80,7 @@ actual_output=$("$CHECKER" "$ROOT" 2>&1) || fail "current repository checker fai
 # its external distribution test. The complete accounting-provider state adds ledger-byron as an
 # independent test oracle for ledger-conway while keeping the same-layer production siblings apart.
 assert_contains "current project count" "$actual_output" \
-  "40 projects; 118 direct main edges; 19 declared test/integration edges"
+  "40 projects; 117 direct main edges; 20 declared test/integration edges"
 assert_contains "Kalxas chain model is a dependency-free owner-local leaf" "$actual_output" \
   $'PROJECT\tkalxas-chain-model\tlayer=0\towner=kalxas\trole=chain-model-library\tdisposition=move'
 assert_contains "Kalxas chain adapter is owner-local" "$actual_output" \
