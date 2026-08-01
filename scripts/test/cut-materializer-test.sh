@@ -243,6 +243,19 @@ perl "$ROOT/scripts/architecture/cut-materializer.pl" \
   verify-gitleaks-history-baseline \
   --staging "$historical_baseline" --report "$history_report"
 
+duplicate_history_report="$TMP/duplicate-history-report.json"
+perl -MJSON::PP -0777 -e '
+  my $report = decode_json(<>);
+  push @{$report}, {%{$report->[0]}};
+  print JSON::PP->new->canonical->encode($report);
+' "$history_report" >"$duplicate_history_report"
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-history-baseline \
+  --staging "$historical_baseline" --report "$duplicate_history_report" \
+  2>"$TMP/duplicate-history-report.stderr" \
+  && [[ ! -s "$TMP/duplicate-history-report.stderr" ]] \
+  || fail "duplicate traversal of one exact historical finding was rejected"
+
 missing_history_field_report="$TMP/missing-history-field-report.json"
 perl -MJSON::PP -0777 -e '
   my $report = decode_json(<>);
