@@ -377,6 +377,11 @@ public final class LeiosObservationSession implements AutoCloseable {
       if (!Arrays.equals(expectedHash, actualHash)) {
         throw new CborException("fetched endorser-block hash does not match its offer");
       }
+      List<EndorserBlock.TxRef> references = endorserBlock.references();
+      List<byte[]> transactions = block.txs();
+      if (transactions.size() != references.size()) {
+        throw new CborException("fetched transaction count does not match endorser-block refs");
+      }
       emit(
           observation(
               Kind.ENDORSER_BLOCK,
@@ -384,11 +389,6 @@ public final class LeiosObservationSession implements AutoCloseable {
               actualHash,
               Encoding.CANONICAL_REENCODED,
               endorserBlock.encode()));
-      List<EndorserBlock.TxRef> references = endorserBlock.references();
-      List<byte[]> transactions = block.txs();
-      if (transactions.size() != references.size()) {
-        throw new CborException("fetched transaction count does not match endorser-block refs");
-      }
       for (int index = 0; index < transactions.size(); index++) {
         emit(
             observation(

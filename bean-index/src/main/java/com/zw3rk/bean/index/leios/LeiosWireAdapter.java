@@ -16,90 +16,56 @@
  */
 package com.zw3rk.bean.index.leios;
 
-import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
-import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
-import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.network.protocols.api.LeiosObservationSession;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * Converts current Leios wire values into bean-index's normalized storage records.
- *
- * <p>This is the only boundary where {@code network-protocols} Leios values should enter the
- * indexer. Storage code keeps raw CBOR bytes for traceability, but does not depend on wire classes.
- */
+/** Converts neutral Leios observations into bean-index's normalized storage records. */
 public final class LeiosWireAdapter {
+
+  private static final int MAX_TRANSACTION_REFERENCES = 65_536;
 
   private LeiosWireAdapter() {}
 
-  public static LeiosEb toEb(LeiosAnnounce.BlockAnnouncement announcement, EndorserBlock eb) {
-    Objects.requireNonNull(announcement, "announcement");
-    return toEb(announcement.slot(), announcement.ebHash(), eb);
-  }
-
-  public static LeiosEb toEb(LeiosBlockNotify.BlockOffer offer, EndorserBlock eb) {
-    Objects.requireNonNull(offer, "offer");
-    return toEb(offer.slot(), offer.ebHash(), eb);
-  }
-
-  public static LeiosEb toEb(LeiosBlockNotify.BlockTxsOffer offer, EndorserBlock eb) {
-    Objects.requireNonNull(offer, "offer");
-    // BlockTxsOffer carries no slot in the CIP wire; use 0 (forward-graft #164).
-    return toEb(0L, offer.ebHash(), eb);
-  }
-
-  public static LeiosEb toEb(long observedSlot, byte[] expectedEbHash, EndorserBlock eb) {
-    byte[] expected = LeiosBytes.copyHash32(expectedEbHash, "expectedEbHash");
-    EndorserBlock block = Objects.requireNonNull(eb, "eb");
-    byte[] actual = block.id();
-    if (!Arrays.equals(expected, actual)) {
-      throw new IllegalArgumentException(
-          "endorser-block hash mismatch: expected "
-              + LeiosBytes.hex(expected)
-              + " but decoded "
-              + LeiosBytes.hex(actual));
-    }
+  public static LeiosEb toEb(LeiosObservationSession.Observation observation) {
+    LeiosObservationSession.Observation value =
+        requireKind(observation, LeiosObservationSession.Kind.ENDORSER_BLOCK);
+    long slot = value.slot().orElseThrow(() -> new IllegalArgumentException("EB slot is absent"));
+    EbProjection eb = decodeEb(value.payloadCbor());
     return new LeiosEb(
-        expected,
-        observedSlot,
-        observedSlot,
-        block.referenceCount(),
-        block.totalTxBytes(),
-        block.encode());
+        value.objectId(),
+        slot,
+        slot,
+        eb.txHashes().size(),
+        eb.totalTxBytes(),
+        value.payloadCbor());
   }
 
-  public static LeiosEbTxRefs toEbTxRefs(EndorserBlock eb) {
-    EndorserBlock block = Objects.requireNonNull(eb, "eb");
-    return toEbTxRefs(block.id(), block);
+  public static LeiosEbTxRefs toEbTxRefs(LeiosObservationSession.Observation observation) {
+    LeiosObservationSession.Observation value =
+        requireKind(observation, LeiosObservationSession.Kind.ENDORSER_BLOCK);
+    return new LeiosEbTxRefs(value.objectId(), decodeEb(value.payloadCbor()).txHashes());
   }
 
-  public static LeiosEbTxRefs toEbTxRefs(byte[] ebHash, EndorserBlock eb) {
-    EndorserBlock block = Objects.requireNonNull(eb, "eb");
-    List<byte[]> txHashes = new ArrayList<>(block.references().size());
-    for (EndorserBlock.TxRef ref : block.references()) {
-      txHashes.add(ref.txHash());
+  public static LeiosVote toVote(LeiosObservationSession.Observation observation) {
+    LeiosObservationSession.Observation value =
+        requireKind(observation, LeiosObservationSession.Kind.VOTE);
+    VoteProjection vote = decodeVote(value.payloadCbor());
+    if (!Arrays.equals(value.objectId(), vote.ebHash())) {
+      throw new IllegalArgumentException("vote object id does not match its encoded EB hash");
     }
-    return new LeiosEbTxRefs(ebHash, txHashes);
-  }
-
-  public static LeiosVote toVote(
-      com.zw3rk.bean.network.protocols.leios.LeiosVote vote) {
-    Objects.requireNonNull(vote, "vote");
-    // Forward-graft note (#164): the CIP wire LeiosVote is a sealed interface (Persistent /
-    // NonPersistent) that carries no observed slot and identifies the voter per-variant. Until the
-    // live demo-wire follow is wired onto this index, map the voter key per-variant and use slot 0
-    // (this CIP off-chain follower is not the live path — the demo wire is; see
-    // lode/research/leios/leios-index-design-synthesis.md).
-    byte[] voter =
-        switch (vote) {
-          case com.zw3rk.bean.network.protocols.leios.LeiosVote.Persistent p ->
-              voterKey(p.persistentVoterId());
-          case com.zw3rk.bean.network.protocols.leios.LeiosVote.NonPersistent n -> n.poolId();
-        };
-    return new LeiosVote(vote.ebHash(), voter, 0L, vote.voteSignature(), vote.encode());
+    return new LeiosVote(
+        value.objectId(),
+        vote.voter(),
+        value.slot().orElse(0L),
+        vote.signature(),
+        value.payloadCbor());
   }
 
   public static byte[] voterKey(long voterId) {
@@ -112,4 +78,101 @@ public final class LeiosWireAdapter {
   public static LeiosDecodeRate toDecodeRate(byte[] ebHash, int decodedTxs, int totalTxs) {
     return new LeiosDecodeRate(ebHash, decodedTxs, totalTxs);
   }
+
+  private static EbProjection decodeEb(byte[] payload) {
+    CborReader reader = reader(payload);
+    long count = reader.readMapHeader();
+    if (count < 0 || count > MAX_TRANSACTION_REFERENCES) {
+      throw new IllegalArgumentException(
+          "EB transaction reference count must be definite and at most "
+              + MAX_TRANSACTION_REFERENCES);
+    }
+    List<byte[]> hashes = new ArrayList<>(Math.toIntExact(count));
+    long totalBytes = 0;
+    for (long index = 0; index < count; index++) {
+      hashes.add(exactBytes(reader, 32, "transaction hash"));
+      totalBytes = Math.addExact(totalBytes, reader.readUInt());
+    }
+    requireComplete(reader);
+    return new EbProjection(hashes, totalBytes);
+  }
+
+  private static VoteProjection decodeVote(byte[] payload) {
+    CborReader reader = reader(payload);
+    long elements = reader.readArrayHeader();
+    long tag = reader.readUInt();
+    VoteProjection vote;
+    if (tag == 0) {
+      if (elements != 5) {
+        throw new IllegalArgumentException("persistent vote must have five elements");
+      }
+      exactBytes(reader, 8, "election id");
+      long voterId = reader.readUInt();
+      if (voterId > 0xFFFFL) {
+        throw new IllegalArgumentException("persistent voter id must be a word16");
+      }
+      vote =
+          new VoteProjection(
+              voterKey(voterId),
+              exactBytes(reader, 32, "endorser block hash"),
+              exactBytes(reader, 48, "vote signature"));
+    } else if (tag == 1) {
+      if (elements != 6) {
+        throw new IllegalArgumentException("non-persistent vote must have six elements");
+      }
+      exactBytes(reader, 8, "election id");
+      byte[] poolId = exactBytes(reader, 28, "pool id");
+      exactBytes(reader, 48, "eligibility signature");
+      vote =
+          new VoteProjection(
+              poolId,
+              exactBytes(reader, 32, "endorser block hash"),
+              exactBytes(reader, 48, "vote signature"));
+    } else {
+      throw new IllegalArgumentException("unknown Leios vote variant " + tag);
+    }
+    requireComplete(reader);
+    return vote;
+  }
+
+  private static CborReader reader(byte[] payload) {
+    Objects.requireNonNull(payload, "payload");
+    if (payload.length == 0) {
+      throw new IllegalArgumentException("payload is empty");
+    }
+    return new CborReader(MemorySegment.ofArray(payload));
+  }
+
+  private static byte[] exactBytes(CborReader reader, int size, String description) {
+    byte[] bytes = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (bytes.length != size) {
+      throw new IllegalArgumentException(description + " must be " + size + " bytes");
+    }
+    return bytes;
+  }
+
+  private static void requireComplete(CborReader reader) {
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException("trailing bytes after Leios observation payload");
+    }
+  }
+
+  private static LeiosObservationSession.Observation requireKind(
+      LeiosObservationSession.Observation observation, LeiosObservationSession.Kind expected) {
+    LeiosObservationSession.Observation value =
+        Objects.requireNonNull(observation, "observation");
+    if (value.kind() != expected) {
+      throw new IllegalArgumentException(
+          "expected " + expected + " observation, found " + value.kind());
+    }
+    return value;
+  }
+
+  private record EbProjection(List<byte[]> txHashes, long totalTxBytes) {
+    private EbProjection {
+      txHashes = List.copyOf(txHashes);
+    }
+  }
+
+  private record VoteProjection(byte[] voter, byte[] ebHash, byte[] signature) {}
 }

@@ -17,41 +17,37 @@
 package com.zw3rk.bean.index.leios;
 
 import com.zw3rk.bean.index.ingest.LeiosBackoffPolicy;
-import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
-import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyClient;
-import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
-import com.zw3rk.bean.network.protocols.leios.LeiosFetchClient;
-import com.zw3rk.bean.network.protocols.leios.LeiosVotesClient;
+import com.zw3rk.bean.network.protocols.api.LeiosObservationSession;
+import java.time.Duration;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-/** Dedicated passive follower for off-chain Leios EB/vote diffusion. */
+/** Dedicated passive follower for owner-neutral off-chain Leios observations. */
 public final class LeiosEbFollower implements LeiosFollower {
 
   public static final int DEFAULT_CREDIT = 64;
-  public static final int DEFAULT_FETCH_BATCH_SIZE = 64;
   public static final int DEFAULT_CONNECT_TIMEOUT_MILLIS = 10_000;
-  private static final long VOTE_GRACEFUL_STOP_MILLIS = 1_000L;
-  private static final int DEFAULT_SEEN_OFFERS = 8_192;
+  private static final int DEFAULT_SEEN_OBJECTS = 8_192;
+  private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
+  private static final Duration READ_TIMEOUT = Duration.ofSeconds(30);
 
   @FunctionalInterface
-  public interface ConnectionFactory {
-    Mux connect() throws Exception;
+  interface SessionFactory {
+    ObservationStream connect();
+  }
+
+  interface ObservationStream extends AutoCloseable {
+    Optional<LeiosObservationSession.Observation> poll(Duration timeout)
+        throws InterruptedException, LeiosObservationSession.ObservationException;
+
+    @Override
+    void close();
   }
 
   @FunctionalInterface
@@ -59,51 +55,18 @@ public final class LeiosEbFollower implements LeiosFollower {
     void sleep(long millis) throws InterruptedException;
   }
 
-  @FunctionalInterface
-  interface NotificationStream {
-    void run(Consumer<LeiosBlockNotify> sink) throws Exception;
-  }
-
-  interface EbFetcher {
-    List<LeiosFetch.Block> blocks(List<byte[]> ebHashes);
-
-    default void done() {}
-  }
-
-  @FunctionalInterface
-  interface VoteStream {
-    void run(Consumer<com.zw3rk.bean.network.protocols.leios.LeiosVote> sink)
-        throws Exception;
-  }
-
-  private record Offer(long slot, byte[] ebHash) {
-    Offer {
-      ebHash = LeiosBytes.copyHash32(ebHash, "ebHash");
-      if (slot < 0) {
-        throw new IllegalArgumentException("slot must be non-negative: " + slot);
-      }
-    }
-
-    byte[] copyHash() {
-      return ebHash.clone();
-    }
-  }
-
   private final LeiosIndex index;
-  private final ConnectionFactory connectionFactory;
-  private final long networkMagic;
+  private final SessionFactory sessionFactory;
   private final long retentionSlots;
-  private final int credit;
-  private final int fetchBatchSize;
-  private final int maxSeenOffers;
+  private final int maxSeenObjects;
   private final LeiosBackoffPolicy backoffPolicy;
   private final Sleeper sleeper;
   private final Consumer<String> logger;
   private final AtomicBoolean running = new AtomicBoolean();
   private final AtomicBoolean closed = new AtomicBoolean();
-  private final ArrayDeque<HashKey> seenOfferOrder = new ArrayDeque<>();
-  private final Set<HashKey> seenOffers = new HashSet<>();
-  private volatile Mux activeMux;
+  private final ArrayDeque<HashKey> seenObjectOrder = new ArrayDeque<>();
+  private final Set<HashKey> seenObjects = new HashSet<>();
+  private volatile ObservationStream activeStream;
   private volatile Thread thread;
   private volatile long highWaterSlot;
 
@@ -112,93 +75,41 @@ public final class LeiosEbFollower implements LeiosFollower {
     this(
         index,
         () ->
-            Mux.connectTcp(
-                host,
-                port,
-                DEFAULT_CONNECT_TIMEOUT_MILLIS,
-                Mux.DEFAULT_READ_TIMEOUT_MILLIS,
-                Mux.N2N_PROTOCOLS),
-        networkMagic,
+            stream(
+                LeiosObservationSession.connect(
+                    new LeiosObservationSession.Settings(
+                        host,
+                        port,
+                        networkMagic,
+                        DEFAULT_CREDIT,
+                        LeiosObservationSession.MAX_QUEUE_CAPACITY,
+                        Duration.ofMillis(DEFAULT_CONNECT_TIMEOUT_MILLIS),
+                        READ_TIMEOUT))),
         retentionSlots,
-        DEFAULT_CREDIT,
-        DEFAULT_FETCH_BATCH_SIZE,
-        DEFAULT_SEEN_OFFERS,
+        DEFAULT_SEEN_OBJECTS,
         new LeiosBackoffPolicy(),
         Thread::sleep,
         message -> System.out.println("[bean-index] " + message));
   }
 
-  public LeiosEbFollower(
-      LeiosIndex index,
-      ConnectionFactory connectionFactory,
-      long networkMagic,
-      long retentionSlots,
-      int credit,
-      int fetchBatchSize,
-      LeiosBackoffPolicy backoffPolicy,
-      Sleeper sleeper) {
-    this(
-        index,
-        connectionFactory,
-        networkMagic,
-        retentionSlots,
-        credit,
-        fetchBatchSize,
-        backoffPolicy,
-        sleeper,
-        ignored -> {});
-  }
-
   LeiosEbFollower(
       LeiosIndex index,
-      ConnectionFactory connectionFactory,
-      long networkMagic,
+      SessionFactory sessionFactory,
       long retentionSlots,
-      int credit,
-      int fetchBatchSize,
-      LeiosBackoffPolicy backoffPolicy,
-      Sleeper sleeper,
-      Consumer<String> logger) {
-    this(
-        index,
-        connectionFactory,
-        networkMagic,
-        retentionSlots,
-        credit,
-        fetchBatchSize,
-        Math.max(DEFAULT_SEEN_OFFERS, fetchBatchSize * 16),
-        backoffPolicy,
-        sleeper,
-        logger);
-  }
-
-  private LeiosEbFollower(
-      LeiosIndex index,
-      ConnectionFactory connectionFactory,
-      long networkMagic,
-      long retentionSlots,
-      int credit,
-      int fetchBatchSize,
-      int maxSeenOffers,
+      int maxSeenObjects,
       LeiosBackoffPolicy backoffPolicy,
       Sleeper sleeper,
       Consumer<String> logger) {
     this.index = Objects.requireNonNull(index, "index");
-    this.connectionFactory = Objects.requireNonNull(connectionFactory, "connectionFactory");
-    this.networkMagic = networkMagic;
+    this.sessionFactory = Objects.requireNonNull(sessionFactory, "sessionFactory");
     if (retentionSlots < 0) {
       throw new IllegalArgumentException("retentionSlots must be non-negative: " + retentionSlots);
     }
-    if (fetchBatchSize < 1) {
-      throw new IllegalArgumentException("fetchBatchSize must be >= 1");
-    }
-    if (credit < 1 || credit > 10_000) {
-      throw new IllegalArgumentException("credit must be in [1,10000]: " + credit);
+    if (maxSeenObjects < 1) {
+      throw new IllegalArgumentException("maxSeenObjects must be positive");
     }
     this.retentionSlots = retentionSlots;
-    this.credit = credit;
-    this.fetchBatchSize = fetchBatchSize;
-    this.maxSeenOffers = maxSeenOffers;
+    this.maxSeenObjects = maxSeenObjects;
     this.backoffPolicy = Objects.requireNonNull(backoffPolicy, "backoffPolicy");
     this.sleeper = Objects.requireNonNull(sleeper, "sleeper");
     this.logger = Objects.requireNonNull(logger, "logger");
@@ -217,96 +128,27 @@ public final class LeiosEbFollower implements LeiosFollower {
 
   public void runOnce() throws Exception {
     updateStatus("connecting", Optional.empty());
-    try (Mux mux = connectionFactory.connect()) {
-      activeMux = mux;
-      HandshakeResult handshake =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      if (!(handshake instanceof HandshakeResult.Accepted)) {
-        throw new IllegalStateException("Leios N2N handshake refused: " + handshake);
-      }
+    try (ObservationStream stream = sessionFactory.connect()) {
+      activeStream = stream;
       updateStatus("connected", Optional.empty());
-      LeiosFetchClient fetch = new LeiosFetchClient(mux.channel(MiniProtocolId.LEIOS_FETCH));
-      runProtocolSession(
-          new LeiosBlockNotifyClient(mux.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), credit)::run,
-          new EbFetcher() {
-            @Override
-            public List<LeiosFetch.Block> blocks(List<byte[]> ebHashes) {
-              return fetch.fetchBlocks(ebHashes);
-            }
-
-            @Override
-            public void done() {
-              fetch.done();
-            }
-          },
-          new LeiosVotesClient(mux.channel(MiniProtocolId.LEIOS_VOTES), credit)::run,
-          mux::close);
+      while (!closed.get() && !Thread.currentThread().isInterrupted()) {
+        Optional<LeiosObservationSession.Observation> observation = stream.poll(POLL_INTERVAL);
+        observation.ifPresent(this::acceptObservation);
+      }
     } finally {
-      activeMux = null;
+      activeStream = null;
     }
   }
 
-  void runProtocolSession(
-      NotificationStream notifications, EbFetcher fetcher, VoteStream votes, Runnable stopStreams)
-      throws Exception {
-    Objects.requireNonNull(notifications, "notifications");
-    Objects.requireNonNull(fetcher, "fetcher");
-    Objects.requireNonNull(votes, "votes");
-    Objects.requireNonNull(stopStreams, "stopStreams");
-
-    AtomicReference<Throwable> voteFailure = new AtomicReference<>();
-    AtomicBoolean stoppingSession = new AtomicBoolean();
-    Thread voteThread =
-        Thread.ofVirtual()
-            .name("bean-index-leios-votes")
-            .start(
-                () -> {
-                  try {
-                    votes.run(this::indexVote);
-                  } catch (Throwable t) {
-                    if (!closed.get() && !stoppingSession.get()) {
-                      if (voteFailure.compareAndSet(null, t)) {
-                        try {
-                          stopStreams.run();
-                        } catch (RuntimeException ignored) {
-                          // The original vote-stream failure is what should drive reconnect.
-                        }
-                      }
-                    }
-                  }
-                });
-    List<Offer> pending = new ArrayList<>(fetchBatchSize);
-    try {
-      notifications.run(
-          msg -> {
-            switch (msg) {
-              case LeiosBlockNotify.BlockOffer offer ->
-                  queueOffer(new Offer(offer.slot(), offer.ebHash()), pending, fetcher);
-              case LeiosBlockNotify.BlockTxsOffer offer ->
-                  // BlockTxsOffer carries no slot in the CIP wire; use 0 (forward-graft #164).
-                  queueOffer(new Offer(0L, offer.ebHash()), pending, fetcher);
-              case LeiosBlockNotify.RequestNext ignored ->
-                  throw new IllegalStateException("follower received RequestNext from notify");
-              case LeiosBlockNotify.Done ignored -> {
-                // The client consumes Done internally; keep the switch exhaustive for fake streams.
-              }
-            }
-          });
-      flushOffers(pending, fetcher);
-    } finally {
-      try {
-        fetcher.done();
-      } catch (RuntimeException e) {
-        recordError("fetch done failed: " + e.getMessage());
+  void acceptObservation(LeiosObservationSession.Observation observation) {
+    Objects.requireNonNull(observation, "observation");
+    switch (observation.kind()) {
+      case OFFER -> observation.slot().ifPresent(this::advanceHighWater);
+      case ENDORSER_BLOCK -> indexEndorserBlock(observation);
+      case TRANSACTION -> {
+        // The neutral session validates and accounts for fetched bodies before emitting the EB.
       }
-      joinWithin(voteThread, VOTE_GRACEFUL_STOP_MILLIS);
-      stoppingSession.set(true);
-      stopStreams.run();
-      joinQuietly(voteThread);
-    }
-    Throwable failure = voteFailure.get();
-    if (failure != null) {
-      throw new IllegalStateException("Leios vote stream failed", failure);
+      case VOTE -> indexVote(observation);
     }
   }
 
@@ -318,12 +160,12 @@ public final class LeiosEbFollower implements LeiosFollower {
         if (running.get()) {
           sleeper.sleep(backoffPolicy.initialDelayMillis());
         }
-      } catch (InterruptedException e) {
+      } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
-      } catch (Exception e) {
+      } catch (Exception failure) {
         long delay = backoffPolicy.nextDelayMillis();
-        updateStatus("backing_off", Optional.ofNullable(e.getMessage()));
-        logOperational("reconnect delayMillis=" + delay, Optional.ofNullable(e.getMessage()));
+        updateStatus("backing_off", Optional.ofNullable(failure.getMessage()));
+        logOperational("reconnect delayMillis=" + delay, Optional.ofNullable(failure.getMessage()));
         if (running.get()) {
           try {
             sleeper.sleep(delay);
@@ -335,118 +177,61 @@ public final class LeiosEbFollower implements LeiosFollower {
     }
   }
 
-  private void queueOffer(Offer offer, Collection<Offer> pending, EbFetcher fetcher) {
-    advanceHighWater(offer.slot());
-    if (!rememberOffer(offer.ebHash())) {
+  private void indexEndorserBlock(LeiosObservationSession.Observation observation) {
+    byte[] ebHash = observation.objectId();
+    HashKey key = HashKey.copyOf(ebHash, "ebHash");
+    if (!rememberObject(key)) {
       return;
     }
-    pending.add(offer);
-    if (pending.size() >= fetchBatchSize) {
-      flushOffers(pending, fetcher);
-    }
-  }
-
-  private void flushOffers(Collection<Offer> pending, EbFetcher fetcher) {
-    if (pending.isEmpty()) {
-      return;
-    }
-    Map<HashKey, Offer> offersByHash = new HashMap<>();
-    List<byte[]> hashes = new ArrayList<>(pending.size());
-    for (Offer offer : pending) {
-      byte[] hash = offer.copyHash();
-      hashes.add(hash);
-      offersByHash.put(HashKey.copyOf(hash, "ebHash"), offer);
-    }
-    pending.clear();
-    Set<HashKey> unresolved = new HashSet<>(offersByHash.keySet());
-    List<LeiosFetch.Block> blocks;
     try {
-      blocks = fetcher.blocks(hashes);
-    } catch (RuntimeException e) {
-      for (HashKey key : unresolved) {
-        forgetOffer(key);
-      }
-      throw e;
-    }
-    for (LeiosFetch.Block block : blocks) {
-      HashKey actualKey = HashKey.copyOf(block.eb().id(), "actualEbHash");
-      boolean requested = offersByHash.containsKey(actualKey);
-      if (indexFetchedBlock(offersByHash, block) || requested) {
-        unresolved.remove(actualKey);
-      }
-    }
-    for (HashKey key : unresolved) {
-      forgetOffer(key);
-      recordError("fetch did not return EB " + LeiosBytes.hex(key.copyBytes()));
-    }
-  }
-
-  private boolean indexFetchedBlock(Map<HashKey, Offer> offersByHash, LeiosFetch.Block block) {
-    byte[] actualHash = block.eb().id();
-    Offer offer = offersByHash.get(HashKey.copyOf(actualHash, "actualEbHash"));
-    if (offer == null) {
-      recordError("fetched unrequested EB " + LeiosBytes.hex(actualHash));
-      return false;
-    }
-    try {
-      index.putEb(LeiosWireAdapter.toEb(offer.slot(), offer.copyHash(), block.eb()));
-      index.putEbTxs(LeiosWireAdapter.toEbTxRefs(offer.copyHash(), block.eb()));
-      int totalTxs = block.eb().referenceCount();
-      int fetchedTxs = block.txs().size();
-      boolean warning = fetchedTxs > totalTxs;
-      if (fetchedTxs > totalTxs) {
-        recordError("fetched more tx bodies than EB references for " + LeiosBytes.hex(actualHash));
-      }
-      index.putDecodeRate(
-          LeiosWireAdapter.toDecodeRate(
-              offer.copyHash(), Math.min(fetchedTxs, totalTxs), totalTxs));
-      advanceHighWater(offer.slot());
-      if (!warning) {
-        updateStatus("connected", Optional.empty());
-      }
+      LeiosEb eb = LeiosWireAdapter.toEb(observation);
+      LeiosEbTxRefs refs = LeiosWireAdapter.toEbTxRefs(observation);
+      index.putEb(eb);
+      index.putEbTxs(refs);
+      index.putDecodeRate(LeiosWireAdapter.toDecodeRate(ebHash, refs.size(), refs.size()));
+      advanceHighWater(eb.slot());
+      updateStatus("connected", Optional.empty());
       logOperational(
           "indexed-eb ebHash="
-              + LeiosBytes.hex(actualHash)
+              + LeiosBytes.hex(ebHash)
               + " decodedTxs="
-              + Math.min(fetchedTxs, totalTxs)
+              + refs.size()
               + " totalTxs="
-              + totalTxs,
+              + refs.size(),
           index.followerStatus().lastError());
-      return true;
-    } catch (RuntimeException e) {
-      recordError("failed to index EB " + LeiosBytes.hex(actualHash) + ": " + e.getMessage());
-      forgetOffer(HashKey.copyOf(actualHash, "actualEbHash"));
-      return false;
+    } catch (RuntimeException failure) {
+      forgetObject(key);
+      recordError(
+          "failed to index EB " + LeiosBytes.hex(ebHash) + ": " + failure.getMessage());
     }
   }
 
-  private void indexVote(com.zw3rk.bean.network.protocols.leios.LeiosVote vote) {
-    LeiosVote indexed = LeiosWireAdapter.toVote(vote);
-    index.putVotes(List.of(indexed));
-    advanceHighWater(indexed.slot());
+  private void indexVote(LeiosObservationSession.Observation observation) {
+    LeiosVote vote = LeiosWireAdapter.toVote(observation);
+    index.putVotes(List.of(vote));
+    advanceHighWater(vote.slot());
     logOperational(
         "indexed-vote ebHash="
-            + LeiosBytes.hex(indexed.ebHash())
+            + LeiosBytes.hex(vote.ebHash())
             + " voter="
-            + LeiosBytes.hex(indexed.voter()),
+            + LeiosBytes.hex(vote.voter()),
         index.followerStatus().lastError());
   }
 
-  private synchronized boolean rememberOffer(byte[] ebHash) {
-    HashKey key = HashKey.copyOf(ebHash, "ebHash");
-    if (!seenOffers.add(key)) {
+  private synchronized boolean rememberObject(HashKey key) {
+    if (!seenObjects.add(key)) {
       return false;
     }
-    seenOfferOrder.addLast(key);
-    while (seenOfferOrder.size() > maxSeenOffers) {
-      seenOffers.remove(seenOfferOrder.removeFirst());
+    seenObjectOrder.addLast(key);
+    while (seenObjectOrder.size() > maxSeenObjects) {
+      seenObjects.remove(seenObjectOrder.removeFirst());
     }
     return true;
   }
 
-  private synchronized void forgetOffer(HashKey key) {
-    seenOffers.remove(key);
-    seenOfferOrder.remove(key);
+  private synchronized void forgetObject(HashKey key) {
+    seenObjects.remove(key);
+    seenObjectOrder.remove(key);
   }
 
   private synchronized void advanceHighWater(long slot) {
@@ -493,21 +278,26 @@ public final class LeiosEbFollower implements LeiosFollower {
             + error.orElse("-"));
   }
 
+  private static ObservationStream stream(LeiosObservationSession session) {
+    return new ObservationStream() {
+      @Override
+      public Optional<LeiosObservationSession.Observation> poll(Duration timeout)
+          throws InterruptedException, LeiosObservationSession.ObservationException {
+        return session.poll(timeout);
+      }
+
+      @Override
+      public void close() {
+        session.close();
+      }
+    };
+  }
+
   private static void joinQuietly(Thread thread) {
     try {
       thread.join(10_000);
-    } catch (InterruptedException e) {
+    } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
-    }
-  }
-
-  private static boolean joinWithin(Thread thread, long millis) {
-    try {
-      thread.join(millis);
-      return !thread.isAlive();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
     }
   }
 
@@ -517,14 +307,14 @@ public final class LeiosEbFollower implements LeiosFollower {
       return;
     }
     running.set(false);
-    Mux mux = activeMux;
-    if (mux != null) {
-      mux.close();
+    ObservationStream stream = activeStream;
+    if (stream != null) {
+      stream.close();
     }
-    Thread t = thread;
-    if (t != null) {
-      t.interrupt();
-      joinQuietly(t);
+    Thread active = thread;
+    if (active != null) {
+      active.interrupt();
+      joinQuietly(active);
     }
     index.updateFollowerStatus(
         new LeiosFollowerStatus(
