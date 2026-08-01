@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -77,6 +78,12 @@ public final class ChainDb implements AutoCloseable {
   @FunctionalInterface
   interface SettleAppender {
     void append(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body);
+  }
+
+  /** Test seam for the coalesced durability action. Production is {@code immutable::sync}. */
+  @FunctionalInterface
+  interface DurabilitySync {
+    void sync();
   }
 
   /**
@@ -148,6 +155,9 @@ public final class ChainDb implements AutoCloseable {
   // and written across the settler, syncer and close() threads.
   private volatile boolean pendingSync;
   private volatile boolean syncerStop;
+  private final Object syncerSleepMonitor = new Object();
+  private final DurabilitySync durabilitySync;
+  private final long syncIntervalMillis;
   private final Thread syncer;
 
   // Tip-change event source. A monotone counter, bumped under the instance monitor on every forward
@@ -251,9 +261,25 @@ public final class ChainDb implements AutoCloseable {
    * step, after every field is set (so {@code this} is fully built before it is published to them).
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender, Path volatileFragmentFile) {
+    this(immutable, k, settleAppender, volatileFragmentFile, immutable::sync, SYNC_INTERVAL_MS);
+  }
+
+  /** Package-private constructor with injectable durability-sync behavior and cadence for tests. */
+  ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      Path volatileFragmentFile,
+      DurabilitySync durabilitySync,
+      long syncIntervalMillis) {
+    if (syncIntervalMillis <= 0) {
+      throw new IllegalArgumentException("syncIntervalMillis must be positive");
+    }
     this.immutable = immutable;
     this.k = k;
     this.volatileFragmentFile = volatileFragmentFile;
+    this.durabilitySync = durabilitySync;
+    this.syncIntervalMillis = syncIntervalMillis;
     // Production: append the settling (k-deep, already-on-network) block WITHOUT fsync; the
     // coalescing syncer issues the durability force off this thread (ADR-0034). A test may inject a
     // latched appender to widen the settle window.
@@ -273,6 +299,11 @@ public final class ChainDb implements AutoCloseable {
   /** The settled-chain store (exposed for inspection / promotion checks). */
   public ImmutableDb immutable() {
     return immutable;
+  }
+
+  /** Package-private observation seam for deterministic syncer shutdown tests. */
+  Thread.State syncerStateForTest() {
+    return syncer.getState();
   }
 
   /**
@@ -684,7 +715,7 @@ public final class ChainDb implements AutoCloseable {
   public void sync() {
     if (pendingSync) {
       pendingSync = false;
-      immutable.sync();
+      durabilitySync.sync();
     }
   }
 
@@ -696,22 +727,71 @@ public final class ChainDb implements AutoCloseable {
    * durability backstop.
    */
   private void syncLoop() {
-    while (!syncerStop) {
-      try {
-        Thread.sleep(SYNC_INTERVAL_MS);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        break;
-      }
+    while (awaitSyncInterval()) {
       if (pendingSync) {
         pendingSync = false;
         try {
-          immutable.sync();
+          durabilitySync.sync();
         } catch (RuntimeException forceFailed) {
           pendingSync = true; // retry next cycle; close() force is the backstop
         }
       }
     }
+  }
+
+  /**
+   * Park until the next durability cadence or until close requests a stop. The predicate and wait
+   * share one monitor, so a close notification cannot be lost between checking {@link #syncerStop}
+   * and parking. Close never interrupts this thread: an interrupt delivered while {@link
+   * java.nio.channels.FileChannel#force(boolean)} is running can close the shared channel on Java
+   * interruptible I/O.
+   */
+  private boolean awaitSyncInterval() {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(syncIntervalMillis);
+    synchronized (syncerSleepMonitor) {
+      while (!syncerStop) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          return true;
+        }
+        try {
+          TimeUnit.NANOSECONDS.timedWait(syncerSleepMonitor, remaining);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return false;
+        }
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Wake a sleeping syncer and prove it has stopped before its channel owner is closed. Returns
+   * whether the caller was interrupted while waiting; the caller restores that flag only after the
+   * final channel force. A durability force has no safe cancellation point or meaningful time
+   * bound: close must wait for it rather than close the channel underneath it.
+   */
+  private boolean stopSyncer() {
+    synchronized (syncerSleepMonitor) {
+      syncerStop = true;
+      syncerSleepMonitor.notifyAll();
+    }
+    return joinUninterruptibly(syncer);
+  }
+
+  /**
+   * Join a shutdown thread to completion without exposing later channel I/O to caller interrupt.
+   */
+  private static boolean joinUninterruptibly(Thread thread) {
+    boolean interrupted = false;
+    while (thread.isAlive()) {
+      try {
+        thread.join();
+      } catch (InterruptedException caught) {
+        interrupted = true;
+      }
+    }
+    return interrupted;
   }
 
   /**
@@ -1233,6 +1313,9 @@ public final class ChainDb implements AutoCloseable {
    */
   @Override
   public void close() {
+    // Clear a pre-existing caller interrupt before any force-capable file operation. Interrupts
+    // observed while joining are remembered (not reasserted) until every channel is closed.
+    boolean interrupted = Thread.interrupted();
     synchronized (this) {
       closed = true;
       notifyAll(); // release the settler parked on `this`
@@ -1240,24 +1323,23 @@ public final class ChainDb implements AutoCloseable {
     }
     signalTipChanged(); // and any ChainSync responder parked on the dedicated tip-change condition
     try {
-      settler.join();
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
+      interrupted |= joinUninterruptibly(settler);
+      interrupted |= Thread.interrupted();
+      // Persist the settled-down ≤k volatile window for the next restart (no-op without a
+      // sidecar). The settler is dead and the follow stopped, so `recent` is quiescent; the
+      // immutable store is still open, so its tip (the fragment's anchor) is readable.
+      persistVolatileFragment();
+      // Stop the coalescing syncer before closing the store — it must not force a closing channel.
+      // immutable.close() force-syncs, persisting any settle-appends not yet synced (the backstop).
+      interrupted |= stopSyncer();
+      interrupted |= Thread.interrupted();
+      immutable.close();
+    } finally {
+      boolean interruptedDuringClose = Thread.interrupted();
+      if (interrupted || interruptedDuringClose) {
+        Thread.currentThread().interrupt();
+      }
     }
-    // Persist the settled-down ≤k volatile window for the next restart (no-op without a sidecar).
-    // The settler is dead and the follow stopped, so `recent` is quiescent; the immutable store is
-    // still open, so its tip (the fragment's anchor) is readable.
-    persistVolatileFragment();
-    // Stop the coalescing syncer before closing the store — it must not force a closing channel.
-    // immutable.close() force-syncs, persisting any settle-appends not yet synced (the backstop).
-    syncerStop = true;
-    syncer.interrupt();
-    try {
-      syncer.join(2000);
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-    }
-    immutable.close();
   }
 
   /**
