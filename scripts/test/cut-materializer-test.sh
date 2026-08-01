@@ -243,6 +243,30 @@ perl "$ROOT/scripts/architecture/cut-materializer.pl" \
   verify-gitleaks-history-baseline \
   --staging "$historical_baseline" --report "$history_report"
 
+missing_history_field_report="$TMP/missing-history-field-report.json"
+perl -MJSON::PP -0777 -e '
+  my $report = decode_json(<>);
+  delete $report->[0]{Commit};
+  print JSON::PP->new->canonical->encode($report);
+' "$history_report" >"$missing_history_field_report"
+expect_failure "historical Gitleaks report missing commit field" \
+  "historical Gitleaks finding lacks required scalar fields" \
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+    verify-gitleaks-history-baseline \
+    --staging "$historical_baseline" --report "$missing_history_field_report"
+
+mismatched_history_field_report="$TMP/mismatched-history-field-report.json"
+perl -MJSON::PP -0777 -e '
+  my $report = decode_json(<>);
+  $report->[0]{File} = "different-reviewed-path.properties";
+  print JSON::PP->new->canonical->encode($report);
+' "$history_report" >"$mismatched_history_field_report"
+expect_failure "historical Gitleaks report fingerprint field mismatch" \
+  "historical Gitleaks fingerprint fields do not match report" \
+  perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+    verify-gitleaks-history-baseline \
+    --staging "$historical_baseline" --report "$mismatched_history_field_report"
+
 current_digest_baseline="$TMP/current-digest-gitleaks-baseline"
 git clone -q --no-local "$historical_baseline" "$current_digest_baseline"
 printf '%s\n' \
