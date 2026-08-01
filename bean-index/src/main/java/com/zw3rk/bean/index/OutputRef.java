@@ -16,19 +16,17 @@
  */
 package com.zw3rk.bean.index;
 
-import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
 
 /**
  * An output reference: the {@code (transaction-id, output-index)} pair that uniquely names a
- * transaction output across all of history (ADR-0011, the index's primary key). This is the same
- * thing a {@link Transaction.Input} points at — {@link #of(Transaction.Input)} bridges the two — but
- * modelled here as a clean, decoupled index key with value semantics and Kupo's textual form.
+ * transaction output across all of history (ADR-0011, the index's primary key), modelled as a
+ * decoupled index key with value semantics and Kupo's textual form.
  *
- * <p>Immutable value: the 32-byte txId is defensively copied, {@code equals}/{@code hashCode} are by
- * value, and {@link #compareTo} gives the sorted-key order the storage segments rely on.
+ * <p>Immutable value: the 32-byte txId is defensively copied, {@code equals}/{@code hashCode} are
+ * by value, and {@link #compareTo} gives the sorted-key order the storage segments rely on.
  */
 public record OutputRef(byte[] txId, long index) implements Comparable<OutputRef> {
 
@@ -45,11 +43,6 @@ public record OutputRef(byte[] txId, long index) implements Comparable<OutputRef
       throw new IllegalArgumentException("output index must be non-negative: " + index);
     }
     txId = txId.clone();
-  }
-
-  /** Bridge from a ledger-conway spend reference. */
-  public static OutputRef of(Transaction.Input input) {
-    return new OutputRef(input.txId(), input.index());
   }
 
   /** The transaction id. <b>Returns a copy.</b> */

@@ -21,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +38,8 @@ final class OutputRefTest {
     OutputRef r = new OutputRef(txId(0xAB), 3);
     assertEquals(3, r.index());
     assertEquals("ab".repeat(OutputRef.TXID_LEN), r.txIdHex());
-    assertEquals("3@" + "ab".repeat(OutputRef.TXID_LEN), r.toString(), "Kupo output_index@txid form");
+    assertEquals(
+        "3@" + "ab".repeat(OutputRef.TXID_LEN), r.toString(), "Kupo output_index@txid form");
     assertTrue(r.hasTxId(txId(0xAB)));
   }
 
@@ -55,21 +55,16 @@ final class OutputRefTest {
   }
 
   @Test
-  void bridgesFromLedgerInput() {
-    Transaction.Input in = new Transaction.Input(txId(0x09), 7);
-    OutputRef r = OutputRef.of(in);
-    assertEquals(7, r.index());
-    assertTrue(r.hasTxId(txId(0x09)));
-  }
-
-  @Test
   void valueEqualityAndOrder() {
     assertEquals(new OutputRef(txId(0x05), 1), new OutputRef(txId(0x05), 1));
     assertEquals(new OutputRef(txId(0x05), 1).hashCode(), new OutputRef(txId(0x05), 1).hashCode());
     assertNotEquals(new OutputRef(txId(0x05), 1), new OutputRef(txId(0x05), 2));
 
-    assertTrue(new OutputRef(txId(0x01), 9).compareTo(new OutputRef(txId(0x02), 0)) < 0, "txId dominates");
-    assertTrue(new OutputRef(txId(0x05), 0).compareTo(new OutputRef(txId(0x05), 1)) < 0, "index breaks tie");
+    assertTrue(
+        new OutputRef(txId(0x01), 9).compareTo(new OutputRef(txId(0x02), 0)) < 0, "txId dominates");
+    assertTrue(
+        new OutputRef(txId(0x05), 0).compareTo(new OutputRef(txId(0x05), 1)) < 0,
+        "index breaks tie");
   }
 
   @Test
