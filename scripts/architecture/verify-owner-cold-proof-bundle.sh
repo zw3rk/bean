@@ -363,8 +363,8 @@ while (my $relative = <$payload_fh>) {
     }
     $locked{"$group:$name:$version"} = 1;
   }
-  die "$relative mixes empty and coordinate lock rows\n"
-    if $saw_empty && $saw_coordinate;
+  # Gradle records resolved coordinates and empty configurations in the same project lockfile.
+  # Both are exact lock state; require at least one while validating every row independently.
   die "$relative has no lock state\n" unless $saw_empty || $saw_coordinate;
   close($lock_fh) or die "cannot close $relative: $!\n";
 }
@@ -397,8 +397,10 @@ for my $component (@component) {
   die "zw3rk artifacts must use only the exact group trust\n"
     if $attrs{group} eq "com.zw3rk.bean";
   die "metadata repeats component $coordinate\n" if $reviewed{$coordinate}++;
-  die "metadata contains unlocked component $coordinate\n"
-    unless $locked{$coordinate};
+  # Verification metadata is a strict superset of dependency locks: Gradle also records parent
+  # POMs, BOMs, plugin-resolution artifacts, and their metadata closure. The packager binds this
+  # full reviewed set to the generated candidate; this verifier still requires every locked
+  # coordinate below and validates every additional artifact as an exact reviewed SHA-256.
   my @artifact;
   while ($body =~ m{<artifact\b([^>]*)>(.*?)</artifact>}sg) {
     push @artifact, [$1, $2];
