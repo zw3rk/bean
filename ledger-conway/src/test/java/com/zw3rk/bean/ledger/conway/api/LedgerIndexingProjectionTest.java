@@ -476,6 +476,33 @@ final class LedgerIndexingProjectionTest {
     assertEquals(LedgerIndexingProjection.BodyFacts.EMPTY, view.bodyFacts());
   }
 
+  @Test
+  void createdOutputRetainsExactCborDefensively() {
+    byte[] exactOutput = output(ADDRESS, 4_000_000, INLINE_DATUM, 0, NATIVE_SCRIPT);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(exactOutput)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .toByteArray();
+    LedgerIndexingProjection.Output created =
+        LedgerIndexingProjection.fromStandalone(
+                standalone(body, new CborWriter().writeMapHeader(0).toByteArray(), true, null))
+            .effects()
+            .createdOutputs()
+            .getFirst()
+            .output();
+
+    assertArrayEquals(exactOutput, created.exactCbor());
+    mutate(created.exactCbor());
+    assertArrayEquals(exactOutput, created.exactCbor());
+  }
+
   private static byte[] validBody() {
     return new CborWriter()
         .writeMapHeader(5)
