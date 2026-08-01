@@ -1784,8 +1784,8 @@ fi
 
 # A direct consumer observation can disappear while the top-level provider remains supported by a
 # different consumer. The refresh must still inventory every generated nested class under that
-# exact proposed source. Model Cert.RegStaking with fixture bytecode so this regression stays fast
-# and does not need a Gradle build.
+# exact proposed source. Model RelayAuthCert.Credential with fixture bytecode so this regression
+# stays fast and remains anchored to a current supported owner boundary without a Gradle build.
 git clone -q --no-hardlinks "$ROOT" "$TMP/r12-nested-repository"
 cp "$CHECKER" "$TMP/r12-nested-repository/scripts/check-bean-supported-api.sh"
 cp "$REFRESH" "$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh"
@@ -1876,19 +1876,23 @@ r12_nested_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
 r12_nested_classes="$TMP/r12-nested-repository/ledger-conway/build/classes/java/main"
 r12_byron_classes="$TMP/r12-nested-repository/ledger-byron/build/classes/java/main"
 r12_network_classes="$TMP/r12-nested-repository/network-protocols/build/classes/java/main"
+r12_relay_classes="$TMP/r12-nested-repository/node-diffusion/build/classes/java/main"
 mkdir -p \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/node/relay" \
   "$r12_nested_classes" \
   "$r12_byron_classes" \
-  "$r12_network_classes"
-cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java" <<'EOF'
-package com.zw3rk.bean.ledger.conway;
-public interface Cert {
-  record RegStaking(int deposit) implements Cert {}
+  "$r12_network_classes" \
+  "$r12_relay_classes"
+cat >"$TMP/r12-nested-sources/com/zw3rk/bean/node/relay/RelayAuthCert.java" <<'EOF'
+package com.zw3rk.bean.node.relay;
+public final class RelayAuthCert {
+  private RelayAuthCert() {}
+  public record Credential(byte[] publicKey) {}
 }
 EOF
-javac -d "$r12_nested_classes" \
-  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java"
+javac -d "$r12_relay_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/node/relay/RelayAuthCert.java"
 javac -d "$r12_nested_classes" \
   "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" \
   "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java" \
@@ -1902,10 +1906,10 @@ javac -d "$r12_network_classes" \
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   awk -F '\t' '
     $2 == "type" &&
-      $8 == "com.zw3rk.bean.ledger.conway.Cert" &&
+      $8 == "com.zw3rk.bean.node.relay.RelayAuthCert" &&
       $10 == "proposed-supported" {
       print $4 "\t" $5 "\t" $6 "\tproduction\t" $7 "\t" $8 "\t" $9 \
-        "\tfixture-top-level-cert-still-proposed"
+        "\tfixture-top-level-relay-auth-cert-still-proposed"
       exit
     }
   ' "$TMP/r12-nested-repository/config/architecture/bean-supported-api.tsv"
@@ -1926,13 +1930,13 @@ javac -d "$r12_network_classes" \
   --output "$TMP/r12-nested-table.tsv" >/dev/null
 r12_nested_row=$(awk -F '\t' '
   $2 == "closure" &&
-    $8 == "com.zw3rk.bean.ledger.conway.Cert.RegStaking" {
+    $8 == "com.zw3rk.bean.node.relay.RelayAuthCert.Credential" {
     print $7 "\t" $9 "\t" $10 "\t" $11 "\t" $12 "\t" $14 "\t" $15 "\t" $18
   }
 ' "$TMP/r12-nested-table.tsv")
 [[ "$r12_nested_row" == \
-    $'ledger-conway\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Cert.java\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tapi-only-jdeps-enforced\tpublic-generated-nested+jdeps-api-only-exact-class\tPROPOSED' ]] \
-  || fail "refresh lost exact public nested closure for Cert.RegStaking: $r12_nested_row"
+    $'node-diffusion\tnode-diffusion/src/main/java/com/zw3rk/bean/node/relay/RelayAuthCert.java\tproposed-supported\tapi-nested-signature\tproject::node-diffusion@0.0.1-SNAPSHOT\tapi-only-jdeps-enforced\tpublic-generated-nested+jdeps-api-only-exact-class\tPROPOSED' ]] \
+  || fail "refresh lost exact public nested closure for RelayAuthCert.Credential: $r12_nested_row"
 r12_state_top=$(awk -F '\t' '
   $2 == "type" &&
     $7 == "ledger-conway" &&
@@ -2110,15 +2114,18 @@ cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
 public final class Mempool {}
 EOF
-cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java" <<'EOF'
-package com.zw3rk.bean.ledger.conway;
-public interface Cert {
-  record RegStaking(Mempool state) implements Cert {}
+cat >"$TMP/r12-nested-sources/com/zw3rk/bean/node/relay/RelayAuthCert.java" <<'EOF'
+package com.zw3rk.bean.node.relay;
+import com.zw3rk.bean.ledger.conway.Mempool;
+public final class RelayAuthCert {
+  private RelayAuthCert() {}
+  public record Credential(Mempool state) {}
 }
 EOF
 javac -d "$r12_nested_classes" \
-  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" \
-  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java"
+  "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java"
+javac -cp "$r12_nested_classes" -d "$r12_relay_classes" \
+  "$TMP/r12-nested-sources/com/zw3rk/bean/node/relay/RelayAuthCert.java"
 if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_nested_base" \
   --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
