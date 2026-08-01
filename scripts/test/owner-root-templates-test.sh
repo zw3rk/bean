@@ -265,9 +265,19 @@ for owner in zw3rk bitgongjakso kalxas; do
     || fail "$owner verification metadata lacks the zw3rk ledger-binding marker"
   grep -Fq 'LockMode.STRICT' "$template/build.gradle.kts" \
     || fail "$owner root build does not use strict dependency locking"
-  grep -Fq 'if (!gradle.startParameter.isWriteDependencyLocks)' \
-    "$template/build.gradle.kts" \
-    || fail "$owner root build does not narrowly suspend non-reproducible-version rejection while writing locks"
+  if grep -Fq 'failOnDynamicVersions()' "$template/build.gradle.kts"; then
+    fail "$owner root build must not combine failOnDynamicVersions() with strict dependency locking"
+  fi
+  [[ "$(grep -Fc 'failOnChangingVersions()' "$template/build.gradle.kts")" -eq 1 ]] \
+    || fail "$owner root build does not narrowly suspend changing-version rejection while writing locks"
+  perl -0777 -e '
+    exit(
+      /resolutionStrategy\s*\{\s*if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnChangingVersions\s*\(\)\s*\}\s*eachDependency\s*\{/s
+        ? 0
+        : 1
+    );
+  ' "$template/build.gradle.kts" \
+    || fail "$owner root build does not narrowly suspend changing-version rejection while writing locks"
   grep -Fq 'LockMode.STRICT' "$template/buildSrc/build.gradle.kts" \
     || fail "$owner buildSrc build does not use strict dependency locking"
   [[ "$(grep -Fc 'gradlePluginPortal()' "$template/settings.gradle.kts")" -eq 1 ]] \
