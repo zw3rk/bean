@@ -158,7 +158,36 @@ GIT_COMMITTER_DATE="$root_date" \
   git -C "$stage" -c commit.gpgsign=false \
     commit -qm "cut: apply $OWNER root overlay at $CUT_SHA"
 
-gitleaks git --no-banner --redact "$stage" >/dev/null
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-baseline --staging "$stage"
+(
+  cd "$stage"
+  unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+  GITLEAKS_CONFIG_TOML=$'[extend]\nuseDefault = true\n' \
+    gitleaks detect --no-banner --redact --no-git --source . \
+      --gitleaks-ignore-path .gitleaksignore >/dev/null
+)
+
+history_scan="$temporary/history-scan"
+history_report="$temporary/history-report.json"
+empty_history_ignore="$temporary/empty-history-gitleaksignore"
+: >"$empty_history_ignore"
+git clone --quiet --no-local "$stage" "$history_scan"
+rm "$history_scan/.gitleaksignore"
+[[ ! -e "$history_scan/.gitleaksignore" \
+  && ! -L "$history_scan/.gitleaksignore" ]] \
+  || { printf 'full-history scan retained a repository Gitleaks ignore\n' >&2; exit 1; }
+(
+  unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+  GITLEAKS_CONFIG_TOML=$'[extend]\nuseDefault = true\n' \
+    gitleaks git --no-banner --redact --exit-code 0 \
+      --gitleaks-ignore-path "$empty_history_ignore" \
+      --report-format json --report-path "$history_report" \
+      "$history_scan" >/dev/null
+)
+perl "$ROOT/scripts/architecture/cut-materializer.pl" \
+  verify-gitleaks-history-baseline \
+  --staging "$stage" --report "$history_report"
 perl "$ROOT/scripts/architecture/cut-materializer.pl" git-tree-ledger \
   --repository "$stage" \
   --commit HEAD \

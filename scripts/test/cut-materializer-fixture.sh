@@ -71,6 +71,8 @@ cut_fixture_new_repository() {
       $'fingerprint\tsha256' \
       $'fixture-identifiers.properties:generic-api-key:1\t01b427e57c78224871d910739929f92ccc2ad86e99eaf8ac590fb904564d2add' \
       >"$destination/config/architecture/${owner}-root-template/.gitleaksignore.sha256"
+    printf '%s\n' $'fingerprint\tblob\tsha256' \
+      >"$destination/config/architecture/${owner}-root-template/.gitleaks-history.sha256"
     printf '%s\n' \
       'payment_credential=0123456789abcdef0123456789abcdef0123456789abcdef01234567' \
       >"$destination/config/architecture/${owner}-root-template/fixture-identifiers.properties"

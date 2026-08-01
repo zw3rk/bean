@@ -6,6 +6,7 @@ config/architecture/bitgongjakso-extraction.paths	split-coordinator-only	-	-	-	s
 config/architecture/bitgongjakso-history-filter.paths	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/bitgongjakso-root-template/.github/workflows/ci.yml	owner-root-template	bitgongjakso	.github/workflows/ci.yml	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/.gitignore	owner-root-template	bitgongjakso	.gitignore	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
+config/architecture/bitgongjakso-root-template/.gitleaks-history.sha256	owner-root-template	bitgongjakso	.gitleaks-history.sha256	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/.gitleaksignore	owner-root-template	bitgongjakso	.gitleaksignore	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/.gitleaksignore.sha256	owner-root-template	bitgongjakso	.gitleaksignore.sha256	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
 config/architecture/bitgongjakso-root-template/AGENTS.md	owner-root-template	bitgongjakso	AGENTS.md	bitgongjakso-root-template	bitgongjakso	before-bitgongjakso-materialization	READY
@@ -50,6 +51,7 @@ config/architecture/kalxas-extraction.paths	split-coordinator-only	-	-	-	split-c
 config/architecture/kalxas-history-filter.paths	split-coordinator-only	-	-	-	split-coordinator	-	READY
 config/architecture/kalxas-root-template/.github/workflows/ci.yml	owner-root-template	kalxas	.github/workflows/ci.yml	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/.gitignore	owner-root-template	kalxas	.gitignore	kalxas-root-template	kalxas	before-kalxas-materialization	READY
+config/architecture/kalxas-root-template/.gitleaks-history.sha256	owner-root-template	kalxas	.gitleaks-history.sha256	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/.gitleaksignore	owner-root-template	kalxas	.gitleaksignore	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/.gitleaksignore.sha256	owner-root-template	kalxas	.gitleaksignore.sha256	kalxas-root-template	kalxas	before-kalxas-materialization	READY
 config/architecture/kalxas-root-template/AGENTS.md	owner-root-template	kalxas	AGENTS.md	kalxas-root-template	kalxas	before-kalxas-materialization	READY
