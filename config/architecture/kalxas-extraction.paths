@@ -2885,6 +2885,7 @@ classify	kalxas-moved	literal	scripts/test/cnt-label-audit-test.sh	scripts/test/
 classify	kalxas-moved	literal	scripts/test/dex-cnt-operational-evidence-test.sh	scripts/test/dex-cnt-operational-evidence-test.sh	kalxas	-	-	-
 classify	kalxas-moved	literal	scripts/test/dex-pair-label-audit-test.sh	scripts/test/dex-pair-label-audit-test.sh	kalxas	-	-	-
 classify	kalxas-moved	literal	scripts/test/dex-pool-differential-test.sh	scripts/test/dex-pool-differential-test.sh	kalxas	-	-	-
+classify	kalxas-moved	literal	scripts/test/kalxas-owned-index-domain-test.sh	scripts/test/kalxas-owned-index-domain-test.sh	kalxas	-	-	-
 classify	kalxas-moved	literal	scripts/test/make-dist-index-test.sh	scripts/test/make-dist-index-test.sh	kalxas	-	-	-
 classify	kalxas-moved	literal	scripts/test/pending-order-local-evidence-test.sh	scripts/test/pending-order-local-evidence-test.sh	kalxas	-	-	-
 classify	kalxas-moved	literal	scripts/test/projection-foundation-guard-test.sh	scripts/test/projection-foundation-guard-test.sh	kalxas	-	-	-
