@@ -474,7 +474,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless (() = $build =~ /\bfailOnDynamicVersions\s*\(\)/g) == 1
       && (() = $build =~ /\bfailOnChangingVersions\s*\(\)/g) == 1
       && $build =~
-        /if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnDynamicVersions\s*\(\)\s*failOnChangingVersions\s*\(\)\s*\}/s;
+        /resolutionStrategy\s*\{\s*if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnDynamicVersions\s*\(\)\s*failOnChangingVersions\s*\(\)\s*\}\s*eachDependency\s*\{/s;
   fail("$owner build root does not enforce the exact immutable zw3rk version")
     unless index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
       && index($build, 'requested.group == "com.zw3rk.bean"') >= 0;
