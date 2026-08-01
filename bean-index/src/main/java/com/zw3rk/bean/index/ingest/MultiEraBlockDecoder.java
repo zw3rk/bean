@@ -17,7 +17,7 @@
 package com.zw3rk.bean.index.ingest;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.consensus.HeaderFacts;
+import com.zw3rk.bean.consensus.ConsensusHeaderProjection;
 import com.zw3rk.bean.index.IndexPoint;
 import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection;
@@ -214,7 +214,7 @@ public final class MultiEraBlockDecoder {
     // Babbage/Conway (arm 6/7) use the Praos header; Shelley→Alonzo (arm 2–5) the TPraos header.
     return arm >= Era.BABBAGE.blockArm()
         ? BlockHeader.issuerPoolId(header)
-        : HeaderFacts.issuerPoolId(arm, header);
+        : ConsensusHeaderProjection.issuerPoolId(arm, header);
   }
 
   /**
