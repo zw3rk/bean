@@ -740,7 +740,7 @@ sub parse_history_map {
 sub history_filter_spec {
   my ($bytes, $description) = @_;
   my $rows = parse_history_map($bytes, $description);
-  my %directive;
+  my (%selection, %rename);
   for my $row (@{$rows}) {
     my ($source, $destination) = ($row->{source}, $row->{destination});
     fail("$description cannot represent newline paths in git-filter-repo")
@@ -751,9 +751,11 @@ sub history_filter_spec {
       $source .= "/";
       $destination .= "/";
     }
-    $directive{"literal:$source==>$destination"} = 1;
+    $selection{"literal:$source"} = 1;
+    $rename{"literal:$source==>$destination"} = 1
+      if $source ne $destination;
   }
-  return join("\n", sort keys %directive) . "\n";
+  return join("\n", sort(keys %selection), sort(keys %rename)) . "\n";
 }
 
 sub apply_overlay {
