@@ -476,11 +476,12 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless $build =~ /^\s*version\s*=\s*"0[.]0[.]0-structural"\s*$/m;
   fail("$owner build root must not declare dependency resolution or cross-project dependencies")
     if $build =~ /\b(?:repositories|dependencies)\s*\{|\bproject\s*\(/;
-  fail("$owner build root does not narrowly suspend non-reproducible-version rejection while writing locks")
-    unless (() = $build =~ /\bfailOnDynamicVersions\s*\(\)/g) == 1
-      && (() = $build =~ /\bfailOnChangingVersions\s*\(\)/g) == 1
+  fail("$owner build root combines strict dependency locking with failOnDynamicVersions")
+    unless (() = $build =~ /\bfailOnDynamicVersions\s*\(\)/g) == 0;
+  fail("$owner build root does not narrowly suspend changing-version rejection while writing locks")
+    unless (() = $build =~ /\bfailOnChangingVersions\s*\(\)/g) == 1
       && $build =~
-        /resolutionStrategy\s*\{\s*if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnDynamicVersions\s*\(\)\s*failOnChangingVersions\s*\(\)\s*\}\s*eachDependency\s*\{/s;
+        /resolutionStrategy\s*\{\s*if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnChangingVersions\s*\(\)\s*\}\s*eachDependency\s*\{/s;
   fail("$owner build root does not enforce the exact immutable zw3rk version")
     unless index($build, 'ZW3RK_ARTIFACT_VERSION') >= 0
       && index($build, 'requested.group == "com.zw3rk.bean"') >= 0;

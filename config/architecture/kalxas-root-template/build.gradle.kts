@@ -17,7 +17,6 @@ subprojects {
     configurations.configureEach {
         resolutionStrategy {
             if (!gradle.startParameter.isWriteDependencyLocks) {
-                failOnDynamicVersions()
                 failOnChangingVersions()
             }
             eachDependency {

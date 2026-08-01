@@ -270,7 +270,7 @@ for owner in zw3rk bitgongjakso kalxas; do
   fi
   [[ "$(grep -Fc 'failOnChangingVersions()' "$template/build.gradle.kts")" -eq 1 ]] \
     || fail "$owner root build does not narrowly suspend changing-version rejection while writing locks"
-  perl -0777 -e '
+  perl -0777 -ne '
     exit(
       /resolutionStrategy\s*\{\s*if\s*\(\s*!gradle[.]startParameter[.]isWriteDependencyLocks\s*\)\s*\{\s*failOnChangingVersions\s*\(\)\s*\}\s*eachDependency\s*\{/s
         ? 0
@@ -370,31 +370,45 @@ perl -pi -e \
   's/if \(!gradle[.]startParameter[.]isWriteDependencyLocks\)/if (!providers.gradleProperty("writeLocks").isPresent)/' \
   "$kalxas_build"
 expect_failure "lock-writing exception cannot be caller-controlled" \
-  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "kalxas build root does not narrowly suspend changing-version rejection while writing locks" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -pi -e \
+  's/failOnChangingVersions\(\)/failOnDynamicVersions()\n                failOnChangingVersions()/' \
+  "$kalxas_build"
+expect_failure "strict locking cannot enable failOnDynamicVersions" \
+  "kalxas build root combines strict dependency locking with failOnDynamicVersions" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -ni -e 'print unless /failOnChangingVersions/' "$kalxas_build"
+expect_failure "changing-version rejection remains required" \
+  "kalxas build root does not narrowly suspend changing-version rejection while writing locks" \
   "$CHECKER" "$fixture"
 restore_fixture
 
 perl -0pi -e '
-  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (System.getenv("SKIP_REPRO_GUARD") == null) {$1\n            }#
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnChangingVersions\(\)\n            \})#\n            if (System.getenv("SKIP_REPRO_GUARD") == null) {$1\n            }#
 ' "$kalxas_build"
 expect_failure "lock-writing exception cannot have an environment-controlled outer guard" \
-  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "kalxas build root does not narrowly suspend changing-version rejection while writing locks" \
   "$CHECKER" "$fixture"
 restore_fixture
 
 perl -0pi -e '
-  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (!providers.gradleProperty("skipReproGuard").isPresent) {$1\n            }#
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnChangingVersions\(\)\n            \})#\n            if (!providers.gradleProperty("skipReproGuard").isPresent) {$1\n            }#
 ' "$kalxas_build"
 expect_failure "lock-writing exception cannot have a property-controlled outer guard" \
-  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "kalxas build root does not narrowly suspend changing-version rejection while writing locks" \
   "$CHECKER" "$fixture"
 restore_fixture
 
 perl -0pi -e '
-  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (false) {$1\n            }#
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnChangingVersions\(\)\n            \})#\n            if (false) {$1\n            }#
 ' "$kalxas_build"
 expect_failure "lock-writing exception cannot have an unconditional outer guard" \
-  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "kalxas build root does not narrowly suspend changing-version rejection while writing locks" \
   "$CHECKER" "$fixture"
 restore_fixture
 
