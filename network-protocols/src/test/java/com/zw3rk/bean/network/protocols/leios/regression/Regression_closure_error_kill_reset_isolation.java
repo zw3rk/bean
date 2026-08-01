@@ -304,7 +304,8 @@ final class Regression_closure_error_kill_reset_isolation {
 
     LeiosRelayStore consumer = new LeiosRelayStore();
     ConcurrentHashMap<Long, List<byte[]>> persisted = new ConcurrentHashMap<>();
-    consumer.setEbTxObserver(persisted::put); // the #193 persist populate point must still fire
+    consumer.setEbTxObserver(
+        (slot, ebHash, txs) -> persisted.put(slot, txs)); // #193 persist populate point still fires
 
     AtomicBoolean run = new AtomicBoolean(true);
     AtomicInteger dials = new AtomicInteger();

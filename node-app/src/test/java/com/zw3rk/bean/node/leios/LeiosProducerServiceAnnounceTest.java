@@ -143,7 +143,7 @@ final class LeiosProducerServiceAnnounceTest {
     assertEquals(2, served.references().size(), "the EB carries the whole overflow");
     // Persisted BEFORE the header diffuses: the closure is pullable from the demo store already.
     assertTrue(demo.hasTxs(point), "the EB tx closure is stored + offerable");
-    assertEquals(2, demo.txsForSlot(slot).orElseThrow().size());
+    assertEquals(2, demo.txsFor(slot, point.ebHash()).orElseThrow().size());
     // The overflow txs left the mempool (the forge-drain rule).
     assertEquals(0, mempool.snapshot().size(), "the EB forge drained the packed overflow");
   }

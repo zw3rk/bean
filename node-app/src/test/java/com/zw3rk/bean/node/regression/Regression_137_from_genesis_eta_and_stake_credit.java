@@ -477,7 +477,9 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
       // the CERT block, mirroring the cert-gated EbFoldingBlockSink on the live follow.
       long folded =
           FromGenesisCertStateReplay.rebuild(
-              db, tracker, s -> s == announceSlot ? Optional.of(ebTxs) : Optional.empty());
+              db,
+              tracker,
+              (s, ebHash) -> s == announceSlot ? Optional.of(ebTxs) : Optional.empty());
       assertEquals(3L, folded, "reg RB + announcer + cert block are folded");
       assertAllNPoolsCredited(tracker);
     }

@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import java.io.IOException;
@@ -109,9 +110,8 @@ final class Regression_uncertified_eb_overflow_txs_stay_in_mempool {
     // Bean forged + announced a non-empty EB, so its closure IS held at the announce slot (unlike the
     // fetched-after-RB race in Regression_certified_eb_mempool_drain_at_certrb). This is precisely
     // the situation MW4 mis-handled: the closure is present exactly when the announcing RB is adopted.
-    var ebTxsForSlot =
-        (java.util.function.LongFunction<Optional<List<byte[]>>>)
-            slot -> slot == announceSlot ? Optional.of(List.of(tBody)) : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebTxsForSlot =
+        (slot, ebHash) -> slot == announceSlot ? Optional.of(List.of(tBody)) : Optional.empty();
 
     // The announcing RB (announces the EB) and a later NON-certifying child (certified bit false).
     SyntheticLeiosBlocks.Built announcer =
@@ -129,12 +129,11 @@ final class Regression_uncertified_eb_overflow_txs_stay_in_mempool {
 
     // Production wiring: the 3-arg sink with the parent-announce resolver (MW7). The resolver would
     // let a CertRB drain the certified EB — but no block here certifies the EB.
-    var parentAnnounceSlot =
-        (java.util.function.Function<byte[], Optional<Long>>)
-            prevHash ->
-                java.util.Arrays.equals(prevHash, announcer.headerHash())
-                    ? Optional.of(announceSlot)
-                    : Optional.empty();
+    java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
+        prevHash ->
+            java.util.Arrays.equals(prevHash, announcer.headerHash())
+                ? Optional.of(new EbFoldingBlockSink.Announced(announceSlot, new byte[32]))
+                : Optional.empty();
     MempoolPruneBlockSink sink =
         new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);
 

@@ -259,7 +259,7 @@ final class Regression_131_realign_revalidates_settled_eb {
       Recording delegate, List<byte[]> closure, EbFoldingBlockSink.ClosureValidator validator) {
     return new EbFoldingBlockSink(
         delegate,
-        slot -> slot == ANNOUNCE_SLOT ? Optional.of(closure) : Optional.empty(),
+        (slot, ebHash) -> slot == ANNOUNCE_SLOT ? Optional.of(closure) : Optional.empty(),
         null,
         0,
         EbFoldingBlockSink.ClosureFetcher.NONE,
@@ -276,7 +276,7 @@ final class Regression_131_realign_revalidates_settled_eb {
       LongSupplier frontier) {
     return new EbFoldingBlockSink(
         delegate,
-        slot -> slot == ANNOUNCE_SLOT ? Optional.of(closure) : Optional.empty(),
+        (slot, ebHash) -> slot == ANNOUNCE_SLOT ? Optional.of(closure) : Optional.empty(),
         null,
         0,
         EbFoldingBlockSink.ClosureFetcher.NONE,

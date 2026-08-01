@@ -111,8 +111,8 @@ final class LeiosEbFetchDedicatedTcpTest {
       // EbFoldingBlockSink reads txsForSlot — the fetched EB's tx bodies must be resolvable by slot.
       assertEquals(
           2,
-          clientStore.txsForSlot(point.slot()).map(List::size).orElse(0),
-          "the EB's tx bodies are available for the fold, keyed by slot");
+          clientStore.txsFor(point.slot(), point.ebHash()).map(List::size).orElse(0),
+          "the EB's tx bodies are available for the fold, keyed by (slot, EB hash)");
     } finally {
       running.set(false);
       if (follower != null) {
@@ -151,7 +151,8 @@ final class LeiosEbFetchDedicatedTcpTest {
           LeiosEbFollower.fetchClosure("localhost", relay.port(), MAGIC, point, clientStore),
           "the targeted fetch pulls the EB + closure on demand");
       assertTrue(clientStore.hasTxs(point), "deposited at the standard populate point");
-      assertArrayEquals(bodies.get(0), clientStore.txsForSlot(point.slot()).orElseThrow().get(0));
+      assertArrayEquals(
+          bodies.get(0), clientStore.txsFor(point.slot(), point.ebHash()).orElseThrow().get(0));
 
       // A point the peer does not serve fails CLEANLY (false — the caller banners + continues).
       DemoPoint unknown = new DemoPoint(999_999, h(9));

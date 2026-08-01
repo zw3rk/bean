@@ -85,7 +85,8 @@ final class EbFoldingBlockSinkTest {
     List<byte[]> closure = List.of(new byte[] {1, 2}, new byte[] {3});
     // The closure IS held for the announce slot — the pre-WP7 bug folded it right here.
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, slot -> slot == 100 ? Optional.of(closure) : Optional.empty());
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> slot == 100 ? Optional.of(closure) : Optional.empty());
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -108,7 +109,8 @@ final class EbFoldingBlockSinkTest {
     Recording rec = new Recording();
     List<byte[]> closure = List.of(new byte[] {1, 2}, new byte[] {3});
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, slot -> slot == 100 ? Optional.of(closure) : Optional.empty());
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> slot == 100 ? Optional.of(closure) : Optional.empty());
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -143,7 +145,7 @@ final class EbFoldingBlockSinkTest {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
             rec,
-            slot -> Optional.ofNullable(held.get()),
+            (slot, ebHash) -> Optional.ofNullable(held.get()),
             null,
             0,
             (announceSlot, ebHash) -> {
@@ -183,7 +185,7 @@ final class EbFoldingBlockSinkTest {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
             rec,
-            slot -> Optional.empty(),
+            (slot, ebHash) -> Optional.empty(),
             null,
             0,
             (announceSlot, ebHash) -> {
@@ -227,7 +229,7 @@ final class EbFoldingBlockSinkTest {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
             rec,
-            slot -> slot == 100 ? Optional.of(closure) : Optional.empty(),
+            (slot, ebHash) -> slot == 100 ? Optional.of(closure) : Optional.empty(),
             hash ->
                 Optional.ofNullable(
                     chainDbAnnouncers.get(java.util.HexFormat.of().formatHex(hash))),
@@ -245,7 +247,7 @@ final class EbFoldingBlockSinkTest {
   void nonDijkstraAndUndecodableBlocksApplyBodyOnly() {
     Recording rec = new Recording();
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, slot -> Optional.of(List.of(new byte[] {1})));
+        new EbFoldingBlockSink(rec, (slot, ebHash) -> Optional.of(List.of(new byte[] {1})));
     sink.applyBlock(at(100, filled(32, 2)), new byte[] {9}); // undecodable
     assertEquals(1, rec.calls2, "undecodable ⇒ plain body-only apply, never a fold");
     assertEquals(0, rec.calls3);
@@ -254,7 +256,7 @@ final class EbFoldingBlockSinkTest {
   @Test
   void rollbackAndAppliedPointPassThroughToTheDelegate() {
     Recording rec = new Recording();
-    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, slot -> Optional.empty());
+    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, ebHash) -> Optional.empty());
 
     sink.rollbackTo(at(5, new byte[32]));
     assertEquals(1, rec.rollbacks, "rollback forwards to the delegate");

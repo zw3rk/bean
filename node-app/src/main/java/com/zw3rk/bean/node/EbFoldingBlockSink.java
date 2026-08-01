@@ -32,7 +32,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 
 /**
@@ -52,8 +51,9 @@ import java.util.function.LongSupplier;
  *       <b>body-only</b>.
  *   <li><b>certifying</b> RB ({@code leios_certified = true}): the PARENT's announcement is
  *       resolved (the registry, else the pluggable parent-header fallback over the ChainDb), the
- *       closure is resolved via {@code ebTxsForSlot(announceSlot)} — and when it is not held, a
- *       <b>targeted on-demand fetch</b> ({@link ClosureFetcher}, WP9) pulls the announced EB +
+ *       closure is resolved via the {@link ClosureResolver} keyed by (announce slot, EB hash) — and
+ *       when it is not held, a <b>targeted on-demand fetch</b> ({@link ClosureFetcher}, WP9) pulls
+ *       the announced EB +
  *       closure from a serving peer (upstream's CertRB semantics guarantee the cert block's server
  *       also serves that EB), retried a bounded number of times with a bounded wait each round.
  *       Once held, the delegate's 3-arg apply folds <b>closure THEN the cert block</b>. When the
@@ -74,15 +74,37 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * WP9 — the targeted on-demand closure fetch: pull the announced EB ({@code announceSlot} +
    * {@code ebHash}, the parent header's field-11 announcement) and its tx closure from a serving
-   * peer, depositing at the standard populate point so {@code ebTxsForSlot} resolves it. Returns
-   * {@code true} iff the closure is held afterwards; must never throw. {@link #NONE} always fails
-   * (registry-only test composition).
+   * peer, depositing at the standard populate point so the {@link ClosureResolver} resolves it.
+   * Returns {@code true} iff the closure is held afterwards; must never throw. {@link #NONE} always
+   * fails (registry-only test composition).
    */
   @FunctionalInterface
   public interface ClosureFetcher {
     boolean fetch(long announceSlot, byte[] ebHash);
 
     ClosureFetcher NONE = (announceSlot, ebHash) -> false;
+  }
+
+  /**
+   * <b>P1 — closure identity</b> ({@code lode/plan/leios-fork-recovery.md}): resolve the transaction
+   * closure of the Endorser Block <b>{@code ebHash} announced at {@code announceSlot}</b> — the
+   * exact EB the CertRB certifies — in EB reference order, or empty when that EB's closure is not
+   * held.
+   *
+   * <p>The announce slot alone is <b>not</b> an identity: two EBs can share it (a slot battle, an
+   * equivocating announcer, two announcing RBs on competing branches). Resolving by slot returned
+   * whichever EB happened to be stored first (live) or last (durable sidecar), so Gate B could
+   * validate — and the fold apply — the wrong EB's transactions: divergent UTxO/σ state, or a
+   * phase-1 false-reject that PARKs a good CertRB (the fork factory of {@code
+   * lode/research/leios/eb-park-cascade.md}). Every backing store is keyed by the pair:
+   * {@code LeiosRelayStore.txsFor}, {@code LeiosProducerService.ebTxsFor}, {@code EbTxStore.get}.
+   */
+  @FunctionalInterface
+  public interface ClosureResolver {
+    Optional<List<byte[]>> resolve(long announceSlot, byte[] ebHash);
+
+    /** Resolves nothing — every cert block takes the loud body-only fallback. */
+    ClosureResolver NONE = (announceSlot, ebHash) -> Optional.empty();
   }
 
   /**
@@ -155,7 +177,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   private static final LongSupplier NO_SETTLED_FRONTIER = () -> Long.MIN_VALUE;
 
   private final BlockSink delegate;
-  private final LongFunction<Optional<List<byte[]>>> ebTxsForSlot;
+  private final ClosureResolver ebClosure;
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
   private final ClosureFetcher closureFetcher;
@@ -190,7 +212,7 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * @param delegate the underlying sink (its 3-arg {@code applyBlock} folds closure + block)
-   * @param ebTxsForSlot resolves an announce slot to the retained EB tx closure, if held
+   * @param ebClosure resolves an (announce slot, EB hash) to the retained EB tx closure, if held
    * @param parentAnnouncementFallback resolves a parent header hash to its announcement when the
    *     in-memory registry misses (e.g. a resume right at a cert block) — typically a ChainDb
    *     header lookup; {@code null} ⇒ registry-only
@@ -200,13 +222,13 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      ClosureResolver ebClosure,
       Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
       ClosureFetcher closureFetcher) {
     this(
         delegate,
-        ebTxsForSlot,
+        ebClosure,
         parentAnnouncementFallback,
         closureWaitMillis,
         closureFetcher,
@@ -221,14 +243,14 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      ClosureResolver ebClosure,
       Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
       ClosureFetcher closureFetcher,
       ClosureValidator closureValidator) {
     this(
         delegate,
-        ebTxsForSlot,
+        ebClosure,
         parentAnnouncementFallback,
         closureWaitMillis,
         closureFetcher,
@@ -249,7 +271,7 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      ClosureResolver ebClosure,
       Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
       ClosureFetcher closureFetcher,
@@ -257,7 +279,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       LongSupplier durableSettledFrontier) {
     this(
         delegate,
-        ebTxsForSlot,
+        ebClosure,
         parentAnnouncementFallback,
         closureWaitMillis,
         closureFetcher,
@@ -277,7 +299,7 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      ClosureResolver ebClosure,
       Function<byte[], Optional<Announced>> parentAnnouncementFallback,
       long closureWaitMillis,
       ClosureFetcher closureFetcher,
@@ -285,7 +307,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       LongSupplier durableSettledFrontier,
       LeiosParkFallbackTracker parkFallback) {
     this.delegate = delegate;
-    this.ebTxsForSlot = ebTxsForSlot;
+    this.ebClosure = ebClosure == null ? ClosureResolver.NONE : ebClosure;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
     this.closureWaitMillis = closureWaitMillis;
     this.closureFetcher = closureFetcher == null ? ClosureFetcher.NONE : closureFetcher;
@@ -297,8 +319,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
-  public EbFoldingBlockSink(BlockSink delegate, LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
-    this(delegate, ebTxsForSlot, null, 0, ClosureFetcher.NONE);
+  public EbFoldingBlockSink(BlockSink delegate, ClosureResolver ebClosure) {
+    this(delegate, ebClosure, null, 0, ClosureFetcher.NONE);
   }
 
   @Override
@@ -439,14 +461,14 @@ public final class EbFoldingBlockSink implements BlockSink {
    * body-only, NEVER wedging the fold (WP9).
    */
   private List<byte[]> obtainClosure(Announced parent) {
-    List<byte[]> held = heldClosure(parent.announceSlot());
+    List<byte[]> held = heldClosure(parent);
     if (held != null) {
       return held;
     }
     for (int attempt = 0; attempt < CLOSURE_FETCH_ATTEMPTS; attempt++) {
       try {
         if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash())) {
-          held = heldClosure(parent.announceSlot());
+          held = heldClosure(parent);
           if (held != null) {
             return held;
           }
@@ -455,7 +477,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         // The fetcher contract is never-throw; treat a violation as a failed attempt.
         System.err.println("⚠️ Leios closure fetcher threw (treating as a miss): " + fetcherBug);
       }
-      held = awaitClosure(parent.announceSlot());
+      held = awaitClosure(parent);
       if (held != null) {
         return held;
       }
@@ -463,16 +485,17 @@ public final class EbFoldingBlockSink implements BlockSink {
     return null;
   }
 
-  private List<byte[]> heldClosure(long announceSlot) {
-    Optional<List<byte[]>> held = ebTxsForSlot.apply(announceSlot);
+  /** P1: the closure of EXACTLY the announced EB — (announce slot, EB hash), never the slot alone. */
+  private List<byte[]> heldClosure(Announced parent) {
+    Optional<List<byte[]>> held = ebClosure.resolve(parent.announceSlot(), parent.ebHash());
     return held.isPresent() && !held.get().isEmpty() ? held.get() : null;
   }
 
   /** Wait (bounded) for the closure — e.g. the WP4 pull landing it on its own connection. */
-  private List<byte[]> awaitClosure(long announceSlot) {
+  private List<byte[]> awaitClosure(Announced parent) {
     long deadline = System.nanoTime() + closureWaitMillis * 1_000_000L;
     while (true) {
-      List<byte[]> held = heldClosure(announceSlot);
+      List<byte[]> held = heldClosure(parent);
       if (held != null) {
         return held;
       }

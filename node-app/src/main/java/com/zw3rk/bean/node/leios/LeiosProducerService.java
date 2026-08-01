@@ -140,17 +140,18 @@ public final class LeiosProducerService {
    * fetched EB, retained (NOT discarded) so the RB-adoption path can fold an EB's carried spends
    * into the producer's UTxO — without this the producer's live UTxO is incomplete on a Leios net
    * and forges double-spends (the {@code from-genesis-utxo-eb-gap} defect). Keyed both by EB hash
-   * and by announce slot (the RB-adoption seam matches the RB to its EB by the announce slot). The
-   * fold-at-adoption wiring in the follow-sink composition is coordinated with {@code
-   * fix/leios-mempool-drain} (see the milestone plan, B3.4b). The captured lists are immutable; the
-   * byte[] bodies are shared references (freshly decoded by the fetch layer, never mutated).
+   * keyed by EB <b>hash</b> — the EB's identity. (P1: an announce-slot-keyed twin used to back the
+   * fold resolver, but the slot is not an identity — two EBs can share it — so a CertRB could be
+   * served the wrong EB's transactions. {@link #ebTxsFor} resolves by hash and cross-checks the
+   * announce slot.) The fold-at-adoption wiring in the follow-sink composition is coordinated with
+   * {@code fix/leios-mempool-drain} (see the milestone plan, B3.4b). The captured lists are
+   * immutable; the byte[] bodies are shared references (freshly decoded by the fetch layer, never
+   * mutated).
    */
   private final ConcurrentHashMap<String, List<byte[]>> ebTxsByHash = new ConcurrentHashMap<>();
 
-  private final ConcurrentHashMap<Long, List<byte[]>> ebTxsBySlot = new ConcurrentHashMap<>();
-
   /**
-   * #193 (RCA #189): notified with each fetched EB's (announce slot, tx bodies) so an owner
+   * #193 (RCA #189): notified with each fetched EB's (announce slot, EB hash, tx bodies) so an owner
    * persists them durably at observe-time, independent of RB-adoption fold timing. Volatile: set
    * once at wiring time, read by follow threads in {@link #sink}. Defaults to the no-op.
    */
@@ -532,11 +533,11 @@ public final class LeiosProducerService {
    * targeted cert-block fetch — so counting here keeps the gauge truthful on a demo-wire net.
    */
   private EbTxSlotObserver countingDemoObserver(EbTxSlotObserver next) {
-    return (slot, txs) -> {
+    return (slot, ebHash, txs) -> {
       if (!selfForgedAnnounceSlots.contains(slot) && demoClosureCountedSlots.add(slot)) {
         ebsReceived.incrementAndGet();
       }
-      next.onEbTxs(slot, txs);
+      next.onEbTxs(slot, ebHash, txs);
     };
   }
 
@@ -598,9 +599,29 @@ public final class LeiosProducerService {
     return Optional.ofNullable(ebTxsByHash.get(hex(ebHash)));
   }
 
-  /** As {@link #ebTxsForEbHash} but keyed by the EB's announce slot (the RB-adoption seam). */
-  public Optional<List<byte[]>> ebTxsForSlot(long slot) {
-    return Optional.ofNullable(ebTxsBySlot.get(slot));
+  /**
+   * P1 ({@code lode/plan/leios-fork-recovery.md}) — the closure of EXACTLY the EB {@code ebHash}
+   * announced at {@code announceSlot}, the {@code EbFoldingBlockSink.ClosureResolver} the fold
+   * consults. Resolution is by <b>hash</b> (the identity); the announce slot is cross-checked
+   * against the announcement we recorded, so a closure retained under a different announce slot is
+   * never served for this CertRB. The announce slot alone is not an identity — two EBs can share it
+   * — and serving the wrong one made Gate B validate, and the fold apply, transactions the CertRB
+   * never certified.
+   */
+  public Optional<List<byte[]>> ebTxsFor(long announceSlot, byte[] ebHash) {
+    if (ebHash == null) {
+      return Optional.empty();
+    }
+    String key = hex(ebHash);
+    List<byte[]> txs = ebTxsByHash.get(key);
+    if (txs == null) {
+      return Optional.empty();
+    }
+    Long known = announceSlotByEbHash.get(key);
+    if (known != null && known != announceSlot) {
+      return Optional.empty(); // retained for a different announcement — not this CertRB's EB
+    }
+    return Optional.of(txs);
   }
 
   /**
@@ -631,12 +652,11 @@ public final class LeiosProducerService {
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
         ebTxsByHash.put(hex(eb.id()), captured);
-        ebTxsBySlot.put(slot, captured);
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
         // timing).
-        ebTxObserver.onEbTxs(slot, captured);
+        ebTxObserver.onEbTxs(slot, eb.id(), captured);
       }
 
       @Override
@@ -1115,7 +1135,7 @@ public final class LeiosProducerService {
       return true;
     }
     LeiosRelayStore ds = this.demoStore;
-    return ds != null && ds.txsForSlot(ctx.announceSlot).isPresent();
+    return ds != null && ds.txsFor(ctx.announceSlot, ctx.ebHash).isPresent();
   }
 
   /**

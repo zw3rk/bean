@@ -148,14 +148,14 @@ final class Regression_gateb_closure_hash_binding {
     Recording rec = new Recording();
     assertFolded(
         SECOND,
-        foldThrough(new EbFoldingBlockSink(rec, store::txsForSlot), rec, pSecond.ebHash()),
+        foldThrough(new EbFoldingBlockSink(rec, store::txsFor), rec, pSecond.ebHash()),
         "the CERTIFIED EB's closure must fold — not the first one stored at that slot");
 
     // …and symmetrically, certifying the FIRST EB must fold the first closure.
     Recording rec2 = new Recording();
     assertFolded(
         FIRST,
-        foldThrough(new EbFoldingBlockSink(rec2, store::txsForSlot), rec2, pFirst.ebHash()),
+        foldThrough(new EbFoldingBlockSink(rec2, store::txsFor), rec2, pFirst.ebHash()),
         "the closure of whichever EB the CertRB certifies must fold");
   }
 
@@ -171,7 +171,7 @@ final class Regression_gateb_closure_hash_binding {
     // apply — never to some other EB's transactions that happen to share the announce slot.
     Recording rec = new Recording();
     List<byte[]> folded =
-        foldThrough(new EbFoldingBlockSink(rec, store::txsForSlot), rec, filled(32, 0x5E));
+        foldThrough(new EbFoldingBlockSink(rec, store::txsFor), rec, filled(32, 0x5E));
     org.junit.jupiter.api.Assertions.assertNull(
         folded, "an unheld EB hash must not resolve to another EB's closure at the same slot");
     assertEquals(2, rec.bodyOnly, "announcer + CertRB both apply body-only");
@@ -182,8 +182,8 @@ final class Regression_gateb_closure_hash_binding {
     byte[] hashFirst = eb(FIRST).computeEbHash();
     byte[] hashSecond = eb(SECOND).computeEbHash();
     try (EbTxStore store = new EbTxStore(dir.resolve("eb-txs"))) {
-      store.put(ANNOUNCE_SLOT, FIRST);
-      store.put(ANNOUNCE_SLOT, SECOND);
+      store.put(ANNOUNCE_SLOT, hashFirst, FIRST);
+      store.put(ANNOUNCE_SLOT, hashSecond, SECOND);
 
       // The from-genesis boot re-fold resolver (FromGenesisCertStateReplay ← EbTxStore).
       Recording rec = new Recording();
@@ -205,8 +205,8 @@ final class Regression_gateb_closure_hash_binding {
     byte[] hashSecond = eb(SECOND).computeEbHash();
     Path storeDir = dir.resolve("eb-txs");
     try (EbTxStore store = new EbTxStore(storeDir)) {
-      store.put(ANNOUNCE_SLOT, FIRST);
-      store.put(ANNOUNCE_SLOT, SECOND);
+      store.put(ANNOUNCE_SLOT, hashFirst, FIRST);
+      store.put(ANNOUNCE_SLOT, hashSecond, SECOND);
     }
     try (EbTxStore reopened = new EbTxStore(storeDir)) {
       assertEquals(2, reopened.size(), "both (slot, ebHash) records survive the reopen scan");
@@ -215,6 +215,9 @@ final class Regression_gateb_closure_hash_binding {
           FIRST,
           foldThrough(new EbFoldingBlockSink(rec, reopened::get), rec, hashFirst),
           "the reopened sidecar still binds each closure to its own EB hash");
+      org.junit.jupiter.api.Assertions.assertTrue(
+          reopened.get(ANNOUNCE_SLOT, filled(32, 0x5E)).isEmpty(),
+          "an EB hash never stored at that slot must NOT resolve to another EB's closure");
     }
   }
 }

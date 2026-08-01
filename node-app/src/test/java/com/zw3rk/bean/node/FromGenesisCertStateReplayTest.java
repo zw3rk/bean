@@ -285,7 +285,10 @@ final class FromGenesisCertStateReplayTest {
       // EB-aware (3-arg): the announced EB's delegation folds at the CERT block (WP7).
       LedgerStateTracker ebAware = new LedgerStateTracker();
       FromGenesisCertStateReplay.rebuild(
-          db, ebAware, slot -> slot == 200L ? Optional.of(List.of(delegation)) : Optional.empty());
+          db,
+          ebAware,
+          (slot, ebHash) ->
+              slot == 200L ? Optional.of(List.of(delegation)) : Optional.empty());
       assertEquals(
           Optional.of(poolHex),
           ebAware.ledgerState().delegatedPool(Credential.keyHash(cred)),

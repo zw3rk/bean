@@ -175,8 +175,16 @@ final class LeiosProducerServiceRespinVoteTest {
     // vote gate must accept a closure that exists ONLY in the demo relay store.
     Harness h = new Harness();
     byte[] rbHash = rb(10);
-    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(92), 48)));
-    h.svc.onRbAnnouncement(rbHash, 2000, eb.id());
+    byte[] body = new byte[] {1, 2, 3};
+    // On the demo wire the ANNOUNCED hash in the RB header IS the demo EB hash (Blake2b256 over
+    // the fixed-word32 EB-body bytes), so announce exactly what the pull will deposit.
+    var demoEb =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.Block(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(body), body.length)));
+    byte[] announcedHash = demoEb.computeEbHash();
+    h.svc.onRbAnnouncement(rbHash, 2000, announcedHash);
     h.tip = Optional.of(rbHash);
     h.svc.onVoteTick(2003);
     assertEquals(0, h.diffused.size(), "no closure anywhere yet — no vote");
@@ -184,18 +192,28 @@ final class LeiosProducerServiceRespinVoteTest {
     // The WP4 pull deposits the EB + its txs into the demo store at the ANNOUNCE slot.
     com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore ds =
         h.svc.enableDemoWire(); // idempotent — the same store the harness wired
-    var demoEb =
+    var otherEb =
         new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.Block(
             List.of(
                 new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.TxRef(
                     rb(93), 3)));
-    var point =
+    var otherPoint =
         new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-            2000, demoEb.computeEbHash());
-    ds.putEb(point, demoEb);
-    ds.putTxs(point, List.of(new byte[] {1, 2, 3}));
-
+            2000, otherEb.computeEbHash());
+    ds.putEb(otherPoint, otherEb);
+    ds.putTxs(otherPoint, List.of(new byte[] {9}));
     h.svc.onVoteTick(2004);
+    assertEquals(
+        0,
+        h.diffused.size(),
+        "P1: a DIFFERENT EB's closure at the same announce slot must NOT satisfy the vote gate");
+
+    var point =
+        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(2000, announcedHash);
+    ds.putEb(point, demoEb);
+    ds.putTxs(point, List.of(body));
+
+    h.svc.onVoteTick(2005);
     assertEquals(1, h.diffused.size(), "the demo-pull populate point satisfies the vote gate");
     assertArrayEquals(rbHash, h.diffused.get(0).rbHash());
   }

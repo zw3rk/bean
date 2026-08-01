@@ -232,8 +232,8 @@ final class Regression_167_certstate_eb_cert_fold {
     // (the upstream rule) — the sink resolves the parent's announce slot and dispatches the
     // tracker's 3-arg apply at the CERT block.
     LedgerStateTracker tracker = new LedgerStateTracker();
-    LongFunction<Optional<List<byte[]>>> ebForSlot =
-        slot -> slot == SLOT ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebForSlot =
+        (slot, ebHash) -> slot == SLOT ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
     BlockSink folding = new EbFoldingBlockSink(tracker, ebForSlot);
     // The RB registering the pool folds first (body-only, a plain block).
     folding.applyBlock(point(), rankingBlock());
@@ -242,8 +242,8 @@ final class Regression_167_certstate_eb_cert_fold {
     // source keys SLOT, so announce at SLOT... use a fresh announcer at SLOT? SLOT already used
     // by the plain RB — announce keyed the same source slot via a same-slot announcer is not
     // possible on one chain, so re-key the source through the announcer's own slot.)
-    LongFunction<Optional<List<byte[]>>> ebForAnnounceSlot =
-        slot -> slot == SLOT + 10 ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebForAnnounceSlot =
+        (slot, ebHash) -> slot == SLOT + 10 ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
     BlockSink certGated = new EbFoldingBlockSink(tracker, ebForAnnounceSlot);
     com.zw3rk.bean.node.SyntheticLeiosBlocks.Built announcer =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
@@ -274,7 +274,7 @@ final class Regression_167_certstate_eb_cert_fold {
     // pool-reg folds, but no delegation exists, so σ stays 0 and the pool has no delegators. This is
     // the inert case the fix must not disturb (identical before and after).
     LedgerStateTracker tracker = new LedgerStateTracker();
-    BlockSink folding = new EbFoldingBlockSink(tracker, slot -> Optional.empty());
+    BlockSink folding = new EbFoldingBlockSink(tracker, (slot, ebHash) -> Optional.empty());
     folding.applyBlock(point(), rankingBlock());
     assertTrue(tracker.isPoolRegistered(POOL_HEX), "the RB's pool registration still folds");
     assertEquals(

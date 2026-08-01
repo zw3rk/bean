@@ -278,7 +278,7 @@ final class Regression_171_forge_reorg_sink_concurrency {
           new SnapshotUtxoLsm(tables, NET, base, overlay, basePoint, 64, 32, null);
       MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
       MultiForkUtxoSink sink = new MultiForkUtxoSink(forks, "main", liveView, basePoint, 64, 32);
-      EbFoldingBlockSink folded = new EbFoldingBlockSink(sink, slot -> Optional.of(ebSource));
+      EbFoldingBlockSink folded = new EbFoldingBlockSink(sink, (slot, ebHash) -> Optional.of(ebSource));
 
       AtomicBoolean stop = new AtomicBoolean(false);
       Thread writer =

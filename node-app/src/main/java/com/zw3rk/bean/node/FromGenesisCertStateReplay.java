@@ -23,7 +23,6 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.LongFunction;
 
 /**
  * Boot-time rebuild of the from-genesis cert / stake / pool state (#117).
@@ -71,7 +70,7 @@ import java.util.function.LongFunction;
  * leios forging capacity non-deterministically disabled between restarts. The fix persists those EB
  * tx bodies to a durable, keyed-by-slot sidecar ({@code com.zw3rk.bean.storage.EbTxStore})
  * alongside the ChainDb as the live fold adopts each RB, and the boot path passes {@code
- * ebTxStore::get} to the 3-arg {@link #rebuild(ChainDb, LedgerStateTracker, LongFunction)} below —
+ * ebTxStore::get} to the 3-arg {@code rebuild(ChainDb, LedgerStateTracker, ClosureResolver)} below —
  * so an EB-carried cert is rebuilt deterministically on every restart, exactly as the live follow's
  * 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it. Preview/Preprod
  * (Conway, non-Leios) are unaffected — no EBs, so the sidecar is off and the boot path stays
@@ -100,12 +99,12 @@ public final class FromGenesisCertStateReplay {
     // 3-arg overload — see the #193 note in the class doc). This drops EB-carried certs by design
     // and
     // is only used where there are none (Conway) or in tests pinning the RB-only baseline.
-    return rebuild(chainDb, tracker, slot -> Optional.empty());
+    return rebuild(chainDb, tracker, EbFoldingBlockSink.ClosureResolver.NONE);
   }
 
   /**
    * As {@link #rebuild(ChainDb, LedgerStateTracker)} but <b>EB-aware</b> (#137): for each replayed
-   * ranking block, {@code ebTxsForSlot} resolves the transaction bodies of the Endorser Block(s)
+   * ranking block, {@code ebClosure} resolves the transaction bodies of the Endorser Block(s)
    * that RB anchors, and they are folded through {@code tracker}'s 3-arg {@link
    * BlockSink#applyBlock(LedgerPoint, byte[], java.util.List)} — the SAME EB-cert fold the live
    * follow performs via {@link EbFoldingBlockSink}.
@@ -118,8 +117,8 @@ public final class FromGenesisCertStateReplay {
    * landed in an EB is credited on boot, exactly as the live follow credits it.
    *
    * <p><b>Boot wiring (#193).</b> This folds the EB txs the resolver supplies. {@code FullNodeMain}
-   * backs {@code ebTxsForSlot} with {@code EbTxStore::get} — the durable, keyed-by-slot sidecar the
-   * live fold writes each adopted RB's EB tx bodies into — so a warm from-genesis restart replays
+   * backs {@code ebClosure} with {@code EbTxStore::get} — the durable, keyed-by-(announce slot, EB
+   * hash) sidecar the live fold writes each adopted RB's EB tx bodies into — so a warm from-genesis restart replays
    * every EB-carried cert from disk (the #193 fix). A <em>cold</em> from-genesis sync (empty
    * sidecar) folds EB certs live as it passes them (#173); a non-Leios net supplies no EB txs, so
    * this reduces to the RB-only fold. This is the boot-path seam EB persistence plugs into.
@@ -127,8 +126,8 @@ public final class FromGenesisCertStateReplay {
   public static long rebuild(
       ChainDb chainDb,
       LedgerStateTracker tracker,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot) {
-    return rebuild(chainDb, tracker, ebTxsForSlot, EbFoldingBlockSink.ClosureFetcher.NONE);
+      EbFoldingBlockSink.ClosureResolver ebClosure) {
+    return rebuild(chainDb, tracker, ebClosure, EbFoldingBlockSink.ClosureFetcher.NONE);
   }
 
   /**
@@ -139,7 +138,7 @@ public final class FromGenesisCertStateReplay {
   public static long rebuild(
       ChainDb chainDb,
       LedgerStateTracker tracker,
-      LongFunction<Optional<List<byte[]>>> ebTxsForSlot,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
       EbFoldingBlockSink.ClosureFetcher closureFetcher) {
     long total = chainDb.size();
     if (total == 0) {
@@ -159,7 +158,7 @@ public final class FromGenesisCertStateReplay {
     EbFoldingBlockSink certGated =
         new EbFoldingBlockSink(
             tracker,
-            ebTxsForSlot,
+            ebClosure,
             /* parentAnnouncementFallback= */ null, // the replay walks from the oldest block, so
             // every announcer passes through the registry before its child
             /* closureWaitMillis= */ 0,

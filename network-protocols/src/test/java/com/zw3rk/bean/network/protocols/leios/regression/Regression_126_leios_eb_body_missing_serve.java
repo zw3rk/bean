@@ -209,8 +209,8 @@ final class Regression_126_leios_eb_body_missing_serve {
           downstream.block(point).isPresent(),
           "the EB body fetched for a BlockTxsOffer must be retained in the store");
       assertTrue(
-          downstream.txsForSlot(point.slot()).isPresent(),
-          "the EB txs are available to fold by slot at RB adoption");
+          downstream.txsFor(point.slot(), point.ebHash()).isPresent(),
+          "the EB txs are available to fold by (slot, EB hash) at RB adoption");
     } finally {
       running.set(false);
     }

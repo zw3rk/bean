@@ -369,11 +369,10 @@ public final class FullNodeMain {
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are
-    // otherwise held in memory only (LeiosProducerService.ebTxsForSlot /
-    // LeiosRelayStore.txsForSlot)
+    // otherwise held in memory only (LeiosProducerService.ebTxsFor / LeiosRelayStore.txsFor)
     // — so every from-genesis restart dropped them and each affected pool read delegators=0 / σ=0
-    // (never VRF-elected). This sidecar persists each adopted RB's EB tx bodies (keyed by the RB
-    // slot) alongside the ChainDb, so the boot CertState re-fold below folds them and they survive
+    // (never VRF-elected). This sidecar persists each adopted RB's EB tx bodies (keyed by the EB's
+    // announce slot AND hash) alongside the ChainDb, so the boot CertState re-fold below folds them and they survive
     // a
     // restart. Opened only on a Leios net (leios-wire != NONE) — null off it, so preview/preprod
     // and
@@ -1259,10 +1258,10 @@ public final class FullNodeMain {
                 : null;
         if (bootFetchStore != null && ebTxStore != null) {
           bootFetchStore.setEbTxObserver(
-              (slot, txs) -> {
+              (slot, ebHash, txs) -> {
                 try {
-                  if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
-                    ebTxStore.put(slot, txs);
+                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                    ebTxStore.put(slot, ebHash, txs);
                   }
                 } catch (RuntimeException persistFailed) {
                   System.err.println(
@@ -1273,15 +1272,29 @@ public final class FullNodeMain {
                 }
               });
         }
-        java.util.function.LongFunction<Optional<List<byte[]>>> bootEbTxs =
-            slot -> {
+        EbFoldingBlockSink.ClosureResolver bootEbTxs =
+            (slot, ebHash) -> {
               if (ebTxStore != null) {
-                Optional<List<byte[]>> sidecar = ebTxStore.get(slot);
+                Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
                 if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
                   return sidecar;
                 }
+                // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
+                // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
+                // resolution cannot tell two EBs announced at the same slot apart.
+                Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
+                if (legacy.isPresent() && !legacy.get().isEmpty()) {
+                  System.err.printf(
+                      "⚠️ LEIOS legacy EB closure: slot %d resolved WITHOUT an EB-hash binding"
+                          + " (pre-P1 sidecar record) — it may not be the certified EB's closure."
+                          + " Refold with a rebuilt sidecar to converge.%n",
+                      slot);
+                  return legacy;
+                }
               }
-              return bootFetchStore != null ? bootFetchStore.txsForSlot(slot) : Optional.empty();
+              return bootFetchStore != null
+                  ? bootFetchStore.txsFor(slot, ebHash)
+                  : Optional.empty();
             };
         EbFoldingBlockSink.ClosureFetcher bootFetcher =
             bootFetchStore == null
@@ -1998,18 +2011,17 @@ public final class FullNodeMain {
       // CIP wire → the producer's fetch sink; demo wire → the dedicated EB fetch's relay store.
       // Feeds BOTH (a) the UTxO fold (EbFoldingBlockSink, #129) and (b) the mempool EB-tx drain
       // (MempoolPruneBlockSink, MW4/#131). Empty (a no-op) on --leios-wire none.
-      final java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>>
-          ebTxsInMemory =
-              slot -> {
-                java.util.Optional<java.util.List<byte[]>> cip =
-                    java.util.Optional.ofNullable(leiosProducerRef.get())
-                        .flatMap(lp -> lp.ebTxsForSlot(slot));
-                if (cip.isPresent()) {
-                  return cip;
-                }
-                return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
-                    .flatMap(s -> s.txsForSlot(slot));
-              };
+      final EbFoldingBlockSink.ClosureResolver ebTxsInMemory =
+          (slot, ebHash) -> {
+            java.util.Optional<java.util.List<byte[]>> cip =
+                java.util.Optional.ofNullable(leiosProducerRef.get())
+                    .flatMap(lp -> lp.ebTxsFor(slot, ebHash));
+            if (cip.isPresent()) {
+              return cip;
+            }
+            return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
+                .flatMap(s -> s.txsFor(slot, ebHash));
+          };
       // #193 (RCA #189) persist-through: when the live fold resolves an adopted RB's anchored EB tx
       // bodies (below, at RB adoption), write them to the durable sidecar keyed by the RB slot — so
       // the from-genesis boot re-fold can replay them after a restart instead of dropping the
@@ -2018,20 +2030,20 @@ public final class FullNodeMain {
       // fold sinks that share this resolver (UTxO + CertState, wrapped just below) never double
       // write. Inert when the sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory
       // resolver). This is the write half; ebTxStore::get above is the boot read half.
-      final java.util.function.LongFunction<java.util.Optional<java.util.List<byte[]>>>
-          ebTxsForSlot =
-              ebTxStore == null
-                  ? ebTxsInMemory
-                  : slot -> {
-                    java.util.Optional<java.util.List<byte[]>> resolved = ebTxsInMemory.apply(slot);
-                    resolved.ifPresent(
-                        txs -> {
-                          if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
-                            ebTxStore.put(slot, txs);
-                          }
-                        });
-                    return resolved;
-                  };
+      final EbFoldingBlockSink.ClosureResolver ebClosure =
+          ebTxStore == null
+              ? ebTxsInMemory
+              : (slot, ebHash) -> {
+                java.util.Optional<java.util.List<byte[]>> resolved =
+                    ebTxsInMemory.resolve(slot, ebHash);
+                resolved.ifPresent(
+                    txs -> {
+                      if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                        ebTxStore.put(slot, ebHash, txs);
+                      }
+                    });
+                return resolved;
+              };
       BlockSink foldedUtxoSink = utxoSink;
       // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
       // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
@@ -2074,7 +2086,7 @@ public final class FullNodeMain {
                           });
       // WP9: the targeted on-demand closure fetch — a CertRB whose parent's announced closure is
       // not held pulls the EB + txs from the target relay on a short-lived connection, depositing
-      // at the standard populate point (demo store → #193 persist → the ebTxsForSlot resolver).
+      // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
       EbFoldingBlockSink.ClosureFetcher closureFetcher =
@@ -2151,7 +2163,7 @@ public final class FullNodeMain {
         foldedUtxoSink =
             new EbFoldingBlockSink(
                 utxoSink,
-                ebTxsForSlot,
+                ebClosure,
                 parentAnnouncement,
                 10_000,
                 closureFetcher,
@@ -2162,7 +2174,7 @@ public final class FullNodeMain {
           foldedLedgerStateSink =
               new EbFoldingBlockSink(
                   ledgerStateTracker,
-                  ebTxsForSlot,
+                  ebClosure,
                   parentAnnouncement,
                   10_000,
                   closureFetcher,
@@ -2184,15 +2196,13 @@ public final class FullNodeMain {
               foldedLedgerStateSink,
               mempool,
               ratifyMonitor,
-              ebTxsForSlot,
+              ebClosure,
               // MW7: the certification-gated EB mempool drain resolves a CertRB's parent hash to
-              // the
-              // parent's announce slot (the same announcement EbFoldingBlockSink folds by), so a
-              // certified EB's txs are drained at the CertRB — not just, racily, at the announcing
-              // RB. Reuses the parentAnnouncement resolver built above; inert on a non-Leios chain
-              // (certifiedParentAnnounceSlot short-circuits on a non-Dijkstra header).
-              hash ->
-                  parentAnnouncement.apply(hash).map(EbFoldingBlockSink.Announced::announceSlot));
+              // the parent's announcement — (announce slot, EB hash), the same identity
+              // EbFoldingBlockSink folds by — so a certified EB's txs are drained at the CertRB,
+              // not just racily at the announcing RB. Reuses the parentAnnouncement resolver built
+              // above; inert on a non-Leios chain (it short-circuits on a non-Dijkstra header).
+              parentAnnouncement);
       // Fast-restart (lode/research/consensus/fast-restart-rca.md): capture the CORE state sink —
       // the composed UTxO/governance/σ fan-out BEFORE the observer wrappers below (forge-adoption,
       // Leios announcement) are layered on. The boot-time SettledSinkReplay folds the local settled
@@ -2448,16 +2458,17 @@ public final class FullNodeMain {
       // DEDICATED connection, so an EB routinely lands in memory AFTER its RB was already adopted
       // RB-only; the resolve-at-fold-time persist (ebTxsForSlot wrap) therefore missed those EBs,
       // leaving eb-txs.dat empty despite thousands of live folds. Observing at the populate point
-      // captures every fetched EB. First-writer-wins per slot; a persist error is swallowed so it
+      // captures every fetched EB. First-writer-wins per (slot, EB hash); a persist error is
+      // swallowed so it
       // can
       // never wedge the fetch loop. Inert when the sidecar is off (ebTxStore == null / non-Leios).
       com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
           ebTxStore == null
               ? null
-              : (slot, txs) -> {
+              : (slot, ebHash, txs) -> {
                 try {
-                  if (!txs.isEmpty() && !ebTxStore.contains(slot)) {
-                    ebTxStore.put(slot, txs);
+                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                    ebTxStore.put(slot, ebHash, txs);
                   }
                 } catch (RuntimeException persistFailed) {
                   System.err.println(
@@ -2472,7 +2483,7 @@ public final class FullNodeMain {
       com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ledgerTap =
           voteLedger == null
               ? null
-              : (slot, txs) -> {
+              : (slot, ebHash, txs) -> {
                 try {
                   voteLedger.onClosureLanded(slot);
                 } catch (RuntimeException accountingFailed) {
@@ -2490,9 +2501,9 @@ public final class FullNodeMain {
               ? persistTap
               : persistTap == null
                   ? closureTap
-                  : (slot, txs) -> {
-                    closureTap.onEbTxs(slot, txs);
-                    persistTap.onEbTxs(slot, txs);
+                  : (slot, ebHash, txs) -> {
+                    closureTap.onEbTxs(slot, ebHash, txs);
+                    persistTap.onEbTxs(slot, ebHash, txs);
                   };
       if (ebObserver != null) {
         if (demoLeiosStore != null) {

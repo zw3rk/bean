@@ -237,9 +237,9 @@ final class Regression_193_eb_persist_on_live_fold_path {
       // Wire the durable observer EXACTLY as FullNodeMain does: persist every observed EB (first-
       // writer-wins) at its populate point.
       EbTxSlotObserver persist =
-          (slot, txs) -> {
-            if (!txs.isEmpty() && !live.contains(slot)) {
-              live.put(slot, txs);
+          (slot, ebHash, txs) -> {
+            if (!txs.isEmpty() && !live.contains(slot, ebHash)) {
+              live.put(slot, ebHash, txs);
             }
           };
       LeiosRelayStore demoStore = new LeiosRelayStore();
@@ -256,14 +256,14 @@ final class Regression_193_eb_persist_on_live_fold_path {
       demoStore.putTxs(point, List.of(delegation));
 
       assertTrue(
-          live.contains(ebSlot),
+          live.contains(ebSlot, eb.computeEbHash()),
           "the demo-wire putTxs must persist the EB tx bodies to the sidecar at observe-time"
               + " (#193)");
 
       // THE LIVE FOLD SEAM (WP7 cert-gated): drive the real EbFoldingBlockSink through an
       // ANNOUNCING RB at the EB's slot and its certifying child — the sink resolves the closure
       // from the demo store (as in production) and folds it at the CERT block via the 3-arg apply.
-      LongFunction<Optional<List<byte[]>>> resolver = slot -> demoStore.txsForSlot(slot);
+      EbFoldingBlockSink.ClosureResolver resolver = demoStore::txsFor;
       RecordingSink recorder = new RecordingSink();
       EbFoldingBlockSink fold = new EbFoldingBlockSink(recorder, resolver);
       var announcer =
@@ -305,14 +305,16 @@ final class Regression_193_eb_persist_on_live_fold_path {
               filled(32, 0xC0),
               poolRegBody(poolId, filled(32, 0x01)),
               bodyWithOutput(baseAddress(0x55), 100L)));
-      // WP7: the sidecar is keyed by the ANNOUNCER's slot (ebSlot) — append the announcing RB at
-      // that slot and its certifying child; the boot re-fold folds the closure at the CERT block.
+      // WP7: the sidecar is keyed by the EB's (announce slot, hash) — append the announcing RB at
+      // ebSlot announcing exactly that EB, plus its certifying child; the boot re-fold folds the
+      // closure at the CERT block (P1: an announcement of some OTHER EB hash resolves nothing).
+      byte[] bootEbHash = demoEb(delegation).computeEbHash();
       var bootAnnouncer =
           com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
               1,
               ebSlot,
               db.tip().orElseThrow().hash(),
-              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(new byte[32], 36),
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.announcement(bootEbHash, 36),
               false,
               null,
               List.of());

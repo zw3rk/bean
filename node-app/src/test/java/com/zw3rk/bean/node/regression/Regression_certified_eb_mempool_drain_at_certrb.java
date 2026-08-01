@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import java.io.IOException;
@@ -109,9 +110,8 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
 
     // The EB closure is keyed by the ANNOUNCE slot, and is NOT held until the EB is fetched.
     AtomicReference<Optional<List<byte[]>>> ebHeld = new AtomicReference<>(Optional.empty());
-    var ebTxsForSlot =
-        (java.util.function.LongFunction<Optional<List<byte[]>>>)
-            slot -> slot == announceSlot ? ebHeld.get() : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebTxsForSlot =
+        (slot, ebHash) -> slot == announceSlot ? ebHeld.get() : Optional.empty();
 
     // The announcing RB (announces the EB) and its direct-child CertRB (certifies it).
     SyntheticLeiosBlocks.Built announcer =
@@ -128,12 +128,11 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
             2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
 
     // Parent-announce resolver: the CertRB's parent (the announcer) announced its EB at announceSlot.
-    var parentAnnounceSlot =
-        (java.util.function.Function<byte[], Optional<Long>>)
-            prevHash ->
-                java.util.Arrays.equals(prevHash, announcer.headerHash())
-                    ? Optional.of(announceSlot)
-                    : Optional.empty();
+    java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
+        prevHash ->
+            java.util.Arrays.equals(prevHash, announcer.headerHash())
+                ? Optional.of(new EbFoldingBlockSink.Announced(announceSlot, new byte[32]))
+                : Optional.empty();
 
     MempoolPruneBlockSink sink =
         new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);
@@ -169,9 +168,8 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
     mempool.admit(standalone(t));
 
     long announceSlot = 200;
-    var ebTxsForSlot =
-        (java.util.function.LongFunction<Optional<List<byte[]>>>)
-            slot -> slot == announceSlot ? Optional.of(List.of(tBody)) : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebTxsForSlot =
+        (slot, ebHash) -> slot == announceSlot ? Optional.of(List.of(tBody)) : Optional.empty();
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -187,12 +185,11 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
         SyntheticLeiosBlocks.v2Block(
             2, 215, announcer.headerHash(), null, false, null, List.of());
 
-    var parentAnnounceSlot =
-        (java.util.function.Function<byte[], Optional<Long>>)
-            prevHash ->
-                java.util.Arrays.equals(prevHash, announcer.headerHash())
-                    ? Optional.of(announceSlot)
-                    : Optional.empty();
+    java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
+        prevHash ->
+            java.util.Arrays.equals(prevHash, announcer.headerHash())
+                ? Optional.of(new EbFoldingBlockSink.Announced(announceSlot, new byte[32]))
+                : Optional.empty();
 
     MempoolPruneBlockSink sink =
         new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);

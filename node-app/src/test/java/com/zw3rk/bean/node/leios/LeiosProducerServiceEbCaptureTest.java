@@ -84,11 +84,16 @@ final class LeiosProducerServiceEbCaptureTest {
     sink.announced(new LeiosAnnounce.BlockAnnouncement(slot, ebHash, 0));
     sink.ebFetched(eb, txBodies);
 
-    // The tx bodies must now be retrievable by slot (the RB-adoption seam) and by EB hash.
-    List<byte[]> bySlot = svc.ebTxsForSlot(slot).orElseThrow();
+    // The tx bodies must now be retrievable by the EB's (announce slot, hash) identity — the
+    // RB-adoption seam — and by EB hash alone.
+    List<byte[]> bySlot = svc.ebTxsFor(slot, ebHash).orElseThrow();
     assertEquals(2, bySlot.size(), "both referenced tx bodies retained");
     assertArrayEquals(txBodies.get(0), bySlot.get(0));
     assertArrayEquals(txBodies.get(1), bySlot.get(1));
+    // P1: the SAME slot with a DIFFERENT EB hash must not resolve to this EB's closure.
+    assertTrue(
+        svc.ebTxsFor(slot, fill(32, 0x7E)).isEmpty(),
+        "a different EB announced at the same slot must not serve this closure");
 
     List<byte[]> byHash = svc.ebTxsForEbHash(ebHash).orElseThrow();
     assertEquals(2, byHash.size());
@@ -106,6 +111,6 @@ final class LeiosProducerServiceEbCaptureTest {
     svc.sink().ebFetched(eb, List.of(fill(48, 0x51)));
 
     assertTrue(svc.ebTxsForEbHash(eb.id()).isEmpty(), "no capture without an announcement");
-    assertTrue(svc.ebTxsForSlot(100).isEmpty());
+    assertTrue(svc.ebTxsFor(100, eb.id()).isEmpty());
   }
 }

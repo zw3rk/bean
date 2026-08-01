@@ -137,7 +137,8 @@ final class Regression_offer_starved_eb_closure_pull {
 
     LeiosRelayStore consumer = new LeiosRelayStore();
     ConcurrentHashMap<Long, List<byte[]>> persisted = new ConcurrentHashMap<>();
-    consumer.setEbTxObserver(persisted::put); // the #193 durable-persist populate point
+    consumer.setEbTxObserver(
+        (slot, ebHash, txs) -> persisted.put(slot, txs)); // #193 durable-persist populate point
 
     AtomicBoolean running = new AtomicBoolean(true);
     try (Muxes m = new Muxes()) {
@@ -167,9 +168,10 @@ final class Regression_offer_starved_eb_closure_pull {
       assertTrue(consumer.hasTxs(point), "the closure completed WITHOUT any BlockTxsOffer");
       assertEquals(
           70,
-          consumer.txsForSlot(4242).orElseThrow().size(),
+          consumer.txsFor(4242, point.ebHash()).orElseThrow().size(),
           "the closure is at the fold/serve populate point in reference order");
-      assertArrayEquals(bodies.get(69), consumer.txsForSlot(4242).orElseThrow().get(69));
+      assertArrayEquals(
+          bodies.get(69), consumer.txsFor(4242, point.ebHash()).orElseThrow().get(69));
       assertEquals(70, persisted.get(4242L).size(), "the #193 persist observer fired");
     } finally {
       running.set(false);

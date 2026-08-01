@@ -183,8 +183,8 @@ final class MempoolPruneBlockSinkTest {
     long announceSlot = 500;
     long certSlot = 512;
     // Bean forged the EB, so its closure IS held at the announce slot (the worst case for MW4).
-    java.util.function.LongFunction<Optional<List<byte[]>>> ebTxsForSlot =
-        slot -> slot == announceSlot ? Optional.of(List.of(ebTxBody)) : Optional.empty();
+    EbFoldingBlockSink.ClosureResolver ebTxsForSlot =
+        (slot, ebHash) -> slot == announceSlot ? Optional.of(List.of(ebTxBody)) : Optional.empty();
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -198,10 +198,10 @@ final class MempoolPruneBlockSinkTest {
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
             2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
-    java.util.function.Function<byte[], Optional<Long>> parentAnnounceSlot =
+    java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
-                ? Optional.of(announceSlot)
+                ? Optional.of(new EbFoldingBlockSink.Announced(announceSlot, new byte[32]))
                 : Optional.empty();
 
     MempoolPruneBlockSink sink =
@@ -234,8 +234,8 @@ final class MempoolPruneBlockSinkTest {
     long announceSlot = 600;
     long certSlot = 612;
     // The certified EB's "closure" is a synthetic, undecodable blob.
-    java.util.function.LongFunction<Optional<List<byte[]>>> ebTxsForSlot =
-        slot ->
+    EbFoldingBlockSink.ClosureResolver ebTxsForSlot =
+        (slot, ebHash) ->
             slot == announceSlot
                 ? Optional.of(List.of(new byte[] {0x00, 0x01, 0x02, 0x03}))
                 : Optional.empty();
@@ -252,10 +252,10 @@ final class MempoolPruneBlockSinkTest {
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
             2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
-    java.util.function.Function<byte[], Optional<Long>> parentAnnounceSlot =
+    java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
-                ? Optional.of(announceSlot)
+                ? Optional.of(new EbFoldingBlockSink.Announced(announceSlot, new byte[32]))
                 : Optional.empty();
 
     MempoolPruneBlockSink sink =

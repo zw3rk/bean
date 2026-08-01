@@ -139,7 +139,7 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     // half); WP7: the decorator folds it ONLY when the direct-child CertRB is adopted.
     BlockSink followSink =
         new EbFoldingBlockSink(
-            utxo, slot -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
+            utxo, (slot, ebHash) -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
 
     assertEquals(
         1, mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))), "target present before adoption");
@@ -180,7 +180,7 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     byte[] rb = loadDijkstraRb();
     SnapshotUtxoLsm utxo = withTargetPresent(dir);
     // No EB txs known for the slot (e.g. a non-Leios net, or an RB anchoring no EB).
-    BlockSink followSink = new EbFoldingBlockSink(utxo, slot -> Optional.empty());
+    BlockSink followSink = new EbFoldingBlockSink(utxo, (slot, ebHash) -> Optional.empty());
 
     followSink.applyBlock(new LedgerPoint(RB_SLOT, new byte[32]), rb);
 

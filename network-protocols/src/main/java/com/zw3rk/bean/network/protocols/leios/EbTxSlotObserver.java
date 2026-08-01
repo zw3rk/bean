@@ -20,7 +20,9 @@ import java.util.List;
 
 /**
  * A hook invoked the moment an Endorser Block's transaction bodies are <b>observed</b> (fetched or
- * forged) and cached in memory, keyed by the EB's announce slot. It lets a downstream owner persist
+ * forged) and cached in memory, keyed by the EB's <b>(announce slot, EB hash)</b> — the pair that
+ * identifies an EB on the wire (P1, {@code lode/plan/leios-fork-recovery.md}; the announce slot
+ * alone is not an identity, two EBs can share it). It lets a downstream owner persist
  * them durably at the source (#193 / RCA #189) — <em>independently</em> of whether/when the RB that
  * anchors the EB is later adopted and folded.
  *
@@ -39,12 +41,13 @@ import java.util.List;
 public interface EbTxSlotObserver {
 
   /** No-op observer (the default when no durable sink is wired). */
-  EbTxSlotObserver NONE = (slot, txBodies) -> {};
+  EbTxSlotObserver NONE = (slot, ebHash, txBodies) -> {};
 
   /**
-   * Called with the announce {@code slot} of an EB whose transaction bodies were just cached. May
-   * be called more than once for a slot (re-fetch, equivocation); a durable sink should be
-   * first-writer-wins per slot.
+   * Called with the announce {@code slot} and hash of an EB whose transaction bodies were just
+   * cached. May be called more than once for the same EB (a re-fetch); a durable sink should be
+   * first-writer-wins per {@code (slot, ebHash)}. Two EBs sharing a slot are distinct observations
+   * and must both be retained.
    */
-  void onEbTxs(long slot, List<byte[]> txBodies);
+  void onEbTxs(long slot, byte[] ebHash, List<byte[]> txBodies);
 }

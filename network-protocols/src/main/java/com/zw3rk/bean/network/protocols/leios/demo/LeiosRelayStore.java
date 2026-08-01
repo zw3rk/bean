@@ -59,7 +59,7 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   private final List<BlockingQueue<DemoLeiosNotify>> subscribers = new CopyOnWriteArrayList<>();
 
   /**
-   * #193 (RCA #189): invoked with each stored EB's (announce slot, tx bodies) so an owner can
+   * #193 (RCA #189): invoked with each stored EB's (announce slot, EB hash, tx bodies) so an owner can
    * persist them durably at observe-time — independent of RB-adoption fold timing (the demo EB
    * layer is fetched on a dedicated connection, so an EB can arrive after its RB was already
    * adopted RB-only). Volatile: set once at wiring time, read by follower threads that call {@link
@@ -99,7 +99,7 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce slot),
     // so a from-genesis restart's boot re-fold can replay its EB-carried certs — even though the EB
     // arrived on the dedicated fetch connection, decoupled from RB-adoption fold timing.
-    ebTxObserver.onEbTxs(point.slot(), stored);
+    ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
   }
 
   /**
@@ -159,21 +159,59 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
 
   /**
    * B3.4b (lode/plan/leios-block-adoption-milestone.md): the stored transaction bodies of the EB
-   * fetched at {@code slot} (the demo point's slot), if any — the source an {@code
-   * EbFoldingBlockSink} uses to fold a demo-wire producer's fetched EB spends into the UTxO at RB
-   * adoption. Empty if no EB was fetched for that slot. Returns the bodies in reference order (all
-   * chunks).
+   * <b>{@code ebHash} announced at {@code slot}</b>, if held — the source an {@code
+   * EbFoldingBlockSink} uses to fold a certified EB's spends into the UTxO at RB adoption. Returns
+   * the bodies in EB reference order (all chunks), or empty when that exact EB's closure is not
+   * held.
+   *
+   * <p><b>P1 — the identity is (slot, EB hash), never the slot alone</b> ({@code
+   * lode/plan/leios-fork-recovery.md}). Two EBs can share an announce slot (a slot battle, an
+   * equivocating announcer, two announcing RBs on competing branches). The previous slot-only
+   * lookup returned whichever EB was stored first, so a CertRB could have the <em>wrong</em> EB's
+   * transactions validated and folded — divergent state, or a phase-1 false-reject that PARKs a
+   * good CertRB (the fork factory of {@code lode/research/leios/eb-park-cascade.md}). {@link
+   * DemoPoint} already <em>is</em> the (slot, hash) pair the wire addresses an EB by, so this is an
+   * exact map lookup.
+   *
+   * <p>The closure is additionally checked against the held EB body's <b>ordered references</b>
+   * before it is served (count + per-index {@code Blake2b256(body) == reference}); a mismatch is
+   * loud and resolves to empty, so the caller takes the WP9 body-only fallback rather than folding
+   * a closure that is not the certified EB's. (The fetch path already verifies each body on
+   * deposit — {@code LeiosEbFollower.pullClosure} — so this is defence in depth at the fold
+   * boundary, and it also covers a closure deposited by any other route.)
    */
-  public Optional<List<byte[]>> txsForSlot(long slot) {
-    for (DemoPoint p : ebOrder) {
-      if (p.slot() == slot) {
-        List<byte[]> t = ebTxs.get(p);
-        if (t != null && !t.isEmpty()) {
-          return Optional.of(t);
-        }
+  public Optional<List<byte[]>> txsFor(long slot, byte[] ebHash) {
+    if (ebHash == null) {
+      return Optional.empty();
+    }
+    DemoPoint point = new DemoPoint(slot, ebHash);
+    List<byte[]> txs = ebTxs.get(point);
+    if (txs == null || txs.isEmpty()) {
+      return Optional.empty();
+    }
+    DemoLeiosFetch.Block eb = ebs.get(point);
+    if (eb != null && !referencesMatch(eb, txs)) {
+      System.err.printf(
+          "⚠️ LEIOS closure/EB reference mismatch for %s — refusing to serve it for the fold%n",
+          point);
+      return Optional.empty();
+    }
+    return Optional.of(txs);
+  }
+
+  /** Whether {@code txs} are exactly the EB's ordered references, by hash and position. */
+  private static boolean referencesMatch(DemoLeiosFetch.Block eb, List<byte[]> txs) {
+    List<DemoLeiosFetch.TxRef> refs = eb.references();
+    if (refs.size() != txs.size()) {
+      return false;
+    }
+    for (int i = 0; i < refs.size(); i++) {
+      if (!java.util.Arrays.equals(
+          com.zw3rk.bean.crypto.Blake2b.hash256(txs.get(i)), refs.get(i).txHash())) {
+        return false;
       }
     }
-    return Optional.empty();
+    return true;
   }
 
   /**

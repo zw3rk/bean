@@ -134,7 +134,7 @@ final class LeiosProducerServiceDemoClosureCountTest {
     List<byte[]> observedTxs = new ArrayList<>();
     // The FullNodeMain wiring order: enableDemoWire() first, then the #193 persist observer.
     svc.setEbTxObserver(
-        (slot, txs) -> {
+        (slot, ebHash, txs) -> {
           observed.add(new long[] {slot});
           observedTxs.addAll(txs);
         });

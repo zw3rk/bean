@@ -258,9 +258,10 @@ final class Regression_193_eb_carried_delegation_persistence {
 
       Path sidecarDir = dir.resolve("eb-txs");
       // Run 1: the live fold persists the announced EB's tx bodies (the delegation) to the
-      // sidecar, keyed by the ANNOUNCE slot — what the FullNodeMain write-through does.
+      // sidecar, keyed by the EB's (announce slot, hash) — what the FullNodeMain write-through
+      // does. The announcing header above announces the all-zero EB hash.
       try (EbTxStore live = new EbTxStore(sidecarDir)) {
-        live.put(announceSlot, List.of(delegationBody(cred, poolId)));
+        live.put(announceSlot, new byte[32], List.of(delegationBody(cred, poolId)));
       }
 
       // --- The bug: the 2-arg RB-only boot re-fold DROPS the EB-carried delegation ---------------

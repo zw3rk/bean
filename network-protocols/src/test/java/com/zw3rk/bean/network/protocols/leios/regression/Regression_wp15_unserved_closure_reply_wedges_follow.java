@@ -184,7 +184,7 @@ final class Regression_wp15_unserved_closure_reply_wedges_follow {
           consumer.hasTxs(pointB),
           "the follow CONTINUED past the unserved closure and completed the next offer — the"
               + " pre-fix loop parked in AWAIT on A forever (live: votes froze at 84)");
-      assertEquals(4, consumer.txsForSlot(1_240_622).orElseThrow().size());
+      assertEquals(4, consumer.txsFor(1_240_622, pointB.ebHash()).orElseThrow().size());
     } finally {
       running.set(false);
     }
