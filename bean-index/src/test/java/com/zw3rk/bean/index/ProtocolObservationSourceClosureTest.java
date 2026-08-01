@@ -39,6 +39,11 @@ final class ProtocolObservationSourceClosureTest {
         "\\bConsensusHeaderProjection\\b");
     assertSource(
         root,
+        "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java",
+        "\\bHeaderFacts\\b",
+        "\\bConsensusHeaderProjection\\.issuerPoolId\\b");
+    assertSource(
+        root,
         "bean-index/src/main/java/com/zw3rk/bean/index/leios/LeiosEbFollower.java",
         "network\\.(mux|protocols\\.(handshake|leios))"
             + "|\\b(Mux|HandshakeClient|LeiosFetchClient|LeiosVotesClient|LeiosBlockNotifyClient)\\b",
