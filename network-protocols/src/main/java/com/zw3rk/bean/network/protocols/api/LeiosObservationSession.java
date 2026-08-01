@@ -31,11 +31,16 @@ import com.zw3rk.bean.network.protocols.leios.LeiosFetchClient;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesClient;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -46,10 +51,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>This facade intentionally does not stabilize the working Leios message-record hierarchy.
  * Observations carry only an explicit experimental version, a small stable kind, an optional slot,
- * a copied object identifier, an honest per-kind encoding label, and copied payload bytes.
- * Structured working messages are canonical re-encodings; fetched transactions are the opaque bytes
- * received inside the fetched block and make no canonical-CBOR claim. The implementation owns the
- * handshake, mux, clients, fetches, tasks, and cancellation.
+ * a copied object identifier, an honest per-kind encoding label, optional fetched-body accounting,
+ * and copied payload bytes. Structured working messages are canonical re-encodings; fetched
+ * transactions are the opaque bytes received inside the fetched block and make no canonical-CBOR
+ * claim. The implementation owns the handshake, mux, clients, fetches, tasks, and cancellation.
  */
 public final class LeiosObservationSession implements AutoCloseable {
 
@@ -57,6 +62,8 @@ public final class LeiosObservationSession implements AutoCloseable {
   public static final String EXPERIMENTAL_VERSION = "cip-0164-pre-freeze-v1";
 
   public static final int MAX_QUEUE_CAPACITY = 65_536;
+  private static final int MAX_FETCH_BATCH_SIZE = 64;
+  private static final int MAX_REMEMBERED_OFFERS = 8_192;
   private static final long SHUTDOWN_JOIN_MILLIS = 5_000;
 
   private final Source source;
@@ -152,13 +159,20 @@ public final class LeiosObservationSession implements AutoCloseable {
     OPAQUE_RECEIVED
   }
 
-  /** A copied observation projection; no working Leios wire record is exposed as API. */
+  /**
+   * A copied observation projection; no working Leios wire record is exposed as API.
+   *
+   * <p>{@code fetchedTransactionCount} is present only for an endorser block and records how many
+   * transaction bodies the peer returned, including partial availability. Consumers can compare it
+   * with the reference count decoded from the endorser-block payload.
+   */
   public record Observation(
       String experimentalVersion,
       Kind kind,
       OptionalLong slot,
       byte[] objectId,
       Encoding encoding,
+      OptionalInt fetchedTransactionCount,
       byte[] payloadCbor) {
     public Observation {
       if (!EXPERIMENTAL_VERSION.equals(experimentalVersion)) {
@@ -177,6 +191,14 @@ public final class LeiosObservationSession implements AutoCloseable {
       if ((kind == Kind.TRANSACTION) != (encoding == Encoding.OPAQUE_RECEIVED)) {
         throw new IllegalArgumentException(
             "transactions are opaque received bytes; every other kind is canonically re-encoded");
+      }
+      Objects.requireNonNull(fetchedTransactionCount, "fetchedTransactionCount");
+      if ((kind == Kind.ENDORSER_BLOCK) != fetchedTransactionCount.isPresent()) {
+        throw new IllegalArgumentException(
+            "only endorser-block observations carry fetched transaction counts");
+      }
+      if (fetchedTransactionCount.isPresent() && fetchedTransactionCount.getAsInt() < 0) {
+        throw new IllegalArgumentException("fetchedTransactionCount must be non-negative");
       }
       Objects.requireNonNull(payloadCbor, "payloadCbor");
       if (payloadCbor.length == 0) {
@@ -206,12 +228,13 @@ public final class LeiosObservationSession implements AutoCloseable {
           && slot.equals(observation.slot)
           && Arrays.equals(objectId, observation.objectId)
           && encoding == observation.encoding
+          && fetchedTransactionCount.equals(observation.fetchedTransactionCount)
           && Arrays.equals(payloadCbor, observation.payloadCbor);
     }
 
     @Override
     public int hashCode() {
-      int hash = Objects.hash(experimentalVersion, kind, slot, encoding);
+      int hash = Objects.hash(experimentalVersion, kind, slot, encoding, fetchedTransactionCount);
       hash = 31 * hash + Arrays.hashCode(objectId);
       return 31 * hash + Arrays.hashCode(payloadCbor);
     }
@@ -265,9 +288,141 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
   }
 
+  /** A unique offer admitted to the bounded per-connection fetch window. */
+  record OfferFetch(OptionalLong observedSlot, long fetchSlot, byte[] objectId) {
+    OfferFetch {
+      Objects.requireNonNull(observedSlot, "observedSlot");
+      if (observedSlot.isPresent() && observedSlot.getAsLong() < 0) {
+        throw new IllegalArgumentException("observedSlot must be non-negative when present");
+      }
+      if (fetchSlot < 0) {
+        throw new IllegalArgumentException("fetchSlot must be non-negative");
+      }
+      Objects.requireNonNull(objectId, "objectId");
+      if (objectId.length != 32) {
+        throw new IllegalArgumentException("objectId must be 32 bytes");
+      }
+      objectId = objectId.clone();
+    }
+
+    @Override
+    public byte[] objectId() {
+      return objectId.clone();
+    }
+  }
+
+  /** Bounded FIFO duplicate suppression; its state is owned and discarded by one queue source. */
+  static final class OfferFetchPolicy {
+    private final int maximumRemembered;
+    private final ArrayDeque<ByteKey> order = new ArrayDeque<>();
+    private final Set<ByteKey> remembered = new HashSet<>();
+
+    OfferFetchPolicy(int maximumRemembered) {
+      if (maximumRemembered < 1) {
+        throw new IllegalArgumentException("maximumRemembered must be positive");
+      }
+      this.maximumRemembered = maximumRemembered;
+    }
+
+    synchronized Optional<OfferFetch> firstFetch(LeiosBlockNotify message) {
+      OfferFetch candidate =
+          switch (message) {
+            case LeiosBlockNotify.BlockOffer offer ->
+                new OfferFetch(OptionalLong.of(offer.slot()), offer.slot(), offer.ebHash());
+            case LeiosBlockNotify.BlockTxsOffer offer ->
+                new OfferFetch(OptionalLong.empty(), 0L, offer.ebHash());
+            case LeiosBlockNotify.RequestNext ignored ->
+                throw new ProtocolException("observer received RequestNext");
+            case LeiosBlockNotify.Done ignored ->
+                throw new ProtocolException("observer cannot fetch Done");
+          };
+      ByteKey key = new ByteKey(candidate.objectId());
+      if (!remembered.add(key)) {
+        return Optional.empty();
+      }
+      order.addLast(key);
+      while (order.size() > maximumRemembered) {
+        remembered.remove(order.removeFirst());
+      }
+      return Optional.of(candidate);
+    }
+
+    synchronized void forget(byte[] objectId) {
+      ByteKey key = new ByteKey(objectId);
+      remembered.remove(key);
+      order.remove(key);
+    }
+
+    synchronized int rememberedOffers() {
+      return order.size();
+    }
+  }
+
+  private static final class ByteKey {
+    private final byte[] bytes;
+
+    private ByteKey(byte[] bytes) {
+      Objects.requireNonNull(bytes, "bytes");
+      if (bytes.length != 32) {
+        throw new IllegalArgumentException("offer hash must be 32 bytes");
+      }
+      this.bytes = bytes.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof ByteKey key && Arrays.equals(bytes, key.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(bytes);
+    }
+  }
+
+  static List<Observation> blockObservations(
+      long slot, byte[] expectedHash, LeiosFetch.Block block) {
+    EndorserBlock endorserBlock = block.eb();
+    byte[] actualHash = endorserBlock.id();
+    if (!Arrays.equals(expectedHash, actualHash)) {
+      throw new CborException("fetched endorser-block hash does not match its offer");
+    }
+    List<EndorserBlock.TxRef> references = endorserBlock.references();
+    List<byte[]> transactions = block.txs();
+    List<Observation> observations =
+        new ArrayList<>(1 + Math.min(references.size(), transactions.size()));
+    observations.add(
+        new Observation(
+            EXPERIMENTAL_VERSION,
+            Kind.ENDORSER_BLOCK,
+            OptionalLong.of(slot),
+            actualHash,
+            Encoding.CANONICAL_REENCODED,
+            OptionalInt.of(transactions.size()),
+            endorserBlock.encode()));
+    for (int index = 0; index < Math.min(references.size(), transactions.size()); index++) {
+      observations.add(
+          observation(
+              Kind.TRANSACTION,
+              OptionalLong.of(slot),
+              references.get(index).txHash(),
+              Encoding.OPAQUE_RECEIVED,
+              transactions.get(index)));
+    }
+    return List.copyOf(observations);
+  }
+
+  private static Observation observation(
+      Kind kind, OptionalLong slot, byte[] objectId, Encoding encoding, byte[] payloadCbor) {
+    return new Observation(
+        EXPERIMENTAL_VERSION, kind, slot, objectId, encoding, OptionalInt.empty(), payloadCbor);
+  }
+
   private static final class QueueSource implements Source {
     private final Mux mux;
     private final BlockingQueue<Item> items;
+    private final BlockingQueue<OfferFetch> fetchRequests;
+    private final OfferFetchPolicy offers = new OfferFetchPolicy(MAX_REMEMBERED_OFFERS);
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean terminal = new AtomicBoolean();
     private volatile List<Thread> tasks = List.of();
@@ -275,6 +430,7 @@ public final class LeiosObservationSession implements AutoCloseable {
     private QueueSource(Mux mux, int capacity) {
       this.mux = mux;
       this.items = new ArrayBlockingQueue<>(capacity);
+      this.fetchRequests = new ArrayBlockingQueue<>(capacity);
     }
 
     private static QueueSource connect(Settings settings) {
@@ -317,8 +473,21 @@ public final class LeiosObservationSession implements AutoCloseable {
               .unstarted(
                   () -> {
                     try {
-                      notify.run(message -> observeOffer(message, fetch));
+                      notify.run(this::observeOffer);
                       fail(FailureKind.DISCONNECTED, "Leios block-notify stream ended");
+                    } catch (RuntimeException failure) {
+                      fail(classify(failure), detail(failure));
+                    }
+                  });
+      Thread fetchTask =
+          Thread.ofVirtual()
+              .name("leios-observation-fetch")
+              .unstarted(
+                  () -> {
+                    try {
+                      fetchOffers(fetch);
+                    } catch (InterruptedException interrupted) {
+                      Thread.currentThread().interrupt();
                     } catch (RuntimeException failure) {
                       fail(classify(failure), detail(failure));
                     }
@@ -335,12 +504,13 @@ public final class LeiosObservationSession implements AutoCloseable {
                       fail(classify(failure), detail(failure));
                     }
                   });
-      tasks = List.of(notifyTask, voteTask);
+      tasks = List.of(notifyTask, fetchTask, voteTask);
       notifyTask.start();
+      fetchTask.start();
       voteTask.start();
     }
 
-    private void observeOffer(LeiosBlockNotify message, LeiosFetchClient fetch) {
+    private void observeOffer(LeiosBlockNotify message) {
       switch (message) {
         case LeiosBlockNotify.BlockOffer offer -> {
           emit(
@@ -350,19 +520,18 @@ public final class LeiosObservationSession implements AutoCloseable {
                   offer.ebHash(),
                   Encoding.CANONICAL_REENCODED,
                   offer.encode()));
-          List<LeiosFetch.Block> blocks = fetch.fetchBlocks(List.of(offer.ebHash()));
-          for (LeiosFetch.Block block : blocks) {
-            observeBlock(offer.slot(), offer.ebHash(), block);
-          }
+          offers.firstFetch(offer).ifPresent(this::enqueueFetch);
         }
-        case LeiosBlockNotify.BlockTxsOffer offer ->
-            emit(
-                observation(
-                    Kind.OFFER,
-                    OptionalLong.empty(),
-                    offer.ebHash(),
-                    Encoding.CANONICAL_REENCODED,
-                    offer.encode()));
+        case LeiosBlockNotify.BlockTxsOffer offer -> {
+          emit(
+              observation(
+                  Kind.OFFER,
+                  OptionalLong.empty(),
+                  offer.ebHash(),
+                  Encoding.CANONICAL_REENCODED,
+                  offer.encode()));
+          offers.firstFetch(offer).ifPresent(this::enqueueFetch);
+        }
         case LeiosBlockNotify.RequestNext ignored ->
             throw new ProtocolException("observer received RequestNext");
         case LeiosBlockNotify.Done ignored -> {
@@ -371,32 +540,45 @@ public final class LeiosObservationSession implements AutoCloseable {
       }
     }
 
-    private void observeBlock(long slot, byte[] expectedHash, LeiosFetch.Block block) {
-      EndorserBlock endorserBlock = block.eb();
-      byte[] actualHash = endorserBlock.id();
-      if (!Arrays.equals(expectedHash, actualHash)) {
-        throw new CborException("fetched endorser-block hash does not match its offer");
+    private void enqueueFetch(OfferFetch offer) {
+      if (!fetchRequests.offer(offer)) {
+        fail(FailureKind.OVERFLOW, "Leios fetch-request queue capacity exceeded");
       }
-      List<EndorserBlock.TxRef> references = endorserBlock.references();
-      List<byte[]> transactions = block.txs();
-      if (transactions.size() != references.size()) {
-        throw new CborException("fetched transaction count does not match endorser-block refs");
+    }
+
+    private void fetchOffers(LeiosFetchClient fetch) throws InterruptedException {
+      while (!closed.get() && !terminal.get()) {
+        OfferFetch first = fetchRequests.poll(100, TimeUnit.MILLISECONDS);
+        if (first == null) {
+          continue;
+        }
+        List<OfferFetch> batch = new ArrayList<>(MAX_FETCH_BATCH_SIZE);
+        batch.add(first);
+        fetchRequests.drainTo(batch, MAX_FETCH_BATCH_SIZE - 1);
+        fetchBatch(fetch, batch);
       }
-      emit(
-          observation(
-              Kind.ENDORSER_BLOCK,
-              OptionalLong.of(slot),
-              actualHash,
-              Encoding.CANONICAL_REENCODED,
-              endorserBlock.encode()));
-      for (int index = 0; index < transactions.size(); index++) {
-        emit(
-            observation(
-                Kind.TRANSACTION,
-                OptionalLong.of(slot),
-                references.get(index).txHash(),
-                Encoding.OPAQUE_RECEIVED,
-                transactions.get(index)));
+    }
+
+    private void fetchBatch(LeiosFetchClient fetch, List<OfferFetch> batch) {
+      List<byte[]> hashes = batch.stream().map(OfferFetch::objectId).toList();
+      List<LeiosFetch.Block> blocks = fetch.fetchBlocks(hashes);
+      List<OfferFetch> unresolved = new ArrayList<>(batch);
+      for (LeiosFetch.Block block : blocks) {
+        byte[] actualHash = block.eb().id();
+        OfferFetch requested =
+            unresolved.stream()
+                .filter(offer -> Arrays.equals(offer.objectId(), actualHash))
+                .findFirst()
+                .orElseThrow(
+                    () -> new CborException("fetch returned an unrequested endorser block"));
+        unresolved.remove(requested);
+        for (Observation observation :
+            blockObservations(requested.fetchSlot(), actualHash, block)) {
+          emit(observation);
+        }
+      }
+      for (OfferFetch missing : unresolved) {
+        offers.forget(missing.objectId());
       }
     }
 
@@ -408,11 +590,6 @@ public final class LeiosObservationSession implements AutoCloseable {
               vote.ebHash(),
               Encoding.CANONICAL_REENCODED,
               vote.encode()));
-    }
-
-    private static Observation observation(
-        Kind kind, OptionalLong slot, byte[] objectId, Encoding encoding, byte[] payloadCbor) {
-      return new Observation(EXPERIMENTAL_VERSION, kind, slot, objectId, encoding, payloadCbor);
     }
 
     private void emit(Observation observation) {

@@ -186,16 +186,23 @@ public final class LeiosEbFollower implements LeiosFollower {
     try {
       LeiosEb eb = LeiosWireAdapter.toEb(observation);
       LeiosEbTxRefs refs = LeiosWireAdapter.toEbTxRefs(observation);
+      int fetchedTxs = observation.fetchedTransactionCount().orElseThrow();
+      int decodedTxs = Math.min(fetchedTxs, refs.size());
+      boolean warning = fetchedTxs > refs.size();
       index.putEb(eb);
       index.putEbTxs(refs);
-      index.putDecodeRate(LeiosWireAdapter.toDecodeRate(ebHash, refs.size(), refs.size()));
+      index.putDecodeRate(LeiosWireAdapter.toDecodeRate(ebHash, decodedTxs, refs.size()));
       advanceHighWater(eb.slot());
-      updateStatus("connected", Optional.empty());
+      if (warning) {
+        recordError("fetched more tx bodies than EB references for " + LeiosBytes.hex(ebHash));
+      } else {
+        updateStatus("connected", Optional.empty());
+      }
       logOperational(
           "indexed-eb ebHash="
               + LeiosBytes.hex(ebHash)
               + " decodedTxs="
-              + refs.size()
+              + decodedTxs
               + " totalTxs="
               + refs.size(),
           index.followerStatus().lastError());
