@@ -30,13 +30,13 @@ package com.zw3rk.bean.node.relay;
  * <p>A pure function so the policy is unit-testable in isolation (rule 0); the loops that own the
  * consecutive-failure counter live in {@link RelayFollower} and {@link RelaySwarm}.
  */
-public final class RelayBackoff {
+final class RelayBackoff {
 
   /** The base backoff holds for this many consecutive failures before escalation begins. */
-  public static final int ESCALATE_AFTER_CONSECUTIVE_FAILURES = 5;
+  static final int ESCALATE_AFTER_CONSECUTIVE_FAILURES = 5;
 
   /** The escalated backoff never exceeds this ceiling. */
-  public static final long MAX_BACKOFF_MILLIS = 60_000L;
+  static final long MAX_BACKOFF_MILLIS = 60_000L;
 
   private RelayBackoff() {}
 
@@ -46,7 +46,7 @@ public final class RelayBackoff {
    * doubled per further failure, capped at {@link #MAX_BACKOFF_MILLIS}. A clean session resets the
    * caller's count to 0 ⇒ the base cadence.
    */
-  public static long backoffMillis(long baseMillis, int consecutiveFailures) {
+  static long backoffMillis(long baseMillis, int consecutiveFailures) {
     long base = Math.max(0L, baseMillis);
     if (consecutiveFailures <= ESCALATE_AFTER_CONSECUTIVE_FAILURES) {
       return Math.min(base, MAX_BACKOFF_MILLIS);
