@@ -47,7 +47,9 @@ P4  fork recovery, redesigned around a state-consistent settled checkpoint
 P5  an explicit enforce policy, then re-enable
 ```
 
-**Do not re-enable `-Dcardano.bean.leios.eb.enforce=true` before P5.**
+**Do not re-enable `-Dcardano.bean.leios.eb.enforce=true` before P5.** As of
+2026-08-01 P1–P4a are implemented on branch `fix/leios-p1-p5` and the flag is
+**untouched**; the live darwin-2 leios producer stays on MONITOR.
 
 ---
 
@@ -232,6 +234,48 @@ checkpoint fixes the ≤ k fork. It does **not** rescue a producer sitting on a
 candidate. That needs its own narrowly-gated stale-own-fork policy, specified
 separately, and is the case bean actually hit.
 
+##### 4d specified (2026-08-01) — NOT built
+
+Scope: bean's own tip is **strictly higher** than every candidate, and the excess
+height is bean's **own forged blocks** appended by `ForgeLoop` with no sink
+(`ReorgCoordinator:107-113`, WP11). Chain selection is behaving correctly; the
+premise is wrong. The policy must therefore be about *evidence that our own excess
+is not on the network*, never about peer counts (that is 4c, withdrawn).
+
+Trigger — all of, continuously, for a bounded observation window:
+
+1. `ourTip.blockNo() > best(candidateTips).blockNo()`, and the excess is entirely
+   blocks **we forged** (issuer = one of our pools) — a walk of the volatile
+   fragment, no new state;
+2. **≥ 1** fully-validated candidate fragment exists whose anchor is on our chain
+   (so this is a fork, not an eclipse — with zero candidates the node is blind and
+   must do nothing);
+3. none of our excess blocks has been observed on any peer's chain — the
+   `N2NAdoptionOracle` membership check already in master
+   (`n2n-wire-adoption-oracle`), asked over the *candidate* peers, not a fixed one;
+4. wall-clock staleness: our tip's slot is more than `3k/f` behind the network's
+   advertised tip.
+
+Action — the *minimum* that unwinds the premise, never a bypass:
+
+- **stop forging** (a forge veto, not a rollback) while the trigger holds. This
+  alone breaks the ratchet: the private fork stops growing, so an honest candidate
+  overtakes it by ordinary chain selection and the existing reorg path does the
+  rest, with full Praos/KES/VRF validation and the k-bound intact.
+- only if the trigger still holds after the veto window, and only for excess that
+  is entirely self-forged and within k, re-anchor to the best fully-validated
+  candidate through `ReorgCoordinator.reorg` with `allowDeepRollback=false`.
+
+Must not: authorize a `>k` rollback, bypass `CandidateFragment.extend`, or treat
+peer agreement as evidence. Rollout: a counter-only monitor mode first, then
+enforce, owner-gated — the same staging as every other enforce flip.
+
+Prior art in-repo to reuse, not reinvent: `ForgeSyncGate` (the veto seam),
+`MultiPeerSelection.abandonEqualHeightFork` (#171, the equal-height twin),
+`N2NAdoptionOracle` (the membership evidence), and the `leios-512` RCA
+(`leios-512-block-fork-rca-framing-ruled-out`) which named forge-on-private-fork
+lock-in as the root cause and left the fix unshipped.
+
 **Change 4e — no blanket ban TTL.** Rev 1 proposed one; a periodic re-enable of
 genuinely invalid peers lets them re-trigger expensive work. Use reason-specific
 backoff and evidence-based rehabilitation instead.
@@ -246,28 +290,82 @@ Registration must never imply adoption: suffixes still go through
 
 ## P5 — pick a policy, then re-enable
 
+> **NOT ENACTED.** This is an owner policy decision, not an engineering one, and
+> nothing in this workstream flips it. `-Dcardano.bean.leios.eb.enforce` is
+> **unchanged** and the live darwin-2 leios producer stays on MONITOR
+> (`darwin2-ops-20260801T052459Z`), healthy at the network tip. What follows is the
+> option set and the evidence each one needs.
+
 Rev 1's "short-circuit the deterministic park" was **policy camouflage**: folding
 body-only immediately is not enforcement, it is monitor mode with extra steps.
-Decide explicitly:
 
-- **fail-closed** — a divergent certified EB halts forging / quarantines the branch;
-  liveness is sacrificed deliberately and visibly; or
-- **liveness-first** — body-only + a loud, counted divergence signal, and enforce is
-  simply not used on this net.
+### The two options
 
-Then re-enable only after P1/P2 are green **and** a synthetic enforce soak over
-settled history with injected duplicate / out-of-order re-delivery shows 0
-false-rejects (CLAUDE.md §"Synthesize soaks").
+**A — fail-closed.** A certified EB whose closure fails phase-1 halts the fold:
+bean refuses to build divergent state and, deliberately and visibly, sacrifices
+liveness on that branch.
+
+- *What it buys:* bean never serves or forges on a UTxO/σ state that disagrees
+  with the certified EB it applied. On a net where certification is real
+  (a verifying cert), that is the correct posture.
+- *What it costs:* on Musashi, certification proves **availability, not validity**
+  — the net uses a `trustNoVerify` cert and bean's own vote path performs no
+  phase-1 validation (it voted for `f0b58d99e91d` at slot 2642935 and refused it at
+  2642962). So a genuinely-invalid certified EB is possible, and fail-closed then
+  stops the node until an operator intervenes. The existing park→MONITOR
+  auto-fallback (`LeiosParkFallbackTracker`) is what makes this survivable, and it
+  is precisely what turns "fail-closed" back into "delayed liveness-first".
+- *Evidence required before flipping:* (1) the synthetic enforce soak below, 0
+  false-rejects; (2) a measured upper bound on how long a *legitimate* CertRB can
+  sit parked, from the same soak — because that is the liveness bill; (3) a
+  decision on what happens after the auto-fallback fires (today: fold body-only and
+  continue, which is option B for that block).
+
+**B — liveness-first.** Keep MONITOR: fold body-only on a divergent certified EB,
+and treat the divergence as a **loud, counted signal** rather than a halt. Enforce
+is simply not used on this net while the cert is `trustNoVerify`.
+
+- *What it buys:* the node always converges with the network; divergence becomes an
+  observable rate, not an outage.
+- *What it costs:* bean's UTxO/σ can be knowingly wrong for exactly the divergent
+  EB's transactions until a refold. That taint must be **measurable**, not implied.
+- *Evidence required:* a divergence counter per cause, exported the way the sentry
+  surfaces already export theirs, plus a documented refold procedure. P2c's skip
+  counter and P3's frontier logging are the first two of those signals; a
+  `bodyOnly` counter per CertRB is the missing one.
+
+### Recommendation to the owner (not a decision)
+
+On Musashi as it stands today, **B** is the honest posture and **A** is not
+purchasable: enforcement against a `trustNoVerify` certificate cannot distinguish
+"the network certified something invalid" from "bean is wrong", and the
+auto-fallback already degrades A into B after a window. **A becomes purchasable the
+moment the net's certificate is verifying**, or the moment bean's own vote path
+performs phase-1 validation before voting — at which point bean would never have
+voted for an EB it later refuses, and a park is unambiguous evidence of a real
+divergence.
+
+### The gate, either way
+
+Re-enable only after P1/P2 are green **and** a synthetic enforce soak over settled
+history with injected duplicate / out-of-order re-delivery shows 0 false-rejects
+(CLAUDE.md §"Synthesize soaks"). P1/P2 are green as of this branch; the soak is
+**not** run here and is the next piece of work. It should replay the settled
+ImmutableDB through the production `EbFoldingBlockSink` + `LeiosEbValidatingGate`
+in ENFORCE, injecting: duplicate / out-of-order CertRB re-delivery, a rollback
+across a certified EB, and the re-reference pattern P2a now handles — asserting 0
+parks. That is the acceptance predicate; a 24 h live watch is the residue, not the
+gate.
 
 ## Verification gates
 
-| phase | gate |
-|---|---|
-| P1 | hash-binding regression green; `:node-app:test` green |
-| P2 | reuse + rollback regressions green; `:node-app:test` + `:consensus:test` green |
-| P3 | a failed `rollbackTo` is loud and testable; heal-path throw leaves a consistent store |
-| P4 | eta/opcert equivalence across an epoch boundary; a from-genesis run survives an induced ≤k fork with no operator wipe |
-| P5 | synthetic enforce soak, 0 false-rejects; then flip on darwin-2 and watch 24 h |
+| phase | gate | status (branch `fix/leios-p1-p5`) |
+|---|---|---|
+| P1 | hash-binding regression green; `:node-app:test` green | **DONE** — `Regression_gateb_closure_hash_binding` (4 cases, red→green); `:node-app:test` + `:storage:test` + `:network-protocols:test` green |
+| P2 | reuse + rollback regressions green; `:node-app:test` + `:consensus:test` green | **DONE** — `Regression_gateb_reref_across_ebs` (3 cases incl. the rollback variant) + `Regression_dijkstra_eb_tx_is_valid_false_not_applied`, both red→green |
+| P3 | a failed `rollbackTo` is loud and testable; heal-path throw leaves a consistent store | **DONE** — `Regression_reorg_rollback_failure_is_silent` (2 cases, red→green); `ChainRollbackRefusedException` |
+| P4 | eta/opcert equivalence across an epoch boundary; a from-genesis run survives an induced ≤k fork with no operator wipe | **4a DONE offline** — `Regression_from_genesis_seed_settled_checkpoint` (2 cases, two epoch boundaries) + `MultiPeerFollowerTest.theSeedCheckpointPointIsAlsoOfferedAsALastResortIntersection` (red→green). The *live* "survives an induced ≤k fork with no operator wipe" half is **not** run — it needs a node |
+| P5 | synthetic enforce soak, 0 false-rejects; then flip on darwin-2 and watch 24 h | **NOT RUN, NOT ENACTED** — owner policy decision; see §P5 |
 
 ## Where the review was wrong
 
@@ -288,3 +386,11 @@ false-rejects (CLAUDE.md §"Synthesize soaks").
 - Why the seed fired at that CertRB and not during the ~2,000 certified EBs accepted
   earlier in the same run, nor in the preceding 52 h run at the live tip with the
   same flag.
+- **The 3-arg pass-through is still ungated** (RCA finding 4). {@code
+  `EbFoldingBlockSink.applyBlock(point, raw, closure)`} carries no announcement
+  identity, so the boot `ParallelSettledReplay` neither filters through the reuse
+  set nor marks it, and Gate B never sees those certified EBs. Unchanged by P1–P4;
+  it is a separate seam, and closing it means giving that path an identity.
+- **The synthetic enforce soak is unwritten.** It is P5's acceptance predicate and
+  the only thing that can retire the "monitor forever" posture without a live
+  gamble.
