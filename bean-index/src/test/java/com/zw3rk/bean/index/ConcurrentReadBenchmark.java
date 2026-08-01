@@ -31,10 +31,11 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * Demonstrates the step-1 unlock (lode/plan/bean-index-100k-scaling.md): read throughput under the
- * old global {@code synchronized(index)} monitor (flat — one core) vs the new {@link IndexLock} read
- * lock (scales with cores). Prints a table; asserts the new model meaningfully outpaces the old at
- * high thread counts, and actually scales with thread count. Guarded by core count so it never fails
- * on a constrained runner.
+ * old global {@code synchronized(index)} monitor (flat — one core) vs the new {@link IndexLock}
+ * read lock (scales with cores). Prints a table; asserts the new model meaningfully outpaces the
+ * old at high thread counts, and actually scales with thread count. This wall-clock probe is
+ * explicit opt-in because reported processor count does not capture heterogeneous cores or host
+ * contention; deterministic lock behavior remains covered by {@link IndexLockTest}.
  */
 final class ConcurrentReadBenchmark {
 
@@ -46,6 +47,9 @@ final class ConcurrentReadBenchmark {
   @Test
   @Timeout(180)
   void readsScaleWithCoresUnlikeTheOldMonitor() throws Exception {
+    Assumptions.assumeTrue(
+        Boolean.getBoolean("cardano.bean.benchmark.concurrentRead"),
+        "wall-clock performance benchmark is opt-in");
     int cores = Runtime.getRuntime().availableProcessors();
     Assumptions.assumeTrue(cores >= 4, "needs >= 4 cores to show the concurrency unlock");
 
@@ -82,9 +86,11 @@ final class ConcurrentReadBenchmark {
                   }
                   return null;
                 });
-    // No lock at all — the theoretical ceiling. UNSAFE in production (a concurrent writer would tear
+    // No lock at all — the theoretical ceiling. UNSAFE in production (a concurrent writer would
+    // tear
     // a HashMap read), but valid here (read-only after populate) to measure how much the read lock
-    // itself costs. If newOp ~= rawOp, the read lock is not the scaling bottleneck (1b unwarranted).
+    // itself costs. If newOp ~= rawOp, the read lock is not the scaling bottleneck (1b
+    // unwarranted).
     Runnable rawOp =
         () -> {
           for (int k = 0; k < LOOKUPS_PER_OP; k++) {
@@ -103,7 +109,8 @@ final class ConcurrentReadBenchmark {
     System.out.printf(
         "%8s | %16s | %16s | %16s | %9s%n",
         "threads", "old monitor", "read lock", "no lock", "vs monitor");
-    System.out.println("---------+------------------+------------------+------------------+----------");
+    System.out.println(
+        "---------+------------------+------------------+------------------+----------");
 
     double newAt1 = 0;
     double newAtMax = 0;
@@ -133,8 +140,7 @@ final class ConcurrentReadBenchmark {
     assertTrue(
         newAtMax > oldAtMax * 1.5,
         "at " + maxThreads + " threads the read lock should outpace the serialized monitor");
-    assertTrue(
-        newAtMax > newAt1 * 1.5, "reads should scale with thread count under the read lock");
+    assertTrue(newAtMax > newAt1 * 1.5, "reads should scale with thread count under the read lock");
   }
 
   /** Run {@code op} on {@code threads} workers; return measured ops/s after a warm-up. */

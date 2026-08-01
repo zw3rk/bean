@@ -29,6 +29,7 @@ import com.zw3rk.bean.index.dex.DexPoolTracker;
 import com.zw3rk.bean.index.dex.DexRegistry;
 import com.zw3rk.bean.index.dex.DexTradeTracker;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -44,7 +45,7 @@ final class BeanIndexLsmBuildTest {
   @Test
   void lsmBuildCliWritesProjectionBundleAtBuiltTip(@TempDir Path dir) throws Exception {
     Path immutable = dir.resolve("immutable");
-    byte[] block = Files.readAllBytes(txBlockFixture());
+    byte[] block = txBlockFixture();
     try (ImmutableDb db = new ImmutableDb(immutable)) {
       db.append(1, 1000, Fixtures.hash32(0x5A), new byte[] {1}, block);
     }
@@ -213,16 +214,13 @@ final class BeanIndexLsmBuildTest {
     return Fixtures.point(100, 0xA1);
   }
 
-  private static Path txBlockFixture() {
-    Path rootRelative = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(rootRelative)) {
-      return rootRelative;
+  private static byte[] txBlockFixture() throws IOException {
+    try (var input =
+        BeanIndexLsmBuildTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
+      if (input == null) {
+        throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
+      }
+      return input.readAllBytes();
     }
-    Path moduleRelative =
-        Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(moduleRelative)) {
-      return moduleRelative;
-    }
-    throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
   }
 }

@@ -27,12 +27,11 @@ import com.zw3rk.bean.index.IngestBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,24 +52,21 @@ final class CardanoscanHttpServerTest {
   private InMemoryBlockStore blocks;
   private final HttpClient client = HttpClient.newHttpClient();
 
-  /**
-   * A real Preview Conway block *with* transactions (shared fixture; resolved by relative path).
-   */
-  private static Path txBlockFixture() {
-    Path root = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(root)) {
-      return root;
+  /** A real Preview Conway block with transactions, owned by Bean Index test resources. */
+  private static byte[] txBlockFixture() throws IOException {
+    try (var input =
+        CardanoscanHttpServerTest.class.getResourceAsStream(
+            "/block/preview-conway-block-txs.cbor")) {
+      if (input == null) {
+        throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
+      }
+      return input.readAllBytes();
     }
-    Path module = Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(module)) {
-      return module;
-    }
-    throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
   }
 
   @BeforeEach
   void setUp() throws Exception {
-    fixture = Files.readAllBytes(txBlockFixture());
+    fixture = txBlockFixture();
     BlockView view = BlockView.decode(fixture);
     header = view.header();
     blockHash = view.headerHash();

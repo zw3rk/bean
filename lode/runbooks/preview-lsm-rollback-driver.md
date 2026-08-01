@@ -48,7 +48,7 @@ For local synthetic rollback drills, first build a tiny LSM base plus matching d
 
 ```sh
 nix develop -c gradle :bean-index:rollbackFixture \
-  -ProllbackFixtureArgs="--out-dir=/tmp/bean-index-synthetic-rollback-fixture --block-fixture=node-app/src/test/resources/block/preview-conway-block-txs.cbor --network=preview --force"
+  -ProllbackFixtureArgs="--out-dir=/tmp/bean-index-synthetic-rollback-fixture --block-fixture=bean-index/src/test/resources/block/preview-conway-block-txs.cbor --network=preview --force"
 ```
 
 Then run the driver with:

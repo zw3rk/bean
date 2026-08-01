@@ -216,6 +216,8 @@ fi
 
 for owner in zw3rk bitgongjakso kalxas; do
   template="$ROOT/config/architecture/$owner-root-template"
+  grep -Fxq '.jqwik-database' "$template/.gitignore" \
+    || fail "$owner template does not ignore jqwik's local test database"
   cmp -s "$helper" "$template/$helper_relative" \
     || fail "$owner template dependency helper differs from the checked source helper"
   settings_policy="$template/gradle/zw3rk-cut-repository.settings.gradle.kts"

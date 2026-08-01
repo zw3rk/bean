@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 final class ProtocolObservationSourceClosureTest {
@@ -64,9 +65,21 @@ final class ProtocolObservationSourceClosureTest {
         "bean-index/src/main/java/com/zw3rk/bean/index/rollback/ScriptedRollbackPeer.java",
         "network\\.mux|network\\.protocols\\.(blockfetch|handshake|keepalive)|\\bServerSocket\\b",
         "\\bInboundN2nListener\\b.*\\bN2nResponderSession\\b");
+  }
 
-    Map<String, String[]> migration =
-        rows(root.resolve("config/architecture/network-provider-migration.tsv"));
+  @Test
+  void coordinatorLedgerRetainsTheReviewedMigrationRowsWhenPresent() throws IOException {
+    Path root = repositoryRoot();
+    Path supportedApi = root.resolve("config/architecture/bean-supported-api.tsv");
+    Path migrationPath = root.resolve("config/architecture/network-provider-migration.tsv");
+    boolean supportedApiPresent = Files.isRegularFile(supportedApi);
+    boolean migrationPresent = Files.isRegularFile(migrationPath);
+    assertTrue(
+        supportedApiPresent == migrationPresent,
+        "coordinator ledgers must either both be present or both be absent");
+    Assumptions.assumeTrue(
+        supportedApiPresent, "coordinator ledgers are intentionally absent from standalone Kalxas");
+    Map<String, String[]> migration = rows(migrationPath);
     for (int id = 1233; id <= 1254; id++) {
       assertMigrated(migration, "API-R12-" + id);
     }
@@ -107,7 +120,7 @@ final class ProtocolObservationSourceClosureTest {
   private static Path repositoryRoot() {
     Path cursor = Path.of("").toAbsolutePath();
     while (cursor != null) {
-      if (Files.isRegularFile(cursor.resolve("config/architecture/bean-supported-api.tsv"))) {
+      if (Files.isDirectory(cursor.resolve("bean-index"))) {
         return cursor;
       }
       cursor = cursor.getParent();

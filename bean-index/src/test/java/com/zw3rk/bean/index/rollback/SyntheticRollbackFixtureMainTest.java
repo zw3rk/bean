@@ -25,6 +25,7 @@ import com.zw3rk.bean.index.backend.IndexBackend;
 import com.zw3rk.bean.index.backend.LsmBackendFactory;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -35,17 +36,13 @@ import org.junit.jupiter.api.io.TempDir;
 final class SyntheticRollbackFixtureMainTest {
 
   @Test
-  void buildsBaseLsmAndDriverImmutableWithPostBaseForwardBlock(@TempDir Path dir)
-      throws Exception {
+  void buildsBaseLsmAndDriverImmutableWithPostBaseForwardBlock(@TempDir Path dir) throws Exception {
     Path out = dir.resolve("fixture");
-    Path block = txBlockFixture();
+    Path block = txBlockFixture(dir);
 
     SyntheticRollbackFixtureMain.main(
         new String[] {
-          "--out-dir=" + out,
-          "--block-fixture=" + block,
-          "--network=preview",
-          "--base-slot=1000"
+          "--out-dir=" + out, "--block-fixture=" + block, "--network=preview", "--base-slot=1000"
         });
 
     Properties evidence = load(out.resolve("synthetic-rollback-fixture.properties"));
@@ -84,9 +81,7 @@ final class SyntheticRollbackFixtureMainTest {
         () ->
             SyntheticRollbackFixtureMain.main(
                 new String[] {
-                  "--out-dir=" + out,
-                  "--block-fixture=" + txBlockFixture(),
-                  "--network=preview"
+                  "--out-dir=" + out, "--block-fixture=" + txBlockFixture(dir), "--network=preview"
                 }));
   }
 
@@ -98,16 +93,16 @@ final class SyntheticRollbackFixtureMainTest {
     return properties;
   }
 
-  private static Path txBlockFixture() {
-    Path rootRelative = Path.of("node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(rootRelative)) {
-      return rootRelative;
+  private static Path txBlockFixture(Path dir) throws IOException {
+    Path fixture = dir.resolve("preview-conway-block-txs.cbor");
+    try (var input =
+        SyntheticRollbackFixtureMainTest.class.getResourceAsStream(
+            "/block/preview-conway-block-txs.cbor")) {
+      if (input == null) {
+        throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
+      }
+      Files.copy(input, fixture);
     }
-    Path moduleRelative =
-        Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
-    if (Files.isRegularFile(moduleRelative)) {
-      return moduleRelative;
-    }
-    throw new IllegalStateException("missing preview-conway-block-txs.cbor fixture");
+    return fixture;
   }
 }
