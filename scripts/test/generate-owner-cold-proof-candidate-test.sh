@@ -141,7 +141,11 @@ for argument in "$@"; do
   previous=$argument
 done
 [[ -f "$init_script" ]]
-grep -F 'root.allprojects' "$init_script" >/dev/null
+grep -F 'project.tasks.register("beanResolveLockableConfigurations")' \
+  "$init_script" >/dev/null
+grep -F 'root.tasks.register("beanResolveAllLockableConfigurations")' \
+  "$init_script" >/dev/null
+grep -F 'dependsOn resolveTasks' "$init_script" >/dev/null
 grep -F 'configuration.canBeResolved' "$init_script" >/dev/null
 grep -F 'configuration.incoming.files.files' "$init_script" >/dev/null
 mkdir "$GRADLE_USER_HOME"
