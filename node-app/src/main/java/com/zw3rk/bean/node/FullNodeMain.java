@@ -3253,7 +3253,7 @@ public final class FullNodeMain {
     final long stabilityWindow;
     final Point seedPoint;
     final long seedBlockNo;
-    final SettledNonceCheckpointer nonceCheckpointer; // #78 fast-resume writer; null from-genesis
+    final SettledNonceCheckpointer nonceCheckpointer; // #78 (snapshot) / P4a (from-genesis) writer
 
     if (snapshotStateBytes != null) {
       PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
@@ -3323,30 +3323,68 @@ public final class FullNodeMain {
               stabilityWindow,
               nonceCheckpointFile);
     } else if (fromGenesisSeed != null && shelleyGenesis.isPresent()) {
-      // From-genesis multi-peer seed. The producer's own #119 nonce fold has, by boot, already
-      // replayed the whole local chain (FromGenesisEpochNonce#rebuild), so its PraosNonces are the
-      // trusted η at the current tip; #117's CertState replay backs the live pool distribution. The
-      // per-peer validators start at this tip epoch and validate forward — no snapshot, no #78
-      // checkpoint (the fold owns its own rebuild), so nonceCheckpointer stays null.
+      // From-genesis multi-peer seed. #117's CertState replay backs the live pool distribution;
+      // the per-peer validators are seeded from a SETTLED Praos checkpoint built here (P4a below),
+      // not from the #119 fold engine's state at the volatile tip.
       ShelleyGenesis sg = shelleyGenesis.get();
-      seedNonces = fromGenesisSeed.praosNonces();
-      seedEpoch = fromGenesisSeed.currentEpoch();
-      leadershipGateEpoch = seedEpoch; // leadership σ tracks the live distribution from this epoch
-      seedOcert = new HashMap<>(); // fresh — fastForwardThrough fills opcert counters from the tip
       stabilityWindow = HeaderMonitor.randomnessStabilisationWindow(sg.securityParam());
+      // P4a (lode/plan/leios-fork-recovery.md) — a state-consistent SETTLED CHECKPOINT, not the
+      // volatile tip. The seed used to be assembled from three independent reads (η and epoch from
+      // the live fold engine, the POINT from chainDb.tip()) with an EMPTY op-cert baseline, and
+      // that point is volatile, rollback-able and possibly self-forged. PeerHeaderValidator
+      // .fastForwardThrough assumes its state corresponds EXACTLY to its seed point, so the pairing
+      // replays already-accounted headers across an epoch boundary; and MultiPeerFollower refuses
+      // (and bans, for the process lifetime) every peer whose intersection is below that point —
+      // the fork trap that made an ordinary ≤k fork terminal. Fold the SETTLED chain from η₀ into
+      // one PraosNonceCheckpoint (point + η + epoch + op-cert counters at that exact point) and
+      // seed from it. The settled tip is never rolled back, so ordinary ≤k forks are above it.
+      Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
+      SettledNonceCheckpointer genesisCheckpointer =
+          SettledNonceCheckpointer.fromGenesis(
+              fromGenesisSeed.genesisNonces(), epochs, stabilityWindow, nonceCheckpointFile);
+      genesisCheckpointer.advance(chainDb);
+      Optional<PraosNonceCheckpoint> settledCk =
+          PraosNonceCheckpoint.readForResume(nonceCheckpointFile)
+              .flatMap(c -> resumableCheckpoint(chainDb, c));
+      if (settledCk.isPresent()) {
+        PraosNonceCheckpoint c = settledCk.get();
+        seedNonces = c.nonces();
+        seedEpoch = c.epoch();
+        seedOcert = new HashMap<>(c.opcertCounters());
+        seedPoint = Point.at(c.slot(), c.hash());
+        seedBlockNo = chainDb.get(c.hash()).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+        System.out.printf(
+            "🌐 from-genesis multi-peer: seeding per-peer Praos validators from the SETTLED"
+                + " checkpoint at slot %d (epoch %d, %d op-cert counters) — state and point are one"
+                + " object, so a ≤k fork never lands below the seed (P4a)%n",
+            c.slot(), c.epoch(), c.opcertCounters().size());
+      } else {
+        // No settled chain yet (a cold from-genesis boot) or the checkpoint could not be honoured.
+        // Fall back to the pre-P4a pairing, loudly: it is the volatile tip, so a below-seed
+        // intersection can still refuse a peer until the first blocks settle.
+        seedNonces = fromGenesisSeed.praosNonces();
+        seedEpoch = fromGenesisSeed.currentEpoch();
+        seedOcert = new HashMap<>();
+        Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
+        seedPoint = tip.map(t -> Point.at(t.slotNo(), t.hash())).orElse(null);
+        seedBlockNo = tip.map(ImmutableDb.StoredBlock::blockNo).orElse(Long.MIN_VALUE);
+        System.err.printf(
+            "⚠️ from-genesis multi-peer: NO settled Praos checkpoint (settled tip %s) — falling back"
+                + " to the volatile-tip seed at epoch %d. A peer intersecting below it is refused"
+                + " until the chain settles (P4a).%n",
+            chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<none>"), seedEpoch);
+      }
+      leadershipGateEpoch = seedEpoch; // leadership σ tracks the live distribution from this epoch
       poolDistr =
           liveDistribution
               .poolDistributionForEpoch(seedEpoch)
               .orElseGet(() -> new PoolDistribution(List.of(), 0L));
-      Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
-      seedPoint = tip.map(t -> Point.at(t.slotNo(), t.hash())).orElse(null);
-      seedBlockNo = tip.map(ImmutableDb.StoredBlock::blockNo).orElse(Long.MIN_VALUE);
-      nonceCheckpointer = null;
+      // Keep the checkpointer live: the periodic task below advances it as the chain settles, so
+      // the NEXT boot resumes from a current settled checkpoint rather than re-folding from η₀.
+      nonceCheckpointer = genesisCheckpointer;
       System.out.printf(
-          "🌐 from-genesis multi-peer: seeding per-peer Praos validators from the local η fold"
-              + " (epoch %d, k=%d, %d pools) — no snapshot; validators validate forward from the"
-              + " tip%n",
-          seedEpoch, sg.securityParam(), poolDistr.pools().size());
+          "🌐 from-genesis multi-peer: k=%d, %d pools in the leadership distribution%n",
+          sg.securityParam(), poolDistr.pools().size());
     } else {
       throw new IllegalStateException(
           "--peers requires either --snapshot (the per-peer header validators are seeded from the"

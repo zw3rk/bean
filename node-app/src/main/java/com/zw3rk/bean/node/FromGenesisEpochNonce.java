@@ -122,10 +122,26 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // tiny (each step shares the immutable PraosNonces). #198.
     this.maxHistory = (int) Math.min(Integer.MAX_VALUE, 2 * securityParam + 16);
     this.initialState = replay.state(); // the η₀ seed — the deep-rollback refold's reset point
+    // P4a: an immutable η₀ snapshot taken BEFORE any fold, so the settled-checkpoint builder can
+    // fold the settled chain from genesis without disturbing (or racing) this engine's own cursor.
+    this.genesisNonces = replay.nonces();
   }
 
   /** The η₀-seeded fold state captured at construction (the refold fallback's reset point). */
   private final GenesisVrfReplay.State initialState;
+
+  /** η₀ as a full {@link com.zw3rk.bean.ledger.conway.PraosNonces}, captured pre-fold. */
+  private final com.zw3rk.bean.ledger.conway.PraosNonces genesisNonces;
+
+  /**
+   * The chain's genesis Praos nonce state (η₀ in every slot), captured at construction and never
+   * mutated. P4a: the seed the settled-checkpoint fold starts from — {@link #praosNonces()} is the
+   * state at the engine's <em>current</em> fold cursor, which is not a point any checkpoint can
+   * name.
+   */
+  public com.zw3rk.bean.ledger.conway.PraosNonces genesisNonces() {
+    return genesisNonces;
+  }
 
   /** The producer's η source view of this engine — {@code forEpoch} with the same contract. */
   public BlockProducer.FollowEpochNonce followSource() {

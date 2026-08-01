@@ -826,6 +826,45 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * <b>P4a</b> ({@code lode/plan/leios-fork-recovery.md}) — the seed point must also be OFFERED.
+   * The seed is a state-consistent settled checkpoint; a peer that picks it can be seeded exactly
+   * ({@code fastForwardToAnchor}'s seed-point fast path), whereas a peer whose best common ancestor
+   * is below the seed is refused and banned for the process lifetime — the fork trap. Offering the
+   * seed point LAST (lowest priority: findIntersect takes the first offered point the peer holds)
+   * cannot pull the anchor down while a recent point matches, so #110's real-tip lead is preserved.
+   */
+  @Test
+  @Timeout(10)
+  void theSeedCheckpointPointIsAlsoOfferedAsALastResortIntersection(
+      @TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir); // recent chain h0..h3, tip = block 3 @ slot 300
+    byte[] tip = db.tip().orElseThrow().hash();
+    // Block 0 is on our chain but sits at offset 3 from the tip, which recentCheckpoints'
+    // exponential ladder (0, 1, 2, 4, …) skips — so it is NOT already among the offered points.
+    Point seed = Point.at(0, hashOf(hdr(0, 0, new byte[0], 0x40)));
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(300, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower f = followerFrom(db, true, peer, seed);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertArrayEquals(
+        tip, offered.get(0).hash(), "#110 preserved: the offer still LEADS with the real tip");
+    Point last = offered.get(offered.size() - 1);
+    assertEquals(
+        seed.slotNo(),
+        last.slotNo(),
+        "the seed checkpoint point is offered LAST, so a peer that shares nothing more recent can"
+            + " still intersect at a point we can seed exactly");
+    assertArrayEquals(seed.hash(), last.hash());
+  }
+
+  /**
    * #110 bug 2 (FAST-EVICT KILLS THE HUB / strands the follow). On a single-hub net (all magic-164
    * stake advertises ONE relay) the node's only path forward is that one peer; a freshly-connected
    * peer streams forward from an old intersect and looks "behind the field" for a beat. Evicting

@@ -3409,6 +3409,17 @@ public final class MultiPeerFollower {
         intersectPoints.add(fallbackStart != null ? fallbackStart : Point.ORIGIN);
       }
     }
+    // P4a (lode/plan/leios-fork-recovery.md): also OFFER the seed point, LAST. The seed is a
+    // state-consistent checkpoint — point + η + epoch + op-cert counters at that exact point — so a
+    // peer that intersects there can be seeded exactly (fastForwardToAnchor's seed-point fast
+    // path). A peer whose best common ancestor is BELOW the seed is refused and banned for the
+    // process lifetime, which is the fork trap; offering the seed converts that class into an
+    // ordinary, seedable intersection. Last means lowest priority — findIntersect takes the first
+    // offered point the peer holds — so #110's real-tip lead is untouched, and a peer that shares
+    // something more recent still anchors there.
+    if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
+      intersectPoints.add(fallbackStart);
+    }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
     Point anchorPoint =
         intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()

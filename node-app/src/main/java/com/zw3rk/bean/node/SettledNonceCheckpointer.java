@@ -69,6 +69,14 @@ final class SettledNonceCheckpointer {
   private boolean gapReported;
 
   /**
+   * P4a — from-genesis mode: there is NO seed point below the earliest stored block, so the
+   * contiguity guard has nothing to check against until the first block is folded. Set only by
+   * {@link #fromGenesis}; every snapshot/checkpoint-seeded instance keeps the guard armed from the
+   * first block, which is what catches a stale db vs a swapped-in snapshot.
+   */
+  private boolean awaitingGenesisRoot;
+
+  /**
    * @param seedNonces the Praos nonce state at {@code seedPointHash} (snapshot, or a loaded prior
    *     checkpoint)
    * @param seedEpoch the epoch in force at the seed point
@@ -109,6 +117,35 @@ final class SettledNonceCheckpointer {
   }
 
   /**
+   * P4a — the <b>from-genesis</b> checkpointer: fold the settled chain from η₀ (there is no
+   * snapshot and no prior checkpoint to seed from) and persist a {@link PraosNonceCheckpoint} at the
+   * settled tip. That checkpoint is the object the per-peer validators must be seeded from: point +
+   * Praos nonce state + epoch + op-cert counters <b>at that exact point</b>, anchored at the settled
+   * tip which is never rolled back. Seeding them from {@code chainDb.tip()} instead pairs
+   * fold-cursor state with a volatile, rollback-able, possibly self-forged point — and {@code
+   * PeerHeaderValidator.fastForwardThrough} assumes its state corresponds exactly to its seed point
+   * (see {@code lode/plan/leios-fork-recovery.md} §P4).
+   *
+   * <p>The op-cert baseline is a real one: {@code fastForwardThrough} fills the counters from every
+   * folded header, where the from-genesis seed used an empty map.
+   */
+  static SettledNonceCheckpointer fromGenesis(
+      PraosNonces genesisNonces, EpochSchedule epochs, long stabilityWindow, Path checkpointFile) {
+    SettledNonceCheckpointer c =
+        new SettledNonceCheckpointer(
+            genesisNonces,
+            0L,
+            Map.of(),
+            new byte[0], // no seed point exists below genesis
+            Long.MIN_VALUE,
+            epochs,
+            stabilityWindow,
+            checkpointFile);
+    c.awaitingGenesisRoot = true;
+    return c;
+  }
+
+  /**
    * Fold any newly-settled blocks (from the cursor to the store's settled tip) into the running
    * Praos state and, if it advanced, rewrite the checkpoint at the new settled tip. Cheap and
    * idempotent: a no-op when nothing settled since the last call. Best-effort — any failure is
@@ -138,7 +175,11 @@ final class SettledNonceCheckpointer {
         BlockHeader h = BlockHeader.decode(b.header());
         // Contiguity: every folded block must chain from the cursor. A mismatch at the very first
         // block off the seed is the seed gap (stale db vs snapshot) — refuse and write nothing.
-        if (!Arrays.equals(h.prevHash(), cursorHash)) {
+        if (awaitingGenesisRoot) {
+          // From genesis the earliest retained block IS the root of everything we can fold; there
+          // is no seed below it to chain from. Adopt it and arm the guard for every block after.
+          awaitingGenesisRoot = false;
+        } else if (!Arrays.equals(h.prevHash(), cursorHash)) {
           if (!gapReported) {
             System.err.printf(
                 "[nonce-checkpoint] #78 SEED GAP: settled block %s (slot %d) does not descend from"
