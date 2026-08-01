@@ -195,6 +195,11 @@ grep -Fq 'java.srcDir("owner-source/dex-pending")' "$kalxas_build" \
     printf 'FAIL: Kalxas fixture does not compile owner-local dex-pending source\n' >&2
     exit 1
   }
+grep -Fq 'java.srcDir("owner-source/kalxas-chain-model")' "$kalxas_build" \
+  || {
+    printf 'FAIL: Kalxas fixture does not compile owner-local chain-model source\n' >&2
+    exit 1
+  }
 grep -Fq 'com.zw3rk.bean.dex.pending.Dex' "$kalxas_main" \
   || {
     printf 'FAIL: Kalxas application does not compile the pending DEX domain\n' >&2
@@ -217,6 +222,22 @@ grep -Fq 'cp -R "$ROOT/dex-pending/src/main/java/." "$owner_source/"' \
     printf 'FAIL: clean runner does not stage exact Kalxas dex-pending owner source\n' >&2
     exit 1
   }
+# shellcheck disable=SC2016
+grep -Fq 'cp -R "$ROOT/kalxas-chain-model/src/main/java/." "$chain_model_source/"' \
+  "$ROOT/scripts/run-external-consumer.sh" \
+  || {
+    printf 'FAIL: clean runner does not stage exact Kalxas chain-model owner source\n' >&2
+    exit 1
+  }
+for model in AssetId MultiAsset; do
+  # shellcheck disable=SC2016
+  grep -Fq '"$chain_model_source/com/zw3rk/bean/kalxas/model/'"$model"'.java"' \
+    "$ROOT/scripts/run-external-consumer.sh" \
+    || {
+      printf 'FAIL: clean runner does not verify staged Kalxas %s source\n' "$model" >&2
+      exit 1
+    }
+done
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-external-consumer-policy.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
