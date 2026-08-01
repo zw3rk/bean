@@ -45,8 +45,8 @@ kalxas	sentry-event	sentry-event/build.gradle.kts	MAIN	api	cbor	zw3rk	com.zw3rk.
 kalxas	sentry-ingest	sentry-ingest/build.gradle.kts	MAIN	implementation	ledger-conway	zw3rk	com.zw3rk.bean:ledger-conway:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-protocol	sentry-protocol/build.gradle.kts	MAIN	api	network-protocols	zw3rk	com.zw3rk.bean:network-protocols:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-protocol	sentry-protocol/build.gradle.kts	MAIN	implementation	crypto	zw3rk	com.zw3rk.bean:crypto:${ZW3RK_ARTIFACT_VERSION}
-kalxas	sentry-validator	sentry-validator/build.gradle.kts	MAIN	implementation	cbor	zw3rk	com.zw3rk.bean:cbor:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-validator	sentry-validator/build.gradle.kts	MAIN	implementation	crypto	zw3rk	com.zw3rk.bean:crypto:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-validator	sentry-validator/build.gradle.kts	MAIN	implementation	ledger-conway	zw3rk	com.zw3rk.bean:ledger-conway:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-validator	sentry-validator/build.gradle.kts	MAIN	implementation	network-protocols	zw3rk	com.zw3rk.bean:network-protocols:${ZW3RK_ARTIFACT_VERSION}
 kalxas	sentry-validator	sentry-validator/build.gradle.kts	MAIN	implementation	storage	zw3rk	com.zw3rk.bean:storage:${ZW3RK_ARTIFACT_VERSION}
+kalxas	sentry-validator	sentry-validator/build.gradle.kts	TEST	testImplementation	cbor	zw3rk	com.zw3rk.bean:cbor:${ZW3RK_ARTIFACT_VERSION}
