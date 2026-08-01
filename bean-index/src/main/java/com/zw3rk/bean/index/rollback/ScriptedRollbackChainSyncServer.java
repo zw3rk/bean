@@ -102,11 +102,14 @@ public final class ScriptedRollbackChainSyncServer implements InboundN2nListener
   @Override
   public synchronized Optional<N2nResponderSession.Header> nextHeader(
       N2nResponderSession.Point cursor) {
-    if (emittedRealRollback || emittedForwards >= forwardCount) {
+    Point internalCursor = internal(cursor);
+    // ChainSync parks at the scripted rollback point, while BlockFetch must still traverse the
+    // immutable forward window it was previously shown.
+    if (emittedRealRollback && internalCursor.equals(rollbackPoint)) {
       return Optional.empty();
     }
     return reader
-        .nextHeader(internal(cursor))
+        .nextHeader(internalCursor)
         .map(header -> new N2nResponderSession.Header(external(header.point()), header.header()));
   }
 

@@ -32,15 +32,15 @@ final class HeaderFactsConsumerBoundaryTest {
       List.of("LeaderElection", "PraosHeader", "TPraosHeader", "Ratio");
 
   @Test
-  void headerConsumersUseOnlyTheHeaderFactsConsensusFacade() throws IOException {
+  void headerConsumersUseOnlyTheConsensusHeaderProjectionFacade() throws IOException {
     for (String relative :
         List.of(
             "bean-index/src/main/java/com/zw3rk/bean/index/http/scan/ScanBlockApi.java",
             "bean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java")) {
       String source = Files.readString(sourcePath(relative));
       assertTrue(
-          source.contains("import com.zw3rk.bean.consensus.HeaderFacts;"),
-          () -> relative + " must import the supported HeaderFacts facade");
+          source.contains("import com.zw3rk.bean.consensus.ConsensusHeaderProjection;"),
+          () -> relative + " must import the supported ConsensusHeaderProjection facade");
       for (String forbidden : FORBIDDEN_DIRECT_TYPES) {
         assertFalse(
             source.contains("com.zw3rk.bean.consensus." + forbidden)
