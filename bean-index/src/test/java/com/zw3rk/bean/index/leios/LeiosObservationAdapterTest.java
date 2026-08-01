@@ -35,10 +35,7 @@ final class LeiosObservationAdapterTest {
     byte[] ebCbor = endorserBlock(firstTx, 123L, secondTx, 456L);
     LeiosObservationSession.Observation eb =
         observation(
-            LeiosObservationSession.Kind.ENDORSER_BLOCK,
-            OptionalLong.of(42L),
-            ebHash,
-            ebCbor);
+            LeiosObservationSession.Kind.ENDORSER_BLOCK, OptionalLong.of(42L), ebHash, ebCbor);
 
     LeiosEb indexedEb = LeiosWireAdapter.toEb(eb);
     LeiosEbTxRefs refs = LeiosWireAdapter.toEbTxRefs(eb);
@@ -56,11 +53,7 @@ final class LeiosObservationAdapterTest {
     byte[] voteCbor = persistentVote(7, ebHash, signature);
     LeiosVote indexedVote =
         LeiosWireAdapter.toVote(
-            observation(
-                LeiosObservationSession.Kind.VOTE,
-                OptionalLong.empty(),
-                ebHash,
-                voteCbor));
+            observation(LeiosObservationSession.Kind.VOTE, OptionalLong.empty(), ebHash, voteCbor));
 
     assertArrayEquals(ebHash, indexedVote.ebHash());
     assertArrayEquals(ByteBuffer.allocate(Long.BYTES).putLong(7L).array(), indexedVote.voter());
@@ -78,10 +71,7 @@ final class LeiosObservationAdapterTest {
 
     follower.acceptObservation(
         observation(
-            LeiosObservationSession.Kind.ENDORSER_BLOCK,
-            OptionalLong.of(42L),
-            ebHash,
-            ebCbor));
+            LeiosObservationSession.Kind.ENDORSER_BLOCK, OptionalLong.of(42L), ebHash, ebCbor));
     follower.acceptObservation(
         observation(
             LeiosObservationSession.Kind.VOTE,

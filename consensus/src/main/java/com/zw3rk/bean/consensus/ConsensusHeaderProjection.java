@@ -24,8 +24,8 @@ import java.util.Optional;
  * Supported JDK-only projection of immutable Praos-family header observations.
  *
  * <p>The consensus implementation retains {@link HeaderFacts} as its decode seam. This facade
- * deliberately copies those facts into a recursively closed public signature so external owners
- * do not compile against consensus implementation records.
+ * deliberately copies those facts into a recursively closed public signature so external owners do
+ * not compile against consensus implementation records.
  */
 public record ConsensusHeaderProjection(
     Era era,

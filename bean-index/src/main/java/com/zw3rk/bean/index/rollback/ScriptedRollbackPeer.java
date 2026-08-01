@@ -43,14 +43,7 @@ public final class ScriptedRollbackPeer implements AutoCloseable {
             reader, rollbackPoint, forwardCount, rollbackDelayMillis, eventSink);
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(
-            port,
-            networkMagic,
-            1,
-            false,
-            false,
-            false,
-            false,
-            EVENT_BUFFER_CAPACITY);
+            port, networkMagic, 1, false, false, false, false, EVENT_BUFFER_CAPACITY);
     session = InboundN2nListener.open(settings, chain);
   }
 

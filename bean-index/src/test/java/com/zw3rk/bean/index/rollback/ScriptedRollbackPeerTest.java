@@ -124,8 +124,7 @@ final class ScriptedRollbackPeerTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            new ScriptedRollbackChainSyncServer(
-                reader, reader.firstPoint(), 2, 0, ignored -> {}));
+            new ScriptedRollbackChainSyncServer(reader, reader.firstPoint(), 2, 0, ignored -> {}));
   }
 
   @Test
@@ -222,8 +221,8 @@ final class ScriptedRollbackPeerTest {
   }
 
   @Test
-  void rejectsNonPositiveForwardCountsBeforeCreatingTheEventLog(
-      @TempDir Path temporaryDirectory) throws Exception {
+  void rejectsNonPositiveForwardCountsBeforeCreatingTheEventLog(@TempDir Path temporaryDirectory)
+      throws Exception {
     Path immutable = writeImmutable(temporaryDirectory, 1);
     Path lsmDir = writeManifest(temporaryDirectory, 0, hash(0));
 

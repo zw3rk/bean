@@ -201,8 +201,7 @@ public final class LeiosEbFollower implements LeiosFollower {
           index.followerStatus().lastError());
     } catch (RuntimeException failure) {
       forgetObject(key);
-      recordError(
-          "failed to index EB " + LeiosBytes.hex(ebHash) + ": " + failure.getMessage());
+      recordError("failed to index EB " + LeiosBytes.hex(ebHash) + ": " + failure.getMessage());
     }
   }
 
@@ -254,8 +253,7 @@ public final class LeiosEbFollower implements LeiosFollower {
 
   private void updateStatus(String state, Optional<String> error) {
     index.updateFollowerStatus(
-        new LeiosFollowerStatus(
-            true, state, highWaterSlot, System.currentTimeMillis(), error));
+        new LeiosFollowerStatus(true, state, highWaterSlot, System.currentTimeMillis(), error));
   }
 
   private void logOperational(String event, Optional<String> error) {

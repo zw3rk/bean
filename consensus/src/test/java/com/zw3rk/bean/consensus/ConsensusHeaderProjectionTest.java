@@ -37,8 +37,7 @@ final class ConsensusHeaderProjectionTest {
     byte[] raw = fixture("preview-conway-header.cbor");
     HeaderFacts existing = HeaderFacts.decode(HeaderFacts.Era.CONWAY, raw);
 
-    ConsensusHeaderProjection projection =
-        ConsensusHeaderProjection.decodeTelescopeIndex(6, raw);
+    ConsensusHeaderProjection projection = ConsensusHeaderProjection.decodeTelescopeIndex(6, raw);
 
     assertEquals(ConsensusHeaderProjection.Era.CONWAY, projection.era());
     assertEquals(existing.blockNo(), projection.blockNo());
@@ -46,8 +45,7 @@ final class ConsensusHeaderProjectionTest {
     assertArrayEquals(existing.headerHash(), projection.headerHash());
     assertArrayEquals(existing.blockBodyHash(), projection.blockBodyHash());
     assertArrayEquals(existing.issuerPoolId(), projection.issuerPoolId());
-    assertArrayEquals(
-        existing.issuerPoolId(), ConsensusHeaderProjection.issuerPoolId(7, raw));
+    assertArrayEquals(existing.issuerPoolId(), ConsensusHeaderProjection.issuerPoolId(7, raw));
     assertEquals(existing.protocolMajor(), projection.protocolMajor());
     assertEquals(existing.protocolMinor(), projection.protocolMinor());
     assertArrayEquals(
@@ -111,7 +109,8 @@ final class ConsensusHeaderProjectionTest {
       case TypeVariable<?> ignored -> {
         // The declaring member has already been checked; its type variable is owner-neutral.
       }
-      default -> throw new AssertionError("unhandled public signature type " + type + " in " + owner);
+      default ->
+          throw new AssertionError("unhandled public signature type " + type + " in " + owner);
     }
   }
 

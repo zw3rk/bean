@@ -44,12 +44,11 @@ import java.util.OptionalLong;
  * <p>The deep Praos header crypto — {@code vrfVKey}, the operational cert's {@code hotVKey}/{@code
  * kesPeriod}/{@code sigma}, and the {@code leaderVrf}/{@code nonceVrf} split — is decoded from the
  * raw Conway header CBOR via {@link ConsensusHeaderProjection} (available since bean-index gained
- * the downward
- * {@code consensus} edge — ADR-0033's revisit trigger). Praos carries a single certified VRF, so
- * {@code leaderVrf}/{@code nonceVrf} share that proof as their {@code cert} and differ only in the
- * {@code natural}: the {@code "L"}-domain leader value and the {@code "N"}-domain nonce
- * contribution. When the raw header is absent/undecodable (e.g. a synthetic header or a non-Praos
- * era) those fields fall back to {@code null}.
+ * the downward {@code consensus} edge — ADR-0033's revisit trigger). Praos carries a single
+ * certified VRF, so {@code leaderVrf}/{@code nonceVrf} share that proof as their {@code cert} and
+ * differ only in the {@code natural}: the {@code "L"}-domain leader value and the {@code
+ * "N"}-domain nonce contribution. When the raw header is absent/undecodable (e.g. a synthetic
+ * header or a non-Praos era) those fields fall back to {@code null}.
  *
  * <p>The wall-clock {@code timestamp} is the block slot's begin-of-slot instant via the era-aware
  * genesis clock ({@code SlotClock} — uniform on the testnets, Byron-prefix on mainnet,
@@ -188,8 +187,7 @@ public final class ScanBlockApi {
       o.nul("vrfVKey").nul("leaderVrf").nul("nonceVrf");
       return;
     }
-    ConsensusHeaderProjection.PraosCrypto crypto =
-        ph.orElseThrow().praosCrypto().orElseThrow();
+    ConsensusHeaderProjection.PraosCrypto crypto = ph.orElseThrow().praosCrypto().orElseThrow();
     String certHex = HEX.formatHex(crypto.vrfProof());
     o.str("vrfVKey", HEX.formatHex(crypto.vrfVkey()))
         .raw("leaderVrf", vrfNatCert(crypto.leaderNatural(), certHex))
@@ -210,12 +208,10 @@ public final class ScanBlockApi {
    * the network-protocols header; the hot vkey / kes period / sigma come from the decoded {@link
    * ConsensusHeaderProjection} when present, else a served-when-wired null fallback.
    */
-  private static String operationalCert(
-      BlockHeader h, Optional<ConsensusHeaderProjection> ph) {
+  private static String operationalCert(BlockHeader h, Optional<ConsensusHeaderProjection> ph) {
     Json.Obj o = Json.obj().num("sequenceNumber", h.opcertCounter());
     if (ph.isPresent()) {
-      ConsensusHeaderProjection.PraosCrypto crypto =
-          ph.orElseThrow().praosCrypto().orElseThrow();
+      ConsensusHeaderProjection.PraosCrypto crypto = ph.orElseThrow().praosCrypto().orElseThrow();
       o.str("hotVKey", HEX.formatHex(crypto.ocertHotVkey()))
           .num("kesPeriod", crypto.ocertKesPeriod())
           .str("sigma", HEX.formatHex(crypto.ocertSigma()));

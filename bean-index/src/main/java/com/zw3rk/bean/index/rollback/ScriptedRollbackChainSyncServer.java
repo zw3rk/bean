@@ -84,7 +84,8 @@ public final class ScriptedRollbackChainSyncServer implements InboundN2nListener
   @Override
   public synchronized Optional<N2nResponderSession.Point> findIntersect(
       List<N2nResponderSession.Point> points) {
-    List<Point> candidates = points.stream().map(ScriptedRollbackChainSyncServer::internal).toList();
+    List<Point> candidates =
+        points.stream().map(ScriptedRollbackChainSyncServer::internal).toList();
     Optional<Point> found = reader.findIntersect(candidates);
     if (found.isPresent()) {
       intersection = found.orElseThrow();
@@ -151,8 +152,7 @@ public final class ScriptedRollbackChainSyncServer implements InboundN2nListener
   }
 
   @Override
-  public List<byte[]> blockRange(
-      N2nResponderSession.Point from, N2nResponderSession.Point to) {
+  public List<byte[]> blockRange(N2nResponderSession.Point from, N2nResponderSession.Point to) {
     Point cursor = internal(from);
     Point last = internal(to);
     List<byte[]> blocks = new ArrayList<>();

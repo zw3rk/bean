@@ -39,12 +39,7 @@ public final class LeiosWireAdapter {
     long slot = value.slot().orElseThrow(() -> new IllegalArgumentException("EB slot is absent"));
     EbProjection eb = decodeEb(value.payloadCbor());
     return new LeiosEb(
-        value.objectId(),
-        slot,
-        slot,
-        eb.txHashes().size(),
-        eb.totalTxBytes(),
-        value.payloadCbor());
+        value.objectId(), slot, slot, eb.txHashes().size(), eb.totalTxBytes(), value.payloadCbor());
   }
 
   public static LeiosEbTxRefs toEbTxRefs(LeiosObservationSession.Observation observation) {
@@ -159,8 +154,7 @@ public final class LeiosWireAdapter {
 
   private static LeiosObservationSession.Observation requireKind(
       LeiosObservationSession.Observation observation, LeiosObservationSession.Kind expected) {
-    LeiosObservationSession.Observation value =
-        Objects.requireNonNull(observation, "observation");
+    LeiosObservationSession.Observation value = Objects.requireNonNull(observation, "observation");
     if (value.kind() != expected) {
       throw new IllegalArgumentException(
           "expected " + expected + " observation, found " + value.kind());
