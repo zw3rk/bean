@@ -22,7 +22,7 @@ import com.zw3rk.bean.index.ingest.N2nBlockSource;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.api.SettledBlockWriter;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -37,9 +37,9 @@ import java.util.TreeMap;
  * Builds a tiny deterministic LSM base and matching driver ImmutableDB for local rollback drills.
  *
  * <p>The LSM base contains one Conway fixture block at a synthetic base point. The driver store
- * contains the same base block plus one real-header forward block from the fixture, so
- * {@link N2nBlockSource} can decode the header, BlockFetch the body by its real header hash, apply
- * it live, and then roll back to the synthetic base point.
+ * contains the same base block plus one real-header forward block from the fixture, so {@link
+ * N2nBlockSource} can decode the header, BlockFetch the body by its real header hash, apply it
+ * live, and then roll back to the synthetic base point.
  */
 public final class SyntheticRollbackFixtureMain {
 
@@ -59,9 +59,7 @@ public final class SyntheticRollbackFixtureMain {
     long baseBlockNo = Long.parseLong(opts.getOrDefault("--base-block-no", "1"));
     long baseSlot = Long.parseLong(opts.getOrDefault("--base-slot", "1000"));
     byte[] baseHash =
-        opts.containsKey("--base-hash")
-            ? HEX.parseHex(opts.get("--base-hash"))
-            : filledHash(0x5A);
+        opts.containsKey("--base-hash") ? HEX.parseHex(opts.get("--base-hash")) : filledHash(0x5A);
     if (baseHash.length != 32) {
       throw new IllegalArgumentException("--base-hash must be 32 bytes hex");
     }
@@ -80,10 +78,10 @@ public final class SyntheticRollbackFixtureMain {
     Path driverImmutable = outDir.resolve("driver-immutable");
     Path lsmDir = outDir.resolve("lsm");
 
-    try (ImmutableDb db = new ImmutableDb(baseImmutable)) {
+    try (SettledBlockWriter db = SettledBlockWriter.create(baseImmutable)) {
       db.append(baseBlockNo, baseSlot, baseHash, new byte[] {0}, blockBytes);
     }
-    try (ImmutableDb db = new ImmutableDb(driverImmutable)) {
+    try (SettledBlockWriter db = SettledBlockWriter.create(driverImmutable)) {
       db.append(baseBlockNo, baseSlot, baseHash, new byte[] {0}, blockBytes);
       db.append(baseBlockNo + 1, forwardHeader.slot(), forwardHash, ns8Header, blockBytes);
     }
