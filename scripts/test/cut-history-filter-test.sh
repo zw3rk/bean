@@ -116,6 +116,12 @@ git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
   || fail "filtered rehearsal retained a source remote"
 [[ $(git -C "$TMP/history-a" branch --show-current) == master ]] \
   || fail "filtered rehearsal did not normalize the local branch to master"
+[[ -f "$TMP/history-a/kalxas-product/current.txt" ]] \
+  || fail "Kalxas history filter omitted an exact owner path"
+[[ ! -e "$TMP/history-a/bitgong/app.txt" ]] \
+  || fail "Kalxas history filter retained Bitgongjakso-owned source"
+[[ ! -e "$TMP/history-a/zw3rk/node.txt" ]] \
+  || fail "Kalxas history filter retained unrelated zw3rk source"
 
 "$BITGONG_FILTER" \
   --repository "$fixture" \
@@ -124,6 +130,10 @@ git -C "$TMP/history-a" rev-parse refs/tags/fixture-old >/dev/null \
   --evidence "$TMP/bitgong-history.evidence"
 [[ $(<"$TMP/bitgong-history/bitgong-product/app.txt") == "bitgong source" ]] \
   || fail "Bitgongjakso history wrapper selected the wrong source"
+[[ ! -e "$TMP/bitgong-history/owned/current.txt" ]] \
+  || fail "Bitgongjakso history filter retained Kalxas-owned source"
+[[ ! -e "$TMP/bitgong-history/zw3rk/node.txt" ]] \
+  || fail "Bitgongjakso history filter retained unrelated zw3rk source"
 
 expect_failure "existing history output" "output already exists" \
   "$KALXAS_FILTER" --repository "$fixture" --cut-sha "$cut_sha" \
