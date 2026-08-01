@@ -364,6 +364,30 @@ expect_failure "lock-writing exception cannot be caller-controlled" \
   "$CHECKER" "$fixture"
 restore_fixture
 
+perl -0pi -e '
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (System.getenv("SKIP_REPRO_GUARD") == null) {$1\n            }#
+' "$kalxas_build"
+expect_failure "lock-writing exception cannot have an environment-controlled outer guard" \
+  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -0pi -e '
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (!providers.gradleProperty("skipReproGuard").isPresent) {$1\n            }#
+' "$kalxas_build"
+expect_failure "lock-writing exception cannot have a property-controlled outer guard" \
+  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
+perl -0pi -e '
+  s#(\n            if \(!gradle[.]startParameter[.]isWriteDependencyLocks\) \{\n                failOnDynamicVersions\(\)\n                failOnChangingVersions\(\)\n            \})#\n            if (false) {$1\n            }#
+' "$kalxas_build"
+expect_failure "lock-writing exception cannot have an unconditional outer guard" \
+  "kalxas build root does not narrowly suspend non-reproducible-version rejection while writing locks" \
+  "$CHECKER" "$fixture"
+restore_fixture
+
 printf '\nlive-deploy:\n\tfly deploy\n' \
   >>"$fixture/config/architecture/kalxas-root-template/Makefile"
 expect_failure "actionable live target" \
