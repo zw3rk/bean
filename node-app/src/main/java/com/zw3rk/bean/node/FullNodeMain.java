@@ -2143,6 +2143,13 @@ public final class FullNodeMain {
               ebMode == LeiosEbValidatingGate.Mode.ENFORCE
                   ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
                   : "monitor — banners + body-only folds a divergent EB (default; never wedges)");
+          // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
+          // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
+          // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
+          System.out.printf(
+              "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
+                  + " it folds UNVALIDATED — #131 realign)%n",
+              durableSettledFrontier.getAsLong());
           if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
             System.out.printf(
                 "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"

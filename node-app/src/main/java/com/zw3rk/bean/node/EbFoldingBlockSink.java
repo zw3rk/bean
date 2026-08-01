@@ -218,6 +218,13 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private final LeiosEbReuseSet reuse = new LeiosEbReuseSet();
 
+  /** How often the #131 frontier skip is logged after the first (P3 — it used to be silent). */
+  private static final long FRONTIER_SKIP_LOG_EVERY = 1_000;
+
+  /** Count of certified EBs whose Gate B run was skipped by the #131 settled-frontier rule. */
+  private final java.util.concurrent.atomic.AtomicLong frontierSkips =
+      new java.util.concurrent.atomic.AtomicLong();
+
   /**
    * @param delegate the underlying sink (its 3-arg {@code applyBlock} folds closure + block)
    * @param ebClosure resolves an (announce slot, EB hash) to the retained EB tx closure, if held
@@ -406,7 +413,18 @@ public final class EbFoldingBlockSink implements BlockSink {
             closure.size(),
             toApply.size());
       }
-      if (point.slot() <= durableSettledFrontier.getAsLong()) {
+      long frontier = durableSettledFrontier.getAsLong();
+      if (point.slot() <= frontier) {
+        // P3: this branch used to be SILENT, so during the park-cascade RCA there was no way to
+        // tell whether Gate B had run for a given CertRB, nor what the frontier actually was. Log
+        // the first skip of a run and then a periodic sample — always naming the frontier value.
+        long n = frontierSkips.incrementAndGet();
+        if (n == 1 || n % FRONTIER_SKIP_LOG_EVERY == 0) {
+          System.out.printf(
+              "🧊 Leios Gate B SKIPPED for cert block %s (slot %d) — at/below the durable settled"
+                  + " frontier %d (#131 realign: already folded on this chain); skip #%d%n",
+              shortHex(point.hash()), point.slot(), frontier, n);
+        }
         delegate.applyBlock(point, rawBlock, toApply);
         reuse.markFolded(point.slot(), unseen.referenceHashes());
         return;

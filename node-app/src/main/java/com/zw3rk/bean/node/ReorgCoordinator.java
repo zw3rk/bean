@@ -127,9 +127,23 @@ public final class ReorgCoordinator {
       // self-forged block's txs must drain immediately (they are on-chain), and the rollback's
       // re-admit/revalidate must complete before the new branch applies — the batch covers ONLY the
       // new-branch apply loop, whose per-block prune is what O(chunks) batches.
-      healUnappliedLocalBlocks(commonAncestorPoint);
-      if (commonAncestorPoint != null) {
-        sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
+      // P3: heal + rollback are GUARDED. They run outside the Fix A batch bracket (per-block, by
+      // design — see above), but a throw from either used to escape with switchToFork's advance
+      // already in place and NEITHER rollback run, leaving the store leading the sinks (the silent
+      // gap-skip). Restore both to the common ancestor, loudly, then rethrow.
+      try {
+        healUnappliedLocalBlocks(commonAncestorPoint);
+        if (commonAncestorPoint != null) {
+          sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
+        }
+      } catch (RuntimeException healOrRollbackFailed) {
+        System.err.printf(
+            "[reorg] heal/rollback FAILED before the branch apply (ancestor slot %d) — restoring"
+                + " the chain store to the ancestor so it cannot lead the sinks (σ-drift #35): %s%n",
+            commonAncestorPoint != null ? commonAncestorPoint.slot() : -1L, healOrRollbackFailed);
+        healOrRollbackFailed.printStackTrace(System.err);
+        rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
+        throw healOrRollbackFailed;
       }
       // Fix A (lode/plan/leios-adopt-throughput-under-load.md): bracket the per-block apply loop so
       // the mempool prune batches to ONE pass at chunk-end instead of once per adopted block —
@@ -167,9 +181,8 @@ public final class ReorgCoordinator {
               sink.rollbackTo(backPoint);
             }
             byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
-            chainDb.rollbackTo(backHash);
             System.err.printf(
-                "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolled chain+sinks back to"
+                "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolling chain+sinks back to"
                     + " slot %d to avoid a silent gap-skip (σ-drift #35): %s%n",
                 fb.point().slot(),
                 i + 1,
@@ -181,6 +194,10 @@ public final class ReorgCoordinator {
             // failure
             // pins the exact file:line without a rebuild (#184).
             applyFailed.printStackTrace(System.err);
+            // P3: the chain half can be REFUSED (target outside the volatile fragment, or a roll
+            // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
+            // real inconsistency into a log line claiming a rollback that never happened.
+            rollChainBackOrFail(backHash, backPoint, applyFailed);
             throw applyFailed;
           }
         }
@@ -190,6 +207,29 @@ public final class ReorgCoordinator {
       }
     }
     return true;
+  }
+
+  /**
+   * P3 — roll the chain store back to {@code targetHash}, or fail LOUD. {@link ChainDb#rollbackTo}
+   * returns {@code false} when the target is outside the volatile fragment or the roll would exceed
+   * {@code k}; the store is then left LEADING the derived sinks, which a later adoption turns into
+   * a silent gap-skip (σ-drift #35). That is never something to log as done.
+   */
+  private void rollChainBackOrFail(byte[] targetHash, LedgerPoint targetPoint, RuntimeException cause) {
+    if (chainDb.rollbackTo(targetHash)) {
+      return;
+    }
+    long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    String message =
+        "chain store rollback to slot "
+            + (targetPoint != null ? targetPoint.slot() : -1L)
+            + " was REFUSED (target outside the volatile fragment, or deeper than k); the store is"
+            + " left at slot "
+            + tipSlot
+            + " LEADING the derived sinks — a later adoption would gap-skip the unapplied blocks"
+            + " (σ-drift #35). A resume realign is required to converge.";
+    System.err.printf("⚠️ [reorg] %s%n", message);
+    throw new ChainRollbackRefusedException(message, cause);
   }
 
   /**
