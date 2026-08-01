@@ -49,11 +49,19 @@ MultiPeerFollower.java:3447-3453   on false → registry.ban(peer) + "is not on 
 ```
 
 So the effective rule is **intersection strictly below the boot tip ⇒ fragment
-refused + peer banned permanently** — which is exactly and only the fork-recovery
-case. The ban has no TTL (`CandidateRegistry.java:103-107`); the sole `unban` call
-site is the #77 header fail-open (`MultiPeerFollower.java:3800`), which this path
-never reaches. Trusted peers are not exempt: `ban()` returns false for the trust
-anchor but the fragment is still refused at `:3452`.
+refused + peer banned for the process lifetime** (the ban set is in-memory with no
+TTL, `CandidateRegistry.java:103-107`; it does not survive a restart, and the sole
+`unban` call site is the #77 header fail-open at `MultiPeerFollower.java:3800`,
+which this path never reaches). `ban()` **exempts trusted peers** — the trust
+anchor is never added to the banned set — but its fragment is still refused at
+`:3452`, so the exemption buys nothing here.
+
+**This does not mean a below-seed anchor proves bean is wrong.** It proves only
+that the peer selected an older point that bean itself offered; a stale, divergent
+or malicious peer can do the same, and `recentCheckpoints` uses exponentially
+increasing offsets (`ChainDb.java:1103`), so honest-but-lagging peers land there
+routinely. The defect is the *response* (permanent refusal with no path back), not
+the observation.
 
 Confirmed by arithmetic on two independent boots:
 
@@ -89,11 +97,24 @@ the fork, which is why peers return bean's own block as the intersection.
 
 `EbFoldingBlockSink.parkOrFallback:518-536` throws `LeiosCertRbParkedException`,
 which lands inside the guarded apply loop (`ReorgCoordinator.java:135-174`) and
-rolls chain+sinks back. The same CertRB is re-offered every tick, so the tip
-cannot advance past it — 8,341 rollbacks, tip pinned at 2685226 for 3.5 h while
-the network ran ~12,600 slots ahead. Meanwhile the forge appends straight to
+rolls chain+sinks back — 8,341 rollbacks. Meanwhile the forge appends straight to
 `ChainDb` with no sink (`ReorgCoordinator.java:107-113`, WP11). Chain =
 network prefix + bean's own blocks. That is the private fork.
+
+**The park→MONITOR fallback works as designed — the defect is aggregate cost, not
+a single stuck block.** Measured over boot D: **403 distinct cert-block hashes**
+parked and **401 fallbacks** fired, i.e. roughly one fallback per CertRB, and the
+tracker correctly survives reconnects (top hashes park 176 / 130 / 124 times
+before their window expires). In the final 60 minutes the node processed **12
+distinct cert blocks with 12 fallbacks**. So the tip advanced at ~1 CertRB per
+120 s window while the network ran orders of magnitude faster — 403 × ~120 s ≈
+**13.4 h of an 18.7 h run**. The node can never converge, but it is not frozen on
+one block.
+
+*(An earlier revision of this document claimed the tip was "pinned at 2685226 for
+3.5 h". That is wrong and was corrected by the measurement above; the same slots
+recurring in the log — 2682205, 2682262, 2682278, 2682295 alongside 2685004-2685251
+— are the rollback re-presenting older CertRBs, i.e. oscillation, not a freeze.)*
 
 Chain *selection* worked throughout (64-block runs were selected); the **apply**
 was vetoed. The peer is not banned for this — `adoption error (reconnecting)` —
@@ -125,9 +146,17 @@ The twin defect on the fold side: `UtxoBlockDiff.applyEndorserTx:148` has no
 seen-set either, so re-applying `T` writes `Present` for its outputs into a newer
 layer, **shadowing an older Tombstone and resurrecting an already-spent output**.
 
-Ranked PLAUSIBLE rather than CONFIRMED as *the* seed only because the closure
-bytes for EB `f0b58d99e91d` are gone (the db was wiped twice); the code
-divergence itself is CONFIRMED.
+**Framing correction.** `LeiosEbApplicator` is *not* the live production apply
+path — the live fold goes through `UtxoBlockDiff`, which also lacks reuse
+handling. So this is **not** two production paths disagreeing with each other; it
+is both of them diverging from the CIP-0164 reuse model that `LeiosEbApplicator`
+implements and `LeiosSeenTxSet.java:23` documents. That makes it a production
+*integration* gap against the protocol model.
+
+Ranked **PLAUSIBLE, not demonstrated** as the seed: the closure bytes for EB
+`f0b58d99e91d` are gone (the db was wiped twice), so nothing shows the missing
+input belonged to a re-referenced tx rather than a genuinely absent one. The code
+divergence itself is confirmed; its role in *this* incident is not.
 
 ### Three further confirmed holes found on the way
 
