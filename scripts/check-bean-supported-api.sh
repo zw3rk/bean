@@ -583,6 +583,65 @@ sub slurp {
   return defined($bytes) ? $bytes : "";
 }
 
+my $refresh_source = slurp("$root/scripts/refresh-bean-supported-api.sh");
+my ($reviewed_provider_family_tsv) = $refresh_source =~ m{
+  ^\#[ ]BEGIN[ ]R12[ ]reviewed[ ]provider[ ]family[ ]authority\n
+  my[ ]\$reviewed_provider_family_tsv[ ]=[ ]<<'REVIEWED_PROVIDER_FAMILY';\n
+  (.*?)
+  ^REVIEWED_PROVIDER_FAMILY\n
+  ^\#[ ]END[ ]R12[ ]reviewed[ ]provider[ ]family[ ]authority\n
+}msx;
+fail("cannot extract R12 reviewed provider family authority")
+  unless defined $reviewed_provider_family_tsv;
+my (%reviewed_provider_family_by_source, %reviewed_provider_family_by_top,
+    %reviewed_provider_family_purpose);
+for my $line (split(/\n/, $reviewed_provider_family_tsv)) {
+  next if $line eq
+    "provider_project\tprovider_top\tprovider_source\tpurpose";
+  my ($project, $top, $source, $purpose) = split(/\t/, $line, -1);
+  fail("malformed reviewed provider family authority")
+    unless defined($purpose)
+      && $project =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*\z/
+      && $top =~ /\Acom[.]zw3rk[.]bean[.][A-Za-z0-9_.]+\z/
+      && $purpose =~ /\A[a-z0-9]+(?:-[a-z0-9]+)*\z/;
+  (my $expected_source = $top) =~ s{[.]}{/}g;
+  $expected_source = "$project/src/main/java/$expected_source.java";
+  fail("reviewed provider family source does not match its exact top: $top")
+    unless $source eq $expected_source;
+  my $family = {
+    project => $project, top => $top, source => $source, purpose => $purpose,
+  };
+  fail("duplicate reviewed provider family source: $project:$source")
+    if exists $reviewed_provider_family_by_source{"$project\t$source"};
+  fail("duplicate reviewed provider family top: $project:$top")
+    if exists $reviewed_provider_family_by_top{"$project\t$top"};
+  fail("duplicate reviewed provider family purpose: $purpose")
+    if exists $reviewed_provider_family_purpose{$purpose};
+  $reviewed_provider_family_by_source{"$project\t$source"} = $family;
+  $reviewed_provider_family_by_top{"$project\t$top"} = $family;
+  $reviewed_provider_family_purpose{$purpose} = $family;
+}
+
+sub reviewed_provider_family {
+  my ($project, $symbol, $source) = @_;
+  my $family = $reviewed_provider_family_by_source{"$project\t$source"};
+  return unless defined $family;
+  return $family
+    if $symbol eq $family->{top}
+      || index($symbol, "$family->{top}.") == 0;
+  return;
+}
+
+sub reviewed_provider_symbol_family {
+  my ($symbol) = @_;
+  for my $family (values %reviewed_provider_family_by_top) {
+    return $family
+      if $symbol eq $family->{top}
+        || index($symbol, "$family->{top}.") == 0;
+  }
+  return;
+}
+
 sub git_bytes {
   my (@arguments) = @_;
   open my $fh, "-|", "git", "-C", $root, @arguments
@@ -846,8 +905,10 @@ sub generated_symbol_restriction_allows {
 }
 
 sub cross_source_symbol_is_supported {
-  my ($project, $symbol) = @_;
+  my ($project, $symbol, $source) = @_;
   return 0 unless generated_symbol_restriction_allows($project, $symbol);
+  return 1
+    if defined(reviewed_provider_family($project, $symbol, $source));
   return 1
     if $fixture_base ne ""
       && $project eq "ledger-conway"
@@ -940,6 +1001,10 @@ while (my $line = <$table_fh>) {
     fail("$table_path:$line_number: type row lacks an exact production source")
       if $consumer_project eq "-" || $consumer_path eq "-" || $provider_project eq "-"
         || $provider_symbol eq "-" || $provider_source eq "-";
+    my $reviewed_family = reviewed_provider_family(
+      $provider_project, $provider_symbol, $provider_source);
+    my $reviewed_symbol_family =
+      reviewed_provider_symbol_family($provider_symbol);
     if ($classification eq "proposed-supported") {
       fail("$table_path:$line_number: hard-denied type is proposed-supported: $provider_symbol")
         if hard_denied($provider_project, $provider_symbol);
@@ -974,6 +1039,27 @@ while (my $line = <$table_fh>) {
         if $observations_base eq ""
           && $provider_project eq "node-diagnostics"
           && !$approved_node_diagnostics_symbol{$provider_symbol};
+      fail("$table_path:$line_number: raw TxSubmission2 is not a reviewed provider family")
+        if $provider_project eq "network-protocols"
+          && $provider_symbol =~
+            /\Acom[.]zw3rk[.]bean[.]network[.]protocols[.]txsubmission2[.]TxSubmission2(?:[.]|\z)/;
+      fail("$table_path:$line_number: reviewed provider symbol lacks its exact project/top/source: "
+          . $provider_symbol)
+        if defined($reviewed_symbol_family)
+          && !defined($reviewed_family);
+      fail("$table_path:$line_number: reviewed provider purpose lacks its exact project/top/source: "
+          . $provider_symbol)
+        if exists($reviewed_provider_family_purpose{$purpose})
+          && !defined($reviewed_family);
+      fail("$table_path:$line_number: reviewed provider family purpose differs: "
+          . $provider_symbol)
+        if defined($reviewed_family)
+          && $purpose ne $reviewed_family->{purpose};
+      fail("$table_path:$line_number: reviewed provider family closure is malformed: "
+          . $provider_symbol)
+        if defined($reviewed_family)
+          && !($artifact eq "project::$provider_project\@0.0.1-SNAPSHOT"
+            && $closure eq "compile+runtime;api-only-jdeps-enforced");
       fail("$table_path:$line_number: proposed-supported row carries remediation")
         unless $remediation eq "-";
       fail("$table_path:$line_number: proposed-supported row must remain PROPOSED")
@@ -1090,7 +1176,7 @@ while (my $line = <$table_fh>) {
       fail("$table_path:$line_number: generated provider closure lacks durable authority")
         if $purpose eq "api-provider-signature"
           && !cross_source_symbol_is_supported(
-            $provider_project, $provider_symbol);
+            $provider_project, $provider_symbol, $provider_source);
       fail("$table_path:$line_number: generated provider closure evidence is malformed")
         if $purpose eq "api-provider-signature"
           && $evidence ne "jdeps-api-only-exact-class";
@@ -1351,7 +1437,8 @@ if ($observations_base eq "" && $fixture_base eq "") {
 }
 
 my (%classified_exact_symbol, %proposed_exact_class, %proposed_nested,
-    %whole_source_top_class, %proposed_top_symbol, %proposed_symbol_project);
+    %whole_source_top_class, %proposed_top_symbol, %proposed_symbol_project,
+    %proposed_symbol_source);
 for my $row (grep {
     $_->{kind} eq "type"
       || ($_->{kind} eq "closure"
@@ -1376,6 +1463,7 @@ for my $row (grep {
       && $proposed_exact_class{$row->{provider_symbol}} ne $class_file;
   $proposed_exact_class{$row->{provider_symbol}} = $class_file;
   $proposed_symbol_project{$row->{provider_symbol}} = $row->{provider_project};
+  $proposed_symbol_source{$row->{provider_symbol}} = $row->{provider_source};
   $proposed_nested{$row->{provider_symbol}} = 1 if $is_nested;
   $whole_source_top_class{$top_class} = 1
     if $row->{kind} eq "type" && !$is_nested;
@@ -1399,6 +1487,7 @@ if ($fixture_base eq "") {
     $classified_exact_symbol{$symbol} = 1;
     $proposed_exact_class{$symbol} = $class_file;
     $proposed_symbol_project{$symbol} = "node-diagnostics";
+    $proposed_symbol_source{$symbol} = $source;
     $proposed_nested{$symbol} = 1 if $is_nested;
     $whole_source_top_class{$top_class} = 1;
     $proposed_top_symbol{$top_class} = $resolved_top_symbol;
@@ -1467,6 +1556,25 @@ sub signature_dependency_allowed_by_api_edge {
   my $exporting_project = $proposed_symbol_project{$exporting} // "";
   return 0 if $exporting_project eq "" || $dependency_project eq "";
   return project_api_edge_declared($exporting_project, $dependency_project);
+}
+
+sub reviewed_provider_signature_dependency_allowed {
+  my ($exporter, $dependency) = @_;
+  my $exporter_project = $proposed_symbol_project{$exporter};
+  my $exporter_source = $proposed_symbol_source{$exporter};
+  return 1 unless defined($exporter_project) && defined($exporter_source);
+  my $exporter_family = reviewed_provider_family(
+    $exporter_project, $exporter, $exporter_source);
+  return 1 unless defined $exporter_family;
+  return 1
+    if $dependency eq $exporter_family->{top}
+      || index($dependency, "$exporter_family->{top}.") == 0;
+  my $dependency_family = reviewed_provider_symbol_family($dependency);
+  return 0 unless defined $dependency_family;
+  return 0 unless exists $proposed_exact_class{$dependency};
+  return defined(reviewed_provider_family(
+    $proposed_symbol_project{$dependency}, $dependency,
+    $proposed_symbol_source{$dependency})) ? 1 : 0;
 }
 
 if ($observations_base ne "") {
@@ -2175,6 +2283,10 @@ for my $observation (@observations) {
       fail("proposed-supported signature has ambiguous, unresolved, or sourceless type: "
         . "$exporting -> $dependency")
         if $dependency_project eq "";
+      fail("reviewed provider signature leaks an unreviewed Bean type: "
+          . "$exporting -> $dependency")
+        unless reviewed_provider_signature_dependency_allowed(
+          $exporting, $dependency);
       next if signature_dependency_allowed_by_api_edge(
         $exporting, $dependency_project);
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "
@@ -2260,6 +2372,10 @@ if ($fixture_base eq "") {
       fail("proposed-supported signature has ambiguous, unresolved, or sourceless type: "
         . "$exporter -> $dependency")
         if $dependency_project eq "";
+      fail("reviewed provider signature leaks an unreviewed Bean type: "
+          . "$exporter -> $dependency")
+        unless reviewed_provider_signature_dependency_allowed(
+          $exporter, $dependency);
       next if signature_dependency_allowed_by_api_edge(
         $exporter, $dependency_project);
       fail("proposed-supported signature leaks adapter/prohibited/unclassified type: "

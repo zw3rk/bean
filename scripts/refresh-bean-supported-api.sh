@@ -1208,16 +1208,58 @@ my %approved_consensus_operator_symbol = map { $_ => 1 } qw(
 my %approved_ledger_diagnostics_symbol = map { $_ => 1 } qw(
   com.zw3rk.bean.ledger.conway.PParamsScalars
 );
-my $reviewed_ledger_state_event_top =
-  "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection";
-my $reviewed_ledger_state_event_source =
-  "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/"
-  . "LedgerStateEventProjection.java";
-my $reviewed_byron_transaction_top =
-  "com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection";
-my $reviewed_byron_transaction_source =
-  "ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/"
-  . "ByronTransactionProjection.java";
+# BEGIN R12 reviewed provider family authority
+my $reviewed_provider_family_tsv = <<'REVIEWED_PROVIDER_FAMILY';
+provider_project	provider_top	provider_source	purpose
+cbor	com.zw3rk.bean.cbor.CborException	cbor/src/main/java/com/zw3rk/bean/cbor/CborException.java	cbor-codec-exception
+consensus	com.zw3rk.bean.consensus.ConsensusHeaderProjection	consensus/src/main/java/com/zw3rk/bean/consensus/ConsensusHeaderProjection.java	consensus-header-projection
+ledger-byron	com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection	ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java	byron-transaction-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerAccountingProvider.java	ledger-accounting-provider
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerApplyTxErrorDecoder	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerApplyTxErrorDecoder.java	ledger-apply-tx-error-decoder
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerApplyTxErrorProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerApplyTxErrorProjection.java	ledger-apply-tx-error-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerDryRun	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerDryRun.java	ledger-dry-run
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerGovernanceProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerGovernanceProjection.java	ledger-governance-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection.java	ledger-indexing-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerRegistrySnapshotProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerRegistrySnapshotProjection.java	ledger-registry-snapshot-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerSnapshotReader	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerSnapshotReader.java	ledger-snapshot-reader
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java	ledger-state-event-projection
+ledger-conway	com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerTransactionProjection.java	ledger-transaction-projection
+network-protocols	com.zw3rk.bean.network.protocols.api.InboundN2nListener	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/InboundN2nListener.java	inbound-n2n-listener
+network-protocols	com.zw3rk.bean.network.protocols.api.LeiosObservationSession	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/LeiosObservationSession.java	leios-observation-session
+network-protocols	com.zw3rk.bean.network.protocols.api.N2nResponderSession	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/N2nResponderSession.java	n2n-responder-session
+network-protocols	com.zw3rk.bean.network.protocols.api.OutboundN2nCaptureTransport	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/OutboundN2nCaptureTransport.java	outbound-n2n-capture-transport
+network-protocols	com.zw3rk.bean.network.protocols.api.PeerDeliveryObserver	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/PeerDeliveryObserver.java	peer-delivery-observer
+network-protocols	com.zw3rk.bean.network.protocols.api.PeerSelectionRuntime	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/PeerSelectionRuntime.java	peer-selection-runtime
+network-protocols	com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java	txsubmission2-wire-sizes
+storage	com.zw3rk.bean.storage.RollbackUtxoStore	storage/src/main/java/com/zw3rk/bean/storage/RollbackUtxoStore.java	rollback-utxo-store
+storage	com.zw3rk.bean.storage.api.SettledBlockReader	storage/src/main/java/com/zw3rk/bean/storage/api/SettledBlockReader.java	settled-block-reader
+storage	com.zw3rk.bean.storage.api.SettledBlockWriter	storage/src/main/java/com/zw3rk/bean/storage/api/SettledBlockWriter.java	settled-block-writer
+REVIEWED_PROVIDER_FAMILY
+# END R12 reviewed provider family authority
+my (%reviewed_provider_family_by_source, %reviewed_provider_family_by_top);
+for my $line (split(/\n/, $reviewed_provider_family_tsv)) {
+  next if $line eq
+    "provider_project\tprovider_top\tprovider_source\tpurpose";
+  my ($project, $top, $source, $purpose) = split(/\t/, $line, -1);
+  fail("malformed reviewed provider family authority")
+    unless defined($purpose)
+      && $project =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*\z/
+      && $top =~ /\Acom[.]zw3rk[.]bean[.][A-Za-z0-9_.]+\z/
+      && $purpose =~ /\A[a-z0-9]+(?:-[a-z0-9]+)*\z/;
+  (my $expected_source = $top) =~ s{[.]}{/}g;
+  $expected_source = "$project/src/main/java/$expected_source.java";
+  fail("reviewed provider family source does not match its exact top: $top")
+    unless $source eq $expected_source;
+  my $family = {
+    project => $project, top => $top, source => $source, purpose => $purpose,
+  };
+  fail("duplicate reviewed provider family source: $project:$source")
+    if exists $reviewed_provider_family_by_source{"$project\t$source"};
+  fail("duplicate reviewed provider family top: $project:$top")
+    if exists $reviewed_provider_family_by_top{"$project\t$top"};
+  $reviewed_provider_family_by_source{"$project\t$source"} = $family;
+  $reviewed_provider_family_by_top{"$project\t$top"} = $family;
+}
 my %approved_node_diagnostics_symbol =
   map { $_ => 1 } grep { $_ ne "" } split(/\n/, $node_diagnostics_supported_symbols);
 
@@ -1235,20 +1277,24 @@ sub ledger_diagnostics_family {
     /\Acom[.]zw3rk[.]bean[.]ledger[.]conway[.]PParamsScalars(?:[.]|\z)/;
 }
 
-sub reviewed_ledger_state_event_symbol {
+sub reviewed_provider_family {
   my ($project, $symbol, $source) = @_;
-  return $project eq "ledger-conway"
-    && $source eq $reviewed_ledger_state_event_source
-    && ($symbol eq $reviewed_ledger_state_event_top
-      || index($symbol, "$reviewed_ledger_state_event_top.") == 0);
+  my $family = $reviewed_provider_family_by_source{"$project\t$source"};
+  return unless defined $family;
+  return $family
+    if $symbol eq $family->{top}
+      || index($symbol, "$family->{top}.") == 0;
+  return;
 }
 
-sub reviewed_byron_transaction_symbol {
-  my ($project, $symbol, $source) = @_;
-  return $project eq "ledger-byron"
-    && $source eq $reviewed_byron_transaction_source
-    && ($symbol eq $reviewed_byron_transaction_top
-      || index($symbol, "$reviewed_byron_transaction_top.") == 0);
+sub reviewed_provider_symbol_family {
+  my ($symbol) = @_;
+  for my $family (values %reviewed_provider_family_by_top) {
+    return $family
+      if $symbol eq $family->{top}
+        || index($symbol, "$family->{top}.") == 0;
+  }
+  return;
 }
 
 my @old = parse_table(slurp($previous_path), $previous_path);
@@ -1312,6 +1358,11 @@ sub generated_symbol_restriction_allows {
 sub cross_source_symbol_is_supported {
   my ($project, $symbol) = @_;
   return 0 unless generated_symbol_restriction_allows($project, $symbol);
+  my $identity = compiled_identity_for_symbol($symbol);
+  return 1
+    if defined($identity)
+      && defined(reviewed_provider_family(
+        $identity->{project}, $symbol, $identity->{source}));
   return 1
     if $fixture_mode
       && $project eq "ledger-conway"
@@ -1351,6 +1402,10 @@ for my $key (sort keys %observation) {
   my ($owner, $consumer_project, $consumer_path, $provider_project,
       $provider_symbol, $provider_source) = @{$observation{$key}{fields}};
   my $carried = $old_exact{$key};
+  my $reviewed_family = reviewed_provider_family(
+    $provider_project, $provider_symbol, $provider_source);
+  my $reviewed_symbol_family =
+    reviewed_provider_symbol_family($provider_symbol);
   my ($classification, $purpose, $artifact, $closure, $remediation, $status);
   if (hard_denied($provider_project, $provider_symbol)) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
@@ -1419,18 +1474,17 @@ for my $key (sort keys %observation) {
        "project::ledger-conway\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
        "REMEDIATION-REQUIRED");
-  } elsif (reviewed_ledger_state_event_symbol(
-      $provider_project, $provider_symbol, $provider_source)) {
+  } elsif (defined $reviewed_family) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
-      ("proposed-supported", "ledger-state-event-projection",
-       "project::ledger-conway\@0.0.1-SNAPSHOT",
+      ("proposed-supported", $reviewed_family->{purpose},
+       "project::$provider_project\@0.0.1-SNAPSHOT",
        "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
-  } elsif (reviewed_byron_transaction_symbol(
-      $provider_project, $provider_symbol, $provider_source)) {
+  } elsif (defined $reviewed_symbol_family) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
-      ("proposed-supported", "byron-transaction-projection",
-       "project::ledger-byron\@0.0.1-SNAPSHOT",
-       "compile+runtime;api-only-jdeps-enforced", "-", "PROPOSED");
+      ("adapter-needed", "reviewed-provider-family-tuple-mismatch",
+       "project::$provider_project\@0.0.1-SNAPSHOT",
+       "compile+runtime;api-only-jdeps-enforced", "PKG-07B",
+       "REMEDIATION-REQUIRED");
   } elsif ($provider_project eq "node-diagnostics"
       && $approved_node_diagnostics_symbol{$provider_symbol}) {
     ($classification, $purpose, $artifact, $closure, $remediation, $status) =
@@ -1823,23 +1877,21 @@ sub public_api_dependencies {
     fail("$description leaks hard-denied signature: $symbol -> $dependency")
       if hard_denied("-", $dependency);
     $dependency{$dependency} = 1;
-    my ($reviewed_top, $reviewed_error);
-    if ($source eq $reviewed_ledger_state_event_source) {
-      ($reviewed_top, $reviewed_error) = (
-        $reviewed_ledger_state_event_top,
-        "reviewed ledger state-event API leaks raw ledger type",
-      );
-    } elsif ($source eq $reviewed_byron_transaction_source) {
-      ($reviewed_top, $reviewed_error) = (
-        $reviewed_byron_transaction_top,
-        "reviewed Byron transaction API leaks raw Byron type",
-      );
-    }
-    if (defined($reviewed_top)
+    my ($source_project) = split(m{/}, $source, 2);
+    my $reviewed_family =
+      $reviewed_provider_family_by_source{"$source_project\t$source"};
+    if (defined($reviewed_family)
         && $dependency =~ /\Acom[.]zw3rk[.]bean[.]/
-        && $dependency ne $reviewed_top
-        && index($dependency, "$reviewed_top.") != 0) {
-      fail("$reviewed_error: $symbol -> $dependency");
+        && $dependency ne $reviewed_family->{top}
+        && index($dependency, "$reviewed_family->{top}.") != 0) {
+      my $identity = compiled_identity_for_symbol($dependency);
+      my $dependency_family = defined($identity)
+        ? reviewed_provider_family(
+            $identity->{project}, $dependency, $identity->{source})
+        : undef;
+      fail("reviewed provider family leaks an unreviewed Bean signature: "
+          . "$symbol -> $dependency")
+        unless defined $dependency_family;
     }
   }
   close $jdeps or fail("jdeps --api-only failed for $symbol");
@@ -1905,18 +1957,15 @@ while (@closure_source_pending) {
   next if $fixture_mode && !-f $top_class;
   fail("missing compiled class for $source") unless -f $top_class;
   my $top_symbol = top_symbol_for_source($project, $source);
-  if ($source eq $reviewed_ledger_state_event_source) {
+  my $reviewed_family =
+    $reviewed_provider_family_by_source{"$project\t$source"};
+  if (defined $reviewed_family) {
     public_api_dependencies(
-      $source, $reviewed_ledger_state_event_top, $top_class,
-      "reviewed ledger state-event API");
-  }
-  if ($source eq $reviewed_byron_transaction_source) {
-    public_api_dependencies(
-      $source, $reviewed_byron_transaction_top, $top_class,
-      "reviewed Byron transaction API");
+      $source, $reviewed_family->{top}, $top_class,
+      "reviewed provider family");
   }
   (my $glob = $top_class) =~ s/[.]class\z/\$*.class/;
-  my (%class_file, %class_public);
+  my (%class_file, %class_declared_public, %class_public);
   for my $candidate ($top_class, sort glob($glob)) {
     (my $class_relative = $candidate) =~
       s{\A\Q$root/$project/build/classes/java/main/\E}{};
@@ -1928,9 +1977,18 @@ while (@closure_source_pending) {
       or fail("cannot javap $candidate");
     my $declaration = do { local $/; <$javap> };
     close $javap or fail("javap failed for $candidate");
-    $class_public{$symbol} =
+    $class_declared_public{$symbol} =
       $declaration =~ /(?:\A|\n)public\s+(?:(?:static|final|sealed|abstract)\s+)*
         (?:class|interface|record|enum)\s+/x ? 1 : 0;
+  }
+  for my $symbol (sort keys %class_file) {
+    my $effective_public = $class_declared_public{$symbol};
+    my $enclosing = $symbol;
+    while ($effective_public && $enclosing ne $top_symbol) {
+      $enclosing =~ s/[.][^.]+\z//;
+      $effective_public = $class_declared_public{$enclosing} // 0;
+    }
+    $class_public{$symbol} = $effective_public ? 1 : 0;
   }
 
   # Start at the exact proposed symbols, not at their source shell. Recursively close only

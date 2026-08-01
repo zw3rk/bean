@@ -1802,7 +1802,8 @@ mv "$TMP/r12-nested-kalxas.paths" \
   "$TMP/r12-nested-repository/config/architecture/kalxas-extraction.paths"
 mkdir -p \
   "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api" \
-  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api"
+  "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api" \
+  "$TMP/r12-nested-repository/network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2"
 cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway.api;
 import java.util.List;
@@ -1812,7 +1813,30 @@ public final class LedgerStateEventProjection {
     return new Events(valid ? List.of(body.clone()) : List.of());
   }
   public record Events(List<byte[]> payloads) {}
+  sealed interface InternalItem {
+    record Failure(String detail) implements InternalItem {}
+  }
 }
+EOF
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerTransactionProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+public final class LedgerTransactionProjection {
+  private LedgerTransactionProjection() {}
+  public record TransactionView(byte[] transactionId) {}
+}
+EOF
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+public final class LedgerIndexingProjection {
+  private LedgerIndexingProjection() {}
+  public static LedgerTransactionProjection.TransactionView transaction(byte[] transactionId) {
+    return new LedgerTransactionProjection.TransactionView(transactionId);
+  }
+}
+EOF
+cat >"$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java" <<'EOF'
+package com.zw3rk.bean.ledger.conway.api;
+public final class LedgerStateEventProjectionSupport {}
 EOF
 cat >"$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java" <<'EOF'
 package com.zw3rk.bean.ledger.byron.api;
@@ -1828,11 +1852,22 @@ public final class ByronTransactionProjection {
   public record Output(byte[] address, long coin) {}
 }
 EOF
+cat >"$TMP/r12-nested-repository/network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java" <<'EOF'
+package com.zw3rk.bean.network.protocols.txsubmission2;
+public final class TxSubmission2WireSizes {
+  private TxSubmission2WireSizes() {}
+  public static long txWireSize(long innerLength) { return innerLength + 3L; }
+}
+EOF
 git -C "$TMP/r12-nested-repository" add \
   .bean-supported-api-synthetic-fixture \
   config/architecture/kalxas-extraction.paths \
   ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection.java \
   ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java \
+  ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerTransactionProjection.java \
+  network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java \
   scripts/check-bean-supported-api.sh scripts/refresh-bean-supported-api.sh
 git -C "$TMP/r12-nested-repository" \
   -c user.name='Bean Split Fixture' -c user.email='fixture@invalid' \
@@ -1840,10 +1875,12 @@ git -C "$TMP/r12-nested-repository" \
 r12_nested_base=$(git -C "$TMP/r12-nested-repository" rev-parse HEAD)
 r12_nested_classes="$TMP/r12-nested-repository/ledger-conway/build/classes/java/main"
 r12_byron_classes="$TMP/r12-nested-repository/ledger-byron/build/classes/java/main"
+r12_network_classes="$TMP/r12-nested-repository/network-protocols/build/classes/java/main"
 mkdir -p \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway" \
   "$r12_nested_classes" \
-  "$r12_byron_classes"
+  "$r12_byron_classes" \
+  "$r12_network_classes"
 cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java" <<'EOF'
 package com.zw3rk.bean.ledger.conway;
 public interface Cert {
@@ -1853,9 +1890,14 @@ EOF
 javac -d "$r12_nested_classes" \
   "$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Cert.java"
 javac -d "$r12_nested_classes" \
-  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java"
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerTransactionProjection.java" \
+  "$TMP/r12-nested-repository/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection.java"
 javac -d "$r12_byron_classes" \
   "$TMP/r12-nested-repository/ledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java"
+javac -d "$r12_network_classes" \
+  "$TMP/r12-nested-repository/network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java"
 {
   printf 'consumer_owner\tconsumer_project\tconsumer_path\tscope\tprovider_project\tprovider_symbol\tprovider_source\tevidence\n'
   awk -F '\t' '
@@ -1868,10 +1910,16 @@ javac -d "$r12_byron_classes" \
     }
   ' "$TMP/r12-nested-repository/config/architecture/bean-supported-api.tsv"
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tfixture-reviewed-state-event-facade\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Events\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tfixture-reviewed-state-event-nested\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/CommitteeStateTracker.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerIndexingProjection.java\tfixture-reviewed-cross-family-source\n'
   printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/ingest/MultiEraBlockDecoder.java\tproduction\tledger-byron\tcom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection\tledger-byron/src/main/java/com/zw3rk/bean/ledger/byron/api/ByronTransactionProjection.java\tfixture-reviewed-byron-transaction-facade\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java\tfixture-reviewed-wire-sizes\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tnetwork-protocols\tcom.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java\tfixture-raw-txsubmission2\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjectionSupport\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java\tfixture-unknown-reviewed-sibling\n'
+  printf 'kalxas\tbean-index\tbean-index/src/main/java/com/zw3rk/bean/index/BeanIndexMain.java\tproduction\tstorage\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tfixture-reviewed-project-mismatch\n'
 } >"$TMP/r12-nested-observations.tsv"
-[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 4 ]] \
-  || fail "nested refresh fixture did not retain its three top-level observations"
+[[ "$(wc -l <"$TMP/r12-nested-observations.tsv" | tr -d ' ')" -eq 10 ]] \
+  || fail "nested refresh fixture did not retain its nine exact observations"
 "$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   --epoch R12 --base "$r12_nested_base" \
   --fixture-observations-input "$TMP/r12-nested-observations.tsv" \
@@ -1887,7 +1935,9 @@ r12_nested_row=$(awk -F '\t' '
   || fail "refresh lost exact public nested closure for Cert.RegStaking: $r12_nested_row"
 r12_state_top=$(awk -F '\t' '
   $2 == "type" &&
-    $8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection" {
+    $7 == "ledger-conway" &&
+    $8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection" &&
+    $9 == "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java" {
     print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
   }
 ' "$TMP/r12-nested-table.tsv")
@@ -1895,14 +1945,23 @@ r12_state_top=$(awk -F '\t' '
     $'proposed-supported\tledger-state-event-projection\tproject::ledger-conway@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
   || fail "refresh did not apply the reviewed state-event facade policy: $r12_state_top"
 r12_state_nested=$(awk -F '\t' '
-  $2 == "closure" &&
+  $2 == "type" &&
     $8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.Events" {
-    print $10 "\t" $11 "\t" $12 "\t" $18
+    print $10 "\t" $11 "\t" $12 "\t" $16 "\t" $18
   }
 ' "$TMP/r12-nested-table.tsv")
 [[ "$r12_state_nested" == \
-    $'proposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
-  || fail "refresh did not close the reviewed state-event facade DTO: $r12_state_nested"
+    $'proposed-supported\tledger-state-event-projection\tproject::ledger-conway@0.0.1-SNAPSHOT\t-\tPROPOSED' ]] \
+  || fail "refresh did not approve the exact reviewed nested DTO: $r12_state_nested"
+r12_effectively_internal=$(awk -F '\t' '
+  $2 == "closure" &&
+    $8 ~ /LedgerStateEventProjection[.]InternalItem/ {
+    print $8 "\t" $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv" | LC_ALL=C sort)
+[[ "$r12_effectively_internal" == \
+    $'com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.InternalItem\tcurrent-closure\tapi-nested-internal\t-\tPROPOSED\ncom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.InternalItem.Failure\tcurrent-closure\tapi-nested-internal\t-\tPROPOSED' ]] \
+  || fail "refresh promoted a class behind a nonpublic enclosing type: $r12_effectively_internal"
 r12_byron_top=$(awk -F '\t' '
   $2 == "type" &&
     $8 == "com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection" {
@@ -1921,6 +1980,130 @@ r12_byron_nested=$(awk -F '\t' '
 [[ "$r12_byron_nested" == \
     $'com.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.InputReference\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.Output\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED\ncom.zw3rk.bean.ledger.byron.api.ByronTransactionProjection.TransactionView\tproposed-supported\tapi-nested-signature\tproject::ledger-byron@0.0.1-SNAPSHOT\tPROPOSED' ]] \
   || fail "refresh did not close the reviewed Byron transaction DTOs: $r12_byron_nested"
+
+r12_reviewed_matrix=$(awk -F '\t' '
+  $2 == "type" {
+    selected = 0
+    if ($8 == "com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes")
+      selected = 1
+    if ($8 == "com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2")
+      selected = 1
+    if ($8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjectionSupport")
+      selected = 1
+    if ($8 == "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection" &&
+        $7 == "storage")
+      selected = 1
+    if (selected) {
+      print $7 "\t" $8 "\t" $9 "\t" $10 "\t" $11 "\t" $16 "\t" $18
+    }
+  }
+' "$TMP/r12-nested-table.tsv" | LC_ALL=C sort)
+[[ "$r12_reviewed_matrix" == \
+    $'ledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjectionSupport\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java\tadapter-needed\tnew-unreviewed-seam\tPKG-07B\tREMEDIATION-REQUIRED\nnetwork-protocols\tcom.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java\tadapter-needed\tnew-unreviewed-seam\tPKG-07B\tREMEDIATION-REQUIRED\nnetwork-protocols\tcom.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes\tnetwork-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java\tproposed-supported\ttxsubmission2-wire-sizes\t-\tPROPOSED\nstorage\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjection.java\tadapter-needed\treviewed-provider-family-tuple-mismatch\tPKG-07B\tREMEDIATION-REQUIRED' ]] \
+  || fail "reviewed family exact tuple matrix differs: $r12_reviewed_matrix"
+
+r12_cross_family=$(awk -F '\t' '
+  $2 == "closure" &&
+    $8 == "com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView" {
+    print $7 "\t" $9 "\t" $10 "\t" $11 "\t" $12 "\t" $18
+  }
+' "$TMP/r12-nested-table.tsv")
+[[ "$r12_cross_family" == \
+    $'ledger-conway\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerTransactionProjection.java\tproposed-supported\tapi-nested-signature\tproject::ledger-conway@0.0.1-SNAPSHOT\tPROPOSED' ]] \
+  || fail "reviewed cross-family signature did not close exactly: $r12_cross_family"
+
+cp "$TMP/r12-nested-table.tsv" "$TMP/r12-nested-raw-promoted.tsv"
+perl -F'\t' -lane '
+  if ($F[1] eq "type" &&
+      $F[7] eq "com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2") {
+    @F[9,10,11,15,17] = (
+      "proposed-supported", "txsubmission2-wire-sizes",
+      "project::network-protocols\@0.0.1-SNAPSHOT", "-", "PROPOSED");
+  }
+  print join("\t", @F);
+' "$TMP/r12-nested-raw-promoted.tsv" >"$TMP/r12-nested-raw-promoted.next"
+mv "$TMP/r12-nested-raw-promoted.next" "$TMP/r12-nested-raw-promoted.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-nested-raw-promoted.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-nested-observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$r12_nested_base" \
+  "$TMP/r12-nested-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 "$TMP/r12-nested-repository" 2>&1); then
+  fail "R12 checker accepted raw TxSubmission2 as a reviewed provider family"
+fi
+assert_contains "R12 checker raw TxSubmission2 promotion" "$output" \
+  "raw TxSubmission2 is not a reviewed provider family"
+
+cp "$TMP/r12-nested-table.tsv" "$TMP/r12-nested-sibling-promoted.tsv"
+perl -F'\t' -lane '
+  if ($F[1] eq "type" &&
+      $F[7] eq "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjectionSupport") {
+    @F[9,10,11,15,17] = (
+      "proposed-supported", "ledger-state-event-projection",
+      "project::ledger-conway\@0.0.1-SNAPSHOT", "-", "PROPOSED");
+  }
+  print join("\t", @F);
+' "$TMP/r12-nested-sibling-promoted.tsv" \
+  >"$TMP/r12-nested-sibling-promoted.next"
+mv "$TMP/r12-nested-sibling-promoted.next" \
+  "$TMP/r12-nested-sibling-promoted.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-nested-sibling-promoted.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-nested-observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$r12_nested_base" \
+  "$TMP/r12-nested-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 "$TMP/r12-nested-repository" 2>&1); then
+  fail "R12 checker accepted an unknown reviewed-provider sibling"
+fi
+assert_contains "R12 checker reviewed-provider sibling" "$output" \
+  "reviewed provider purpose lacks its exact project/top/source"
+
+for reviewed_mismatch in source project; do
+  mismatch_table="$TMP/r12-nested-${reviewed_mismatch}-promoted.tsv"
+  perl -F'\t' -lane '
+    BEGIN { $mismatch = shift @ARGV; }
+    my $source_mismatch =
+      $F[1] eq "type" &&
+      $F[6] eq "ledger-conway" &&
+      $F[7] eq "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection" &&
+      $F[8] =~ /LedgerStateEventProjection[.]java$/;
+    my $project_mismatch =
+      $F[1] eq "type" &&
+      $F[6] eq "storage" &&
+      $F[7] eq "com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection";
+    if (($mismatch eq "source" && $source_mismatch) ||
+        ($mismatch eq "project" && $project_mismatch)) {
+      $F[8] =~ s/LedgerStateEventProjection[.]java$/LedgerStateEventProjectionSupport.java/
+        if $mismatch eq "source";
+      @F[9,10,11,15,17] = (
+        "proposed-supported", "generic-reviewed-bypass",
+        "project::$F[6]\@0.0.1-SNAPSHOT", "-", "PROPOSED");
+    }
+    print join("\t", @F);
+  ' "$reviewed_mismatch" "$TMP/r12-nested-table.tsv" >"$mismatch_table"
+  if output=$(BEAN_SUPPORTED_API_TABLE="$mismatch_table" \
+    BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-nested-observations.tsv" \
+    BEAN_SUPPORTED_API_FIXTURE_BASE="$r12_nested_base" \
+    "$TMP/r12-nested-repository/scripts/check-bean-supported-api.sh" \
+    --epoch R12 "$TMP/r12-nested-repository" 2>&1); then
+    fail "R12 checker accepted reviewed-provider $reviewed_mismatch mismatch"
+  fi
+  assert_contains "R12 checker reviewed-provider $reviewed_mismatch mismatch" \
+    "$output" "reviewed provider symbol lacks its exact project/top/source"
+done
+
+cp "$TMP/r12-nested-observations.tsv" \
+  "$TMP/r12-nested-unreviewed-signature-observations.tsv"
+printf 'zw3rk\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection\tapi-signature\tledger-conway\tcom.zw3rk.bean.ledger.conway.api.LedgerStateEventProjectionSupport\tledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerStateEventProjectionSupport.java\tfixture-api-edge-bypass\n' \
+  >>"$TMP/r12-nested-unreviewed-signature-observations.tsv"
+if output=$(BEAN_SUPPORTED_API_TABLE="$TMP/r12-nested-table.tsv" \
+  BEAN_SUPPORTED_API_OBSERVATIONS="$TMP/r12-nested-unreviewed-signature-observations.tsv" \
+  BEAN_SUPPORTED_API_FIXTURE_BASE="$r12_nested_base" \
+  BEAN_SUPPORTED_API_FIXTURE_PROJECT_EDGES=$'ledger-conway\tledger-conway\tapi' \
+  "$TMP/r12-nested-repository/scripts/check-bean-supported-api.sh" \
+  --epoch R12 "$TMP/r12-nested-repository" 2>&1); then
+  fail "R12 checker accepted an unreviewed signature through an API edge"
+fi
+assert_contains "R12 checker reviewed-provider API-edge bypass" "$output" \
+  "reviewed provider signature leaks an unreviewed Bean type"
 
 # The same inventory must not turn a hard-denied API signature edge into supported closure.
 cat >"$TMP/r12-nested-sources/com/zw3rk/bean/ledger/conway/Mempool.java" <<'EOF'
@@ -1984,7 +2167,7 @@ if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   fail "R12 nested refresh accepted a raw ledger state-event signature"
 fi
 assert_contains "R12 state-event raw ledger signature" "$output" \
-  "reviewed ledger state-event API leaks raw ledger type"
+  "reviewed provider family leaks an unreviewed Bean signature"
 [[ ! -e "$TMP/r12-nested-raw-ledger.tsv" ]] \
   || fail "failed raw ledger state-event refresh published an output"
 
@@ -2021,7 +2204,7 @@ if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   fail "R12 nested refresh accepted a foreign Bean state-event signature"
 fi
 assert_contains "R12 state-event foreign Bean signature" "$output" \
-  "reviewed ledger state-event API leaks raw ledger type"
+  "reviewed provider family leaks an unreviewed Bean signature"
 [[ ! -e "$TMP/r12-nested-foreign-ledger.tsv" ]] \
   || fail "failed foreign Bean state-event refresh published an output"
 
@@ -2070,7 +2253,7 @@ if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   fail "R12 nested refresh accepted a raw Byron transaction signature"
 fi
 assert_contains "R12 Byron raw transaction signature" "$output" \
-  "reviewed Byron transaction API leaks raw Byron type"
+  "reviewed provider family leaks an unreviewed Bean signature"
 [[ ! -e "$TMP/r12-nested-raw-byron.tsv" ]] \
   || fail "failed raw Byron transaction refresh published an output"
 
@@ -2100,7 +2283,7 @@ if output=$("$TMP/r12-nested-repository/scripts/refresh-bean-supported-api.sh" \
   fail "R12 nested refresh accepted a foreign Bean Byron signature"
 fi
 assert_contains "R12 Byron foreign Bean signature" "$output" \
-  "reviewed Byron transaction API leaks raw Byron type"
+  "reviewed provider family leaks an unreviewed Bean signature"
 [[ ! -e "$TMP/r12-nested-foreign-byron.tsv" ]] \
   || fail "failed foreign Bean Byron refresh published an output"
 
