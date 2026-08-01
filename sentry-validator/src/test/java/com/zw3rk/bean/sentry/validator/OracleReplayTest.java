@@ -21,13 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
-import java.io.IOException;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -46,7 +41,6 @@ final class OracleReplayTest {
   // Zero protocol-param fields ⇒ the pparams-driven checks (maxValSize / exUnits / coinsPerUtxoByte
   // / maxCollateralInputs) are no-ops, so an ada-only no-credential conservation-balanced tx is a
   // clean accept.
-  private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
   private static final byte[] PP_RAW = protocolParamsCbor();
   private static final byte[] BOOTSTRAP_ADDR = filled(29, 0x80); // type-8 ⇒ null payment credential
 
@@ -90,8 +84,7 @@ final class OracleReplayTest {
     return w.toByteArray();
   }
 
-  private static LedgerTransactionProjection.TransactionView blockTx(
-      byte[] body, boolean phase2Valid) {
+  private static LedgerIndexingProjection.IndexingView blockTx(byte[] body, boolean phase2Valid) {
     byte[] standalone =
         new CborWriter()
             .writeArrayHeader(4)
@@ -100,36 +93,34 @@ final class OracleReplayTest {
             .writeBool(phase2Valid)
             .writeNull()
             .toByteArray();
-    return LedgerTransactionProjection.fromStandalone(standalone);
-  }
-
-  private static LsmUtxoStore freshStore(Path dir) throws IOException {
-    return LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
+    return LedgerIndexingProjection.fromStandalone(standalone);
   }
 
   @Test
   void acceptsASettledConservationBalancedTx(@TempDir Path dir) throws Exception {
     byte[] inTxId = filled(32, 0x11);
-    LsmUtxoStore store = freshStore(dir);
-    store.put(inTxId, 0, bootstrapTxOut(1_170_000), 0); // the input the tx will spend
     byte[] body = txBody(inTxId, 0, 1_000_000, 170_000); // 1_170_000 == 1_000_000 + 170_000
 
     try (LiveLedgerState state =
-        new LiveLedgerState(store, PP, PP_RAW, new LedgerPoint(10, filled(32, 0)))) {
+        ValidatorTestState.seeded(
+            dir,
+            PP_RAW,
+            new LedgerStatePoint(10, filled(32, 0)),
+            List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(1_170_000))))) {
       OracleReplay.Result r =
           OracleReplay.replayBlock(
               "preview",
               state,
               new DryRunValidator(0),
               List.of(blockTx(body, true)),
-              new LedgerPoint(11, filled(32, 1)),
+              new LedgerStatePoint(11, filled(32, 1)),
               8);
       assertEquals(1, r.validated());
       assertEquals(0, r.rejected(), () -> "a settled tx must accept; rejects=" + r.rejects());
       assertTrue(r.clean());
       assertTrue(
           state.resolveRaw(new LedgerDryRun.InputRef(inTxId, 0)).isEmpty(), "input spent by apply");
-      byte[] createdTxId = blockTx(body, true).txId();
+      byte[] createdTxId = blockTx(body, true).transaction().txId();
       assertTrue(
           state.resolveRaw(new LedgerDryRun.InputRef(createdTxId, 0)).isPresent(),
           "the tx's output is created by apply");
@@ -143,14 +134,18 @@ final class OracleReplayTest {
     // would be a validator bug; the oracle's job is to surface it (here we assert it does).
     byte[] body = txBody(filled(32, 0x22), 0, 1_000_000, 170_000);
     try (LiveLedgerState state =
-        new LiveLedgerState(freshStore(dir), PP, PP_RAW, new LedgerPoint(5, filled(32, 0)))) {
+        ValidatorTestState.at(
+            dir,
+            PP_RAW,
+            new LedgerStatePoint(5, filled(32, 0)),
+            LiveLedgerState.SECURITY_PARAM_K)) {
       OracleReplay.Result r =
           OracleReplay.replayBlock(
               "preview",
               state,
               new DryRunValidator(0),
               List.of(blockTx(body, true)),
-              new LedgerPoint(6, filled(32, 1)),
+              new LedgerStatePoint(6, filled(32, 1)),
               8);
       assertEquals(1, r.validated());
       assertEquals(1, r.rejected());
@@ -163,20 +158,22 @@ final class OracleReplayTest {
   @Test
   void interleavesApplySoALaterTxSpendsAnEarlierOutput(@TempDir Path dir) throws Exception {
     byte[] inTxId = filled(32, 0x33);
-    LsmUtxoStore store = freshStore(dir);
-    store.put(inTxId, 0, bootstrapTxOut(1_170_000), 0);
     byte[] body1 = txBody(inTxId, 0, 1_000_000, 170_000); // creates (txid1, 0) = 1_000_000
-    byte[] body2 = txBody(blockTx(body1, true).txId(), 0, 900_000, 100_000);
+    byte[] body2 = txBody(blockTx(body1, true).transaction().txId(), 0, 900_000, 100_000);
 
     try (LiveLedgerState state =
-        new LiveLedgerState(store, PP, PP_RAW, new LedgerPoint(20, filled(32, 0)))) {
+        ValidatorTestState.seeded(
+            dir,
+            PP_RAW,
+            new LedgerStatePoint(20, filled(32, 0)),
+            List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(1_170_000))))) {
       OracleReplay.Result r =
           OracleReplay.replayBlock(
               "preview",
               state,
               new DryRunValidator(0),
               List.of(blockTx(body1, true), blockTx(body2, true)),
-              new LedgerPoint(21, filled(32, 1)),
+              new LedgerStatePoint(21, filled(32, 1)),
               8);
       assertEquals(2, r.validated());
       assertEquals(
@@ -193,7 +190,7 @@ final class OracleReplayTest {
         OracleReplayTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
       raw = in.readAllBytes();
     }
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
       OracleReplay.Result r =
           OracleReplay.run("preview", state, new DryRunValidator(0), List.of(raw).iterator(), 100);
       assertTrue(r.validated() > 0, "the real block has is_valid txs to validate");

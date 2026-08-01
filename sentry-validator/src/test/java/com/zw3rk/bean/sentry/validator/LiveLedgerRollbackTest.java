@@ -23,12 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -47,7 +43,6 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class LiveLedgerRollbackTest {
 
-  private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
   private static final byte[] PP_RAW = {1, 2, 3, 4};
   private static final byte[] BOOTSTRAP_ADDR = filled(29, 0x80);
 
@@ -70,10 +65,6 @@ final class LiveLedgerRollbackTest {
         .writeBytes(BOOTSTRAP_ADDR)
         .writeUInt(coin)
         .toByteArray();
-  }
-
-  private static LsmUtxoStore freshStore(Path dir) throws IOException {
-    return LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
   }
 
   /** A created output of the block that the block does not itself re-spend (a surviving UTxO). */
@@ -106,18 +97,24 @@ final class LiveLedgerRollbackTest {
   @Test
   void rollbackUndoesAppliedBlockCreates(@TempDir Path dir) throws Exception {
     byte[] raw = block();
-    LedgerPoint base = new LedgerPoint(10, filled(32, 0));
-    LedgerPoint p1 =
-        new LedgerPoint(BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
+    LedgerStatePoint base = new LedgerStatePoint(10, filled(32, 0));
+    LedgerStatePoint p1 =
+        new LedgerStatePoint(
+            BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
     Transaction.Input created = survivingOutput(raw);
 
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, base)) {
+    try (LiveLedgerState state =
+        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
-      assertTrue(state.resolve(created).isPresent(), "the created output exists after apply");
+      assertTrue(
+          state.resolve(created.txId(), created.index()).isPresent(),
+          "the created output exists after apply");
       assertEquals(p1.slot(), state.tip().orElseThrow().slot());
 
       state.rollbackTo(base);
-      assertFalse(state.resolve(created).isPresent(), "rollback removes the created output");
+      assertFalse(
+          state.resolve(created.txId(), created.index()).isPresent(),
+          "rollback removes the created output");
       assertEquals(base.slot(), state.tip().orElseThrow().slot(), "the tip moves back to base");
     }
   }
@@ -137,21 +134,30 @@ final class LiveLedgerRollbackTest {
             .inputs()
             .get(0);
 
-    LsmUtxoStore store = freshStore(dir);
-    store.put(spent.txId(), spent.index(), bootstrapTxOut(5_000_000), 5);
-    LedgerPoint base = new LedgerPoint(6, filled(32, 0));
-    LedgerPoint p1 =
-        new LedgerPoint(BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
+    LedgerStatePoint base = new LedgerStatePoint(6, filled(32, 0));
+    LedgerStatePoint p1 =
+        new LedgerStatePoint(
+            BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
 
-    try (LiveLedgerState state = new LiveLedgerState(store, PP, PP_RAW, base)) {
-      state.flushSettled(5); // move the snapshot input into a run (out of the memtable)
-      assertTrue(state.resolve(spent).isPresent(), "snapshot input present before the block");
+    try (LiveLedgerState state =
+        ValidatorTestState.seeded(
+            dir,
+            PP_RAW,
+            base,
+            List.of(
+                ValidatorTestState.output(
+                    spent.txId(), spent.index(), bootstrapTxOut(5_000_000))))) {
+      assertTrue(
+          state.resolve(spent.txId(), spent.index()).isPresent(),
+          "snapshot input present before the block");
 
       state.applyBlock(p1, raw);
-      assertFalse(state.resolve(spent).isPresent(), "the block spends it");
+      assertFalse(state.resolve(spent.txId(), spent.index()).isPresent(), "the block spends it");
 
       state.rollbackTo(base);
-      assertTrue(state.resolve(spent).isPresent(), "rollback un-tombstones the snapshot input");
+      assertTrue(
+          state.resolve(spent.txId(), spent.index()).isPresent(),
+          "rollback un-tombstones the snapshot input");
       assertEquals(base.slot(), state.tip().orElseThrow().slot());
     }
   }
@@ -159,15 +165,19 @@ final class LiveLedgerRollbackTest {
   @Test
   void rollbackDeeperThanWindowIsANoOp(@TempDir Path dir) throws Exception {
     byte[] raw = block();
-    LedgerPoint base = new LedgerPoint(10, filled(32, 0));
-    LedgerPoint p1 =
-        new LedgerPoint(BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
+    LedgerStatePoint base = new LedgerStatePoint(10, filled(32, 0));
+    LedgerStatePoint p1 =
+        new LedgerStatePoint(
+            BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
     Transaction.Input created = survivingOutput(raw);
 
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, base)) {
+    try (LiveLedgerState state =
+        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
-      state.rollbackTo(new LedgerPoint(1, filled(32, 0x77))); // unknown — below the window
-      assertTrue(state.resolve(created).isPresent(), "an out-of-window rollback changes nothing");
+      state.rollbackTo(new LedgerStatePoint(1, filled(32, 0x77))); // unknown — below the window
+      assertTrue(
+          state.resolve(created.txId(), created.index()).isPresent(),
+          "an out-of-window rollback changes nothing");
       assertEquals(p1.slot(), state.tip().orElseThrow().slot(), "the tip is unchanged");
     }
   }
@@ -180,28 +190,31 @@ final class LiveLedgerRollbackTest {
     long slot = BlockView.decode(raw).header().slot();
     Transaction.Input created = survivingOutput(raw);
 
-    // maxHistory=0 + flushEvery=1 → the applied block immediately settles + flushes + checkpoints.
-    try (LiveLedgerState s =
-        new LiveLedgerState(
-                LsmUtxoStore.create(lsm, BloomFilter.DEFAULT_BITS_PER_KEY),
-                PP,
-                PP_RAW,
-                new LedgerPoint(1, filled(32, 0)),
-                0,
-                1)
-            .checkpointTo(checkpoint)) {
-      s.applyBlock(new LedgerPoint(slot, BlockView.decode(raw).headerHash()), raw);
-      assertTrue(s.resolve(created).isPresent(), "the output exists after apply");
+    LedgerStatePoint base = new LedgerStatePoint(1, filled(32, 0));
+    LedgerStatePoint first = new LedgerStatePoint(slot, BlockView.decode(raw).headerHash());
+    LedgerStatePoint volatileTip = new LedgerStatePoint(slot + 1, filled(32, 0x55));
+    // With a one-block rollback window, advancing to volatileTip makes first the exact durable
+    // floor. The consumer checkpoint must record first, never the newer volatile tip.
+    try (LiveLedgerState s = ValidatorTestState.at(lsm, PP_RAW, base, 1).checkpointTo(checkpoint)) {
+      s.applyBlock(first, raw);
+      s.applyProjectedBlock(volatileTip, List.of());
+      assertTrue(
+          s.resolve(created.txId(), created.index()).isPresent(), "the output exists after apply");
+      assertEquals(first, s.settledTip().orElseThrow());
+      assertEquals(volatileTip, s.tip().orElseThrow());
     }
 
-    Optional<LedgerPoint> resume = LiveLedgerState.readCheckpoint(checkpoint);
+    Optional<LedgerStatePoint> resume = LiveLedgerState.readCheckpoint(checkpoint);
     assertTrue(resume.isPresent(), "the durable resume point was checkpointed");
-    assertEquals(slot, resume.get().slot());
+    assertEquals(first, resume.get());
 
     // Reopen the persisted LSM at the checkpoint — no snapshot re-scan; the flushed output
     // survives.
-    try (LiveLedgerState reopened = LiveLedgerState.reopen(lsm, PP, PP_RAW, resume.get())) {
-      assertTrue(reopened.resolve(created).isPresent(), "the flushed output survives a reopen");
+    try (LiveLedgerState reopened =
+        LiveLedgerState.reopen(lsm, PP_RAW, resume.get(), ValidatorTestState.chainIdentity())) {
+      assertTrue(
+          reopened.resolve(created.txId(), created.index()).isPresent(),
+          "the flushed output survives a reopen");
       assertEquals(slot, reopened.tip().orElseThrow().slot(), "the tip resumes at the checkpoint");
     }
   }
@@ -209,16 +222,20 @@ final class LiveLedgerRollbackTest {
   @Test
   void reapplyAfterRollbackReproducesState(@TempDir Path dir) throws Exception {
     byte[] raw = block();
-    LedgerPoint base = new LedgerPoint(10, filled(32, 0));
-    LedgerPoint p1 =
-        new LedgerPoint(BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
+    LedgerStatePoint base = new LedgerStatePoint(10, filled(32, 0));
+    LedgerStatePoint p1 =
+        new LedgerStatePoint(
+            BlockView.decode(raw).header().slot(), BlockView.decode(raw).headerHash());
     Transaction.Input created = survivingOutput(raw);
 
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, base)) {
+    try (LiveLedgerState state =
+        ValidatorTestState.at(dir, PP_RAW, base, LiveLedgerState.SECURITY_PARAM_K)) {
       state.applyBlock(p1, raw);
       state.rollbackTo(base);
       state.applyBlock(p1, raw); // re-adopt the block after the reorg
-      assertTrue(state.resolve(created).isPresent(), "re-applying reproduces the created output");
+      assertTrue(
+          state.resolve(created.txId(), created.index()).isPresent(),
+          "re-applying reproduces the created output");
       assertEquals(p1.slot(), state.tip().orElseThrow().slot());
     }
   }

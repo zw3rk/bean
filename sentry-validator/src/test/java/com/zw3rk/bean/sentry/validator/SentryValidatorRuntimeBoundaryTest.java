@@ -39,8 +39,7 @@ final class SentryValidatorRuntimeBoundaryTest {
   void runtimeNamesNoProviderImplementationModel() throws IOException {
     Path source =
         repositoryRoot()
-            .resolve(
-                "sentry-validator/src/main/java/com/zw3rk/bean/sentry/validator");
+            .resolve("sentry-validator/src/main/java/com/zw3rk/bean/sentry/validator");
     for (String file : RUNTIME_SOURCES) {
       String content = Files.readString(source.resolve(file));
       for (String forbidden :

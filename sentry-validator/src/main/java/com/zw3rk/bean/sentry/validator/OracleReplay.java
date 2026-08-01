@@ -16,15 +16,17 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
-import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.validator.CapturedTxFeed.CapturedTx;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * The node cross-check oracle (ADR-0025, #76) — the dry-run validator's standing <b>accept-side
@@ -38,10 +40,9 @@ import java.util.List;
  * ImmutableDB + a snapshot and it reproduces the gate at disk speed over arbitrarily many blocks.
  *
  * <p>The replay is <b>per-tx validate-then-apply</b>: each tx is validated against the state as it
- * stands (so an earlier tx's output is visible to a later tx in the same block — {@link
- * LiveLedgerState#applyTx} runs between txs), then applied; the tip advances once per block.
- * Validation is read-only on the live UTxO (the quarantine invariant); only {@link
- * LiveLedgerState#applyTx} mutates it.
+ * stands (so an earlier tx's output is visible to a later tx through a bounded block-local
+ * overlay), then the complete net block delta is applied once. Validation is read-only on the live
+ * UTxO (the quarantine invariant).
  */
 public final class OracleReplay {
 
@@ -67,17 +68,21 @@ public final class OracleReplay {
       String network,
       LiveLedgerState state,
       DryRunValidator validator,
-      List<TransactionView> txs,
-      LedgerPoint point,
+      List<LedgerIndexingProjection.IndexingView> transactions,
+      LedgerStatePoint point,
       int maxRejects) {
     long validated = 0;
     long rejected = 0;
     List<Reject> rejects = new ArrayList<>();
-    for (TransactionView tx : txs) {
-      if (tx.phase2Valid()) {
-        String txId = HexFormat.of().formatHex(tx.txId());
+    BlockOverlay overlay = new BlockOverlay(state);
+    for (LedgerIndexingProjection.IndexingView indexing : transactions) {
+      if (indexing.transaction().phase2Valid()) {
+        String txId = HexFormat.of().formatHex(indexing.transaction().txId());
         DryRunValidator.Verdict v =
-            validator.validate(new CapturedTx(network, txId, tx.standaloneCbor()), state);
+            validator.validate(
+                new CapturedTx(network, txId, indexing.transaction().standaloneCbor()),
+                state,
+                overlay::resolve);
         validated++;
         if (v.result() == DryRunValidator.Result.REJECT) {
           rejected++;
@@ -86,9 +91,9 @@ public final class OracleReplay {
           }
         }
       }
-      state.applyTx(tx.components().bodyCbor(), tx.phase2Valid(), point.slot());
+      overlay.apply(indexing);
     }
-    state.advanceTip(point);
+    state.applyProjectedBlock(point, transactions);
     return new Result(validated, rejected, rejects);
   }
 
@@ -111,9 +116,9 @@ public final class OracleReplay {
       if (!view.isConway()) {
         continue;
       }
-      List<TransactionView> transactions =
-          LedgerTransactionProjection.fromBlockSegments(view.bodySegments());
-      LedgerPoint point = new LedgerPoint(view.header().slot(), view.headerHash());
+      List<LedgerIndexingProjection.IndexingView> transactions =
+          LedgerIndexingProjection.fromBlockSegments(view.bodySegments());
+      LedgerStatePoint point = new LedgerStatePoint(view.header().slot(), view.headerHash());
       Result r =
           replayBlock(network, state, validator, transactions, point, maxRejects - rejects.size());
       validated += r.validated();
@@ -126,7 +131,7 @@ public final class OracleReplay {
       // Settled replay never rolls back, so flush everything applied so far to keep the memtable
       // bounded over an epoch+ soak (the §2 gate replays many thousands of blocks).
       if (++sinceFlush >= FLUSH_EVERY) {
-        state.flushSettled(point.slot());
+        state.flushSettled();
         sinceFlush = 0;
       }
     }
@@ -135,4 +140,40 @@ public final class OracleReplay {
 
   /** Blocks between settled-prefix flushes during a forward replay (bounds the memtable). */
   private static final int FLUSH_EVERY = 1000;
+
+  /** Net block-local visibility layered over the immutable pre-block live state. */
+  private static final class BlockOverlay {
+    private final LiveLedgerState state;
+    private final Map<LedgerDryRun.InputRef, Optional<byte[]>> changes = new LinkedHashMap<>();
+
+    private BlockOverlay(LiveLedgerState state) {
+      this.state = state;
+    }
+
+    private Optional<byte[]> resolve(LedgerDryRun.InputRef input) {
+      Optional<byte[]> changed = changes.get(input);
+      if (changed != null) {
+        return changed.map(byte[]::clone);
+      }
+      return state.resolveRaw(input);
+    }
+
+    private void apply(LedgerIndexingProjection.IndexingView transaction) {
+      for (LedgerIndexingProjection.Spend spent : transaction.effects().spends()) {
+        changes.put(
+            new LedgerDryRun.InputRef(spent.input().txId(), spent.input().index()),
+            Optional.empty());
+      }
+      byte[] transactionId = transaction.transaction().txId();
+      for (LedgerIndexingProjection.CreatedOutput created :
+          transaction.effects().createdOutputs()) {
+        byte[] exactCbor = created.output().exactCbor();
+        if (exactCbor == null) {
+          throw new IllegalArgumentException("Conway created output has no exact TxOut CBOR");
+        }
+        changes.put(
+            new LedgerDryRun.InputRef(transactionId, created.index()), Optional.of(exactCbor));
+      }
+    }
+  }
 }

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.event.BodyKeys;
 import com.zw3rk.bean.sentry.event.CborEventLog;
@@ -109,7 +108,7 @@ public final class BlockEvolveFeed {
       BlockDag.Node node = canonical.get(i);
       // Already in the UTxO (a durable reopen resumed the tip past it, §5b) — record it as applied
       // without re-fetching the body (applyBlock would no-op it anyway, idempotent per point).
-      if (node.slot() <= state.tip().map(LedgerPoint::slot).orElse(Long.MIN_VALUE)) {
+      if (node.slot() <= state.tip().map(LedgerStatePoint::slot).orElse(Long.MIN_VALUE)) {
         applied.add(node.hash());
         continue;
       }
@@ -128,10 +127,11 @@ public final class BlockEvolveFeed {
         break; // not in R2 yet — preserve order, retry next pass
       }
       try {
-        state.applyBlock(new LedgerPoint(node.slot(), HEX.parseHex(node.hash())), body.get());
+        state.applyBlock(new LedgerStatePoint(node.slot(), HEX.parseHex(node.hash())), body.get());
       } catch (RuntimeException undecodable) {
-        // A single undecodable block must not wedge the chain; advance past it (unapplied, so a tx
-        // spending its outputs simply rejects at the tip until the gap is understood).
+        // Fail closed: advancing the feed without this block would fabricate a continuous live
+        // state. Leave it unapplied so a later pass can retry after the provider gap is fixed.
+        break;
       }
       applied.add(node.hash());
       done++;
@@ -153,14 +153,12 @@ public final class BlockEvolveFeed {
     if (common >= applied.size()) {
       return; // applied is a prefix of canonical — a pure extension, no rollback
     }
-    LedgerPoint forkPoint =
-        common == 0
-            ? state.basePoint().orElse(null)
-            : new LedgerPoint(
-                canonical.get(common - 1).slot(), HEX.parseHex(canonical.get(common - 1).hash()));
-    if (forkPoint != null) {
+    if (common == 0) {
+      state.rollbackToBase();
+    } else {
       state.rollbackTo(
-          forkPoint); // a deeper-than-window reorg is a no-op (honest Praos never does)
+          new LedgerStatePoint(
+              canonical.get(common - 1).slot(), HEX.parseHex(canonical.get(common - 1).hash())));
     }
     applied.subList(common, applied.size()).clear();
   }

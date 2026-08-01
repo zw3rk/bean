@@ -58,7 +58,7 @@ final class OracleReplayIT {
   private static final String BLOCKS = "sentry.validator.oracle.blocks";
 
   @Test
-  void settledChainReplayAcceptsEveryAdoptedTx(@TempDir Path lsmDir) throws Exception {
+  void settledChainReplayAcceptsEveryAdoptedTx(@TempDir Path storeRoot) throws Exception {
     String snapshot = System.getProperty(SNAPSHOT);
     String blocks = System.getProperty(BLOCKS);
     assumeTrue(
@@ -70,7 +70,9 @@ final class OracleReplayIT {
         System.getProperty(
             "sentry.validator.oracle.network", networkId == 1 ? "mainnet" : "preview");
 
-    try (LiveLedgerState state = LiveLedgerState.bootstrap(Path.of(snapshot), networkId, lsmDir)) {
+    try (LiveLedgerState state =
+        LiveLedgerState.bootstrap(
+            Path.of(snapshot), networkId, storeRoot, LiveLedgerState.chainIdentity(network))) {
       Iterator<byte[]> rawBlocks = blockFiles(Path.of(blocks));
       OracleReplay.Result r =
           OracleReplay.run(network, state, new DryRunValidator(networkId), rawBlocks, 50);

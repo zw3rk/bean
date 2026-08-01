@@ -16,9 +16,10 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.api.LedgerSnapshotReader;
 import com.zw3rk.bean.sentry.body.BodyFetcher;
 import com.zw3rk.bean.sentry.body.HttpBodyFetcher;
+import com.zw3rk.bean.storage.RollbackUtxoStore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -72,9 +73,11 @@ public final class DryRunValidatorMain {
             + " interval=%dms%n",
         network, networkId, snapshotDir, lsmDir, outDir, interval);
 
-    Path checkpointFile = lsmDir.resolve("resume.checkpoint");
+    Path checkpointFile =
+        lsmDir.resolveSibling(lsmDir.getFileName().toString() + ".resume.checkpoint");
+    RollbackUtxoStore.ChainIdentity chainIdentity = LiveLedgerState.chainIdentity(network);
     try (LiveLedgerState state =
-        openOrBootstrap(snapshotDir, networkId, lsmDir, checkpointFile)
+        openOrBootstrap(snapshotDir, networkId, lsmDir, checkpointFile, chainIdentity)
             .checkpointTo(checkpointFile)) {
       state.tip().ifPresent(t -> System.err.printf("UTxO current at slot %d%n", t.slot()));
       BlockEvolveFeed evolve = new BlockEvolveFeed(dataDir, fetcher, state, network);
@@ -112,7 +115,7 @@ public final class DryRunValidatorMain {
           // ParameterChange (which the snapshot's state already reflects) is picked up — we do not
           // re-run Conway ratification here.
           if (++sincePparamsRefresh >= PPARAMS_REFRESH_PASSES) {
-            refreshPparams(state, snapshotDir);
+            refreshPparams(state, snapshotDir, networkId);
             sincePparamsRefresh = 0;
           }
           Thread.sleep(interval);
@@ -142,18 +145,14 @@ public final class DryRunValidatorMain {
   private static final int PPARAMS_REFRESH_PASSES = 240;
 
   /** Re-pin {@code state}'s protocol parameters from the snapshot's current {@code state} file. */
-  private static void refreshPparams(LiveLedgerState state, Path snapshotDir) {
-    Path stateFile = snapshotDir.resolve("state");
-    if (!Files.isRegularFile(stateFile)) {
-      return; // snapshot rotated/absent — keep the current params
-    }
-    try {
-      byte[] stateBytes = Files.readAllBytes(stateFile);
-      byte[] raw = SnapshotLoader.rawProtocolParams(stateBytes);
+  private static void refreshPparams(LiveLedgerState state, Path snapshotDir, int networkId) {
+    try (LedgerSnapshotReader reader =
+        LedgerSnapshotReader.open(snapshotDir, networkId, LedgerSnapshotReader.Limits.defaults())) {
+      byte[] raw = reader.header().rawProtocolParametersCbor();
       String newHash =
           java.util.HexFormat.of().formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(raw));
       if (!newHash.equals(state.protocolParamsHash())) {
-        state.repin(SnapshotLoader.loadProtocolParams(stateBytes), raw);
+        state.repin(raw);
         System.err.printf("re-pinned protocol parameters (pparams hash → %s)%n", newHash);
       }
     } catch (IOException | RuntimeException e) {
@@ -162,30 +161,42 @@ public final class DryRunValidatorMain {
   }
 
   /**
-   * Durable resume (§5b): if a prior run left a checkpoint, reopen the persisted LSM at it (no
-   * snapshot re-scan — the feed re-applies only the chain after it); otherwise bootstrap from the
-   * snapshot. A reopen failure (missing/corrupt LSM) falls back to a clean bootstrap.
+   * Durable resume (§5b): if a prior run left a checkpoint, reopen the persisted rollback store at
+   * that exact durable point (no snapshot re-scan — the feed re-applies only the volatile suffix).
+   * Without a checkpoint, an existing store may reopen only at the snapshot's exact base; any
+   * mismatch fails closed instead of guessing a restore point.
    */
   private static LiveLedgerState openOrBootstrap(
-      Path snapshotDir, int networkId, Path lsmDir, Path checkpointFile) throws IOException {
-    var resume = LiveLedgerState.readCheckpoint(checkpointFile);
-    if (resume.isPresent()) {
-      try {
-        byte[] stateBytes = Files.readAllBytes(snapshotDir.resolve("state"));
-        LiveLedgerState s =
-            LiveLedgerState.reopen(
-                lsmDir,
-                SnapshotLoader.loadProtocolParams(stateBytes),
-                SnapshotLoader.rawProtocolParams(stateBytes),
-                resume.get());
-        System.err.printf(
-            "resumed from checkpoint at slot %d (no snapshot re-scan)%n", resume.get().slot());
-        return s;
-      } catch (IOException | RuntimeException reopenFailed) {
-        System.err.println("reopen failed, bootstrapping fresh: " + reopenFailed.getMessage());
+      Path snapshotDir,
+      int networkId,
+      Path lsmDir,
+      Path checkpointFile,
+      RollbackUtxoStore.ChainIdentity chainIdentity)
+      throws IOException {
+    byte[] protocolParams;
+    LedgerStatePoint snapshotPoint = null;
+    try (LedgerSnapshotReader reader =
+        LedgerSnapshotReader.open(snapshotDir, networkId, LedgerSnapshotReader.Limits.defaults())) {
+      LedgerSnapshotReader.Header header = reader.header();
+      protocolParams = header.rawProtocolParametersCbor();
+      if (header.frontier() instanceof LedgerSnapshotReader.At at) {
+        snapshotPoint = new LedgerStatePoint(at.slot(), at.hash());
       }
     }
-    return LiveLedgerState.bootstrap(snapshotDir, networkId, lsmDir);
+    var resume = LiveLedgerState.readCheckpoint(checkpointFile);
+    if (resume.isPresent()) {
+      LiveLedgerState state =
+          LiveLedgerState.reopen(lsmDir, protocolParams, resume.get(), chainIdentity);
+      System.err.printf(
+          "resumed from checkpoint at slot %d (no snapshot re-scan)%n", resume.get().slot());
+      return state;
+    }
+    if (Files.exists(lsmDir)) {
+      return snapshotPoint == null
+          ? LiveLedgerState.reopenOrigin(lsmDir, protocolParams, chainIdentity)
+          : LiveLedgerState.reopen(lsmDir, protocolParams, snapshotPoint, chainIdentity);
+    }
+    return LiveLedgerState.bootstrap(snapshotDir, networkId, lsmDir, chainIdentity);
   }
 
   /** Load the {@code .properties} file (if present) then layer {@code -Dsentry.<key>} overrides. */

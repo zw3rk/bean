@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.sentry.validator;
 
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import com.zw3rk.bean.sentry.validator.CapturedTxFeed.CapturedTx;
 import java.util.HexFormat;
@@ -100,9 +99,15 @@ public final class DryRunValidator {
    * if it ever fired on a settled, network-accepted tx.
    */
   public Verdict validate(CapturedTx captured, LiveLedgerState state) {
-    Optional<LedgerPoint> tip = state.tip();
+    return validate(captured, state, state::resolveRaw);
+  }
+
+  /** Judge through a bounded block-local resolver layered over the durable live state. */
+  Verdict validate(
+      CapturedTx captured, LiveLedgerState state, LedgerDryRun.InputResolver inputResolver) {
+    Optional<LedgerStatePoint> tip = state.tip();
     String tipHash = tip.map(point -> HexFormat.of().formatHex(point.hash())).orElse("");
-    long tipSlot = tip.map(LedgerPoint::slot).orElse(0L);
+    long tipSlot = tip.map(LedgerStatePoint::slot).orElse(0L);
     // A verdict is "settled" (reorg-proof) iff its tip is at or below the deepest settled point —
     // i.e. no in-window reorg can change it. During live catch-up the tip is volatile (settled =
     // false); §6 re-validates those as the chain advances/reorgs.
@@ -114,7 +119,7 @@ public final class DryRunValidator {
         LedgerDryRun.validate(
             new LedgerDryRun.Request(
                 captured.standaloneCbor(),
-                state::resolveRaw,
+                inputResolver,
                 protocolParams.cbor(),
                 networkId,
                 slotClock,

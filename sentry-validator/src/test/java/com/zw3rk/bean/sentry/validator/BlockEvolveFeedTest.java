@@ -19,15 +19,11 @@ package com.zw3rk.bean.sentry.validator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.sentry.event.CborEventLog;
 import com.zw3rk.bean.sentry.event.SentryEvent;
 import com.zw3rk.bean.sentry.event.SentryEventCodec;
 import com.zw3rk.bean.sentry.event.SentryPayload;
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -51,7 +47,6 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class BlockEvolveFeedTest {
 
-  private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
   private static int seq = 0;
 
   private static byte[] block() throws IOException {
@@ -89,7 +84,9 @@ final class BlockEvolveFeedTest {
 
   private static SentryEvent header(String net, byte[] hash, byte[] prev, long slot, long blockNo) {
     return event(
-        net, new SentryPayload.BlockHeaderSeen(hash, prev, slot, blockNo, filled(0), filled(0), 0L, 0, 0));
+        net,
+        new SentryPayload.BlockHeaderSeen(
+            hash, prev, slot, blockNo, filled(0), filled(0), 0L, 0, 0));
   }
 
   private static SentryEvent body(String net, byte[] hash, String key, long slot, long blockNo) {
@@ -112,9 +109,8 @@ final class BlockEvolveFeedTest {
     }
   }
 
-  private static LiveLedgerState state(Path dir, LedgerPoint base) throws IOException {
-    return new LiveLedgerState(
-        LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY), PP, new byte[] {1}, base);
+  private static LiveLedgerState state(Path dir, LedgerStatePoint base) {
+    return ValidatorTestState.at(dir, new byte[] {1}, base, LiveLedgerState.SECURITY_PARAM_K);
   }
 
   @Test
@@ -131,7 +127,7 @@ final class BlockEvolveFeedTest {
         body("preview", hx, key, slot, blockNo));
     Map<String, byte[]> r2 = Map.of("preview/block/" + HexFormat.of().formatHex(hx), raw);
 
-    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerStatePoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(1, feed.evolveOnce());
@@ -154,7 +150,7 @@ final class BlockEvolveFeedTest {
         body("preview", hx, "raw/" + suffix, slot, blockNo));
 
     Map<String, byte[]> r2 = new HashMap<>(); // body absent at first
-    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerStatePoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(0, feed.evolveOnce(), "halt while the body is unavailable");
@@ -176,7 +172,7 @@ final class BlockEvolveFeedTest {
         body("preview", hx, "raw/preview/block/abcd", slot, blockNo));
     List<String> fetched = new ArrayList<>();
 
-    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerStatePoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(
               data,
@@ -210,7 +206,7 @@ final class BlockEvolveFeedTest {
     r2.put("preview/block/" + HexFormat.of().formatHex(hx), raw);
     r2.put("preview/block/" + HexFormat.of().formatHex(hy), raw); // same body bytes; distinct point
 
-    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerStatePoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(1, feed.evolveOnce(), "X applied");
@@ -234,7 +230,7 @@ final class BlockEvolveFeedTest {
     writeLog(data, header("mainnet", hx, filled(0xAA), 100, 10), body("mainnet", hx, key, 100, 10));
     Map<String, byte[]> r2 = Map.of("mainnet/block/" + HexFormat.of().formatHex(hx), raw);
 
-    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerPoint(1, filled(0)))) {
+    try (LiveLedgerState state = state(tmp.resolve("utxo"), new LedgerStatePoint(1, filled(0)))) {
       BlockEvolveFeed feed =
           new BlockEvolveFeed(data, s -> Optional.ofNullable(r2.get(s)), state, "preview");
       assertEquals(0, feed.evolveOnce(), "a preview feed ignores mainnet blocks");

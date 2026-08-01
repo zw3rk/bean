@@ -475,7 +475,8 @@ public final class LedgerIndexingProjection {
         projectValue(output.value()),
         projectDatum(output.datum()),
         referenceScriptHash,
-        Optional.ofNullable(referenceScript));
+        Optional.ofNullable(referenceScript),
+        rawOutput);
   }
 
   private static Optional<OutputDatum> projectDatum(Transaction.Output.OutputDatum datum) {
@@ -776,13 +777,14 @@ public final class LedgerIndexingProjection {
     }
   }
 
-  /** An output's complete value and indexable datum/reference-script facts. */
+  /** An output's complete value, indexable facts, and exact source CBOR when available. */
   public record Output(
       byte[] address,
       LedgerTransactionProjection.Value value,
       Optional<OutputDatum> datum,
       byte[] referenceScriptHash,
-      Optional<Script> referenceScript) {
+      Optional<Script> referenceScript,
+      byte[] exactCbor) {
 
     public Output {
       address = Objects.requireNonNull(address, "address").clone();
@@ -790,6 +792,17 @@ public final class LedgerIndexingProjection {
       datum = datum == null ? Optional.empty() : datum;
       referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
       referenceScript = referenceScript == null ? Optional.empty() : referenceScript;
+      exactCbor = exactCbor == null ? null : exactCbor.clone();
+    }
+
+    /** Compatibility constructor for semantic-only historical outputs. */
+    public Output(
+        byte[] address,
+        LedgerTransactionProjection.Value value,
+        Optional<OutputDatum> datum,
+        byte[] referenceScriptHash,
+        Optional<Script> referenceScript) {
+      this(address, value, datum, referenceScriptHash, referenceScript, null);
     }
 
     @Override
@@ -800,6 +813,12 @@ public final class LedgerIndexingProjection {
     @Override
     public byte[] referenceScriptHash() {
       return referenceScriptHash == null ? null : referenceScriptHash.clone();
+    }
+
+    /** Exact original TxOut CBOR, or {@code null} for a semantic-only historical projection. */
+    @Override
+    public byte[] exactCbor() {
+      return exactCbor == null ? null : exactCbor.clone();
     }
   }
 

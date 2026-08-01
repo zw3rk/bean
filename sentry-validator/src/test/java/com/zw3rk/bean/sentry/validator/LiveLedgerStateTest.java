@@ -19,20 +19,18 @@ package com.zw3rk.bean.sentry.validator;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
+import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
+import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -51,7 +49,6 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class LiveLedgerStateTest {
 
-  private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
   private static final byte[] PP_RAW = protocolParamsCbor();
 
   private static byte[] protocolParamsCbor() {
@@ -68,10 +65,6 @@ final class LiveLedgerStateTest {
         LiveLedgerStateTest.class.getResourceAsStream("/block/preview-conway-block-txs.cbor")) {
       return in.readAllBytes();
     }
-  }
-
-  private static LsmUtxoStore freshStore(Path dir) throws IOException {
-    return LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
   }
 
   /** The set of inputs (txidHex#ix) every valid tx in the block spends. */
@@ -97,9 +90,9 @@ final class LiveLedgerStateTest {
     Set<String> spent = spentInBlock(body);
     HexFormat hex = HexFormat.of();
 
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
       assertTrue(state.tip().isEmpty(), "no tip before any block is applied");
-      state.applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), raw);
+      state.applyBlock(new LedgerStatePoint(view.header().slot(), view.headerHash()), raw);
       assertEquals(view.header().slot(), state.tip().orElseThrow().slot());
 
       // Find an output the block creates but does NOT itself re-spend (a surviving UTxO), and
@@ -116,11 +109,10 @@ final class LiveLedgerStateTest {
           if (spent.contains(hex.formatHex(txId) + "#" + i)) {
             continue; // spent within the same block — would not survive
           }
-          UtxoEntry expected = ConwayTx.decodeTxOutEntry(outs.get(i));
-          Optional<UtxoEntry> got = state.resolve(new Transaction.Input(txId, i));
+          Optional<byte[]> got = state.resolve(txId, i);
           assertTrue(got.isPresent(), "a surviving created output must resolve");
-          assertEquals(
-              expected.coin(), got.orElseThrow().coin(), "resolved coin must match the output");
+          assertArrayEquals(
+              outs.get(i), got.orElseThrow(), "resolved bytes must be the exact created TxOut");
           checkedOne = true;
           break;
         }
@@ -151,24 +143,28 @@ final class LiveLedgerStateTest {
     assertTrue(
         spentInput != null && someTxOut != null, "fixture must have a valid tx with an input");
 
-    LsmUtxoStore store = freshStore(dir);
-    // Seed the would-be-spent input as a known unspent output (slot 0, before the block).
-    store.put(spentInput.txId(), spentInput.index(), someTxOut, 0);
-    try (LiveLedgerState state = new LiveLedgerState(store, PP, PP_RAW, null)) {
-      assertTrue(state.resolve(spentInput).isPresent(), "seeded input resolves before the spend");
-      state.applyBlock(new LedgerPoint(view.header().slot(), view.headerHash()), raw);
+    try (LiveLedgerState state =
+        ValidatorTestState.seeded(
+            dir,
+            PP_RAW,
+            new LedgerStatePoint(0, new byte[32]),
+            List.of(ValidatorTestState.output(spentInput.txId(), spentInput.index(), someTxOut)))) {
       assertTrue(
-          state.resolve(spentInput).isEmpty(), "a spent input must not resolve at the new tip");
+          state.resolve(spentInput.txId(), spentInput.index()).isPresent(),
+          "seeded input resolves before the spend");
+      state.applyBlock(new LedgerStatePoint(view.header().slot(), view.headerHash()), raw);
+      assertTrue(
+          state.resolve(spentInput.txId(), spentInput.index()).isEmpty(),
+          "a spent input must not resolve at the new tip");
     }
   }
 
   @Test
   void absentInputResolvesEmpty(@TempDir Path dir) throws Exception {
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
       byte[] txId = new byte[32];
       txId[0] = (byte) 0xAB;
-      assertTrue(
-          state.resolve(new Transaction.Input(txId, 0)).isEmpty(), "unknown input resolves empty");
+      assertTrue(state.resolve(txId, 0).isEmpty(), "unknown input resolves empty");
     }
   }
 
@@ -184,10 +180,12 @@ final class LiveLedgerStateTest {
             .toByteArray();
     byte[] expectedTxOut = txOut.clone();
     byte[] suppliedPparams = PP_RAW.clone();
-    LsmUtxoStore store = freshStore(dir);
-    store.put(txId, 2, txOut, 0);
-
-    try (LiveLedgerState state = new LiveLedgerState(store, PP, suppliedPparams, null)) {
+    try (LiveLedgerState state =
+        ValidatorTestState.seeded(
+            dir,
+            suppliedPparams,
+            new LedgerStatePoint(0, new byte[32]),
+            List.of(ValidatorTestState.output(txId, 2, txOut)))) {
       suppliedPparams[0] ^= 0x7F;
       LedgerDryRun.InputRef input = new LedgerDryRun.InputRef(txId, 2);
       byte[] raw = state.resolveRaw(input).orElseThrow();
@@ -212,19 +210,17 @@ final class LiveLedgerStateTest {
 
   @Test
   void repinUpdatesProtocolParamsAndHash(@TempDir Path dir) throws Exception {
-    ProtocolParams pp2 = new ProtocolParams(100, 200);
     byte[] raw2 = PP_RAW.clone();
     raw2[raw2.length - 1] = 1;
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
       String before = state.protocolParamsHash();
-      state.repin(pp2, raw2); // a governance ParameterChange re-pins the params
+      state.repin(raw2); // a governance ParameterChange re-pins the exact bytes
       raw2[0] ^= 0x7F;
-      assertEquals(pp2, state.protocolParams(), "repin swaps the deployed params");
       assertNotEquals(before, state.protocolParamsHash(), "the verdict's pparams hash follows");
       assertEquals(
           state.protocolParamsSnapshot().hash(),
           state.protocolParamsHash(),
-          "decoded parameters, raw CBOR, and hash are swapped as one snapshot");
+          "raw CBOR and hash are swapped as one snapshot");
       assertEquals(
           HexFormat.of().formatHex(Blake2b.hash256(state.protocolParamsSnapshot().cbor())),
           state.protocolParamsHash(),
@@ -238,29 +234,165 @@ final class LiveLedgerStateTest {
     BlockView view = BlockView.decode(raw);
     long slot = view.header().slot();
 
-    try (LiveLedgerState state = new LiveLedgerState(freshStore(dir), PP, PP_RAW, null)) {
-      state.applyBlock(new LedgerPoint(slot, view.headerHash()), raw);
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+      state.applyBlock(new LedgerStatePoint(slot, view.headerHash()), raw);
       assertEquals(slot, state.tip().orElseThrow().slot());
 
       // Re-delivering the same point, and an earlier point, are both no-ops (the tip does not move
       // and nothing is double-applied — a re-apply would otherwise re-spend/re-create).
-      state.applyBlock(new LedgerPoint(slot, view.headerHash()), raw);
-      state.applyBlock(new LedgerPoint(slot - 1, view.headerHash()), raw);
+      state.applyBlock(new LedgerStatePoint(slot, view.headerHash()), raw);
+      state.applyBlock(new LedgerStatePoint(slot - 1, view.headerHash()), raw);
       assertEquals(slot, state.tip().orElseThrow().slot(), "tip must not regress on re-delivery");
     }
   }
 
   @Test
   void protocolParamsHashIsStableAndContentAddressed(@TempDir Path dir) throws Exception {
-    try (LiveLedgerState a = new LiveLedgerState(freshStore(dir.resolve("a")), PP, PP_RAW, null);
-        LiveLedgerState b =
-            new LiveLedgerState(freshStore(dir.resolve("b")), PP, new byte[] {9, 9, 9}, null)) {
+    try (LiveLedgerState a = ValidatorTestState.empty(dir.resolve("a"), PP_RAW);
+        LiveLedgerState b = ValidatorTestState.empty(dir.resolve("b"), new byte[] {9, 9, 9})) {
       String expected = HexFormat.of().formatHex(Blake2b.hash256(PP_RAW));
       assertEquals(expected, a.protocolParamsHash(), "hash is Blake2b-256 of the pparams CBOR");
       assertEquals(a.protocolParamsHash(), a.protocolParamsHash(), "hash is stable");
-      assertEquals(PP, a.protocolParams());
       assertNotEquals(
           a.protocolParamsHash(), b.protocolParamsHash(), "different pparams ⇒ different hash");
     }
+  }
+
+  @Test
+  void missingExactConwayOutputCborFailsClosed(@TempDir Path dir) throws Exception {
+    LedgerIndexingProjection.IndexingView semanticOnly =
+        LedgerIndexingProjection.historicalValueOnly(
+            filled(0x44),
+            List.of(),
+            List.of(
+                new LedgerTransactionProjection.Output(
+                    new byte[29], new LedgerTransactionProjection.Value(1, List.of()))));
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              state.applyProjectedBlock(
+                  new LedgerStatePoint(1, filled(0x55)), List.of(semanticOnly)));
+      assertTrue(state.tip().isEmpty(), "a missing exact output must not advance the tip");
+    }
+  }
+
+  @Test
+  void sameBlockCreateThenSpendCancelsFromTheNetDelta(@TempDir Path dir) throws Exception {
+    byte[] firstBody = transactionBody(List.of(), 1_000_000);
+    LedgerIndexingProjection.IndexingView first = projection(firstBody, true);
+    byte[] secondBody =
+        transactionBody(
+            List.of(new LedgerTransactionProjection.Input(first.transaction().txId(), 0)), 900_000);
+    LedgerIndexingProjection.IndexingView second = projection(secondBody, true);
+
+    try (LiveLedgerState state = ValidatorTestState.empty(dir, PP_RAW)) {
+      state.applyProjectedBlock(new LedgerStatePoint(1, filled(0x66)), List.of(first, second));
+      assertTrue(
+          state.resolve(first.transaction().txId(), 0).isEmpty(),
+          "an output spent later in its own block must not enter the store");
+      assertArrayEquals(
+          second.effects().createdOutputs().getFirst().output().exactCbor(),
+          state.resolve(second.transaction().txId(), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void phaseTwoInvalidProjectionAppliesOnlyCollateralEffects(@TempDir Path dir) throws Exception {
+    byte[] ordinaryInput = filled(0x71);
+    byte[] collateralInput = filled(0x72);
+    byte[] address = new byte[29];
+    java.util.Arrays.fill(address, (byte) 0x80);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(6)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(ordinaryInput)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(address)
+            .writeUInt(1_000_000)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .writeUInt(13)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(collateralInput)
+            .writeUInt(3)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeBytes(address)
+            .writeUInt(500_000)
+            .writeUInt(17)
+            .writeUInt(500_000)
+            .toByteArray();
+    LedgerIndexingProjection.IndexingView invalid = projection(body, false);
+    assertEquals(1, invalid.effects().spends().size());
+    assertArrayEquals(collateralInput, invalid.effects().spends().getFirst().input().txId());
+    assertEquals(1, invalid.effects().createdOutputs().size());
+
+    try (LiveLedgerState state =
+        ValidatorTestState.seeded(
+            dir,
+            PP_RAW,
+            new LedgerStatePoint(0, filled(0)),
+            List.of(
+                ValidatorTestState.output(
+                    collateralInput, 3, bootstrapOutput(address, 500_000))))) {
+      state.applyProjectedBlock(new LedgerStatePoint(1, filled(0x73)), List.of(invalid));
+      assertTrue(state.resolve(collateralInput, 3).isEmpty(), "collateral input must be consumed");
+      assertTrue(
+          state.resolve(invalid.transaction().txId(), 0).isEmpty(),
+          "an invalid transaction's ordinary output must not apply");
+      assertArrayEquals(
+          invalid.effects().createdOutputs().getFirst().output().exactCbor(),
+          state.resolve(invalid.transaction().txId(), 1).orElseThrow(),
+          "the collateral return applies at the ledger output index");
+    }
+  }
+
+  private static LedgerIndexingProjection.IndexingView projection(
+      byte[] body, boolean phase2Valid) {
+    byte[] standalone =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeMapHeader(0)
+            .writeBool(phase2Valid)
+            .writeNull()
+            .toByteArray();
+    return LedgerIndexingProjection.fromStandalone(standalone);
+  }
+
+  private static byte[] transactionBody(
+      List<LedgerTransactionProjection.Input> inputs, long outputCoin) {
+    CborWriter writer =
+        new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(inputs.size());
+    for (LedgerTransactionProjection.Input input : inputs) {
+      writer.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
+    }
+    return writer
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(new byte[29])
+        .writeUInt(outputCoin)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
+  }
+
+  private static byte[] bootstrapOutput(byte[] address, long coin) {
+    return new CborWriter().writeArrayHeader(2).writeBytes(address).writeUInt(coin).toByteArray();
+  }
+
+  private static byte[] filled(int value) {
+    byte[] bytes = new byte[32];
+    java.util.Arrays.fill(bytes, (byte) value);
+    return bytes;
   }
 }

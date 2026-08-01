@@ -20,11 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
-import com.zw3rk.bean.storage.BloomFilter;
-import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -40,7 +36,6 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class Phase2DryRunTest {
 
-  private static final ProtocolParams PP = new ProtocolParams(44, 155_381);
   private static final byte[] PP_RAW = protocolParamsCbor();
   private static final byte[] BOOTSTRAP_ADDR = filled(29, 0x80);
 
@@ -116,9 +111,11 @@ final class Phase2DryRunTest {
   }
 
   private static LiveLedgerState seeded(Path dir, byte[] inTxId, long coin) throws IOException {
-    LsmUtxoStore store = LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
-    store.put(inTxId, 0, bootstrapTxOut(coin), 0);
-    return new LiveLedgerState(store, PP, PP_RAW, new LedgerPoint(10, filled(32, 0)));
+    return ValidatorTestState.seeded(
+        dir,
+        PP_RAW,
+        new LedgerStatePoint(10, filled(32, 0)),
+        java.util.List.of(ValidatorTestState.output(inTxId, 0, bootstrapTxOut(coin))));
   }
 
   @Test
