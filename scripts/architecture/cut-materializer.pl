@@ -10,6 +10,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use JSON::PP qw(decode_json);
 
 sub fail {
   print STDERR "cut materializer: $_[0]\n";
@@ -31,6 +32,7 @@ usage:
       --resolution FILE --staging DIR
   cut-materializer.pl git-tree-ledger --repository DIR --commit COMMIT --output FILE
   cut-materializer.pl verify-gitleaks-baseline --staging DIR
+  cut-materializer.pl verify-gitleaks-history-baseline --staging DIR --report FILE
 EOF
   exit 2;
 }
@@ -506,6 +508,134 @@ sub verify_gitleaks_baseline {
     fail("gitleaks baseline source digest changed: " . encode_path($relative))
       unless $digest{$relative} eq $ledger{$fingerprint};
   }
+  return \%ledger;
+}
+
+sub read_raw_file {
+  my ($path, $description) = @_;
+  fail("$description is absent") unless -f $path && !-l $path;
+  open my $fh, "<:raw", $path or fail("cannot read $description: $!");
+  local $/;
+  my $bytes = <$fh>;
+  close $fh or fail("cannot close $description: $!");
+  return defined($bytes) ? $bytes : "";
+}
+
+sub historical_gitleaks_identity {
+  my ($staging, $fingerprint) = @_;
+  fail("malformed historical Gitleaks fingerprint: $fingerprint")
+    unless $fingerprint
+      =~ /\A([0-9a-f]{40}):(.+):([a-z0-9-]+):([1-9][0-9]*)\z/;
+  my ($commit, $path, $rule, $line) = ($1, $2, $3, $4);
+  validate_destination($path, "historical Gitleaks path");
+
+  my $resolved = run_capture("cannot resolve historical Gitleaks commit",
+    "git", "-C", $staging, "rev-parse", "--verify", "$commit^{commit}");
+  $resolved =~ s/\n\z//;
+  fail("historical Gitleaks commit is not exact: $commit")
+    unless $resolved eq $commit;
+  system("git", "-C", $staging, "merge-base", "--is-ancestor", $commit, "HEAD");
+  fail("historical Gitleaks commit is not reachable from HEAD: $commit")
+    unless $? == 0;
+
+  my $blob = run_capture("cannot resolve historical Gitleaks blob",
+    "git", "-C", $staging, "rev-parse", "--verify", "$commit:$path");
+  $blob =~ s/\n\z//;
+  fail("historical Gitleaks path is not a blob: " . encode_path($path))
+    unless $blob =~ /\A[0-9a-f]{40}\z/;
+  my $type = run_capture("cannot inspect historical Gitleaks blob",
+    "git", "-C", $staging, "cat-file", "-t", $blob);
+  fail("historical Gitleaks path is not a blob: " . encode_path($path))
+    unless $type eq "blob\n";
+  my $sha = sha256_hex(git_blob($staging, $commit, $path));
+  return {
+    fingerprint => $fingerprint,
+    current_fingerprint => "$path:$rule:$line",
+    blob => $blob,
+    sha256 => $sha,
+  };
+}
+
+sub verify_gitleaks_history_baseline {
+  my ($staging, $report_path) = @_;
+  fail("staging directory is absent") unless -d $staging;
+  my $current = verify_gitleaks_baseline($staging);
+  my @ledger = read_strict_lines(
+    "$staging/.gitleaks-history.sha256",
+    "historical Gitleaks fingerprint digest ledger");
+  fail("malformed historical Gitleaks ledger header")
+    unless shift(@ledger) eq "fingerprint\tblob\tsha256";
+
+  my (%ledger, $previous);
+  for my $row (@ledger) {
+    my @field = split(/\t/, $row, -1);
+    fail("malformed historical Gitleaks ledger row")
+      unless @field == 3
+      && $field[0]
+        =~ /\A[0-9a-f]{40}:.+:[a-z0-9-]+:[1-9][0-9]*\z/
+      && $field[1] =~ /\A[0-9a-f]{40}\z/
+      && $field[2] =~ /\A[0-9a-f]{64}\z/;
+    fail("historical Gitleaks ledger is not sorted")
+      if defined($previous) && $field[0] lt $previous;
+    $previous = $field[0];
+    fail("duplicate historical Gitleaks fingerprint: $field[0]")
+      if exists $ledger{$field[0]};
+    $ledger{$field[0]} = { blob => $field[1], sha256 => $field[2] };
+  }
+
+  my $report_bytes = read_raw_file($report_path, "redacted Gitleaks history report");
+  my $report;
+  eval { $report = decode_json($report_bytes); 1 }
+    or fail("redacted Gitleaks history report is malformed JSON");
+  fail("redacted Gitleaks history report is not an array")
+    unless ref($report) eq "ARRAY";
+
+  my (%finding, %used);
+  for my $entry (@{$report}) {
+    fail("redacted Gitleaks history finding is not an object")
+      unless ref($entry) eq "HASH";
+    my $fingerprint = $entry->{Fingerprint};
+    fail("redacted Gitleaks history finding lacks an exact fingerprint")
+      unless defined($fingerprint) && !ref($fingerprint)
+      && $fingerprint
+        =~ /\A[0-9a-f]{40}:.+:[a-z0-9-]+:[1-9][0-9]*\z/;
+    fail("duplicate Gitleaks history finding: $fingerprint")
+      if $finding{$fingerprint}++;
+  }
+
+  my (@unreviewed, @changed);
+  for my $fingerprint (sort keys %finding) {
+    my $identity = historical_gitleaks_identity($staging, $fingerprint);
+    if (exists $ledger{$fingerprint}) {
+      my $expected = $ledger{$fingerprint};
+      fail("historical Gitleaks blob identity mismatch: $fingerprint")
+        unless $identity->{blob} eq $expected->{blob};
+      fail("historical Gitleaks blob digest mismatch: $fingerprint")
+        unless $identity->{sha256} eq $expected->{sha256};
+      $used{$fingerprint} = 1;
+      next;
+    }
+    if (exists $current->{$identity->{current_fingerprint}}) {
+      if ($current->{$identity->{current_fingerprint}} eq $identity->{sha256}) {
+        next;
+      }
+      push @changed, join("\t", $fingerprint,
+        $identity->{blob}, $identity->{sha256});
+      next;
+    }
+    push @unreviewed, join("\t", $fingerprint,
+      $identity->{blob}, $identity->{sha256});
+  }
+  fail("historical Gitleaks finding differs from reviewed current bytes; "
+      . "exact candidate rows:\n" . join("\n", @changed))
+    if @changed;
+  fail("unreviewed historical Gitleaks findings; exact candidate rows:\n"
+      . join("\n", @unreviewed))
+    if @unreviewed;
+  for my $fingerprint (sort keys %ledger) {
+    fail("historical Gitleaks ledger row has no finding: $fingerprint")
+      unless $used{$fingerprint};
+  }
 }
 
 sub materialize {
@@ -869,6 +999,9 @@ if ($command eq "resolve") {
 } elsif ($command eq "verify-gitleaks-baseline") {
   require_options(\%option, qw(staging));
   verify_gitleaks_baseline($option{staging});
+} elsif ($command eq "verify-gitleaks-history-baseline") {
+  require_options(\%option, qw(staging report));
+  verify_gitleaks_history_baseline($option{staging}, $option{report});
 } else {
   usage();
 }
