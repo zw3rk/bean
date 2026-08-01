@@ -69,6 +69,12 @@ my @template_paths = (
   "gradle.properties",
   "settings.gradle.kts",
 );
+sub template_paths_for_owner {
+  my ($owner) = @_;
+  return $owner eq "zw3rk"
+    ? @template_paths
+    : (@template_paths, ".gitleaks-history.sha256");
+}
 my %expected_project = (
   zw3rk => [qw(
     bean-platform benchmark cbor consensus crypto crypto-ffi-sodium ledger-byron
@@ -313,7 +319,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     "$root/$prefix",
   );
   @actual_path = sorted_list(@actual_path);
-  my @expected_path = sorted_list(@template_paths);
+  my @expected_path = sorted_list(template_paths_for_owner($owner));
   my %actual_path = map { $_ => 1 } @actual_path;
   my %expected_path = map { $_ => 1 } @expected_path;
   my @missing = grep { !$actual_path{$_} } @expected_path;
@@ -716,7 +722,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   }
 
   print "TEMPLATE\t$owner\tsha256=" . sha256_hex($template_ledger)
-    . "\tpaths=" . scalar(@template_paths) . "\n";
+    . "\tpaths=" . scalar(@expected_path) . "\n";
   print "OWNER\t$owner\tprojects=" . scalar(@inventory_project)
     . "\treadiness=$readiness{$owner}\n";
 }
