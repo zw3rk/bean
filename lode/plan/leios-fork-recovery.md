@@ -349,12 +349,29 @@ divergence.
 
 Re-enable only after P1/P2 are green **and** a synthetic enforce soak over settled
 history with injected duplicate / out-of-order re-delivery shows 0 false-rejects
-(CLAUDE.md §"Synthesize soaks"). P1/P2 are green as of this branch; the soak is
-**not** run here and is the next piece of work. It should replay the settled
-ImmutableDB through the production `EbFoldingBlockSink` + `LeiosEbValidatingGate`
-in ENFORCE, injecting: duplicate / out-of-order CertRB re-delivery, a rollback
-across a certified EB, and the re-reference pattern P2a now handles — asserting 0
-parks. That is the acceptance predicate; a 24 h live watch is the residue, not the
+(CLAUDE.md §"Synthesize soaks").
+
+**Both halves are now green.** P1/P2 are green as of this branch, and the soak
+**already existed** — `SyntheticLeiosEbEnforceSoakIT` drives the exact production
+`EbFoldingBlockSink` + `LeiosEbValidatingGate` ENFORCE composition over 512
+synthetic certified-EB boundaries (accept side, 0 false-parks), the adversarial
+park classes (reject side), and the #131 realign frontier. This branch adds the
+rev-2 adversarial injection it was missing —
+`reReferencedAndReDeliveredCertifiedEbsNeverFalseParkInEnforce`: the P2a
+re-reference pattern, **duplicate** CertRB re-delivery, **out-of-order** CertRB
+re-delivery, and a **rollback across a certified EB** followed by its re-apply,
+all asserting 0 parks over a hand-computable `S → T1 → T2 → T3` fixture.
+
+Result: `:node-app:integrationTest --tests SyntheticLeiosEbEnforceSoakIT` →
+**10 tests, 0 failures, 1 skipped** (the skipped one needs a captured real
+magic-164 segment via `-Dcardano.bean.leios.settledSegment`). The new case is
+**red against pre-P2a code and green after** — i.e. the work-reuse fix is
+precisely what removes the enforce false-park class the RCA measured 402/402
+times.
+
+Remaining before a flip is therefore **not** engineering evidence but (i) the
+policy choice above, (ii) the captured-segment variant of the accept-side soak
+over real magic-164 bytes, and (iii) a 24 h live watch — the residue, not the
 gate.
 
 ## Verification gates
@@ -391,6 +408,8 @@ gate.
   identity, so the boot `ParallelSettledReplay` neither filters through the reuse
   set nor marks it, and Gate B never sees those certified EBs. Unchanged by P1–P4;
   it is a separate seam, and closing it means giving that path an identity.
-- **The synthetic enforce soak is unwritten.** It is P5's acceptance predicate and
-  the only thing that can retire the "monitor forever" posture without a live
-  gamble.
+- **The captured-segment accept-side soak has never been run.**
+  `SyntheticLeiosEbEnforceSoakIT.capturedSettledSegmentReplayNeverFalseParksInEnforce`
+  is gated on `-Dcardano.bean.leios.settledSegment` and skips in CI; the synthetic
+  accept side is green, but no real magic-164 certified-EB bytes have gone through
+  the enforce seam.

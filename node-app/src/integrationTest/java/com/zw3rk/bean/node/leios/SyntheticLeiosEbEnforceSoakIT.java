@@ -280,6 +280,101 @@ final class SyntheticLeiosEbEnforceSoakIT {
     }
   }
 
+  /**
+   * <b>The rev-2 adversarial injection</b> ({@code lode/plan/leios-fork-recovery.md} §P5,
+   * CLAUDE.md §"Synthesize soaks — inject the adversarial conditions the live path would produce").
+   * The accept-side soak above replays a clean settled history; the live enforce path also sees
+   *
+   * <ul>
+   *   <li><b>re-reference</b> — Linear Leios's ~30-slot announce→certify gap means consecutive EBs
+   *       are built from overlapping mempools, so EB k+1 routinely re-references a transaction EB k
+   *       already folded (the P2a work-reuse case, and the exact shape of the 402/402 {@code input
+   *       not found in UTxO: …#0} parks in {@code lode/research/leios/eb-park-cascade.md});
+   *   <li><b>duplicate / out-of-order CertRB re-delivery</b> — the park → reorg → reconnect →
+   *       re-fetch loop re-presents the same and earlier CertRBs (the G1 nonce double-fold class);
+   *   <li><b>a rollback across a certified EB</b>, after which the same EB is re-applied.
+   * </ul>
+   *
+   * <p>None of these may PARK: every one is honest, canonical history. Known-answer fixture — a
+   * single chain {@code S → T1 → T2 → T3} — so the end state is hand-computable.
+   */
+  @Test
+  void reReferencedAndReDeliveredCertifiedEbsNeverFalseParkInEnforce(@TempDir Path dir)
+      throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] addr = enterprise(Blake2b.hash224(vkey));
+    byte[] seed = laneSeed(0);
+
+    Tx t1 = chainSpend(vkey, addr, seed, SEED_COIN - FEE, FEE);
+    Tx t2 = chainSpend(vkey, addr, t1.bodyId(), SEED_COIN - 2 * FEE, FEE);
+    Tx t3 = chainSpend(vkey, addr, t2.bodyId(), SEED_COIN - 3 * FEE, FEE);
+
+    try (LsmUtxoStore store = seededStore(dir.resolve("live"), addr, new byte[][] {seed})) {
+      LiveFoldSink delegate = new LiveFoldSink(LedgerHandle.base(store));
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(delegate::live, LeiosEbValidatingGate.Mode.ENFORCE);
+      Map<Long, List<byte[]>> closures = new LinkedHashMap<>();
+      EbFoldingBlockSink sink = enforceSink(delegate, closures, gate, noSettledFrontier());
+
+      long ann1 = BASE_SLOT;
+      long cert1 = ann1 + 2;
+      long ann2 = ann1 + 4;
+      long cert2 = ann2 + 2;
+      closures.put(ann1, List.of(t1.bytes(), t2.bytes()));
+      closures.put(ann2, List.of(t2.bytes(), t3.bytes())); // T2 RE-REFERENCED by the next EB
+
+      Built announcer1 =
+          v2Block(1, ann1, uniquePrev(1), announcement(ebHash(1), 128), false, null, List.of());
+      Built certRb1 =
+          v2Block(2, cert1, announcer1.headerHash(), null, true, filled(50, 0x77), List.of());
+      Built announcer2 =
+          v2Block(3, ann2, uniquePrev(2), announcement(ebHash(2), 128), false, null, List.of());
+      Built certRb2 =
+          v2Block(4, cert2, announcer2.headerHash(), null, true, filled(50, 0x77), List.of());
+
+      LedgerPoint pAnn1 = new LedgerPoint(ann1, announcer1.headerHash());
+      LedgerPoint pCert1 = new LedgerPoint(cert1, certRb1.headerHash());
+      LedgerPoint pAnn2 = new LedgerPoint(ann2, announcer2.headerHash());
+      LedgerPoint pCert2 = new LedgerPoint(cert2, certRb2.headerHash());
+
+      // (a) the honest forward run, with the re-reference.
+      noPark(() -> sink.applyBlock(pAnn1, announcer1.block()), "announcer 1");
+      noPark(() -> sink.applyBlock(pCert1, certRb1.block()), "CertRB 1");
+      noPark(() -> sink.applyBlock(pAnn2, announcer2.block()), "CertRB 2's announcer");
+      noPark(() -> sink.applyBlock(pCert2, certRb2.block()), "CertRB 2 (re-references T2)");
+
+      // (b) DUPLICATE re-delivery of the latest CertRB, then (c) OUT-OF-ORDER re-delivery of the
+      // earlier one — the park → reconnect → re-fetch loop's arrival pattern.
+      noPark(() -> sink.applyBlock(pCert2, certRb2.block()), "duplicate CertRB 2");
+      noPark(() -> sink.applyBlock(pCert1, certRb1.block()), "out-of-order CertRB 1");
+
+      // (d) a ROLLBACK across a certified EB, then re-apply it.
+      sink.rollbackTo(pAnn2);
+      noPark(() -> sink.applyBlock(pCert2, certRb2.block()), "CertRB 2 after a rollback across it");
+
+      // Known answer: only T3's output is live; the seed and both intermediates are spent.
+      LedgerHandle live = delegate.live();
+      assertTrue(live.get(seed, 0).isEmpty(), "the seed is spent");
+      assertTrue(live.get(t1.bodyId(), 0).isEmpty(), "T1#0 is spent");
+      assertTrue(live.get(t2.bodyId(), 0).isEmpty(), "T2#0 is spent");
+      assertTrue(live.get(t3.bodyId(), 0).isPresent(), "T3#0 is the only live output");
+    }
+  }
+
+  /** Run {@code body}, failing the soak if it PARKs — a park of honest history is a false-park. */
+  private static void noPark(ThrowingRun body, String what) throws Exception {
+    try {
+      body.run();
+    } catch (LeiosCertRbParkedException falsePark) {
+      fail("false-park in enforce on " + what + ": " + falsePark.getMessage());
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRun {
+    void run() throws Exception;
+  }
+
   // ================================================================================================
   // (2) REJECT SIDE — the adversarial Gate-B park classes fail closed (PARK) over the soak seam.
   // ================================================================================================
@@ -509,7 +604,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
             delegate,
-            slot -> Optional.ofNullable(closures.get(slot)),
+            (slot, ebHash) -> Optional.ofNullable(closures.get(slot)),
             null, // registry-only parent resolution (the announcer RB registers in-sink)
             0, // no closure wait — the map already holds it
             EbFoldingBlockSink.ClosureFetcher.NONE,
@@ -695,7 +790,14 @@ final class SyntheticLeiosEbEnforceSoakIT {
     }
 
     @Override
-    public void rollbackTo(LedgerPoint point) {}
+    public void rollbackTo(LedgerPoint point) {
+      // A real rewind: LedgerHandle layers are slot-stamped, so truncating to the rollback slot
+      // undoes exactly the folds above it — what the live multi-fork sink does on a reorg.
+      live.set(live.get().truncateTo(point.slot()));
+      rollbacks++;
+    }
+
+    int rollbacks;
 
     @Override
     public Optional<LedgerPoint> appliedPoint() {
@@ -716,7 +818,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
       LongSupplier durableSettledFrontier) {
     return new EbFoldingBlockSink(
         delegate,
-        slot -> Optional.ofNullable(closures.get(slot)),
+        (slot, ebHash) -> Optional.ofNullable(closures.get(slot)),
         null, // registry-only parent resolution (the announcer RB registers in-sink)
         0, // no closure wait — the map already holds it
         EbFoldingBlockSink.ClosureFetcher.NONE,

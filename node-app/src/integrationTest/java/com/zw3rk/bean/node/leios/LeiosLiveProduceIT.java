@@ -209,7 +209,7 @@ final class LeiosLiveProduceIT {
     var pointA =
         new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(announceSlot, ebHash);
     var servedDemoEb = demoA.block(pointA).orElseThrow();
-    List<byte[]> closure = demoA.txsForSlot(announceSlot).orElseThrow();
+    List<byte[]> closure = demoA.txsFor(announceSlot, ebHash).orElseThrow();
     assertTrue(demoA.hasTxs(pointA), "the closure is stored + offerable before diffusion");
 
     // ---- adoption: every bean observes the header announcement (the LeiosAnnouncementBlockSink

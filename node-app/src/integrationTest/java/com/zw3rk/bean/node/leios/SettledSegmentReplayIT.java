@@ -218,7 +218,7 @@ final class SettledSegmentReplayIT {
         Built cert =
             v2Block(blockNo, certSlot, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
         immutable.append(blockNo, certSlot, cert.headerHash(), cert.header(), cert.block());
-        ebTxs.put(announceSlot, List.of(ebTx));
+        ebTxs.put(announceSlot, EB_HASH, List.of(ebTx));
         blockNo++;
         slot += 5;
 
@@ -252,7 +252,8 @@ final class SettledSegmentReplayIT {
         EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"))) {
       immutable.append(firstBlockNo, ANNOUNCE_SLOT, announcer.headerHash(), announcer.header(), announcer.block());
       immutable.append(firstBlockNo + 1, CERT_SLOT, cert.headerHash(), cert.header(), cert.block());
-      ebTxs.put(ANNOUNCE_SLOT, closure); // keyed by ANNOUNCE slot, as EbFoldingBlockSink resolves it
+      // Keyed by the EB's (announce slot, hash) — exactly how EbFoldingBlockSink resolves it.
+      ebTxs.put(ANNOUNCE_SLOT, EB_HASH, closure);
     }
   }
 

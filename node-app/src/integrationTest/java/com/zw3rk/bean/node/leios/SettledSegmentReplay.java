@@ -304,7 +304,7 @@ public final class SettledSegmentReplay {
     if (parent == null) {
       return CertOutcome.none(base, 0); // an orphan cert with no announcing parent — never fabricate
     }
-    Optional<List<byte[]>> closure = ebTxs.get(parent.announceSlot());
+    Optional<List<byte[]>> closure = ebTxs.get(parent.announceSlot(), parent.ebHash());
     if (closure.isEmpty() || closure.get().isEmpty()) {
       return CertOutcome.none(base, 1); // the closure was not persisted — cannot validate
     }
