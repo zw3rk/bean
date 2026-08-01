@@ -599,6 +599,14 @@ sub verify_gitleaks_history_baseline {
       unless defined($fingerprint) && !ref($fingerprint)
       && $fingerprint
         =~ /\A[0-9a-f]{40}:.+:[a-z0-9-]+:[1-9][0-9]*\z/;
+    for my $field (qw(Commit File RuleID StartLine)) {
+      fail("historical Gitleaks finding lacks required scalar fields")
+        unless defined($entry->{$field}) && !ref($entry->{$field});
+    }
+    my $reported_fingerprint = join(":",
+      $entry->{Commit}, $entry->{File}, $entry->{RuleID}, $entry->{StartLine});
+    fail("historical Gitleaks fingerprint fields do not match report")
+      unless $reported_fingerprint eq $fingerprint;
     fail("duplicate Gitleaks history finding: $fingerprint")
       if $finding{$fingerprint}++;
   }
