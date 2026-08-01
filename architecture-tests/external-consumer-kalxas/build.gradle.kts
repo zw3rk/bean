@@ -13,9 +13,10 @@ java {
 
 sourceSets {
     main {
-        // The runner copies the exact Kalxas-owned dex-pending production source here.
+        // The runner copies the exact Kalxas-owned production source here.
         // This is owner source, never an zw3rk publication coordinate.
         java.srcDir("owner-source/dex-pending")
+        java.srcDir("owner-source/kalxas-chain-model")
     }
 }
 

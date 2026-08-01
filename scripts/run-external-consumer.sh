@@ -106,6 +106,15 @@ else
   cp -R "$ROOT/dex-pending/src/main/java/." "$owner_source/"
   [[ -f "$owner_source/com/zw3rk/bean/dex/pending/Dex.java" ]] \
     || fail "exact Kalxas dex-pending source closure was not staged"
+  chain_model_source="$FIXTURE/owner-source/kalxas-chain-model"
+  [[ ! -e "$chain_model_source" ]] \
+    || fail "Kalxas fixture carries a stale chain-model source copy"
+  mkdir -p "$chain_model_source"
+  cp -R "$ROOT/kalxas-chain-model/src/main/java/." "$chain_model_source/"
+  [[ -f "$chain_model_source/com/zw3rk/bean/kalxas/model/AssetId.java" ]] \
+    || fail "exact Kalxas AssetId source closure was not staged"
+  [[ -f "$chain_model_source/com/zw3rk/bean/kalxas/model/MultiAsset.java" ]] \
+    || fail "exact Kalxas MultiAsset source closure was not staged"
 fi
 
 if [[ -z "$ARTIFACT_REPOSITORY" ]]; then
