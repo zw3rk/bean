@@ -132,6 +132,11 @@ public record ConsensusHeaderProjection(
     return from(HeaderFacts.decode(HeaderFacts.Era.valueOf(era.name()), headerCbor));
   }
 
+  /** Decode only the issuer pool id from a bounded header identified by its block arm. */
+  public static byte[] issuerPoolId(int blockArm, byte[] headerCbor) {
+    return HeaderFacts.issuerPoolId(blockArm, headerCbor);
+  }
+
   @Override
   public Optional<byte[]> previousHash() {
     return previousHash.map(byte[]::clone);
