@@ -379,13 +379,13 @@ init_script="$private/resolve-all-lockable-configurations.gradle"
 cat >"$init_script" <<'GRADLE'
 gradle.projectsEvaluated {
     def root = gradle.rootProject
-    root.tasks.register("beanResolveAllLockableConfigurations") {
-        group = "verification"
-        description = "Resolve every resolvable configuration for owner cold-proof generation"
-        doLast {
-            root.allprojects
-                .sort { left, right -> left.path <=> right.path }
-                .each { project ->
+    def resolveTasks = root.allprojects
+        .sort { left, right -> left.path <=> right.path }
+        .collect { project ->
+            project.tasks.register("beanResolveLockableConfigurations") {
+                group = "verification"
+                description = "Resolve this project's configurations for owner cold-proof generation"
+                doLast {
                     project.configurations
                         .findAll { configuration -> configuration.canBeResolved }
                         .sort { left, right -> left.name <=> right.name }
@@ -396,7 +396,12 @@ gradle.projectsEvaluated {
                             configuration.incoming.files.files
                         }
                 }
+            }
         }
+    root.tasks.register("beanResolveAllLockableConfigurations") {
+        group = "verification"
+        description = "Resolve every resolvable configuration for owner cold-proof generation"
+        dependsOn resolveTasks
     }
 }
 GRADLE
