@@ -212,6 +212,61 @@ state at that exact point**. Offer that point explicitly among the intersection
 points. With it, ordinary ≤ k forks stop producing a below-seed anchor at all.
 Test eta/opcert equivalence across an epoch boundary.
 
+##### 4a shipped broken once (2026-08-01) — the era gate in the checkpoint writer
+
+The first 4a build (`a1df15c5a`, deployed to darwin-2 as
+`cardano-bean-a1df15c5a`) **froze the leios tip at slot 2717336 for 12 minutes
+with zero adoption** and rejected every header the network served:
+
+```
+[violation] issuer:e96bc034… type=HEADER_CRYPTO
+    detail=header slot 2717381 failed KES/VRF/op-cert crypto chain
+```
+
+It was rolled back to `efdb9be7b` (ops commit `5832a88c8`); adoption resumed at
+once and `HEADER_CRYPTO` went to 0.
+
+The boot line names the cause — `node.log:1496612`:
+
+```
+🌐 from-genesis multi-peer: seeding per-peer Praos validators from the SETTLED
+   checkpoint at slot 2666222 (epoch 3, 4 op-cert counters)
+```
+
+magic-164 epochs are **86 400 slots** (`EpochSchedule.forNetwork("leios")`), so
+slot 2 666 222 is in **epoch 30**. The checkpoint's *state* was 27 epochs behind
+the *point* it named — the exact pairing invariant 4a exists to establish.
+
+**Root cause.** `SettledNonceCheckpointer.advance` advances its cursor
+(hash/slot/blockNo) over every settled block but folded one into the Praos state
+only under `BlockHeader.isConway()` — a gate written for #78's Conway-only
+snapshot path (`23f5d5f8e`, 2026-07-01) and never widened when
+`PeerHeaderValidator` moved to `isParsed()` for Dijkstra (#110). Musashi is a
+Dijkstra/pv-12 chain with a short Conway prefix, so the fold stopped at the hard
+fork while the cursor ran on to the settled tip. 4a is the first thing to put
+that writer on the from-genesis (Dijkstra) path, which is why #78 never saw it.
+
+`Regression_from_genesis_seed_settled_checkpoint` stayed green throughout: its
+fixture chain is **Conway-only**, so it never exercises the era the production
+node runs. A green suite and a dead node.
+
+**Fix** (`Regression_seed_checkpoint_state_matches_its_point`, red→green):
+
+1. `advance` folds through `fastForwardThrough` unconditionally — that method
+   already skips only an un-parsed (pre-Conway) era, so the checkpoint is again
+   byte-identical to what the follow validators compute, as the class javadoc
+   has always claimed.
+2. **Fail closed on skew:** if a parsed settled block did not become the fold's
+   cursor, write *no* checkpoint. A missing checkpoint costs only the
+   fast-resume; a skewed one wedges the follow.
+3. `FullNodeMain.checkpointStateMatchesPoint` refuses, at the read side, a
+   checkpoint whose recorded epoch is not its slot's epoch — so a poisoned file
+   already on disk cannot re-wedge a fixed node.
+
+**Standing lesson.** A fixture chain must carry the era the target net runs.
+Every new fold/replay fixture on a Leios path gets a Conway→Dijkstra hard fork
+in it, or it is not evidence.
+
 **Change 4b — bound any fold, or drop it.** Rev 1's "re-derive by folding from the
 chain start" is attacker-triggerable: an untrusted peer can repeatedly pick an
 ancient offered checkpoint and force O(history) disk reads per reconnect per peer,
@@ -381,7 +436,7 @@ gate.
 | P1 | hash-binding regression green; `:node-app:test` green | **DONE** — `Regression_gateb_closure_hash_binding` (4 cases, red→green); `:node-app:test` + `:storage:test` + `:network-protocols:test` green |
 | P2 | reuse + rollback regressions green; `:node-app:test` + `:consensus:test` green | **DONE** — `Regression_gateb_reref_across_ebs` (3 cases incl. the rollback variant) + `Regression_dijkstra_eb_tx_is_valid_false_not_applied`, both red→green |
 | P3 | a failed `rollbackTo` is loud and testable; heal-path throw leaves a consistent store | **DONE** — `Regression_reorg_rollback_failure_is_silent` (2 cases, red→green); `ChainRollbackRefusedException` |
-| P4 | eta/opcert equivalence across an epoch boundary; a from-genesis run survives an induced ≤k fork with no operator wipe | **4a DONE offline** — `Regression_from_genesis_seed_settled_checkpoint` (2 cases, two epoch boundaries) + `MultiPeerFollowerTest.theSeedCheckpointPointIsAlsoOfferedAsALastResortIntersection` (red→green). The *live* "survives an induced ≤k fork with no operator wipe" half is **not** run — it needs a node |
+| P4 | eta/opcert equivalence across an epoch boundary; a from-genesis run survives an induced ≤k fork with no operator wipe | **4a DONE offline, after one bad deploy** — `Regression_from_genesis_seed_settled_checkpoint` (2 cases, two epoch boundaries) + `MultiPeerFollowerTest.theSeedCheckpointPointIsAlsoOfferedAsALastResortIntersection` + `Regression_seed_checkpoint_state_matches_its_point` (3 cases across a Conway→Dijkstra fork — the §"4a shipped broken once" fix), all red→green. The *live* "survives an induced ≤k fork with no operator wipe" half is **not** run — it needs a node |
 | P5 | synthetic enforce soak, 0 false-rejects; then flip on darwin-2 and watch 24 h | **NOT RUN, NOT ENACTED** — owner policy decision; see §P5 |
 
 ## Where the review was wrong
