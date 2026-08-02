@@ -89,6 +89,7 @@ final class EtaDiagnosticsTest {
   @Test
   void refoldOwnsContinuationBytesAndHandlesAnEmptyImmutableStore(@TempDir Path dir)
       throws Exception {
+    initializeEmptyStore(dir);
     byte[] previous = fill(32, 7);
     byte[] vrf = fill(64, 8);
     byte[] hash = fill(32, 9);
@@ -111,6 +112,7 @@ final class EtaDiagnosticsTest {
   @Test
   void streamingRefoldReportsTheStoreBeforeOpeningAnO1PeerStream(@TempDir Path dir)
       throws Exception {
+    initializeEmptyStore(dir);
     List<String> events = new ArrayList<>();
     var request = new EtaDiagnostics.RefoldRequest(dir, fill(32, 1), 100, 10, 0.05, 10, List.of());
     var header =
@@ -203,6 +205,7 @@ final class EtaDiagnosticsTest {
     assertFalse(java.util.Arrays.equals(exposed, storeTransition.nonce()));
 
     Path empty = Files.createDirectory(dir.resolve("empty"));
+    initializeEmptyStore(empty);
     var peer =
         EtaDiagnostics.refold(
             new EtaDiagnostics.RefoldRequest(
@@ -243,6 +246,7 @@ final class EtaDiagnosticsTest {
   @Test
   void inspectImmutableReturnsABoundedDefensiveTipWithoutRefolding(@TempDir Path dir)
       throws Exception {
+    initializeEmptyStore(dir);
     assertTrue(EtaDiagnostics.inspectImmutable(dir, 10).isEmpty());
     try (ImmutableDb db = new ImmutableDb(dir)) {
       db.append(4, 10, fill(32, 1), new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
@@ -324,6 +328,12 @@ final class EtaDiagnosticsTest {
     try (var paths = Files.list(store)) {
       assertEquals(
           List.of("seg-00000000.dat"), paths.map(p -> p.getFileName().toString()).toList());
+    }
+  }
+
+  private static void initializeEmptyStore(Path directory) {
+    try (ImmutableDb ignored = new ImmutableDb(directory)) {
+      // Closing writes the authenticated empty-store sidecar required by bounded read-only opens.
     }
   }
 
