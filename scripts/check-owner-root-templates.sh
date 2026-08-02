@@ -478,8 +478,14 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   my $build = $content{"build.gradle.kts"};
   fail("$owner build root has wrong group")
     unless $build =~ /^\s*group\s*=\s*"\Q$group{$owner}\E"\s*$/m;
-  fail("$owner build root must use structural non-release version")
-    unless $build =~ /^\s*version\s*=\s*"0[.]0[.]0-structural"\s*$/m;
+  my $expected_version_pattern = $owner eq "zw3rk"
+    ? qr/exactZw3rkArtifactVersion/
+    : qr/"0[.]0[.]0-structural"/;
+  my $expected_version_label = $owner eq "zw3rk"
+    ? "the exact immutable artifact version"
+    : "the structural non-release version";
+  fail("$owner build root must use $expected_version_label")
+    unless $build =~ /^\s*version\s*=\s*$expected_version_pattern\s*$/m;
   fail("$owner build root must not declare dependency resolution or cross-project dependencies")
     if $build =~ /\b(?:repositories|dependencies)\s*\{|\bproject\s*\(/;
   fail("$owner build root combines strict dependency locking with failOnDynamicVersions")
@@ -493,7 +499,7 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
     unless index($build, "import org.gradle.api.artifacts.dsl.LockMode\n") == 0
       && (() = $build =~ /\bdependencyLocking\s*\{/g) == 1
       && $build =~
-        /allprojects\s*\{\s*group\s*=\s*"\Q$group{$owner}\E"\s*version\s*=\s*"0[.]0[.]0-structural"\s*dependencyLocking\s*\{\s*lockAllConfigurations\s*\(\)\s*lockMode[.]set\s*\(\s*LockMode[.]STRICT\s*\)\s*\}\s*\}/s;
+        /allprojects\s*\{\s*group\s*=\s*"\Q$group{$owner}\E"\s*version\s*=\s*$expected_version_pattern\s*dependencyLocking\s*\{\s*lockAllConfigurations\s*\(\)\s*lockMode[.]set\s*\(\s*LockMode[.]STRICT\s*\)\s*\}\s*\}/s;
 
   my $buildsrc_build = $content{"buildSrc/build.gradle.kts"};
   fail("$owner buildSrc build must use only the exact Plugin Portal and strict locking")

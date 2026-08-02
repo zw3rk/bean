@@ -5,7 +5,7 @@ val exactZw3rkArtifactVersion =
 
 allprojects {
     group = "com.zw3rk.bean"
-    version = "0.0.0-structural"
+    version = exactZw3rkArtifactVersion
 
     dependencyLocking {
         lockAllConfigurations()
