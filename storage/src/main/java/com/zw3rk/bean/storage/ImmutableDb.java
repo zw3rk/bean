@@ -583,6 +583,7 @@ public final class ImmutableDb implements AutoCloseable {
     long attemptedRecords = 0;
     Long previousBlock = null;
     Long previousSlot = null;
+    boolean previousSlotWasRepeat = false;
     Integer previousSegment = null;
     for (int id : ids) {
       if (strict && previousSegment != null && id != previousSegment + 1) {
@@ -594,17 +595,40 @@ public final class ImmutableDb implements AutoCloseable {
       long remaining = maxBlocks - attemptedRecords;
       List<Segment.Located> located = strict ? seg.scanStrict(remaining) : seg.scan(remaining);
       for (Segment.Located loc : located) {
-        if (strict
-            && previousBlock != null
-            && loc.blockNo() != previousBlock
-            && (previousBlock == Long.MAX_VALUE || loc.blockNo() != previousBlock + 1)) {
-          throw new StorageException(
-              "discontinuous immutable block numbers: " + previousBlock + " then " + loc.blockNo());
+        if (strict && previousBlock != null) {
+          // A settled record is numbered by its dense storage position (ChainStore.nextBlockNo),
+          // not by the chain's block number, so positions are exactly contiguous — a Byron EBB
+          // occupies its own position like any other block. Reject a repeat here, in scan order,
+          // rather than leaving it to the duplicate-identity guard in indexLocated: the invariant
+          // belongs to the scan, and the slot rule below is only safe while it holds.
+          // previousBlock == Long.MAX_VALUE is the overflow guard — there is no position after it,
+          // and previousBlock + 1 would wrap to Long.MIN_VALUE and admit a bogus successor.
+          if (loc.blockNo() == previousBlock) {
+            throw new IllegalArgumentException("duplicate immutable block number " + loc.blockNo());
+          }
+          if (previousBlock == Long.MAX_VALUE || loc.blockNo() != previousBlock + 1) {
+            throw new StorageException(
+                "discontinuous immutable block numbers: "
+                    + previousBlock
+                    + " then "
+                    + loc.blockNo());
+          }
         }
+        boolean slotRepeats = strict && previousSlot != null && loc.slotNo() == previousSlot;
         if (strict && previousSlot != null && loc.slotNo() < previousSlot) {
           throw new StorageException(
               "decreasing immutable slots: " + previousSlot + " then " + loc.slotNo());
         }
+        // Two adjacent records may share a slot, and only two: a Byron EBB shares its slot with its
+        // successor (ouroboros-consensus Byron/Ledger/HeaderValidation.hs, minimumNextSlotNo — the
+        // (IsEBB, IsNotEBB) transition alone reuses the slot; every other transition, including the
+        // one out of that successor, demands succ s). A longer run is corruption that contiguous
+        // positions would otherwise hide from every other check.
+        if (slotRepeats && previousSlotWasRepeat) {
+          throw new StorageException(
+              "repeated immutable slot beyond an epoch boundary pair: " + loc.slotNo());
+        }
+        previousSlotWasRepeat = slotRepeats;
         attemptedRecords++;
         indexLocated(id, loc);
         previousBlock = loc.blockNo();
