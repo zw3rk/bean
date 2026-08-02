@@ -222,6 +222,7 @@ expect_failure "publication version drift" "$wrong_version" \
   "publication version must derive from exact source SHA"
 
 missing_platform_plugin=$(fresh_positive missing-platform-plugin)
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 sed 's/`java-platform`;//' "$missing_platform_plugin/bean-platform/build.gradle.kts" \
   >"$missing_platform_plugin/bean-platform/build.gradle.kts.next"
 mv "$missing_platform_plugin/bean-platform/build.gradle.kts.next" \
@@ -230,6 +231,7 @@ expect_failure "missing java-platform plugin" "$missing_platform_plugin" \
   "bean-platform lacks java-platform plugin"
 
 missing_platform_constraint=$(fresh_positive missing-platform-constraint)
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 sed '/api("${project.group}:${library.artifactId}:${project.version}")/d' \
   "$missing_platform_constraint/bean-platform/build.gradle.kts" \
   >"$missing_platform_constraint/bean-platform/build.gradle.kts.next"
@@ -239,6 +241,7 @@ expect_failure "missing immutable platform constraint" "$missing_platform_constr
   "bean-platform lacks immutable family constraints"
 
 missing_publish_plugin=$(fresh_positive missing-publish-plugin)
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 sed 's/`maven-publish`/`java-library`/' \
   "$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts" \
   >"$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts.next"

@@ -155,8 +155,10 @@ done < <(
 
 grep -Fq 'zw3rk-artifact-family.tsv' "$PLATFORM" \
   || fail "bean-platform does not derive constraints from the checked artifact-family table"
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 grep -Fq '`java-platform`' "$PLATFORM" \
   || fail "bean-platform lacks java-platform plugin"
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 platform_constraint='api("${project.group}:${library.artifactId}:${project.version}")'
 grep -Fq "$platform_constraint" "$PLATFORM" \
   || fail "bean-platform lacks immutable family constraints"
@@ -166,6 +168,7 @@ if grep -Eq 'project[[:space:]]*[(]' "$PLATFORM"; then
   fail "bean-platform must constrain immutable coordinates, not projects"
 fi
 
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 grep -Fq '`maven-publish`' "$PLUGIN" \
   || fail "local-publication convention lacks maven-publish plugin"
 grep -Fq 'artifactId = familyRow.artifactId' "$PLUGIN" \
@@ -173,6 +176,7 @@ grep -Fq 'artifactId = familyRow.artifactId' "$PLUGIN" \
 
 [[ "$(grep -Fc 'group = "com.zw3rk.bean"' "$ROOT_BUILD")" -eq 1 ]] \
   || fail "publication group must be com.zw3rk.bean"
+# shellcheck disable=SC2016 # Exact Kotlin source literal; shell expansion would be wrong.
 version_formula='"0.1.0-cut.${sourceSha.take(12)}"'
 [[ "$(grep -Fc "$version_formula" "$ROOT_BUILD")" -eq 1 ]] \
   || fail "publication version must derive from exact source SHA"
