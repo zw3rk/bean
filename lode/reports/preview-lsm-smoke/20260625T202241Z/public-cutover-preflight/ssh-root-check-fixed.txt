@@ -1,3 +1,0 @@
-root
-ActiveState=active
-SubState=running

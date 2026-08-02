@@ -1,9 +1,0 @@
-fingerprint	sha256
-cloud/relay-fly/fly.toml:generic-api-key:63	dc2f46bff5cf663e4a60fa43dacc6ead70b844bb8d6a6f337a6f6595c2bfd638
-cloud/relay-fly/fly.toml:generic-api-key:77	dc2f46bff5cf663e4a60fa43dacc6ead70b844bb8d6a6f337a6f6595c2bfd638
-cloud/relay-fly/fly.toml:generic-api-key:96	dc2f46bff5cf663e4a60fa43dacc6ead70b844bb8d6a6f337a6f6595c2bfd638
-lode/plan/leios-relay-wiring-and-orphan-rca.md:generic-api-key:192	01a07c23808ec0eefe8aac16108ab79feba50ec743cea88082f01acac4bdb291
-lode/plan/multi-bean-devnet-recipe.md:generic-api-key:44	5800c536cd4e7274d035971a6b8554e26240f794f17229a7d0a6952728839d50
-lode/runbooks/relay-fly-deploy.md:generic-api-key:65	3c6e9fe34555f8d83d99be7e23b52e23cae9af33b72cee31605e9b610d1ebc44
-scripts/test/leios-relay-topology-test.sh:generic-api-key:20	915a3e7c42a964770992f8861fee06174bc61d61b75d8f48b80e36b20d81bb29
-scripts/test/leios-relay-topology-test.sh:generic-api-key:24	915a3e7c42a964770992f8861fee06174bc61d61b75d8f48b80e36b20d81bb29

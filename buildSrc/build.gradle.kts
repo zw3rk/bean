@@ -1,9 +1,14 @@
+import org.gradle.api.artifacts.dsl.LockMode
+
 plugins {
-    // Enables precompiled Kotlin DSL script plugins (the `*.gradle.kts`
-    // convention files under src/main/kotlin).
     `kotlin-dsl`
 }
 
 repositories {
-    mavenCentral()
+    gradlePluginPortal()
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode.set(LockMode.STRICT)
 }

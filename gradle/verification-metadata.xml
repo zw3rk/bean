@@ -1,0 +1,674 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
+         <trust group="com.zw3rk.bean" reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+      </trusted-artifacts>
+   </configuration>
+   <components>
+      <component group="com.github.luben" name="zstd-jni" version="1.5.6-8">
+         <artifact name="zstd-jni-1.5.6-8.jar">
+            <sha256 value="57081e5c898cff772f97f5d96f5e74c7d8370797520e652b5d2a33b98e3cfc96" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="zstd-jni-1.5.6-8.pom">
+            <sha256 value="3cab6dfe254b77e6fbf88a7469e1555d4ccc4f540c1137c964a2c8d42863e871" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="com.google.code.gson" name="gson" version="2.11.0">
+         <artifact name="gson-2.11.0.jar">
+            <sha256 value="57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="gson-2.11.0.pom">
+            <sha256 value="c0e547bea998888e6e25c5886a90e762272bc88b5275343dd2c05ded6ca2e360" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="com.google.code.gson" name="gson-parent" version="2.11.0">
+         <artifact name="gson-parent-2.11.0.pom">
+            <sha256 value="8acb1f3b72a6f026916ac0735bad9aab0293d527edb7b365327def13a9367b7a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="com.google.errorprone" name="error_prone_annotations" version="2.27.0">
+         <artifact name="error_prone_annotations-2.27.0.jar">
+            <sha256 value="24c923372c58e35d0b9f16a028929bb9aedc77521867c274f2bd0735df5ba1f5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="error_prone_annotations-2.27.0.pom">
+            <sha256 value="4ca5a35d61235e16549ac346d1e34551cdf0fe27e84aa57e03cbeb255ea4e5da" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="com.google.errorprone" name="error_prone_parent" version="2.27.0">
+         <artifact name="error_prone_parent-2.27.0.pom">
+            <sha256 value="fa81829d049559df6927f9c9a6fd6bbd09f8b50e6d4736ae72c8300b6c3d7654" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="com.tngtech.archunit" name="archunit" version="1.3.0">
+         <artifact name="archunit-1.3.0.jar">
+            <sha256 value="5362404cb595b31bd92a4d0faef40adcc4bd273da0c8811abef7fcc879e7cb26" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="archunit-1.3.0.pom">
+            <sha256 value="f31337e41e255fa05f581b0cb63a5d9aae84e94760e106b993b15c8a71787d0a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="commons-codec" name="commons-codec" version="1.17.1">
+         <artifact name="commons-codec-1.17.1.jar">
+            <sha256 value="f9f6cb103f2ddc3c99a9d80ada2ae7bf0685111fd6bffccb72033d1da4e6ff23" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="commons-codec-1.17.1.pom">
+            <sha256 value="7fa0db4d8150daf932958b8aea89ee24abb4d18e2316a5de535278fc131512a0" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="commons-io" name="commons-io" version="2.16.1">
+         <artifact name="commons-io-2.16.1.jar">
+            <sha256 value="f41f7baacd716896447ace9758621f62c1c6b0a91d89acee488da26fc477c84f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="commons-io-2.16.1.pom">
+            <sha256 value="5777d292251c7895c04a4c57015683ec3b353a12486c9b3e7178e9b0b3c38fff" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="io.github.java-diff-utils" name="java-diff-utils" version="4.12">
+         <artifact name="java-diff-utils-4.12.jar">
+            <sha256 value="9990a2039778f6b4cc94790141c2868864eacee0620c6c459451121a901cd5b5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="java-diff-utils-4.12.pom">
+            <sha256 value="c26e097edc8ec6805d1319817d23d4e496cc1015cc55dc5202112d8f6a9165fc" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="io.github.java-diff-utils" name="java-diff-utils-parent" version="4.12">
+         <artifact name="java-diff-utils-parent-4.12.pom">
+            <sha256 value="d811cf9f118cc2cad130c9427ad55c174d4c0a6f1a00ac1ae1c9bcbec5c44b19" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.jqwik" name="jqwik" version="1.8.5">
+         <artifact name="jqwik-1.8.5.jar">
+            <sha256 value="d083207d5f7a7427708342cdcf0af4b7b03f2dd77646766920aa33927318d526" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jqwik-1.8.5.module">
+            <sha256 value="ac7c39be1352e5d98dedc18c4c65baf1447e50c5a172d4bc589ab928e1da865b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.jqwik" name="jqwik-api" version="1.8.5">
+         <artifact name="jqwik-api-1.8.5.jar">
+            <sha256 value="e11daf164c1488c63769391ae4e99fea4af3e24fcbb2ca887ddb7115f0634e11" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jqwik-api-1.8.5.module">
+            <sha256 value="133b17b3a6c7f9148baea28b8727f87d85903fab698a8ffde06df4b6495bfe05" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.jqwik" name="jqwik-engine" version="1.8.5">
+         <artifact name="jqwik-engine-1.8.5.jar">
+            <sha256 value="8a5fd47050f73dc62e5fa1c40059588aa5752385f87213d9e7ca01abd695ee4f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jqwik-engine-1.8.5.module">
+            <sha256 value="e6ae5916b9f2f2e83fd8e7887170cd682807ee6a5ee41fe4e5a1129b10c7b328" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.jqwik" name="jqwik-time" version="1.8.5">
+         <artifact name="jqwik-time-1.8.5.jar">
+            <sha256 value="981ddf42f152a3e567a9785caf82d5f894ebd6e6a8acc659688f561128ab7a17" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jqwik-time-1.8.5.module">
+            <sha256 value="3dc24daa04775ce269da77a231bcfda2edba936605383b46fbe84457648bdac5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.jqwik" name="jqwik-web" version="1.8.5">
+         <artifact name="jqwik-web-1.8.5.jar">
+            <sha256 value="c545809a2277fc5aab6340ec2262768b86d155c1d5d6522fbed4cd63c5668d35" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jqwik-web-1.8.5.module">
+            <sha256 value="fa576fd5a8341b60b19fd2e493aeaf3a721f439b3424fd51cdaa611c14882b08" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="net.sf.jopt-simple" name="jopt-simple" version="5.0.4">
+         <artifact name="jopt-simple-5.0.4.jar">
+            <sha256 value="df26cc58f235f477db07f753ba5a3ab243ebe5789d9f89ecf68dd62ea9a66c28" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jopt-simple-5.0.4.pom">
+            <sha256 value="6a67763b76afcd9c80b95e5c5e24782d18cc1b0e3d9b454ad3f8754c76b76815" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache" name="apache" version="16">
+         <artifact name="apache-16.pom">
+            <sha256 value="9f85ff2fd7d6cb3097aa47fb419ee7f0ebe869109f98aba9f4eca3f49e74a40e" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache" name="apache" version="31">
+         <artifact name="apache-31.pom">
+            <sha256 value="555d0c9eaa69c042aff924927b9381e8f8174136d355eead445224452e6291cc" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache" name="apache" version="32">
+         <artifact name="apache-32.pom">
+            <sha256 value="cfd872c0ec27f53ae68f43dbc0fecded8add773079a53afbd390e407b42ce72f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache" name="apache" version="33">
+         <artifact name="apache-33.pom">
+            <sha256 value="d78bd8524c5f8380a190a6525686629a95dfe512df21111383a6d8c0923a4415" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-compress" version="1.27.1">
+         <artifact name="commons-compress-1.27.1.jar">
+            <sha256 value="293d80f54b536b74095dcd7ea3cf0a29bbfc3402519281332495f4420d370d16" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="commons-compress-1.27.1.pom">
+            <sha256 value="df8cc1a8387d4ce842363b7209fdc6d35df9763839fd3fcab558a0f83f9d841c" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-lang3" version="3.16.0">
+         <artifact name="commons-lang3-3.16.0.jar">
+            <sha256 value="08709dd74d602b705ce4017d26544210056a4ba583d5b20c09373406fe7a00f8" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="commons-lang3-3.16.0.pom">
+            <sha256 value="e280383956c2e72c1deb3a307b3b75f05ee43649b7d43f0215f7b6c7b15eea2c" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-math3" version="3.6.1">
+         <artifact name="commons-math3-3.6.1.jar">
+            <sha256 value="1e56d7b058d28b65abd256b8458e3885b674c1d588fa43cd7d1cbb9c7ef2b308" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="commons-math3-3.6.1.pom">
+            <sha256 value="fad72336ea7d7dd06da103144e3740db508fa4b17d9c54d7847737edc24a7e60" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-parent" version="39">
+         <artifact name="commons-parent-39.pom">
+            <sha256 value="87cd27e1a02a5c3eb6d85059ce98696bb1b44c2b8b650f0567c86df60fa61da7" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-parent" version="69">
+         <artifact name="commons-parent-69.pom">
+            <sha256 value="d50da9c39bdca823d618d1b4a03b73f196497fcb8616fd0da727c8623592a9bb" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-parent" version="71">
+         <artifact name="commons-parent-71.pom">
+            <sha256 value="95b7be70f316ae4ca22f6fbdd08de2182e87cd874a650de7c3d3386a747a82a3" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-parent" version="72">
+         <artifact name="commons-parent-72.pom">
+            <sha256 value="4345debfc767b1aeac68abdd72fc67d18b521d4b390372a11b63ff0c586b2320" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.apiguardian" name="apiguardian-api" version="1.1.2">
+         <artifact name="apiguardian-api-1.1.2.jar">
+            <sha256 value="b509448ac506d607319f182537f0b35d71007582ec741832a1f111e5b5b70b38" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="apiguardian-api-1.1.2.module">
+            <sha256 value="e08028131375b357d1d28734e9a4fb4216da84b240641cb3ef7e7c7d628223fc" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.bouncycastle" name="bcprov-jdk18on" version="1.78.1">
+         <artifact name="bcprov-jdk18on-1.78.1.jar">
+            <sha256 value="add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7" origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+         <artifact name="bcprov-jdk18on-1.78.1.pom">
+            <sha256 value="28912d139f9eed141c394371fbe5ba6ffff91e78f1c9cb8348f944a24d204ed2" origin="Reviewed CUT-04 external-consumer metadata"/>
+         </artifact>
+      </component>
+      <component group="org.gradle.kotlin" name="gradle-kotlin-dsl-plugins" version="6.5.2">
+         <artifact name="gradle-kotlin-dsl-plugins-6.5.2.jar">
+            <sha256 value="3bff4a0700e1c815d194489f07bba06cb190e8f29b773d37cfee37ac8d5c7644" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="gradle-kotlin-dsl-plugins-6.5.2.module">
+            <sha256 value="3159c5417845a96993c789d42dec435707fbb848979cfd11d0b833059e5120a3" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.gradle.kotlin.kotlin-dsl" name="org.gradle.kotlin.kotlin-dsl.gradle.plugin" version="6.5.2">
+         <artifact name="org.gradle.kotlin.kotlin-dsl.gradle.plugin-6.5.2.pom">
+            <sha256 value="e5a6af17b58560d746cab42c795fe3a42a1ebe4050e55a4f00d8cf54cf31f1ea" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains" name="annotations" version="13.0">
+         <artifact name="annotations-13.0.jar">
+            <sha256 value="ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="annotations-13.0.pom">
+            <sha256 value="965aeb2bedff369819bdde1bf7a0b3b89b8247dd69c88b86375d76163bb8c397" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="abi-tools" version="2.3.0">
+         <artifact name="abi-tools-2.3.0.jar">
+            <sha256 value="be854a23032b2cb73c285e67e4ed0b04c2af2d36f4cf026355cca5940ad1833f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="abi-tools-2.3.0.pom">
+            <sha256 value="0b2a801b75af9aaf726b2d1015e12f962e31d0b3f6b8407821580657b224ccb8" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="abi-tools-api" version="2.3.0">
+         <artifact name="abi-tools-api-2.3.0.jar">
+            <sha256 value="4017bcc1f5d3285b17e6b6220d16a468c8715930f0df96396d764b57f0a6d365" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="abi-tools-api-2.3.0.pom">
+            <sha256 value="a8922144097186e7548d7147dc8dced5e60e3069d4635ba551ef2e5775ab9809" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="fus-statistics-gradle-plugin" version="2.3.0">
+         <artifact name="fus-statistics-gradle-plugin-2.3.0-gradle813.jar">
+            <sha256 value="0fe72fdc6e51be2b274b0e64b84401f525036afb206162a4458214f11ebad787" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="fus-statistics-gradle-plugin-2.3.0.module">
+            <sha256 value="77c203486fd792b580572069e5c442d180c0ef055ba734505da28d197ec12ff7" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-assignment" version="2.3.0">
+         <artifact name="kotlin-assignment-2.3.0-gradle813.jar">
+            <sha256 value="3ca21ac8791672175b8273de995f024f35992df0300a28c27549cf7770cc9ce6" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-assignment-2.3.0.module">
+            <sha256 value="96344f19d8f19eaa5bc441e33f6501f7e73da3c7a5d57d44bc7c16eaa457565b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-assignment-compiler-plugin-embeddable" version="2.3.0">
+         <artifact name="kotlin-assignment-compiler-plugin-embeddable-2.3.0.jar">
+            <sha256 value="d43faab337f3698e8dace6525d2cd7c2aeba7b035938485864164fe702e733bd" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-assignment-compiler-plugin-embeddable-2.3.0.pom">
+            <sha256 value="52db69214751035f3f2d852f243082e71e7aeb07a716cd9e087b24b9827a522a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-build-statistics" version="2.3.0">
+         <artifact name="kotlin-build-statistics-2.3.0.jar">
+            <sha256 value="6778559700e72d764e9e24d958f16ec0cc75e76b75b3814c2bcde144a6274f4e" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-build-statistics-2.3.0.pom">
+            <sha256 value="41390a5eb2311493b1a45b9b3972c3a0bf1da847e845a34ab6840aaf41264de2" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-build-tools-api" version="2.3.0">
+         <artifact name="kotlin-build-tools-api-2.3.0.jar">
+            <sha256 value="c6c09cf2853457249f707c86382112409d5a55f50b6b8568ba4f530dd003fedc" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-build-tools-api-2.3.0.pom">
+            <sha256 value="1734c8be0e271572770245b4d606ce5bb8816e8b0d1c0f7e7ae11c10c2ca175b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-build-tools-compat" version="2.3.0">
+         <artifact name="kotlin-build-tools-compat-2.3.0.jar">
+            <sha256 value="009493e1caf04c8285f1fed157bbab688355db04d2deaec4f5a0f9b635f866e5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-build-tools-compat-2.3.0.pom">
+            <sha256 value="6b23164e228163fd63f817fb2c5de27d6e9c3403b763ccba0680584f217f8e32" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-build-tools-impl" version="2.3.0">
+         <artifact name="kotlin-build-tools-impl-2.3.0.jar">
+            <sha256 value="93a5e8ffb1000801c832a862b23bd9766f444e6f6c185c32b1fb57877fb5cea3" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-build-tools-impl-2.3.0.pom">
+            <sha256 value="00a7a53cd82be70b36df8a0223a5ab861a2a6ffb719d9b773375c877c89dba04" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-compiler-embeddable" version="2.3.0">
+         <artifact name="kotlin-compiler-embeddable-2.3.0.jar">
+            <sha256 value="8dbd882fa58c3d17e683a27390288315f8b490f8e3e3b1be4dc3e280d37e285a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-compiler-embeddable-2.3.0.pom">
+            <sha256 value="cce9b111f211660c5c45393e748df46950b61c01147e0773b6dc719ee8bb77a8" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-compiler-runner" version="2.3.0">
+         <artifact name="kotlin-compiler-runner-2.3.0.jar">
+            <sha256 value="870977f29605436c5eb2257b9c8e5d64f3282f2a88edee4544d34ec45f16a6a7" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-compiler-runner-2.3.0.pom">
+            <sha256 value="a2ff336678a7f53a44392bfc6c52b6812eddc73e40821c907f2a2641679e0ebb" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-daemon-client" version="2.3.0">
+         <artifact name="kotlin-daemon-client-2.3.0.jar">
+            <sha256 value="b2be67688caf11a138d5ae0ce1235381ad9ab0ddb9395ab06f8d846a0b466017" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-daemon-client-2.3.0.pom">
+            <sha256 value="b5e2e74ee5c2f88fd08bf83eec6471f6bbca7aa121598802b6c32c56e8706026" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-daemon-embeddable" version="2.3.0">
+         <artifact name="kotlin-daemon-embeddable-2.3.0.jar">
+            <sha256 value="39bcb02d8c293aa678554c8b49d7ff84657021709283c6186e3a40806af9bd10" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-daemon-embeddable-2.3.0.pom">
+            <sha256 value="4c8ddab9c40b30d01b85cfea1f1777d73525c9b71643e6250c6576fc7d1fc112" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugin" version="2.3.0">
+         <artifact name="kotlin-gradle-plugin-2.3.0-gradle813.jar">
+            <sha256 value="3acf97d73a2581b032873fa89f56750d36b3b76d40d692d9839f2467ddae4d69" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugin-2.3.0.module">
+            <sha256 value="bdb32db3aa27805f3479ec033ec63d3ccabeb13b889d86dabda742bbef53c09a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugin-annotations" version="2.3.0">
+         <artifact name="kotlin-gradle-plugin-annotations-2.3.0.jar">
+            <sha256 value="fc7298c36b45f36d1652c703bab693f5fe9b11598ecd9ac7ec9fdfe88a6db0f0" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugin-annotations-2.3.0.pom">
+            <sha256 value="69084344586f52434d1fbb51666960affb876c643e8086245eb80ba5e4449bb5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugin-api" version="2.3.0">
+         <artifact name="kotlin-gradle-plugin-api-2.3.0-gradle813.jar">
+            <sha256 value="ca1ead149a8c8f41ba60a839a83b23c3a06227c46c62124c51be999035deac31" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugin-api-2.3.0.module">
+            <sha256 value="050f1e10220900e47a30891dd5cfea837a65dbbb0d9a3cb1b85291aba326ca41" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugin-idea" version="2.3.0">
+         <artifact name="kotlin-gradle-plugin-idea-2.3.0.jar">
+            <sha256 value="952e73948e2a20d398c26b87a6bb70ccf66418fbaf1527c3515b188ea9d4bd60" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugin-idea-2.3.0.module">
+            <sha256 value="91152faea3bc0c94db66d3cb58aae1dbead7c860b5764e67b200b4d4df4ceab9" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugin-idea-proto" version="2.3.0">
+         <artifact name="kotlin-gradle-plugin-idea-proto-2.3.0.jar">
+            <sha256 value="7a90503c9d787f9bcd2c1776e4cc527eb9de7912ef79c6c958f1305a2d1c43ba" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugin-idea-proto-2.3.0.pom">
+            <sha256 value="d9b08e1ee338a6346149a9d0218f851ee3d47d8bb77d6103260f2a8726ae525e" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-gradle-plugins-bom" version="2.3.0">
+         <artifact name="kotlin-gradle-plugins-bom-2.3.0.module">
+            <sha256 value="ffd6a73734b2a52fb7633f1639544be371e0629c51d97fa1e5fb5ea9343a1709" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-gradle-plugins-bom-2.3.0.pom">
+            <sha256 value="7186092a69f3688432c5c0acb90b4a671fd8ee800d84fe584fae8fd533babf8a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-klib-abi-reader" version="2.3.0">
+         <artifact name="kotlin-klib-abi-reader-2.3.0.jar">
+            <sha256 value="41e31422eb5eb224b9a475fe80eb8d06eb21ad34fb7d0a408d2c972a7abb8cbb" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-klib-abi-reader-2.3.0.pom">
+            <sha256 value="40a677df46a3520b0de6d20ad8c81f9b23fd8c868a6fb59f1d58987ea9d67791" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-klib-commonizer-api" version="2.3.0">
+         <artifact name="kotlin-klib-commonizer-api-2.3.0.jar">
+            <sha256 value="9ba57d91abdeab9acd588a14b5f42209b99644c53416dff9e97ecb4bf97f5248" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-klib-commonizer-api-2.3.0.pom">
+            <sha256 value="cd31f0ecda82a65122ffc6a55de8711394b6184b514402b7e119191aa8091a82" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-klib-commonizer-embeddable" version="2.3.0">
+         <artifact name="kotlin-klib-commonizer-embeddable-2.3.0.jar">
+            <sha256 value="aae36a0eaad9c7070c9b0b9a16e525c991276fc08488cc7656a8671e7c538426" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-klib-commonizer-embeddable-2.3.0.pom">
+            <sha256 value="55e4c56787c9a0420eeb9a508afc513f9c801e0989a4f2a847a70c43f91f6d1f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-metadata-jvm" version="2.3.0">
+         <artifact name="kotlin-metadata-jvm-2.3.0.jar">
+            <sha256 value="0c64203991d0232d989cd5e366d6028d27b1b087240818178bd50c268eeab56f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-metadata-jvm-2.3.0.pom">
+            <sha256 value="379d497699488cbc6fd759d337642b4562c3da523883c34c1f6d353e0659bc97" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-native-utils" version="2.3.0">
+         <artifact name="kotlin-native-utils-2.3.0.jar">
+            <sha256 value="ee4bf2833d10e5f37dd216a83129f59f3c7cbef5ebac130f70664839708c80b7" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-native-utils-2.3.0.pom">
+            <sha256 value="469e8f601fdbdf890ffa8cd748e110702aa4531bbb29b64e5e7503f0efe50d90" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-reflect" version="1.6.10">
+         <artifact name="kotlin-reflect-1.6.10.jar">
+            <sha256 value="3277ac102ae17aad10a55abec75ff5696c8d109790396434b496e75087854203" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-reflect-1.6.10.pom">
+            <sha256 value="57905524274a00ae028aaccc27283f6bc5925a934a046c1cc5d06c8ee4d6d5a9" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-reflect" version="2.3.0">
+         <artifact name="kotlin-reflect-2.3.0.jar">
+            <sha256 value="714df4be819545ff4de1f36aa2183e0dea94b4c8cdf7ca29e9c89919baf36362" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-reflect-2.3.0.pom">
+            <sha256 value="f3d1768ef2fb5310483dbe91e30e9fa36c7b3e2fdee6945a08bba310142d29c1" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-sam-with-receiver" version="2.3.0">
+         <artifact name="kotlin-sam-with-receiver-2.3.0-gradle813.jar">
+            <sha256 value="afc89394a52b52ef0ba7a8296a4262d0d3a8a3ce740915d87d713b0a01613298" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-sam-with-receiver-2.3.0.module">
+            <sha256 value="0c20f681d36f4a79916221580989291794e656582f949c0679dfa434a026f6ca" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-sam-with-receiver-compiler-plugin-embeddable" version="2.3.0">
+         <artifact name="kotlin-sam-with-receiver-compiler-plugin-embeddable-2.3.0.jar">
+            <sha256 value="40e3e18bb8c55232ee6525ce57d17b865e56728b052bf0c10e7bec1d084998ca" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-sam-with-receiver-compiler-plugin-embeddable-2.3.0.pom">
+            <sha256 value="067cc810e09a61e16e7e87b52a4dd647e15f60b77e3da0d1b153f3f80eebf303" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-script-runtime" version="2.3.0">
+         <artifact name="kotlin-script-runtime-2.3.0.jar">
+            <sha256 value="db826961371d6605318d9c4e4bfcdbfac94c3a0892cdcabd55224870fead57f1" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-script-runtime-2.3.0.pom">
+            <sha256 value="db408de6dba6690795bc53a4a0f85b33c7a7d6accb67de1902640faf541f2f5b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-scripting-common" version="2.3.0">
+         <artifact name="kotlin-scripting-common-2.3.0.jar">
+            <sha256 value="4252b782cda53fcbfd953b90af03250e2197ffef6e55abd9b0a2e48f93eff253" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-scripting-common-2.3.0.pom">
+            <sha256 value="f40b8aad5df1ebcae25092cc33b8693fa430e534420ba5aea7f006b2f32b430e" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-scripting-compiler-embeddable" version="2.3.0">
+         <artifact name="kotlin-scripting-compiler-embeddable-2.3.0.jar">
+            <sha256 value="67145dbea93194dbb2253e2f35a0a9fe78017c2cbce3ecdb4b1ff43fff4718d5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-scripting-compiler-embeddable-2.3.0.pom">
+            <sha256 value="16347ad7123c06e89a52efadc318d96a2724f54a81c7ec594c0d402e1f1e6459" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-scripting-compiler-impl-embeddable" version="2.3.0">
+         <artifact name="kotlin-scripting-compiler-impl-embeddable-2.3.0.jar">
+            <sha256 value="32c7427f105e62d4f4eff3035da1e4280b27771be4ad6143ba8655d1887720cd" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-scripting-compiler-impl-embeddable-2.3.0.pom">
+            <sha256 value="4cf1b9bf9ae69c76f3ea75a7856dc66de44678a7c741715ae9c15db40ecd7efd" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-scripting-jvm" version="2.3.0">
+         <artifact name="kotlin-scripting-jvm-2.3.0.jar">
+            <sha256 value="36933eb83619a8a65e041dfa9b692d34e07d57c6fd62fe371c8bbf05880bec47" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-scripting-jvm-2.3.0.pom">
+            <sha256 value="a9e9ac353b4805403b037b29999a549f1bc44804e78959d84ffb1bc33045f247" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-stdlib" version="2.3.0">
+         <artifact name="kotlin-stdlib-2.3.0.jar">
+            <sha256 value="887587c91713250ad52fe14ad9166d042c33835049890e9437f355ffc5a195b1" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-stdlib-2.3.0.module">
+            <sha256 value="0910a8a3b6960fc792c45c56a91d7c3a3f26286f03295554b519cff378756da2" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-tooling-core" version="2.3.0">
+         <artifact name="kotlin-tooling-core-2.3.0.jar">
+            <sha256 value="367142781299bc0f9120c1deec0e62934a1af9ea7f01aaa9c5a5354dc5d8d7d9" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-tooling-core-2.3.0.pom">
+            <sha256 value="b50e85b4b118c1222381ed1cebb2ba96a7de2ddaedb62dda67d4ae06a1a25d37" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-util-io" version="2.3.0">
+         <artifact name="kotlin-util-io-2.3.0.jar">
+            <sha256 value="1c91203f27e73b9688ddfe1a8802328d35eb70fa55f5e13deadb721e78f92aa4" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-util-io-2.3.0.pom">
+            <sha256 value="86f9ae347d987ccc18d9a109eed2e5543be38ff48c81d52d28c7fa1f205aacaf" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-util-klib" version="2.3.0">
+         <artifact name="kotlin-util-klib-2.3.0.jar">
+            <sha256 value="64bba009966a028186d9ee706b0dc80fea61c0ae6eb1725ed1d7d70ef22b52e1" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-util-klib-2.3.0.pom">
+            <sha256 value="9735a33cb64983baa0d12dc0c8e1934b0e552e6bcc876721ac558a9822850bfe" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-util-klib-metadata" version="2.3.0">
+         <artifact name="kotlin-util-klib-metadata-2.3.0.jar">
+            <sha256 value="2598c26c34cc5c69eb00473463e950ae67e9b80967f43a0183c567ede66a9717" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlin-util-klib-metadata-2.3.0.pom">
+            <sha256 value="e0407d62691d5a3416161fd8373b4db74a3bd786f1b482e08461975102f9f3eb" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-bom" version="1.8.0">
+         <artifact name="kotlinx-coroutines-bom-1.8.0.pom">
+            <sha256 value="1239e9dbe1397cd5971342956b2511bc3ace7b641842e4372a088dcfa8b9ad55" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlinx" name="kotlinx-coroutines-core-jvm" version="1.8.0">
+         <artifact name="kotlinx-coroutines-core-jvm-1.8.0.jar">
+            <sha256 value="9860906a1937490bf5f3b06d2f0e10ef451e65b95b269f22daf68a3d1f5065c5" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="kotlinx-coroutines-core-jvm-1.8.0.module">
+            <sha256 value="ff6a22da40040938751db0ae21177e76517dbf126a76796f5426727bf76c1228" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit" name="junit-bom" version="5.10.2">
+         <artifact name="junit-bom-5.10.2.module">
+            <sha256 value="de23b114b3e4119a8fe6eb17bed5a3852816698bace67071579d6d927ebb080a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-bom-5.10.2.pom">
+            <sha256 value="169dd904a4b0f6520cffe658cc62292bfe9f3c14a989fa92120724cde43a9968" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit" name="junit-bom" version="5.11.0-M2">
+         <artifact name="junit-bom-5.11.0-M2.module">
+            <sha256 value="86477abcf490d6ca059aa9973cb108d22a506f49d1a5569bb32cc6cbf43c2cce" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-bom-5.11.0-M2.pom">
+            <sha256 value="4a3ffc4a4edcfec2cb5d619922706a9407161798571939f854dfda73e4e17cc8" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.jupiter" name="junit-jupiter" version="5.10.2">
+         <artifact name="junit-jupiter-5.10.2.jar">
+            <sha256 value="263e43447f4b40f126ad6b1dcbd7df379448413bdedb8e0d240c5bcbba7c7a4f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-jupiter-5.10.2.module">
+            <sha256 value="7231766cf1b2b892c67a142c963914e6b73fbb5061a6c72144eb7f8e72770ec1" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.jupiter" name="junit-jupiter-api" version="5.10.2">
+         <artifact name="junit-jupiter-api-5.10.2.jar">
+            <sha256 value="afff77c186cd317275803872fa5133aa801fd6ac40bd91c78a6cf8009b4b17cc" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-jupiter-api-5.10.2.module">
+            <sha256 value="411b4a96c2a6db0998d6e58e899367f0d1254163f3041c9d98e7aedfca374419" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.jupiter" name="junit-jupiter-engine" version="5.10.2">
+         <artifact name="junit-jupiter-engine-5.10.2.jar">
+            <sha256 value="b6df35da750a546ae932376f11b3c0df841f0c90c7cb2944cd39adb432886e4b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-jupiter-engine-5.10.2.module">
+            <sha256 value="143ef275ae6695119d78212a93245acebbf9235b5375b9f4c1d4af732f3b530a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.jupiter" name="junit-jupiter-params" version="5.10.2">
+         <artifact name="junit-jupiter-params-5.10.2.jar">
+            <sha256 value="edb1e43ff0b8067626ffb55e5e9eeca1d9ab2478141a7c7f253d115b29cc7cf2" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-jupiter-params-5.10.2.module">
+            <sha256 value="20c2e65d52a39c85496e8e170e08c6ed2935c7f35e651013d964dc1bb75c827b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.platform" name="junit-platform-commons" version="1.10.2">
+         <artifact name="junit-platform-commons-1.10.2.jar">
+            <sha256 value="b56a5ec000a479df4973b18bba24c98fe0db8faa14c8907d3ef451d8c71fd8ae" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-platform-commons-1.10.2.module">
+            <sha256 value="1e81421a62f872bca4d20220b39ea19e27b135f36b7b781704f92fad54319618" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.platform" name="junit-platform-engine" version="1.10.2">
+         <artifact name="junit-platform-engine-1.10.2.jar">
+            <sha256 value="905cba9b4998ccc29d1239085a7fb1fe0e28024d7526152356d810edec0a49a3" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-platform-engine-1.10.2.module">
+            <sha256 value="e1d1badcfedc27244541e0be5d5e84b72a2270d7af61686b26f11cfc4770da42" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.junit.platform" name="junit-platform-launcher" version="1.10.2">
+         <artifact name="junit-platform-launcher-1.10.2.jar">
+            <sha256 value="aed4f42fb90ada9b347c231f13656fc09121ba20dab6dc646a6bd9d4da31e4aa" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="junit-platform-launcher-1.10.2.module">
+            <sha256 value="ff5621210250252bfdadb622bbe2ea66ecec31a867736cea4b3d4adf219ca7ff" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.openjdk.jmh" name="jmh-core" version="1.37">
+         <artifact name="jmh-core-1.37.jar">
+            <sha256 value="dc0eaf2bbf0036a70b60798c785d6e03a9daf06b68b8edb0f1ba9eb3421baeb3" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jmh-core-1.37.pom">
+            <sha256 value="04453be006f06f86d7c43f3c492f7b4eb3362680cae4f1ee80ba65db23373f5a" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.openjdk.jmh" name="jmh-generator-annprocess" version="1.37">
+         <artifact name="jmh-generator-annprocess-1.37.jar">
+            <sha256 value="6a5604b5b804e0daca1145df1077609321687734a8b49387e49f10557c186c77" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="jmh-generator-annprocess-1.37.pom">
+            <sha256 value="e4240265b5425c39f1cf2733afda3aec3b139dd193e794d55137bec9240ff476" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.openjdk.jmh" name="jmh-parent" version="1.37">
+         <artifact name="jmh-parent-1.37.pom">
+            <sha256 value="0c24f216f3637dde7639114f70273a697f8546f7a4c6d5acd4cc6daee9bef4c9" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.opentest4j" name="opentest4j" version="1.3.0">
+         <artifact name="opentest4j-1.3.0.jar">
+            <sha256 value="48e2df636cab6563ced64dcdff8abb2355627cb236ef0bf37598682ddf742f1b" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="opentest4j-1.3.0.module">
+            <sha256 value="48bf1d6c8b5dc94f74652bd17900f654deb714350248cf5e8fca27b9090c8e0d" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.slf4j" name="slf4j-api" version="2.0.12">
+         <artifact name="slf4j-api-2.0.12.jar">
+            <sha256 value="a79502b8abdfbd722846a27691226a4088682d6d35654f9b80e2a9ccacf7ed47" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+         <artifact name="slf4j-api-2.0.12.pom">
+            <sha256 value="51d879a5998f5822740dcf5522c0ed6971ad5c4a5ea30b70f5b546093e6b4263" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.slf4j" name="slf4j-bom" version="2.0.12">
+         <artifact name="slf4j-bom-2.0.12.pom">
+            <sha256 value="487ef4984d70158f58c37ce8766931ba4c7e57375865884b756391bfd6d00c39" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.slf4j" name="slf4j-parent" version="2.0.12">
+         <artifact name="slf4j-parent-2.0.12.pom">
+            <sha256 value="7c6bc4757e4d49924ddf0fec5f5ce402f83a6c6cf3e1052d195b1282a78555de" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+      <component group="org.sonatype.oss" name="oss-parent" version="7">
+         <artifact name="oss-parent-7.pom">
+            <sha256 value="b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>

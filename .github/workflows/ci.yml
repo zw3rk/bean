@@ -1,13 +1,7 @@
-name: ci
+name: structural-boundary-static-policy
 
 on:
-  push:
-    branches: [master]
-  pull_request:
-    branches: [master]
-  schedule:
-    # Live Preview integration sweep, a few times a day (not per-PR).
-    - cron: "0 */6 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,74 +11,19 @@ permissions:
   contents: read
 
 jobs:
-  build-test:
-    name: build + test (${{ matrix.os }})
-    if: github.event_name != 'schedule'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-14] # macos-14 == aarch64-darwin parity
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v27
-        with:
-          extra_nix_config: |
-            accept-flake-config = true
-            extra-substituters = https://cache.iog.io
-            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
-      - name: Governance gates + full test suite
-        run: nix develop --accept-flake-config -c make verify-rules test
-
-  coordinator-worker-contracts:
-    name: coordinator Worker contracts
-    if: github.event_name != 'schedule'
+  policy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v27
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          extra_nix_config: |
-            accept-flake-config = true
-            extra-substituters = https://cache.iog.io
-            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
-      - name: Test dependency-free coordinator Worker
-        run: |
-          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
-            'cd cloud/coordinator-cf && node --test --experimental-transform-types test/*.test.ts'
+          persist-credentials: false
+      - name: Check structural overlay policy
+        run: make policy-check
+      - name: Authority sentinel
+        run: test "NOT_D01B_NOT_CUT_AUTHORITY" = "NOT_D01B_NOT_CUT_AUTHORITY"
 
-  sentry-api-worker-contracts:
-    name: sentry API Worker contracts
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v27
-        with:
-          extra_nix_config: |
-            accept-flake-config = true
-            extra-substituters = https://cache.iog.io
-            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
-      - name: Install sentry API dependencies from lockfile
-        run: |
-          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
-            'cd cloud/sentry-api-cf && npm ci --ignore-scripts --no-audit --no-fund'
-      - name: Test sentry API Worker
-        run: |
-          nix develop --accept-flake-config .#coordinator-cf -c sh -c \
-            'cd cloud/sentry-api-cf && node --test --experimental-transform-types test/*.test.ts'
-
-  integration-preview:
-    name: live Preview integration
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v27
-        with:
-          extra_nix_config: |
-            accept-flake-config = true
-      - name: Integration tests against Preview
-        run: nix develop --accept-flake-config -c make test-integration NETWORK=preview
+# NOT_D01B_NOT_CUT_AUTHORITY. This manual structural workflow has no secrets, write permission,
+# artifact publication, deployment, product build, or live-system job.
+# Readiness: STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED.
+# Legal readiness: READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY.
