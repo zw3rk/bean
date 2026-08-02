@@ -74,6 +74,18 @@ run_cold_check() {
 
 [[ -x "$CHECKER" ]] || fail "missing executable checker: $CHECKER"
 
+publication_plugin=buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts
+[[ -f "$ROOT/config/architecture/zw3rk-root-template/$publication_plugin" ]] \
+  || fail "zw3rk template lacks the retained local-publication convention"
+cmp -s \
+  "$ROOT/$publication_plugin" \
+  "$ROOT/config/architecture/zw3rk-root-template/$publication_plugin" \
+  || fail "zw3rk template local-publication convention differs from the retained source"
+for owner in bitgongjakso kalxas; do
+  [[ ! -e "$ROOT/config/architecture/$owner-root-template/$publication_plugin" ]] \
+    || fail "$owner template unexpectedly contains the zw3rk-only local-publication convention"
+done
+
 output=$("$CHECKER" "$ROOT" 2>&1) \
   || fail "current owner root templates failed: $output"
 repeat=$("$CHECKER" "$ROOT" 2>&1) \
