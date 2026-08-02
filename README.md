@@ -45,9 +45,12 @@ Set `ZW3RK_ARTIFACT_REPOSITORY_URI` to a verified local repository with that exa
 URI is deliberately not committed because it is machine-local. The artifact version names the
 producer source commit, even when later documentation-only commits are present on `master`.
 
-The shared `LICENSE` and license header remain byte-exact materializer inputs. This repository
-carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the
-upstream zw3rk pte. ltd. attribution required by Apache-2.0 section 4(d).
+The shared `LICENSE` remains byte-exact across the three owner repositories. Each repository's
+`config/license-header.txt` is instead an owner-local template for newly authored files; downstream
+templates do not inherit this zw3rk template. The completed split materializer was retired after
+CUT-08, and this repository's `materialize` target remains fail-closed. This repository carries the
+owner-specific `NOTICE` granted by all three owners; downstream notices retain the upstream Input
+Output Group attribution required by Apache-2.0 section 4(d).
 Legal readiness: `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 The manual CI workflow is read-only and policy-only. Local build, test, native verification, and
