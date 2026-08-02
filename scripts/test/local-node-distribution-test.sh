@@ -80,6 +80,8 @@ fresh_bundle() {
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
+  # A shipped shared library must stay loadable; the pinned Nix libraries are 0555 upstream.
+  chmod 0555 "$bundle/lib-native/"*.dylib
   printf '# cardano-bean node distribution\n' >"$bundle/README.md"
   printf '%s\n' "$bundle"
 }
@@ -271,6 +273,46 @@ for native in libsodium.dylib libblst.dylib libsecp256k1.dylib; do
     "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$missing_bundle" --repository "$missing_repository"
 done
+
+# A shipped native library must stay loadable. `install -m 0444` strips the execute bit the pinned
+# Nix libraries carry (0555), producing a bundle whose libraries no longer look like the shared
+# objects they are — the mode is recorded in the contents ledger, so it is part of the evidence.
+nonexecutable_bundle=$(fresh_bundle nonexecutable-native)
+chmod 0444 "$nonexecutable_bundle/lib-native/libsodium.dylib"
+nonexecutable_repository="$TMP/nonexecutable-native-repository"
+mkdir "$nonexecutable_repository"
+expect_failure "non-executable native library" "not executable: libsodium.dylib" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$nonexecutable_bundle" --repository "$nonexecutable_repository"
+
+# The archive forbids symlinks, so the versioned SONAME name a consumer may resolve by is shipped
+# as its own regular file. It must be byte-identical to the library it aliases.
+alias_bundle=$(fresh_bundle native-alias)
+cp "$alias_bundle/lib-native/libsodium.dylib" "$alias_bundle/lib-native/libsodium.23.dylib"
+chmod 0555 "$alias_bundle/lib-native/libsodium.23.dylib"
+alias_repository=$(generate_repository native-alias "$alias_bundle")
+alias_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$alias_repository" 2>&1) \
+  || fail "a byte-identical versioned native alias was rejected: $alias_output"
+grep -Fq 'lib-native/libsodium.23.dylib' "$alias_repository/contents.sha256.tsv" \
+  || fail "the shipped native alias is absent from the contents ledger"
+
+divergent_alias_bundle=$(fresh_bundle divergent-native-alias)
+printf 'a different library\n' >"$divergent_alias_bundle/lib-native/libsodium.23.dylib"
+chmod 0555 "$divergent_alias_bundle/lib-native/libsodium.23.dylib"
+divergent_alias_repository="$TMP/divergent-native-alias-repository"
+mkdir "$divergent_alias_repository"
+expect_failure "divergent native alias" "does not match libsodium.dylib" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$divergent_alias_bundle" --repository "$divergent_alias_repository"
+
+stray_native_bundle=$(fresh_bundle stray-native)
+printf 'not a pinned runtime library\n' >"$stray_native_bundle/lib-native/libextra.dylib"
+chmod 0555 "$stray_native_bundle/lib-native/libextra.dylib"
+stray_native_repository="$TMP/stray-native-repository"
+mkdir "$stray_native_repository"
+expect_failure "unallowlisted native library" "unallowlisted native library: libextra.dylib" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$stray_native_bundle" --repository "$stray_native_repository"
 
 missing_jdk_bundle=$(fresh_bundle missing-jdk)
 rm "$missing_jdk_bundle/jdk/bin/java"

@@ -72,6 +72,7 @@ fresh_bundle() {
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
+  chmod 0555 "$bundle/lib-native/"*.dylib
   printf '%s\n' "$sentinel" >"$bundle/README.md"
   printf '%s\n' "$bundle"
 }
