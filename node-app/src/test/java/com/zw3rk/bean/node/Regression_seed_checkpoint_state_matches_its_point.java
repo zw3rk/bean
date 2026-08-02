@@ -345,4 +345,24 @@ final class Regression_seed_checkpoint_state_matches_its_point {
       assertEquals(oracle.currentEpoch(), resumed.currentEpoch(), "…and the tip's epoch");
     }
   }
+
+  /**
+   * The read side of the same invariant. Fixing the writer does not un-write the poisoned file the
+   * broken bundle already left on disk, so a checkpoint whose recorded epoch is not its slot's
+   * epoch must be refused as a seed however it got there — fall back loudly instead of wedging.
+   */
+  @Test
+  void aCheckpointWhoseStateDoesNotMatchItsPointIsRefusedAsASeed() {
+    PraosNonces nonces = genesisNonces();
+    byte[] point = filled(32, 0x7F);
+    assertTrue(
+        FullNodeMain.checkpointStateMatchesPoint(
+            TEN_SLOT_EPOCHS, new PraosNonceCheckpoint(37, point, 3, nonces, Map.of())),
+        "slot 37 is in epoch 3 — a self-consistent checkpoint may seed");
+    assertFalse(
+        FullNodeMain.checkpointStateMatchesPoint(
+            TEN_SLOT_EPOCHS, new PraosNonceCheckpoint(37, point, 1, nonces, Map.of())),
+        "the production shape — a point in epoch 3 carrying epoch-1 state — must not seed (live:"
+            + " slot 2666222 recorded epoch 3 on a chain whose epochs are 86400 slots)");
+  }
 }

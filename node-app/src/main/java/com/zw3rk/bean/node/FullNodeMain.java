@@ -3178,6 +3178,24 @@ public final class FullNodeMain {
   }
 
   /**
+   * Whether a {@link PraosNonceCheckpoint}'s carried state corresponds to the point it names — the
+   * invariant {@link PeerHeaderValidator#fastForwardThrough} assumes of its seed, checked the one
+   * way a checkpoint can be checked against itself: the epoch it records must be the epoch its slot
+   * falls in.
+   *
+   * <p>The P4a outage was exactly this pairing broken. {@link SettledNonceCheckpointer} advanced
+   * its cursor over every settled block but folded only Conway ones, so on the Dijkstra magic-164
+   * chain it wrote "slot 2666222 (epoch 3)" for a slot in epoch 30; validators seeded from it
+   * evolved η off a 27-epoch-stale base and rejected every header the network served
+   * (HEADER_CRYPTO). The writer now folds every parsed era, but a poisoned file written by an
+   * earlier bundle survives on disk — so refuse it at the read side too and fall back loudly.
+   */
+  static boolean checkpointStateMatchesPoint(
+      EpochSchedule epochs, PraosNonceCheckpoint checkpoint) {
+    return checkpoint.epoch() == epochs.epochOf(checkpoint.slot());
+  }
+
+  /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
    * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
@@ -3343,9 +3361,23 @@ public final class FullNodeMain {
           SettledNonceCheckpointer.fromGenesis(
               fromGenesisSeed.genesisNonces(), epochs, stabilityWindow, nonceCheckpointFile);
       genesisCheckpointer.advance(chainDb);
-      Optional<PraosNonceCheckpoint> settledCk =
+      Optional<PraosNonceCheckpoint> onChainCk =
           PraosNonceCheckpoint.readForResume(nonceCheckpointFile)
               .flatMap(c -> resumableCheckpoint(chainDb, c));
+      // A checkpoint is only a seed if its STATE is the state AT its POINT. A file left by an
+      // older bundle can pair one point with another point's η/epoch (the P4a outage: "slot
+      // 2666222 (epoch 3)" for a slot in epoch 30), and seeding from it rejects every subsequent
+      // header. Refuse it here too, not just at the write side.
+      Optional<PraosNonceCheckpoint> settledCk =
+          onChainCk.filter(c -> checkpointStateMatchesPoint(epochs, c));
+      if (onChainCk.isPresent() && settledCk.isEmpty()) {
+        PraosNonceCheckpoint c = onChainCk.get();
+        System.err.printf(
+            "⚠️ from-genesis multi-peer: DISCARDING the settled checkpoint at slot %d — it records"
+                + " epoch %d but that slot is in epoch %d, so its state does not correspond to its"
+                + " point (a checkpoint from a bundle that skipped a header era).%n",
+            c.slot(), c.epoch(), epochs.epochOf(c.slot()));
+      }
       if (settledCk.isPresent()) {
         PraosNonceCheckpoint c = settledCk.get();
         seedNonces = c.nonces();

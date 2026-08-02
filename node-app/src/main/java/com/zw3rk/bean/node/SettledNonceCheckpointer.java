@@ -189,8 +189,29 @@ final class SettledNonceCheckpointer {
           }
           break;
         }
-        if (h.isConway()) {
-          folder.fastForwardThrough(List.of(h));
+        // Fold EVERY header the follow path folds. fastForwardThrough itself skips only an
+        // un-parsed (pre-Conway) era — Conway AND Dijkstra both carry the Praos header_body and
+        // both evolve η (#110). An `isConway()` gate here (written for #78's Conway-only snapshot
+        // path) silently stopped the fold at the Conway→Dijkstra hard fork while the cursor below
+        // ran on to the settled tip, so the checkpoint's STATE was ~27 epochs behind the POINT it
+        // names — and every validator seeded from it rejected the network's next header
+        // (HEADER_CRYPTO; the darwin-2 P4a outage, Regression_seed_checkpoint_state_matches_its_
+        // point).
+        folder.fastForwardThrough(List.of(h));
+        if (h.isParsed() && folder.lastFoldedSlot() != b.slotNo()) {
+          // Fail closed. The cursor is about to name a block the fold did not account for, so the
+          // checkpoint would pair one point with another point's state — the invariant
+          // PeerHeaderValidator.fastForwardThrough depends on. Writing nothing costs only the
+          // fast-resume; writing this would wedge the follow.
+          System.err.printf(
+              "[nonce-checkpoint] STATE/POINT SKEW: settled block %s (slot %d, era %s) was not"
+                  + " folded (η is still at slot %d) — not writing a checkpoint whose state does"
+                  + " not correspond to its point.%n",
+              HEX.formatHex(b.hash()),
+              b.slotNo(),
+              h.era().map(Object::toString).orElse("?"),
+              folder.lastFoldedSlot());
+          break;
         }
         cursorHash = b.hash();
         cursorSlot = b.slotNo();
