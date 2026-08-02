@@ -4,6 +4,11 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.security.MessageDigest
+import org.gradle.api.Action
+import org.gradle.api.Project
+import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.DependencySubstitution
+import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.initialization.resolve.RepositoriesMode
 
 fun requiredCutEnvironment(name: String): String =
@@ -12,6 +17,11 @@ fun requiredCutEnvironment(name: String): String =
         .orNull
         ?.takeIf(String::isNotBlank)
         ?: throw GradleException("required cold-owner environment variable is missing: $name")
+
+data class VerifiedCutRepository(
+    val uri: URI,
+    val version: String,
+)
 
 fun sha256(file: File): String =
     MessageDigest
@@ -35,6 +45,7 @@ fun requireCanonicalRegularFile(
     return realPath.toFile()
 }
 
+fun verifyCutRepository(): VerifiedCutRepository {
 val repositoryArgument = requiredCutEnvironment("ZW3RK_ARTIFACT_REPOSITORY_URI")
 val repositoryUri =
     runCatching { URI(repositoryArgument) }
@@ -207,6 +218,42 @@ requiredArtifactIds.forEach { artifactId ->
     }
 }
 
+return VerifiedCutRepository(repositoryUri, cutVersion)
+}
+
+val cutGroup = "com.zw3rk.bean"
+val repositoryArgument =
+    providers.environmentVariable("ZW3RK_ARTIFACT_REPOSITORY_URI").orNull?.takeIf(String::isNotBlank)
+val unconfiguredRepositoryUri =
+    settingsDir.resolve(".gradle/unconfigured-zw3rk-cut-repository").toURI()
+val configuredRepositoryUri =
+    repositoryArgument
+        ?.let { argument -> runCatching { URI(argument) }.getOrNull() }
+        ?.takeIf { candidate -> candidate.scheme == "file" }
+        ?: unconfiguredRepositoryUri
+val verifiedCutRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { verifyCutRepository() }
+
+gradle.beforeProject(
+    Action<Project> {
+        configurations.configureEach(
+            Action<Configuration> {
+                resolutionStrategy.dependencySubstitution.all(
+                    Action<DependencySubstitution> {
+                        val selector = requested
+                        if (selector is ModuleComponentSelector && selector.group == cutGroup) {
+                            val verified = verifiedCutRepository
+                            check(selector.version == verified.version) {
+                                "zw3rk artifact ${selector.module} requested at " +
+                                    "${selector.version}; expected ${verified.version}"
+                            }
+                        }
+                    }
+                )
+            }
+        )
+    }
+)
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
@@ -214,7 +261,7 @@ dependencyResolutionManagement {
             forRepository {
                 maven {
                     name = "zw3rkCut"
-                    url = repositoryUri
+                    url = configuredRepositoryUri
                     metadataSources {
                         gradleMetadata()
                         mavenPom()
@@ -223,11 +270,12 @@ dependencyResolutionManagement {
                 }
             }
             filter {
-                includeGroup("com.zw3rk.bean")
+                includeGroup(cutGroup)
             }
         }
         mavenCentral {
             content {
+                excludeGroup(cutGroup)
                 excludeGroup("io.iohk.cardano.bean")
             }
         }

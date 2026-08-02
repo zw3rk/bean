@@ -21,6 +21,7 @@ PLUGIN="$ROOT/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts
 PLATFORM="$ROOT/bean-platform/build.gradle.kts"
 ROOT_BUILD="$ROOT/build.gradle.kts"
 SETTINGS="$ROOT/settings.gradle.kts"
+REPOSITORY_SETTINGS="$ROOT/gradle/zw3rk-cut-repository.settings.gradle.kts"
 
 fail() {
   printf '✗ %s\n' "$*" >&2
@@ -46,6 +47,8 @@ forbidden_project() {
 [[ -f "$PLATFORM" ]] || fail "missing bean-platform build: $PLATFORM"
 [[ -f "$ROOT_BUILD" ]] || fail "missing root build: $ROOT_BUILD"
 [[ -f "$SETTINGS" ]] || fail "missing root settings: $SETTINGS"
+[[ -f "$REPOSITORY_SETTINGS" ]] \
+  || fail "missing zw3rk artifact repository settings: $REPOSITORY_SETTINGS"
 
 declare -A FAMILY=()
 declare -A KIND=()
@@ -170,17 +173,18 @@ grep -Fq 'artifactId = familyRow.artifactId' "$PLUGIN" \
 
 [[ "$(grep -Fc 'group = "com.zw3rk.bean"' "$ROOT_BUILD")" -eq 1 ]] \
   || fail "publication group must be com.zw3rk.bean"
-version_formula='val cutVersion = "0.1.0-cut.${sourceSha.take(12)}"'
+version_formula='"0.1.0-cut.${sourceSha.take(12)}"'
 [[ "$(grep -Fc "$version_formula" "$ROOT_BUILD")" -eq 1 ]] \
   || fail "publication version must derive from exact source SHA"
 
 controlled=(
   "$SETTINGS"
+  "$REPOSITORY_SETTINGS"
   "$ROOT_BUILD"
   "$PLUGIN"
   "$PLATFORM"
 )
-for token in mavenLocal includeBuild dependencySubstitution flatDir sourceControl 'files('; do
+for token in mavenLocal includeBuild useTarget 'substitute(' flatDir sourceControl 'files('; do
   if grep -Fq "$token" "${controlled[@]}" 2>/dev/null; then
     fail "forbidden publication fallback token: $token"
   fi

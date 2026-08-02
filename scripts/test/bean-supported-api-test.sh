@@ -358,8 +358,6 @@ for materializer_history_map in \
 done
 
 for cut04_non_census_path in \
-  "architecture-tests/external-consumer-kalxas/build.gradle.kts" \
-  "architecture-tests/external-consumer-bitgongjakso/src/main/java/kr/co/bitgongjakso/cut04/BitgongjaksoConsumerMain.java" \
   "bean-platform/build.gradle.kts" \
   "build.gradle.kts" \
   "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts" \
@@ -474,15 +472,10 @@ R5_CUT04_MANIFEST_ADDITIONS=(
   "$CUT_MATERIALIZER_TEST_MANIFEST_ROW"
   $'classify\tgenerated/shared-contract\tliteral\tlode/handoff/2026-07-26-cut04-local-artifact-production.md\t-\tsplit-coordinator\t-\t-\t-'
   $'classify\tgenerated/shared-contract\tliteral\tlode/reports/2026-07-26-cut04-local-artifact-production.md\t-\tsplit-coordinator\t-\t-\t-'
-  $'classify\tzw3rk-retained\tliteral\tscripts/check-external-consumer-fixtures.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/check-local-artifact-publication.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/generate-local-artifact-evidence.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/materialize-external-consumer-verification.sh\t-\tzw3rk\t-\t-\t-'
-  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer-bitgongjakso.sh\t-\tzw3rk\t-\t-\t-'
-  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer-kalxas.sh\t-\tzw3rk\t-\t-\t-'
-  $'classify\tzw3rk-retained\tliteral\tscripts/run-external-consumer.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/stage-local-artifact-repository.sh\t-\tzw3rk\t-\t-\t-'
-  $'classify\tzw3rk-retained\tliteral\tscripts/test/external-consumer-fixtures-test.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/test/local-artifact-publication-test.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/test/local-artifact-staging-test.sh\t-\tzw3rk\t-\t-\t-'
   $'classify\tzw3rk-retained\tliteral\tscripts/verify-local-artifact-repository.sh\t-\tzw3rk\t-\t-\t-'

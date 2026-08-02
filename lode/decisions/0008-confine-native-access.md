@@ -15,17 +15,13 @@ title: "ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module"
 > **Update (implemented).** The `crypto-ffi-sodium` leaf exists and holds the only
 > native-downcall code (`SodiumVrf`, plus `Bls12381` + `SchnorrBip340Native`); `crypto`
 > is pure-JVM; the blanket `--enable-native-access=ALL-UNNAMED` is gone from the
-> convention plugin. Decision items 1–3 are done — with the allow-list now also
-> including `plutus-uplc` (it uses blst via `crypto-ffi-sodium` for BLS12-381),
-> `benchmark`, `bean-wallet`, `bean-index`, `relay-runtime`, `relay-app`, and the
-> two isolated CUT-04 external-consumer native-smoke fixtures, beyond the
-> `crypto-ffi-sodium`/`node-app`/`storage` named below.
+> convention plugin. Decision items 1–3 are done. In the retained zw3rk repository the allow-list
+> contains `crypto-ffi-sodium`, `plutus-uplc`, `storage`, `node-app`, `node-diagnostics`, and
+> `benchmark`; owner-specific native checks now live in the real downstream repositories.
 > **Item 4 is now done too:** `make verify-rules` runs `native-access-check`
 > (`scripts/check-native-access.sh`) — it fails the build if `--enable-native-access`
 > appears outside the allow-list {crypto-ffi-sodium, plutus-uplc, storage, node-app,
-> benchmark, bean-wallet, bean-index, relay-runtime, relay-app,
-> architecture-tests/external-consumer-kalxas,
-> architecture-tests/external-consumer-bitgongjakso} or blanket in buildSrc.
+> node-diagnostics, benchmark} or blanket in buildSrc.
 
 ## Context
 

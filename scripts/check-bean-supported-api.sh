@@ -724,7 +724,6 @@ sub census_relevant_path {
   my ($path) = @_;
   return 0 if $non_census_architecture_paths{$path};
   return 0 if $cut04_non_census_paths{$path};
-  return 0 if $path =~ m{\Aarchitecture-tests/external-consumer-(?:kalxas|bitgongjakso)/};
   return 1 if $path =~ m{(?:\A|/)src/main/};
   return 1 if $path =~ m{(?:\A|/)(?:settings|build)[.]gradle(?:[.]kts)?\z};
   return 1 if $path =~ m{\AbuildSrc/};

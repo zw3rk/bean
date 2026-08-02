@@ -28,7 +28,7 @@ policy-check:
 	@test -f gradle/verification-metadata.xml
 	@! grep -R -E '(^|[[:space:]])(deploy|publish)([[:space:]]|:)' .github/workflows
 	@! grep -R -E 'permissions:[[:space:]]*write-all|contents:[[:space:]]*write' .github/workflows
-	@! grep -R -E 'SNAPSHOT|mavenLocal\(\)|includeBuild\(|sourceControl|flatDir|files\(|dependencySubstitution|\.\./' \
+	@! grep -R -E 'SNAPSHOT|mavenLocal\(\)|includeBuild\(|sourceControl|flatDir|files\(|useTarget|substitute[[:space:]]*\(|\.\./' \
 	  settings.gradle.kts build.gradle.kts gradle.properties \
 	  buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
 	  gradle/zw3rk-cut-repository.settings.gradle.kts

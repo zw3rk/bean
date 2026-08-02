@@ -5,7 +5,6 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 GENERATOR="$ROOT/scripts/generate-local-artifact-evidence.sh"
 VERIFIER="$ROOT/scripts/verify-local-artifact-repository.sh"
 WRAPPER="$ROOT/scripts/stage-local-artifact-repository.sh"
-CONSUMER="$ROOT/scripts/run-external-consumer.sh"
 TABLE="$ROOT/config/architecture/zw3rk-artifact-family.tsv"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse HEAD)
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
@@ -127,7 +126,6 @@ fresh_repository() {
 [[ -x "$GENERATOR" ]] || fail "missing evidence generator: $GENERATOR"
 [[ -x "$VERIFIER" ]] || fail "missing repository verifier: $VERIFIER"
 [[ -x "$WRAPPER" ]] || fail "missing atomic staging wrapper: $WRAPPER"
-[[ -x "$CONSUMER" ]] || fail "missing standalone consumer runner: $CONSUMER"
 
 positive=$(fresh_repository positive)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$positive"
@@ -297,7 +295,6 @@ first_repeat=$(fresh_repository first-repeat)
 second_repeat=$(fresh_repository second-repeat)
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$first_repeat"
 "$GENERATOR" --write --source-sha "$SOURCE_SHA" --repository "$second_repeat"
-canonical_first_repeat="$(cd "$first_repeat" && pwd -P)"
 tuple="$TMP/artifact-tuple.properties"
 "$VERIFIER" --source-sha "$SOURCE_SHA" \
   --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat" \
@@ -383,57 +380,6 @@ expect_failure "tuple symlink" \
 expect_failure "tuple non-overwrite" "tuple output target already exists" \
   "$VERIFIER" --source-sha "$SOURCE_SHA" \
   --compare-repository "$second_repeat" --tuple-output "$tuple" "$first_repeat"
-
-fake_gradle="$TMP/fake-gradle"
-gradle_capture="$TMP/gradle-capture"
-cat >"$fake_gradle" <<'FAKE_GRADLE'
-#!/usr/bin/env bash
-set -euo pipefail
-for argument in "$@"; do
-  if [[ "$argument" == clean ]]; then
-    printf '%s\n' "$*" >>"$BEAN_TEST_GRADLE_CAPTURE"
-    exit 97
-  fi
-done
-exit 1
-FAKE_GRADLE
-chmod 0755 "$fake_gradle"
-before_consumer_tree=$(
-  (
-    cd "$first_repeat"
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
-  ) | shasum -a 256 | awk '{print $1}'
-)
-for owner in kalxas bitgongjakso; do
-  if BEAN_TEST_GRADLE_CAPTURE="$gradle_capture" GRADLE="$fake_gradle" \
-    "$CONSUMER" --owner "$owner" \
-    --artifact-repository "$first_repeat" --artifact-tuple "$tuple" \
-    >"$TMP/consumer-$owner.out" 2>&1; then
-    fail "$owner exact-tuple fixture unexpectedly completed with a rejecting fake Gradle"
-  fi
-done
-[[ "$(grep -Fc -- "-Pzw3rkCutRepository=$canonical_first_repeat" "$gradle_capture")" -eq 2 ]] \
-  || fail "both owners did not reach the positive cold build with one exact repository"
-[[ "$(grep -Fc -- "-Pzw3rkCutVersion=$VERSION" "$gradle_capture")" -eq 2 ]] \
-  || fail "both owners did not consume one exact immutable version"
-[[ "$(grep -Fc -- "-Pzw3rkCutLedgerSha256=$ledger_sha" "$gradle_capture")" -eq 2 ]] \
-  || fail "both owners did not consume one exact producer ledger"
-after_consumer_tree=$(
-  (
-    cd "$first_repeat"
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
-  ) | shasum -a 256 | awk '{print $1}'
-)
-[[ "$after_consumer_tree" == "$before_consumer_tree" ]] \
-  || fail "exact-repository consumer mode mutated its supplied repository"
-
-rm -f "$gradle_capture"
-expect_failure "consumer tuple mismatch" "artifact tuple ledger SHA-256 mismatch" \
-  env BEAN_TEST_GRADLE_CAPTURE="$gradle_capture" GRADLE="$fake_gradle" \
-  "$CONSUMER" --owner kalxas \
-  --artifact-repository "$first_repeat" --artifact-tuple "$bad_tuple"
-[[ ! -e "$gradle_capture" ]] \
-  || fail "consumer invoked Gradle after rejecting a mismatched artifact tuple"
 
 existing_target="$TMP/existing-target"
 mkdir "$existing_target"

@@ -7,12 +7,14 @@ This CUT-08 repository contains the complete zw3rk bean node source: `bean-platf
 unconditional. Wallet, relay/swarm, control-plane, sentry, ClickHouse, indexer, analytics, and
 owner-operations source is intentionally absent and owned by the downstream repositories.
 
-The committed dependency helper keeps this root on in-tree zw3rk projects. Repository settings
-require an exact local artifact URI, immutable cut version, and producer checksum ledger; Gradle
-also verifies the committed third-party dependency metadata. Configure
-`ZW3RK_ARTIFACT_REPOSITORY_URI`, `ZW3RK_ARTIFACT_VERSION`, and
-`ZW3RK_ARTIFACT_LEDGER_SHA256`, then use `make check`. `make cut-cold-check` additionally requires
-an absolute, nonexistent `GRADLE_USER_HOME` and proves strict empty-cache resolution.
+The committed dependency helper keeps this root on in-tree zw3rk projects. Ordinary retained-node
+builds therefore need no owner-artifact environment. If a build resolves an external
+`com.zw3rk.bean` coordinate, repository settings demand and verify an exact local artifact
+URI, immutable cut version, and producer checksum ledger at resolution time. Gradle also verifies
+the committed third-party dependency metadata. Configure `ZW3RK_ARTIFACT_REPOSITORY_URI`,
+`ZW3RK_ARTIFACT_VERSION`, and `ZW3RK_ARTIFACT_LEDGER_SHA256` for external-consumer and cold-owner
+proofs. `make cut-cold-check` additionally requires an absolute, nonexistent `GRADLE_USER_HOME`
+and proves strict empty-cache resolution.
 
 The shared `LICENSE` and license header remain byte-exact materializer inputs. This repository
 carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the

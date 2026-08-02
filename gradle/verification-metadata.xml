@@ -5,7 +5,7 @@
       <verify-signatures>false</verify-signatures>
       <trusted-artifacts>
          <!-- ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER -->
-         <trust group="com.zw3rk.bean" reason="Exclusive local repository; exact version and every ledger-bound byte are verified during settings evaluation."/>
+         <trust group="com.zw3rk.bean" reason="Exclusive local repository; exact version and every ledger-bound byte are verified when an external owner coordinate resolves."/>
       </trusted-artifacts>
    </configuration>
    <components>

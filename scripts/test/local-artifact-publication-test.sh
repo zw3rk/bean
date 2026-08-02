@@ -55,6 +55,7 @@ fresh_positive() {
   mkdir -p \
     "$repository/config/architecture" \
     "$repository/buildSrc/src/main/kotlin" \
+    "$repository/gradle" \
     "$repository/bean-platform"
   write_family "$repository"
   {
@@ -65,6 +66,8 @@ fresh_positive() {
     printf '"node-diagnostics", "node-diffusion", "node-observability-api", '
     printf '"plutus-uplc", "storage")\n'
   } >"$repository/settings.gradle.kts"
+  printf '// fixture zw3rk artifact repository boundary\n' \
+    >"$repository/gradle/zw3rk-cut-repository.settings.gradle.kts"
   {
     printf 'val sourceSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
     # shellcheck disable=SC2016
@@ -244,7 +247,7 @@ mv "$missing_publish_plugin/buildSrc/src/main/kotlin/cardano-bean.local-publicat
 expect_failure "missing maven-publish plugin" "$missing_publish_plugin" \
   "local-publication convention lacks maven-publish plugin"
 
-for forbidden_token in mavenLocal includeBuild dependencySubstitution flatDir sourceControl; do
+for forbidden_token in mavenLocal includeBuild useTarget 'substitute(' flatDir sourceControl; do
   fixture=$(fresh_positive "fallback-$forbidden_token")
   printf '%s()\n' "$forbidden_token" >>"$fixture/settings.gradle.kts"
   expect_failure "forbidden fallback $forbidden_token" "$fixture" \

@@ -1313,11 +1313,23 @@ sub mapped_path {
   return $rename{$path} // $path;
 }
 
+sub owner_namespace_path {
+  my ($owner, $path) = @_;
+  if ($owner eq "bitgongjakso") {
+    $path =~ s{/io/(?:zw3rk|iog)/cardano/bean/}{/kr/co/bitgongjakso/cardano/};
+  } elsif ($owner eq "kalxas") {
+    $path =~ s{/io/(?:zw3rk|iog)/cardano/bean/}{/com/kalxas/cardano/};
+  }
+  return $path;
+}
+
 my (%old_exact, %symbol_policy, %old_artifact, %old_configuration);
 for my $row (@old) {
   if ($row->{kind} eq "type") {
     my %mapped = %$row;
     $mapped{consumer_path} = mapped_path($mapped{consumer_path});
+    $mapped{consumer_path} =
+      owner_namespace_path($mapped{consumer_owner}, $mapped{consumer_path});
     $mapped{provider_source} = mapped_path($mapped{provider_source});
     $mapped{consumer_project} =
       project_for_path($mapped{consumer_path}, $mapped{consumer_project});
@@ -1390,6 +1402,7 @@ while (my $line = <$obs>) {
   chomp $line;
   my @f = split(/\t/, $line, -1);
   next unless @f == 8 && $f[3] eq "production";
+  $f[2] = owner_namespace_path($f[0], $f[2]);
   my $key = join("\t", @f[0,1,2,4,5,6]);
   $observation{$key}{fields} = [@f[0,1,2,4,5,6]];
   $observation{$key}{evidence}{$f[7]} = 1;
