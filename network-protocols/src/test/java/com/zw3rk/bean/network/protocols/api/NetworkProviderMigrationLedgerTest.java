@@ -124,6 +124,9 @@ final class NetworkProviderMigrationLedgerTest {
     Map<String, CensusRow> currentTopRows = new LinkedHashMap<>();
     for (CensusRow row : census.values()) {
       Family family = FAMILIES.get(row.purpose());
+      if (isDownstream(row)) {
+        assertEquals(family, familyForSymbol(row), row.id());
+      }
       if (isDownstream(row) && family != null && row.providerSymbol().equals(family.top())) {
         currentTopRows.put(row.id(), row);
       }
@@ -232,7 +235,19 @@ final class NetworkProviderMigrationLedgerTest {
             ".*\\.(Responders|RelayServer|KeepAliveServer|BlockFetchServer|ChainSyncServer|"
                 + "PeerSharingServer|TxSubmission2Server)$")
         || symbol.matches(".*\\.(PeerSelectionLoop|MutablePeerMetrics)$")
-        || (row.classification().equals("prohibited") && symbol.contains(".leios."));
+        || symbol.contains(".leios.");
+  }
+
+  private static Family familyForSymbol(CensusRow row) {
+    List<Family> matches =
+        FAMILIES.values().stream()
+            .filter(
+                family ->
+                    row.providerSymbol().equals(family.top())
+                        || row.providerSymbol().startsWith(family.top() + "."))
+            .toList();
+    assertTrue(matches.size() <= 1, row.id());
+    return matches.isEmpty() ? null : matches.getFirst();
   }
 
   private static Map<String, CensusRow> censusRows(Path path) throws IOException {
