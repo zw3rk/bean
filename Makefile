@@ -13,9 +13,10 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 
 help:
 	@printf '%s\n' \
-	  'policy-check  Validate structural no-cut/no-publish root policy' \
-	  'cut-cold-preflight/cut-cold-check  Fail-closed cold dependency proof (currently metadata-blocked)' \
-	  'build/check/publish/release/deploy/materialize  Intentionally blocked'
+	  'policy-check  Validate the retained zw3rk node boundary' \
+	  'build/check  Build or test the retained node with exact artifact inputs' \
+	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
+	  'publish/release/deploy/materialize  Intentionally blocked'
 
 policy-check:
 	@test -f settings.gradle.kts
@@ -34,7 +35,7 @@ policy-check:
 	@grep -Fq 'ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER' \
 	  gradle/verification-metadata.xml
 	@printf '%s\n' 'READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
-	@printf '%s\n' 'NOT_D01B_NOT_CUT_AUTHORITY'
+	@printf '%s\n' 'READY_ZW3RK_NODE_ONLY'
 
 cut-cold-preflight: policy-check
 	@test -n "$$ZW3RK_ARTIFACT_REPOSITORY_URI"
@@ -71,6 +72,12 @@ cut-cold-check: cut-cold-preflight
 	$(GRADLE) --no-daemon --no-build-cache --max-workers=1 --refresh-dependencies \
 	  --dependency-verification strict clean check
 
-build check publish release deploy materialize:
-	@printf '%s\n' 'STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED — NOT_D01B_NOT_CUT_AUTHORITY' >&2
+build:
+	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict build
+
+check:
+	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict check
+
+publish release deploy materialize:
+	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2
 	@exit 1

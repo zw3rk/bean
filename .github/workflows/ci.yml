@@ -1,4 +1,4 @@
-name: structural-boundary-static-policy
+name: retained-node-static-policy
 
 on:
   workflow_dispatch:
@@ -18,12 +18,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check structural overlay policy
+      - name: Check retained node policy
         run: make policy-check
-      - name: Authority sentinel
-        run: test "NOT_D01B_NOT_CUT_AUTHORITY" = "NOT_D01B_NOT_CUT_AUTHORITY"
+      - name: Boundary sentinel
+        run: test "READY_ZW3RK_NODE_ONLY" = "READY_ZW3RK_NODE_ONLY"
 
-# NOT_D01B_NOT_CUT_AUTHORITY. This manual structural workflow has no secrets, write permission,
-# artifact publication, deployment, product build, or live-system job.
-# Readiness: STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED.
+# This manual retained-node workflow has no secrets, write permission, artifact publication,
+# deployment, product build, or live-system job.
+# Readiness: READY_ZW3RK_NODE_ONLY.
 # Legal readiness: READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY.

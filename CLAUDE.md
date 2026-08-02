@@ -1,6 +1,6 @@
 # zw3rk bean repository guidance
 
-This is the structural root policy for the Bean node product described by ADR-0040.
+This is the materialized zw3rk bean node repository described by ADR-0040.
 
 ## Boundary
 
@@ -11,12 +11,13 @@ This is the structural root policy for the Bean node product described by ADR-00
 
 ## Authority
 
-`NOT_D01B_NOT_CUT_AUTHORITY` applies. This overlay is
-`STRUCTURAL_ROOT_ONLY_NOT_MATERIALIZED`; no source cut, artifact publication, remote creation,
-credential access, or deployment is authorized.
+The retained source boundary is `READY_ZW3RK_NODE_ONLY`. Local development, build, test, native
+verification, and distribution verification are authorized. Artifact publication, remote
+creation, credential access, deployment, and live-system changes require separate authority.
 Legal readiness is `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
 ## Verification
 
-Run `make policy-check` for this overlay. Build, check, publish, release, deploy, and materialize
-targets fail closed until a separately reviewed materialized root replaces this structural policy.
+Run `make policy-check` for the static boundary policy. With the exact immutable artifact
+environment configured, run `make check` or the stricter empty-cache `make cut-cold-check`.
+Publication, release, deployment, and materialization targets remain fail-closed.
