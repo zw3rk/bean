@@ -480,7 +480,8 @@ public final class StakeDelegationCerts {
               // OPTIONAL leios_key (Leios prototype-2026w30, protocol version ≥ 12 ⇒ Dijkstra).
               // Must be consumed BEFORE pledge or every later field shifts by one; reading pledge
               // positionally here is what wedged the live magic-164 producer for ~58h.
-              int leiosKeyFields = PoolParameters.skipOptionalLeiosKey(r);
+              PoolParameters.LeiosKeySlot leiosKey = PoolParameters.readOptionalLeiosKey(r);
+              int leiosKeyFields = leiosKey.consumed();
               long pledge = r.readUInt();
               long cost = r.readUInt();
               Ratio margin = readUnitInterval(r); // tag 30 [num, den]
@@ -506,7 +507,8 @@ public final class StakeDelegationCerts {
                       poolId,
                       vrf,
                       new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)
-                          .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata)));
+                          .withRawWire(Optional.of(rawRelays), Optional.ofNullable(rawMetadata))
+                          .withLeiosKey(leiosKey.rawKey()));
               poolRegistrations.add(p);
               ordered.add(p);
               // 7 params + relays (+ metadata) (+ the optional leios_key slot) read here

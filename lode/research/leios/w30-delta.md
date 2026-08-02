@@ -93,6 +93,7 @@ All four sites read/write `pool_params` **positionally**, hard-assuming exactly 
 | `ledger-conway/…/StakeDelegationCerts.java:482` | `case 3` → `long pledge = r.readUInt()` immediately after `vrf` | `CborException` when position 3 is a 2-element array; the metadata index test `(read + 8) < n` is also off by one |
 | `ledger-conway/…/ConwayTx.java:585` | `case 3` witness path, same `r.readUInt()`; then `skipItems(r, rest - 9)` | same throw, then reader desync across the remaining certs |
 | `node-app/…/localclient/StakingQueryCodec.java:333` | `writeArrayHeader(9)` for the `GetStakePoolParams` / `GetPoolState` replies | byte-exactness vs a stock cardano-node breaks for any pool carrying a leios key |
+| ⚠️ **unverified locally** | the exact `EncCBOR` shape upstream emits for `LeiosKey` | the pinned `cardano-ledger` checkout predates the Leios prototype branch, so `withStakePoolParamsFlatEncoding` could not be read directly. bean re-emits the **verbatim registration bytes**, which is byte-exact for anything upstream itself encoded; a pool that registered a non-canonical (e.g. indefinite-length) key would diverge from a node that re-encodes canonically. No such registration is known — confirm against `fb8d6f8a8` when it is available |
 | `bean-wallet/…/reg/PoolRegistration.java:138` | `writeArrayHeader(10)` for `[3, …9 params]` | bean cannot register a BLS key for any of its 20 magic-164 pools |
 
 `PoolParameters` (the record) has no field for it, and `SnapshotLoader.loadPoolParameters` /
@@ -214,15 +215,23 @@ bitfield/aggregate layout, EB map encoding and `eb_size` formula, and the 12-fie
 
 ## Suggested order of work
 
-1. Make both `pool_registration` cert decoders length-tolerant and peek-based
+1. ~~Make both `pool_registration` cert decoders length-tolerant and peek-based
    (`StakeDelegationCerts`, `ConwayTx`), with positive/negative tests and a regression for an
-   11-element pv-12 cert. **This is the only item that can break a live follow.**
-2. Add `Optional<LeiosKey>` to `PoolParameters` and thread it through `StakingQueryCodec`
-   (9-or-10 element `StakePoolParams` at pv ≥ 12).
+   11-element pv-12 cert.~~ **DONE** — `PoolParameters.readOptionalLeiosKey` (peek-based, was
+   `skipOptionalLeiosKey`) + `Regression_w30_pool_params_leios_key`.
+2. ~~Add `Optional<LeiosKey>` to `PoolParameters` and thread it through `StakingQueryCodec`
+   (9-or-10 element `StakePoolParams` at pv ≥ 12).~~ **DONE** — captured as
+   `PoolParameters.rawLeiosKey` (the verbatim slot bytes, like `rawRelays`/`rawMetadata`, so no
+   guess is made about upstream's encoder shape), re-emitted by `StakingQueryCodec.writeStakePool`
+   between `vrf_keyhash` and `pledge`, and persisted by `LedgerStateCheckpointCodec` v4 (the
+   pool-params entry is 8 elements without a key and 9 with, so v2/v3 checkpoints still decode) —
+   otherwise a restart would silently downgrade a key-bearing pool's reply back to 9 elements.
 3. Add the 48-byte ledger possession proof to `BlsVote` and the `leios_key` slot to
-   `bean-wallet`'s `PoolRegistration`.
-4. Harden `DemoLeiosNotify` key 1 to accept-and-ignore an arbitrary payload.
-5. Drop the cert-XOR-announce assumption on bean's validate side.
+   `bean-wallet`'s `PoolRegistration`. **Not in this repository** — `bean-wallet` is outside the
+   retained zw3rk node boundary; only the `BlsVote` half is in scope here, and it is a *produce*-side
+   concern (registering a key), not a decode/serve one.
+4. Harden `DemoLeiosNotify` key 1 to accept-and-ignore an arbitrary payload. **Open.**
+5. Drop the cert-XOR-announce assumption on bean's validate side. **Open.**
 
 ## Open / unverified
 

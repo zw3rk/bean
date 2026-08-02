@@ -588,9 +588,11 @@ public final class ConwayTx {
               witnesses.add(operator);
               byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
               // OPTIONAL leios_key (Leios prototype-2026w30, protocol version >= 12 => Dijkstra):
-              // consume it before pledge, else every later field shifts by one. See
-              // PoolParameters#skipOptionalLeiosKey and lode/research/leios/w30-delta.md.
-              int leiosKeyFields = PoolParameters.skipOptionalLeiosKey(r);
+              // consume it before pledge, else every later field shifts by one. This pass collects
+              // witnesses only, so the captured key bytes are discarded here — the fold reader in
+              // StakeDelegationCerts is the one that carries them onto the PoolParameters. See
+              // PoolParameters#readOptionalLeiosKey and lode/research/leios/w30-delta.md.
+              int leiosKeyFields = PoolParameters.readOptionalLeiosKey(r).consumed();
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
               long cost = r.readUInt();

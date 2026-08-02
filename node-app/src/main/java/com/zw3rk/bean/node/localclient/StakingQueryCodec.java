@@ -321,20 +321,28 @@ final class StakingQueryCodec {
   }
 
   /**
-   * Append a pool's 9-element {@code StakePoolParams} CBORGroup array:
+   * Append a pool's {@code StakePoolParams} CBORGroup array:
    *
    * <pre>
-   *   [ poolId(b28), vrf(b32), pledge(uint), cost(uint), margin(#6.30([num,den])),
-   *     rewardAccount(b29), owners(set<b28>), relays([*relay]), metadata(null / [url,hash]) ]
+   *   [ poolId(b28), vrf(b32), ?leios_key([bstr96,bstr48]), pledge(uint), cost(uint),
+   *     margin(#6.30([num,den])), rewardAccount(b29), owners(set<b28>), relays([*relay]),
+   *     metadata(null / [url,hash]) ]
    * </pre>
+   *
+   * <p>Nine elements, or ten for a pool that registered a Leios key. The Leios {@code
+   * prototype-2026w30} ledger inserted {@code ? leios_key} between {@code vrf_keyhash} and {@code
+   * pledge} at protocol version ≥ 12 (Dijkstra); its encoder <em>omits</em> the slot entirely when
+   * there is no key rather than emitting a {@code nil} filler, so a Conway (pv-11) reply stays
+   * byte-unchanged. The bytes captured at registration are re-emitted verbatim, exactly as {@code
+   * relays}/{@code metadata} are. See {@code lode/research/leios/w30-delta.md}.
    */
   static void writeStakePool(CborWriter w, StakePoolParam p) {
     PoolParameters pp = p.params();
-    w.writeArrayHeader(9)
+    w.writeArrayHeader(pp.rawLeiosKey().isPresent() ? 10 : 9)
         .writeBytes(p.poolId())
-        .writeBytes(p.vrfKeyHash())
-        .writeUInt(pp.pledge())
-        .writeUInt(pp.cost());
+        .writeBytes(p.vrfKeyHash());
+    pp.rawLeiosKey().ifPresent(w::writeEncoded);
+    w.writeUInt(pp.pledge()).writeUInt(pp.cost());
     writeUnitInterval(w, pp.margin());
     w.writeBytes(rewardAccountBytes(pp.rewardAccount(), p.networkId()));
     writeOwnerSet(w, pp.owners());

@@ -73,12 +73,18 @@ public final class LedgerStateCheckpointCodec {
    * (stakeDeposits, bootstrapStakeDeposits, currentPoolParams, poolDeposit, govActionLifetime,
    * proposalDeposits) — a completeness fix. v3 (WP12) extends each stake snapshot with its frozen
    * pool set ({@code StakeSnapshot.poolVrfs} — cardano-ledger's {@code ssStakePoolsSnapShot}), the
-   * set {@code nesPd}/the Leios committee filter by; a v2 checkpoint decodes with {@code null}
-   * pool sets (legacy fallback to the live registration map) until the next self-frozen boundary.
+   * set {@code nesPd}/the Leios committee filter by; a v2 checkpoint decodes with {@code null} pool
+   * sets (legacy fallback to the live registration map) until the next self-frozen boundary. v4
+   * carries each pool's optional {@code leios_key} (the Leios {@code prototype-2026w30} {@code
+   * pool_params} field) so a restart does not downgrade a key-bearing pool's {@code
+   * GetStakePoolParams} reply; the pool-parameters entry is self-describing (8 elements without the
+   * key, 9 with), so a v2/v3 checkpoint decodes unchanged with no key.
    */
-  public static final int FORMAT_VERSION = 3;
+  public static final int FORMAT_VERSION = 4;
 
-  /** The prior version v3 still decodes (snapshots then carry no frozen pool set). */
+  /** The prior versions v4 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V3 = 3;
+
   private static final int FORMAT_VERSION_V2 = 2;
 
   /** Top-level array arity: {@code [magic, version, <17 payload fields>]}. */
@@ -185,7 +191,11 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static void writePoolParameters(CborWriter w, PoolParameters p) {
-    w.writeArrayHeader(8).writeUInt(p.pledge()).writeUInt(p.cost());
+    // Self-describing arity: 9 when the pool registered a w30 leios_key, 8 otherwise — so a
+    // keyless pool's bytes are identical to v3's and a v2/v3 checkpoint still decodes.
+    w.writeArrayHeader(p.rawLeiosKey().isPresent() ? 9 : 8)
+        .writeUInt(p.pledge())
+        .writeUInt(p.cost());
     writeRatio(w, p.margin());
     writeCredential(w, p.rewardAccount());
     w.writeArrayHeader(p.owners().size());
@@ -198,6 +208,7 @@ public final class LedgerStateCheckpointCodec {
     }
     writeOptionalBytes(w, p.rawRelays());
     writeOptionalBytes(w, p.rawMetadata());
+    p.rawLeiosKey().ifPresent(w::writeBytes);
   }
 
   private static void writeRelay(CborWriter w, Relay r) {
@@ -310,7 +321,7 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) {
+    if (version != FORMAT_VERSION && version != FORMAT_VERSION_V3 && version != FORMAT_VERSION_V2) {
       throw new IllegalStateException("unsupported ledger checkpoint version: " + version);
     }
     Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r, version);
@@ -418,7 +429,12 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static PoolParameters readPoolParameters(CborReader r) {
-    requireArray(r, 8, "pool parameters");
+    // 8 without the optional w30 leios_key, 9 with it — the arity is the discriminant, so v2/v3
+    // checkpoints (always 8) decode unchanged.
+    long arity = r.readArrayHeader();
+    if (arity != 8 && arity != 9) {
+      throw new IllegalStateException("pool parameters expected 8 or 9 entries but found " + arity);
+    }
     long pledge = r.readUInt();
     long cost = r.readUInt();
     Ratio margin = readRatio(r);
@@ -435,8 +451,9 @@ public final class LedgerStateCheckpointCodec {
     }
     Optional<byte[]> rawRelays = readOptionalBytes(r);
     Optional<byte[]> rawMetadata = readOptionalBytes(r);
+    Optional<byte[]> rawLeiosKey = arity == 9 ? Optional.of(readBytes(r)) : Optional.empty();
     return new PoolParameters(
-        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata);
+        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata, rawLeiosKey);
   }
 
   private static Relay readRelay(CborReader r) {

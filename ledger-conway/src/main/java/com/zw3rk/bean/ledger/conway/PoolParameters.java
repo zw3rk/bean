@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.List;
 import java.util.Optional;
 
@@ -48,9 +50,14 @@ import java.util.Optional;
  * callers that do not need byte-exactness) leaves them absent and the codec falls back to
  * re-encoding {@link #relays} + a {@code null} metadata.
  *
- * <p>The {@code rawRelays}/{@code rawMetadata} accessors return the stored array directly (a
- * reference, not a copy) for the hot re-emit path; callers must not mutate it. The compact
- * constructor defensively copies on the way in.
+ * <p>{@code rawLeiosKey} is captured the same way and for the same reason: the Leios {@code
+ * prototype-2026w30} ledger added an optional {@code leios_key} to {@code pool_params} at protocol
+ * version ≥ 12, and re-emitting the registration bytes keeps the reply byte-exact without bean
+ * having to model the key or guess upstream's encoder shape.
+ *
+ * <p>The {@code rawRelays}/{@code rawMetadata}/{@code rawLeiosKey} accessors return the stored
+ * array directly (a reference, not a copy) for the hot re-emit path; callers must not mutate it.
+ * The compact constructor defensively copies on the way in.
  */
 public record PoolParameters(
     long pledge,
@@ -60,7 +67,8 @@ public record PoolParameters(
     List<Credential> owners,
     List<Relay> relays,
     Optional<byte[]> rawRelays,
-    Optional<byte[]> rawMetadata) {
+    Optional<byte[]> rawMetadata,
+    Optional<byte[]> rawLeiosKey) {
 
   public PoolParameters {
     owners = List.copyOf(owners);
@@ -69,6 +77,7 @@ public record PoolParameters(
     // otherwise).
     rawRelays = rawRelays == null ? Optional.empty() : rawRelays.map(byte[]::clone);
     rawMetadata = rawMetadata == null ? Optional.empty() : rawMetadata.map(byte[]::clone);
+    rawLeiosKey = rawLeiosKey == null ? Optional.empty() : rawLeiosKey.map(byte[]::clone);
   }
 
   /**
@@ -91,6 +100,17 @@ public record PoolParameters(
   }
 
   /**
+   * The verbatim {@code leios_key} slot CBOR ({@code [bstr96, bstr48]}) captured at registration,
+   * if the pool registered one. Empty both when the slot was absent and when it was an explicit
+   * {@code nil} — upstream models each as {@code SNothing} and its encoder emits neither. <b>The
+   * returned array is the stored reference, not a copy</b> — do not mutate it.
+   */
+  @Override
+  public Optional<byte[]> rawLeiosKey() {
+    return rawLeiosKey;
+  }
+
+  /**
    * Full parameters including relays but <em>without</em> the byte-exact raw sub-CBOR (the codec
    * re-encodes {@link #relays} + a {@code null} metadata). Retained for callers/tests that do not
    * need byte-identical re-emission.
@@ -102,7 +122,16 @@ public record PoolParameters(
       Credential rewardAccount,
       List<Credential> owners,
       List<Relay> relays) {
-    this(pledge, cost, margin, rewardAccount, owners, relays, Optional.empty(), Optional.empty());
+    this(
+        pledge,
+        cost,
+        margin,
+        rewardAccount,
+        owners,
+        relays,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty());
   }
 
   /** Parameters with no relays (snapshot reward-state rows + reward-only callers). */
@@ -118,12 +147,33 @@ public record PoolParameters(
    */
   public PoolParameters withRawWire(Optional<byte[]> rawRelays, Optional<byte[]> rawMetadata) {
     return new PoolParameters(
-        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata);
+        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata, rawLeiosKey);
   }
 
   /**
+   * The same parameters carrying the verbatim {@code leios_key} slot captured at registration (the
+   * Leios {@code prototype-2026w30} {@code pool_params} field, protocol version ≥ 12) — so the N2C
+   * {@code GetStakePoolParams}/{@code GetPoolState} replies can re-emit it byte-exactly. Pass
+   * {@link Optional#empty()} for a pool that registered no key.
+   */
+  public PoolParameters withLeiosKey(Optional<byte[]> rawLeiosKey) {
+    return new PoolParameters(
+        pledge, cost, margin, rewardAccount, owners, relays, rawRelays, rawMetadata, rawLeiosKey);
+  }
+
+  /**
+   * The outcome of reading the optional {@code leios_key} slot: how many CBOR items it consumed (0
+   * or 1) and — when the slot held a real key — its verbatim bytes, for byte-exact re-emission.
+   *
+   * @param consumed items the slot occupied in the enclosing {@code pool_params} array
+   * @param rawKey the verbatim {@code [bstr96, bstr48]} CBOR, empty for an absent or {@code nil}
+   *     slot (both are upstream's {@code SNothing}). The accessor returns the stored reference.
+   */
+  record LeiosKeySlot(int consumed, Optional<byte[]> rawKey) {}
+
+  /**
    * Validate and consume the OPTIONAL {@code leios_key} slot of {@code pool_params} if present,
-   * returning the number of CBOR items consumed (0 or 1).
+   * capturing its verbatim bytes.
    *
    * <p>The Leios {@code prototype-2026w30} ledger (cardano-ledger {@code fb8d6f8a8}) inserted
    * {@code ? leios_key : leios_key/ nil} between {@code vrf_keyhash} and {@code pledge}, gated on
@@ -139,31 +189,42 @@ public record PoolParameters(
    *       nothing.
    * </ul>
    *
-   * <p>The key itself is not modelled: bean does not yet use the on-chain Leios key (upstream's
-   * committee still derives each pool's voting key from its pool id, and no era rule validates the
-   * possession proof), so tolerating the slot is sufficient to keep the fold advancing. Capturing
-   * it — needed before {@code GetStakePoolParams} can stay byte-exact against a stock node for a
-   * key-bearing pool — is tracked in {@code lode/research/leios/w30-delta.md}.
+   * <p>bean does not <em>use</em> the on-chain Leios key yet — upstream's committee still derives
+   * each pool's voting key from its pool id, and no era rule validates the possession proof — but
+   * the bytes are captured verbatim, like {@code relays}/{@code metadata}, so the N2C {@code
+   * GetStakePoolParams}/{@code GetPoolState} replies stay byte-exact against a stock node for a
+   * key-bearing pool. Re-emitting the captured bytes rather than a re-encoding also keeps bean out
+   * of the business of guessing upstream's encoder shape. Wire reference: {@code
+   * lode/research/leios/w30-delta.md}.
    */
-  static int skipOptionalLeiosKey(CborReader r) {
+  static LeiosKeySlot readOptionalLeiosKey(CborReader r) {
     int major = r.peekMajorType();
     if (major == 4) {
-      long fields = r.readArrayHeader();
-      if (fields != 2 && fields != -1) {
-        throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
-      }
-      requireLeiosKeyBytes(r, 96, "verification key");
-      requireLeiosKeyBytes(r, 48, "possession proof");
-      if (fields == -1 && !r.tryReadBreak()) {
-        throw new CborException("indefinite leios_key must end after exactly 2 items");
-      }
-      return 1;
+      // Capture first, then validate the captured bytes: one pass over the reader, and the stored
+      // slot is exactly what the chain carried.
+      byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      requireWellFormedLeiosKey(raw);
+      return new LeiosKeySlot(1, Optional.of(raw));
     }
     if (major == 7) {
       r.readNull(); // exact 0xF6 only; booleans/undefined/other simple values are malformed here
-      return 1;
+      return new LeiosKeySlot(1, Optional.empty());
     }
-    return 0;
+    return new LeiosKeySlot(0, Optional.empty());
+  }
+
+  /** Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]}. */
+  private static void requireWellFormedLeiosKey(byte[] raw) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    long fields = r.readArrayHeader();
+    if (fields != 2 && fields != -1) {
+      throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
+    }
+    requireLeiosKeyBytes(r, 96, "verification key");
+    requireLeiosKeyBytes(r, 48, "possession proof");
+    if (fields == -1 && !r.tryReadBreak()) {
+      throw new CborException("indefinite leios_key must end after exactly 2 items");
+    }
   }
 
   private static void requireLeiosKeyBytes(CborReader r, long expected, String component) {

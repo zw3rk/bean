@@ -366,6 +366,43 @@ final class LedgerStateCheckpointCodecTest {
     assertEquals(orig.pots(), restored.pots(), "pots identical after the boundary");
   }
 
+  /**
+   * A restart must not silently downgrade a key-bearing pool's {@code GetStakePoolParams} reply
+   * back to the pre-w30 nine-element group: the captured {@code leios_key} has to survive the
+   * checkpoint like {@code rawRelays}/{@code rawMetadata} do.
+   */
+  @Test
+  void leiosKeySurvivesTheCheckpointRoundTrip() {
+    byte[] keyed = filled(28, 0xAA);
+    byte[] keyless = filled(28, 0xBB);
+    byte[] rawLeiosKey =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(filled(96, 0xC1))
+            .writeBytes(filled(48, 0xD2))
+            .toByteArray();
+    LedgerState orig = new LedgerState();
+    orig.seedPoolParams(
+        new HashMap<>(
+            Map.of(
+                hex(keyed),
+                new PoolParameters(
+                        1_000L, 340L, Ratio.of(1, 50), key(0x99), List.of(key(0x77)), List.of())
+                    .withLeiosKey(Optional.of(rawLeiosKey)),
+                hex(keyless),
+                new PoolParameters(
+                    2_000L, 340L, Ratio.of(2, 50), script(0x88), List.of(key(0x66)), List.of()))));
+
+    Map<String, PoolParameters> decoded =
+        LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(orig.snapshot()))
+            .poolParams();
+    assertArrayEquals(
+        rawLeiosKey,
+        decoded.get(hex(keyed)).rawLeiosKey().orElseThrow(),
+        "the verbatim leios_key must round-trip");
+    assertTrue(decoded.get(hex(keyless)).rawLeiosKey().isEmpty(), "a keyless pool stays keyless");
+  }
+
   @Test
   void encodeIsDeterministicAndByteExactAcrossReencode() {
     LedgerState orig = buildRich();
