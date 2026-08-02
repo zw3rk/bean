@@ -86,6 +86,15 @@ for owner in bitgongjakso kalxas; do
     || fail "$owner template unexpectedly contains the zw3rk-only local-publication convention"
 done
 
+grep -Fq 'version = exactZw3rkArtifactVersion' \
+  "$ROOT/config/architecture/zw3rk-root-template/build.gradle.kts" \
+  || fail "zw3rk template does not use the exact immutable artifact version for retained projects"
+for owner in bitgongjakso kalxas; do
+  grep -Fq 'version = "0.0.0-structural"' \
+    "$ROOT/config/architecture/$owner-root-template/build.gradle.kts" \
+    || fail "$owner template lost its structural non-release version"
+done
+
 output=$("$CHECKER" "$ROOT" 2>&1) \
   || fail "current owner root templates failed: $output"
 repeat=$("$CHECKER" "$ROOT" 2>&1) \
