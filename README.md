@@ -16,6 +16,19 @@ the committed third-party dependency metadata. Configure `ZW3RK_ARTIFACT_REPOSIT
 proofs. `make cut-cold-check` additionally requires an absolute, nonexistent `GRADLE_USER_HOME`
 and proves strict empty-cache resolution.
 
+The accepted Phase 2 producer source and immutable local artifact tuple are:
+
+```text
+ZW3RK_ARTIFACT_VERSION=0.1.0-cut.05568ff73ea6
+ZW3RK_ARTIFACT_LEDGER_SHA256=d11ed100d6feb19f9f378ed5dad1136e580a6abfd4f24f59c9dfe4c3dd25490d
+producer_source_sha=05568ff73ea693944357deba23d846ad419b6919
+repository_tree_sha256=799b81c9e1c56c4adb5b086b6ced1995b262c354be7dc7a60fbe7014d68a5ce7
+```
+
+Set `ZW3RK_ARTIFACT_REPOSITORY_URI` to a verified local repository with that exact tree digest; the
+URI is deliberately not committed because it is machine-local. The artifact version names the
+producer source commit, even when later documentation-only commits are present on `master`.
+
 The shared `LICENSE` and license header remain byte-exact materializer inputs. This repository
 carries the owner-specific `NOTICE` granted by all three owners; downstream notices retain the
 upstream zw3rk pte. ltd. attribution required by Apache-2.0 section 4(d).
