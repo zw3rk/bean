@@ -16,6 +16,22 @@ the committed third-party dependency metadata. Configure `ZW3RK_ARTIFACT_REPOSIT
 proofs. `make cut-cold-check` additionally requires an absolute, nonexistent `GRADLE_USER_HOME`
 and proves strict empty-cache resolution.
 
+For example, this retained-source compilation succeeds with all owner-artifact inputs absent:
+
+```sh
+env -u ZW3RK_ARTIFACT_REPOSITORY_URI \
+  -u ZW3RK_ARTIFACT_VERSION \
+  -u ZW3RK_ARTIFACT_LEDGER_SHA256 \
+  nix develop -c gradle :cbor:compileJava
+```
+
+`architecture-tests/external-consumer-node-diagnostics` is a standalone Gradle fixture, not an
+included root project. Run it with `--project-dir` and the exact `-Pzw3rkCutRepository` and
+`-Pzw3rkCutVersion` values. It fails closed when either property is absent and verifies that the
+published `node-diagnostics` artifact has no compile-dependency leak. The root settings independently
+require and verify all three environment inputs when any external `com.zw3rk.bean` coordinate
+is resolved.
+
 The accepted Phase 2 producer source and immutable local artifact tuple are:
 
 ```text

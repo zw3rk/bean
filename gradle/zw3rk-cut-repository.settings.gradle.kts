@@ -11,7 +11,8 @@ import org.gradle.api.artifacts.DependencySubstitution
 import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.initialization.resolve.RepositoriesMode
 
-fun requiredCutEnvironment(name: String): String =
+// Called only through verifiedCutRepositoryAtResolution after an external zw3rk selector is observed.
+fun requiredCutEnvironmentAtResolution(name: String): String =
     providers
         .environmentVariable(name)
         .orNull
@@ -46,7 +47,7 @@ fun requireCanonicalRegularFile(
 }
 
 fun verifyCutRepository(): VerifiedCutRepository {
-val repositoryArgument = requiredCutEnvironment("ZW3RK_ARTIFACT_REPOSITORY_URI")
+val repositoryArgument = requiredCutEnvironmentAtResolution("ZW3RK_ARTIFACT_REPOSITORY_URI")
 val repositoryUri =
     runCatching { URI(repositoryArgument) }
         .getOrElse { throw GradleException("ZW3RK_ARTIFACT_REPOSITORY_URI is not a URI", it) }
@@ -72,11 +73,11 @@ check(repositoryPath == repositoryRealPath) {
     "ZW3RK_ARTIFACT_REPOSITORY_URI must not traverse a symlink or non-canonical path"
 }
 
-val cutVersion = requiredCutEnvironment("ZW3RK_ARTIFACT_VERSION")
+val cutVersion = requiredCutEnvironmentAtResolution("ZW3RK_ARTIFACT_VERSION")
 check(cutVersion.matches(Regex("0[.]1[.]0-cut[.][0-9a-f]{12}"))) {
     "ZW3RK_ARTIFACT_VERSION must be one exact immutable 0.1.0-cut.<sha12> version"
 }
-val expectedLedgerSha = requiredCutEnvironment("ZW3RK_ARTIFACT_LEDGER_SHA256")
+val expectedLedgerSha = requiredCutEnvironmentAtResolution("ZW3RK_ARTIFACT_LEDGER_SHA256")
 check(expectedLedgerSha.matches(Regex("[0-9a-f]{64}"))) {
     "ZW3RK_ARTIFACT_LEDGER_SHA256 must be one exact lowercase SHA-256"
 }
@@ -231,7 +232,8 @@ val configuredRepositoryUri =
         ?.let { argument -> runCatching { URI(argument) }.getOrNull() }
         ?.takeIf { candidate -> candidate.scheme == "file" }
         ?: unconfiguredRepositoryUri
-val verifiedCutRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { verifyCutRepository() }
+val verifiedCutRepositoryAtResolution =
+    lazy(LazyThreadSafetyMode.SYNCHRONIZED) { verifyCutRepository() }
 
 gradle.beforeProject(
     Action<Project> {
@@ -241,7 +243,7 @@ gradle.beforeProject(
                     Action<DependencySubstitution> {
                         val selector = requested
                         if (selector is ModuleComponentSelector && selector.group == cutGroup) {
-                            val verified = verifiedCutRepository
+                            val verified = verifiedCutRepositoryAtResolution.value
                             check(selector.version == verified.version) {
                                 "zw3rk artifact ${selector.module} requested at " +
                                     "${selector.version}; expected ${verified.version}"
