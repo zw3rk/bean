@@ -105,6 +105,9 @@ HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
 command -v "$GRADLE" >/dev/null 2>&1 || fail "Gradle is unavailable; run inside the Nix dev shell"
 [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
   || fail "JAVA_HOME is unavailable; run inside the Nix dev shell"
+NAME_TOOL=$([[ "$(uname -s)" == "Darwin" ]] && printf otool || printf readelf)
+command -v "$NAME_TOOL" >/dev/null 2>&1 \
+  || fail "$NAME_TOOL is unavailable; it reads each native library's declared install name/SONAME"
 
 case "$(uname -s)" in
   Darwin) OS=darwin ;;
@@ -147,14 +150,45 @@ if ! find "$BUNDLE/lib" -maxdepth 1 -type f -name 'node-app*.jar' -print -quit |
   fail "node-app installDist omitted its application jar"
 fi
 
+# The declared install name (Mach-O LC_ID_DYLIB) / SONAME (ELF DT_SONAME) of a shared library —
+# the versioned name a consumer resolves it by, e.g. libsodium.23.dylib for libsodium.dylib. Empty
+# when the library declares none.
+declared_native_name() {
+  local file=$1
+  if [[ "$OS" == "darwin" ]]; then
+    otool -D "$file" | sed -n '2p'
+  else
+    readelf -d "$file" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p'
+  fi
+}
+
+# Install one required library under its linker name AND under every other name the pinned Nix
+# directory publishes for the same file. Upstream ships those aliases as symlinks
+# (libsodium.dylib -> libsodium.23.dylib), but the distribution archive forbids symlinks, so each
+# alias is staged as its own regular file. Without them a launcher pointed at the library's declared
+# install name finds nothing and the bundle cannot start a node.
 copy_required_native() {
   local directory=$1
   local pattern=$2
   local destination=$3
-  local source
+  local source target candidate name declared
   source=$(find -L "$directory" -maxdepth 1 -type f -name "$pattern" | sort | head -n 1)
   [[ -n "$source" ]] || fail "required native library is absent: $pattern in $directory"
-  install -m 0444 "$source" "$BUNDLE/lib-native/$destination"
+  # Shared libraries stay executable, exactly as the pinned Nix libraries are (0555); the mode is
+  # recorded in the contents ledger, so a 0444 install would be shipped as evidence.
+  install -m 0555 "$source" "$BUNDLE/lib-native/$destination"
+  target=$(readlink -f "$source")
+  while IFS= read -r candidate; do
+    [[ "$(readlink -f "$candidate")" == "$target" ]] || continue
+    name=${candidate##*/}
+    [[ ! -e "$BUNDLE/lib-native/$name" ]] || continue
+    install -m 0555 "$candidate" "$BUNDLE/lib-native/$name"
+  done < <(find "$directory" -maxdepth 1 \( -type f -o -type l \) -name "lib*.$EXT*" | sort)
+  declared=$(declared_native_name "$BUNDLE/lib-native/$destination")
+  if [[ -n "$declared" ]]; then
+    [[ -f "$BUNDLE/lib-native/${declared##*/}" ]] \
+      || fail "bundle omits the declared name of $destination: ${declared##*/}"
+  fi
 }
 copy_required_native "$CARDANO_BEAN_LIBSODIUM" "libsodium.$EXT" "libsodium.$EXT"
 copy_required_native "$CARDANO_BEAN_LIBBLST" "libblst.$EXT" "libblst.$EXT"

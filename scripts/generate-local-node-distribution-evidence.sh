@@ -133,6 +133,42 @@ fi
 for native in "libsodium.$EXT" "libblst.$EXT" "libsecp256k1.$EXT"; do
   [[ -f "$BUNDLE/lib-native/$native" ]] || fail "missing required native library: $native"
 done
+# Every shipped native library must still be a loadable shared object: a regular, non-empty file
+# carrying the execute bit the pinned Nix libraries have upstream (0555). `install -m 0444` produced
+# bundles whose libraries were mode -r--r--r--, and the mode is recorded in the contents ledger, so
+# it is part of the evidence rather than an incidental filesystem detail.
+#
+# lib-native holds exactly the three required libraries plus, optionally, the versioned SONAME names
+# a consumer may resolve by (libsodium.23.dylib, libsodium.so.23, …). The archive forbids symlinks,
+# so an alias is shipped as its own regular file and must be byte-identical to the library it
+# aliases; anything else in lib-native is unaccounted-for payload.
+while IFS= read -r entry; do
+  name=${entry##*/}
+  [[ -f "$entry" && ! -L "$entry" ]] || fail "native library is not a regular file: $name"
+  [[ -s "$entry" ]] || fail "native library is empty: $name"
+  mode=$(perl -e 'printf "%04o\n", (stat($ARGV[0]))[2] & 07777' "$entry")
+  [[ "$mode" == 0555 ]] \
+    || fail "native library is not executable: $name is mode $mode, expected 0555"
+  base=
+  for native in "libsodium.$EXT" "libblst.$EXT" "libsecp256k1.$EXT"; do
+    # darwin: libfoo.dylib → libfoo.23.dylib · linux: libfoo.so → libfoo.so.23 / libfoo.so.23.3.0
+    darwin_alias="^${native%".$EXT"}\.[0-9][0-9.]*\.$EXT\$"
+    linux_alias="^$native\.[0-9][0-9.]*\$"
+    if [[ "$name" == "$native" ]]; then
+      base=$name
+    elif [[ "$name" =~ $darwin_alias || "$name" =~ $linux_alias ]]; then
+      base=$native
+    else
+      continue
+    fi
+    break
+  done
+  [[ -n "$base" ]] || fail "unallowlisted native library: $name"
+  if [[ "$name" != "$base" ]]; then
+    cmp -s "$entry" "$BUNDLE/lib-native/$base" \
+      || fail "native alias $name does not match $base"
+  fi
+done < <(find "$BUNDLE/lib-native" -mindepth 1 -maxdepth 1 | sort)
 if find "$BUNDLE" -type l -print -quit | grep -q .; then
   fail "distribution payload must not contain symlinks"
 fi
