@@ -278,6 +278,82 @@ final class StakingQueryCodecTest {
         "relays + metadata fields are byte-identical to the captured registration CBOR");
   }
 
+  /**
+   * The Leios {@code prototype-2026w30} ledger inserts an optional {@code leios_key} between {@code
+   * vrf_keyhash} and {@code pledge} at protocol version ≥ 12, so {@code StakePoolParams} is a 10-
+   * element group for a key-bearing pool. Upstream omits the slot entirely when there is no key —
+   * hence 9-or-10, never a {@code nil} filler. See {@code lode/research/leios/w30-delta.md}.
+   */
+  @Test
+  void stakePoolParamsCarriesTheLeiosKeyAsATenthElement() {
+    byte[] rawLeiosKey = hex("82 5860" + "c1".repeat(96) + "5830" + "d2".repeat(48));
+    PoolParameters pp =
+        new PoolParameters(
+                1_000_000L,
+                340L,
+                new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+                Credential.keyHash(h28(0x55)),
+                List.of(Credential.keyHash(h28(0xaa))),
+                List.of())
+            .withLeiosKey(java.util.Optional.of(rawLeiosKey));
+    var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeStakePool(w, spp);
+
+    String poolId = "581c" + "07".repeat(28);
+    String vrf = "5820" + "99".repeat(32);
+    String leiosKey = "82 5860" + "c1".repeat(96) + "5830" + "d2".repeat(48);
+    String pledge = "1a000f4240";
+    String cost = "190154";
+    String margin = "d81e82" + "01" + "1832";
+    String reward = "581d" + "e0" + "55".repeat(28);
+    String owners = "d90102 81" + "581c" + "aa".repeat(28);
+    assertArrayEquals(
+        hex(
+            "8a" + poolId + vrf + leiosKey + pledge + cost + margin + reward + owners + "80"
+                + "f6"),
+        w.toByteArray(),
+        "the leios_key sits between vrf_keyhash and pledge, and the group grows to 10");
+  }
+
+  @Test
+  void stakePoolParamsOmitsAnAbsentLeiosKeySlot() {
+    // No key ⇒ byte-identical to the pre-w30 9-element group: upstream omits the slot rather than
+    // emitting a nil placeholder, so a Conway (pv-11) reply is unchanged.
+    PoolParameters pp =
+        new PoolParameters(
+                1_000_000L,
+                340L,
+                new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+                Credential.keyHash(h28(0x55)),
+                List.of(Credential.keyHash(h28(0xaa))),
+                List.of())
+            .withLeiosKey(java.util.Optional.empty());
+    var spp = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    CborWriter w = new CborWriter();
+    StakingQueryCodec.writeStakePool(w, spp);
+
+    String poolId = "581c" + "07".repeat(28);
+    String vrf = "5820" + "99".repeat(32);
+    assertArrayEquals(
+        hex(
+            "89"
+                + poolId
+                + vrf
+                + "1a000f4240"
+                + "190154"
+                + "d81e82011832"
+                + "581d"
+                + "e0"
+                + "55".repeat(28)
+                + "d90102 81"
+                + "581c"
+                + "aa".repeat(28)
+                + "80"
+                + "f6"),
+        w.toByteArray());
+  }
+
   @Test
   void rewardAccountHeaderEncodesKindAndNetwork() {
     // key-hash, mainnet → 0xE0 | 1 = 0xE1; script-hash, testnet → 0xE0 | 0x10 = 0xF0.

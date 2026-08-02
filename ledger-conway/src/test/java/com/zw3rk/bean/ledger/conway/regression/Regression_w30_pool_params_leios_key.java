@@ -299,6 +299,56 @@ final class Regression_w30_pool_params_leios_key {
         "pool owner must be a required witness");
   }
 
+  /**
+   * The follow-up the tolerance commit deferred: consuming the slot keeps the fold advancing, but
+   * {@code GetStakePoolParams}/{@code GetPoolState} cannot stay byte-exact against a stock node for
+   * a key-bearing pool unless the key itself is carried. Capture it verbatim, exactly as {@code
+   * relays}/{@code metadata} already are.
+   */
+  @Test
+  @DisplayName("a leios_key-bearing pool_registration captures the key verbatim")
+  void capturesLeiosKeyForByteExactReEmission() {
+    StakeDelegationCerts.PoolRegistration reg =
+        StakeDelegationCerts.decodeCertificates(reader(poolRegistrationCert("key")))
+            .poolRegistrations()
+            .get(0);
+    byte[] expected =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(LEIOS_POP)
+            .toByteArray();
+    assertArrayEquals(
+        expected,
+        reg.params().rawLeiosKey().orElseThrow(),
+        "the verbatim leios_key slot must survive the fold");
+  }
+
+  /**
+   * An absent slot and an explicit {@code nil} are the same ledger state ({@code SNothing}) —
+   * upstream's encoder emits neither, so bean must carry neither.
+   */
+  @Test
+  @DisplayName("an absent or nil leios_key slot carries no key")
+  void carriesNoLeiosKeyWhenAbsentOrNil() {
+    assertTrue(
+        StakeDelegationCerts.decodeCertificates(reader(poolRegistrationCert(null)))
+            .poolRegistrations()
+            .get(0)
+            .params()
+            .rawLeiosKey()
+            .isEmpty(),
+        "the pre-w30 10-element form carries no key");
+    assertTrue(
+        StakeDelegationCerts.decodeCertificates(reader(poolRegistrationCert("nil")))
+            .poolRegistrations()
+            .get(0)
+            .params()
+            .rawLeiosKey()
+            .isEmpty(),
+        "an explicit nil slot is SNothing, not a key");
+  }
+
   @Test
   @DisplayName("ConwayTx witness pass is unchanged for the pre-w30 10-element cert")
   void conwayTxWitnessPassDecodesTenElementCert() {
