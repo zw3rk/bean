@@ -6,7 +6,7 @@ case "${BASH_SOURCE[0]}" in
   /dev/fd/*) ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required} ;;
   *) ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) ;;
 esac
-INVENTORY="$ROOT/config/architecture/module-layers.tsv"
+INVENTORY="$ROOT/config/architecture/zw3rk-node-runtime-forbidden-projects.txt"
 BUNDLE=
 
 usage() {
@@ -41,7 +41,8 @@ fail() {
 [[ -n "$BUNDLE" && -d "$BUNDLE/lib" ]] \
   || fail "--bundle must contain an existing lib directory"
 BUNDLE=$(cd "$BUNDLE" && pwd -P)
-[[ -f "$INVENTORY" ]] || fail "missing authoritative module-layer inventory"
+[[ -f "$INVENTORY" && ! -L "$INVENTORY" ]] \
+  || fail "missing authoritative retained-node forbidden-project inventory"
 
 declare -A downstream_seen=()
 downstream_projects=()
@@ -51,12 +52,17 @@ add_downstream_project() {
   downstream_seen["$project"]=1
   downstream_projects+=("$project")
 }
-while IFS=$'\t' read -r project _ owner _; do
-  [[ "$project" != "project" ]] || continue
-  case "$owner" in
-    bitgongjakso|kalxas) add_downstream_project "$project" ;;
-  esac
+previous=
+while IFS= read -r project; do
+  [[ "$project" =~ ^[a-z][a-z0-9-]*$ ]] \
+    || fail "malformed retained-node forbidden project: $project"
+  [[ -z "$previous" || "$previous" < "$project" ]] \
+    || fail "retained-node forbidden-project inventory is not strictly sorted and unique"
+  add_downstream_project "$project"
+  previous=$project
 done <"$INVENTORY"
+[[ "${#downstream_projects[@]}" -gt 0 ]] \
+  || fail "retained-node forbidden-project inventory is empty"
 
 listing=$(mktemp "${TMPDIR:-/tmp}/bean-node-closure.XXXXXX")
 trap 'rm -f "$listing"' EXIT

@@ -8,7 +8,6 @@ VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
 EXTRACTOR="$ROOT/scripts/extract-local-node-distribution.sh"
 CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
 PRODUCER_RUNNER="$ROOT/scripts/run-local-node-distribution-test.sh"
-CONSUMER_RUNNER="$ROOT/scripts/run-local-node-distribution-consumer-test.sh"
 SOURCE_SHA=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 OS=darwin
@@ -92,7 +91,8 @@ generate_repository() {
 [[ -x "$EXTRACTOR" ]] || fail "missing extractor: $EXTRACTOR"
 [[ -x "$CLOSURE_CHECKER" ]] || fail "missing closure checker: $CLOSURE_CHECKER"
 [[ -x "$PRODUCER_RUNNER" ]] || fail "missing zw3rk producer/native-smoke runner"
-[[ -x "$CONSUMER_RUNNER" ]] || fail "missing Bitgong distribution-consumer runner"
+[[ ! -e "$ROOT/scripts/run-local-node-distribution-consumer-test.sh" ]] \
+  || fail "zw3rk root retains the downstream distribution-consumer runner"
 
 grep -Fq 'stage-local-node-distribution.sh' "$PRODUCER_RUNNER" \
   || fail "zw3rk runner does not produce the distribution"
@@ -101,13 +101,9 @@ grep -Fq 'native-smoke' "$PRODUCER_RUNNER" \
 if grep -Eq 'tx-fuzzer|distributionTest' "$PRODUCER_RUNNER"; then
   fail "zw3rk runner invokes the Bitgong distribution consumer"
 fi
-grep -Fq ':tx-fuzzer:distributionTest' "$CONSUMER_RUNNER" \
-  || fail "Bitgong runner does not exercise its distribution consumer"
-if grep -Eq 'stage-local-node-distribution|native-smoke' "$CONSUMER_RUNNER"; then
-  fail "Bitgong runner owns producer or native-smoke behavior"
+if grep -Fq 'run-local-node-distribution-consumer-test.sh' "$ROOT/Makefile"; then
+  fail "zw3rk Makefile retains the downstream distribution-consumer target"
 fi
-grep -Fq 'run-local-node-distribution-consumer-test.sh' "$ROOT/Makefile" \
-  || fail "Makefile omits the separate Bitgong consumer target"
 if grep -Eq 'add_downstream_project[[:space:]]+node-ops-(forge|perf)' "$CLOSURE_CHECKER"; then
   fail "runtime closure checker manually forward-declares node-ops projects"
 fi

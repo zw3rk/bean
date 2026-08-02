@@ -176,7 +176,9 @@ JDK_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$BUNDLE/jdk/release"
 JDK_IMPLEMENTOR=$(sed -n 's/^IMPLEMENTOR="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
 [[ -n "$JDK_JAVA_VERSION" ]] || fail "bundled JDK release omits JAVA_VERSION"
 [[ -n "$JDK_IMPLEMENTOR" ]] || fail "bundled JDK release omits IMPLEMENTOR"
-CLOSURE_INVENTORY_SHA=$(sha256_file "$ROOT/config/architecture/module-layers.tsv")
+CLOSURE_INVENTORY_SHA=$(
+  sha256_file "$ROOT/config/architecture/zw3rk-node-runtime-forbidden-projects.txt"
+)
 LAUNCHER_SHA=$(sha256_file "$BUNDLE/bin/cardano-bean")
 JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d ' ')
 JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
