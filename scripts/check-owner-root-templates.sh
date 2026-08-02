@@ -69,10 +69,13 @@ my @template_paths = (
   "gradle.properties",
   "settings.gradle.kts",
 );
+my @zw3rk_only_template_paths = (
+  "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts",
+);
 sub template_paths_for_owner {
   my ($owner) = @_;
   return $owner eq "zw3rk"
-    ? @template_paths
+    ? (@template_paths, @zw3rk_only_template_paths)
     : (@template_paths, ".gitleaks-history.sha256");
 }
 my %expected_project = (
@@ -216,6 +219,9 @@ my $canonical_verification_metadata = <<'VERIFICATION';
 VERIFICATION
 my $checked_helper = read_file(
   "buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt",
+);
+my $checked_publication_plugin = read_file(
+  "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts",
 );
 my $canonical_repository_policy;
 
@@ -498,6 +504,12 @@ for my $owner (qw(zw3rk bitgongjakso kalxas)) {
   my $helper = $content{$helper_relative};
   fail("$owner dependency helper differs from the checked full-monorepo helper")
     unless $helper eq $checked_helper;
+  if ($owner eq "zw3rk") {
+    my $publication_plugin_relative =
+      "buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts";
+    fail("zw3rk local-publication convention differs from the checked retained source")
+      unless $content{$publication_plugin_relative} eq $checked_publication_plugin;
+  }
   for my $identity (
     "cardano-bean",
     "bitgongjakso-cardano-operations",

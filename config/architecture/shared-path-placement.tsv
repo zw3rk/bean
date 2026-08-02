@@ -40,6 +40,7 @@ config/architecture/zw3rk-root-template/build.gradle.kts	owner-root-template	zw3
 config/architecture/zw3rk-root-template/buildSrc/build.gradle.kts	owner-root-template	zw3rk	buildSrc/build.gradle.kts	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/buildSrc/settings.gradle.kts	owner-root-template	zw3rk	buildSrc/settings.gradle.kts	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts	owner-root-template	zw3rk	buildSrc/src/main/kotlin/cardano-bean.java-conventions.gradle.kts	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
+config/architecture/zw3rk-root-template/buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts	owner-root-template	zw3rk	buildSrc/src/main/kotlin/cardano-bean.local-publication.gradle.kts	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt	owner-root-template	zw3rk	buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/flake.lock	owner-root-template	zw3rk	flake.lock	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
 config/architecture/zw3rk-root-template/flake.nix	owner-root-template	zw3rk	flake.nix	zw3rk-root-template	zw3rk	before-zw3rk-materialization	READY
