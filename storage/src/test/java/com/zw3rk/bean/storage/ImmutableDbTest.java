@@ -77,6 +77,25 @@ final class ImmutableDbTest {
     }
   }
 
+  /**
+   * Write one segment holding the given {@code {blockNo, slotNo}} records verbatim, bypassing
+   * {@link ImmutableDb#append}'s ordering contract — the only way to stage the malformed settled
+   * history a strict read-only open has to reject.
+   */
+  private static void writeSegmentRecords(Path store, int segmentId, long[][] records)
+      throws Exception {
+    Files.createDirectories(store);
+    Path segment = store.resolve("seg-" + String.format("%08d", segmentId) + ".dat");
+    try (Segment writer = new Segment(segmentId, segment)) {
+      writer.scan();
+      int marker = 0;
+      for (long[] record : records) {
+        writer.append(record[0], record[1], hash(marker), header(marker), body(marker));
+        marker++;
+      }
+    }
+  }
+
   @Test
   void appendsAndReadsBackByHash(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
@@ -393,6 +412,85 @@ final class ImmutableDbTest {
         () -> {
           try (ImmutableDb ignored = ImmutableDb.openReadOnly(duplicateHash, 10)) {}
         });
+  }
+
+  /**
+   * The Byron epoch-boundary shape a strict read-only open must accept. bean numbers settled
+   * records by dense storage position ({@code ChainStore.nextBlockNo}), so positions stay
+   * contiguous across an EBB; only the <em>slot</em> repeats. From the pinned reference, {@code
+   * ouroboros-consensus/.../Byron/Ledger/HeaderValidation.hs} {@code minimumNextSlotNo}: the {@code
+   * (IsEBB, IsNotEBB)} transition alone may reuse the slot, every other transition demands {@code
+   * succ s}.
+   */
+  @Test
+  void readOnlyOpenAcceptsTheByronEpochBoundarySlotRepeat(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("epoch-boundary");
+    writeSegmentRecords(
+        store,
+        0,
+        new long[][] {
+          {0, 43_199}, // last block of the preceding epoch
+          {1, 43_200}, // the EBB — a fresh position, strictly later slot
+          {2, 43_200}, // its successor — shares the EBB's slot
+          {3, 43_201} // and the chain moves on
+        });
+
+    try (ImmutableDb opened = ImmutableDb.openReadOnly(store, 10)) {
+      assertEquals(4, opened.size());
+      assertEquals(3, opened.tip().orElseThrow().blockNo());
+      assertEquals(43_200, opened.atNumber(1).orElseThrow().slotNo());
+      assertEquals(43_200, opened.atNumber(2).orElseThrow().slotNo());
+    }
+  }
+
+  /**
+   * Only <em>one</em> slot may repeat. An EBB's successor is {@code IsNotEBB}, so the transition
+   * out of it is {@code minimumNextSlotNo}'s {@code _otherwise -> succ s} — a third record at the
+   * same slot is corruption. Without this bound the post-EBB slot relaxation silently accepts an
+   * unbounded run of same-slot records, which the contiguous block numbers keep hidden from the
+   * duplicate-identity guard in {@code indexLocated}.
+   */
+  @Test
+  void readOnlyOpenRejectsMoreThanTwoConsecutiveBlocksAtOneSlot(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("same-slot-run");
+    writeSegmentRecords(store, 0, new long[][] {{0, 100}, {1, 100}, {2, 100}});
+
+    StorageException failure =
+        assertThrows(
+            StorageException.class,
+            () -> {
+              try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 10)) {
+                // a run of same-slot records is not an epoch boundary
+              }
+            });
+    assertTrue(
+        failure.getMessage().contains("repeated immutable slot"),
+        () -> "unexpected message: " + failure.getMessage());
+  }
+
+  /**
+   * The strict scan owns the contiguity invariant it relies on: a repeated position is rejected in
+   * scan order, with the same duplicate-number diagnostic {@code indexLocated} raises, instead of
+   * being waved through by the block-number rule and caught incidentally downstream.
+   */
+  @Test
+  void readOnlyOpenRejectsARepeatedBlockNumberDuringTheStrictScan(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("repeated-number");
+    writeSegmentRecords(store, 0, new long[][] {{0, 100}, {0, 200}, {1, 300}});
+
+    IllegalArgumentException failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> {
+              try (ImmutableDb ignored = ImmutableDb.openReadOnly(store, 10)) {
+                // dense storage positions never repeat, EBB or not
+              }
+            });
+    assertTrue(
+        failure.getMessage().contains("duplicate immutable block number 0"),
+        () -> "unexpected message: " + failure.getMessage());
   }
 
   @Test
