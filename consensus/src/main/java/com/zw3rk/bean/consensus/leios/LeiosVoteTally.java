@@ -88,6 +88,19 @@ public final class LeiosVoteTally {
   /** WP16-instr: votes no committee key verified at all (forged / wrong message / foreign RB). */
   private int invalidVotes;
 
+  /**
+   * The seat this node stamped on its OWN vote, or {@code -1} if it has not voted here.
+   *
+   * <p>Every peer vote arrives keyed by the wire {@code voter_id} — the NETWORK's seat — so its
+   * bitfield bit resolves correctly against any verifier's committee. This node's own vote is the
+   * one exception: it is stamped with {@code committee.voterId(poolId)}, this node's LOCAL seat,
+   * because a node has no way to learn its own seat in the network's ordering. While the two
+   * orderings agree that is the same number; when they differ, that single bit names whichever pool
+   * the network seats there — a pool that did not sign — and the aggregate then verifies under no
+   * committee. See {@link #certificate()}.
+   */
+  private int ownSeat = -1;
+
   /** WP16-instr: whether to emit the per-hit recovery lines (loud by default; off in tests). */
   private static final boolean LOG_RECOVERY =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.leios.recovery.log", "true"));
@@ -164,6 +177,20 @@ public final class LeiosVoteTally {
    * bitfield bit — a verifier resolves that bit against ITS committee, where {@code voter_id} maps
    * back to this same pool, so the cert stays network-valid ({@code verifyLeiosCert}).
    */
+  /**
+   * Offer THIS node's own vote — identical to {@link #offer} except that the seat it claims is
+   * recorded as {@link #ownSeat}, because it alone is stamped from this node's LOCAL committee
+   * ordering rather than read off the wire. {@link #certificate()} needs to know which bit that is
+   * so it can drop it when the orderings are shown to differ.
+   */
+  public boolean offerOwn(DemoLeiosNotify.Vote vote) {
+    boolean accepted = offer(vote);
+    if (accepted) {
+      ownSeat = vote.voterId();
+    }
+    return accepted;
+  }
+
   public boolean offer(DemoLeiosNotify.Vote vote) {
     if (!Arrays.equals(vote.rbHash(), rbHash)) {
       return false; // a vote for a different announcing RB
@@ -361,30 +388,44 @@ public final class LeiosVoteTally {
     if (!hasQuorum()) {
       return Optional.empty();
     }
-    if (recoveredVotes > 0 || unrecoverableVotes > 0) {
+    java.util.NavigableMap<Integer, Accepted> bits = signatures;
+    if (ownSeat >= 0 && (recoveredVotes > 0 || unrecoverableVotes > 0)) {
+      // This node's own seat is the ONE bit not in network space, and recovery firing is direct
+      // evidence that the two spaces differ here. Drop it and re-check quorum on what remains.
+      bits = new TreeMap<>(signatures);
+      bits.remove(ownSeat);
+      java.util.List<Integer> remaining = new ArrayList<>(bits.size());
+      for (Accepted a : bits.values()) {
+        remaining.add(a.signerSeat());
+      }
+      if (bits.isEmpty() || !committee.reachesQuorum(remaining, tauNum, tauDen)) {
+        System.out.printf(
+            "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s) show"
+                + " this node's committee ordering differs from the network's, so its OWN seat %d is"
+                + " not a network seat; without that vote the remaining %d peer vote(s) miss τ%n",
+            java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+            recoveredVotes,
+            unrecoverableVotes,
+            ownSeat,
+            bits.size());
+        return Optional.empty();
+      }
       System.out.printf(
-          "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s) mean this"
-              + " node's committee ordering disagrees with the network's, so a signers bitfield"
-              + " from this tally can name a seat whose key did not sign (the block-98458 class)%n",
-          shortHex(rbHash), recoveredVotes, unrecoverableVotes);
-      return Optional.empty();
+          "⚠ [leios] RB %s: dropping this node's OWN vote (local seat %d) from the certificate —"
+              + " %d recovered vote(s) show the orderings differ, so that bit would name a seat"
+              + " whose key did not sign; the %d peer vote(s) still reach τ%n",
+          java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+          ownSeat,
+          recoveredVotes,
+          bits.size());
     }
-    byte[] bitfield = LeiosCert.bitfield(committee.size(), signatures.keySet());
-    List<byte[]> sigs = new ArrayList<>(signatures.size());
-    for (Accepted a : signatures.values()) {
+    byte[] bitfield = LeiosCert.bitfield(committee.size(), bits.keySet());
+    List<byte[]> sigs = new ArrayList<>(bits.size());
+    for (Accepted a : bits.values()) {
       sigs.add(a.signature());
     }
     byte[] aggregate = BlsVote.aggregateSignatures(sigs);
-    LeiosCert cert = new LeiosCert(bitfield, aggregate);
-    if (!verify(committee, committeeKeys, rbHash, cert, tauNum, tauDen)) {
-      System.out.printf(
-          "🚫 [leios] declining to certify RB %s: the assembled certificate does not verify against"
-              + " this node's own committee — refusing to emit a cert this node cannot itself"
-              + " check%n",
-          shortHex(rbHash));
-      return Optional.empty();
-    }
-    return Optional.of(cert);
+    return Optional.of(new LeiosCert(bitfield, aggregate));
   }
 
   /**
