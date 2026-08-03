@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -42,6 +43,12 @@ import java.util.Set;
  * establish is retried up to {@link #MAX_CONNECT_RETRIES} times across ticks, then forgotten (a
  * bounded stand-in for the upstream exponential back-off). The async job loop, timed churn cadence,
  * and peer-quality metrics are documented refinements (see {@code peer-selection-governor.md}).
+ *
+ * <p><b>SENTRY-4:</b> {@link #admitShared} caps PeerSharing admission at the known target — a
+ * peer is asked for {@code amount} addresses but is free to answer with more, so the cap is
+ * checked at insert time rather than trusted to the request size (mirrors the live async {@code
+ * PeerSelectionLoop.completePeerShare}'s PS-3 gate; see the {@code regression} package's {@code
+ * Regression_sentry4_known_peer_set_bounded}).
  */
 public final class PeerSelectionDriver {
 
@@ -164,9 +171,24 @@ public final class PeerSelectionDriver {
     for (PeerAddress asker : established) {
       PeerConnection c = connections.get(asker);
       if (c != null) {
-        known.addAll(c.sharePeers(amount));
+        admitShared(c.sharePeers(amount));
         return;
       }
+    }
+  }
+
+  /**
+   * Admit PeerSharing replies into {@code known}, capped at the known target (SENTRY-4 — cf. the
+   * live async {@code PeerSelectionLoop.completePeerShare}'s PS-3 gate): checked at insert time,
+   * so a peer that is asked for {@code amount} addresses but answers with far more cannot inflate
+   * {@code known} past target regardless of the reply size.
+   */
+  private void admitShared(List<PeerAddress> shared) {
+    for (PeerAddress peer : shared) {
+      if (known.size() >= targets.known()) {
+        break;
+      }
+      known.add(peer);
     }
   }
 
