@@ -41,6 +41,7 @@ This doc is the map. Each row links to its full RCA; read those for the mechanis
 | σ-2 | stake | a whole pool **drops to σ=0** the moment it gains delegated stake | pools **delegated after the snapshot** (zero stake at snapshot, absent from `nesPd`) had no VRF key seeded into `registeredPools` → dropped from the distribution (`#35`) | seed VRF keys from the **full `psStakePools`** set, not just `nesPd` (`seedPoolVrfKeys`/`loadStakePoolVrfKeys`) | ✓ done | [poolrelays-followed-certs](../ledger/poolrelays-followed-certs.md), `BeanSigmaDriftReplayIT` |
 | σ-3 | stake | σ **over-count** for accounts that withdrew rewards | a reward **withdrawal** did not empty the withdrawn reward account in the live σ (`#160`) | apply withdrawals to σ — empty the withdrawn account (`9e0a0ec3`) | ✓ done | (#160; covered by `SyntheticSigmaExactnessTest`) |
 | σ-4 | stake (**reward half**) | **rare** σ-too-low on a *marginal* canonical block → false-reject → `#149` wedge | a **governance-action deposit return** bean never credited: when an action is removed at a boundary (expired/enacted) its `govActionDeposit` (100 k ADA on early Preview) returns to its return account's reward balance; bean tracked proposals for RATIFY but never returned the deposit, so a delegator that tabled an action and let it expire was under-counted by the deposit (`#158`). **Not** a UTxO/`IncrementalStake` drift — the intermediate guess was a confound (the off-heap over-reported a *spent* output; the UTxO-only `StakeConsistencyCheck` is blind to the reward half) | return expired deposits at the boundary in `LedgerState.tickEpoch` (`refundExpiredProposalDeposits`, after SNAP), seeded from the bootstrap gov state + folded from live proposals (`#166`) | ✓ done (regression `Regression_158_gov_deposit_refund_sigma`) | [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md) |
+| σ-6 | stake (**the TOTAL / denominator**) | **any** pool's marginal canonical block false-rejected, a few hundred blocks into a fresh epoch; error grows the longer the node runs | **POOLREAP never cleared the delegations pointing at a reaped pool.** `reapRetiredPools` dropped the pool + refunded its deposit but left its delegators in the live `delegations` map, so every later `freezeLiveSnapshot` froze stake upstream had already deactivated and `StakeSnapshots.distributionOf` summed it into `totalActiveStake`. Unlike σ-1…σ-5 (per-pool *numerator* errors) this is the shared **denominator**, so **every** surviving pool's σ is too small at once — which is why the wedge is not rare. Verified against `Shelley/Rules/PoolReap.hs` (`removeStakePoolDelegations (delegsToClear cs retired)`), `State/Account.hs:255-265`, `State/Stake.hs:141-156` (`ActiveStake` = registered ∧ **delegated** ∧ non-zero; `ssTotalActiveStake` its sum) | `clearDelegationsTo` in `reapRetiredPools`, after `freezeLiveSnapshot` (EPOCH: SNAP before POOLREAP), journaled so a reorg restores it | ✓ done (regression `Regression_156_poolreap_orphaned_delegation_sigma_total`) | this file §σ-6 below |
 | σ-5 | stake (**reward half**) | σ-too-low for a pool operator after a **pool retirement** | **POOLREAP deposit refund** bean never credited: a retiring pool's registration deposit returns to its reward-account credential (else treasury) at the boundary, after SNAP; `reapRetiredPools` dropped the pool but never refunded the deposit. Same reward-half class as σ-4; investigated because a task re-raised the (disproven) "boundary-delegation drop" framing — falsified again against source + a synthetic test (`mark ← incrementalStakeDistr(live)` captures every within-epoch delegation, `Snap.hs:91-93`) | refund the deposit in `reapRetiredPools` (after `freezeLiveSnapshot`), seeded from the snapshot's `poolDeposit` pparam | ✓ done (regression `Regression_poolreap_deposit_refund_sigma`) | [poolreap-deposit-refund](../ledger/poolreap-deposit-refund.md) |
 
 ## Why a sub-percent σ error mattered at all (the coupling)
@@ -100,6 +101,60 @@ pool's deposit to its reward account at the boundary (after SNAP), regression
 the enactment epoch (`Conway/Rules/Epoch.hs:318-326`). Wiring that into the σ path is gated on the
 RATIFY-enact flip (`-Dcardano.bean.ratify.enact`, default off, not yet connected to `LedgerState`)
 and is the next item; until it lands the follow-path leadership kill-switch stays.
+
+## σ-6 (2026-08-03) — the denominator, not a numerator
+
+σ-1…σ-5 were all **per-pool numerator** errors: rare, marginal, one pool at a time. σ-6 is the
+first defect in the **shared denominator**, and that changes the risk profile completely.
+
+**Mechanism.** cardano-ledger's POOLREAP ends with
+`certDStateL . accountsL %~ removeStakePoolDelegations (delegsToClear cs retired)`
+(`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs`), where
+`delegsToClear cState pools = foldMap spsDelegators $ Map.restrictKeys psStakePools pools` —
+i.e. **every delegator of a retiring pool loses its stake-pool delegation** at the boundary that
+reaps the pool. `removeStakePoolDelegations` (`libs/cardano-ledger-core/.../State/Account.hs:255`)
+sets `stakePoolDelegation := Nothing` and nothing else, so the account, its reward balance and its
+deposit survive (POOLREAP even asserts it "may not create or remove account addresses"). Those
+credentials are then no longer *delegated*, and `ActiveStake` — "only credentials that are
+registered, delegated, and have non-zero stake" (`State/Stake.hs:141-156`) — excludes them, so
+they leave `ssTotalActiveStake = sumAllActiveStake ssActiveStake`, the denominator of every pool's
+`spssStakeRatio = poolStake / ssTotalActiveStake` (`State/SnapShots.hs:195-212`).
+
+bean's `reapRetiredPools` did the pool-side removal and the σ-5 deposit refund but **never the
+delegation clear**. The orphans stayed in the live `delegations` map, every later
+`freezeLiveSnapshot` froze them into the `mark`, and `StakeSnapshots.distributionOf` summed their
+bucket into `totalActiveStake` — deliberately, because that sum is *correct* for a pool merely
+absent from the frozen pool set (WP12). A reaped pool's delegators are the one case where it is
+not.
+
+**Why it wedges rather than merely drifts.**
+
+- It lowers σ for **every** surviving pool simultaneously, so the false-reject is not restricted to
+  one pool's blocks. A denominator inflated by ~0.5 % puts ~0.5 % of all canonical blocks inside
+  the reject band ⇒ the expected time-to-wedge is a few hundred blocks, not a few epochs.
+- It is **monotone**: every reap adds to it, nothing removes it (an orphan only leaves when it
+  re-delegates or de-registers). A bootstrap resets it to zero — the loaded `nesPd`-derived
+  mark/set/go are exact — and it then grows again from the first self-frozen mark (`E0+2`).
+  That restart-dependence is precisely the "wrong, **non-deterministic** stake total" the
+  `PeerHeaderValidator` kill-switch comment names: same chain, different σ depending on when this
+  process last bootstrapped.
+- It becomes load-bearing **at an epoch boundary**, when the inflated self-frozen `mark` rotates
+  into the `set`. Both August wedges froze early in a fresh epoch (mainnet tip 193280643 = 3 843
+  slots into epoch 645; preprod tip 129267184 = 12 784 slots into epoch 303).
+- It is in the **settled `set`**, not the catch-up `mark` — the exact residual
+  [leadership-settled-frontier](leadership-settled-frontier.md) §Residual predicted would mean the
+  #149 frontier gate is insufficient and a deeper aggregation defect remains (tracked as #156).
+
+**Not** the σ-2 / #35 "self-frozen mark **drops** delegations" class, which was investigated and
+falsified twice. This is its mirror image: the mark **keeps** a delegation it should have dropped.
+Looking for a missing delegation is why it survived two passes.
+
+Fixed by `LedgerState.clearDelegationsTo`, called from `reapRetiredPools` (so it runs after
+`freezeLiveSnapshot`, matching SNAP-before-POOLREAP) and journaled through `removeDelegation` so a
+reorg across the boundary restores it. Pinned by
+`Regression_156_poolreap_orphaned_delegation_sigma_total` (ledger-conway): red at
+`totalActiveStake 1000 ≠ 700`, green after, plus the SNAP-before-POOLREAP timing guard, the
+account-survival guard, and the reorg-reversibility guard.
 
 The σ-settled frontier ([leadership-settled-frontier](leadership-settled-frontier.md),
 #149) is **orthogonal**: it bounds *when* leadership may be asserted (and was where #158

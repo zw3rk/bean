@@ -103,6 +103,15 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * drift), so the threshold only false-rejects canonical blocks and wedges the follow — it
    * protects nothing on a broken σ. Lets the producer catch up + forge while #156 is fixed;
    * re-enable once the σ total matches the canonical active stake. Default ON (enforce).
+   *
+   * <p>One cause of that wrong total is now fixed (σ-6: POOLREAP left the delegations of a reaped
+   * pool in the live map, inflating {@code totalActiveStake} and lowering <b>every</b> pool's σ —
+   * see {@code LedgerState.clearDelegationsTo} and lode/research/consensus/sigma-drift-saga.md
+   * §σ-6). It is <em>not</em> yet established that it was the only cause: the mainnet/preprod
+   * wedges were cleared by this switch, never by an {@code [hdr-diag]} capture, because the switch
+   * short-circuits the reject before the diagnostic can print. The evidence gate and the
+   * monitor-then-enforce sequence for removing this flag in production are in
+   * lode/plan/leadership-enforcement-flip.md — do not flip a live network on this comment alone.
    */
   private static final boolean ENFORCE_LEADERSHIP =
       !Boolean.getBoolean("cardano.bean.peer.leadership.off");
