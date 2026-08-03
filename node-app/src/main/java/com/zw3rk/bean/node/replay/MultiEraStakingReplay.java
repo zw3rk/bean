@@ -177,14 +177,26 @@ public final class MultiEraStakingReplay {
   /**
    * Fold one valid transaction body: its input/output flow into the incremental stake, its fee into
    * the reward pot, and its stake-side certificates into the delegation/registration/pool maps.
-   * Body and certificates are decoded before any mutation; a decode failure is caught and skipped
+   * Body and certificates are decoded before any mutation; a failure is caught and skipped
    * (best-effort, like the live tracker) so one surprising transaction never stalls the replay.
+   *
+   * <p><b>Counted, not swallowed</b> — the boot-replay twin of {@code
+   * LedgerStateTracker.applyTxBody}. A skipped body's delegations / registrations / pool params /
+   * withdrawals never reach σ and the replay never revisits it, so the drop is recorded into the
+   * {@link LedgerState}'s {@link com.zw3rk.bean.ledger.conway.SigmaFoldCensus} — the same
+   * counter the live fold feeds and the node's periodic status lines report, so a σ hole created
+   * during boot is still visible hours later. The replay runs <b>unjournalled</b> (no {@code
+   * beginBlock} frame), so a mutation-phase failure cannot be unwound and is honestly recorded as
+   * {@code PARTIAL} rather than as a clean skip.
    */
   private static void applyTxBody(
       LedgerState ls, byte[] bodyBytes, boolean preConway, CommitteeAuthSink committeeSink) {
+    final int mark = ls.undoMark();
+    boolean mutated = false;
     try {
       Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
       StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
+      mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyTransaction(tx);
       ls.accrueFees(tx.fee());
       if (!certs.isEmpty()) {
@@ -193,7 +205,16 @@ public final class MultiEraStakingReplay {
       // Fold the committee hot-key authorizations from the already-decoded certs (no extra decode).
       foldCommitteeCerts(tx.certificates().certs(), committeeSink);
     } catch (RuntimeException e) {
-      System.err.println("staking-replay: skipping tx whose body failed to decode: " + e);
+      boolean clean = !mutated || ls.undoToMark(mark);
+      long total =
+          clean
+              ? ls.sigmaFoldCensus().recordDropped("staking-replay tx: " + e)
+              : ls.sigmaFoldCensus().recordPartial("staking-replay tx: " + e);
+      System.err.printf(
+          "⚠️ σ DIVERGENCE: staking-replay dropped a transaction it could not fold%s."
+              + " Its stake certificates and UTxO flow are missing from σ and are never retried."
+              + " σ-fold drops so far: %d. Cause: %s%n",
+          clean ? "" : " AFTER PARTIALLY APPLYING IT (σ is now internally inconsistent)", total, e);
     }
   }
 

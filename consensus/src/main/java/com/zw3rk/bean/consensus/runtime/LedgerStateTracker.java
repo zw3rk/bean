@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
+import com.zw3rk.bean.ledger.conway.SigmaFoldCensus;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -81,6 +82,21 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   // RatifyMonitor::enactedIdsForEpoch ONLY when the soak-verified recurring enact is enabled
   // (-Dcardano.bean.ratify.enact), exactly mirroring the enact-pparams sink's gating.
   private LongFunction<Collection<Governance.GovActionId>> enactedIdsForEpoch = e -> List.of();
+
+  /**
+   * The σ-fold failure posture (see {@link #recordFoldFailure} / {@link #setFoldFailureEnforce}):
+   * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload we
+   * cannot decode is worse than a σ that is missing it and says so. {@code
+   * -Dcardano.bean.sigma.fold.enforce=true} flips it to ENFORCE for a soak.
+   */
+  private boolean foldFailureEnforce = Boolean.getBoolean("cardano.bean.sigma.fold.enforce");
+
+  /**
+   * How often the σ-fold failure banner repeats once the first ones have been printed (mirrors
+   * {@code EbFoldingBlockSink.FRONTIER_SKIP_LOG_EVERY}). The banner carries the cause; the count is
+   * carried by the census, which the periodic status lines never suppress.
+   */
+  private static final long FOLD_FAILURE_LOG_EVERY = 1_000;
 
   /** Start from empty state with no epoch schedule (a fresh chain / unit tests): never ticks. */
   public LedgerStateTracker() {
@@ -238,7 +254,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         if (bt.valid()) {
-          applyTxBody(bt.bodyBytes());
+          applyTxBody(bt.bodyBytes(), "RB tx");
         } else {
           // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
           // sink consumes the collateral inputs + produces the collateral-return output). The
@@ -254,7 +270,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       // fold. Empty off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
       if (endorserBlockTxBodies != null) {
         for (byte[] ebBody : endorserBlockTxBodies) {
-          applyTxBody(ebBody);
+          applyTxBody(ebBody, "EB tx");
         }
       }
       ledgerState.commitBlock();
@@ -294,14 +310,34 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
    * regular outputs, and its certificates are NOT applied — so σ's UTxO half stays in lockstep with
    * the UTxO sink.
    *
-   * <p><b>Atomic + defensive:</b> the body (and, in the valid branch, the certificates) are decoded
-   * <em>before</em> any mutation, so a decode failure leaves the state untouched; the failure is
-   * caught and skipped — it must never propagate out and stall the follow loop (cf. {@link
-   * GovernanceTracker}; a synthetic magic-164 EB payload that hash-verifies but is not a Conway tx
-   * is simply skipped). This state feeds future leader-election validation, not block validity, so a
-   * best-effort skip is safe and far preferable to wedging the follower on one surprising payload.
+   * <p><b>Atomic + counted, not silent.</b> A failure is caught and the transaction is skipped — it
+   * must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}; a synthetic
+   * magic-164 EB payload that hash-verifies but is not a Conway tx is simply skipped). But a skipped
+   * body is <em>not</em> free: the fold advances past it and never revisits it, so its delegations,
+   * registrations, pool params, retirements, withdrawals and UTxO flow are missing from σ forever.
+   * Every skip therefore goes through {@link #recordFoldFailure}, which (a) unwinds any partial
+   * mutation through the block's undo journal so the skip really is all-or-nothing, and (b) counts
+   * it into the {@link SigmaFoldCensus} the node's periodic status lines report. The prior code
+   * printed one {@code System.err} line and moved on, which is why an EB-carried delegation could go
+   * missing from σ unnoticed (see the #173 paragraph above — the same catch swallowed it).
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
+    applyTxBody(bodyBytes, "tx");
+  }
+
+  /**
+   * As {@link #applyTxBody(byte[])}, naming the fold the body came from so a census entry is
+   * actionable. {@code "RB tx"} — a transaction of a ranking block the network accepted: a failure
+   * is unambiguously a bean-side σ hole. {@code "EB tx"} — an Endorser-Block-carried body (#167):
+   * a real one is equally load-bearing for σ, but the {@code --leios-wire demo} wire also diffuses
+   * synthetic payloads that were never Conway transactions, so the label is what lets an operator
+   * tell "the demo wire is noisy" from "we are dropping chain transactions".
+   */
+  synchronized void applyTxBody(byte[] bodyBytes, String source) {
+    // The savepoint for this transaction's mutations inside the block's undo frame, taken BEFORE
+    // any decode so a mid-mutation throw can be unwound precisely (see recordFoldFailure).
+    final int mark = ledgerState.undoMark();
+    boolean mutated = false;
     try {
       byte[] rawBody;
       boolean valid;
@@ -319,6 +355,7 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       if (valid) {
         Transaction tx = ConwayTx.decodeBody(rawBody);
         StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(rawBody);
+        mutated = true; // everything below mutates; a throw past here needs the undo unwind
         ledgerState.applyTransaction(tx);
         ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
         if (!certs.isEmpty()) {
@@ -327,11 +364,83 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
       } else {
         // Phase-2-invalid: only its collateral moves (no certs, no regular outputs) — mirror the RB
         // is_valid=false path so the incremental stake tracks the UTxO sink (#159).
-        ledgerState.applyInvalidTransactionCollateral(ConwayTx.decodeBody(rawBody));
+        Transaction tx = ConwayTx.decodeBody(rawBody);
+        mutated = true;
+        ledgerState.applyInvalidTransactionCollateral(tx);
       }
     } catch (RuntimeException e) {
-      System.err.println("ledger-state: skipping tx whose body failed to decode: " + e);
+      recordFoldFailure(source, mark, mutated, e);
     }
+  }
+
+  /**
+   * The single exit for a transaction the stake fold could not apply — the point that used to be a
+   * bare {@code System.err} line.
+   *
+   * <p><b>Behaviour, and why (matching the house pattern).</b> Fail-closed on the live follow path
+   * is not an option: this catch also sees genuinely-foreign payloads (the Leios demo wire diffuses
+   * synthetic EB bodies that are not Conway transactions), and a bean-side decoder gap at a hard
+   * fork would throw on a block the whole network accepted — {@link #applyDecodedBlock} would roll
+   * back and rethrow, the follower would rewind, refetch the same block and throw again, wedging
+   * every bean node simultaneously. That is the failure the WP9 closure-fetch fallback was built to
+   * avoid (banner + fold body-only rather than park). So the default is <b>monitor</b>: drop the
+   * transaction, keep the follow alive, and make the divergence loud and <em>countable</em>. The
+   * enforce half of the Gate B pattern is available behind {@link #setFoldFailureEnforce} /
+   * {@code -Dcardano.bean.sigma.fold.enforce} (default off, for a soak that wants to stop at the
+   * first divergence rather than measure it).
+   *
+   * <p><b>All-or-nothing.</b> {@code mutated} is set only once decoding has fully succeeded, so a
+   * decode-phase failure never touched the state. A mutation-phase failure (a bug in {@code
+   * applyTransaction} / {@code applyStakeCerts}, or a cert shape they mishandle) is unwound to
+   * {@code mark} through the block's undo journal — the same inverse closures a reorg uses. On the
+   * live path the journal is always enabled, so this always succeeds; where it cannot (an unjournalled
+   * tracker), the failure is counted as {@code PARTIAL} — σ is then internally inconsistent, and the
+   * census says so rather than pretending the transaction was merely skipped.
+   */
+  private void recordFoldFailure(String what, int mark, boolean mutated, RuntimeException e) {
+    boolean clean = !mutated || ledgerState.undoToMark(mark);
+    String at = currentPoint == null ? "origin" : String.valueOf(currentPoint.slot());
+    String reason = what + " @ " + at + ": " + e;
+    SigmaFoldCensus census = ledgerState.sigmaFoldCensus();
+    long total = clean ? census.recordDropped(reason) : census.recordPartial(reason);
+    if (foldFailureEnforce) {
+      throw e; // ENFORCE (opt-in): applyDecodedBlock rolls the frame back and rewinds the follow
+    }
+    // The failure-site line carries the CAUSE, which is worth printing once and then sampling —
+    // repeating one decoder gap ten thousand times is the log-noise problem the census replaces
+    // (cf. EbFoldingBlockSink's FRONTIER_SKIP_LOG_EVERY). The count itself is never suppressed: the
+    // node's periodic status lines re-report the census on every tick for as long as it runs.
+    if (total > FOLD_FAILURE_LOG_EVERY && total % FOLD_FAILURE_LOG_EVERY != 0) {
+      return;
+    }
+    System.err.printf(
+        "⚠️ σ DIVERGENCE: %s failed to fold and was DROPPED; the fold is CONTINUING%s."
+            + " Its delegations / registrations / pool params / withdrawals / UTxO flow are missing"
+            + " from σ and are never retried. σ-fold drops so far: %d. Cause: %s%n",
+        what,
+        clean ? "" : " — and it was PARTIALLY APPLIED, so σ is now internally inconsistent",
+        total,
+        e);
+  }
+
+  /**
+   * The σ-fold census for this tracker's state — how many transactions the stake fold (this tracker
+   * and the boot replay that seeded the same {@link LedgerState}) failed to apply. Read by the
+   * node's periodic status lines; the whole point of the counter is that it outlives the log line.
+   */
+  public synchronized SigmaFoldCensus sigmaFoldCensus() {
+    return ledgerState.sigmaFoldCensus();
+  }
+
+  /**
+   * Flip the σ-fold failure posture: {@code false} (the default) = MONITOR — count, banner, and keep
+   * folding; {@code true} = ENFORCE — rethrow, so {@link #applyDecodedBlock} rolls the block back and
+   * the follow rewinds rather than carrying a known-divergent σ. Mirrors Gate B's monitor/enforce
+   * split; enforce is owner-gated because it can stall the follow on a payload we simply cannot
+   * decode.
+   */
+  public synchronized void setFoldFailureEnforce(boolean enforce) {
+    this.foldFailureEnforce = enforce;
   }
 
   /**
@@ -347,14 +456,18 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
    * #159: fold a phase-2-invalid tx's collateral into the incremental stake (the off-heap UTxO sink
    * applies it; σ must mirror it). Only the collateral moves — no regular outputs, no certificates.
    * Defensive (best-effort, like {@link #applyTxBody}): a decode failure must never stall the
-   * follow.
+   * follow — but it is counted, not swallowed. Dropping a collateral fold desynchronises σ's UTxO
+   * half from the off-heap UTxO sink, which DOES apply it: the exact #159 drift class.
    */
   synchronized void applyInvalidCollateral(byte[] bodyBytes) {
+    final int mark = ledgerState.undoMark();
+    boolean mutated = false;
     try {
-      ledgerState.applyInvalidTransactionCollateral(ConwayTx.decodeBody(bodyBytes));
+      Transaction tx = ConwayTx.decodeBody(bodyBytes);
+      mutated = true;
+      ledgerState.applyInvalidTransactionCollateral(tx);
     } catch (RuntimeException e) {
-      System.err.println(
-          "ledger-state: skipping invalid-tx collateral that failed to decode: " + e);
+      recordFoldFailure("invalid-tx collateral", mark, mutated, e);
     }
   }
 

@@ -840,6 +840,76 @@ final class LedgerStateTest {
     assertTrue(new LedgerState().blocksThisEpoch().isEmpty());
   }
 
+  /**
+   * The intra-block savepoint the σ fold uses to make one transaction's fold all-or-nothing. The
+   * stake fold is best-effort per transaction: a body it cannot apply is dropped so the follow is
+   * never wedged. But a body that throws <em>mid</em>-mutation would otherwise be committed
+   * half-applied — some inputs consumed, some certs applied — which is strictly worse for σ than
+   * skipping it. undoMark/undoToMark unwind exactly that transaction's mutations, leaving the rest
+   * of the block intact.
+   */
+  @Test
+  void undoToMarkUnwindsOnlyTheMutationsAfterTheMark() {
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    s.beginBlock(pt(100));
+
+    // Transaction 1 folds cleanly and must survive the unwind.
+    s.applyTransaction(tx(filled(32, 0xA0), List.of(), baseAddress(0x55), 100L));
+    int mark = s.undoMark();
+
+    // Transaction 2 gets half-applied, then fails.
+    s.applyTransaction(tx(filled(32, 0xA1), List.of(), baseAddress(0x66), 700L));
+    s.applyStakeCerts(
+        new TxStakeCerts(List.of(), List.of(key(0x66)), List.of(), List.of(), List.of()));
+    assertEquals(700L, s.utxoStakeOf(key(0x66)));
+    assertTrue(s.isRegistered(key(0x66)));
+
+    assertTrue(s.undoToMark(mark), "a journalled frame must be unwindable to a savepoint");
+
+    assertEquals(0L, s.utxoStakeOf(key(0x66)), "the failed transaction's stake must be unwound");
+    assertFalse(s.isRegistered(key(0x66)), "its certificates must be unwound too");
+    assertEquals(100L, s.utxoStakeOf(key(0x55)), "the block's earlier transaction must survive");
+
+    // The frame stays a faithful inverse of what remains applied: committing then rolling the whole
+    // block back must not double-undo, and must restore the pre-block state exactly.
+    s.commitBlock();
+    s.rollbackTo(pt(0));
+    assertEquals(0L, s.utxoStakeOf(key(0x55)), "a later reorg still undoes the whole block");
+  }
+
+  @Test
+  void undoToMarkReportsFailureWithoutAnOpenFrame() {
+    // Negative: with journaling off (seeding / the boot replay) there is no frame to unwind, so the
+    // caller must be told — it has to report the mutations as permanent rather than as a clean skip.
+    LedgerState s = new LedgerState();
+    assertEquals(-1, s.undoMark(), "no open frame ⇒ no savepoint");
+    assertFalse(s.undoToMark(-1));
+    assertFalse(s.undoToMark(0));
+
+    s.enableJournal(10);
+    s.beginBlock(pt(100));
+    assertEquals(0, s.undoMark());
+    assertFalse(s.undoToMark(1), "a mark beyond the frame is not a savepoint of it");
+  }
+
+  @Test
+  void sigmaFoldCensusStartsCleanAndIsNotRolledBack() {
+    // The census counts transactions the fold FAILED to apply. It is a diagnostic event count, not
+    // ledger state: a reorg must not decrement it, or a node could roll back to "healthy" while its
+    // σ still has the hole that was never re-folded.
+    LedgerState s = new LedgerState();
+    s.enableJournal(10);
+    assertTrue(s.sigmaFoldCensus().clean());
+
+    s.beginBlock(pt(100));
+    s.sigmaFoldCensus().recordDropped("tx: undecodable");
+    s.commitBlock();
+    s.rollbackTo(pt(0));
+
+    assertEquals(1, s.sigmaFoldCensus().total(), "a reorg must not erase a recorded σ hole");
+  }
+
   @Test
   void rollbackIsNoOpWhenJournalDisabled() {
     // Without enableJournal the begin/commit frames are inert and rollbackTo does nothing — the

@@ -807,6 +807,18 @@ public final class FullNodeMain {
     AtomicBoolean relayHealthReady =
         RelayClientWiring.startRelayProducerHealthGate(cfg, target, reader, running);
 
+    // The σ-fold census surface. The stake fold drops a transaction it cannot apply rather than
+    // wedging the follow (LedgerStateTracker.recordFoldFailure) — a deliberate liveness choice, but
+    // one whose cost (delegations / registrations / pool params / withdrawals permanently missing
+    // from σ) used to leave nothing behind but a single stderr line. Publishing the tracker here
+    // lets the ALWAYS-ON status loop below re-print the running count every 30s for as long as the
+    // node runs, so a σ hole cannot scroll away. The tracker is built much later in the boot, hence
+    // the holder; until then (and on a node with no σ tracker at all) the loop prints nothing extra,
+    // and a clean fold prints nothing either — the line only ever appears when σ is actually
+    // diverging.
+    java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
     // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
     // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
     // `📊 mem:` lines (scripts/mem-csv.sh) — heap_used is the figure the off-heap design keeps flat
@@ -817,6 +829,13 @@ public final class FullNodeMain {
             () -> {
               while (running.get()) {
                 System.out.println("📊 mem: " + ProcessMemory.snapshot());
+                LedgerStateTracker sigmaTracker = sigmaFoldReport.get();
+                if (sigmaTracker != null) {
+                  String alarm = sigmaTracker.sigmaFoldCensus().alarmLine();
+                  if (alarm != null) {
+                    System.out.println(alarm);
+                  }
+                }
                 try {
                   Thread.sleep(30_000);
                 } catch (InterruptedException e) {
@@ -1175,6 +1194,10 @@ public final class FullNodeMain {
               // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
               // seed.
               sigmaResume ? ledgerResume : Optional.empty());
+      // Publish the live σ tracker to the always-on status loop (see sigmaFoldReport above) so the
+      // σ-fold census — including any drop the boot replay already recorded on this same
+      // LedgerState — is re-reported every 30s instead of scrolling away.
+      sigmaFoldReport.set(ledgerStateTracker);
 
       // #157 WP-D: arm the INDEPENDENT settled-frontier σ+gov checkpointer (mirrors #78's
       // SettledNonceCheckpointer for η). It owns its OWN σ+gov trackers — seeded identically to the
