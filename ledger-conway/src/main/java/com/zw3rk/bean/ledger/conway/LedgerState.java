@@ -222,6 +222,12 @@ public final class LedgerState {
   private BlockUndo current;
 
   /**
+   * The σ-fold census (see {@link #sigmaFoldCensus()}): monotonic, never journaled — a reorg must
+   * not decrement the count of transactions the fold failed to apply.
+   */
+  private final SigmaFoldCensus sigmaFoldCensus = new SigmaFoldCensus();
+
+  /**
    * One block's inverse closures, applied LIFO so a key touched repeatedly restores its pre-block
    * value.
    */
@@ -1958,6 +1964,46 @@ public final class LedgerState {
    */
   public void enableJournal(int k) {
     this.journalK = k;
+  }
+
+  /**
+   * A <b>savepoint inside the open block frame</b>: the number of inverse closures recorded so far,
+   * or {@code -1} when no frame is open (journaling disabled — seeding / boot replay / unit tests).
+   * Paired with {@link #undoToMark}, this lets a caller make one transaction's fold all-or-nothing
+   * <em>within</em> a block without abandoning the whole block: the stake fold is best-effort per
+   * transaction, and a transaction that throws <em>mid-mutation</em> would otherwise be committed
+   * half-applied — strictly worse for σ than not applying it at all.
+   */
+  public int undoMark() {
+    return current == null ? -1 : current.undos.size();
+  }
+
+  /**
+   * Unwind the open block frame back to {@code mark} (LIFO, exactly as {@link #rollbackTo} unwinds a
+   * whole block), discarding the reversed closures so the frame stays a faithful inverse of what
+   * remains applied. Returns {@code true} when the unwind happened, {@code false} when it could not
+   * (no open frame, or a {@code mark} that does not belong to the open frame) — the caller must then
+   * treat the mutations as permanent and report them as such.
+   */
+  public boolean undoToMark(int mark) {
+    if (current == null || mark < 0 || mark > current.undos.size()) {
+      return false;
+    }
+    for (int i = current.undos.size() - 1; i >= mark; i--) {
+      current.undos.get(i).run();
+    }
+    current.undos.subList(mark, current.undos.size()).clear();
+    return true;
+  }
+
+  /**
+   * The σ-fold census — how many transactions the stake folds (boot replay + live follow) failed to
+   * apply and therefore dropped. It lives on the state itself so both folds share one running total
+   * and the boot replay's drops stay visible on the live node's status lines. See {@link
+   * SigmaFoldCensus} for what a dropped body actually costs σ.
+   */
+  public SigmaFoldCensus sigmaFoldCensus() {
+    return sigmaFoldCensus;
   }
 
   /**

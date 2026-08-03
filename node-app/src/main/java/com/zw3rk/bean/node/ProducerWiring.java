@@ -1638,13 +1638,20 @@ final class ProducerWiring {
    * delegation under the multi-peer adoption (the path the offline replay harness proved correct
    * for strict forward + clean rollback, so the bug is a live transient-fork interaction). Pure
    * observation — never mutates state.
+   *
+   * <p>It also carries the <b>σ-fold census</b>: the count of transactions the stake fold could not
+   * apply and dropped (see {@code LedgerStateTracker.recordFoldFailure}). A drop is a permanent σ
+   * hole — the fold never revisits the body — so the count is re-reported on every full dump even
+   * when it is zero (so an operator can see the counter exists and reads clean), and the moment it
+   * rises the alarm line is printed on the very next 10 s tick rather than waiting for the dump. The
+   * watched-pool list may now be empty: the census is worth reporting on its own.
    */
   private static void startSigmaDriftMonitor(
       LedgerStateTracker tracker,
       ChainDb chainDb,
       java.util.List<String> watchedPools,
       java.util.function.BooleanSupplier running) {
-    if (tracker == null || watchedPools.isEmpty()) {
+    if (tracker == null) {
       return;
     }
     Thread.ofVirtual()
@@ -1653,6 +1660,7 @@ final class ProducerWiring {
             () -> {
               java.util.Map<String, Long> last = new java.util.HashMap<>();
               long ticks = 0;
+              long lastFoldDrops = 0;
               while (running.getAsBoolean()) {
                 try {
                   Thread.sleep(10_000);
@@ -1662,6 +1670,14 @@ final class ProducerWiring {
                 }
                 long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
                 boolean fullDump = (ticks++ % 30) == 0; // a full per-pool heartbeat every ~5 min
+                // The σ-fold census: on every full dump (so the counter is visibly present and
+                // clean), and immediately on any tick where the fold dropped another transaction.
+                var census = tracker.sigmaFoldCensus();
+                long foldDrops = census.total();
+                if (fullDump || foldDrops != lastFoldDrops) {
+                  System.out.println(census.statusLine());
+                }
+                lastFoldDrops = foldDrops;
                 for (String pid : watchedPools) {
                   long stake = tracker.liveDelegatedStake(pid);
                   int cnt = tracker.liveDelegatorCount(pid);
