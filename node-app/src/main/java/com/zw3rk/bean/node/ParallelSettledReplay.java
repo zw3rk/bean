@@ -242,8 +242,12 @@ public final class ParallelSettledReplay {
       // unknown-era block precomputes to a genuine no-op (null body/diff, but decoded=true).
       ConwayBlockBody body =
           (view.isConway() || view.isDijkstra()) ? ConwayShapedBody.of(view) : null;
-      // The disk replay never carries Endorser-Block txs (the boot chain is settled ranking blocks),
-      // so the diff is the RB's own net effect — the exact map SnapshotUtxoLsm/MultiForkUtxoSink build.
+      // The precompute cannot resolve a certified EB's closure here — those txs are in the
+      // ebTxStore sidecar (keyed by announce slot + EB hash), not the block body, and reaching them
+      // is the fold seam's job. So the diff is the RB's OWN net effect only, and the empty EB list
+      // below means "unresolved", never "none": EbFoldingBlockSink.applyDecoded re-routes a
+      // Leios-relevant block through the gating path so its closure is resolved, validated by Gate B
+      // and folded, exactly as the serial SettledSinkReplay does.
       Map<UtxoKey, UtxoLookup> diff = body != null ? UtxoBlockDiff.of(body, List.of()) : null;
       return new PreDecodedBlock(point, raw, List.of(), true, view, body, diff);
     } catch (RuntimeException decodeFailed) {

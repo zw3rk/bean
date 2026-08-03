@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -463,6 +464,41 @@ public final class EbFoldingBlockSink implements BlockSink {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     delegate.applyBlock(point, rawBlock, endorserBlockTxBodies); // pre-resolved — pass through
+  }
+
+  /**
+   * The boot replay's pre-decoded entry point — routed so it gates exactly like {@link
+   * #applyBlock(LedgerPoint, byte[])}.
+   *
+   * <p>{@link ParallelSettledReplay} decodes off-thread but CANNOT resolve a certified EB's closure
+   * there: it constructs every {@link PreDecodedBlock} with an <b>empty</b> endorser-tx list, on the
+   * assumption that a settled boot chain carries no EB txs. That assumption does not hold — a
+   * CertRB's EB txs live in the {@code ebTxStore} sidecar keyed by announce slot and EB hash, not in
+   * the block body, so they are exactly what {@link #obtainClosure} exists to fetch.
+   *
+   * <p>Without this override the default {@code applyDecoded} would hand that empty list to the
+   * three-argument {@code applyBlock} above, whose contract is "already resolved — pass through".
+   * Two things would then be silently lost on every parallel boot replay: a certified EB's txs would
+   * never be resolved, validated by Gate B, or folded (the CertRB would fold body-only with no
+   * banner), and an announcing RB would never be registered in {@code announcers}, so any later
+   * CertRB could not find its parent either. The serial {@link SettledSinkReplay} — which calls the
+   * two-argument {@code applyBlock} — does resolve and validate, so the two drivers would disagree
+   * on the resulting UTxO/σ, contradicting the parity the parallel driver is documented to keep.
+   *
+   * <p>Leios-relevant blocks therefore take the gating path; everything else keeps the pre-decoded
+   * fast path, which is the overwhelming majority and where the parallel decode's benefit lies. A
+   * non-empty pre-decoded list is honoured as genuinely pre-resolved.
+   */
+  @Override
+  public void applyDecoded(PreDecodedBlock pre) {
+    if (pre.endorserBlockTxBodies().isEmpty()) {
+      LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
+      if (facts != null && (facts.certified() || facts.announced() != null)) {
+        applyBlock(pre.point(), pre.rawBlock());
+        return;
+      }
+    }
+    delegate.applyDecoded(pre);
   }
 
   @Override
