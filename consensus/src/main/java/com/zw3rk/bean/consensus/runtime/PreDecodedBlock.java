@@ -58,8 +58,13 @@ import java.util.Map;
  *     off
  * @param rawBlock the bare {@code cardanoBlock} arm the sink would otherwise decode (shared,
  *     read-only)
- * @param endorserBlockTxBodies the Leios EB tx bodies to fold after the RB's own (empty for the
- *     disk replay, which never carries EBs — the boot chain is already-settled ranking blocks)
+ * @param endorserBlockTxBodies the Leios EB tx bodies to fold after the RB's own. EMPTY is not a
+ *     claim that the block has none: the disk replay cannot resolve a certified EB's closure at
+ *     decode time (the txs live in the {@code ebTxStore} sidecar keyed by announce slot and EB hash,
+ *     not in the block body), so it always passes an empty list and leaves resolution to the fold
+ *     seam. A sink that gates the certified-EB fold must therefore treat an empty list on a
+ *     Leios-relevant block as "unresolved", not as "none" — see {@code
+ *     EbFoldingBlockSink.applyDecoded}.
  * @param decoded whether the parallel precompute succeeded (else the sink re-decodes {@link
  *     #rawBlock})
  * @param view the shared block decode ({@link BlockView#decode}); {@code null} when {@code

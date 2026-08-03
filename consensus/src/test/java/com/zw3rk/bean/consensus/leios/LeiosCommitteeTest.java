@@ -74,8 +74,7 @@ final class LeiosCommitteeTest {
     // The respin order (mkCommitteeEveryoneVotes sortOn voterWeight): ascending stake — voter 0 is
     // the SMALLEST-stake member; normalized weight orders exactly as raw stake.
     LeiosCommittee c =
-        LeiosCommittee.select(
-            List.of(pool(7, 400), pool(3, 25), pool(9, 100), pool(1, 50)), 1, 1);
+        LeiosCommittee.select(List.of(pool(7, 400), pool(3, 25), pool(9, 100), pool(1, 50)), 1, 1);
     assertEquals(0, c.voterId(pid(3)).orElseThrow(), "stake 25 → seat 0");
     assertEquals(1, c.voterId(pid(1)).orElseThrow(), "stake 50 → seat 1");
     assertEquals(2, c.voterId(pid(9)).orElseThrow(), "stake 100 → seat 2");
@@ -143,8 +142,7 @@ final class LeiosCommitteeTest {
   void duplicatePoolIdsDroppedKeepingTheFirst() {
     // A duplicate pool id derives a duplicate voting vkey (the vote key is a pure function of the
     // pool id): the upstream nubBy drops it keeping the FIRST occurrence — never a hard error.
-    LeiosCommittee c =
-        LeiosCommittee.select(List.of(pool(2, 30), pool(1, 100), pool(1, 50)), 1, 1);
+    LeiosCommittee c = LeiosCommittee.select(List.of(pool(2, 30), pool(1, 100), pool(1, 50)), 1, 1);
     assertEquals(2, c.size(), "the duplicate entry is dropped");
     assertEquals(100, c.member(c.voterId(pid(1)).orElseThrow()).orElseThrow().stake());
     assertEquals(130, c.totalActiveStake(), "the dropped duplicate's stake is not counted");
@@ -164,5 +162,67 @@ final class LeiosCommitteeTest {
     assertEquals(0, c.size());
     assertEquals(0, c.totalActiveStake());
     assertTrue(c.member(0).isEmpty());
+  }
+
+  /**
+   * The Musashi seat-ordering defect (leios voting): upstream {@code getLeiosCommittee} sorts on
+   * {@code individualPoolStake} — the pool's RELATIVE stake σ — while bean sorted on the absolute
+   * lovelace total. Those rank differently, so bean's committee disagreed with the network's and
+   * every received vote had to be brute-force recovered (3,619 recoveries observed live). Order
+   * MUST follow σ, not the absolute total.
+   */
+  @Test
+  void ordersByRelativeStakeNotAbsoluteTotal() {
+    // A: bigger absolute total (1000) but SMALLER σ (1/10). B: smaller total (900), BIGGER σ
+    // (2/10).
+    // Ascending σ ⇒ A first. Sorting on the absolute total would put B first.
+    PoolStake a = new PoolStake(pid(1), 1000, 1, 10);
+    PoolStake b = new PoolStake(pid(2), 900, 2, 10);
+    LeiosCommittee c = LeiosCommittee.select(List.of(a, b), 1, 1);
+    assertEquals(0, c.voterId(pid(1)).orElseThrow(), "smaller σ (1/10) takes the lower voter_id");
+    assertEquals(1, c.voterId(pid(2)).orElseThrow(), "larger σ (2/10) takes the higher voter_id");
+  }
+
+  /**
+   * The live shape: bean's 8 Musashi pools all carried an identical absolute total
+   * (1_000_000_000_000) — an 8-way tie under the old rule — while their σ differed, so the network
+   * ordered them strictly. σ ordering must break what the absolute total ties.
+   */
+  @Test
+  void distinguishesPoolsThatTieOnAbsoluteTotal() {
+    long tied = 1_000_000_000_000L;
+    // Distinct σ with DIFFERENT denominators — an exact-rational comparison is required; comparing
+    // numerators alone, or via double, must not decide this.
+    PoolStake a = new PoolStake(pid(0x0505), tied, 3, 7); // 0.428571…
+    PoolStake b = new PoolStake(pid(0x49ce), tied, 2, 5); // 0.4
+    PoolStake c0 = new PoolStake(pid(0x8323), tied, 5, 11); // 0.454545…
+    LeiosCommittee c = LeiosCommittee.select(List.of(a, b, c0), 1, 1);
+    assertEquals(0, c.voterId(pid(0x49ce)).orElseThrow(), "σ=2/5 smallest");
+    assertEquals(1, c.voterId(pid(0x0505)).orElseThrow(), "σ=3/7 middle");
+    assertEquals(2, c.voterId(pid(0x8323)).orElseThrow(), "σ=5/11 largest");
+  }
+
+  /** Equal σ still falls back to ascending pool id — the upstream stable-sort tie-break. */
+  @Test
+  void equalRelativeStakeStillTieBreaksOnPoolId() {
+    LeiosCommittee c =
+        LeiosCommittee.select(
+            List.of(
+                new PoolStake(pid(9), 500, 1, 4),
+                new PoolStake(pid(2), 700, 1, 4),
+                new PoolStake(pid(5), 100, 1, 4)),
+            1,
+            1);
+    assertEquals(0, c.voterId(pid(2)).orElseThrow());
+    assertEquals(1, c.voterId(pid(5)).orElseThrow());
+    assertEquals(2, c.voterId(pid(9)).orElseThrow());
+  }
+
+  /** No σ supplied ⇒ the legacy (stake, 1) rational, so absolute-stake ordering is preserved. */
+  @Test
+  void legacyTwoArgConstructorOrdersByAbsoluteStake() {
+    LeiosCommittee c = LeiosCommittee.select(List.of(pool(1, 100), pool(2, 80)), 1, 1);
+    assertEquals(0, c.voterId(pid(2)).orElseThrow());
+    assertEquals(1, c.voterId(pid(1)).orElseThrow());
   }
 }

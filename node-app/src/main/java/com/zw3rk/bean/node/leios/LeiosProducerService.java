@@ -367,8 +367,17 @@ public final class LeiosProducerService {
      * <em>newly</em> finalized the quorum certificate.
      */
     synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
+      return offer(vote, current, false);
+    }
+
+    /**
+     * {@code own} marks THIS node's own vote, whose seat came from our LOCAL committee ordering
+     * rather than off the wire — the tally must know which bit that is so it can drop it when the
+     * orderings are shown to differ (block 98458).
+     */
+    synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current, boolean own) {
       rebindTo(current);
-      boolean accepted = tally.offer(vote);
+      boolean accepted = own ? tally.offerOwn(vote) : tally.offer(vote);
       if (accepted && certificate == null && tally.hasQuorum()) {
         Optional<LeiosCert> c = tally.certificate();
         if (c.isPresent()) {
@@ -1107,7 +1116,7 @@ public final class LeiosProducerService {
       ctx.votedLocally = true;
       // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
       voteAccounting.onVoteCast(ctx.rbHash, voterId.getAsInt());
-      boolean ready = ctx.offer(vote, current); // feed our own vote; finalizes on quorum
+      boolean ready = ctx.offer(vote, current, true); // feed our OWN vote; finalizes on quorum
       LeiosRelayStore ds = this.demoStore;
       if (ds != null) {
         ds.putVotes(List.of(vote)); // diffuse over the demo wire (MsgLeiosVotes singleton)

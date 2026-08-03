@@ -31,17 +31,18 @@ import java.util.OptionalInt;
  * setting, <b>every</b> {@code nesPd} entry is on the committee, zero-stake entries included: the
  * upstream "everyone votes" scheme, {@code mkCommitteeEveryoneVotes} over {@code nesPd}, applies no
  * truncation and {@code calculatePoolDistr'} seats any snapshot pool with {@code spssNumDelegators
- * > 0} even at stake 0 — WP12). There is <b>no per-EB lottery</b> — selection is deterministic
- * from the epoch-boundary stake distribution.
+ * > 0} even at stake 0 — WP12). There is <b>no per-EB lottery</b> — selection is deterministic from
+ * the epoch-boundary stake distribution.
  *
  * <p><b>voter_id order (Musashi respin, prototype-2026w27).</b> A member's {@code voter_id} is its
- * index in the committee sorted <b>ASCENDING by stake weight</b> (normalized weight orders exactly
- * as raw stake), ties in ascending unsigned pool-id byte order — the upstream {@code sortOn
- * voterWeight} over the {@code Map.toList} (pool-id-ascending) input, which is a stable sort
- * ({@code LeiosDemoTypes.hs mkCommitteeEveryoneVotes}). Duplicate entries (which would derive
- * duplicate voting vkeys — the vote key is a pure function of the pool id) are <b>dropped keeping
- * the first occurrence</b> ({@code nubBy}, first wins), never rejected. This index is the seat the
- * wire {@code voter_id} names and the certificate bitfield bit each voter occupies.
+ * index in the committee sorted <b>ASCENDING by the RELATIVE stake σ</b> — the ledger's {@code
+ * individualPoolStake} out of {@code nesPd}, NOT the absolute lovelace total, which is a different
+ * quantity that ranks pools differently — ties in ascending unsigned pool-id byte order: the
+ * upstream {@code sortOn voterWeight} over the {@code Map.toList} (pool-id-ascending) input, a
+ * stable sort ({@code LeiosDemoTypes.hs mkCommitteeEveryoneVotes}). Duplicate entries (which would
+ * derive duplicate voting vkeys — the vote key is a pure function of the pool id) are <b>dropped
+ * keeping the first occurrence</b> ({@code nubBy}, first wins), never rejected. This index is the
+ * seat the wire {@code voter_id} names and the certificate bitfield bit each voter occupies.
  *
  * <p>The committee is the basis for verifying a Leios certificate: each signer index must be a
  * member (bounds), and the signers' cumulative stake must meet the quorum threshold {@code τ} of
@@ -94,18 +95,18 @@ public final class LeiosCommittee {
    * stake. With {@code σ_c = 1/1} (the live respin setting) <b>every distribution entry is
    * seated</b> — the upstream "everyone votes" scheme applies NO truncation over {@code nesPd}
    * ({@code mkCommitteeEveryoneVotes}), and {@code nesPd} DOES carry zero-stake entries: {@code
-   * calculatePoolDistr'} seats every snapshot pool with {@code spssNumDelegators > 0} even at
-   * stake 0 (WP12 — the live Musashi committee's seat 0 is a pool with {@code active_stake = 0};
-   * dropping it shifted every positional {@code voter_id} above it and no vote verified in either
+   * calculatePoolDistr'} seats every snapshot pool with {@code spssNumDelegators > 0} even at stake
+   * 0 (WP12 — the live Musashi committee's seat 0 is a pool with {@code active_stake = 0}; dropping
+   * it shifted every positional {@code voter_id} above it and no vote verified in either
    * direction). {@code distribution} need not be sorted; duplicate pool ids (⇒ duplicate derived
    * voting vkeys) are dropped keeping the <b>first occurrence</b> (upstream {@code nubBy}, first
    * wins). The coverage fraction must lie in {@code (0, 1]}.
    *
-   * <p>With {@code σ_c < 1} (a Fait-Accompli truncation — no upstream counterpart yet, the
-   * upstream stake-based scheme is TODO) coverage selects the <em>largest</em>-stake pools first;
-   * zero-stake pools contribute no coverage and are not seated there. Either way the selected
-   * members' {@code voter_id}s are assigned in the respin order: stake <b>ascending</b>, ties in
-   * ascending unsigned pool-id byte order (see the class doc).
+   * <p>With {@code σ_c < 1} (a Fait-Accompli truncation — no upstream counterpart yet, the upstream
+   * stake-based scheme is TODO) coverage selects the <em>largest</em>-stake pools first; zero-stake
+   * pools contribute no coverage and are not seated there. Either way the selected members' {@code
+   * voter_id}s are assigned in the respin order: stake <b>ascending</b>, ties in ascending unsigned
+   * pool-id byte order (see the class doc).
    */
   public static LeiosCommittee select(
       Collection<PoolStake> distribution, long sigmaNum, long sigmaDen) {
@@ -155,11 +156,17 @@ public final class LeiosCommittee {
       }
     }
 
-    // voter_id order (respin): stake ASCENDING, ties ascending pool id — the upstream stable
-    // `sortOn voterWeight` over the pool-id-ascending Map.toList (normalized weight orders exactly
-    // as raw stake, the denominator being common).
+    // voter_id order (respin): RELATIVE stake σ ASCENDING, ties ascending pool id — the upstream
+    // stable `sortOn voterWeight` over the pool-id-ascending Map.toList, where voterWeight is
+    // `toRational (individualPoolStake ips) / totalWeight` (LeiosDemoTypes.hs:680,
+    // Ledger.hs:1009). The common denominator drops out, so ordering on σ alone is exact.
+    //
+    // NOT the absolute lovelace total: σ and the total rank pools differently wherever σ carries a
+    // per-pool denominator, so sorting on the total can seat pools in an order the network does not
+    // share. This pins the RULE to upstream's; it is not by itself a fix for any observed
+    // divergence.
     selected.sort(
-        Comparator.comparingLong(PoolStake::stake)
+        Comparator.comparing((PoolStake p) -> p, PoolStake::compareRelativeStake)
             .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
     List<Member> committee = new ArrayList<>(selected.size());
     for (PoolStake p : selected) {
