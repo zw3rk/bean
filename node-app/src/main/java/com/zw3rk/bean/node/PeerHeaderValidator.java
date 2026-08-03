@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.CandidateFragment;
+import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.consensus.HeaderValidator;
+import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -29,12 +31,16 @@ import com.zw3rk.bean.network.protocols.ProtocolViolation;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A <b>per-candidate, rollback-able, enforce-mode</b> Praos header validator — the verifier each
@@ -97,24 +103,66 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private static final boolean DIAG = Boolean.getBoolean("cardano.bean.header.diag");
 
   /**
-   * #156 interim kill-switch: {@code -Dcardano.bean.peer.leadership.off=true} disables the
-   * leader-stake threshold in the multi-peer follow (the ocert/KES/VRF chain still runs). The σ
-   * pipeline currently computes a wrong, non-deterministic stake total (the #156 self-frozen-mark
-   * drift), so the threshold only false-rejects canonical blocks and wedges the follow — it
-   * protects nothing on a broken σ. Lets the producer catch up + forge while #156 is fixed;
-   * re-enable once the σ total matches the canonical active stake. Default ON (enforce).
+   * #156 Gate 2 (lode/plan/leadership-enforcement-flip.md): the peer-header leader-stake
+   * threshold's rollout mode — the third state between the old binary kill-switch's enforce/off,
+   * mirroring {@code ForgeSyncGate.PartitionVetoMode}'s {@code off|monitor|enforce}.
    *
-   * <p>One cause of that wrong total is now fixed (σ-6: POOLREAP left the delegations of a reaped
-   * pool in the live map, inflating {@code totalActiveStake} and lowering <b>every</b> pool's σ —
-   * see {@code LedgerState.clearDelegationsTo} and lode/research/consensus/sigma-drift-saga.md
-   * §σ-6). It is <em>not</em> yet established that it was the only cause: the mainnet/preprod
-   * wedges were cleared by this switch, never by an {@code [hdr-diag]} capture, because the switch
-   * short-circuits the reject before the diagnostic can print. The evidence gate and the
-   * monitor-then-enforce sequence for removing this flag in production are in
-   * lode/plan/leadership-enforcement-flip.md — do not flip a live network on this comment alone.
+   * <ul>
+   *   <li><b>OFF</b> — never compute the threshold (the σ-independent ocert/KES/VRF chain still
+   *       verifies). Mainnet (node-1) and preprod (darwin-2) run this today via the legacy {@code
+   *       -Dcardano.bean.peer.leadership.off=true} alias, because the σ pipeline computed a wrong,
+   *       non-deterministic stake total (the #156 self-frozen-mark drift) that only false-rejected
+   *       canonical blocks and wedged the follow.
+   *   <li><b>MONITOR</b> — compute the threshold exactly as ENFORCE would (bit-identical, via the
+   *       same {@link HeaderCrypto#verify}), LOG a would-be reject with the detail needed to
+   *       diagnose it (slot, issuer, σ, leader value, threshold, verdict), but ADMIT the header
+   *       regardless — the ocert/KES/VRF chain (steps 1–3) still gates admission unconditionally.
+   *       Gate 2's evidence-gathering mode: run on preprod, then mainnet, before ever enforcing.
+   *   <li><b>ENFORCE</b> — a failed threshold rejects the header. The pre-#156 / compiled default,
+   *       unchanged by this rollout.
+   * </ul>
    */
-  private static final boolean ENFORCE_LEADERSHIP =
-      !Boolean.getBoolean("cardano.bean.peer.leadership.off");
+  public enum LeadershipMode {
+    OFF,
+    MONITOR,
+    ENFORCE;
+
+    /**
+     * Parse {@code -Dcardano.bean.peer.leadership}: {@code off|monitor|enforce} (plus the legacy
+     * boolean grammar {@code true→ENFORCE} / {@code false→OFF}), with {@code legacyOff} — {@code
+     * -Dcardano.bean.peer.leadership.off=true} — checked <b>first</b> so it keeps overriding
+     * exactly as it always has, regardless of the new property: a deploy that only ever sets the
+     * legacy flag (today's live mainnet/preprod config) must not change behaviour, and one that
+     * sets both while transitioning stays OFF (the safe/inert reading) until the legacy flag is
+     * actually dropped. Unset / blank / unrecognised new-property value ⇒ {@link #ENFORCE} — the
+     * compiled default both flags already encode today.
+     */
+    public static LeadershipMode parse(String raw, boolean legacyOff) {
+      if (legacyOff) {
+        return OFF;
+      }
+      if (raw == null || raw.isBlank()) {
+        return ENFORCE;
+      }
+      return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+        case "off", "false" -> OFF;
+        case "monitor" -> MONITOR;
+        case "enforce", "true" -> ENFORCE;
+        default -> ENFORCE;
+      };
+    }
+  }
+
+  /**
+   * The process-wide default {@link LeadershipMode}, resolved once at class load from the two
+   * system properties — the production posture, and the default every constructor that does not
+   * take an explicit mode falls back to (so today's deployed {@code -D} flags keep behaving
+   * exactly as they do now; see {@link LeadershipMode#parse}).
+   */
+  private static final LeadershipMode LEADERSHIP_MODE =
+      LeadershipMode.parse(
+          System.getProperty("cardano.bean.peer.leadership"),
+          Boolean.getBoolean("cardano.bean.peer.leadership.off"));
 
   private final long snapshotEpoch;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
@@ -122,6 +170,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private final long randomnessStabilisationWindow;
   private final HeaderCrypto crypto;
   private final int maxHistory;
+
+  /** This validator's {@link LeadershipMode} — see {@link #LEADERSHIP_MODE} for the default. */
+  private final LeadershipMode leadershipMode;
+
+  /**
+   * The active-slot coefficient {@code f}, needed only to render the Gate 2 MONITOR would-be
+   * reject log's threshold ({@link LeaderElection#leaderProbability}) — {@code crypto} already has
+   * its own copy closed over for the actual verdict, so this is diagnostic-only and unused outside
+   * {@link LeadershipMode#MONITOR}. {@code Ratio.ZERO} in constructors that don't supply it (never
+   * read there, since they also default to a non-MONITOR mode).
+   */
+  private final Ratio activeSlotCoeff;
+
+  /**
+   * #156 Gate 2: how many would-be leadership rejects this validator has logged — the evidence
+   * lode/plan/leadership-enforcement-flip.md's exit criterion reads (zero across ≥3 consecutive
+   * epoch boundaries per network). Package-visible for tests; production observability is the log
+   * line itself.
+   */
+  private final AtomicLong monitorWouldRejectCount = new AtomicLong();
 
   private PraosNonces nonces;
   private long currentEpoch;
@@ -179,6 +247,40 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       long randomnessStabilisationWindow,
       HeaderCrypto crypto,
       int maxHistory) {
+    // Delegates with the process-wide default mode (today's -D flags), so every existing caller of
+    // this (pre-Gate-2) constructor keeps behaving exactly as it does now — see LEADERSHIP_MODE.
+    this(
+        seedNonces,
+        seedEpoch,
+        seedOcertCounters,
+        snapshotEpoch,
+        stakeByPoolId,
+        epochs,
+        randomnessStabilisationWindow,
+        crypto,
+        maxHistory,
+        LEADERSHIP_MODE,
+        Ratio.ZERO);
+  }
+
+  /**
+   * As the 9-arg constructor, but with an explicit {@link LeadershipMode} and active-slot
+   * coefficient — used by {@link #forSnapshot} (the real {@code f}) and by tests that need to
+   * exercise MONITOR/OFF/ENFORCE directly (the process-wide {@link #LEADERSHIP_MODE} is fixed at
+   * class-load, so a test cannot flip it via {@code System.setProperty} at run time).
+   */
+  PeerHeaderValidator(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcertCounters,
+      long snapshotEpoch,
+      Map<String, PoolDistribution.PoolStake> stakeByPoolId,
+      EpochSchedule epochs,
+      long randomnessStabilisationWindow,
+      HeaderCrypto crypto,
+      int maxHistory,
+      LeadershipMode leadershipMode,
+      Ratio activeSlotCoeff) {
     this.nonces = seedNonces;
     this.currentEpoch = seedEpoch;
     this.opcertCounters = new HashMap<>(seedOcertCounters); // a private, per-peer copy
@@ -188,6 +290,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.randomnessStabilisationWindow = randomnessStabilisationWindow;
     this.crypto = crypto;
     this.maxHistory = maxHistory;
+    this.leadershipMode = leadershipMode;
+    this.activeSlotCoeff = activeSlotCoeff;
   }
 
   /**
@@ -229,7 +333,9 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         epochs,
         randomnessStabilisationWindow,
         crypto,
-        maxHistory);
+        maxHistory,
+        LEADERSHIP_MODE,
+        activeSlotCoeff);
   }
 
   /**
@@ -303,12 +409,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // frontier has proven immutable. See PoolDistributionSource#leadershipSettledEpoch.
     long settledFrontier =
         liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
-    boolean checkLeadership =
-        ENFORCE_LEADERSHIP && stake != null && currentEpoch <= settledFrontier;
+    boolean leadershipApplicable = stake != null && currentEpoch <= settledFrontier;
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
+    boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
     boolean cryptoOk =
         crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, checkLeadership);
+
+    // #156 Gate 2: MONITOR evaluates exactly what ENFORCE would have decided — a second call with
+    // checkLeadership=true through the SAME crypto chain, so the would-be verdict is bit-identical
+    // to ENFORCE's and can never drift from it — but only LOGS a would-be reject; admission stays
+    // decided by cryptoOk above (computed with checkLeadership=false, i.e. steps 1-3 only, exactly
+    // like OFF). Skipped when leadership doesn't apply here (no known issuer / past the σ-settled
+    // frontier — nothing to monitor, same gating ENFORCE itself would skip) or steps 1-3 already
+    // failed (cryptoOk false ⇒ a real forgery, not a leadership question).
+    if (leadershipMode == LeadershipMode.MONITOR && leadershipApplicable && cryptoOk) {
+      boolean wouldPass = crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, true);
+      if (!wouldPass) {
+        logMonitorWouldReject(slot, issuerHex, sigma, header.vrfOutput());
+      }
+    }
 
     if (!opcertOk || !cryptoOk) {
       // Attribute the crypto failure to the issuing pool (the header-layer peer identity) so it is
@@ -362,6 +482,45 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       steps.removeFirst(); // drop the oldest; reorgs never roll back past k
     }
     return true;
+  }
+
+  /**
+   * #156 Gate 2: LOG one would-be leadership reject in MONITOR mode — the entire point of this
+   * mode, so (unlike the {@code DIAG}-gated {@code [hdr-diag]} line above, which never printed a
+   * single time across the actual mainnet/preprod wedges because the kill-switch short-circuited
+   * the reject before it could run) this runs unconditionally whenever MONITOR evaluates a
+   * would-be reject — no separate flag can silence it. Names everything Gate 2's exit criterion
+   * needs to attribute the line: the slot, the issuer, σ exact (a {@link Ratio}, never rendered as
+   * a lossy {@code double}), the leader value, the materialised threshold ({@link
+   * LeaderElection#leaderProbability}, also never a lossy {@code double} — a {@link BigDecimal}
+   * built directly off the 34-digit {@link FixedPoint} substrate), and the verdict. Counts into
+   * {@link #monitorWouldRejectCount} for the same evidence.
+   */
+  private void logMonitorWouldReject(long slot, String issuerHex, Ratio sigma, byte[] vrfOutput) {
+    BigInteger leaderValue = LeaderElection.leaderValue(vrfOutput);
+    FixedPoint threshold = LeaderElection.leaderProbability(sigma, activeSlotCoeff);
+    FixedPoint leaderValueOverCertNatMax =
+        FixedPoint.ofRational(leaderValue, LeaderElection.CERT_NAT_MAX);
+    System.err.printf(
+        "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s: σ=%s f=%s leaderValue=%s"
+            + " (leaderValue/2^256=%s) threshold=%s verdict=WOULD-REJECT (admitting anyway — Gate"
+            + " 2, #156)%n",
+        monitorWouldRejectCount.incrementAndGet(),
+        slot,
+        issuerHex,
+        sigma,
+        activeSlotCoeff,
+        leaderValue.toString(16),
+        new BigDecimal(leaderValueOverCertNatMax.raw(), 34).toPlainString(),
+        new BigDecimal(threshold.raw(), 34).toPlainString());
+  }
+
+  /**
+   * #156 Gate 2: how many would-be leadership rejects this validator has logged so far (see {@link
+   * #logMonitorWouldReject}) — the exit-criterion evidence, package-visible for tests.
+   */
+  long monitorWouldRejectCount() {
+    return monitorWouldRejectCount.get();
   }
 
   /**
