@@ -3872,11 +3872,23 @@ public final class FullNodeMain {
     }
   }
 
-  /** The (poolId, active-stake) set the Leios committee selection consumes, from a distribution. */
+  /**
+   * The (poolId, active-stake, σ) set the Leios committee selection consumes, from a distribution.
+   *
+   * <p>The committee is ordered by the <b>relative</b> stake σ — the ledger's {@code
+   * individualPoolStake} out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on
+   * ({@code Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
+   * LeiosDemoTypes.hs:680}) — carried here as the exact {@code stakeNumerator/stakeDenominator}
+   * rational. The absolute lovelace total is passed through for the quorum weight but must NOT order
+   * the seats: σ and the total rank pools differently, so ordering by the total can give bean a seat
+   * table that disagrees with the network's.
+   */
   private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
     List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
     for (PoolDistribution.PoolStake p : pd.pools()) {
-      distribution.add(new PoolStake(p.poolId(), p.totalStake()));
+      distribution.add(
+          new PoolStake(
+              p.poolId(), p.totalStake(), p.stakeNumerator(), Math.max(1L, p.stakeDenominator())));
     }
     return distribution;
   }
