@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
 
@@ -91,5 +92,71 @@ final class LeaderElectionTest {
     BigInteger value = LeaderElection.CERT_NAT_MAX.divide(BigInteger.valueOf(5));
     assertTrue(LeaderElection.isLeader(value, Ratio.of(1, 1), f), "high stake leads");
     assertFalse(LeaderElection.isLeader(value, Ratio.of(1, 10), f), "low stake does not lead");
+  }
+
+  // ── #156 Gate 2: leaderProbability (the monitor would-be-reject log's materialised threshold) ──
+
+  @Test
+  void leaderProbabilityIsHalfForTheHalfCoefficientFullStakeCase() {
+    // Mirrors thresholdForHalfCoefficientAndFullStake: f = 1/2, σ = 1 => p = 1 - (1-1/2)^1 = 1/2.
+    // Not asserted bit-exact: unlike f=1/2 itself, this round-trips through ln/exp's iterative
+    // (floor-rounded) approximations, so a few ULPs (1 ULP = 10⁻³⁴) of drift from the rational
+    // 1/2 is expected and harmless — nowhere near the taylorExpCmp error band isLeader itself
+    // tolerates.
+    FixedPoint p = LeaderElection.leaderProbability(Ratio.of(1, 1), Ratio.of(1, 2));
+    BigDecimal half = new BigDecimal(FixedPoint.SCALE.divide(BigInteger.TWO), 34);
+    BigDecimal diff = new BigDecimal(p.raw(), 34).subtract(half).abs();
+    assertTrue(diff.compareTo(new BigDecimal("0.0000000001")) < 0, "p ≈ 0.5, got " + p.raw());
+  }
+
+  @Test
+  void leaderProbabilityIsZeroAtZeroStakeForAnyCoefficient() {
+    // Mirrors isLeader's σ ≤ 0 shortcut (never leads) — the general formula agrees without needing
+    // one: p = 1 - (1-f)^0 = 0.
+    assertEquals(
+        0, LeaderElection.leaderProbability(Ratio.ZERO, Ratio.of(1, 2)).compareTo(FixedPoint.ZERO));
+    assertEquals(
+        0, LeaderElection.leaderProbability(Ratio.ZERO, Ratio.ONE).compareTo(FixedPoint.ZERO));
+  }
+
+  @Test
+  void leaderProbabilityIsOneWhenTheCoefficientIsOne() {
+    // Mirrors isLeader's f ≥ 1 shortcut: (1-f)^σ = 0^σ = 0 for σ > 0, so p = 1.
+    assertEquals(
+        0, LeaderElection.leaderProbability(Ratio.of(1, 2), Ratio.ONE).compareTo(FixedPoint.ONE));
+  }
+
+  @Test
+  void leaderProbabilityMatchesTheDocumentedSigma114Thresholds() {
+    // Cross-checks Regression_114's own worked numbers for crimsonpool (F = 9/10): the true σ =
+    // 6/10 gives p ≈ 0.749; the under-counted σ = 1/10 gives p ≈ 0.206 — the exact band the #114
+    // false-reject lived in.
+    Ratio f = Ratio.of(9, 10);
+    BigDecimal pTrue =
+        new BigDecimal(LeaderElection.leaderProbability(Ratio.of(6, 10), f).raw(), 34);
+    BigDecimal pUnder =
+        new BigDecimal(LeaderElection.leaderProbability(Ratio.of(1, 10), f).raw(), 34);
+    BigDecimal tolerance = new BigDecimal("0.001");
+    assertTrue(
+        pTrue.subtract(new BigDecimal("0.749")).abs().compareTo(tolerance) < 0,
+        "true σ threshold ≈ 0.749, got " + pTrue);
+    assertTrue(
+        pUnder.subtract(new BigDecimal("0.206")).abs().compareTo(tolerance) < 0,
+        "under-counted σ threshold ≈ 0.206, got " + pUnder);
+  }
+
+  @Test
+  void leaderProbabilityAgreesWithIsLeaderAtTheBoundary() {
+    // The number leaderProbability materialises must be the same one isLeader effectively compares
+    // leaderValue/2^256 against: pick leader values just inside and just outside the threshold and
+    // check the verdicts agree (never a lossy double on either side of this check).
+    Ratio sigma = Ratio.of(1, 10);
+    Ratio f = Ratio.of(1, 2);
+    FixedPoint p = LeaderElection.leaderProbability(sigma, f);
+    BigInteger atThreshold =
+        p.raw().multiply(LeaderElection.CERT_NAT_MAX).divide(FixedPoint.SCALE);
+    BigInteger margin = BigInteger.TWO.pow(200); // well outside the taylorExpCmp error band
+    assertTrue(LeaderElection.isLeader(atThreshold.subtract(margin), sigma, f), "clearly below p");
+    assertFalse(LeaderElection.isLeader(atThreshold.add(margin), sigma, f), "clearly above p");
   }
 }

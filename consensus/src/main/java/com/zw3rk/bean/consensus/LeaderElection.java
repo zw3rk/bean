@@ -88,4 +88,32 @@ public final class LeaderElection {
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
     return NonIntegral.taylorExpCmp(TAYLOR_BOUND, recipQ, x) == NonIntegral.CompareResult.BELOW;
   }
+
+  /**
+   * #156 Gate 2 (lode/plan/leadership-enforcement-flip.md) diagnostic: the leader probability
+   * {@code p = 1 − (1 − f)^σ} for relative stake {@code σ} under active-slot coefficient {@code f},
+   * <b>materialised</b> in the same 34-digit {@link FixedPoint} substrate {@link #isLeader} uses —
+   * never a lossy {@code double}. {@link #isLeader} itself never needs this number: it compares the
+   * un-materialised {@code e^x} against {@code recipQ} via the early-exiting {@link
+   * NonIntegral#taylorExpCmp}. This exists solely so a monitor-mode would-be-reject log can show a
+   * human the actual threshold a leader value missed (and by how much), without attaching a
+   * debugger. Mirrors {@link #isLeader}'s exact shortcut precedence — {@code σ ≤ 0} checked
+   * <b>before</b> {@code f ≥ 1} (a zero-stake pool never leads even at {@code f = 1}, the
+   * degenerate {@code 0^0} corner {@link #isLeader}'s own javadoc calls out) — so the two never
+   * disagree at either boundary.
+   */
+  public static FixedPoint leaderProbability(Ratio sigma, Ratio f) {
+    if (sigma.compareTo(Ratio.ZERO) <= 0) {
+      return FixedPoint.ZERO;
+    }
+    if (f.compareTo(Ratio.ONE) >= 0) {
+      return FixedPoint.ONE; // (1−f)^σ = 0^σ = 0 for f=1, σ>0; p = 1−0 = 1
+    }
+    FixedPoint lnOneMinusF =
+        NonIntegral.ln(
+            FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    FixedPoint sigmaFp = FixedPoint.ofRational(sigma.numerator(), sigma.denominator());
+    FixedPoint oneMinusFPowSigma = NonIntegral.exp(sigmaFp.multiply(lnOneMinusF));
+    return FixedPoint.ONE.subtract(oneMinusFPowSigma);
+  }
 }
