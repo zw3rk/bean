@@ -493,7 +493,8 @@ public final class LedgerState {
    * Reap pools whose scheduled retirement epoch has been reached: at the boundary into {@code
    * newEpoch}, remove every pool with {@code pendingRetirements ≤ newEpoch} from the
    * registered-pool set, its parameters, and the pending map — so it drops out of the per-epoch
-   * {@link PoolDistribution} (which is filtered by {@link #registeredPools}). cardano-ledger's
+   * {@link PoolDistribution} (which is filtered by {@link #registeredPools}) — refund its deposit,
+   * and <b>clear the delegations pointing at it</b> ({@link #clearDelegationsTo}). cardano-ledger's
    * POOLREAP. Each removal records its inverse so a reorg across the boundary restores the pool
    * bit-for-bit.
    */
@@ -542,6 +543,59 @@ public final class LedgerState {
               pendingRetirements.put(hex, priorEpoch);
             }
           });
+    }
+    clearDelegationsTo(due);
+  }
+
+  /**
+   * #156 — POOLREAP's second half: every credential delegating to a pool reaped this boundary loses
+   * its stake-pool delegation, exactly as cardano-ledger's {@code poolReapTransition} ends with
+   * {@code certDStateL . accountsL %~ removeStakePoolDelegations (delegsToClear cs retired)}
+   * ({@code Shelley/Rules/PoolReap.hs}), where {@code delegsToClear} is the union of the retiring
+   * pools' delegator sets.
+   *
+   * <p><b>Why this is consensus-critical.</b> {@code ActiveStake} holds only credentials that are
+   * registered <em>and delegated</em> with non-zero stake, and {@code ssTotalActiveStake} is its
+   * sum ({@code State/Stake.hs}) — the denominator of every pool's {@code spssStakeRatio =
+   * poolStake / ssTotalActiveStake}, i.e. of the σ the Praos threshold {@code 1 − (1 − f)^σ} uses.
+   * Leaving an orphaned delegation in the live map made every later {@link #freezeLiveSnapshot}
+   * carry stake upstream had already deactivated, so {@link StakeSnapshots#distributionOf} summed
+   * it into {@code totalActiveStake} and <b>every</b> surviving pool's σ came out too small. The
+   * error is monotone (each reap adds to it, nothing removes it) and only becomes load-bearing when
+   * the inflated self-frozen {@code mark} rotates into the {@code set} at an epoch boundary — the
+   * #156 leadership false-reject that wedges the multi-peer follow.
+   *
+   * <p>Only the delegation is dropped: the credential stays a registered staker and keeps its
+   * reward balance and deposit ({@code Account.hs removeStakePoolDelegations} sets {@code
+   * stakePoolDelegation := Nothing} and nothing else; POOLREAP even asserts that it "may not create
+   * or remove account addresses"). Called from {@link #reapRetiredPools} — i.e. after {@link
+   * #freezeLiveSnapshot}, matching the EPOCH rule's SNAP-before-POOLREAP order — so the mark frozen
+   * at this same boundary still counts the delegator and only the <em>next</em> one drops it. Each
+   * removal is journaled via {@link #removeDelegation}, so a reorg across the boundary restores it.
+   *
+   * <p>Cost: one pass over the live delegation map, and only when a pool actually retired at this
+   * boundary (the common case is an early return). The boundary already walks the same map once to
+   * freeze it.
+   */
+  private void clearDelegationsTo(List<String> reapedPoolIdsHex) {
+    if (reapedPoolIdsHex.isEmpty() || delegations.isEmpty()) {
+      return;
+    }
+    List<byte[]> reaped = new ArrayList<>(reapedPoolIdsHex.size());
+    for (String hex : reapedPoolIdsHex) {
+      reaped.add(HEX.parseHex(hex));
+    }
+    List<Credential> orphaned = new ArrayList<>();
+    for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+      for (byte[] poolId : reaped) {
+        if (java.util.Arrays.equals(e.getValue(), poolId)) {
+          orphaned.add(e.getKey());
+          break;
+        }
+      }
+    }
+    for (Credential c : orphaned) {
+      removeDelegation(c); // journaled: a reorg across this boundary re-delegates
     }
   }
 
