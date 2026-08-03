@@ -221,7 +221,6 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
   @Test
   void beanEmbedsACertificateThatVerifiesUnderNoCommittee() {
     LeiosCommittee network = committee(Row::networkStake);
-    List<byte[]> networkKeys = keys(network);
     LeiosCommittee bean = committee(Row::beanStake);
     List<byte[]> beanKeys = keys(bean);
 
@@ -242,29 +241,31 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     assertEquals(0, tally.invalidCount());
     assertTrue(tally.hasQuorum(), "10 of 12 near-equal seats ⇒ 83.4% ≥ τ=3/4");
 
+    // FIXED (fail-closed): quorum is reached, yet no certificate leaves the building — the tally
+    // saw a recovered vote, which is direct evidence its seat table disagrees with the network's.
+    //
+    // Before the fix this asserted cert.isPresent() and then pinned the crash shape: the bitfield
+    // was a chimera of bean's LOCAL seat 0 (naming N3 on the network, a pool that never signed) and
+    // the NETWORK seat 3 (naming N7 in bean's own committee, also a non-signer), giving
+    // [0,3,4,5,6,7,8,9,10,11]. The network's verifier then aggregated N3's key against a sum that
+    // lacks N3's signature — InvalidSignature, and bean would have rejected its own certificate too.
+    // That is block 98458 exactly. The assertions below now pin that none of it can be reached.
     Optional<LeiosCert> cert = tally.certificate();
-    assertTrue(cert.isPresent(), "bean assembles and embeds a certificate");
+    assertTrue(
+        cert.isEmpty(),
+        "bean must DECLINE to certify once identity recovery has fired — a bitfield from this tally"
+            + " can name a seat whose key did not sign");
 
-    // The bitfield is a chimera: bit 0 is bean's LOCAL seat, bit 3 is a NETWORK seat.
-    List<Integer> bits = cert.get().voterIds(bean.size());
-    assertEquals(
-        List.of(0, 3, 4, 5, 6, 7, 8, 9, 10, 11), bits, "the signers bitfield bean shipped");
+    // The seat confusion that made the cert invalid is still present and still asserted, so this
+    // stays a test of the real defect and not merely of the guard.
     assertArrayEquals(
         row("N3").poolId(),
         network.member(0).orElseThrow().poolId(),
-        "bit 0 names N3 on the network — a pool that never signed");
+        "bit 0 would have named N3 on the network — a pool that never signed");
     assertArrayEquals(
         row("N7").poolId(),
         bean.member(3).orElseThrow().poolId(),
-        "bit 3 names N7 in bean's own committee — a pool that never signed");
-
-    assertFalse(
-        LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4),
-        "THE CRASH: the network's verifier aggregates N3's key against a sum that lacks N3's"
-            + " signature — InvalidSignature");
-    assertFalse(
-        LeiosVoteTally.verify(bean, beanKeys, RB_HASH, cert.get(), 3, 4),
-        "bean would reject its OWN certificate — a self-verify gate before embedding catches this");
+        "bit 3 would have named N7 in bean's own committee — also a non-signer");
   }
 
   /**
@@ -335,7 +336,6 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
   @Test
   void oneMislabelledPeerVotePoisonsTheCertificate() {
     LeiosCommittee network = committee(Row::networkStake);
-    List<byte[]> networkKeys = keys(network);
     LeiosCommittee bean = committee(Row::networkStake); // bean's σ is EXACT — no drift at all
     List<byte[]> beanKeys = keys(bean);
 
@@ -348,14 +348,15 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     assertEquals(1, tally.recoveredCount(), "the mislabelled vote is 'recovered', not rejected");
     assertTrue(tally.hasQuorum());
 
+    // FIXED: the attack is now inert. bean's σ here is EXACT — its committee matches the network's
+    // — so the ONLY abnormality is the single mislabelled vote, and the recovered-count guard is
+    // what stops it. Before the fix bean assembled a certificate naming N7 (seat 2), which never
+    // signed, and it verified under neither committee: one attacker byte on the wire, routed
+    // through an honest bean, produced a block every node rejects.
     Optional<LeiosCert> cert = tally.certificate();
-    assertTrue(cert.isPresent(), "bean assembles a certificate from a poisoned tally");
-    assertFalse(
-        LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4),
-        "the certificate names N7 (seat 2), which never signed — InvalidSignature");
-    assertFalse(
-        LeiosVoteTally.verify(bean, beanKeys, RB_HASH, cert.get(), 3, 4),
-        "bean's own committee rejects it too — a self-verify gate blocks this attack");
+    assertTrue(
+        cert.isEmpty(),
+        "one mislabelled peer vote must not be able to make this node emit an invalid certificate");
   }
 
   /** Human-readable seat dump, useful when this fixture is re-derived from a live committee. */

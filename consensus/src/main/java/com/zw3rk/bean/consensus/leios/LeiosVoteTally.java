@@ -330,23 +330,61 @@ public final class LeiosVoteTally {
   }
 
   /**
-   * The assembled {@code [signers_bitfield, aggregate]} certificate once {@link #hasQuorum};
-   * empty before. The aggregate is the plain G1 point-sum of the accepted vote signatures.
+   * The assembled {@code [signers_bitfield, aggregate]} certificate once {@link #hasQuorum}; empty
+   * before, and empty whenever this tally cannot stand behind what the bitfield asserts.
+   *
+   * <p>The aggregate is the plain G1 point-sum of the accepted vote signatures, and the bitfield
+   * names the NETWORK seats (the {@code voter_id}s the votes asserted) so a verifier resolves each
+   * bit against ITS committee back to the signing pool (WP16).
+   *
+   * <p><b>Fail closed.</b> bean emitted an invalid certificate onto the Musashi respin net (block
+   * 98458, slot 2802185) and every honest node rejected it. The cause is that the bitfield asserts
+   * "the key at seat i signed this", but WP16 identity recovery accepts a vote whose signature
+   * verifies under a DIFFERENT seat's key than the {@code voter_id} it claims, and the bit is set
+   * for the claimed seat regardless. Whenever recovery has fired, the seat table this tally reasons
+   * with and the one the verifier reconstructs disagree, so a bit can name a seat whose key did not
+   * sign — an aggregate that cannot verify by construction. Producing no certificate costs this node
+   * one certification opportunity; producing a bad one costs every node that fetches the block.
+   *
+   * <p>The same reasoning covers {@link #unrecoverableCount}: those votes were dropped rather than
+   * seated, but their presence is direct evidence that this tally's ordering does not match the
+   * network's, which is exactly the condition under which the accepted seats cannot be trusted
+   * either. This is deliberately stricter than "drop the bad votes and certify with the rest".
+   *
+   * <p><b>Then verify.</b> Assembling and re-verifying costs one pairing and is the only check that
+   * exercises the bytes actually emitted, so a future assembly bug cannot leave the building. It is
+   * NOT redundant with the guard above and NOT sufficient on its own: a self-verify passes whenever
+   * bean's own committee view is self-consistent, including when that view is uniformly wrong, so it
+   * would not have caught block 98458 by itself. Both conditions are load-bearing.
    */
   public Optional<LeiosCert> certificate() {
     if (!hasQuorum()) {
       return Optional.empty();
     }
-    // The bitfield names the NETWORK seats (the voter_ids the votes asserted), so a verifier
-    // resolves each bit against ITS committee back to the signing pool (WP16). The aggregate is the
-    // G1 point-sum of the accepted signatures.
+    if (recoveredVotes > 0 || unrecoverableVotes > 0) {
+      System.out.printf(
+          "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s) mean this"
+              + " node's committee ordering disagrees with the network's, so a signers bitfield"
+              + " from this tally can name a seat whose key did not sign (the block-98458 class)%n",
+          shortHex(rbHash), recoveredVotes, unrecoverableVotes);
+      return Optional.empty();
+    }
     byte[] bitfield = LeiosCert.bitfield(committee.size(), signatures.keySet());
     List<byte[]> sigs = new ArrayList<>(signatures.size());
     for (Accepted a : signatures.values()) {
       sigs.add(a.signature());
     }
     byte[] aggregate = BlsVote.aggregateSignatures(sigs);
-    return Optional.of(new LeiosCert(bitfield, aggregate));
+    LeiosCert cert = new LeiosCert(bitfield, aggregate);
+    if (!verify(committee, committeeKeys, rbHash, cert, tauNum, tauDen)) {
+      System.out.printf(
+          "🚫 [leios] declining to certify RB %s: the assembled certificate does not verify against"
+              + " this node's own committee — refusing to emit a cert this node cannot itself"
+              + " check%n",
+          shortHex(rbHash));
+      return Optional.empty();
+    }
+    return Optional.of(cert);
   }
 
   /**
