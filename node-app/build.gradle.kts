@@ -57,6 +57,27 @@ application {
             "--add-exports=java.base/sun.net.dns=ALL-UNNAMED")
 }
 
+// Make the shipped jar self-describing about its producer entry point, so a launcher never has to
+// hardcode a fully-qualified class name that can drift out of step with the bytes it launches.
+//
+// It already did, with an outage: the io.iohk -> io.iog rename rewrote the class string in the
+// darwin-2 launchers while the deployed bundles still shipped io.iohk, and because nothing had
+// restarted since, the mismatch stayed invisible until a restart turned a wedged preprod into a
+// down preprod (ClassNotFoundException every 30s for ~5 minutes, 2026-08-03). The same hazard exists
+// in the opposite direction the moment a post-rename bundle meets a launcher pinned to the old name.
+//
+// A launcher should therefore READ this attribute out of the jar and exec whatever it names:
+//   MAIN=$(unzip -p "$BUNDLE"/lib/node-app-*.jar META-INF/MANIFEST.MF \
+//            | awk -F': ' '/^Bean-Producer-Main-Class:/{print $2}' | tr -d '\r')
+// A deliberate custom attribute rather than Main-Class: the `application` plugin owns Main-Class for
+// its own start scripts (com.zw3rk.bean.node.Main), and the producer entry point is a different
+// class. ProducerEntryPointTest pins that this name still resolves to a real launchable class.
+val producerMainClass = "com.zw3rk.bean.node.FullNodeMain"
+
+tasks.jar {
+    manifest { attributes("Bean-Producer-Main-Class" to producerMainClass) }
+}
+
 // #61: embed the build's git short hash (the same identity the deploy bundle carries,
 // cardano-bean-<git-short-hash>) as a classpath resource so the running producer can stamp its
 // version into forge-restarts-<net>.csv for the forge PDF — replacing the manual append in the
