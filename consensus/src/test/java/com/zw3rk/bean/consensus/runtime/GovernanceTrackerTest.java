@@ -126,6 +126,63 @@ final class GovernanceTrackerTest {
     assertTrue(t.delegationState().delegations().isEmpty());
   }
 
+  /**
+   * Regression (task #27): the skip above must not be untraceable. Before this fix a dropped body
+   * left exactly one stderr line and nothing else — no counter, no way for any caller to ask "has
+   * this tracker's view ever been degraded?" — so the checkpoints it goes on to commit look exactly
+   * as trustworthy as a tracker that dropped nothing. {@link GovernanceTracker#droppedTxCount()} and
+   * {@link GovernanceTracker#lastDropReason()} are the fix: a permanent, queryable record that
+   * survives long after the stderr line has scrolled away.
+   */
+  @Test
+  void malformedBodySkipIsCountedAndReasoned() {
+    GovernanceTracker t = new GovernanceTracker();
+    assertEquals(0, t.droppedTxCount(), "a fresh tracker has dropped nothing");
+    assertEquals("", t.lastDropReason());
+
+    t.applyTxBody(new byte[] {0x01}); // undecodable as a tx-body map
+
+    // applyTxBody makes two independent decode attempts against the same body (governance, then
+    // delegation certs) — both genuinely fail on this input, so both are counted.
+    assertEquals(2, t.droppedTxCount(), "both the failed governance AND delegation decode count");
+    assertTrue(
+        t.lastDropReason().contains("delegation certs"),
+        "the reason names the most recent failure: " + t.lastDropReason());
+  }
+
+  /**
+   * (+) The correct case pinned alongside the regression: a tx that folds cleanly must not be
+   * counted as a drop — the counter is not a false alarm.
+   */
+  @Test
+  void cleanFoldLeavesTheDropCounterAtZero() {
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    t.applyTxBody(delegationBody(filled(28, 0xF1), filled(28, 0xF2)));
+    t.applyTxBody(plainBody());
+    assertEquals(0, t.droppedTxCount(), "nothing here failed to decode");
+    assertEquals("", t.lastDropReason());
+  }
+
+  /**
+   * A reorg must not make a real, already-occurred drop disappear from the count (mirrors {@code
+   * SigmaFoldCensus}'s deliberate non-rollback: a decode failure is evidence of a bug in this
+   * tracker's own decode path, which stays true regardless of which fork ends up canonical).
+   */
+  @Test
+  void droppedCountSurvivesARollback() {
+    GovernanceTracker t = new GovernanceTracker();
+    t.applyTxBody(proposalBody());
+    t.commitCheckpoint(point(100));
+    t.applyTxBody(new byte[] {0x01}); // dropped (both decode attempts fail on this body)
+    t.commitCheckpoint(point(200));
+    assertEquals(2, t.droppedTxCount());
+
+    t.rollbackTo(point(100)); // undoes the @200 checkpoint the drops happened under
+
+    assertEquals(2, t.droppedTxCount(), "a past drop is a fact about this run, not this fork");
+  }
+
   @Test
   void accumulatesAcrossTransactions() {
     GovernanceTracker t = new GovernanceTracker();

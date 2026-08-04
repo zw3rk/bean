@@ -69,6 +69,26 @@ public final class GovernanceTracker implements BlockSink {
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
   /**
+   * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
+   * #applyTxBody} failed to decode and skipped. Each drop is a <b>permanent</b> hole: the block
+   * still commits, {@code currentPoint} advances past it, and it is never revisited — so {@link
+   * #govState()}/{@link #delegationState()} (and every {@link #commitCheckpoint} taken afterward)
+   * silently serve a plausible-but-incomplete view from that point on. A single stderr line at the
+   * failure site scrolls away; this counter (and {@link #lastDropReason()}) is the one place that
+   * fact survives, so any caller — a health check, a diagnostic, a human — can ask "has this
+   * tracker's view ever been degraded?" instead of just trusting a clean-looking {@link GovState}.
+   * Deliberately NOT rolled back on reorg (mirrors {@code SigmaFoldCensus}, the sibling fix for the
+   * identical swallow shape in {@code LedgerStateTracker}): a decode failure is evidence of a bug in
+   * this tracker's own decode path, which stays true even if the specific block that triggered it is
+   * later rolled back.
+   */
+  private final java.util.concurrent.atomic.AtomicLong droppedTxCount =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** The most recently dropped transaction's cause ({@code ""} while {@link #droppedTxCount} is 0). */
+  private volatile String lastDropReason = "";
+
+  /**
    * Maps a block's slot to its epoch ({@code gasProposedIn}) so a followed-block proposal is
    * recorded with the byte-exact {@code GovActionState} meta. {@code null} disables meta capture
    * (the legacy fold; post-snapshot proposals then stay out of the {@code GetProposals} reply, as
@@ -210,7 +230,7 @@ public final class GovernanceTracker implements BlockSink {
                   : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
         }
       } catch (RuntimeException e) {
-        System.err.println("governance: skipping tx whose proposals/votes failed to decode: " + e);
+        recordDrop("proposals/votes", "slot " + point.slot(), e);
       }
       try {
         DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
@@ -218,7 +238,7 @@ public final class GovernanceTracker implements BlockSink {
           dels.add(d);
         }
       } catch (RuntimeException e) {
-        System.err.println("governance: skipping tx whose delegation certs failed to decode: " + e);
+        recordDrop("delegation certs", "slot " + point.slot(), e);
       }
     }
     govState = govState.applyAll(govs);
@@ -285,7 +305,7 @@ public final class GovernanceTracker implements BlockSink {
         }
       }
     } catch (RuntimeException e) {
-      System.err.println("governance: skipping tx whose proposals/votes failed to decode: " + e);
+      recordDrop("proposals/votes", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);
     }
     try {
       DelegationCerts.TxDelegations delegations = DelegationCerts.fromTxBody(bodyBytes);
@@ -293,8 +313,40 @@ public final class GovernanceTracker implements BlockSink {
         delegationState = delegationState.applyTx(delegations);
       }
     } catch (RuntimeException e) {
-      System.err.println("governance: skipping tx whose delegation certs failed to decode: " + e);
+      recordDrop("delegation certs", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);
     }
+  }
+
+  /**
+   * Count + name a dropped transaction (task #27): increments {@link #droppedTxCount}, records
+   * {@link #lastDropReason}, and logs — with enough context (what failed, where, and the permanent
+   * consequence) that the line is actionable rather than noise to scroll past.
+   */
+  private void recordDrop(String what, String where, RuntimeException cause) {
+    String reason = what + " at " + where + ": " + cause;
+    lastDropReason = reason;
+    long total = droppedTxCount.incrementAndGet();
+    System.err.println(
+        "governance: DROPPED a tx whose "
+            + reason
+            + " — this tx's effect is now PERMANENTLY missing from the governance/delegation view"
+            + " (total dropped so far: "
+            + total
+            + ")");
+  }
+
+  /**
+   * Every transaction dropped since this tracker was created (never reset by a reorg — see the
+   * field Javadoc). Zero means the governance/delegation view folded has applied every transaction
+   * it was ever handed; nonzero means it is a KNOWN-incomplete, plausible-but-lossy view.
+   */
+  public long droppedTxCount() {
+    return droppedTxCount.get();
+  }
+
+  /** The most recent drop's description ({@code ""} while {@link #droppedTxCount()} is 0). */
+  public String lastDropReason() {
+    return lastDropReason;
   }
 
   @Override
