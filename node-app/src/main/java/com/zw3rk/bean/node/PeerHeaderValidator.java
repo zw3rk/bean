@@ -40,6 +40,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -426,7 +427,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     if (leadershipMode == LeadershipMode.MONITOR && leadershipApplicable && cryptoOk) {
       boolean wouldPass = crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, true);
       if (!wouldPass) {
-        logMonitorWouldReject(slot, issuerHex, sigma, header.vrfOutput());
+        long srcEpoch =
+            liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);
+        logMonitorWouldReject(
+            slot, issuerHex, sigma, header.vrfOutput(), srcEpoch, settledFrontier);
       }
     }
 
@@ -488,31 +492,129 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * #156 Gate 2: LOG one would-be leadership reject in MONITOR mode — the entire point of this
    * mode, so (unlike the {@code DIAG}-gated {@code [hdr-diag]} line above, which never printed a
    * single time across the actual mainnet/preprod wedges because the kill-switch short-circuited
-   * the reject before it could run) this runs unconditionally whenever MONITOR evaluates a
-   * would-be reject — no separate flag can silence it. Names everything Gate 2's exit criterion
-   * needs to attribute the line: the slot, the issuer, σ exact (a {@link Ratio}, never rendered as
-   * a lossy {@code double}), the leader value, the materialised threshold ({@link
-   * LeaderElection#leaderProbability}, also never a lossy {@code double} — a {@link BigDecimal}
-   * built directly off the 34-digit {@link FixedPoint} substrate), and the verdict. Counts into
-   * {@link #monitorWouldRejectCount} for the same evidence.
+   * the reject before it could run) this runs whenever MONITOR evaluates a would-be reject; no
+   * separate flag can silence it.
+   *
+   * <p>It prints everything needed to <b>attribute</b> the line offline without a debugger and
+   * without re-running the node, because that attribution is Gate 3's entry criterion:
+   *
+   * <ul>
+   *   <li>the {@code slot} and the full {@code issuer} pool id — the join key against the chain and
+   *       against the N2N adoption oracle (a would-reject of a header the network adopted is a
+   *       false-reject <em>by definition</em>);
+   *   <li>σ as an exact {@link Ratio} — numerator AND denominator, never a lossy {@code double},
+   *       because σ-6 taught that the two halves fail independently: a wrong numerator is one
+   *       pool's problem, a wrong denominator is every pool's;
+   *   <li>the full η — enough to recompute the whole verdict offline from the header bytes alone;
+   *   <li>{@code leaderValue}, its position {@code leaderValue/2^256}, the materialised threshold
+   *       ({@link LeaderElection#leaderProbability}), and the {@code excess} between them: a
+   *       marginal-win false-reject (the σ-1…σ-6 family, excess ~1e-6) is told apart from a gross
+   *       one (a wrong pool, a wrong epoch's σ) by that one number;
+   *   <li>which snapshot σ came from — {@code set} (the settled distribution) or {@code mark} (one
+   *       epoch ahead) — plus the ledger's epoch and the #149 settled frontier, the three fields
+   *       that say whether the σ used was even the right one.
+   * </ul>
+   *
+   * <p><b>Budgeted, because the same header arrives from every peer.</b> Each peer owns its own
+   * validator, so one canonical header at one slot would otherwise log once per peer, and a
+   * systematic σ error puts a fixed fraction of ALL headers in the reject band — during the
+   * mainnet wedge that shape produced 446 769 log lines for a single slot. So: de-duplicate
+   * process-wide on (slot, issuer) and cap the rate, folding what is dropped into the next line's
+   * {@code suppressed} count. The counter {@link #monitorWouldRejectCount} is incremented
+   * unconditionally, so the EVIDENCE is never rate-limited — only the printing is.
    */
-  private void logMonitorWouldReject(long slot, String issuerHex, Ratio sigma, byte[] vrfOutput) {
+  private void logMonitorWouldReject(
+      long slot, String issuerHex, Ratio sigma, byte[] vrfOutput, long srcEpoch, long frontier) {
+    long n = monitorWouldRejectCount.incrementAndGet();
+    if (!MONITOR_REPORTER.admit(slot, issuerHex)) {
+      return;
+    }
     BigInteger leaderValue = LeaderElection.leaderValue(vrfOutput);
-    FixedPoint threshold = LeaderElection.leaderProbability(sigma, activeSlotCoeff);
-    FixedPoint leaderValueOverCertNatMax =
-        FixedPoint.ofRational(leaderValue, LeaderElection.CERT_NAT_MAX);
+    BigDecimal threshold = new BigDecimal(LeaderElection.leaderProbability(sigma, activeSlotCoeff).raw(), 34);
+    BigDecimal position =
+        new BigDecimal(FixedPoint.ofRational(leaderValue, LeaderElection.CERT_NAT_MAX).raw(), 34);
+    byte[] eta = nonces.epoch().value();
+    String snapshot =
+        srcEpoch == Long.MIN_VALUE
+            ? "?"
+            : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
     System.err.printf(
-        "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s: σ=%s f=%s leaderValue=%s"
-            + " (leaderValue/2^256=%s) threshold=%s verdict=WOULD-REJECT (admitting anyway — Gate"
-            + " 2, #156)%n",
-        monitorWouldRejectCount.incrementAndGet(),
+        "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s | σ=%s f=%s"
+            + " leaderValue=%s pos=%s threshold=%s excess=%s | η=%s snapshot=%s headerEpoch=%d"
+            + " ledgerEpoch=%d settledFrontier=%d suppressed=%d verdict=WOULD-REJECT (admitting"
+            + " anyway — Gate 2, #156)%n",
+        n,
         slot,
         issuerHex,
         sigma,
         activeSlotCoeff,
         leaderValue.toString(16),
-        new BigDecimal(leaderValueOverCertNatMax.raw(), 34).toPlainString(),
-        new BigDecimal(threshold.raw(), 34).toPlainString());
+        position.toPlainString(),
+        threshold.toPlainString(),
+        position.subtract(threshold).toPlainString(),
+        HEX.formatHex(eta),
+        snapshot,
+        currentEpoch,
+        srcEpoch,
+        frontier,
+        MONITOR_REPORTER.takeSuppressed());
+  }
+
+  /**
+   * The process-wide de-duplication + rate budget behind {@link #logMonitorWouldReject}. Static
+   * because the de-duplication has to span <em>peers</em>: each peer has its own validator, and the
+   * whole point is to collapse the same header seen from eight of them into one line. Bounded by
+   * construction — the recent-key set is cleared wholesale when it grows past {@link #MAX_KEYS}
+   * (this is a diagnostic, so a rare duplicate after a clear is preferable to unbounded memory).
+   */
+  private static final class MonitorReporter {
+    private static final int MAX_KEYS = 4096;
+    private static final int MAX_PER_WINDOW = 60;
+    private static final long WINDOW_MILLIS = 60_000;
+
+    private final java.util.Set<String> recent = ConcurrentHashMap.newKeySet();
+    private final AtomicLong windowStartMillis = new AtomicLong();
+    private final AtomicLong printedThisWindow = new AtomicLong();
+    private final AtomicLong suppressed = new AtomicLong();
+
+    /** Whether this (slot, issuer) may print now; otherwise it is counted as suppressed. */
+    boolean admit(long slot, String issuerHex) {
+      if (!recent.add(slot + ":" + issuerHex)) {
+        suppressed.incrementAndGet();
+        return false;
+      }
+      if (recent.size() > MAX_KEYS) {
+        recent.clear();
+      }
+      long now = System.currentTimeMillis();
+      long start = windowStartMillis.get();
+      if (now - start >= WINDOW_MILLIS && windowStartMillis.compareAndSet(start, now)) {
+        printedThisWindow.set(0);
+      }
+      if (printedThisWindow.incrementAndGet() > MAX_PER_WINDOW) {
+        suppressed.incrementAndGet();
+        return false;
+      }
+      return true;
+    }
+
+    /** The suppressed count since the last line, reset — reported on the line that follows them. */
+    long takeSuppressed() {
+      return suppressed.getAndSet(0);
+    }
+  }
+
+  private static final MonitorReporter MONITOR_REPORTER = new MonitorReporter();
+
+  /**
+   * Test seam: forget which (slot, issuer) pairs have already been reported. The reporter is
+   * process-wide by design (it de-duplicates across peers), so without this one test's would-be
+   * reject would silence another's for the life of the JVM.
+   */
+  static void forgetMonitorReports() {
+    MONITOR_REPORTER.recent.clear();
+    MONITOR_REPORTER.printedThisWindow.set(0);
+    MONITOR_REPORTER.suppressed.set(0);
   }
 
   /**

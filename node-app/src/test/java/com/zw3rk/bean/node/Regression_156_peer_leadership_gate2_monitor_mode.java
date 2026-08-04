@@ -277,6 +277,55 @@ final class Regression_156_peer_leadership_gate2_monitor_mode {
   }
 
   @Test
+  void theMonitorLineCarriesEverythingNeededToAttributeIt() {
+    // Gate 3's entry criterion is "attribute every would-be reject", so the line has to stand on
+    // its own: which σ (both halves), which η, which snapshot the σ came from, and HOW FAR the
+    // leader value missed — a marginal-win miss (excess ~1e-6, the σ-1…σ-6 family) reads
+    // completely differently from a gross one (wrong pool, wrong epoch's σ).
+    PeerHeaderValidator.forgetMonitorReports();
+    RecordingCrypto crypto = new RecordingCrypto();
+    crypto.leadershipPasses = false;
+    PeerHeaderValidator v = validator(crypto, LeadershipMode.MONITOR);
+
+    String err = captureErr(() -> assertTrue(v.verify(header(6, ISSUER_A, 0x20))));
+
+    assertTrue(err.contains("η="), "carries the epoch nonce for an offline recompute: " + err);
+    assertTrue(err.contains("pos="), "carries leaderValue/2^256, the comparable position: " + err);
+    assertTrue(err.contains("excess="), "carries how far the miss was: " + err);
+    assertTrue(err.contains("snapshot="), "carries which snapshot σ came from: " + err);
+    assertTrue(err.contains("headerEpoch="), "carries the header's epoch: " + err);
+    assertTrue(err.contains("settledFrontier="), "carries the #149 frontier: " + err);
+    assertTrue(err.contains("suppressed="), "carries the suppressed-line count: " + err);
+  }
+
+  @Test
+  void theSameHeaderSeenFromEveryPeerLogsOnceButCountsEveryTime() {
+    // Each peer owns its own validator, so without a process-wide de-duplication one canonical
+    // header logs once per peer — and the mainnet wedge showed the degenerate shape of that:
+    // 446 769 lines for a single slot. The COUNT must stay exact regardless; only printing is
+    // budgeted, because the count is the evidence Gate 2's exit criterion reads.
+    PeerHeaderValidator.forgetMonitorReports();
+    RecordingCrypto first = new RecordingCrypto();
+    RecordingCrypto second = new RecordingCrypto();
+    first.leadershipPasses = false;
+    second.leadershipPasses = false;
+    PeerHeaderValidator peerA = validator(first, LeadershipMode.MONITOR);
+    PeerHeaderValidator peerB = validator(second, LeadershipMode.MONITOR);
+
+    String firstErr = captureErr(() -> assertTrue(peerA.verify(header(7, ISSUER_A, 0x20))));
+    String secondErr = captureErr(() -> assertTrue(peerB.verify(header(7, ISSUER_A, 0x20))));
+
+    assertTrue(firstErr.contains("WOULD-REJECT"), "the first peer's sighting prints: " + firstErr);
+    assertEquals("", secondErr, "the second peer's identical sighting is de-duplicated");
+    assertEquals(1L, peerA.monitorWouldRejectCount(), "each validator counts its own sighting");
+    assertEquals(1L, peerB.monitorWouldRejectCount(), "including the one that did not print");
+
+    // The dropped line is not lost: the next line that DOES print reports how many it stood for.
+    String third = captureErr(() -> assertTrue(peerA.verify(header(8, ISSUER_A, 0x20))));
+    assertTrue(third.contains("suppressed=1"), "the suppressed sighting is accounted: " + third);
+  }
+
+  @Test
   void monitorAdmitsAndLogsNothingWhenTheHeaderWouldHaveCleared() {
     RecordingCrypto crypto = new RecordingCrypto();
     crypto.leadershipPasses = true; // would have led — nothing to monitor
