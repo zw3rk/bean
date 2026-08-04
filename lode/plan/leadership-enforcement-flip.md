@@ -139,7 +139,30 @@ pipeline rotates. Attribute **every** would-be reject; one unexplained line rese
 Cross-check against the N2N adoption oracle: a would-be-rejected header the oracle reports as
 adopted is a false-reject by definition.
 
-## Gate 2b — identify the epoch-645 denominator error (new; blocks Gate 3)
+## Gate 2b — identify the epoch-645 denominator error, "σ-7" (new; blocks Gate 3)
+
+**Already narrowed, offline, from the same evidence.** `Regression_156_…` also checks bean's σ
+aggregation against cardano-node's own stored `nesPd`, and it matches **bit-exactly**:
+
+```
+snapshot[0] mark: pools=2697  totalActiveStake=21396043261846696
+snapshot[1] set : pools=2696  totalActiveStake=21414554420836569   ← == nesPd
+snapshot[2] go  : pools=2696  totalActiveStake=21392411062586100
+nesPd           : pools=2851  totalActiveStake=21414554420836569
+```
+
+So `StakeSnapshots.distributionOf` reproduces upstream's `ssTotalActiveStake` exactly from a stored
+snapshot, and the rotation convention is confirmed against real data: the distribution leadership
+uses in an epoch **is** `set`. (bean lists fewer pools — 2696 vs 2851 — because `distributionOf`
+skips a pool with no VRF key at the freeze; that the totals match exactly proves those pools carry
+zero stake, so the difference cannot move any σ.)
+
+⇒ **σ-7 is not in the aggregation.** It is in what `freezeLiveSnapshot` aggregates *over*: the live
+delegation map, the live `IncrementalStake`, or the reward balances — i.e. the σ-3/σ-4/σ-5 reward
+half (including the still-open *enacted* gov-action deposit return), the UTxO half, or the
+bootstrap seed. The remaining measurement is small: bootstrap at 192842902, fold the ~90 blocks to
+192844800, tick the boundary and read the frozen `totalActiveStake`; the verdict is one inequality
+against `54629264107418 / totalActiveStake`.
 
 Gate 1 proved the wedge was a denominator miss but not *which* one. A MONITOR run reporting zero
 would-be rejects for three epochs is consistent with the defect merely having gone quiet — σ errors

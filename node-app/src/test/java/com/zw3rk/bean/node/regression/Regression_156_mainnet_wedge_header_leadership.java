@@ -239,6 +239,40 @@ final class Regression_156_mainnet_wedge_header_leadership {
   }
 
   @Test
+  @DisplayName("bean's σ aggregation reproduces cardano-node's own nesPd denominator bit-exactly")
+  void beansAggregationMatchesUpstreamNesPd() throws IOException {
+    byte[] state = evidenceMithrilState();
+    Assumptions.assumeTrue(state != null, "no mithril-state-* in -Dbean.evidence.dir");
+
+    // A real-data oracle for the WHOLE σ aggregation path, and the sharpest one available offline.
+    // nesPd is the distribution cardano-node itself computed and stored; bean re-derives one from
+    // the stored `set` snapshot through the same StakeSnapshots.distributionOf every self-frozen
+    // mark goes through. Gate 1 showed #156 turns on the total-active-stake denominator to its
+    // FOURTH significant digit, so this equality is what separates an aggregation defect from a
+    // live-fold-input defect (σ-7) — with no replay at all.
+    PoolDistribution nesPd = SnapshotLoader.loadPoolDistr(state);
+    java.util.Map<String, byte[]> vrfs = SnapshotLoader.loadStakePoolVrfKeys(state);
+    PoolDistribution fromSet =
+        StakeSnapshots.distributionOf(SnapshotLoader.loadStakeSnapshot(state, 1), vrfs);
+
+    assertEquals(
+        nesPd.totalActiveStake(),
+        fromSet.totalActiveStake(),
+        "bean's aggregation of the stored `set` snapshot must reproduce cardano-node's own"
+            + " ssTotalActiveStake exactly — this also pins the rotation convention (nesPd, the"
+            + " distribution leadership uses in the snapshot's epoch, IS `set`) against real data");
+    assertEquals(
+        sigmaOf(nesPd, HexFormat.of().formatHex(evidenceHeader(WEDGE_SLOT).issuerVkeyHash())),
+        sigmaOf(fromSet, HexFormat.of().formatHex(evidenceHeader(WEDGE_SLOT).issuerVkeyHash())),
+        "and the wedge issuer's σ agrees between the two");
+
+    // bean lists fewer pools than nesPd (2696 vs 2851 on this snapshot) because distributionOf
+    // skips a pool with no VRF key at the freeze. That the TOTALS still match exactly proves the
+    // omitted pools carry zero stake, so the difference cannot move any σ.
+    assertTrue(fromSet.pools().size() <= nesPd.pools().size(), "bean never invents a pool");
+  }
+
+  @Test
   @DisplayName("leadership is monotone in σ, so σ* is well defined (pure — no evidence needed)")
   void leadershipIsMonotoneInSigma() {
     // 1 − (1−f)^σ is strictly increasing in σ, so admission is monotone: this is what makes the
