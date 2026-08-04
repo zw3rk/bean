@@ -37,10 +37,12 @@ import java.util.function.Supplier;
  * adoption path is where bean learns "RB X announced EB Y" — the binding a respin vote signs.
  *
  * <p>Purely an observer: every {@link BlockSink} operation passes straight through to the delegate
- * (the observation happens before the apply, and an observation failure is swallowed — a malformed
- * header must never wedge the follow). The producer service is resolved lazily via a supplier (it
- * is built after the sink composition in {@link FullNodeMain}); a {@code null} resolution is a
- * no-op, so the decorator is inert on a non-producing follower.
+ * (the observation happens before the apply, and a malformed header must never wedge the follow) —
+ * but an observation failure is never merely swallowed: it is logged loudly, because it means the
+ * RB is never registered as an announcer and no committee seat, including bean's own, can vote on
+ * whatever EB it announced. The producer service is resolved lazily via a supplier (it is built
+ * after the sink composition in {@link FullNodeMain}); a {@code null} resolution is a no-op, so the
+ * decorator is inert on a non-producing follower.
  */
 public final class LeiosAnnouncementBlockSink implements BlockSink {
 
@@ -94,8 +96,9 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
   /**
    * Decode the adopted block's header and, when it is a Dijkstra header carrying a {@code
    * leios_announcement}, register {@code (rbHash = point.hash(), rbSlot = point.slot(),
-   * announcedEb)} with the producer service. Best-effort: any decode failure is swallowed (the
-   * adopted block was already validated upstream; this observer must never disturb the fold).
+   * announcedEb)} with the producer service. Best-effort: any decode failure never propagates (the
+   * adopted block was already validated upstream; this observer must never disturb the fold) — but
+   * it is logged, never silently dropped; see {@link #observe}.
    */
   private void observeAnnouncement(LedgerPoint point, byte[] rawBlock) {
     LeiosProducerService svc = leios.get();
@@ -141,8 +144,23 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       ann.readArrayHeader();
       byte[] announcedEb = ann.readByteString().toArray(ValueLayout.JAVA_BYTE);
       svc.onRbAnnouncement(hash, slot, announcedEb);
-    } catch (RuntimeException ignored) {
-      // best-effort observation — never wedge the caller on a header we could not parse
+    } catch (RuntimeException decodeFailed) {
+      // Best-effort observation — never wedge the caller on a header we could not parse — but the
+      // failure must be visible: a Dijkstra header this node itself adopted (or forged) whose
+      // leios_announcement we cannot decode means the RB is silently never registered, so bean's OWN
+      // committee seats can never vote on its announced EB within the [announce+3, announce+7]
+      // window (the exact WP14 gap this class exists to close) — with zero trace it ever happened.
+      System.err.printf(
+          "⚠️ Leios announcement observation failed for RB %s (slot %d) — this RB will NOT be"
+              + " registered as an announcer, so no committee seat (including bean's own) can be"
+              + " credited with voting on whatever EB it announced. Cause: %s%n",
+          shortHex(hash), slot, decodeFailed);
     }
+  }
+
+  /** The first 12 hex chars of a hash — enough to correlate a log line with other diagnostics. */
+  private static String shortHex(byte[] hash) {
+    String h = java.util.HexFormat.of().formatHex(hash);
+    return h.substring(0, Math.min(12, h.length()));
   }
 }
