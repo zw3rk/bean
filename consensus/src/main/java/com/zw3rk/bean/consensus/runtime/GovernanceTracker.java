@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -42,16 +43,21 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
  * synchronized}. Application is idempotent per chain point — a re-fetch/re-apply after a transient
  * follow failure (the reconnect path) must not double-table a proposal or double-record a vote.
  *
- * <p><b>Precise rollback (Stage B2).</b> {@link GovState}/{@link VoteDelegationState} are immutable
- * values, so a per-block checkpoint is just a pair of references — cheap. We keep a bounded history
- * (the last {@code maxHistory} blocks, ≥ {@code k}) of {@code (point → state-after)} checkpoints; a
- * reorg's {@link #rollbackTo} restores the exact checkpoint at (or just before) the common
- * ancestor, so a reorg reverts governance state precisely — the gap that previously blocked serving
- * from this state across a reorg (plan {@code lode/plan/chain-selection-multi-peer.md} §B2). A
- * rollback below the bounded history (a &gt; {@code k} reorg, which the {@code ChainDb}/{@code
- * ReorgCoordinator} already refuse) restores the seed state. The DRep-stake / committee inputs to
- * enactment come from elsewhere; this tracker owns only the governance + vote-delegation
- * accumulators.
+ * <p><b>Precise rollback (Stage B2), delta-based (#28).</b> We keep a bounded history (the last
+ * {@code maxHistory} blocks, ≥ {@code k}) of <em>undo deltas</em> — not full {@link GovState}/{@link
+ * VoteDelegationState} snapshots. An earlier revision assumed a per-block checkpoint was "just a
+ * pair of references — cheap", which missed that both types copy-on-write their outer maps in full
+ * on every fold that touches them, so retaining {@code k} full snapshots pinned {@code k} full
+ * copies of the state: a live mainnet heap histogram showed exactly this — 2160 checkpoints
+ * (correctly bounded to {@code k}) but 50.6M retained {@code LinkedHashMap$Entry} (~2GB), growing
+ * with the governance/delegation state forever. See {@link Checkpoint} for the fix. A reorg's {@link
+ * #rollbackTo} replays the deltas above the target newest→oldest to reconstruct the exact state at
+ * (or just before) the common ancestor, so a reorg reverts governance state precisely — the gap that
+ * previously blocked serving from this state across a reorg (plan {@code
+ * lode/plan/chain-selection-multi-peer.md} §B2). A rollback below the bounded history (a &gt; {@code
+ * k} reorg, which the {@code ChainDb}/{@code ReorgCoordinator} already refuse) restores the seed
+ * state. The DRep-stake / committee inputs to enactment come from elsewhere; this tracker owns only
+ * the governance + vote-delegation accumulators.
  */
 public final class GovernanceTracker implements BlockSink {
 
@@ -60,13 +66,51 @@ public final class GovernanceTracker implements BlockSink {
    */
   private static final int DEFAULT_HISTORY_DEPTH = 2160;
 
-  /** One block's worth of state, retained so a reorg can restore it exactly (immutable refs). */
-  private record Checkpoint(LedgerPoint point, GovState govState, VoteDelegationState delegation) {}
+  /**
+   * One checkpoint's <b>undo delta</b> (#28): for every governance id / staker / DRep credential
+   * touched by the folds since the previous checkpoint, the value it held immediately before. This
+   * is the undo-log idiom already used elsewhere for precise-but-bounded rollback — the nonce engine
+   * ({@code FromGenesisEpochNonce.Step}) and the UTxO single-peer below-frontier rollback ({@code
+   * SnapshotUtxoLsm.FoldUndo}) — applied here in place of retaining the full post-fold {@link
+   * GovState}/{@link VoteDelegationState}. A delta only needs the keys TOUCHED by its block(s), so
+   * retention is bounded by governance/delegation TRAFFIC across the retained window, not by state
+   * size × {@code maxHistory} (see the class Javadoc for the mainnet evidence this fixes).
+   *
+   * <p>{@code Optional.empty()} for a touched id/staker/DRep means it did not exist immediately
+   * before this checkpoint's folds (undo ⇒ remove it); {@code Optional.of(v)} means undo restores it
+   * to {@code v}. Votes use an already-copied, immutable {@code Map<Voter,Vote>} directly — an empty
+   * map is the "did not exist" case, mirroring {@link GovState#votesFor} (which returns {@code
+   * Map.of()} for an action with no votes).
+   */
+  private record Checkpoint(
+      LedgerPoint point,
+      java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+          priorTabled,
+      java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> priorMeta,
+      java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+          priorVotes,
+      java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> priorDelegations,
+      java.util.Map<Credential, Boolean> priorRegistered) {}
 
   private final GovState seedGovState;
   private final VoteDelegationState seedDelegationState;
   private final int maxHistory;
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
+
+  // ---- Pending undo delta, accumulated since the last commitCheckpoint (#28) --------------------
+  // First touch wins (computeIfAbsent): the captured value is the one as of the LAST checkpoint even
+  // when several applyBlock/applyTxBody folds land before the next commitCheckpoint — exactly the
+  // fold-then-commit rhythm the unit tests below drive (several applyTxBody calls, one
+  // commitCheckpoint), and within one applyBlock, one block's worth of transactions.
+  private java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+      pendingTabled = new java.util.LinkedHashMap<>();
+  private java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>>
+      pendingMeta = new java.util.LinkedHashMap<>();
+  private java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+      pendingVotes = new java.util.LinkedHashMap<>();
+  private java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> pendingDelegations =
+      new java.util.LinkedHashMap<>();
+  private java.util.Map<Credential, Boolean> pendingRegistered = new java.util.LinkedHashMap<>();
 
   /**
    * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
@@ -147,11 +191,11 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * A tracker for a <b>monotonic</b> replay that never rolls back (the from-genesis certification
-   * driver): minimal checkpoint history, so it does not retain ~k copies of the {@link GovState} +
-   * staker→DRep {@link VoteDelegationState} — at mainnet/Preprod scale (10⁵ delegations) the
-   * default {@code k}-deep history is several GB and exhausts the heap over a long replay. Forward
-   * folding needs no history; only {@code rollbackTo} consumes it, which a monotonic replay never
-   * calls.
+   * driver): minimal checkpoint history, so it retains only the last fold's undo delta instead of
+   * {@code k} of them. Even after #28 bounded a checkpoint's retention to the ids it TOUCHES (not
+   * the whole state), a delta-heavy replay epoch still costs something per retained checkpoint;
+   * since forward folding needs no history at all — only {@code rollbackTo} consumes it, which a
+   * monotonic replay never calls — there is no reason to keep more than one.
    */
   public static GovernanceTracker forMonotonicReplay() {
     return new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, 1);
@@ -241,22 +285,94 @@ public final class GovernanceTracker implements BlockSink {
         recordDrop("delegation certs", "slot " + point.slot(), e);
       }
     }
+    // Capture the undo delta (#28) BEFORE folding — every touched id/staker/DRep's value as of
+    // right now (the pre-block state), merged into the pending checkpoint.
+    for (GovState.TxGov t : govs) {
+      recordPendingGovTouches(t.txId(), t.gov());
+    }
+    for (DelegationCerts.TxDelegations d : dels) {
+      recordPendingDelTouches(d);
+    }
     govState = govState.applyAll(govs);
     delegationState = delegationState.applyAll(dels);
     commitCheckpoint(point);
   }
 
   /**
-   * Record the state after applying the block at {@code point} so a later reorg can restore it
-   * exactly, and advance {@code currentPoint}. Package-visible so tests can drive the
-   * fold-then-commit rhythm without assembling a full block (cf. {@code applyTxBody}).
+   * Seal the pending undo delta (#28) — everything touched since the previous checkpoint — as the
+   * checkpoint for {@code point}, so a later reorg can restore the exact state at this point, and
+   * advance {@code currentPoint}. Package-visible so tests can drive the fold-then-commit rhythm
+   * without assembling a full block (cf. {@code applyTxBody}).
    */
   synchronized void commitCheckpoint(LedgerPoint point) {
-    history.addLast(new Checkpoint(point, govState, delegationState));
+    history.addLast(
+        new Checkpoint(
+            point, pendingTabled, pendingMeta, pendingVotes, pendingDelegations,
+            pendingRegistered));
     while (history.size() > maxHistory) {
       history.removeFirst();
     }
+    pendingTabled = new java.util.LinkedHashMap<>();
+    pendingMeta = new java.util.LinkedHashMap<>();
+    pendingVotes = new java.util.LinkedHashMap<>();
+    pendingDelegations = new java.util.LinkedHashMap<>();
+    pendingRegistered = new java.util.LinkedHashMap<>();
     currentPoint = point;
+  }
+
+  /**
+   * Test-only observability (#28): the total number of undo-delta entries retained across the whole
+   * bounded {@link #history} — the quantity the fix bounds to governance/delegation TRAFFIC across
+   * the retained window, not to state size × {@code maxHistory}. Package-visible so a regression
+   * test can pin it directly instead of reaching into the private {@link Checkpoint} fields via
+   * reflection (cf. {@code commitCheckpoint}, also a test seam).
+   */
+  synchronized int retainedDeltaEntryCount() {
+    int total = 0;
+    for (Checkpoint c : history) {
+      total +=
+          c.priorTabled().size()
+              + c.priorMeta().size()
+              + c.priorVotes().size()
+              + c.priorDelegations().size()
+              + c.priorRegistered().size();
+    }
+    return total;
+  }
+
+  /**
+   * Merge the ids one fold is ABOUT to touch into the pending undo delta (#28), capturing each id's
+   * CURRENT (pre-fold) value the first time it is touched since the last {@link #commitCheckpoint}
+   * ({@code computeIfAbsent}, so a later fold in the same pending window does not clobber the value
+   * as of the last checkpoint with an intermediate one). Must run with the OLD {@link #govState}
+   * still in place — call before folding this {@code TxGovernance} in.
+   */
+  private void recordPendingGovTouches(byte[] txId, Governance.TxGovernance gov) {
+    for (int i = 0; i < gov.proposals().size(); i++) {
+      Governance.GovActionId id = new Governance.GovActionId(txId, i);
+      pendingTabled.computeIfAbsent(id, govState::proposal);
+      pendingMeta.computeIfAbsent(id, govState::proposalMeta);
+    }
+    gov.votes()
+        .values()
+        .forEach(
+            perAction ->
+                perAction
+                    .keySet()
+                    .forEach(id -> pendingVotes.computeIfAbsent(id, govState::votesFor)));
+  }
+
+  /** As {@link #recordPendingGovTouches}, for a fold's touched stakers / DRep credentials. */
+  private void recordPendingDelTouches(DelegationCerts.TxDelegations d) {
+    for (DelegationCerts.VoteDelegation vd : d.voteDelegations()) {
+      pendingDelegations.computeIfAbsent(vd.staker(), delegationState::delegationOf);
+    }
+    for (Credential cred : d.dRepRegistrations()) {
+      pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
+    }
+    for (Credential cred : d.dRepUnregistrations()) {
+      pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
+    }
   }
 
   /**
@@ -288,6 +404,7 @@ public final class GovernanceTracker implements BlockSink {
       if (epoch >= 0 && lifetime >= 0) {
         Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
         if (!gw.gov().isEmpty()) {
+          recordPendingGovTouches(ConwayTx.txId(bodyBytes), gw.gov());
           govState =
               govState.applyAll(
                   java.util.List.of(
@@ -301,6 +418,7 @@ public final class GovernanceTracker implements BlockSink {
       } else {
         Governance.TxGovernance gov = Governance.fromTxBody(bodyBytes);
         if (!gov.isEmpty()) {
+          recordPendingGovTouches(ConwayTx.txId(bodyBytes), gov);
           govState = govState.applyTx(ConwayTx.txId(bodyBytes), gov);
         }
       }
@@ -310,6 +428,7 @@ public final class GovernanceTracker implements BlockSink {
     try {
       DelegationCerts.TxDelegations delegations = DelegationCerts.fromTxBody(bodyBytes);
       if (!delegations.isEmpty()) {
+        recordPendingDelTouches(delegations);
         delegationState = delegationState.applyTx(delegations);
       }
     } catch (RuntimeException e) {
@@ -358,21 +477,131 @@ public final class GovernanceTracker implements BlockSink {
     if (currentPoint != null && point.slot() >= currentPoint.slot()) {
       return;
     }
-    // Drop every checkpoint strictly after the target, then restore the latest surviving one — the
-    // state as of the common ancestor. If none survives (the target is at/below the seed, i.e. a
-    // reorg deeper than our bounded history — already refused upstream), restore the seed state.
+    // Merge every checkpoint above the target (#28: newest→oldest) into one set of overrides. Later
+    // puts in this loop (older checkpoints) overwrite earlier ones, so the surviving value per
+    // touched id/staker/DRep is from the OLDEST undone checkpoint — the value immediately before the
+    // WHOLE undone range, i.e. exactly the state at the rollback target. Mirrors
+    // SnapshotUtxoLsm#restoreSettledBelowFrontier's newest→oldest undo-log replay.
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+        tabledOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> metaOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+        votesOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
-      history.removeLast();
+      Checkpoint c = history.removeLast();
+      tabledOverrides.putAll(c.priorTabled());
+      metaOverrides.putAll(c.priorMeta());
+      votesOverrides.putAll(c.priorVotes());
+      delegationOverrides.putAll(c.priorDelegations());
+      registeredOverrides.putAll(c.priorRegistered());
     }
     if (history.isEmpty()) {
+      // Nothing survives (the target is at/below the seed, i.e. a reorg deeper than our bounded
+      // history — already refused upstream): the merged overrides are incomplete for that depth, so
+      // restore the seed state directly, exactly as before #28.
       govState = seedGovState;
       delegationState = seedDelegationState;
     } else {
-      Checkpoint restored = history.peekLast();
-      govState = restored.govState();
-      delegationState = restored.delegation();
+      govState = reconstructGovState(tabledOverrides, metaOverrides, votesOverrides);
+      delegationState = reconstructDelegationState(delegationOverrides, registeredOverrides);
     }
     currentPoint = point;
+    // Any not-yet-committed delta was captured against the now-superseded pre-rollback state.
+    pendingTabled = new java.util.LinkedHashMap<>();
+    pendingMeta = new java.util.LinkedHashMap<>();
+    pendingVotes = new java.util.LinkedHashMap<>();
+    pendingDelegations = new java.util.LinkedHashMap<>();
+    pendingRegistered = new java.util.LinkedHashMap<>();
+  }
+
+  /**
+   * Reconstruct the {@link GovState} at the rollback target: the current live state with the
+   * (already newest→oldest merged) undo overrides applied — one O(current-state-size) copy at
+   * rollback time (rare: an actual reorg, not every block), never retained. Reuses {@link
+   * GovState#restore}, the same decomposed-field reconstruction the checkpoint-resume path (#157)
+   * already relies on.
+   */
+  private GovState reconstructGovState(
+      java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+          tabledOverrides,
+      java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>>
+          metaOverrides,
+      java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+          votesOverrides) {
+    if (tabledOverrides.isEmpty() && metaOverrides.isEmpty() && votesOverrides.isEmpty()) {
+      return govState; // nothing above the target touched governance
+    }
+    java.util.Map<Governance.GovActionId, Governance.ProposalProcedure> tabled =
+        new java.util.LinkedHashMap<>(govState.tabledProposals());
+    tabledOverrides.forEach(
+        (id, prior) -> {
+          if (prior.isPresent()) {
+            tabled.put(id, prior.get());
+          } else {
+            tabled.remove(id);
+          }
+        });
+    java.util.Map<Governance.GovActionId, GovState.ProposalMeta> meta =
+        new java.util.LinkedHashMap<>();
+    for (Governance.GovActionId id : govState.postSnapshotProposalIds()) {
+      govState.proposalMeta(id).ifPresent(m -> meta.put(id, m));
+    }
+    metaOverrides.forEach(
+        (id, prior) -> {
+          if (prior.isPresent()) {
+            meta.put(id, prior.get());
+          } else {
+            meta.remove(id);
+          }
+        });
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>> votes =
+        new java.util.LinkedHashMap<>(govState.votes());
+    votesOverrides.forEach(
+        (id, priorVotes) -> {
+          if (priorVotes.isEmpty()) {
+            votes.remove(id);
+          } else {
+            votes.put(id, priorVotes);
+          }
+        });
+    return GovState.restore(tabled, votes, meta);
+  }
+
+  /**
+   * As {@link #reconstructGovState}, for {@link VoteDelegationState} — reuses {@link
+   * VoteDelegationState#restore}.
+   */
+  private VoteDelegationState reconstructDelegationState(
+      java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides,
+      java.util.Map<Credential, Boolean> registeredOverrides) {
+    if (delegationOverrides.isEmpty() && registeredOverrides.isEmpty()) {
+      return delegationState; // nothing above the target touched delegations
+    }
+    java.util.Map<Credential, DelegationCerts.DRep> delegations =
+        new java.util.LinkedHashMap<>(delegationState.delegations());
+    delegationOverrides.forEach(
+        (staker, prior) -> {
+          if (prior.isPresent()) {
+            delegations.put(staker, prior.get());
+          } else {
+            delegations.remove(staker);
+          }
+        });
+    java.util.Set<Credential> registered =
+        new java.util.LinkedHashSet<>(delegationState.registeredDReps());
+    registeredOverrides.forEach(
+        (cred, wasRegistered) -> {
+          if (wasRegistered) {
+            registered.add(cred);
+          } else {
+            registered.remove(cred);
+          }
+        });
+    return VoteDelegationState.restore(delegations, registered);
   }
 
   /** The governance state (tabled proposals + votes) as of the last applied block. */

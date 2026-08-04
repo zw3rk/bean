@@ -16,15 +16,22 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -39,6 +46,16 @@ final class GovernanceTrackerTest {
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /** An {@code n}-byte array with {@code i} encoded in the leading bytes — distinct per {@code i}. */
+  private static byte[] indexed(int n, int i) {
+    byte[] a = new byte[n];
+    a[0] = (byte) (i >>> 24);
+    a[1] = (byte) (i >>> 16);
+    a[2] = (byte) (i >>> 8);
+    a[3] = (byte) i;
     return a;
   }
 
@@ -84,6 +101,30 @@ final class GovernanceTrackerTest {
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeBytes(dRep) // drep = [0, key-hash]
+        .toByteArray();
+  }
+
+  /**
+   * transaction_body { 0: inputs, 19: voting_procedures { [2,voterHash]: { [txId,idx]: [vote, nil] }
+   * } } — a single DRep-key vote (role tag 2) on one existing gov-action id.
+   */
+  private static byte[] voteBody(byte[] txId, int actionIndex, byte[] voterHash, int voteValue) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(0) // inputs
+        .writeUInt(19)
+        .writeMapHeader(1) // one voter
+        .writeArrayHeader(2)
+        .writeUInt(2) // voter tag: DREP_KEY
+        .writeBytes(voterHash)
+        .writeMapHeader(1) // one action voted on
+        .writeArrayHeader(2)
+        .writeBytes(txId)
+        .writeUInt(actionIndex)
+        .writeArrayHeader(2) // voting_procedure = [vote, anchor/nil]
+        .writeUInt(voteValue)
+        .writeNull()
         .toByteArray();
   }
 
@@ -416,5 +457,210 @@ final class GovernanceTrackerTest {
     assertEquals(1, t.govState().tabledCount());
     assertTrue(
         t.govState().postSnapshotProposalIds().isEmpty(), "no meta recorded without slot→epoch");
+  }
+
+  // ---- #28: delta-based checkpoints (bounded retention, still exact) ---------------------------
+
+  /**
+   * The {@code i}-th (1-based) block's proposal + vote-delegation, applied to {@code t} and
+   * committed at {@code point(i * 10)}. Deterministic so a fresh {@link GovernanceTracker} replayed
+   * to the same {@code i} always reaches byte-identical governance content.
+   */
+  private static void applyBlockI(GovernanceTracker t, int i) {
+    t.applyTxBody(proposalBody(2_000_000L + i));
+    t.applyTxBody(delegationBody(indexed(28, i), indexed(28, 900_000 + i)));
+    t.commitCheckpoint(point(i * 10L));
+  }
+
+  /** A fresh tracker (bounded history {@code k}) replayed forward through block {@code n}. */
+  private static GovernanceTracker buildTrackerUpTo(int n, int k) {
+    GovernanceTracker t = new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, k);
+    for (int i = 1; i <= n; i++) {
+      applyBlockI(t, i);
+    }
+    return t;
+  }
+
+  /**
+   * The GROUND-TRUTH governance state after exactly {@code n} blocks — folded independently of
+   * {@link GovernanceTracker} (no history, no rollback machinery at all) so it cannot share a bug
+   * with the code under test.
+   */
+  private static GovState expectedGovAt(int n) {
+    GovState g = GovState.EMPTY;
+    for (int i = 1; i <= n; i++) {
+      byte[] body = proposalBody(2_000_000L + i);
+      g = g.applyTx(ConwayTx.txId(body), Governance.fromTxBody(body));
+    }
+    return g;
+  }
+
+  /** As {@link #expectedGovAt}, for the vote-delegation state. */
+  private static VoteDelegationState expectedDelAt(int n) {
+    VoteDelegationState d = VoteDelegationState.EMPTY;
+    for (int i = 1; i <= n; i++) {
+      byte[] body = delegationBody(indexed(28, i), indexed(28, 900_000 + i));
+      d = d.applyTx(DelegationCerts.fromTxBody(body));
+    }
+    return d;
+  }
+
+  /**
+   * Compare two independently-decoded {@link GovState}s. NOT plain {@code Map.equals}: {@code
+   * ProposalProcedure} does not override {@code equals} (its {@code rewardAccount byte[]} compares
+   * by reference), so two states built from separate decodes of logically-identical bytes would
+   * spuriously differ. Compare the tabled ids (safe: {@code GovActionId} has a content-based {@code
+   * equals}) plus each proposal's semantic fields by value, and the votes map directly ({@code
+   * Voter}/{@code Vote} both compare safely).
+   */
+  private static void assertGovStateMatches(GovState expected, GovState actual, String at) {
+    assertEquals(
+        expected.tabledProposals().keySet(), actual.tabledProposals().keySet(), "tabled ids " + at);
+    expected
+        .tabledProposals()
+        .forEach(
+            (id, expectedProc) -> {
+              Governance.ProposalProcedure actualProc = actual.tabledProposals().get(id);
+              assertEquals(expectedProc.deposit(), actualProc.deposit(), "deposit " + at);
+              assertArrayEquals(
+                  expectedProc.rewardAccount(), actualProc.rewardAccount(), "rewardAccount " + at);
+            });
+    assertEquals(expected.votes(), actual.votes(), "votes " + at);
+  }
+
+  /** {@code Credential}/{@code DRep} both compare by value, so plain {@code Map/Set.equals} works. */
+  private static void assertDelegationStateMatches(
+      VoteDelegationState expected, VoteDelegationState actual, String at) {
+    assertEquals(expected.delegations(), actual.delegations(), "delegations " + at);
+    assertEquals(expected.registeredDReps(), actual.registeredDReps(), "registered DReps " + at);
+  }
+
+  @Test
+  void rollbackIsExactAcrossTheFullHistoryWindowIncludingTheOldestRetainedPoint() {
+    // k is small here only for test speed; the mechanism under test (delta merge + GovState/
+    // VoteDelegationState.restore) is exactly the code path production runs at k = 2160.
+    int k = 20;
+    int totalBlocks = k + 7; // push several checkpoints out of the bounded window
+    // A target just below the tip, one in the middle, and — the case #28 must get exactly right —
+    // the OLDEST point still inside the retained window (one past this falls back to the seed, an
+    // already-covered case: rollbackBelowAllCheckpointsRestoresTheSeedState).
+    int[] targets = {totalBlocks - 1, totalBlocks - (k / 2), totalBlocks - k + 1};
+    for (int targetIndex : targets) {
+      GovernanceTracker t = buildTrackerUpTo(totalBlocks, k);
+      t.rollbackTo(point(targetIndex * 10L));
+
+      String at = "(target block " + targetIndex + " of " + totalBlocks + ", k=" + k + ")";
+      assertGovStateMatches(expectedGovAt(targetIndex), t.govState(), at);
+      assertDelegationStateMatches(expectedDelAt(targetIndex), t.delegationState(), at);
+    }
+  }
+
+  @Test
+  void checkpointRetentionIsBoundedByTouchedKeysNotStateSizeTimesHistory() {
+    // Seed a LARGE pre-existing governance/delegation state — the mainnet shape #28's evidence
+    // showed (tens of thousands of live delegations). Before #28, EVERY retained checkpoint pinned a
+    // full copy of maps this size; after #28 a checkpoint only retains what its block(s) touch.
+    int seedSize = 5_000;
+    int maxHistory = 50; // small for test speed; the retention SHAPE is the same at k = 2160
+
+    Map<Governance.GovActionId, Governance.ProposalProcedure> bigTabled = new LinkedHashMap<>();
+    Map<Credential, DelegationCerts.DRep> bigDelegations = new LinkedHashMap<>();
+    for (int i = 0; i < seedSize; i++) {
+      bigTabled.put(
+          new Governance.GovActionId(indexed(32, i), 0),
+          new Governance.ProposalProcedure(
+              1_000_000L, indexed(29, i), new Governance.GovAction.InfoAction()));
+      bigDelegations.put(
+          Credential.keyHash(indexed(28, seedSize + i)),
+          new DelegationCerts.DRep.Credentialed(Credential.keyHash(indexed(28, 2 * seedSize + i))));
+    }
+    GovState bigSeedGov = GovState.seeded(bigTabled, Map.of());
+    VoteDelegationState bigSeedDel = VoteDelegationState.ofDelegations(bigDelegations);
+
+    GovernanceTracker t = new GovernanceTracker(bigSeedGov, bigSeedDel, maxHistory);
+    for (int i = 0; i < maxHistory; i++) {
+      // Re-delegate an ALREADY-SEEDED staker (exercises "undo restores a real prior value", not just
+      // "undo removes a newly-added key") and table one new proposal, one block at a time.
+      t.applyTxBody(delegationBody(indexed(28, seedSize + i), indexed(28, 700_000 + i)));
+      t.applyTxBody(proposalBody(3_000_000L + i));
+      t.commitCheckpoint(point((i + 1) * 10L));
+    }
+
+    int retained = t.retainedDeltaEntryCount();
+    // 3 touched entries/block (1 delegation + 1 tabled proposal + its always-recorded, here-empty
+    // meta slot) × maxHistory checkpoints — bounded by TRAFFIC, with headroom.
+    assertTrue(
+        retained <= maxHistory * 4,
+        "retained delta entries must scale with touched keys, not state size: was " + retained);
+    assertTrue(
+        retained < seedSize,
+        "retention must not scale with the seeded state size (" + seedSize + "): was " + retained);
+    // Rollback must still be exact even with a large seed sitting underneath the bounded window —
+    // #28 must not have traded memory for correctness. Each touch RE-delegates an already-seeded
+    // staker (updates its target, doesn't add a key), so the delegation COUNT never changes; what
+    // must be exact is which target each touched staker resolves to on either side of the target.
+    int splitIndex = maxHistory / 2; // blocks [0, splitIndex) retained, [splitIndex, maxHistory) undone
+    t.rollbackTo(point(splitIndex * 10L));
+    assertEquals(
+        seedSize,
+        t.delegationState().delegations().size(),
+        "rollback changes delegation TARGETS, never the key count, here");
+
+    Credential revertedStaker = Credential.keyHash(indexed(28, seedSize + (maxHistory - 1)));
+    assertEquals(
+        Optional.of(
+            new DelegationCerts.DRep.Credentialed(
+                Credential.keyHash(indexed(28, 2 * seedSize + (maxHistory - 1))))),
+        t.delegationState().delegationOf(revertedStaker),
+        "a staker re-delegated AFTER the rollback target reverts to its original seed delegation");
+
+    Credential keptStaker = Credential.keyHash(indexed(28, seedSize));
+    assertEquals(
+        Optional.of(new DelegationCerts.DRep.Credentialed(Credential.keyHash(indexed(28, 700_000)))),
+        t.delegationState().delegationOf(keptStaker),
+        "a staker re-delegated AT/BEFORE the rollback target keeps its re-delegation");
+  }
+
+  @Test
+  void mergedRollbackOverridesUseTheEarliestUndoneTouchNotTheLatest() {
+    // Every other rollback test above touches a DISTINCT id/staker per block, so there is never more
+    // than one checkpoint's undo delta to consult per key — a merge-order bug (picking the NEWEST
+    // undone checkpoint's prior value instead of the OLDEST) couldn't show up in any of them. This
+    // test re-votes the SAME action and re-delegates the SAME staker on every one of three
+    // consecutive (all to-be-undone) blocks, so #28's rollbackTo merge — newest→oldest, oldest wins —
+    // has real ambiguity to resolve correctly.
+    int k = 20;
+    GovernanceTracker t = new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY, k);
+
+    byte[] proposal = proposalBody();
+    byte[] proposalTxId = ConwayTx.txId(proposal);
+    byte[] voterHash = filled(28, 0x5A);
+    byte[] staker = filled(28, 0x5B);
+
+    t.applyTxBody(proposal); // tables the action; the rollback target below has no votes/delegation
+    t.commitCheckpoint(point(10));
+
+    t.applyTxBody(voteBody(proposalTxId, 0, voterHash, 0)); // NO
+    t.applyTxBody(delegationBody(staker, filled(28, 0xD1)));
+    t.commitCheckpoint(point(20));
+
+    t.applyTxBody(voteBody(proposalTxId, 0, voterHash, 1)); // YES — re-votes the SAME action/voter
+    t.applyTxBody(delegationBody(staker, filled(28, 0xD2))); // re-delegates the SAME staker
+    t.commitCheckpoint(point(30));
+
+    t.applyTxBody(voteBody(proposalTxId, 0, voterHash, 2)); // ABSTAIN — re-votes again
+    t.applyTxBody(delegationBody(staker, filled(28, 0xD3))); // re-delegates again
+    t.commitCheckpoint(point(40));
+
+    // Undoes @20, @30, @40 — all three touch the same (action,voter) and the same staker. Correct:
+    // exactly as if none of them ever happened (no vote, no delegation), since @10 predates all of
+    // them. A newest-wins merge bug would instead surface the @20 (or @30) intermediate value.
+    t.rollbackTo(point(10));
+
+    Governance.GovActionId id = new Governance.GovActionId(proposalTxId, 0);
+    assertTrue(t.govState().votesFor(id).isEmpty(), "the action has no votes as of @10");
+    assertTrue(
+        t.delegationState().delegationOf(Credential.keyHash(staker)).isEmpty(),
+        "the staker is undelegated as of @10");
   }
 }
