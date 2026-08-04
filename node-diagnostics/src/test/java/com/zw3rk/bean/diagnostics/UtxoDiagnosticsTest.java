@@ -175,4 +175,48 @@ final class UtxoDiagnosticsTest {
     assertTrue(inspected.overlaySlot().isEmpty());
     assertTrue(inspected.chainStoreSlot().isEmpty());
   }
+
+  // --- task #27: a PRESENT-but-corrupt file must never be reported the same as absent -----------
+
+  /**
+   * Regression: before this fix, {@code inspect} folded "the overlay point file exists but is
+   * corrupt" into the same {@link OptionalLong#empty()} as "no overlay yet", and {@code check}
+   * treats absence as healthy — so a torn/corrupt write (exactly the class of failure the #74/#75
+   * no-gap check exists to catch) was reported as a clean {@link Verdict#OK}. {@link
+   * #inspectRejectsAnOversizedPointWithoutReadingItUnbounded} above already pinned the empty-Optional
+   * shape; this pins the verdict, which is the part that was silently wrong.
+   */
+  @Test
+  void inspectFlagsAnOversizedOverlayPointAsUnreadableNotOk(@TempDir Path dbDir) throws Exception {
+    Files.write(dbDir.resolve("utxo-overlay-lsm-point"), new byte[4_097]);
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(
+        Verdict.UNREADABLE,
+        inspected.verdict(),
+        "a present-but-oversized point file is corrupt, not merely absent");
+    assertTrue(inspected.message().startsWith("⚠"), "loud, operator-facing warning");
+  }
+
+  /** As above, for a bounded but structurally-undecodable point file (garbage, not truncated). */
+  @Test
+  void inspectFlagsAnUndecodableOverlayPointAsUnreadableNotOk(@TempDir Path dbDir) throws Exception {
+    Files.write(dbDir.resolve("utxo-overlay-lsm-point"), new byte[] {(byte) 0xFF, 0x01, 0x02});
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(Verdict.UNREADABLE, inspected.verdict());
+  }
+
+  /**
+   * (+) The correct case pinned alongside the regression: a directory with neither file present
+   * (the genuine cold-start case) must stay {@link Verdict#OK}, not be swept up by the new check.
+   */
+  @Test
+  void inspectStaysOkWhenNothingIsPersistedYet(@TempDir Path dbDir) {
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(Verdict.OK, inspected.verdict(), "a genuinely fresh node has nothing to judge");
+  }
 }

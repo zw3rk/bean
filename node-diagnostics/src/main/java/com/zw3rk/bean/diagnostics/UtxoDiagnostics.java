@@ -69,7 +69,15 @@ public record UtxoDiagnostics(
      */
     AHEAD,
     /** The overlay lags the chain-store tip by more than the sane threshold (a long re-follow). */
-    FAR_BEHIND
+    FAR_BEHIND,
+    /**
+     * A persisted overlay point file or immutable chain-store directory <b>exists</b> but could not
+     * be read/decoded — health is UNKNOWN, not OK. {@link #inspect} used to fold this into "absent",
+     * which is the one class of failure this whole check exists to catch: a corrupt/torn write is at
+     * least as suspicious as the overlay racing ahead, and reporting it as a clean {@link #OK} would
+     * defeat the check (task #27).
+     */
+    UNREADABLE
   }
 
   /** A behind-lag of more than this many slots is reported as {@link Verdict#FAR_BEHIND}. */
@@ -118,11 +126,35 @@ public record UtxoDiagnostics(
    * Inspect the two persisted resume positions under a node network database directory. The small
    * overlay point is decoded directly and the immutable database is opened read-only for its tip;
    * neither operation scans the UTxO.
+   *
+   * <p>Either side may be genuinely <b>absent</b> (a cold start with no overlay yet, or an empty
+   * chain store) — that is healthy, no divergence to judge. A side that <b>exists but fails to
+   * read/decode</b> is a different, more alarming case ({@link Verdict#UNREADABLE}): the #74/#75
+   * gap this whole check exists to catch is exactly a persisted-but-wrong resume position, so
+   * "corrupt" must never be reported the same as "not there yet".
    */
   public static UtxoDiagnostics inspect(Path dbDir) {
-    return check(
-        readOverlayPointSlot(dbDir.resolve("utxo-overlay-lsm-point")),
-        readImmutableTipSlot(dbDir.resolve("immutable")));
+    OptionalLong overlaySlot;
+    OptionalLong chainStoreSlot;
+    try {
+      overlaySlot = readOverlayPointSlot(dbDir.resolve("utxo-overlay-lsm-point"));
+      chainStoreSlot = readImmutableTipSlot(dbDir.resolve("immutable"));
+    } catch (Unreadable unreadable) {
+      System.err.println("⚠ UTxO diagnostics: " + unreadable.getMessage());
+      return new UtxoDiagnostics(Verdict.UNREADABLE, OptionalLong.empty(), OptionalLong.empty(), 0);
+    }
+    return check(overlaySlot, chainStoreSlot);
+  }
+
+  /**
+   * Internal signal that a persisted file/dir exists but could not be read/decoded — distinct from
+   * "absent" (a plain {@link OptionalLong#empty()}, which is the healthy cold-start case). Never
+   * escapes {@link #inspect}.
+   */
+  private static final class Unreadable extends RuntimeException {
+    Unreadable(String message, Throwable cause) {
+      super(message, cause);
+    }
   }
 
   /** Whether the no-gap invariant is violated (the overlay is ahead of the chain store). */
@@ -152,9 +184,18 @@ public record UtxoDiagnostics(
               "✓ UTxO overlay (slot %s) ≤ chain-store tip (slot %s) — no-gap invariant holds.",
               overlaySlot.isPresent() ? overlaySlot.getAsLong() : "—",
               chainStoreSlot.isPresent() ? chainStoreSlot.getAsLong() : "—");
+      case UNREADABLE ->
+          "⚠ UTxO diagnostics INCONCLUSIVE — a persisted overlay point or chain-store directory"
+              + " exists but could not be read; health is UNKNOWN, not confirmed OK (see the stderr"
+              + " line logged at inspection time for the cause).";
     };
   }
 
+  /**
+   * Absent (no such file) is the healthy cold-start case → {@link OptionalLong#empty()}. Present
+   * but empty, oversized, or undecodable is a genuine corruption signal → throws {@link Unreadable}
+   * rather than folding into "absent" (task #27).
+   */
   private static OptionalLong readOverlayPointSlot(Path pointFile) {
     if (!Files.isRegularFile(pointFile)) {
       return OptionalLong.empty();
@@ -162,15 +203,22 @@ public record UtxoDiagnostics(
     try (InputStream in = Files.newInputStream(pointFile)) {
       byte[] encoded = in.readNBytes(MAX_POINT_FILE_BYTES + 1);
       if (encoded.length == 0 || encoded.length > MAX_POINT_FILE_BYTES) {
-        return OptionalLong.empty();
+        throw new Unreadable(
+            "overlay point file " + pointFile + " is empty or oversized (" + encoded.length
+                + " bytes) — treating as corrupt, not absent",
+            null);
       }
       CborReader r = new CborReader(MemorySegment.ofArray(encoded));
       r.readArrayHeader(); // [version, point]
       r.readUInt(); // version
       r.readArrayHeader(); // [slot, hash]
       return OptionalLong.of(r.readUInt());
-    } catch (RuntimeException | java.io.IOException e) {
-      return OptionalLong.empty();
+    } catch (RuntimeException e) {
+      throw new Unreadable(
+          "overlay point file " + pointFile + " exists but could not be decoded: " + e, e);
+    } catch (java.io.IOException e) {
+      throw new Unreadable(
+          "overlay point file " + pointFile + " exists but could not be read: " + e, e);
     }
   }
 
@@ -180,6 +228,7 @@ public record UtxoDiagnostics(
     }
   }
 
+  /** As {@link #readOverlayPointSlot}: absent → empty; present but unopenable → {@link Unreadable}. */
   private static OptionalLong readImmutableTipSlot(Path immutableDir) {
     if (!Files.isDirectory(immutableDir)) {
       return OptionalLong.empty();
@@ -187,7 +236,8 @@ public record UtxoDiagnostics(
     try (ImmutableDb db = new ImmutableDb(immutableDir)) {
       return db.tip().map(t -> OptionalLong.of(t.slotNo())).orElse(OptionalLong.empty());
     } catch (RuntimeException e) {
-      return OptionalLong.empty();
+      throw new Unreadable(
+          "immutable chain store at " + immutableDir + " exists but could not be opened: " + e, e);
     }
   }
 }
