@@ -421,7 +421,23 @@ final class MultiPeerFollowerTest {
                 new ChainSyncMessage.AwaitReply()));
 
     // Capture the per-peer validator the factory hands out, so we can read the η it evolved to.
-    Supplier<PeerHeaderValidator> base = validatorFactory(true);
+    // #201: FOLLOW-6 only claims anything about an η(E+1) the winner has actually FROZEN, so this
+    // test's validator gets a randomness-stabilisation window wide enough that its fold (tip slot
+    // 500) is past epoch 1's freeze point — otherwise η(E+1) is a still-moving projection and the
+    // follow is required to withhold it. Only the premise changes; the FOLLOW-6 assertion below is
+    // unchanged. The shared validatorFactory keeps its narrow 100-slot window for the other tests.
+    Supplier<PeerHeaderValidator> base =
+        () ->
+            new PeerHeaderValidator(
+                seedNonces(),
+                0L,
+                new HashMap<>(),
+                -1L,
+                Map.of(),
+                EpochSchedule.forNetwork("preview"),
+                EpochSchedule.forNetwork("preview").firstSlotOf(1), // ⇒ epoch 1's η is frozen
+                (raw, nonce, sigma, lead) -> true,
+                2160);
     List<PeerHeaderValidator> created = new ArrayList<>();
     Supplier<PeerHeaderValidator> capturing =
         () -> {

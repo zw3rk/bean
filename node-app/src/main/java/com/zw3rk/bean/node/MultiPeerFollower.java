@@ -1348,9 +1348,13 @@ public final class MultiPeerFollower {
   private long scoutCursor;
 
   /**
-   * A peer validator's (epoch, η), captured in the peer's own thread for safe cross-thread publish.
+   * A peer validator's (epoch, η, projected next η + whether that projection is frozen), captured
+   * in the peer's own thread for safe cross-thread publish. {@code nextNonceFrozen} travels with
+   * the nonces because it is a property of the <em>validator's own fold</em> at capture time (#201)
+   * — recomputing it at the publish site would read a tip that has since moved.
    */
-  private record EpochNonceSnapshot(long epoch, byte[] nonce, byte[] nextNonce) {
+  private record EpochNonceSnapshot(
+      long epoch, byte[] nonce, byte[] nextNonce, boolean nextNonceFrozen) {
     EpochNonceSnapshot {
       nonce = nonce.clone();
       nextNonce = nextNonce.clone();
@@ -3854,7 +3858,8 @@ public final class MultiPeerFollower {
           new EpochNonceSnapshot(
               state.validator.currentEpoch(),
               state.validator.epochNonce(),
-              state.validator.nextEpochNonce()));
+              state.validator.nextEpochNonce(),
+              state.validator.nextEpochNonceFrozen()));
     }
     // FOLLOW-10: the eager per-candidate body application (setEagerCandidateLedger) was removed —
     // it
@@ -4005,7 +4010,8 @@ public final class MultiPeerFollower {
         if (liveEpochNonce != null) {
           EpochNonceSnapshot snap = nonceByPeer.get(peer);
           if (snap != null) {
-            liveEpochNonce.set(snap.epoch(), snap.nonce(), snap.nextNonce());
+            liveEpochNonce.set(
+                snap.epoch(), snap.nonce(), snap.nextNonce(), snap.nextNonceFrozen());
           }
         }
         // One line per adopted run (each is a batch of up to BATCH_HEADERS blocks, seconds apart),

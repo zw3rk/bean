@@ -132,7 +132,7 @@ final class Regression_genesis_multipeer_eta_forge_deadlock {
     LiveEpochNonce override = new LiveEpochNonce();
     byte[] realEta = new byte[32];
     java.util.Arrays.fill(realEta, (byte) 0xAB);
-    override.set(5L, realEta, realEta); // a real adoption publishes epoch 5's η
+    override.set(5L, realEta, realEta, /* nextNonceFrozen= */ true); // a real adoption publishes epoch 5's η
 
     boolean seeded = override.seedIfUnset(0L, Nonce.NEUTRAL.value(), Nonce.NEUTRAL.value());
     assertFalse(seeded, "must not seed over a real publish");

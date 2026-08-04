@@ -614,6 +614,25 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     return nonces.nextEpochNonce().value();
   }
 
+  /**
+   * Whether {@link #nextEpochNonce()} is FINAL rather than a moving projection — i.e. whether this
+   * validator's own folded chain has passed the next epoch's randomness-stabilisation point, after
+   * which no further block can change the candidate nonce η(E+1) is built from. Stated exactly as
+   * {@link com.zw3rk.bean.ledger.conway.PraosNonces#applyContribution} states the freeze
+   * itself ({@code beforeFreeze = slot + stabilityWindow < firstSlotOfNextEpoch}), over {@link
+   * #lastFoldedSlot} — <b>our</b> tip, never a peer-announced or wall-clock slot.
+   *
+   * <p>#201: without this, the follow published η(E+1) off a partial fold and both leadership
+   * schedule consumers baked it. On mainnet 2026-08-02, catching up from the #156 wedge, that put a
+   * schedule with the wrong leader slots into the producer's forge-facing
+   * {@code LeadershipScheduleProvider} for a whole epoch — a silent missed-block class, because the
+   * provider installs once and the forge only evaluates the pools an installed schedule names.
+   */
+  boolean nextEpochNonceFrozen() {
+    return lastFoldedSlot != Long.MIN_VALUE
+        && lastFoldedSlot + randomnessStabilisationWindow >= epochs.firstSlotOf(currentEpoch + 1);
+  }
+
   /** The epoch this validator's candidate tip is in (pairs with {@link #epochNonce()}). */
   long currentEpoch() {
     return currentEpoch;

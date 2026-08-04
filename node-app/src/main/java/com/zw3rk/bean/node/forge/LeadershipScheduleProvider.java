@@ -188,7 +188,18 @@ public final class LeadershipScheduleProvider {
     long epoch = epochs.epochOf(slot);
     LeadershipSchedule s = schedules.get(epoch);
     if (s != null && s.covers(slot)) {
-      return Optional.of(s.leadersAt(slot));
+      // #201: a schedule is installed once and never rebuilt (requestBuildAsync short-circuits on
+      // containsKey), so a build that ran on a not-yet-frozen η would govern the WHOLE epoch — and
+      // silently, because the forge only ever evaluates the pools an installed schedule names, so
+      // an elected slot the wrong schedule omits is never even tried. certFor's η guard catches the
+      // false positives (the forge recomputes) but nothing caught the false negatives. Revalidate
+      // the fingerprint against the η in force: on a mismatch drop the schedule and fall back to
+      // the live per-slot check while a rebuild runs. One 32-byte compare per slot.
+      byte[] eta = epochNonce.apply(epoch);
+      if (eta == null || s.etaMatches(eta)) {
+        return Optional.of(s.leadersAt(slot));
+      }
+      schedules.remove(epoch, s);
     }
     requestBuildAsync(epoch, slot);
     return Optional.empty();

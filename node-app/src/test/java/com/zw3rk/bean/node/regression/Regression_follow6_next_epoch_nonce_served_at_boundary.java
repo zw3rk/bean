@@ -78,7 +78,7 @@ final class Regression_follow6_next_epoch_nonce_served_at_boundary {
     LiveEpochNonce follow = new LiveEpochNonce();
     byte[] etaEpoch0 = filled(32, 0xAA);
     byte[] etaEpoch1 = filled(32, 0xBB);
-    follow.set(0L, etaEpoch0, etaEpoch1);
+    follow.set(0L, etaEpoch0, etaEpoch1, /* nextNonceFrozen= */ true);
 
     byte[][] etaSeenByForge = {null};
     long[] currentSlot = {0};
@@ -124,7 +124,7 @@ final class Regression_follow6_next_epoch_nonce_served_at_boundary {
     // The holder serves η for the published epoch and its IMMEDIATE successor; an epoch two ahead is
     // still genuinely unreached (its η is not yet knowable), so it stays null.
     LiveEpochNonce holder = new LiveEpochNonce();
-    holder.set(5L, filled(32, 0x11), filled(32, 0x22));
+    holder.set(5L, filled(32, 0x11), filled(32, 0x22), /* nextNonceFrozen= */ true);
     assertArrayEquals(filled(32, 0x11), holder.forEpoch(5L), "η for the published epoch");
     assertArrayEquals(filled(32, 0x22), holder.forEpoch(6L), "nextNonce for the immediate successor");
     org.junit.jupiter.api.Assertions.assertNull(

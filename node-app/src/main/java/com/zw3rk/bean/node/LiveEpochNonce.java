@@ -53,7 +53,7 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
    * could interleave a stale {@code epoch} with a fresh {@code nextNonce}, so a boundary query could
    * return the wrong epoch's η. {@code null} until the first publish.
    */
-  private record Published(long epoch, byte[] nonce, byte[] nextNonce) {
+  private record Published(long epoch, byte[] nonce, byte[] nextNonce, boolean nextNonceFrozen) {
     // Defensive copy on INPUT so the set() caller's arrays never leak into the holder. The accessors
     // return the stored reference directly (no per-read clone) — forEpoch hands the array back
     // read-only per the class contract (matching HeaderMonitor.liveEpochNonce()), so callers must
@@ -107,11 +107,20 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
    * Publish the selected chain's nonces. Called by the follow after an adoption with the winning
    * validator's current epoch, its η, and the projected η of the <b>next</b> epoch (for the
    * leadership-schedule emitter). The bytes are defensively copied.
+   *
+   * <p>{@code nextNonceFrozen} is #201's fix and is <b>not</b> optional: η(E+1) is {@code candidate
+   * ⭒ lastEpochBlock}, and the candidate keeps evolving with every block until <em>our own</em>
+   * chain passes {@code firstSlot(E+1) − 4k/f}. Publishing a projection taken before that point
+   * hands every consumer a nonce the next block invalidates — on mainnet 2026-08-02, while node-1
+   * caught up from the #156 wedge, that produced two disjoint leadership schedules for epoch 646
+   * and two for 647, the wrong one of each installed in the producer's forge-facing schedule. Pass
+   * {@link com.zw3rk.bean.node.PeerHeaderValidator#nextEpochNonceFrozen()}; when it is false,
+   * {@link #forEpoch}/{@link #nextEpochNonce} withhold the projection and every consumer defers.
    */
-  public void set(long epoch, byte[] nonce, byte[] nextNonce) {
-    // One atomic publish of the whole triple (the record's constructor defensively copies the
-    // arrays); a single volatile store, so a reader never sees a torn (epoch, η, next-η).
-    this.published = new Published(epoch, nonce, nextNonce);
+  public void set(long epoch, byte[] nonce, byte[] nextNonce, boolean nextNonceFrozen) {
+    // One atomic publish of the whole tuple (the record's constructor defensively copies the
+    // arrays); a single volatile store, so a reader never sees a torn (epoch, η, next-η, frozen).
+    this.published = new Published(epoch, nonce, nextNonce, nextNonceFrozen);
   }
 
   /**
@@ -138,7 +147,8 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
     if (this.published != null) {
       return false; // a real (or earlier) publish already governs; never clobber it
     }
-    set(epoch, nonce, nextNonce);
+    // A statically-known genesis η, not a projection off a partial fold — frozen by construction.
+    set(epoch, nonce, nextNonce, /* nextNonceFrozen= */ true);
     return true;
   }
 
@@ -174,7 +184,9 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
       return p.nonce();
     }
     if (epoch == p.epoch() + 1) {
-      return p.nextNonce(); // FOLLOW-6: the finalized η of the immediate next epoch
+      // FOLLOW-6: the finalized η of the immediate next epoch — but only once our own fold froze
+      // the candidate it is built from (#201); before that it is a moving projection, not an η.
+      return p.nextNonceFrozen() ? p.nextNonce() : null;
     }
     return null;
   }
@@ -186,11 +198,12 @@ public final class LiveEpochNonce implements BlockProducer.FollowEpochNonce, Epo
   }
 
   /**
-   * The projected η for the epoch <em>after</em> {@link #currentEpoch()} (for the next-epoch
-   * leadership schedule), or {@code null} before the first publish. Internal reference — read-only.
+   * The η for the epoch <em>after</em> {@link #currentEpoch()} (for the next-epoch leadership
+   * schedule), or {@code null} before the first publish <b>and while the publishing validator has
+   * not frozen its candidate nonce</b> (#201 — see {@link #set}). Internal reference — read-only.
    */
   public byte[] nextEpochNonce() {
     Published p = published;
-    return p == null ? null : p.nextNonce();
+    return p == null || !p.nextNonceFrozen() ? null : p.nextNonce();
   }
 }
