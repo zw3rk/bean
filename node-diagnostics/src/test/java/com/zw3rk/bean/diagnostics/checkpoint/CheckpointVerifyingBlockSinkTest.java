@@ -18,6 +18,7 @@ package com.zw3rk.bean.diagnostics.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -124,6 +125,63 @@ final class CheckpointVerifyingBlockSinkTest {
         Verdict.DIVERGED,
         verify.verdict(),
         "fresh σ at the mid point differs from the stale checkpoint");
+  }
+
+  /**
+   * Regression (task #27): a comparison that throws must not leave the detector permanently
+   * indistinguishable from "hasn't run yet." The old code caught the exception, set {@code fired}
+   * so the comparison is never retried, but left {@code verdict} at {@link Verdict#PENDING} — a
+   * detector that silently disabled itself while still reporting the "not proven yet" state, rather
+   * than an explicit "could not prove anything" state. {@link
+   * CheckpointVerifyingBlockSink#recordError} is the extracted failure handler {@code maybeVerify}'s
+   * catch now delegates to (package-visible exactly so this failure path can be driven directly,
+   * since provoking a genuine throw from the byte-exact re-encode of already-valid in-memory state
+   * needs a real internal bug, not any input a test can construct).
+   */
+  @Test
+  void recordErrorNeverLeavesTheVerdictAtPendingWhenTheComparisonThrows() {
+    byte[] poolId = fill(28, 0xAA);
+    List<Blk> chain = chain(poolId);
+    Blk mid = chain.get(1);
+    LedgerCheckpoint cp =
+        new LedgerCheckpoint(Point.at(mid.slot, mid.hash), new byte[0], new byte[0]);
+    Validated validated = new Validated(cp, new LedgerPoint(mid.slot, mid.hash));
+    CheckpointVerifyingBlockSink verify =
+        new CheckpointVerifyingBlockSink(
+            new CompositeBlockSink(List.of()), validated, seededTracker(), new GovernanceTracker());
+    assertEquals(Verdict.PENDING, verify.verdict(), "nothing has run yet");
+
+    verify.recordError(new RuntimeException("simulated internal codec bug"));
+
+    assertEquals(
+        Verdict.ERROR,
+        verify.verdict(),
+        "an errored comparison must be its own verdict, never left looking like PENDING");
+  }
+
+  /**
+   * (+) The correct case pinned alongside the regression: {@link Verdict#ERROR} carries the same
+   * "do not trust this" weight as {@link Verdict#DIVERGED} for any caller gating TRUST mode on the
+   * verdict — it must never be treated as safe merely because it isn't literally DIVERGED.
+   */
+  @Test
+  void errorVerdictIsNotMatchAndNotPending() {
+    byte[] poolId = fill(28, 0xAA);
+    Blk mid = chain(poolId).get(1);
+    LedgerCheckpoint cp =
+        new LedgerCheckpoint(Point.at(mid.slot, mid.hash), new byte[0], new byte[0]);
+    Validated validated = new Validated(cp, new LedgerPoint(mid.slot, mid.hash));
+    CheckpointVerifyingBlockSink verify =
+        new CheckpointVerifyingBlockSink(
+            new CompositeBlockSink(List.of()), validated, seededTracker(), new GovernanceTracker());
+
+    verify.recordError(new IllegalStateException("simulated"));
+
+    assertTrue(
+        verify.verdict() == Verdict.ERROR
+            && verify.verdict() != Verdict.MATCH
+            && verify.verdict() != Verdict.PENDING,
+        "ERROR must be a distinct, unsafe verdict");
   }
 
   // ── fixtures
