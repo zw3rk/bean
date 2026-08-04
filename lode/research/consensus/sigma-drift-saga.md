@@ -161,12 +161,42 @@ The σ-settled frontier ([leadership-settled-frontier](leadership-settled-fronti
 surfaced — its §3 leader-value hypothesis was disproven by the #158 RCA), but it does not
 fix the under-count itself.
 
+## Gate 1 correction (2026-08-04) — σ-6 is NOT the mainnet #156 cause
+
+The §σ-6 entry above reads the August wedges as σ-6's manifestation. The offline replay of the
+actual wedge header (`Regression_156_mainnet_wedge_header_leadership`, real mainnet bytes) shows
+that is wrong for mainnet, on timing rather than magnitude.
+
+**What the replay establishes.** The op-cert/KES/VRF chain verifies against the epoch-645 η node-1
+logged, for the wedged header *and* for the last header it accepted — so the failing sub-check
+really was the leader threshold (previously only inferred). The header's critical σ\* is
+`0.002554142138`; the issuer held `54 629 264 107 418` lovelace of active stake in both epoch-643
+snapshots — an identical **numerator** — giving σ = 0.002551034 (nesPd) and 0.002553241 (mark), a
+few parts in 10 000 *below* σ\*. So #156 is a marginal-win false-reject whose verdict turns on
+`ssTotalActiveStake` to its **fourth significant digit** — the denominator, exactly σ-6's class.
+
+**Why σ-6 nevertheless cannot be it.** Leadership in epoch E uses the snapshot frozen at the
+boundary into E−1, so epoch 645's σ was frozen at slot 192844800 — the 644 boundary. bean
+bootstrapped at slot 192842902, 1898 slots earlier, so that boundary was its **first** epoch tick on
+mainnet; `tickEpoch` freezes before it reaps (`LedgerState.java:1456,1458`, SNAP-before-POOLREAP);
+and the live delegation map is seeded from the snapshot's DState `poolDelegation`
+(`seedDelegations` ← `loadAccounts`), which upstream has already cleared. **No orphan could exist
+yet.** σ-6 first contaminates the mark frozen at the *645* boundary, i.e. σ for epochs ≥ 646.
+
+σ-6 remains real, correctly fixed, and load-bearing for later epochs. But #156's mainnet
+denominator error is **still unattributed** — it is somewhere in `freezeLiveSnapshot`'s inputs (the
+reward half incl. the open *enacted* gov-deposit return, the UTxO half, or the `IncrementalStake`
+bootstrap seed). Preprod's wedge was not checked and may or may not share the exemption. Call the
+open item **σ-7** rather than re-reading it as σ-6.
+
 ## Cross-refs
 
 - η: [g1-nonce-soak-2026-06-15](g1-nonce-soak-2026-06-15.md)
 - σ-1: [g1c-rewards-block-count-seed](g1c-rewards-block-count-seed.md)
 - σ-2: [poolrelays-followed-certs](../ledger/poolrelays-followed-certs.md)
 - σ-4: [sigma-undercount-158-rca](../ledger/sigma-undercount-158-rca.md)
+- #156 Gate 1 + the flip: [leadership-enforcement-flip](../../plan/leadership-enforcement-flip.md)
+- #201 (unfrozen next-epoch η): [leadership-schedule-unfrozen-eta](leadership-schedule-unfrozen-eta.md)
 - leios follow manifestation (HEADER_CRYPTO leadership false-reject + fork wedge on Musashi):
   [sigma-undercount-header-false-reject](../leios/sigma-undercount-header-false-reject.md)
 - frontier / wedge: [leadership-settled-frontier](leadership-settled-frontier.md)
