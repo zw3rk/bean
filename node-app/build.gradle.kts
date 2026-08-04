@@ -127,6 +127,10 @@ tasks.test {
     listOf("cardano.bean.follow.failopen.off", "cardano.bean.follow.failopen.quorum").forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
+    // #156 Gate 1: the mainnet wedge replay reads real chain evidence (a copy of node-1's immutable
+    // segments) from outside the repo — the bytes are never committed. Forward the pointer so the
+    // test can find it; without it the test self-skips.
+    System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
 }
 
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
