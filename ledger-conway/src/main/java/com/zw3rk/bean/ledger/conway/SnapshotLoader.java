@@ -821,7 +821,20 @@ public final class SnapshotLoader {
    * Load a stored stake snapshot ({@code ssStakeGo} by default — the distribution the current
    * epoch's rewards/leadership use). Walk: NewEpochState[3] -> EpochState[2](Snapshots) ->
    * [2](ssStakeGo). The Conway {@code SnapShot} has two fields: a combined {@code {credential =>
-   * [coin, poolId]}} map (stake and delegation together) and a poolParams map (not read here).
+   * [coin, poolId]}} map (stake and delegation together) and the snapshot's own frozen pool set
+   * ({@code ssStakePoolsSnapShot}), both of which are read here.
+   *
+   * <p><b>σ-7 / WP12 — the frozen pool set travels with the snapshot.</b> The second field is
+   * loaded into {@link StakeSnapshot#poolVrfs()} so {@link StakeSnapshots#distributionOf} filters
+   * by the set of pools registered <em>at the freeze</em>, exactly as cardano-ledger's {@code
+   * calculatePoolDistr'} does. Leaving it {@code null} made {@code distributionOf} fall back to the
+   * <em>live</em> registration map, which drops any pool that retired between the freeze and the
+   * snapshot's slot — while its delegators' stake still counts toward the denominator
+   * ({@code StakeSnapshots.distributionOf} sums before it filters). Such a pool therefore gets
+   * {@code σ = 0} and <b>every header it issues is false-rejected</b>. Measured on the mainnet
+   * bootstrap snapshot at slot 192 838 212: 155 of {@code nesPd}'s 2851 pools were dropped, 4 of
+   * them carrying real stake (up to 215 000 573 476 lovelace) — see {@code
+   * Regression_156_sigma7_selffrozen_vs_certified_distribution}.
    */
   /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
   public static StakeSnapshot loadStakeSnapshot(byte[] stateBytes, int snapshotIndex) {
@@ -842,7 +855,47 @@ public final class SnapshotLoader {
         delegations.put(cred, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
       }
     }
-    return new StakeSnapshot(stake, delegations);
+    // The reader is now positioned at field 1, the snapshot's own {poolId => PoolParams}. Read it
+    // in the same pass. Best-effort: an unreadable pool set degrades to the pre-WP12 legacy
+    // fallback (the live registration map) rather than failing the whole bootstrap.
+    Map<String, byte[]> poolVrfs;
+    try {
+      poolVrfs = readSnapshotPoolVrfs(r);
+    } catch (RuntimeException e) {
+      System.err.println(
+          "snapshot["
+              + snapshotIndex
+              + "] frozen pool set unreadable — falling back to the live registration map,"
+              + " a pool retired since the freeze will have σ=0: "
+              + e);
+      poolVrfs = null;
+    }
+    return new StakeSnapshot(stake, delegations, poolVrfs);
+  }
+
+  /**
+   * The snapshot's own frozen pool set, {@code poolId(hex) => VRF key hash} — cardano-ledger's
+   * {@code ssStakePoolsSnapShot}. The reader must be positioned at the {@code SnapShot}'s second
+   * field. Each entry's value is the same record {@link #readPoolParams} decodes; the VRF key hash
+   * is index 4 (see that method for the field order).
+   */
+  private static Map<String, byte[]> readSnapshotPoolVrfs(CborReader r) {
+    HexFormat hex = HexFormat.of();
+    Map<String, byte[]> vrfs = new HashMap<>();
+    long n = r.readMapHeader(); // {poolId => PoolParams}
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      long len = r.readArrayHeader();
+      for (int field = 0; field < 4; field++) {
+        r.skipValue(); // 0 pool stake, 1 relative stake, 2 owners, 3 other stake measure
+      }
+      vrfs.put(hex.formatHex(poolId), r.readByteString().toArray(ValueLayout.JAVA_BYTE)); // 4 vrf
+      for (long field = 5; field < len; field++) {
+        r.skipValue();
+      }
+    }
+    return vrfs;
   }
 
   /**
