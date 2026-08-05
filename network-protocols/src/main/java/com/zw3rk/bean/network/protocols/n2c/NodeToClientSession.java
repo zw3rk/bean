@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.n2c;
 
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -295,10 +296,28 @@ public final class NodeToClientSession implements AutoCloseable {
   }
 
   /**
+   * A query-stage {@link QueryResult.Failure} code meaning "no {@code MsgResult} arrived — the peer
+   * ended the LocalStateQuery mini-protocol instead of replying." Not a wire code: the real {@code
+   * Ouroboros.Network.Protocol.LocalStateQuery} state machine has no legal {@code MsgFailure} reply
+   * to {@code MsgQuery} ({@code MsgFailure} is only valid from {@code StAcquiring}), so a peer that
+   * cannot serve a query has no in-band way to say so — it can only end the connection (see {@code
+   * LocalStateQueryServer}). Distinct from the {@code 0}/{@code 1} acquire-failure wire codes so a
+   * caller can tell "the peer answered pointTooOld/pointNotOnChain" from "the peer never answered
+   * at all" apart.
+   */
+  public static final int QUERY_ENDED_WITHOUT_RESULT = -1;
+
+  /**
    * Acquire the volatile tip, run one opaque ledger query, and release the acquired state.
    *
-   * <p>Both acquire and query failures are returned as typed values, preserving the peer's numeric
-   * failure code. Result CBOR is copied at the API boundary.
+   * <p>An acquire failure is returned as a typed value, preserving the peer's numeric failure code
+   * ({@code MsgFailure} is a legal reply to {@code MsgAcquire}). A query failure has no such wire
+   * code to preserve: the peer can only end the LocalStateQuery mini-protocol (never answer with
+   * {@code MsgFailure} — see {@link #QUERY_ENDED_WITHOUT_RESULT}), which tears down this whole
+   * session (every N2C mini-protocol shares one mux), so this call also closes the session before
+   * returning the typed failure — a later call fails fast via {@link #requireOpen()} instead of
+   * racing the mux's own asynchronous teardown detection. Result CBOR is copied at the API
+   * boundary.
    */
   public QueryResult query(byte[] queryCbor) {
     Objects.requireNonNull(queryCbor, "queryCbor");
@@ -316,15 +335,24 @@ public final class NodeToClientSession implements AutoCloseable {
 
       try {
         queryChannel.send(LocalStateQuery.query(query));
-        LocalStateQueryMessage reply = queryChannel.receive(LocalStateQuery::decode);
+        LocalStateQueryMessage reply;
+        try {
+          reply = queryChannel.receive(LocalStateQuery::decode);
+        } catch (MuxException endedWithoutResult) {
+          close();
+          return new QueryResult.Failure(QueryStage.QUERY, QUERY_ENDED_WITHOUT_RESULT);
+        }
         return switch (reply) {
           case LocalStateQueryMessage.Result result -> new QueryResult.Success(result.resultCbor());
-          case LocalStateQueryMessage.Failure failure ->
-              new QueryResult.Failure(QueryStage.QUERY, failure.code());
           default -> throw new ProtocolException("expected LocalStateQuery Result, got " + reply);
         };
       } finally {
-        queryChannel.send(LocalStateQuery.release());
+        try {
+          queryChannel.send(LocalStateQuery.release());
+        } catch (MuxException alreadyEnded) {
+          // The peer already ended the LocalStateQuery mini-protocol (an unserved query) — the
+          // session is closed (above) and there is nothing left to release.
+        }
       }
     }
   }

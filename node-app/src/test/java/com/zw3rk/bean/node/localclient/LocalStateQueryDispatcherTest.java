@@ -20,12 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -494,5 +496,205 @@ final class LocalStateQueryDispatcherTest {
         };
     LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
     assertArrayEquals(hex("81 81 00"), d.answer(hex("82 00 82 00 82 06 82 18 1f 80")));
+  }
+
+  // ----- kes-period-info fix: GetEpochNo (tag 1), GetUTxOWhole (tag 7), GetGenesisConfig (tag 11),
+  // GetCBOR(DebugChainDepState) (tag 9→13) — the queries `query kes-period-info` /
+  // `query leadership-schedule` need that a previous unsupported-query fallback (MsgFailure, wire-
+  // invalid mid-session — see LocalStateQueryServer's class javadoc) was masking as "supported".
+
+  @Test
+  void epochNoIsZeroAtGenesis() {
+    // era 6 → GetEpochNo [1,1] (no arg). At genesis (no tip) the epoch is 0.
+    assertArrayEquals(hex("81 00"), preview.answer(hex("82 00 82 00 82 06 81 01")));
+  }
+
+  @Test
+  void epochNoFollowsTheChainTip() {
+    // Preview: 86400-slot epochs from genesis, so slot 86500 falls in epoch 1.
+    NodeQueryState atTip =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.at(86_500, new byte[] {1}), 1));
+          }
+        };
+    LocalStateQueryDispatcher synced = new LocalStateQueryDispatcher(2, atTip);
+    assertArrayEquals(hex("81 01"), synced.answer(hex("82 00 82 00 82 06 81 01")));
+  }
+
+  @Test
+  void utxoWholeIsEmptyWrappedInCurrentEraEnvelope() {
+    // GetUTxOWhole [1,7] (no arg) — bare `cardano-cli query utxo` with no --address/--tx-in filter.
+    assertArrayEquals(hex("81 a0"), preview.answer(hex("82 00 82 00 82 06 81 07")));
+  }
+
+  @Test
+  void utxoWholeReturnsTheStateMap() {
+    byte[] mapCbor = hex("a1 581c" + "07".repeat(28) + "00"); // opaque {someKey: 0} to the dispatcher
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] utxoWholeCbor() {
+            return mapCbor;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    assertArrayEquals(
+        hex("81 a1 581c" + "07".repeat(28) + "00"), d.answer(hex("82 00 82 00 82 06 81 07")));
+  }
+
+  @Test
+  void protocolStateIsTheEmptyOpCertCounterPraosState() {
+    // GetCBOR [9, [13]] (DebugChainDepState, arity 1, no arg) — `query kes-period-info` /
+    // `query leadership-schedule`'s queryProtocolState. The GetCBOR wrapper's result is a real
+    // `Codec.Serialise (Serialised a)` value — CBOR-in-CBOR, tag 24 — unlike GetPoolState/
+    // GetStakeSnapshots' bare-bytestring wrapping (both already live-verified without the tag);
+    // live-verified with a real cardano-cli 10.15.1 (a first attempt without the tag got "expected
+    // tag" at the wrapper). PraosState's Util.Versioned wire form: [0, [lastSlot, ocertCounters,
+    // evolvingNonce, candidateNonce, epochNonce, previousEpochNonce, labNonce,
+    // lastEpochBlockNonce]]. bean does not yet track per-pool op-cert counters (a documented scope
+    // gap — see LocalStateQueryDispatcher#protocolState), so ocertCounters is the empty map and
+    // lastSlot/nonces are Origin/NeutralNonce placeholders.
+    byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(8, inner.readArrayHeader()); // PraosState's 8 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    assertEquals(0, inner.readMapHeader()); // praosStateOCertCounters = {}
+    for (int i = 0; i < 6; i++) {
+      assertEquals(1, inner.readArrayHeader()); // the 6 Nonce fields = NeutralNonce
+      assertEquals(0, inner.readUInt());
+    }
+  }
+
+  @Test
+  void genesisConfigMainnetMatchesRealShelleyGenesis() {
+    // GetGenesisConfig [1,11] (no arg) — `query kes-period-info` fires this (queryGenesisParameters)
+    // for slotsPerKESPeriod/maxKESEvolutions/systemStart, the genesis-only constants it needs to
+    // compute the operational certificate's KES interval/expiry. Verified against mainnet's real,
+    // public shelley-genesis.json (cardano-node's bundled configuration/cardano copy).
+    LocalStateQueryDispatcher mainnet = new LocalStateQueryDispatcher(764_824_073L);
+    byte[] out = mainnet.answer(hex("82 00 82 00 82 06 81 0b"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope [1, …]
+    assertEquals(15, r.readArrayHeader()); // LegacyShelleyGenesis's 15 fields
+
+    // sgSystemStart: the exact bytes GetSystemStart answers for mainnet — real Byron genesis
+    // 2017-09-23T21:44:51Z (see systemStartIsMainnetByronGenesisWithTimeOfDay).
+    assertArrayEquals(
+        hex("83 19 07 e1 19 01 0a 1b 01 16 25 3f ec 1c 30 00"),
+        r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+
+    assertEquals(764_824_073L, r.readUInt()); // sgNetworkMagic
+    assertEquals(1, r.readUInt()); // sgNetworkId = Mainnet
+    assertEquals(2, r.readArrayHeader()); // sgActiveSlotsCoeff = 1/20, legacy no-tag rational
+    assertEquals(1, r.readUInt());
+    assertEquals(20, r.readUInt());
+    assertEquals(2160, r.readUInt()); // sgSecurityParam (k)
+    assertEquals(432_000, r.readUInt()); // sgEpochLength
+    assertEquals(129_600, r.readUInt()); // sgSlotsPerKESPeriod
+    assertEquals(62, r.readUInt()); // sgMaxKESEvolutions
+    assertEquals(1_000_000, r.readUInt()); // sgSlotLength, microseconds (NominalDiffTimeMicro)
+    assertEquals(5, r.readUInt()); // sgUpdateQuorum
+    assertEquals(45_000_000_000_000_000L, r.readUInt()); // sgMaxLovelaceSupply
+
+    // sgProtocolParams: genesis-frozen, ALWAYS Shelley-shaped (17 fields) regardless of the
+    // chain's current era — NOT bean's live Conway pparams (a real bug caught live against a
+    // real cardano-cli: embedding the Conway blob decodes fine standalone but throws "Expected
+    // tag" nested here, since a0/rho/tau/d must be tag-30 unconditionally here — a distinct rule
+    // from the version-gated generic Rational encoder Conway's pparams use elsewhere). Verified
+    // against mainnet's real genesis-time Shelley pparams (identical to preprod/preview save
+    // protocolVersion.major).
+    assertEquals(17, r.readArrayHeader());
+    assertEquals(44, r.readUInt()); // minFeeA
+    assertEquals(155_381, r.readUInt()); // minFeeB
+    assertEquals(65_536, r.readUInt()); // maxBBSize
+    assertEquals(16_384, r.readUInt()); // maxTxSize
+    assertEquals(1_100, r.readUInt()); // maxBHSize
+    assertEquals(2_000_000, r.readUInt()); // keyDeposit
+    assertEquals(500_000_000, r.readUInt()); // poolDeposit
+    assertEquals(18, r.readUInt()); // eMax
+    assertEquals(150, r.readUInt()); // nOpt
+    assertEquals(30, r.readTag()); // a0 = 3/10 — BoundedRatio's EncCBOR is ALWAYS tag 30
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(3, r.readUInt());
+    assertEquals(10, r.readUInt());
+    assertEquals(30, r.readTag()); // rho = 3/1000
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(3, r.readUInt());
+    assertEquals(1_000, r.readUInt());
+    assertEquals(30, r.readTag()); // tau = 2/10
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(2, r.readUInt());
+    assertEquals(10, r.readUInt());
+    assertEquals(30, r.readTag()); // d (decentralisation) = 1/1
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(1, r.readUInt());
+    assertEquals(1, r.readUInt());
+    assertEquals(1, r.readArrayHeader()); // extraEntropy = NeutralNonce
+    assertEquals(0, r.readUInt());
+    assertEquals(2, r.readArrayHeader()); // protocolVersion [major, minor] — ONE nested field
+    assertEquals(2, r.readUInt()); // pvMajor — mainnet declares Shelley (2)
+    assertEquals(0, r.readUInt()); // pvMinor
+    assertEquals(1_000_000, r.readUInt()); // minUTxOValue
+    assertEquals(340_000_000, r.readUInt()); // minPoolCost
+
+    long genDelegCount = r.readMapHeader();
+    assertEquals(7, genDelegCount, "mainnet's 7 real federated genesis delegates");
+    byte[] previousKeyHash = null;
+    for (int i = 0; i < genDelegCount; i++) {
+      byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      assertEquals(28, keyHash.length);
+      if (previousKeyHash != null) {
+        assertTrue(
+            java.util.Arrays.compareUnsigned(previousKeyHash, keyHash) < 0,
+            "sgGenDelegs is ordered ascending by key hash (Data.Map's canonical iteration)");
+      }
+      previousKeyHash = keyHash;
+      assertEquals(2, r.readArrayHeader()); // GenDelegPair [delegateKeyHash, vrfKeyHash]
+      assertEquals(28, r.readByteString().byteSize());
+      assertEquals(32, r.readByteString().byteSize());
+    }
+
+    assertEquals(0, r.readMapHeader()); // sgInitialFunds = {} (verified empty on real mainnet)
+    assertEquals(2, r.readArrayHeader()); // sgStaking = [pools, stake]
+    assertEquals(0, r.readMapHeader());
+    assertEquals(0, r.readMapHeader());
+  }
+
+  @Test
+  void genesisConfigVariesByNetwork() {
+    // Preview (magic 2): securityParam 432, networkId Testnet(0), systemStart 2022-10-25 (matching
+    // systemStartIsPreviewGenesisDate). PreProd (magic 1): securityParam 2160, networkId Testnet(0),
+    // systemStart 2022-06-01 (matching systemStartIsPreprodByronGenesisNotTheShelleyTransition).
+    byte[] previewOut = preview.answer(hex("82 00 82 00 82 06 81 0b"));
+    CborReader pr = new CborReader(MemorySegment.ofArray(previewOut));
+    pr.readArrayHeader();
+    pr.readArrayHeader();
+    assertArrayEquals(hex("83 19 07 e6 19 01 2a 00"), pr.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    pr.readUInt(); // networkMagic
+    assertEquals(0, pr.readUInt(), "preview networkId = Testnet");
+    pr.readArrayHeader();
+    pr.readUInt();
+    pr.readUInt(); // activeSlotsCoeff
+    assertEquals(432, pr.readUInt(), "preview securityParam");
+
+    LocalStateQueryDispatcher preprod = new LocalStateQueryDispatcher(1L);
+    byte[] preprodOut = preprod.answer(hex("82 00 82 00 82 06 81 0b"));
+    CborReader pp = new CborReader(MemorySegment.ofArray(preprodOut));
+    pp.readArrayHeader();
+    pp.readArrayHeader();
+    assertArrayEquals(hex("83 19 07 e6 18 98 00"), pp.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    pp.readUInt(); // networkMagic
+    assertEquals(0, pp.readUInt(), "preprod networkId = Testnet");
+    pp.readArrayHeader();
+    pp.readUInt();
+    pp.readUInt(); // activeSlotsCoeff
+    assertEquals(2160, pp.readUInt(), "preprod securityParam");
   }
 }

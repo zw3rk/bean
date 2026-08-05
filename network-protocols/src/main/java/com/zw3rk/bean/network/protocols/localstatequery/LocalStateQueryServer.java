@@ -34,15 +34,28 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  * <p>We acquire the current chain tip immediately (we keep no historical states to fail against),
  * so Acquire always succeeds with {@code MsgAcquired}. A client such as {@code cardano-cli query}
  * runs Acquire, one or more Query/Result rounds, then Release and Done.
+ *
+ * <p><b>A query bean cannot serve is a fatal protocol event, not a business error (fixes the
+ * kes-period-info regression).</b> An earlier version of this class answered an unserved {@code
+ * MsgQuery} with {@code MsgFailure} ({@code [2, 2]}) so a stuck client would fail fast instead of
+ * hanging. That reused the wrong message: in the pinned {@code
+ * Ouroboros.Network.Protocol.LocalStateQuery} state machine, {@code MsgFailure} is a valid reply
+ * only to {@code MsgAcquire}/{@code MsgReAcquire} ({@code StAcquiring &rarr; StIdle}); after {@code
+ * MsgQuery} the peer is in {@code StQuerying}, where the <em>only</em> legal reply is {@code
+ * MsgResult}. A real {@code cardano-cli} in {@code SingQuerying} rejects the out-of-turn {@code
+ * [2, 2]} outright with a codec {@code DeserialiseFailure}: {@code codecLocalStateQuery
+ * (SingQuerying) unexpected key (2, 2)} — the exact failure {@code query kes-period-info} hit
+ * against bean (bean does not yet serve {@code GetGenesisConfig}/{@code GetProtocolState}, so its
+ * dispatcher's {@code UnsupportedOperationException} landed here). There is no legal in-band way
+ * to say "I cannot answer this query" partway through an acquired session, so we do what a real
+ * peer's decode failure does: end the whole N2C connection (every mini-protocol shares one mux —
+ * see {@link MuxChannel#mux()} — so ending only this responder's loop would leave the others
+ * silently unanswered forever if the client never drives them, which is the common case: a {@code
+ * cardano-cli} invocation typically speaks exactly one N2C mini-protocol per connection). The
+ * client's blocked {@code receive()} then fails fast with a clear "connection closed", never a
+ * hang and never a wire-format lie.
  */
 public final class LocalStateQueryServer {
-
-  /**
-   * The {@code MsgFailure} code sent for a query bean cannot serve (I0). Distinct from the two
-   * acquire-failure reasons ({@code 0} pointTooOld, {@code 1} pointNotOnChain) so a client log can
-   * tell them apart; the client only needs to know the query failed (any non-result reply does).
-   */
-  private static final int FAILURE_QUERY_UNSUPPORTED = 2;
 
   private final MuxChannel channel;
   private final LocalStateQueryHandler handler;
@@ -60,12 +73,11 @@ public final class LocalStateQueryServer {
       try {
         message = channel.receive(LocalStateQuery::decode);
       } catch (MuxException closed) {
-        return; // the client disconnected (the mux closed the channel)
+        return; // the client disconnected (the mux already closed the channel)
       } catch (RuntimeException malformed) {
-        // A malformed/undecodable LocalStateQuery message: end this protocol cleanly (one line, no
-        // stack trace — STOR-13/STOR-15). cardano-node likewise ends the protocol on an
-        // undecodable query; the other N2C mini-protocols on this connection keep serving.
-        System.err.println("n2c lsq: malformed message, ending query protocol: " + malformed);
+        // A malformed/undecodable LocalStateQuery message: fatal, per the class javadoc.
+        System.err.println("n2c lsq: malformed message, closing the connection: " + malformed);
+        channel.mux().close();
         return;
       }
       try {
@@ -82,26 +94,18 @@ public final class LocalStateQueryServer {
             if (!acquired) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
-            // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
-            // implement) is unprocessable. Rather than silently ending the protocol — which leaves
-            // a
-            // client blocked forever waiting for the MsgResult the protocol mandates after MsgQuery
-            // (cardano-cli has no read timeout) — we answer with MsgFailure so the client gets a
-            // response and fails fast with a clear error (n2c-staking-queries I0). The connection
-            // stays acquired; its other mini-protocols (LocalTxSubmission, LocalTxMonitor,
-            // LocalChainSync) keep serving. NB: in the upstream ouroboros-network LSQ state machine
-            // MsgFailure is strictly an Acquire/ReAcquire response; we reuse it here as the
-            // fail-fast signal for an unserved query because there is no per-query failure message
-            // and a hang is the worse failure mode. bean's own LocalStateQueryClient treats a
-            // MsgFailure after a query as a thrown error.
             byte[] result;
             try {
               result = handler.answer(q.queryCbor());
             } catch (RuntimeException unsupported) {
+              // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
+              // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
+              // javadoc. There is no legal MsgResult to send, and MsgFailure is not a legal reply
+              // to MsgQuery, so the connection ends rather than lying on the wire.
               System.err.println(
-                  "n2c lsq: unsupported/failed query, sending Failure: " + unsupported);
-              channel.send(LocalStateQuery.failure(FAILURE_QUERY_UNSUPPORTED));
-              break;
+                  "n2c lsq: unsupported/failed query, closing the connection: " + unsupported);
+              channel.mux().close();
+              return;
             }
             channel.send(LocalStateQuery.result(result));
           }
@@ -117,8 +121,9 @@ public final class LocalStateQueryServer {
               throw new ProtocolException("client must not send MsgResult");
         }
       } catch (RuntimeException sendFailed) {
-        // A send failure or a protocol-state violation by the client: end cleanly, one line.
-        System.err.println("n2c lsq: ending query protocol: " + sendFailed);
+        // A send failure or a protocol-state violation by the client: fatal, per the class javadoc.
+        System.err.println("n2c lsq: closing the connection: " + sendFailed);
+        channel.mux().close();
         return;
       }
     }

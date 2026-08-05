@@ -63,6 +63,17 @@ public interface NodeQueryState {
   }
 
   /**
+   * The <em>entire</em> UTxO ({@code GetUTxOWhole}) — bare {@code cardano-cli query utxo} with no
+   * {@code --address}/{@code --tx-in} filter — or {@code null} for an empty map. Same map shape as
+   * {@link #utxoByAddressCbor}/{@link #utxoByTxInCbor}; {@code null} by default since dumping the
+   * whole UTxO needs a full-enumeration source most {@link NodeQueryState} implementations do not
+   * yet expose (upstream flags this query "only suitable for debug/testing" too).
+   */
+  default byte[] utxoWholeCbor() {
+    return null;
+  }
+
+  /**
    * The {@code GetFilteredDelegationsAndRewardAccounts} result ({@code [delegations,
    * rewardAccounts]} CBOR) for the queried stake credentials, or {@code null} to answer
    * <em>empty</em> — i.e. none of them are registered. Empty is correct for a fresh registration
