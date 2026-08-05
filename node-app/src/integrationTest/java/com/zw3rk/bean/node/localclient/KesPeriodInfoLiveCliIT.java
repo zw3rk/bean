@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,8 +147,17 @@ final class KesPeriodInfoLiveCliIT {
 
       // Serve the production query surface with that counter bound exactly as
       // FullNodeMain#followMultiPeer binds SettledNonceCheckpointer::opcertCountersSnapshot.
+      // Regression control: cross the 23-entry CBOR map boundary that the production mainnet map
+      // crosses. PraosState's serialisation version 0 requires an exact-length map here; the old
+      // generic variable-map encoding emitted 0xbf at 24 entries and a real cardano-cli rejected
+      // it with `DeserialiseFailure ... "expected map len"` before it could read this issuer.
+      Map<String, Long> counters = new LinkedHashMap<>();
+      counters.put(issuerHex, counterValue);
+      for (int i = 0; counters.size() < 24; i++) {
+        counters.put("00".repeat(27) + "%02x".formatted(i), (long) i);
+      }
       SnapshotNodeQueryState state = new SnapshotNodeQueryState(null, stubReader());
-      state.bindOcertCounters(() -> Map.of(issuerHex, counterValue));
+      state.bindOcertCounters(() -> counters);
       LocalStateQueryDispatcher dispatcher = new LocalStateQueryDispatcher(MAGIC, state);
 
       // A short path: Unix socket paths are length-limited (~104 bytes) — avoid a deep temp dir.
