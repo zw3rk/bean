@@ -45,7 +45,8 @@ public final class LocalChainSyncServer {
   public LocalChainSyncServer(MuxChannel channel, ChainReader reader) {
     // N2C RollForward carries the whole block, CBOR-in-CBOR wrapped.
     this.responder =
-        new ChainSyncResponder(channel, reader, header -> wrappedBlock(reader, header.point()));
+        new ChainSyncResponder(
+            channel, reader, header -> wrappedBlock(reader, header.point()), true);
   }
 
   /** Serve requests until the client is done or the channel closes. */

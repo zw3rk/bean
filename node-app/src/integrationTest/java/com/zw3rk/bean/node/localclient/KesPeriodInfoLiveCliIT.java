@@ -52,18 +52,13 @@ import org.junit.jupiter.api.Timeout;
  * reply. Mirrors the method the {@code fix/n2c-lsq-kes-period-info} branch used (a locally-run
  * bean instance driven by a real cardano-cli, never node-1 itself).
  *
- * <p>Exercises {@code cardano-cli query protocol-state} rather than the full {@code
- * query kes-period-info} command: both fire the identical two LocalStateQuery steps this fix
- * touches ({@code GetCurrentEra} then {@code GetCBOR(DebugChainDepState)} — see {@code
- * runQueryKesPeriodInfoCmd} / {@code runQueryProtocolStateCmd} in cardano-cli's {@code
- * EraBased/Query/Run.hs}), but {@code kes-period-info} additionally calls {@code
- * getLocalChainTip}, a SEPARATE LocalChainSync round-trip this harness's bare {@link
- * NodeToClientServer} (no {@link ChainReader} wired) does not serve — an orthogonal,
- * already-production-proven mechanism ({@link
- * com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer}) out of scope for
- * this fix. {@code --output-json} additionally proves the reply decodes into a well-typed {@code
- * PraosState} (field count, types, and the {@code Map (KeyHash 'BlockIssuer) Word64} shape all
- * pass a real decoder), not just that it is well-formed CBOR.
+ * <p>Exercises both {@code cardano-cli query protocol-state} and the full {@code query
+ * kes-period-info} command. The latter additionally calls cardano-api's {@code getLocalChainTip},
+ * which sends an immediate LocalChainSync {@code MsgRequestNext} without first finding an
+ * intersection. The harness deliberately models production's non-archival, snapshot-bootstrapped
+ * reader, so this also prevents the live regression where that tip probe parked forever at an
+ * unservable origin. {@code --output-json} proves the protocol-state reply decodes into a
+ * well-typed {@code PraosState}, then that the complete KES operator command terminates.
  *
  * <p>Skipped unless {@code -Dkes.crosscheck.cardanoCli=<path>} names an executable {@code
  * cardano-cli} (a real 10.15.1 binary was used to develop and verify this fix; any stock build
@@ -156,14 +151,16 @@ final class KesPeriodInfoLiveCliIT {
       for (int i = 0; counters.size() < 24; i++) {
         counters.put("00".repeat(27) + "%02x".formatted(i), (long) i);
       }
-      SnapshotNodeQueryState state = new SnapshotNodeQueryState(null, stubReader());
+      ChainReader reader = nonArchivalTipReader();
+      SnapshotNodeQueryState state = new SnapshotNodeQueryState(null, reader);
       state.bindOcertCounters(() -> counters);
       LocalStateQueryDispatcher dispatcher = new LocalStateQueryDispatcher(MAGIC, state);
 
       // A short path: Unix socket paths are length-limited (~104 bytes) — avoid a deep temp dir.
       socket = Path.of("/tmp", "kes-live-it-" + System.nanoTime() + ".sock");
       Mempool mempool = Mempool.witnessesValid(1 << 20);
-      try (NodeToClientServer server = new NodeToClientServer(socket, MAGIC, mempool, dispatcher)) {
+      try (NodeToClientServer server =
+          new NodeToClientServer(socket, MAGIC, mempool, dispatcher, reader)) {
         server.start();
 
         Path out = dir.resolve("protocol-state.json");
@@ -187,6 +184,28 @@ final class KesPeriodInfoLiveCliIT {
         assertTrue(
             json.contains(String.valueOf(counterValue)),
             "…paired with the real counter we bound, not a placeholder — got:\n" + json);
+
+        Path kesOut = dir.resolve("kes-period-info.json");
+        run(
+            Map.of("CARDANO_NODE_SOCKET_PATH", socket.toString()),
+            cli,
+            "query",
+            "kes-period-info",
+            "--testnet-magic",
+            String.valueOf(MAGIC),
+            "--op-cert-file",
+            opcert.toString(),
+            "--output-json",
+            "--out-file",
+            kesOut.toString());
+        String kesJson = Files.readString(kesOut);
+        assertTrue(
+            kesJson.contains("\"qKesOnDiskOperationalCertificateNumber\": 0"),
+            "the complete KES command should return the throwaway certificate counter — got:\n"
+                + kesJson);
+        assertTrue(
+            kesJson.contains("\"qKesNodeStateOperationalCertificateNumber\": 0"),
+            "the node-state counter should match the on-disk certificate — got:\n" + kesJson);
       }
     } finally {
       deleteRecursively(dir);
@@ -240,12 +259,13 @@ final class KesPeriodInfoLiveCliIT {
     }
   }
 
-  /** An empty, origin-only chain — sufficient for era/protocol-state queries (no chain-sync). */
-  private static ChainReader stubReader() {
+  /** Snapshot-style retained tip: current and queryable, but unable to stream from genesis. */
+  private static ChainReader nonArchivalTipReader() {
+    Point current = Point.at(1_000, new byte[] {1});
     return new ChainReader() {
       @Override
       public Tip tip() {
-        return new Tip(Point.ORIGIN, 0);
+        return new Tip(current, 10);
       }
 
       @Override
@@ -261,6 +281,11 @@ final class KesPeriodInfoLiveCliIT {
       @Override
       public Optional<byte[]> block(Point point) {
         return Optional.empty();
+      }
+
+      @Override
+      public boolean servesCursor(Point cursor) {
+        return cursor.equals(current);
       }
     };
   }
