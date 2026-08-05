@@ -223,12 +223,29 @@ successfully. Byte-exact golden tests pin all four new queries in
 `LocalStateQueryDispatcherTest` (mainnet/preprod/preview genesis constants verified against the
 networks' real, public `shelley-genesis.json`).
 
-**Known residual gap:** `GetCBOR(DebugChainDepState)`'s `ocertCounters` is always the empty map —
-bean does not yet track, per pool, the op-cert counter its adopted blocks carried (a separate
-consensus-state addition, not an LSQ exposure gap). `kes-period-info`'s "operational certificate
-counter" diagnostic therefore reads "No blocks minted so far" for every pool regardless of real
-forging history; do not trust that one field. The KES interval/expiry — the command's primary,
-safety-relevant output — comes entirely from `GetGenesisConfig` + the chain tip and is unaffected.
+**Follow-up (2026-08-05, `fix/n2c-ocert-counters-exposure`): the residual gap below was wrong —
+it was an exposure gap, not a tracking gap.** `PeerHeaderValidator`/`HeaderMonitor` already
+maintain the real per-issuer op-cert counters for CONS-5, seeded from the snapshot's own
+`PraosState.ocertCounters` (`SnapshotLoader.loadOcertCounters`) and advanced by every subsequent
+header; the multi-peer follow's `SettledNonceCheckpointer` folds exactly this map for the SETTLED
+chain. `LocalStateQueryDispatcher#protocolState` was simply never wired to read it. Fixed: a new
+`NodeQueryState#ocertCountersCbor` seam, bound in `FullNodeMain#followMultiPeer` from
+`SettledNonceCheckpointer::opcertCountersSnapshot` (both `SnapshotNodeQueryState` and
+`ChainNodeQueryState`, whichever is live). The key-identity question (does bean's per-peer
+`issuerHex` — `Blake2b-224(issuer cold vkey)`, `BlockHeader#issuerVkeyHash` — match upstream's
+`KeyHash 'BlockIssuer`?) is source-verified: `ADDRHASH StandardCrypto = Blake2b_224`
+(cardano-ledger-core `Crypto.hs`) and `hashKey (VKey vk) = KeyHash $ hashVerKeyDSIGN vk` where
+`hashVerKeyDSIGN = hashWith rawSerialiseVerKeyDSIGN` (cardano-crypto-class `DSIGN/Class.hs`) — the
+same Blake2b-224 of the same raw cold-vkey bytes, byte-for-byte; cardano-cli's own consumer
+(`opCertOnDiskAndStateCounters`, `EraBased/Query/Run.hs`) confirms it by looking the op-cert's
+`stakePoolVKey` up in `Consensus.getOpCertCounters`'s map the same way. Live-verified: a real
+`cardano-cli 10.15.1` decoding `query protocol-state` against a locally-run bean instance reported
+a freshly-generated throwaway pool's real counter in `oCertCounters`, not the empty map (see
+`KesPeriodInfoLiveCliIT`). A genuinely unsynced node (no counter source bound — the single-peer
+`HeaderMonitor` path is not yet wired) still correctly answers the empty map, so `kes-period-info`
+still reads "No blocks minted so far" there — that remains the true state for that node, not a
+misreport. The KES interval/expiry — the command's primary, safety-relevant output — comes
+entirely from `GetGenesisConfig` + the chain tip and was never affected either way.
 
 **Map of other `cardano-cli query` commands against bean (live, mainnet, read-only):**
 

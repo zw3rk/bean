@@ -3094,7 +3094,11 @@ public final class FullNodeMain {
             // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
             leiosHeaderDetector,
             // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
-            announceBuffer);
+            announceBuffer,
+            // Bind the real settled op-cert counters into whichever N2C query state is live (exactly
+            // one is non-null — see N2cWiring.QueryDispatch).
+            snapshotQueryState,
+            chainQueryState);
       } else {
         // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
         // so the follower's leader election resumes at T−k with the correct epoch nonce.
@@ -3281,7 +3285,13 @@ public final class FullNodeMain {
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
       // #169 (Lat-1): the shared opportunistic-announce buffer, so the chain we serve to each
       // outbound-duplex peer rolls a forged header forward at forge-time (null ⇒ fast path off).
-      PendingHeaderBuffer announceBuffer) {
+      PendingHeaderBuffer announceBuffer,
+      // The N2C query surface (exactly one non-null — see N2cWiring.QueryDispatch) to bind the real
+      // per-issuer op-cert counters into, once this method's SettledNonceCheckpointer exists: closes
+      // the GetCBOR(DebugChainDepState) exposure gap so `query kes-period-info` stops reading "No
+      // blocks minted so far" for a pool that has, in fact, minted.
+      SnapshotNodeQueryState snapshotQueryStateForOcert,
+      ChainNodeQueryState chainQueryStateForOcert) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -3445,6 +3455,16 @@ public final class FullNodeMain {
           "--peers requires either --snapshot (the per-peer header validators are seeded from the"
               + " snapshot) or the from-genesis producer seed (--producer on a snapshot-less net"
               + " with --shelley-genesis)");
+    }
+    // Close the GetCBOR(DebugChainDepState) exposure gap: nonceCheckpointer's folder already holds
+    // the real per-issuer op-cert counters for bean's settled chain (seeded from the snapshot's own
+    // PraosState.ocertCounters / the from-genesis η₀, advanced by every settled header since) — bind
+    // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No blocks
+    // minted so far" for a pool that has, in fact, minted.
+    if (snapshotQueryStateForOcert != null) {
+      snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
+    } else if (chainQueryStateForOcert != null) {
+      chainQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
     }
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
         () -> {

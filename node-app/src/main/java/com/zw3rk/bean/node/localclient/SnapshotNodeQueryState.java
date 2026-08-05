@@ -110,6 +110,14 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // served (the prior subset behaviour).
   private volatile Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovStateSource;
 
+  // A read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
+  // SettledNonceCheckpointer, seeded from the snapshot's own PraosState.ocertCounters and advanced
+  // by every settled header since) — the source for GetCBOR(DebugChainDepState)'s ocertCounters
+  // field (`query kes-period-info` / `query leadership-schedule`). Late-bound + volatile for the
+  // same reason as ledgerStateSource (built after this query-state in FullNodeMain); null until
+  // bound (then the query answers the empty map, as an unsynced node does).
+  private volatile Supplier<Map<String, Long>> ocertCountersSource;
+
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
     this(snapshotState, null, reader);
@@ -227,6 +235,23 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     this.snapshotProposalsRaw = snapshotProposalsRaw;
     this.liveTabledIdsSource = liveTabledIds;
     this.liveGovStateSource = liveGovState;
+  }
+
+  /**
+   * Bind the read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
+   * {@code SettledNonceCheckpointer}), enabling {@code GetCBOR(DebugChainDepState)}'s {@code
+   * ocertCounters} field. Called once from {@code FullNodeMain#followMultiPeer}; a {@code null}
+   * source leaves the query answering the empty map (a fresh/unsynced node, or a follow mode not
+   * yet wired to a counter source).
+   */
+  public void bindOcertCounters(Supplier<Map<String, Long>> source) {
+    this.ocertCountersSource = source;
+  }
+
+  @Override
+  public byte[] ocertCountersCbor() {
+    Supplier<Map<String, Long>> src = ocertCountersSource;
+    return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
   }
 
   /**

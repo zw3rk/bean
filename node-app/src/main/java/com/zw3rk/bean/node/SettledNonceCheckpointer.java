@@ -47,8 +47,14 @@ import java.util.Optional;
  * checkpoint — so the resume-time {@link MultiPeerFollower} seed-gap guard fails loud instead of
  * the follow silently wedging on a bogus η.
  *
- * <p>Not thread-safe: {@link #advance} is called from a single background task. It only ever reads
- * the settled store and folds forward, so it never contends with the volatile fork choice.
+ * <p>{@link #advance} is called from a single background task, and only ever reads the settled
+ * store and folds forward, so it never contends with the volatile fork choice. {@link #advance} and
+ * {@link #opcertCountersSnapshot} are both {@code synchronized} against each other — the latter is
+ * read from an N2C query thread ({@code GetCBOR(DebugChainDepState)}, e.g. {@code cardano-cli query
+ * kes-period-info}), a genuine second thread this class did not originally need to guard against.
+ * The lock is cheap here: {@code advance} runs at most every 15s and a query is a rare,
+ * human-triggered event, so this is not a hot-path lock (unlike the per-header validation the
+ * multi-peer follow's per-peer {@link PeerHeaderValidator}s do, which this class does not touch).
  */
 final class SettledNonceCheckpointer {
 
@@ -152,7 +158,7 @@ final class SettledNonceCheckpointer {
    * swallowed (a missing checkpoint only costs the fast-resume, never correctness: the resume falls
    * back to the snapshot seed under the seed-gap guard).
    */
-  void advance(ChainDb chainDb) {
+  synchronized void advance(ChainDb chainDb) {
     try {
       Optional<StoredBlock> settled = chainDb.settledTip();
       if (settled.isEmpty()) {
@@ -237,5 +243,16 @@ final class SettledNonceCheckpointer {
   /** The settled point the checkpoint currently covers, or empty before the first fold. */
   Optional<Long> checkpointedSlot() {
     return cursorBlockNo == Long.MIN_VALUE ? Optional.empty() : Optional.of(cursorSlot);
+  }
+
+  /**
+   * A snapshot of the per-issuer op-cert counters folded so far — bean's real, current {@code
+   * ocertCounters} for the SETTLED (never-rolled-back) chain, the same map {@link #advance}
+   * persists into the {@link PraosNonceCheckpoint}. The source {@code
+   * FullNodeMain#followMultiPeer} binds into the N2C query surface (see class doc for the
+   * synchronization note).
+   */
+  synchronized Map<String, Long> opcertCountersSnapshot() {
+    return folder.opcertCountersSnapshot();
   }
 }

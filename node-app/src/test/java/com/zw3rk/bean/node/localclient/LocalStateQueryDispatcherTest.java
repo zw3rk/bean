@@ -545,7 +545,7 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
-  void protocolStateIsTheEmptyOpCertCounterPraosState() {
+  void protocolStateIsTheEmptyOpCertCounterPraosStateForAnUnsyncedNode() {
     // GetCBOR [9, [13]] (DebugChainDepState, arity 1, no arg) — `query kes-period-info` /
     // `query leadership-schedule`'s queryProtocolState. The GetCBOR wrapper's result is a real
     // `Codec.Serialise (Serialised a)` value — CBOR-in-CBOR, tag 24 — unlike GetPoolState/
@@ -553,9 +553,11 @@ final class LocalStateQueryDispatcherTest {
     // live-verified with a real cardano-cli 10.15.1 (a first attempt without the tag got "expected
     // tag" at the wrapper). PraosState's Util.Versioned wire form: [0, [lastSlot, ocertCounters,
     // evolvingNonce, candidateNonce, epochNonce, previousEpochNonce, labNonce,
-    // lastEpochBlockNonce]]. bean does not yet track per-pool op-cert counters (a documented scope
-    // gap — see LocalStateQueryDispatcher#protocolState), so ocertCounters is the empty map and
-    // lastSlot/nonces are Origin/NeutralNonce placeholders.
+    // lastEpochBlockNonce]]. `preview` here is the default (GENESIS) NodeQueryState, which has no
+    // op-cert-counter source bound, so ocertCounters is correctly the empty map ("no blocks minted
+    // so far" IS true for a fresh/unsynced node) — see ocertCountersReturnsTheStateMap below for the
+    // real, populated case a chain-following node serves. lastSlot/nonces are similarly unused
+    // Origin/NeutralNonce placeholders (see LocalStateQueryDispatcher#protocolState).
     byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
     CborReader r = new CborReader(MemorySegment.ofArray(out));
     assertEquals(1, r.readArrayHeader()); // current-era success envelope
@@ -566,6 +568,39 @@ final class LocalStateQueryDispatcherTest {
     assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
     assertEquals(0, inner.readUInt());
     assertEquals(0, inner.readMapHeader()); // praosStateOCertCounters = {}
+    for (int i = 0; i < 6; i++) {
+      assertEquals(1, inner.readArrayHeader()); // the 6 Nonce fields = NeutralNonce
+      assertEquals(0, inner.readUInt());
+    }
+  }
+
+  @Test
+  void ocertCountersReturnsTheStateMap() {
+    // Regression_n2c_ocert_counters_exposure_gap: a chain-following node's real, tracked op-cert
+    // counters (PeerHeaderValidator/SettledNonceCheckpointer, seeded from the snapshot's own
+    // PraosState.ocertCounters) MUST reach this reply — the prior code always emitted the empty map
+    // here regardless of what NodeQueryState reported, which is exactly what made `query
+    // kes-period-info` read "No blocks minted so far" for a pool that had, in fact, minted.
+    byte[] mapCbor = hex("a1 581c" + "07".repeat(28) + "05"); // {issuer 0x07: counter 5} — opaque
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public byte[] ocertCountersCbor() {
+            return mapCbor;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    byte[] out = d.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(8, inner.readArrayHeader()); // PraosState's 8 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    // praosStateOCertCounters = the state's map, verbatim (not the empty default).
+    assertArrayEquals(mapCbor, inner.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     for (int i = 0; i < 6; i++) {
       assertEquals(1, inner.readArrayHeader()); // the 6 Nonce fields = NeutralNonce
       assertEquals(0, inner.readUInt());

@@ -562,27 +562,40 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * the per-pool operational-certificate issue-number counter the chain has recorded — and compare
    * it against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
    *
-   * <p><b>Known scope gap:</b> bean does not yet track, per pool, the op-cert counter its adopted
-   * blocks carried (that is a separate consensus-state addition, not an LSQ exposure gap — the
-   * data does not exist anywhere in bean today), so {@code ocertCounters} is always the empty map.
-   * This makes {@code kes-period-info}'s "operational certificate counter" diagnostic read "No
-   * blocks minted so far" for every pool, <em>regardless of real forging history</em> — do not
-   * trust that one field yet. Everything else {@code kes-period-info} reports (the KES
-   * interval/expiry — its primary, safety-relevant output) comes from {@link #genesisConfig} + the
-   * chain tip and is unaffected: {@code lastSlot}/the nonces are similarly unused placeholders
-   * (Origin / NeutralNonce) that {@code fromConsensusQueryResultShelleyBased} never reads for this
-   * query.
+   * <p><b>{@code ocertCounters} is real, sourced from {@link NodeQueryState#ocertCountersCbor}.</b>
+   * This was believed to be a tracking gap ("bean does not yet track, per pool, the op-cert counter
+   * its adopted blocks carried") until checked against the source: bean already tracks exactly this
+   * — {@code PeerHeaderValidator}/{@code HeaderMonitor} maintain it for CONS-5 (the opcert-counter
+   * rule {@code m ≤ n ≤ m+1}), seeded from the snapshot's own real {@code PraosState.ocertCounters}
+   * ({@code SnapshotLoader.loadOcertCounters}) and advanced by every subsequent header. It was only
+   * ever an <em>exposure</em> gap: the multi-peer follow's {@code SettledNonceCheckpointer} already
+   * folds the SETTLED (never-rolled-back) chain's counters into exactly the map cardano-ledger's
+   * {@code Consensus.getOpCertCounters} would report, just never wired to this reply — see {@code
+   * FullNodeMain#followMultiPeer}'s {@code bindOcertCounters} call. A node with no such source bound
+   * (a stub, or the single-peer {@code HeaderMonitor} path, not yet wired) answers the empty map, so
+   * {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely unsynced
+   * node, misleading only where a real source exists and isn't bound. Everything else {@code
+   * kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output) comes
+   * from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the nonces are
+   * similarly unused placeholders (Origin / NeutralNonce) that {@code
+   * fromConsensusQueryResultShelleyBased} never reads for this query.
    */
   private byte[] protocolState() {
     CborWriter inner = new CborWriter();
     inner.writeArrayHeader(2).writeUInt(0); // Util.Versioned wrapper, format version 0
     inner.writeArrayHeader(8); // PraosState's 8 fields
     inner.writeArrayHeader(1).writeUInt(0); // praosStateLastSlot = WithOrigin Origin
-    inner.writeMapHeader(0); // praosStateOCertCounters = {} (see the known scope gap above)
+    inner.writeEncoded(ocertCountersOrEmpty()); // praosStateOCertCounters
     for (int i = 0; i < 6; i++) {
       inner.writeArrayHeader(1).writeUInt(0); // the 6 Nonce fields = NeutralNonce
     }
     return new CborWriter().writeCborInCbor(inner.toByteArray()).toByteArray();
+  }
+
+  /** {@code ocertCounters} — the state's real per-issuer op-cert counters, or the empty map. */
+  private byte[] ocertCountersOrEmpty() {
+    byte[] c = state.ocertCountersCbor();
+    return c != null ? c : new CborWriter().writeMapHeader(0).toByteArray();
   }
 
   /**

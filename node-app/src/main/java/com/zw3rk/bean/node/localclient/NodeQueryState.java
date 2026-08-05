@@ -184,4 +184,19 @@ public interface NodeQueryState {
   default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
     return null;
   }
+
+  /**
+   * The {@code ocertCounters} field of {@code GetCBOR(DebugChainDepState)}'s {@code PraosState} —
+   * {@code map<bytes28, uint64>} keyed by the issuer's cold-key hash (cardano-ledger's {@code
+   * KeyHash 'BlockIssuer} — the SAME {@code Blake2b-224(issuer cold vkey)} identity {@link
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#issuerVkeyHash} already computes)
+   * to the highest operational-certificate issue number bean's adopted chain has recorded for that
+   * pool, or {@code null} for the empty map (a fresh/unsynced node, or a follow mode that does not
+   * yet track this — see {@code SettledNonceCheckpointer}). {@code cardano-cli query
+   * kes-period-info} looks its own pool's cold-key hash up in this map to tell a
+   * stale/rotated/skipped KES key from a current one.
+   */
+  default byte[] ocertCountersCbor() {
+    return null;
+  }
 }

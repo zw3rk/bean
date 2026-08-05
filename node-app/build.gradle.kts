@@ -133,6 +133,14 @@ tasks.test {
     System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
 }
 
+tasks.named<Test>("integrationTest") {
+    // Same daemon-vs-forked-JVM gotcha as tasks.test above: forward the live-cardano-cli
+    // cross-check's binary path (KesPeriodInfoLiveCliIT) so `-Dkes.crosscheck.cardanoCli=<path>`
+    // on the gradle CLI actually reaches the test, not just the daemon.
+    System.getProperty("kes.crosscheck.cardanoCli")
+        ?.let { systemProperty("kes.crosscheck.cardanoCli", it) }
+}
+
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
 // stock cardano-node (run as a relay) can adopt it. Run:
 //   nix develop -c gradle :node-app:forgeServe -PforgeArgs="<pool-keys-dir> <epoch-nonce-hex> [port]"

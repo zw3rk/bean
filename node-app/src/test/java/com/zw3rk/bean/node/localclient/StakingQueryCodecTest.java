@@ -197,6 +197,52 @@ final class StakingQueryCodecTest {
     assertArrayEquals(hex("a0"), StakingQueryCodec.encodeDeposits(new LinkedHashMap<>()));
   }
 
+  // ---- GetCBOR(DebugChainDepState)'s ocertCounters field --------------------------------------
+
+  @Test
+  void ocertCountersEmptyIsEmptyMap() {
+    assertArrayEquals(hex("a0"), StakingQueryCodec.encodeOcertCounters(new LinkedHashMap<>()));
+  }
+
+  @Test
+  void ocertCountersSortsAscendingByIssuerHashRegardlessOfInsertionOrder() {
+    // Two issuers, inserted out of order; cardano-ledger's Data.Map iterates ascending by KeyHash
+    // (unsigned lexicographic byte order) — the encoder must sort, not preserve insertion order.
+    Map<String, Long> counters = new LinkedHashMap<>();
+    counters.put(java.util.HexFormat.of().formatHex(h28(0x02)), 5L); // inserted first
+    counters.put(java.util.HexFormat.of().formatHex(h28(0x01)), 3L); // sorts first
+    byte[] out = StakingQueryCodec.encodeOcertCounters(counters);
+    String issuer01 = "581c" + "01".repeat(28);
+    String issuer02 = "581c" + "02".repeat(28);
+    // {issuer01: 3, issuer02: 5}
+    assertArrayEquals(hex("a2" + issuer01 + "03" + issuer02 + "05"), out);
+  }
+
+  @Test
+  void ocertCountersOver23EntriesGoesIndefinite() {
+    // Unlike encodeSet (always a definite header), cardano-ledger's encodeMap switches to an
+    // INDEFINITE map (0xbf … 0xff) once size exceeds 23 — StakingQueryCodec#writeMapHeader's
+    // documented rule. 24 issuers exercises that threshold.
+    Map<String, Long> counters = new LinkedHashMap<>();
+    for (int i = 0; i < 24; i++) {
+      counters.put(java.util.HexFormat.of().formatHex(h28(i)), (long) i);
+    }
+    byte[] out = StakingQueryCodec.encodeOcertCounters(counters);
+    assertEquals((byte) 0xbf, out[0], "indefinite map header");
+    assertEquals((byte) 0xff, out[out.length - 1], "closing break byte");
+    // Round-trip through a reader to confirm shape + count, independent of the raw byte assertion.
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    long n = r.readMapHeader();
+    assertTrue(n < 0, "indefinite-length map header");
+    int entries = 0;
+    while (!r.tryReadBreak()) {
+      assertEquals(28, r.readByteString().byteSize());
+      r.readUInt();
+      entries++;
+    }
+    assertEquals(24, entries);
+  }
+
   // ---- I3: StakePoolParams (tag 17) + PoolState (tag 19)
   // -----------------------------------------
 
