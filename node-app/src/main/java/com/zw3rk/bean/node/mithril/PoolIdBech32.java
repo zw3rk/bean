@@ -29,7 +29,7 @@ import java.util.Optional;
  * {@code core/Bech32} verbatim so the two never diverge, kept here so {@code node-app} needs no upward
  * dependency on {@code bean-wallet}.
  */
-final class PoolIdBech32 {
+public final class PoolIdBech32 {
 
   private PoolIdBech32() {}
 
@@ -43,7 +43,7 @@ final class PoolIdBech32 {
    * {@code pool1…} bech32 string (wrong HRP, bad checksum, or wrong payload length). Never throws —
    * an unparseable id simply yields no join key (the signer treats that signer's stake as unknown).
    */
-  static Optional<String> toPoolIdHex(String partyId) {
+  public static Optional<String> toPoolIdHex(String partyId) {
     if (partyId == null) {
       return Optional.empty();
     }

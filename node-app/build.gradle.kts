@@ -133,6 +133,30 @@ tasks.test {
     System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
 }
 
+// σ-7 (task #33): the self-frozen-σ measurements against node-1's own settled ledger-checkpoint and
+// the Mithril-certified per-epoch Cardano stake distribution. Split out of `test` because decoding a
+// mainnet checkpoint materialises ~4M frozen credentials plus the reward map — far past the default
+// test heap — and because the seed-vs-fold diff mmaps a 2 GB UTxO table. Both self-skip without
+// -Dbean.evidence.dir, so `check` stays unaffected.
+//   nix develop -c gradle :node-app:sigma7Measurement -Dbean.evidence.dir=$HOME/bean-156-evidence
+tasks.register<Test>("sigma7Measurement") {
+    group = "verification"
+    description = "σ-7: measure bean's self-frozen σ against certified mainnet evidence."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    maxHeapSize = project.findProperty("sigmaHeap")?.toString() ?: "22g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseG1GC")
+    useJUnitPlatform()
+    filter { includeTestsMatching("*Regression_156_sigma7_*") }
+    System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
+    testLogging {
+        showStandardStreams = true
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    outputs.upToDateWhen { false }
+}
+
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
 // stock cardano-node (run as a relay) can adopt it. Run:
 //   nix develop -c gradle :node-app:forgeServe -PforgeArgs="<pool-keys-dir> <epoch-nonce-hex> [port]"

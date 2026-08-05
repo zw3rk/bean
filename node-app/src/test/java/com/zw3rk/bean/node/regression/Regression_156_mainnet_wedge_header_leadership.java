@@ -266,9 +266,19 @@ final class Regression_156_mainnet_wedge_header_leadership {
         sigmaOf(fromSet, HexFormat.of().formatHex(evidenceHeader(WEDGE_SLOT).issuerVkeyHash())),
         "and the wedge issuer's σ agrees between the two");
 
-    // bean lists fewer pools than nesPd (2696 vs 2851 on this snapshot) because distributionOf
-    // skips a pool with no VRF key at the freeze. That the TOTALS still match exactly proves the
-    // omitted pools carry zero stake, so the difference cannot move any σ.
+    // bean lists fewer pools than nesPd (2700 vs 2851 on this snapshot) because distributionOf
+    // skips a pool absent from the freeze's own pool set.
+    //
+    // CORRECTION (σ-7, task #33). This comment used to read "that the TOTALS still match exactly
+    // proves the omitted pools carry zero stake". That inference is INVALID and the conclusion was
+    // false: distributionOf sums the denominator over ALL pools BEFORE it filters
+    // (StakeSnapshots.java), so an omitted pool's stake stays in the total no matter what it is —
+    // the totals match either way. Checked directly against nesPd's own per-pool
+    // individualTotalPoolStake, 4 of the then-155 omitted pools carried real stake (up to
+    // 215 000 573 476 lovelace) and therefore had σ = 0 in bean. Fixed by loading the snapshot's
+    // own frozen pool set (SnapshotLoader.loadStakeSnapshot); the per-pool check now lives in
+    // Regression_156_sigma7_selffrozen_vs_certified_distribution and
+    // Regression_156_snapshot_frozen_pool_set_keeps_sigma.
     assertTrue(fromSet.pools().size() <= nesPd.pools().size(), "bean never invents a pool");
   }
 
